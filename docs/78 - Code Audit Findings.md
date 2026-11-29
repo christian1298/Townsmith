@@ -2,7 +2,7 @@
 title: Code Audit Findings
 project: Townsmith
 status: audit-report
-updated: 2026-11-28
+updated: 2026-11-29
 tags:
   - townsmith
   - audit
@@ -26,7 +26,7 @@ tags:
 | Construction NaN/checksum, campaign phases, replacement, trades, city-loop flags | F-009, F-012..F-014, F-052, F-064, F-065 | Fixed | PR #237; 466 core_city lib tests |
 | Room sampling/volume | F-021, F-054 | Fixed | PR #238 |
 | Bench gates | F-031..F-034, F-063, F-066, F-067 | Fixed | PR #239; movement `b50a763030007ef1`, infra `a920cf0c4eb9a4f1`, save-stress `0ce611887161ff62` |
-| Bridge parity, seeds, acceptance volume, docs | F-029, F-030, F-056..F-062 | Fixed | PR #240 |
+| Bridge parity, seeds, acceptance volume, docs | F-029, F-030, F-056..F-062 | Fixed | PR #240; F-029 regression test `commit_saved_population_replaces_matching_seed` |
 | Godot shell: HUD, streamer cells, bench route helper, headless/editor guards, industry cache, smoke budgets | F-035..F-038, F-068..F-071 | Fixed | PR #243; world, bench, stream, movement, and MP smokes green |
 | Generated Godot UID sidecars | F-072 | Fixed | PR #242 |
 | Structure and blueprint guards | F-020, F-022, F-055 | Fixed | PR #244; story clamp, 32 m foundation cap, pre-allocation solid budget |
@@ -134,7 +134,7 @@ Fix: treat write errors like read errors (`session_ended` → end session, keep 
 
 ### Cluster H — bridge state consistency (godot_ext)
 
-- **F-029** `crates/godot_ext/src/lib.rs:5349-5355,5605-5637` — `world_save` sanitizes the population clone but never commits it back (utilities/services/named are committed under the seed-guard pattern; population is not). Households self-heal on the next tick, but **staffing does not** — stale staffing inflates `workers()` and skews demand until reload. Fix: commit the sanitized population clone under the same pattern.
+- **F-029** — **Fixed** by #240 (`a24975f`): `world_save` now commits the sanitized population clone under the same seed guard as utilities/services/named. `commit_saved_population` is pinned by `commit_saved_population_replaces_matching_seed` and `commit_saved_population_keeps_a_different_seed` in `crates/godot_ext/src/lib.rs`.
 - **F-030** `crates/godot_ext/src/lib.rs:1675-1721` — `lot_validate` does not seed-check the lot store (`lot_add` at 1761-1768 does), so a foreign-seed store yields `ok: true` previews for requests `lot_add` will reject with `seed_mismatch`. Fix: add the same seed check before cloning.
 
 ### Cluster I — bench/validation gates that can't catch regressions
