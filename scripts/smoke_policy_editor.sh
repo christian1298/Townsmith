@@ -74,6 +74,10 @@ run_editor() {
 		echo "Policy editor smoke failed: accessibility marker missing" >&2
 		exit 1
 	fi
+	if ! grep -Eq '^POLICY_EDITOR_GAMEPAD status=ok checks=15$' <<<"$output"; then
+		echo "Policy editor smoke failed: gamepad marker missing" >&2
+		exit 1
+	fi
 
 	grep '^POLICY_EDITOR' <<<"$output" | grep -v '^POLICY_EDITOR status=' >"$log"
 	printf '%s\n' "$marker" >"$marker_file"
