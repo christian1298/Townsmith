@@ -3,8 +3,10 @@
 #
 # Runs `godot/policy_editor.tscn --smoke` twice, requires the bridge CRUD
 # walkthrough (create two, list, update one, reject an invalid radius, remove
-# both), and compares every `POLICY_EDITOR*` line between runs so the state
-# checksum is proven deterministic. No display or human input is required.
+# both), requires the screen-reader marker (`POLICY_EDITOR_A11Y`), and compares
+# every `POLICY_EDITOR*` line between runs so the state checksum and the
+# accessibility contract are proven deterministic. No display or human input is
+# required.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -66,6 +68,10 @@ run_editor() {
 	fi
 	if ! grep -Eq '^POLICY_EDITOR_OVERLAP touching=yes apart=no$' <<<"$output"; then
 		echo "Policy editor smoke failed: overlap marker missing" >&2
+		exit 1
+	fi
+	if ! grep -Eq '^POLICY_EDITOR_A11Y status=ok checks=40$' <<<"$output"; then
+		echo "Policy editor smoke failed: accessibility marker missing" >&2
 		exit 1
 	fi
 
