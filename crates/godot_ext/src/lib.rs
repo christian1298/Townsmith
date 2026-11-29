@@ -61,7 +61,8 @@ use core_voxel::mesh::{greedy_mesh, MeshBuffers};
 use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume, MAX_CHUNKS, MAX_CHUNKS_PER_AXIS};
 use core_world::{
     terrain_mesh_lod_with_sampler_and_skirt, DeltaStore, TerrainMesh, TerrainPos, WorldChunkCoord,
-    WorldGenerator, DEFAULT_SKIRT_DEPTH_M, MAX_HEIGHT_M, WORLD_CHUNK_SIZE,
+    WorldGenerator, DEFAULT_SKIRT_DEPTH_M, MAX_HEIGHT_M, WORLD_CHUNK_CELLS, WORLD_CHUNK_METERS,
+    WORLD_CHUNK_SIZE,
 };
 
 mod content_identity;
@@ -7855,6 +7856,45 @@ impl TownsmithCore {
             result.set("resolved_references", resolved_references as i64);
             result.set("legacy_path_fallbacks", legacy_path_fallbacks as i64);
         }
+        result
+    }
+
+    /// Read one chunk's recorded cell edits without changing the store.
+    ///
+    /// Returns `{ ok, chunk_x, chunk_z, cells, last, cell_count,
+    /// chunk_size_m, edits }`; `edits` are local `{x, z, height}` cells in
+    /// insertion order. This is the authoritative chunk geometry used by the
+    /// border-edit smoke, not a second edit path.
+    #[func]
+    fn terrain_chunk_cells(&self, chunk_x: i64, chunk_z: i64) -> VarDictionary {
+        if chunk_x.unsigned_abs() > 1_000_000 || chunk_z.unsigned_abs() > 1_000_000 {
+            return placement_simple_error(
+                "coordinate_out_of_range",
+                "chunk coordinates must be within ±1,000,000",
+            );
+        }
+        let coord = WorldChunkCoord::new(chunk_x, chunk_z);
+        let deltas = self
+            .terrain_deltas
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut edits: Array<VarDictionary> = Array::new();
+        for edit in deltas.edits_for(coord) {
+            let mut entry = VarDictionary::new();
+            entry.set("x", i64::from(edit.x));
+            entry.set("z", i64::from(edit.z));
+            entry.set("height", i64::from(edit.height));
+            edits.push(&entry);
+        }
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("chunk_x", chunk_x);
+        result.set("chunk_z", chunk_z);
+        result.set("cells", WORLD_CHUNK_SIZE as i64);
+        result.set("last", (WORLD_CHUNK_SIZE - 1) as i64);
+        result.set("cell_count", WORLD_CHUNK_CELLS as i64);
+        result.set("chunk_size_m", WORLD_CHUNK_METERS);
+        result.set("edits", &edits.to_variant());
         result
     }
 
