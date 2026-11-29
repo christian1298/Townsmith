@@ -53,6 +53,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 | ✅ Done | Server-status panel, paged player roster, shutdown save, content-registry benchmark, read-only production settlement shell | #445–#449 |
 | ✅ Done | Roster save matrix, status-watch faults, newer-command protocol corpus, transport resilience, production screen focus | #481–#485 |
 | ✅ Done | Pause restart semantics, status/district/editor a11y, settlement confirmation modal, start-menu volume settings | #521–#526 |
+| ✅ Done | Four-player soak, placement-lock/policy/status a11y, F-029 regression, policy gamepad | #535–#541 |
 | ✅ Done | 3D HUD and start-menu screen-reader semantics | #528–#529 |
 | ✅ Done | Settlement stale-revision badge, retry, and keyboard/gamepad reachability | #531/#533 |
 | ✅ Done | Bounded four-player soak and placement-lock accessibility | #535/#536 |
