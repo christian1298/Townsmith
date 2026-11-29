@@ -2387,11 +2387,8 @@ impl TownsmithCore {
         let empty_roads = RoadStore::new(seed);
         let road_store = roads.as_ref().unwrap_or(&empty_roads);
         let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
-        if !lot_store_seed_matches(lots.as_ref(), seed) {
-            return placement_simple_error(
-                "seed_mismatch",
-                "the lot store belongs to a different seed",
-            );
+        if let Some((code, message)) = lot_seed_error(lots.as_ref(), seed) {
+            return placement_simple_error(code, message);
         }
         let lot_store = lots
             .as_ref()
@@ -9444,6 +9441,15 @@ fn lot_store_seed_matches(store: Option<&LotStore>, seed: u64) -> bool {
     store.is_none_or(|store| store.seed == seed)
 }
 
+/// Stable validation error for a foreign-seed lot store.
+fn lot_seed_error(store: Option<&LotStore>, seed: u64) -> Option<(&'static str, &'static str)> {
+    if lot_store_seed_matches(store, seed) {
+        None
+    } else {
+        Some(("seed_mismatch", "the lot store belongs to a different seed"))
+    }
+}
+
 fn acceptance_house_editor_state() -> EditorState {
     let mut state = EditorState::new(room_demo::acceptance_house());
     let dims = state.volume.config().voxels();
@@ -14051,6 +14057,12 @@ mod tests {
         assert!(lot_store_seed_matches(Some(&store), 2026));
         assert!(!lot_store_seed_matches(Some(&store), 2027));
         assert!(lot_store_seed_matches(None, 2027));
+        assert_eq!(lot_seed_error(None, 2027), None);
+        assert_eq!(lot_seed_error(Some(&store), 2026), None);
+        assert_eq!(
+            lot_seed_error(Some(&store), 2027),
+            Some(("seed_mismatch", "the lot store belongs to a different seed",))
+        );
     }
 
     #[test]
