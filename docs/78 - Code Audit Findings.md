@@ -135,7 +135,7 @@ Fix: treat write errors like read errors (`session_ended` → end session, keep 
 ### Cluster H — bridge state consistency (godot_ext)
 
 - **F-029** — **Fixed** by #240 (`a24975f`): `world_save` now commits the sanitized population clone under the same seed guard as utilities/services/named. `commit_saved_population` is pinned by `commit_saved_population_replaces_matching_seed` and `commit_saved_population_keeps_a_different_seed` in `crates/godot_ext/src/lib.rs`.
-- **F-030** — **Fixed** by #240 (`a24975f`): `lot_validate` now applies the same world/roads/lot seed guard as `lot_add`, returning the stable `seed_mismatch` shape before cloning. `lot_store_seed_matches` is covered by `lot_validate_rejects_a_foreign_seed_store`; a preview-level end-to-end test through the pure helper remains a follow-up.
+- **F-030** — **Fixed** by #240 (`a24975f`): `lot_validate` now applies the same world/roads/lot seed guard as `lot_add`, returning the stable `seed_mismatch` shape before cloning. `lot_store_seed_matches` and `lot_seed_error` are covered by `lot_validate_rejects_a_foreign_seed_store`, which now pins absent, matching, and foreign-store cases with the exact `seed_mismatch` code/message (#544).
 
 ### Cluster I — bench/validation gates that can't catch regressions
 
