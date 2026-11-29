@@ -15,8 +15,11 @@ extends Control
 ##
 ## Headless smoke: creates two deterministic policies, lists the registry,
 ## updates one, rejects an out-of-range radius, removes both by id, and requires
-## a clean empty state with a repeatable checksum. Final marker:
+## a clean empty state with a repeatable checksum. A gamepad walk (Up/Down
+## selection with wrap, Left/Right focus ring, Accept, Cancel) runs while both
+## policies exist and proves the bridge checksum is untouched. Final marker:
 ##   POLICY_EDITOR status=ok policies=0 checksum=<16 hex>
+##   POLICY_EDITOR_GAMEPAD status=ok checks=<N>
 ##
 ## Strings are English-only developer text: this is a pre-dashboard tool, and
 ## the shared `base.ui.policy.*` localization slice does not exist yet. Policy
@@ -78,6 +81,43 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## bridge message cannot flood an assistive-technology announcement.
 const MAX_A11Y_DESCRIPTION := 200
 
+## Deterministic gamepad actions. Up/Down step the policy selection in id order
+## (the list's own keyboard behaviour), Left/Right move the logical focus through
+## the toolbar, form fields, and actions, Accept activates the focused control
+## through the same callbacks the mouse and keyboard already use, and Cancel
+## releases pad focus. Nothing here adds a bridge command or a mutation of its
+## own: a focused mutating button still goes through its existing handler.
+const GAMEPAD_ACTIONS := [
+	"ui_up",
+	"ui_down",
+	"ui_left",
+	"ui_right",
+	"ui_accept",
+	"ui_cancel",
+]
+const STICK_DEADZONE := 0.5
+## Linear focus ring in visual order. `list` owns row selection; the rest are
+## the toolbar controls, the form fields, and the form actions.
+const GAMEPAD_FOCUS_RING := [
+	"list",
+	"apply_seed",
+	"refresh",
+	"new_session",
+	"name",
+	"center_x",
+	"center_z",
+	"radius",
+	"tax",
+	"funding",
+	"construction",
+	"allowlist",
+	"remove_id",
+	"create_default",
+	"create",
+	"save",
+	"remove",
+]
+
 var smoke_mode := false
 
 var _i18n
@@ -86,6 +126,15 @@ var _seed := DEFAULT_SEED
 var _policies: Array = []
 var _checksum := ""
 var _selected_id := 0
+
+## Whether the last handled navigation came from a gamepad action. Keyboard,
+## mouse, and API focus moves clear it; a handled gamepad action sets it.
+var _gamepad_active := false
+## Last accepted gamepad action name. Diagnostic only.
+var _last_action := ""
+## Logical gamepad focus target: one `GAMEPAD_FOCUS_RING` entry.
+var _gamepad_focus := "list"
+var _stick_held := false
 
 var _title_label: Label
 var _subtitle_label: Label
@@ -484,6 +533,205 @@ func _on_remove_pressed() -> void:
 
 func _on_list_selected(index: int) -> void:
 	_select_policy(int(_list.get_item_metadata(index)))
+
+
+# --- Gamepad navigation ----------------------------------------------------
+
+## Apply one named gamepad action and return the resulting snapshot. Unknown
+## actions are ignored and leave the last action unchanged. This is the
+## synthetic entry point used by the headless smoke; live joypad events call the
+## same dispatch through `_unhandled_input`.
+func gamepad_action(action: String) -> Dictionary:
+	_dispatch_gamepad(action)
+	return gamepad_snapshot()
+
+
+func gamepad_snapshot() -> Dictionary:
+	return {
+		"active": _gamepad_active,
+		"last_action": _last_action,
+		"focus": _gamepad_focus,
+		"selected": _selected_id,
+		"policies": _policies.size(),
+		"checksum": _checksum,
+	}
+
+
+func _dispatch_gamepad(action: String) -> bool:
+	if not GAMEPAD_ACTIONS.has(action):
+		return false
+	var handled := false
+	match action:
+		"ui_up":
+			handled = _gamepad_step(-1)
+		"ui_down":
+			handled = _gamepad_step(1)
+		"ui_left":
+			handled = _gamepad_focus_move(-1)
+		"ui_right":
+			handled = _gamepad_focus_move(1)
+		"ui_accept":
+			handled = _gamepad_accept()
+		"ui_cancel":
+			handled = _gamepad_cancel()
+	if not handled:
+		return false
+	_gamepad_active = action != "ui_cancel"
+	_last_action = action
+	return true
+
+
+## Registry ids in ascending order, matching the list's display order.
+func _sorted_policy_ids() -> Array[int]:
+	var ids: Array[int] = []
+	for policy in _policies:
+		ids.append(int(policy.get("id", 0)))
+	ids.sort()
+	return ids
+
+
+## Up/Down own the row selection, matching the list's keyboard arrows; stepping
+## past either end wraps.
+func _gamepad_step(step: int) -> bool:
+	var ids := _sorted_policy_ids()
+	if ids.is_empty():
+		return false
+	_gamepad_focus = "list"
+	var index := ids.find(_selected_id)
+	if index < 0:
+		index = 0
+	else:
+		index = posmod(index + step, ids.size())
+	_select_policy(ids[index])
+	return true
+
+
+## Left/Right walk the linear focus ring, wrapping at both ends.
+func _gamepad_focus_move(direction: int) -> bool:
+	var index := GAMEPAD_FOCUS_RING.find(_gamepad_focus)
+	if index < 0:
+		index = 0
+	_gamepad_focus = GAMEPAD_FOCUS_RING[
+		posmod(index + direction, GAMEPAD_FOCUS_RING.size())
+	]
+	return true
+
+
+## Accept activates the focused control. `list` re-reads the selected row;
+## buttons call their existing handlers; fields take keyboard focus. Every
+## branch already exists in the mouse/keyboard UI.
+func _gamepad_accept() -> bool:
+	match _gamepad_focus:
+		"list":
+			if _find_policy(_selected_id).is_empty():
+				return false
+			_select_policy(_selected_id)
+			return true
+		"apply_seed":
+			_on_apply_seed_pressed()
+			return true
+		"refresh":
+			_on_refresh_pressed()
+			return true
+		"new_session":
+			_on_new_session_pressed()
+			return true
+		"create_default":
+			_on_create_default_pressed()
+			return true
+		"create":
+			_on_create_pressed()
+			return true
+		"save":
+			_on_save_pressed()
+			return true
+		"remove":
+			_on_remove_pressed()
+			return true
+	var control := _gamepad_field(_gamepad_focus)
+	if control == null:
+		return false
+	control.grab_focus()
+	return true
+
+
+## Focusable form/toolbar field for a `GAMEPAD_FOCUS_RING` entry, or null.
+func _gamepad_field(focus: String) -> Control:
+	match focus:
+		"name":
+			return _name_edit
+		"center_x":
+			return _center_x
+		"center_z":
+			return _center_z
+		"radius":
+			return _radius
+		"tax":
+			return _tax
+		"funding":
+			return _funding
+		"construction":
+			return _construction
+		"allowlist":
+			return _allowlist_edit
+		"remove_id":
+			return _remove_id
+	return null
+
+
+## Cancel releases the gamepad focus; selection, bridge state, and the checksum
+## stay exactly as they were.
+func _gamepad_cancel() -> bool:
+	_gamepad_focus = "list"
+	return true
+
+
+## Process one live joypad event. Keys keep their native focus/list behavior;
+## this only consumes pad buttons and the left stick.
+func _unhandled_input(event: InputEvent) -> void:
+	var action := _gamepad_action_for_event(event)
+	if action.is_empty():
+		return
+	if _dispatch_gamepad(action):
+		get_viewport().set_input_as_handled()
+
+
+func _gamepad_action_for_event(event: InputEvent) -> String:
+	if event is InputEventJoypadButton:
+		var button := event as InputEventJoypadButton
+		if not button.pressed:
+			return ""
+		for action in GAMEPAD_ACTIONS:
+			if InputMap.event_is_action(button, action):
+				return action
+		match button.button_index:
+			JOY_BUTTON_A:
+				return "ui_accept"
+			JOY_BUTTON_B:
+				return "ui_cancel"
+			JOY_BUTTON_DPAD_UP:
+				return "ui_up"
+			JOY_BUTTON_DPAD_DOWN:
+				return "ui_down"
+			JOY_BUTTON_DPAD_LEFT:
+				return "ui_left"
+			JOY_BUTTON_DPAD_RIGHT:
+				return "ui_right"
+		return ""
+	if event is InputEventJoypadMotion:
+		var motion := event as InputEventJoypadMotion
+		if motion.axis != JOY_AXIS_LEFT_X and motion.axis != JOY_AXIS_LEFT_Y:
+			return ""
+		if absf(motion.axis_value) < STICK_DEADZONE:
+			_stick_held = false
+			return ""
+		if _stick_held:
+			return ""
+		_stick_held = true
+		if motion.axis == JOY_AXIS_LEFT_X:
+			return "ui_right" if motion.axis_value > 0.0 else "ui_left"
+		return "ui_down" if motion.axis_value > 0.0 else "ui_up"
+	return ""
 
 
 # --- UI construction -------------------------------------------------------
@@ -1217,6 +1465,12 @@ func _run_smoke() -> void:
 	if status == "ok" and _message_label.get_theme_color("font_color") != ERROR_COLOR:
 		status = "reject_message_color"
 
+	# Gamepad navigation is selection/focus only. It runs while both policies
+	# exist and must leave the bridge checksum and policy count untouched.
+	var gamepad_result := _run_gamepad_smoke()
+	if status == "ok" and str(gamepad_result["status"]) != "ok":
+		status = "gamepad_" + str(gamepad_result["status"])
+
 	# A missing id after removal must report not_found without touching state.
 	var remove_first := _remove_by_id(first_id)
 	if status == "ok" and (not bool(remove_first.get("ok", false)) or int(remove_first.get("count", -1)) != 1):
@@ -1399,4 +1653,107 @@ func _run_a11y_smoke() -> Dictionary:
 		status = "bound_restore"
 
 	print("POLICY_EDITOR_A11Y status=%s checks=%d" % [status, checks])
+	return {"status": status, "checks": checks}
+
+
+## Gamepad contract: Up/Down step the policy selection in id order with wrap,
+## Left/Right walk the linear focus ring with wrap, Accept re-reads the selected
+## row or the read-only Refresh button, an unknown action is ignored, and Cancel
+## releases pad focus. The bridge checksum, policy count, and registry stay
+## untouched, so this block only moves focus and selection. Returns the status
+## and assertion count; prints `POLICY_EDITOR_GAMEPAD` once.
+func _run_gamepad_smoke() -> Dictionary:
+	var checks := 0
+	var status := "ok"
+	var ids := _sorted_policy_ids()
+	if ids.size() < 2:
+		print("POLICY_EDITOR_GAMEPAD status=setup checks=0")
+		return {"status": "setup", "checks": 0}
+	var first_id := ids[0]
+	var second_id := ids[1]
+	var bridge_checksum := _checksum
+	var bridge_count := _policies.size()
+
+	_select_policy(first_id)
+	var pad: Dictionary = gamepad_action("ui_down")
+	checks += 1
+	if int(pad["selected"]) != second_id or str(pad["focus"]) != "list" or not bool(pad["active"]):
+		status = "down"
+	pad = gamepad_action("ui_down")
+	checks += 1
+	if status == "ok" and int(pad["selected"]) != first_id:
+		status = "wrap_down"
+	pad = gamepad_action("ui_up")
+	checks += 1
+	if status == "ok" and int(pad["selected"]) != second_id:
+		status = "wrap_up"
+	# Left from the list wraps to the last action; Right returns to the list.
+	pad = gamepad_action("ui_left")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "remove":
+		status = "left_wrap"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "list":
+		status = "right_wrap"
+	# Right leaves the list for the first toolbar control; Left returns.
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "apply_seed":
+		status = "right"
+	pad = gamepad_action("ui_left")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "list":
+		status = "left_back"
+	pad = gamepad_action("ui_accept")
+	checks += 1
+	if status == "ok" and (int(pad["selected"]) != second_id or str(pad["focus"]) != "list"):
+		status = "accept_list"
+
+	# Walk to the read-only Refresh button and activate it. This re-reads the
+	# registry through the same handler the mouse uses; nothing is mutated.
+	pad = gamepad_action("ui_right")
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "refresh":
+		status = "focus_refresh"
+	pad = gamepad_action("ui_accept")
+	checks += 1
+	if status == "ok" and (str(pad["focus"]) != "refresh" or str(pad["last_action"]) != "ui_accept"):
+		status = "accept_refresh"
+
+	# Right continues into the form fields.
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "new_session":
+		status = "field_start"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "name":
+		status = "field_name"
+
+	# Unknown actions are ignored and keep the previous action name.
+	pad = gamepad_action("ui_unknown")
+	checks += 1
+	if status == "ok" and (str(pad["focus"]) != "name" or str(pad["last_action"]) != "ui_right"):
+		status = "unknown"
+
+	pad = gamepad_action("ui_cancel")
+	checks += 1
+	if status == "ok" and (
+		str(pad["focus"]) != "list"
+		or bool(pad["active"])
+		or str(pad["last_action"]) != "ui_cancel"
+	):
+		status = "cancel"
+
+	checks += 1
+	if status == "ok" and (_checksum != bridge_checksum or _policies.size() != bridge_count):
+		status = "checksum"
+
+	# Leave the scene exactly as the walkthrough found it for the removal and
+	# accessibility blocks that follow.
+	_select_policy(first_id)
+
+	print("POLICY_EDITOR_GAMEPAD status=%s checks=%d" % [status, checks])
 	return {"status": status, "checks": checks}
