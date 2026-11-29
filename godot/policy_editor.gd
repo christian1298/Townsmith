@@ -66,6 +66,18 @@ const ERROR_COLOR := Color(0.96, 0.42, 0.38)
 const MUTED_COLOR := Color(0.66, 0.71, 0.78)
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
 
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
+## named enum constants). The policy list and the form title are polite so a row
+## or selection change is announced; the footer status is assertive only for
+## bridge errors.
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_ASSERTIVE := 2
+
+## Screen-reader descriptions are bounded so a long policy name, allowlist, or
+## bridge message cannot flood an assistive-technology announcement.
+const MAX_A11Y_DESCRIPTION := 200
+
 var smoke_mode := false
 
 var _i18n
@@ -75,11 +87,21 @@ var _policies: Array = []
 var _checksum := ""
 var _selected_id := 0
 
+var _title_label: Label
+var _subtitle_label: Label
+var _apply_seed_button: Button
+var _refresh_button: Button
+var _new_session_button: Button
 var _seed_edit: LineEdit
 var _state_label: Label
 var _message_label: Label
+var _message_is_error := false
 var _list: ItemList
 var _form_title: Label
+var _create_default_button: Button
+var _create_button: Button
+var _save_button: Button
+var _remove_button: Button
 
 var _name_edit: LineEdit
 var _center_x: SpinBox
@@ -326,6 +348,7 @@ func _rebuild_list() -> void:
 		if id == _selected_id:
 			_list.select(_list.item_count - 1)
 	_refresh_state_label()
+	_refresh_accessibility()
 
 
 func _refresh_state_label() -> void:
@@ -343,10 +366,12 @@ func _refresh_state_label() -> void:
 
 
 func _set_message(text: String, is_error: bool) -> void:
+	_message_is_error = is_error
 	if _message_label == null:
 		return
 	_message_label.text = text
 	_message_label.add_theme_color_override("font_color", ERROR_COLOR if is_error else OK_COLOR)
+	_refresh_accessibility()
 
 
 func _select_policy(id: int) -> void:
@@ -354,6 +379,7 @@ func _select_policy(id: int) -> void:
 	if policy.is_empty():
 		_selected_id = 0
 		_form_title.text = "No policy selected"
+		_refresh_accessibility()
 		return
 	_selected_id = id
 	_load_form(policy)
@@ -362,6 +388,7 @@ func _select_policy(id: int) -> void:
 		if int(_list.get_item_metadata(index)) == id:
 			_list.select(index)
 			break
+	_refresh_accessibility()
 
 
 func _load_form(policy: Dictionary) -> void:
@@ -482,21 +509,21 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 10)
 	margin.add_child(root)
 
-	var title := Label.new()
-	title.text = "District policy editor"
-	title.add_theme_font_size_override("font_size", 30)
-	root.add_child(title)
+	_title_label = Label.new()
+	_title_label.text = "District policy editor"
+	_title_label.add_theme_font_size_override("font_size", 30)
+	root.add_child(_title_label)
 
-	var subtitle := Label.new()
-	subtitle.text = (
+	_subtitle_label = Label.new()
+	_subtitle_label.text = (
 		"Developer tool over the data-only bridge registry (docs/57 §4.2). "
 		+ "Nothing in the game reads these policies yet and they are not saved. "
 		+ "Edit the in-memory registry for one seed; overlap is reported, not rejected."
 	)
-	subtitle.add_theme_color_override("font_color", MUTED_COLOR)
-	subtitle.add_theme_font_size_override("font_size", 14)
-	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	root.add_child(subtitle)
+	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_subtitle_label.add_theme_font_size_override("font_size", 14)
+	_subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_subtitle_label)
 
 	root.add_child(_build_toolbar())
 
@@ -542,20 +569,20 @@ func _build_toolbar() -> Control:
 	_seed_edit.custom_minimum_size = Vector2(110.0, 0.0)
 	row.add_child(_seed_edit)
 
-	var apply_seed := Button.new()
-	apply_seed.text = "Apply seed (new session)"
-	apply_seed.pressed.connect(_on_apply_seed_pressed)
-	row.add_child(apply_seed)
+	_apply_seed_button = Button.new()
+	_apply_seed_button.text = "Apply seed (new session)"
+	_apply_seed_button.pressed.connect(_on_apply_seed_pressed)
+	row.add_child(_apply_seed_button)
 
-	var refresh_button := Button.new()
-	refresh_button.text = "Refresh"
-	refresh_button.pressed.connect(_on_refresh_pressed)
-	row.add_child(refresh_button)
+	_refresh_button = Button.new()
+	_refresh_button.text = "Refresh"
+	_refresh_button.pressed.connect(_on_refresh_pressed)
+	row.add_child(_refresh_button)
 
-	var new_session := Button.new()
-	new_session.text = "New session"
-	new_session.pressed.connect(_on_new_session_pressed)
-	row.add_child(new_session)
+	_new_session_button = Button.new()
+	_new_session_button.text = "New session"
+	_new_session_button.pressed.connect(_on_new_session_pressed)
+	row.add_child(_new_session_button)
 
 	_state_label = Label.new()
 	_state_label.add_theme_color_override("font_color", TEXT_COLOR)
@@ -611,10 +638,10 @@ func _build_list_panel() -> Control:
 	_remove_id.custom_minimum_size = Vector2(110.0, 0.0)
 	remove_row.add_child(_remove_id)
 
-	var remove_button := Button.new()
-	remove_button.text = "Remove"
-	remove_button.pressed.connect(_on_remove_pressed)
-	remove_row.add_child(remove_button)
+	_remove_button = Button.new()
+	_remove_button.text = "Remove"
+	_remove_button.pressed.connect(_on_remove_pressed)
+	remove_row.add_child(_remove_button)
 	return panel
 
 
@@ -689,21 +716,21 @@ func _build_form_panel() -> Control:
 	actions.add_theme_constant_override("separation", 8)
 	box.add_child(actions)
 
-	var create_default := Button.new()
-	create_default.text = "Create default"
-	create_default.tooltip_text = "Deterministic radius-64 policy on a 160 m ring around the origin."
-	create_default.pressed.connect(_on_create_default_pressed)
-	actions.add_child(create_default)
+	_create_default_button = Button.new()
+	_create_default_button.text = "Create default"
+	_create_default_button.tooltip_text = "Deterministic radius-64 policy on a 160 m ring around the origin."
+	_create_default_button.pressed.connect(_on_create_default_pressed)
+	actions.add_child(_create_default_button)
 
-	var create_button := Button.new()
-	create_button.text = "Create from fields"
-	create_button.pressed.connect(_on_create_pressed)
-	actions.add_child(create_button)
+	_create_button = Button.new()
+	_create_button.text = "Create from fields"
+	_create_button.pressed.connect(_on_create_pressed)
+	actions.add_child(_create_button)
 
-	var save_button := Button.new()
-	save_button.text = "Save changes"
-	save_button.pressed.connect(_on_save_pressed)
-	actions.add_child(save_button)
+	_save_button = Button.new()
+	_save_button.text = "Save changes"
+	_save_button.pressed.connect(_on_save_pressed)
+	actions.add_child(_save_button)
 
 	var hint := Label.new()
 	hint.text = (
@@ -754,6 +781,293 @@ func _panel_style() -> StyleBoxFlat:
 	style.content_margin_right = 14.0
 	style.content_margin_bottom = 12.0
 	return style
+
+
+# --- Screen-reader semantics ----------------------------------------------
+
+## One deterministic snapshot entry. Mirrors the district overview's shape so
+## the same smoke assertions and tooling apply.
+func _a11y_entry(control: Control, role: String) -> Dictionary:
+	if control == null:
+		return {
+			"name": "",
+			"description": "",
+			"role": role,
+			"class": "",
+			"live": "off",
+			"visible": false,
+			"focus_mode": "none",
+			"reachable": false,
+		}
+	var live := "off"
+	if control.accessibility_live == A11Y_LIVE_POLITE:
+		live = "polite"
+	elif control.accessibility_live == A11Y_LIVE_ASSERTIVE:
+		live = "assertive"
+	var focus_mode := "none"
+	if control.focus_mode == Control.FOCUS_ALL:
+		focus_mode = "all"
+	elif control.focus_mode == Control.FOCUS_CLICK:
+		focus_mode = "click"
+	return {
+		"name": control.accessibility_name,
+		"description": control.accessibility_description,
+		"role": role,
+		"class": control.get_class(),
+		"live": live,
+		"visible": control.visible,
+		"focus_mode": focus_mode,
+		"reachable": (
+			control.is_inside_tree()
+			and control.visible
+			and control.focus_mode == Control.FOCUS_ALL
+		),
+	}
+
+
+## Deterministic read-only snapshot: every labelled control, live-region modes,
+## the visible rows, and labelled/unlabelled counts for the smoke.
+func accessibility_snapshot() -> Dictionary:
+	var entries := {
+		"title": _a11y_entry(_title_label, "heading"),
+		"subtitle": _a11y_entry(_subtitle_label, "label"),
+		"list": _a11y_entry(_list, "list"),
+		"form_title": _a11y_entry(_form_title, "heading"),
+		"name": _a11y_entry(_name_edit, "text_field"),
+		"center_x": _a11y_entry(_center_x, "number_field"),
+		"center_z": _a11y_entry(_center_z, "number_field"),
+		"radius": _a11y_entry(_radius, "number_field"),
+		"tax": _a11y_entry(_tax, "number_field"),
+		"funding": _a11y_entry(_funding, "number_field"),
+		"construction": _a11y_entry(_construction, "check_box"),
+		"allowlist": _a11y_entry(_allowlist_edit, "text_field"),
+		"remove_id": _a11y_entry(_remove_id, "number_field"),
+		"apply_seed": _a11y_entry(_apply_seed_button, "button"),
+		"refresh": _a11y_entry(_refresh_button, "button"),
+		"new_session": _a11y_entry(_new_session_button, "button"),
+		"create_default": _a11y_entry(_create_default_button, "button"),
+		"create": _a11y_entry(_create_button, "button"),
+		"save": _a11y_entry(_save_button, "button"),
+		"remove": _a11y_entry(_remove_button, "button"),
+		"state": _a11y_entry(_state_label, "status"),
+		"message": _a11y_entry(_message_label, "status"),
+	}
+	var unlabelled: Array = []
+	var longest := 0
+	var live := {}
+	for key in entries:
+		var entry: Dictionary = entries[key]
+		var name := str(entry["name"]).strip_edges()
+		var description := str(entry["description"]).strip_edges()
+		if name.is_empty() or description.is_empty():
+			unlabelled.append(key)
+		longest = maxi(longest, str(entry["description"]).length())
+		live[key] = entry["live"]
+	return {
+		"entries": entries,
+		"live": live,
+		"rows": _a11y_rows(),
+		"counts": {
+			"labelled": entries.size() - unlabelled.size(),
+			"unlabelled": unlabelled,
+			"policies": _policies.size(),
+			"max_description": longest,
+			"bound": MAX_A11Y_DESCRIPTION,
+		},
+	}
+
+
+## Visible list rows in display order (empty when the registry is closed).
+func _a11y_rows() -> Array:
+	var rows: Array = []
+	if _list == null:
+		return rows
+	for index in _list.item_count:
+		rows.append(_list.get_item_text(index))
+	return rows
+
+
+## Row text for the currently selected id, or an empty string when absent.
+func _selected_row_text() -> String:
+	if _list == null:
+		return ""
+	for index in _list.item_count:
+		if int(_list.get_item_metadata(index)) == _selected_id:
+			return _list.get_item_text(index)
+	return ""
+
+
+## Localized numbers are already baked into each label; this copies the current
+## text into the semantic description and sets the live mode. Developer-only
+## labels stay English, matching the rest of this pre-dashboard scene.
+func _refresh_accessibility() -> void:
+	if _list == null:
+		return
+	if _title_label != null:
+		_title_label.accessibility_name = "District policy editor"
+		_title_label.accessibility_description = (
+			"Developer editor for the in-memory district-policy registry. "
+			+ "Nothing is saved, loaded, or applied to simulation."
+		)
+	if _subtitle_label != null:
+		_set_a11y_text(_subtitle_label, "About this editor", _subtitle_label.text)
+	if _list != null:
+		_list.accessibility_name = "Policies"
+		var selected_row := _selected_row_text()
+		_list.accessibility_description = (
+			"%s · %s policies · ascending id" % [
+				selected_row if not selected_row.is_empty() else "No row selected",
+				_i18n.format_int(_policies.size()),
+			]
+			if not _policies.is_empty()
+			else "No policies in this session."
+		)
+		_list.accessibility_live = A11Y_LIVE_POLITE
+	if _form_title != null:
+		_form_title.accessibility_name = "Policy form"
+		_set_a11y_text(_form_title, "Policy form", _form_title.text)
+		_form_title.accessibility_live = A11Y_LIVE_POLITE
+	if _name_edit != null:
+		_name_edit.accessibility_name = "Name"
+		_name_edit.accessibility_description = _field_description(
+			_name_edit.text, "Policy name, 1–64 trimmed characters."
+		)
+	if _center_x != null:
+		_center_x.accessibility_name = "Center X (m)"
+		_center_x.accessibility_description = _field_description(
+			_spin_text(_center_x), "Policy circle centre X in metres."
+		)
+	if _center_z != null:
+		_center_z.accessibility_name = "Center Z (m)"
+		_center_z.accessibility_description = _field_description(
+			_spin_text(_center_z), "Policy circle centre Z in metres."
+		)
+	if _radius != null:
+		_radius.accessibility_name = "Radius (m)"
+		_radius.accessibility_description = _field_description(
+			_spin_text(_radius), "Circle radius in metres, 16 to 4,096."
+		)
+	if _tax != null:
+		_tax.accessibility_name = "Tax multiplier"
+		_tax.accessibility_description = _field_description(
+			_spin_text(_tax), "Tax multiplier, 0.25 to 4.0."
+		)
+	if _funding != null:
+		_funding.accessibility_name = "Service funding"
+		_funding.accessibility_description = _field_description(
+			_spin_text(_funding), "Service funding, 0 to 2.0."
+		)
+	if _construction != null:
+		_construction.accessibility_name = "Construction allowed"
+		_construction.accessibility_description = _bounded(
+			"Blueprint construction allowed inside the policy circle."
+		)
+	if _allowlist_edit != null:
+		_allowlist_edit.accessibility_name = "Allowlist"
+		_allowlist_edit.accessibility_description = _field_description(
+			_allowlist_edit.text,
+			"Comma-separated namespaced blueprint ids, at most 256."
+		)
+	if _remove_id != null:
+		_remove_id.accessibility_name = "Remove id"
+		_remove_id.accessibility_description = _field_description(
+			_spin_text(_remove_id), "Id of the policy to remove."
+		)
+	if _apply_seed_button != null:
+		_apply_seed_button.accessibility_name = "Apply seed (new session)"
+		_apply_seed_button.accessibility_description = _bounded(
+			"Replaces the bridge session with an empty registry for the typed seed."
+		)
+	if _refresh_button != null:
+		_refresh_button.accessibility_name = "Refresh"
+		_refresh_button.accessibility_description = _bounded(
+			"Re-reads the registry list and checksum. No data is changed."
+		)
+	if _new_session_button != null:
+		_new_session_button.accessibility_name = "New session"
+		_new_session_button.accessibility_description = _bounded(
+			"Drops the in-memory registry and starts an empty session."
+		)
+	if _create_default_button != null:
+		_create_default_button.accessibility_name = "Create default"
+		_create_default_button.accessibility_description = _bounded(
+			"Creates a deterministic radius-64 policy on the 160 m ring."
+		)
+	if _create_button != null:
+		_create_button.accessibility_name = "Create from fields"
+		_create_button.accessibility_description = _bounded(
+			"Creates a policy from the form fields. The registry assigns the id."
+		)
+	if _save_button != null:
+		_save_button.accessibility_name = "Save changes"
+		_save_button.accessibility_description = _bounded(
+			"Replaces every mutable field of the selected policy id."
+		)
+	if _remove_button != null:
+		_remove_button.accessibility_name = "Remove"
+		_remove_button.accessibility_description = _bounded(
+			"Removes the policy id in the Remove id field."
+		)
+	if _state_label != null:
+		_state_label.accessibility_name = "Registry state"
+		_set_a11y_text(_state_label, "Registry state", _state_label.text)
+	if _message_label != null:
+		_message_label.accessibility_name = "Editor status"
+		_set_a11y_text(_message_label, "Editor status", _message_label.text)
+		_message_label.accessibility_live = (
+			A11Y_LIVE_ASSERTIVE if _message_is_error else A11Y_LIVE_POLITE
+		)
+
+
+func _spin_text(spin: SpinBox) -> String:
+	var line := spin.get_line_edit()
+	if line == null:
+		return str(spin.value)
+	return line.text
+
+
+func _field_description(value: String, hint: String) -> String:
+	var trimmed := value.strip_edges()
+	if trimmed.is_empty():
+		return _bounded(hint)
+	return _bounded("%s · %s" % [trimmed, hint])
+
+
+func _set_a11y_text(control: Control, name: String, fallback: String) -> void:
+	if control == null:
+		return
+	control.accessibility_name = name
+	var text := ""
+	if control is Label:
+		text = (control as Label).text.strip_edges()
+	elif control is Button:
+		text = (control as Button).text.strip_edges()
+	control.accessibility_description = _bounded(text if not text.is_empty() else fallback)
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
+		return trimmed
+	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+
+
+## True when no snapshot name or description leaked a localization placeholder
+## (`!key!`) or a raw dotted key.
+func _a11y_no_leak(snapshot: Dictionary) -> bool:
+	var entries: Dictionary = snapshot["entries"]
+	for key in entries:
+		var entry: Dictionary = entries[key]
+		for field in ["name", "description"]:
+			var text := str(entry[field])
+			var open := text.find("!")
+			if open >= 0 and text.find("!", open + 1) > open:
+				return false
+			if text.contains("base.ui.") or text.contains("base.advisor."):
+				return false
+	return true
+
+
 
 
 # --- Headless smoke --------------------------------------------------------
@@ -935,6 +1249,13 @@ func _run_smoke() -> void:
 	if status == "ok" and str(missing_remove.get("error_code", "")) != "not_found":
 		status = "missing_remove_code"
 
+	# Screen-reader semantics are checked last: the block only mutates widget
+	# accessibility properties and the message line, never the registry, so the
+	# state markers above and the final checksum stay untouched.
+	var a11y_result := _run_a11y_smoke()
+	if status == "ok" and str(a11y_result["status"]) != "ok":
+		status = "a11y_" + str(a11y_result["status"])
+
 	print("POLICY_EDITOR_STATE empty=0000000000000000 created=%s updated=%s final=%s" % [
 		created_checksum,
 		updated_checksum,
@@ -959,3 +1280,123 @@ func _run_smoke() -> void:
 	if status != "ok":
 		push_error("Policy editor smoke failed: " + status)
 	get_tree().quit(0 if status == "ok" else 1)
+
+
+## Screen-reader contract: every visible block is labelled, the list and form
+## title are polite live regions, the status line is polite on success and
+## assertive on a bridge error, descriptions are bounded, and the model follows
+## the EN/DE number rules without leaking a localization key. Returns the status
+## and assertion count; prints `POLICY_EDITOR_A11Y` once.
+func _run_a11y_smoke() -> Dictionary:
+	var checks := 0
+	var status := "ok"
+	# Pin the contract to English. The scene's own labels are English developer
+	# text; numbers still follow the active locale, which the DE case checks.
+	_i18n.set_locale("en")
+	_refresh()
+	var snap := accessibility_snapshot()
+	var entries: Dictionary = snap["entries"]
+
+	checks += 1
+	if not (snap["counts"] as Dictionary)["unlabelled"].is_empty():
+		status = "unlabelled"
+
+	var required := [
+		"title",
+		"subtitle",
+		"list",
+		"form_title",
+		"name",
+		"center_x",
+		"center_z",
+		"radius",
+		"tax",
+		"funding",
+		"construction",
+		"allowlist",
+		"remove_id",
+		"apply_seed",
+		"refresh",
+		"new_session",
+		"create_default",
+		"create",
+		"save",
+		"remove",
+		"state",
+		"message",
+	]
+	for key in required:
+		checks += 1
+		if status == "ok" and not entries.has(key):
+			status = "missing_" + str(key)
+
+	checks += 1
+	if status == "ok" and str(snap["live"]["list"]) != "polite":
+		status = "live_list"
+	checks += 1
+	if status == "ok" and str(snap["live"]["form_title"]) != "polite":
+		status = "live_form_title"
+	checks += 1
+	if status == "ok" and str(snap["live"]["message"]) != "polite":
+		status = "live_message_polite"
+	checks += 1
+	if status == "ok" and not _a11y_no_leak(snap):
+		status = "leak"
+	checks += 1
+	if status == "ok" and int((snap["counts"] as Dictionary)["max_description"]) > MAX_A11Y_DESCRIPTION:
+		status = "bound"
+	checks += 1
+	if status == "ok" and str(entries["title"]["name"]) != "District policy editor":
+		status = "title_name"
+	checks += 1
+	if status == "ok" and not str(entries["list"]["description"]).contains("No policies"):
+		status = "list_empty_text"
+	checks += 1
+	if status == "ok" and not (snap["rows"] as Array).is_empty():
+		status = "rows_not_empty"
+	checks += 1
+	if status == "ok" and not str(entries["name"]["description"]).contains("Smoke Riverside North"):
+		status = "field_value"
+	checks += 1
+	if status == "ok" and not str(entries["state"]["description"]).contains("checksum"):
+		status = "state_text"
+
+	# The status line is assertive while an error is visible and polite again
+	# after a success. This only replaces the widget text, never bridge data.
+	_set_message("Create failed: empty_name (name is empty)", true)
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and str(snap["live"]["message"]) != "assertive":
+		status = "live_error"
+	checks += 1
+	if status == "ok" and not str((snap["entries"]["message"] as Dictionary)["description"]).contains("empty_name"):
+		status = "error_text"
+	_set_message("Create: ok", false)
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and str(snap["live"]["message"]) != "polite":
+		status = "live_restore"
+	checks += 1
+	if status == "ok" and not _a11y_no_leak(snap):
+		status = "leak_restore"
+
+	# Numbers follow the active locale through the shared formatter, so the DE
+	# view announces `2.026` for seed 2026 and EN announces `2026`.
+	_i18n.set_locale("de")
+	_refresh()
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and _i18n.locale() != "de":
+		status = "locale_de"
+	_i18n.set_locale("en")
+	_refresh()
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and _i18n.locale() != "en":
+		status = "locale_en"
+	checks += 1
+	if status == "ok" and int((snap["counts"] as Dictionary)["max_description"]) > MAX_A11Y_DESCRIPTION:
+		status = "bound_restore"
+
+	print("POLICY_EDITOR_A11Y status=%s checks=%d" % [status, checks])
+	return {"status": status, "checks": checks}

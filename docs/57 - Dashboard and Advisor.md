@@ -223,10 +223,11 @@ POLICY_EDITOR_STATE empty=0000000000000000 created=98f0522ba97228e4 updated=c762
 POLICY_EDITOR_REJECT code=invalid_radius count=2
 POLICY_EDITOR_OVERLAP touching=yes apart=no
 POLICY_EDITOR status=ok policies=0 checksum=8cc529a07d1c924f
+POLICY_EDITOR_A11Y status=ok checks=40
 POLICY_EDITOR_SMOKE OK status=ok policies=0 checksum=8cc529a07d1c924f
 ```
 
-The final checksum is the empty-registry checksum after the walkthrough (seed plus the next id), not the world-save checksum. The script requires the exact `POLICY_EDITOR status=ok policies=0 checksum=[0-9a-f]{16}` contract.
+The final checksum is the empty-registry checksum after the walkthrough (seed plus the next id), not the world-save checksum. The script requires the exact `POLICY_EDITOR status=ok policies=0 checksum=[0-9a-f]{16}` contract. The scene also exposes screen-reader names and bounded descriptions for the title, list, form fields, buttons, state, and message; list and form title are polite, errors assertive. `accessibility_snapshot()` mirrors the model, and the script requires `POLICY_EDITOR_A11Y status=ok checks=40`. No bridge, policy, or checksum behavior changed.
 
 ### 4.3 Standalone district overview (developer scene)
 
