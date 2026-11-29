@@ -7025,18 +7025,7 @@ impl TownsmithCore {
                 *guard = Some(named.clone());
             }
         }
-        if let Some(population) = population.as_ref() {
-            let mut guard = self
-                .population
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if guard
-                .as_ref()
-                .is_none_or(|live| live.seed == population.seed)
-            {
-                *guard = Some(population.clone());
-            }
-        }
+        commit_saved_population(&self.population, population.as_ref());
         if let Some(policies) = policies.as_ref() {
             let mut guard = self
                 .policies
@@ -10710,6 +10699,29 @@ fn structure_payload(spec: &StructureSpec) -> VarDictionary {
         }
     }
     result
+}
+
+/// Commit the sanitized population snapshot after a durable save.
+///
+/// Returns `true` when the clone was committed. A seed change (another world
+/// opened during the save) leaves the live runtime untouched.
+fn commit_saved_population(
+    live: &std::sync::Mutex<Option<CityRuntime>>,
+    population: Option<&CityRuntime>,
+) -> bool {
+    let Some(population) = population else {
+        return false;
+    };
+    let mut guard = live.lock().unwrap_or_else(|error| error.into_inner());
+    if guard
+        .as_ref()
+        .is_none_or(|current| current.seed == population.seed)
+    {
+        *guard = Some(population.clone());
+        true
+    } else {
+        false
+    }
 }
 
 /// Drop staffing entries that no longer point at a completed workplace and
@@ -15095,6 +15107,35 @@ mod tests {
             &ConstructionStore::new(4, 1_000_000),
         );
         assert!(runtime.staffing.is_empty());
+    }
+
+    #[test]
+    fn commit_saved_population_replaces_matching_seed() {
+        let mut stale = CityRuntime::new(2026);
+        stale.staffing.insert(99, 5);
+        let live = std::sync::Mutex::new(Some(stale.clone()));
+        let mut sanitized = CityRuntime::new(2026);
+        sanitize_staffing(
+            &mut sanitized,
+            &PlacementStore::new(2026),
+            &ConstructionStore::new(4, 1_000_000),
+        );
+        assert!(commit_saved_population(&live, Some(&sanitized)));
+        let committed = live.lock().expect("live").clone().expect("population");
+        assert_eq!(committed, sanitized);
+        assert_ne!(committed, stale);
+        assert!(committed.staffing.is_empty());
+    }
+
+    #[test]
+    fn commit_saved_population_keeps_a_different_seed() {
+        let mut live_runtime = CityRuntime::new(777);
+        live_runtime.staffing.insert(42, 1);
+        let live = std::sync::Mutex::new(Some(live_runtime.clone()));
+        let sanitized = CityRuntime::new(2026);
+        assert!(!commit_saved_population(&live, Some(&sanitized)));
+        let unchanged = live.lock().expect("live").clone().expect("population");
+        assert_eq!(unchanged, live_runtime);
     }
 
     #[test]
