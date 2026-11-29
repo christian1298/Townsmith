@@ -42,6 +42,7 @@ All methods are main-thread only.
 | Method | Returns | Purpose |
 |---|---|---|
 | `terrain_edit_height(seed, x, z, height)` | `Dictionary` | Record one cell; `ok`, `chunk_x`, `chunk_z`, `local_x`, `local_z`, `height`, `edits` |
+| `terrain_chunk_cells(chunk_x, chunk_z)` | `Dictionary` | Read-only chunk geometry and recorded local edits; `ok`, `cells`, `last`, `cell_count`, `chunk_size_m`, `edits` |
 | `terrain_delta_count()` | `int` | Number of edits |
 | `terrain_delta_checksum()` | `String` | Stable delta checksum, hex |
 | `terrain_deltas_seed()` | `int` | Owning seed, or `-1` when empty |
