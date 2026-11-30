@@ -229,6 +229,8 @@ These support D-038 (Proposed, 2026-11-25) and [[79 - Voxel Edit Sync]].
 | **Q-121** | Does the settlement tax compose multiplicatively with the D-030 district multiplier (option A, per-location cap 8.0), or additively (option C)? | **Recommendation:** option A: `min(8.0, m_i × (1 + s_i/100))` per location, then the existing weighted mean. It preserves the district signal and treats a settlement as a surcharge; option C is the balance alternative. | High |
 | **Q-122** | When is settlement tax collected, and how are mid-day rate changes and dormant catch-up attributed? | **Recommendation:** once per economy day keyed by the persisted `days_elapsed` watermark; rate changes apply next tick; paused time collects nothing; dormant catch-up uses the stored rate per simulated day. | High |
 
+**Answered 2026-11-30:** Q-119 Option A (exact-revision optimistic concurrency); Q-120 Option A (300-tick lease, release on disconnect, Admin force-release, no silent reclaim); Q-121 Option A (multiplicative per-location surcharge, cap 8.0); Q-122 Option A (once per economy day via `days_elapsed`, paused collects nothing, dormant uses stored rate).
+
 ## Journal and rollback questions
 
 These support D-040 (Proposed, 2026-11-25) and [[82 - Journal and Rollback]]. The journal is not implemented; the existing audit ring and 300-tick resume window are unchanged.
@@ -249,7 +251,7 @@ These support D-040 (Proposed, 2026-11-25) and [[82 - Journal and Rollback]]. Th
 
 **Current assumption:** hash-only default; 100,000 entries and 7 in-game days, whichever is reached first; snapshot every 1,000 accepted entries, on clean shutdown, and before a rollback; payload capture is an Admin opt-in with a bounded total budget.
 **Recommendation:** ship the hash-only default and measure append/replay cost at 100k entries before widening retention. Never capture chat, personal text, tokens, or credentials, even in payload mode.
-**Status:** Open
+**Status:** Answered (2026-11-30) — Option A.
 
 ### Q-124 — Rollback authorization and quorum
 
@@ -267,7 +269,7 @@ These support D-040 (Proposed, 2026-11-25) and [[82 - Journal and Rollback]]. Th
 
 **Current assumption:** single Admin on a local/self-hosted server, always with the dry-run preview and explicit apply; when more than one player is online, a second Admin or operator confirmation is recommended.
 **Recommendation:** keep rollback Admin-only and two-step; require a second confirmation for a multi-player server, not a player vote. Record the authorization mode in the journal and audit entry.
-**Status:** Open
+**Status:** Answered (2026-11-30) — Option A.
 
 ## Remote transport and authentication questions
 
@@ -289,7 +291,7 @@ These support D-041 (Proposed, 2026-11-25) and [[83 - Remote Transport and Authe
 
 **Current assumption:** local account file first; Steam is the first later provider behind the same `AccountProvider` abstraction; no OAuth at launch.
 **Recommendation:** ship the local provider and keep provider selection a config choice. Add Steam after the transport contract is stable; do not make it the only way to join. A first authenticated join may create the account link, but account creation stays operator-controlled in v1.
-**Status:** Open
+**Status:** Answered (2026-11-30) — Option A.
 
 ### Q-126 — Token lifetime, renewal, and TLS termination
 
@@ -308,7 +310,7 @@ These support D-041 (Proposed, 2026-11-25) and [[83 - Remote Transport and Authe
 
 **Current assumption:** rustls in-process; 24 h absolute expiry; rotate on every resume; a stale generation revokes the family; failure codes `auth.expired` and `resume.revoked`. Proxy termination is opt-in only.
 **Recommendation:** keep TLS in-process by default and enforce server-side expiry with no client-clock input. Measure reconnect friction before lengthening the token; do not add a refresh-token family until a real deployment needs it. If a proxy is supported, require an explicit trusted-proxy address and document that channel binding is disabled in that mode.
-**Status:** Open
+**Status:** Answered (2026-11-30) — Option A.
 
 ### Q-127 — Multiple active content packs and namespace merging
 
@@ -325,7 +327,7 @@ These support D-041 (Proposed, 2026-11-25) and [[83 - Remote Transport and Authe
 
 **Current assumption:** v1 keeps one D-034 content pack and an explicit registry of additional mods/packs; duplicate IDs/namespaces across entries are rejected.
 **Recommendation:** keep the one-pack rule until a real mixed-server use case appears; then write a new ADR for ordered multi-pack identity rather than loosening D-034 silently.
-**Status:** Open
+**Status:** Answered (2026-11-30) — Option A.
 
 ### Q-128 — Registry distribution and trust
 
@@ -343,7 +345,7 @@ These support D-041 (Proposed, 2026-11-25) and [[83 - Remote Transport and Authe
 
 **Current assumption:** v1 is an operator-supplied local manifest with exact checksums; no signatures, URLs, or auto-download.
 **Recommendation:** start local and exact; add signatures only when public servers or third-party registries exist. Never let a client supply the registry.
-**Status:** Open
+**Status:** Answered (2026-11-30) — Option A.
 
 ## Construction questions
 
