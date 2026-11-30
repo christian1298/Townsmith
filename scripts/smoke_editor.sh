@@ -100,3 +100,18 @@ if [[ "$STATUS" != "ok" ]]; then
 	echo "Undo smoke contract mismatch: $LINE" >&2
 	exit 1
 fi
+
+set +e
+OUTPUT="$(timeout 60s "$GODOT_BIN" --headless --path "$ROOT/godot" res://editor.tscn -- --a11y-smoke 2>&1)"
+GODOT_STATUS=$?
+set -e
+printf '%s\n' "$OUTPUT"
+if [[ $GODOT_STATUS -ne 0 ]]; then
+	echo "Editor a11y smoke failed: Godot exited with status $GODOT_STATUS" >&2
+	exit 1
+fi
+LINE="$(grep "BLUEPRINT_EDITOR_A11Y " <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$LINE" =~ ^BLUEPRINT_EDITOR_A11Y\ status=ok\ checks=[0-9]+$ ]]; then
+	echo "Editor a11y smoke contract mismatch: ${LINE:-<none>}" >&2
+	exit 1
+fi

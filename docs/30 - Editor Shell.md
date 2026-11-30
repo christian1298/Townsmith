@@ -164,3 +164,8 @@ CI runs the script in the Godot headless smoke job after `smoke_volume.sh`.
 3. Multi-material mesh surfaces from the content registry so the palette is visible.
 4. Deferred editor tools: ghost preview, brushes, paint/pick, selection/transform, prop rotation/undo.
 5. Phase 2 build-anywhere placement on streamed terrain.
+
+
+### Screen-reader semantics
+
+The blueprint editor exposes `accessibility_name`/bounded descriptions for the title, palette, stats, status, language, help, blueprint-name field, save/load, and room panel/text. Palette and room text are polite; failures are assertive. `accessibility_snapshot()` mirrors the model, and `--a11y-smoke` prints `BLUEPRINT_EDITOR_A11Y status=ok checks=57`.

@@ -13,6 +13,7 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --editor-smoke
 ##   godot --headless --path godot res://editor.tscn -- --blueprint-smoke
 ##   godot --headless --path godot res://editor.tscn -- --locale-smoke
+##   godot --headless --path godot res://editor.tscn -- --a11y-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
@@ -76,8 +77,21 @@ const FLOOR_BAND_M := 3.0
 const ROOM_PANEL_WIDTH := 500.0
 const MAX_HISTORY := 500
 
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
+## named enum constants). Failures are assertive so a rejection interrupts;
+## selection, palette, room, and language changes are polite.
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_ASSERTIVE := 2
+
+## Screen-reader descriptions are bounded so a long status, room list, or help
+## block cannot flood an assistive-technology announcement.
+const MAX_A11Y_DESCRIPTION := 200
+
 var _core
 var _i18n
+var _ui_root: Control
+var _status_is_error := false
 var _volume_origin := VOLUME_ORIGIN
 var _volume_voxels := VOLUME_VOXELS
 var _volume_bounds := VOLUME_BOUNDS_M
@@ -163,6 +177,11 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_layout_smoke")
+		return
+	if _is_a11y_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_a11y_smoke")
 		return
 
 	_build_shell()
@@ -298,14 +317,14 @@ func _remove_under_crosshair() -> void:
 		return
 	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
 	if not bool(hit.get("hit", false)):
-		_status("base.editor.status.no_voxel_in_reach")
+		_status_error("base.editor.status.no_voxel_in_reach")
 		return
 	if bool(hit.get("pad", false)):
-		_status("base.editor.status.pad_not_editable")
+		_status_error("base.editor.status.pad_not_editable")
 		return
 	var cell: Vector3i = hit["cell"]
 	if not _set_voxel_with_history(cell, 0):
-		_status("base.editor.status.remove_rejected", [cell])
+		_status_error("base.editor.status.remove_rejected", [cell])
 		return
 	_on_edit_applied(_i18n.t("base.editor.status.removed", [
 		_material_name(int(hit.get("material", 0))), cell]))
@@ -315,20 +334,20 @@ func _place_under_crosshair() -> void:
 		return
 	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
 	if not bool(hit.get("hit", false)):
-		_status("base.editor.status.no_surface_in_reach")
+		_status_error("base.editor.status.no_surface_in_reach")
 		return
 	if not bool(hit.get("has_place", false)):
-		_status("base.editor.status.no_empty_cell")
+		_status_error("base.editor.status.no_empty_cell")
 		return
 	var cell: Vector3i = hit["place"]
 	if not _cell_in_bounds(cell):
-		_status("base.editor.status.outside_volume")
+		_status_error("base.editor.status.outside_volume")
 		return
 	if int(_core.editor_get_voxel(cell.x, cell.y, cell.z)) != 0:
-		_status("base.editor.status.cell_occupied")
+		_status_error("base.editor.status.cell_occupied")
 		return
 	if not _set_voxel_with_history(cell, _active_material):
-		_status("base.editor.status.place_rejected", [cell])
+		_status_error("base.editor.status.place_rejected", [cell])
 		return
 	_on_edit_applied(_i18n.t("base.editor.status.placed", [
 		_material_name(_active_material), cell]))
@@ -338,11 +357,11 @@ func _place_prop_under_crosshair() -> void:
 		return
 	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
 	if not bool(hit.get("hit", false)) or not bool(hit.get("has_place", false)):
-		_status("base.editor.status.no_prop_cell")
+		_status_error("base.editor.status.no_prop_cell")
 		return
 	var cell: Vector3i = hit["place"]
 	if not _core.editor_place_prop(_active_prop, cell.x, cell.y, cell.z, 0.0):
-		_status("base.editor.status.prop_place_rejected", [cell])
+		_status_error("base.editor.status.prop_place_rejected", [cell])
 		return
 	_add_prop_node(_active_prop, cell)
 	if _room_overlay_on:
@@ -354,11 +373,11 @@ func _remove_prop_under_crosshair() -> void:
 		return
 	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
 	if not bool(hit.get("hit", false)) or not bool(hit.get("has_place", false)):
-		_status("base.editor.status.no_prop_cell_in_reach")
+		_status_error("base.editor.status.no_prop_cell_in_reach")
 		return
 	var cell: Vector3i = hit["place"]
 	if not _core.editor_remove_prop_at(cell.x, cell.y, cell.z):
-		_status("base.editor.status.no_prop_at", [cell])
+		_status_error("base.editor.status.no_prop_at", [cell])
 		return
 	var key := _prop_key(cell)
 	var node: Node = _prop_nodes.get(key)
@@ -464,7 +483,7 @@ func _undo_last() -> void:
 	for change in batch:
 		if not _core.editor_set_voxel(change["x"], change["y"], change["z"], change["old"]):
 			_history.append(batch)
-			_status("base.editor.status.undo_failed", [
+			_status_error("base.editor.status.undo_failed", [
 				Vector3i(change["x"], change["y"], change["z"])])
 			return
 	_redo.append(batch)
@@ -478,7 +497,7 @@ func _redo_last() -> void:
 	for change in batch:
 		if not _core.editor_set_voxel(change["x"], change["y"], change["z"], change["new"]):
 			_redo.append(batch)
-			_status("base.editor.status.redo_failed", [
+			_status_error("base.editor.status.redo_failed", [
 				Vector3i(change["x"], change["y"], change["z"])])
 			return
 	_history.append(batch)
@@ -532,7 +551,7 @@ func _rebuild_room_overlay() -> void:
 		_room_overlay = null
 		_room_overlay_on = false
 		_set_room_panel_visible(false)
-		_status("base.editor.status.room_overlay_failed", [
+		_status_error("base.editor.status.room_overlay_failed", [
 			str(stats.get("error", _i18n.t("base.editor.generic.unknown_error")))])
 		return
 	_room_stats_cache = stats
@@ -730,6 +749,7 @@ func _set_room_panel_text(text: String) -> void:
 	_room_panel_plain = text
 	if _room_panel_label != null:
 		_room_panel_label.text = text
+	_refresh_accessibility()
 
 func _format_room_line(room: Dictionary, index: int) -> String:
 	var marker := ">" if index == _selected_room else " "
@@ -864,6 +884,7 @@ func _build_ui() -> void:
 	ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(ui)
+	_ui_root = ui
 
 	var crosshair := Control.new()
 	crosshair.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -1007,7 +1028,7 @@ func _cycle_structure() -> void:
 	var selected: Dictionary = _core.editor_set_structure(STRUCTURES[next_index])
 	if not bool(selected.get("ok", false)):
 		var error := str(selected.get("error", _i18n.t("base.editor.generic.unknown_error")))
-		_status("base.editor.status.structure_failed", [error])
+		_status_error("base.editor.status.structure_failed", [error])
 		return
 	_update_palette_label()
 	_refresh_stats_label()
@@ -1069,15 +1090,192 @@ func _format_stats(stats: Dictionary) -> String:
 		_num(float(stats.get("material_cost", 0.0)))])
 
 func _set_status(text: String) -> void:
+	_set_status_with_flag(text, false)
+
+## Status line with an explicit error flag. `_status_error` sets it, every
+## other status call clears it, so the live region is assertive only while the
+## visible line describes a failure.
+func _set_status_with_flag(text: String, is_error: bool) -> void:
+	_status_is_error = is_error
 	if _status_label != null:
 		_status_label.text = text
+	_refresh_accessibility()
 
-func _status(key: String, params = []) -> void:
-	_set_status(_i18n.t(key, params))
+func _status(key: String, params = [], is_error: bool = false) -> void:
+	_set_status_with_flag(_i18n.t(key, params), is_error)
+
+## Failure status: rejected edit, failed save/load, failed structure change.
+## These are announced assertively; selections stay polite.
+func _status_error(key: String, params = []) -> void:
+	_status(key, params, true)
 
 func _num(value: float) -> String:
 	var text := "%.1f" % value
 	return text.replace(".", ",") if _i18n.locale() == "de" else text
+
+# --- Screen-reader semantics ----------------------------------------------
+#
+# Names are short, stable English labels; descriptions reuse the localized
+# text the sighted player already sees, so the editor needs no new i18n keys.
+# A missing or stale name is therefore a bug in this block, not a translation
+# gap, and the `--a11y-smoke` contract pins it.
+
+## One deterministic snapshot entry. Mirrors the district overview and policy
+## editor shapes so the same smoke assertions and tooling apply.
+func _a11y_entry(control: Control, role: String) -> Dictionary:
+	if control == null:
+		return {
+			"name": "",
+			"description": "",
+			"role": role,
+			"class": "",
+			"live": "off",
+			"visible": false,
+			"focus_mode": "none",
+			"reachable": false,
+		}
+	var live := "off"
+	if control.accessibility_live == A11Y_LIVE_POLITE:
+		live = "polite"
+	elif control.accessibility_live == A11Y_LIVE_ASSERTIVE:
+		live = "assertive"
+	var focus_mode := "none"
+	if control.focus_mode == Control.FOCUS_ALL:
+		focus_mode = "all"
+	elif control.focus_mode == Control.FOCUS_CLICK:
+		focus_mode = "click"
+	return {
+		"name": control.accessibility_name,
+		"description": control.accessibility_description,
+		"role": role,
+		"class": control.get_class(),
+		"live": live,
+		"visible": control.visible,
+		"focus_mode": focus_mode,
+		"reachable": (
+			control.is_inside_tree()
+			and control.visible
+			and control.focus_mode == Control.FOCUS_ALL
+		),
+	}
+
+## Deterministic read-only snapshot: every labelled editor control, live-region
+## modes, and labelled/unlabelled counts for the headless smoke.
+func accessibility_snapshot() -> Dictionary:
+	var entries := {
+		"title": _a11y_entry(_ui_root, "heading"),
+		"palette": _a11y_entry(_palette_label, "list"),
+		"stats": _a11y_entry(_stats_label, "status"),
+		"status": _a11y_entry(_status_label, "status"),
+		"language": _a11y_entry(_language_label, "status"),
+		"help": _a11y_entry(_help_label, "label"),
+		"blueprint_name": _a11y_entry(_blueprint_name, "text_field"),
+		"save": _a11y_entry(_save_button, "button"),
+		"load": _a11y_entry(_load_button, "button"),
+		"room_panel": _a11y_entry(_room_panel, "group"),
+		"room_text": _a11y_entry(_room_panel_label, "text"),
+	}
+	var unlabelled: Array = []
+	var longest := 0
+	var live := {}
+	for key in entries:
+		var entry: Dictionary = entries[key]
+		var name := str(entry["name"]).strip_edges()
+		var description := str(entry["description"]).strip_edges()
+		if name.is_empty() or description.is_empty():
+			unlabelled.append(key)
+		longest = maxi(longest, str(entry["description"]).length())
+		live[key] = entry["live"]
+	return {
+		"entries": entries,
+		"live": live,
+		"counts": {
+			"labelled": entries.size() - unlabelled.size(),
+			"unlabelled": unlabelled,
+			"max_description": longest,
+			"bound": MAX_A11Y_DESCRIPTION,
+		},
+	}
+
+## Copy the visible text into the semantic layer and set each live mode.
+##
+## The palette and room views announce their own changes; the status line is
+## assertive only while `_status_is_error` is set, so a rejection interrupts
+## but a material or room selection does not. Safe before the UI exists (the
+## room overlay smoke builds only the panel).
+func _refresh_accessibility() -> void:
+	if _ui_root != null:
+		_ui_root.accessibility_name = "Voxel editor"
+		_ui_root.accessibility_description = _bounded(
+			"%s · first-person voxel blueprint editor" % _i18n.t("base.editor.window.title"))
+	if _palette_label != null:
+		_palette_label.accessibility_name = "Materials and props"
+		_palette_label.accessibility_description = _bounded(_palette_label.text)
+		_palette_label.accessibility_live = A11Y_LIVE_POLITE
+	if _stats_label != null:
+		_stats_label.accessibility_name = "Volume stats"
+		_stats_label.accessibility_description = _bounded(_stats_label.text)
+	if _status_label != null:
+		_status_label.accessibility_name = "Editor status"
+		_status_label.accessibility_description = _bounded(_status_label.text)
+		_status_label.accessibility_live = (
+			A11Y_LIVE_ASSERTIVE if _status_is_error else A11Y_LIVE_POLITE
+		)
+	if _language_label != null:
+		_language_label.accessibility_name = "Language"
+		_language_label.accessibility_description = _bounded(_language_label.text)
+		_language_label.accessibility_live = A11Y_LIVE_POLITE
+	if _help_label != null:
+		_help_label.accessibility_name = "Controls"
+		_help_label.accessibility_description = _bounded(_help_label.text)
+	if _blueprint_name != null:
+		_blueprint_name.accessibility_name = "Blueprint name"
+		_blueprint_name.accessibility_description = _field_description(
+			_blueprint_name.text, _i18n.t("base.editor.blueprint.name_tooltip"))
+	if _save_button != null:
+		_save_button.accessibility_name = "Save blueprint"
+		_save_button.accessibility_description = _bounded(
+			_i18n.t("base.editor.blueprint.save_tooltip"))
+	if _load_button != null:
+		_load_button.accessibility_name = "Load blueprint"
+		_load_button.accessibility_description = _bounded(
+			_i18n.t("base.editor.blueprint.load_tooltip"))
+	if _room_panel != null:
+		_room_panel.accessibility_name = "Room stats"
+		_room_panel.accessibility_description = _bounded(_room_panel_plain)
+		_room_panel.accessibility_live = A11Y_LIVE_POLITE
+	if _room_panel_label != null:
+		_room_panel_label.accessibility_name = "Room list and details"
+		_room_panel_label.accessibility_description = _bounded(_room_panel_plain)
+		_room_panel_label.accessibility_live = A11Y_LIVE_POLITE
+
+## `value · hint`, or just the hint when the field is empty.
+func _field_description(value: String, hint: String) -> String:
+	var trimmed := value.strip_edges()
+	if trimmed.is_empty():
+		return _bounded(hint)
+	return _bounded("%s · %s" % [trimmed, hint])
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
+		return trimmed
+	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+
+## True when no snapshot name or description leaked a localization placeholder
+## (`!key!`) or a raw dotted key.
+func _a11y_no_leak(snapshot: Dictionary) -> bool:
+	var entries: Dictionary = snapshot["entries"]
+	for key in entries:
+		var entry: Dictionary = entries[key]
+		for field in ["name", "description"]:
+			var text := str(entry[field])
+			var open := text.find("!")
+			if open >= 0 and text.find("!", open + 1) > open:
+				return false
+			if text.contains("base.editor."):
+				return false
+	return true
 
 func _apply_locale(update_status: bool = true) -> void:
 	if get_window() != null:
@@ -1117,6 +1315,7 @@ func _apply_locale(update_status: bool = true) -> void:
 		_rebuild_room_overlay()
 	elif _room_panel != null and _room_panel.visible:
 		_refresh_room_panel()
+	_refresh_accessibility()
 	if update_status:
 		_status("base.editor.status.language", [_i18n.locale_name()])
 
@@ -1191,14 +1390,14 @@ func _restore_mouse_after_dialog() -> void:
 func _save_blueprint(path: String) -> bool:
 	var name := _blueprint_name.text.strip_edges()
 	if name.is_empty():
-		_status("base.editor.status.blueprint_name_empty")
+		_status_error("base.editor.status.blueprint_name_empty")
 		return false
 	var id := "local:%s" % _slug(name)
 	var result: Dictionary = _core.editor_save_blueprint(
 		ProjectSettings.globalize_path(path), id, name)
 	if not bool(result.get("ok", false)):
 		var error := str(result.get("error", _i18n.t("base.editor.generic.unknown_error")))
-		_status("base.editor.status.save_failed", [error])
+		_status_error("base.editor.status.save_failed", [error])
 		push_error("Blueprint save failed: %s" % error)
 		return false
 	_status("base.editor.status.saved", [name, _short_hash(str(result.get("hash", "")))])
@@ -1214,7 +1413,7 @@ func _load_blueprint(path: String) -> bool:
 	var result: Dictionary = _core.editor_load_blueprint(ProjectSettings.globalize_path(path))
 	if not bool(result.get("ok", false)):
 		var error := str(result.get("error", _i18n.t("base.editor.generic.unknown_error")))
-		_status("base.editor.status.load_failed", [error])
+		_status_error("base.editor.status.load_failed", [error])
 		push_error("Blueprint load failed: %s" % error)
 		return false
 	var bounds: PackedFloat32Array = result.get("bounds", PackedFloat32Array())
@@ -1669,6 +1868,150 @@ func _run_layout_smoke() -> void:
 		locale_status["en"], locale_status["de"], checks, status])
 	get_tree().quit(0 if status == "ok" else 1)
 
+## Screen-reader contract.
+##
+## Builds the real editor UI headlessly, then asserts that every control a
+## player needs named exposes a non-empty English name and a bounded localized
+## description, that failures are assertive while selection/palette/room stay
+## polite, and that EN/DE switching moves the descriptions without leaking i18n
+## keys. Prints `BLUEPRINT_EDITOR_A11Y status=ok checks=N`.
+func _run_a11y_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var stats := {
+		"ok": true,
+		"rooms": [{
+			"id": "room_0", "type": "bedroom", "floor": 1,
+			"area_m2": 20.2, "volume_m3": 60.5, "beds": 1, "desks": 1,
+			"doors": 4, "windows": 8,
+			"bounds_m": PackedFloat32Array([0.0, 0.0, 4.0, 4.0]),
+			"center_m": PackedFloat32Array([2.0, 4.5, 2.0]),
+		}],
+		"resident_capacity": 2,
+		"job_slots": 2,
+		"class": "upper",
+		"solid_voxels": 64224,
+		"material_cost": 38028.8,
+		"materials": {"material:1": 35296, "material:2": 9600},
+	}
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	_status("base.editor.status.material_selected", [1, _material_name(1)])
+	_refresh_room_panel(stats)
+	_set_room_panel_visible(true)
+	await get_tree().process_frame
+
+	var snap := accessibility_snapshot()
+	var entries: Dictionary = snap["entries"]
+	var required := [
+		"title", "palette", "stats", "status", "language", "help",
+		"blueprint_name", "save", "load", "room_panel", "room_text",
+	]
+	for key in required:
+		checks += 1
+		if status == "ok" and not entries.has(key):
+			status = "missing_" + str(key)
+	for key in required:
+		var entry: Dictionary = entries.get(key, {})
+		checks += 1
+		if status == "ok" and str(entry.get("name", "")).strip_edges().is_empty():
+			status = "name_" + str(key)
+		checks += 1
+		if status == "ok" and str(entry.get("description", "")).strip_edges().is_empty():
+			status = "description_" + str(key)
+
+	checks += 1
+	if status == "ok" and str(snap["live"]["status"]) != "polite":
+		status = "live_status_polite"
+	checks += 1
+	if status == "ok" and str(snap["live"]["palette"]) != "polite":
+		status = "live_palette"
+	checks += 1
+	if status == "ok" and str(snap["live"]["room_panel"]) != "polite":
+		status = "live_room_panel"
+	checks += 1
+	if status == "ok" and str(snap["live"]["language"]) != "polite":
+		status = "live_language"
+	checks += 1
+	if status == "ok" and not _a11y_no_leak(snap):
+		status = "leak"
+	checks += 1
+	if status == "ok" and int((snap["counts"] as Dictionary)["max_description"]) > MAX_A11Y_DESCRIPTION:
+		status = "bound"
+	checks += 1
+	if status == "ok" and int((snap["counts"] as Dictionary)["labelled"]) != required.size():
+		status = "labelled"
+	checks += 1
+	if status == "ok" and not str(entries["title"]["name"]).contains("Voxel editor"):
+		status = "title_name"
+	checks += 1
+	if status == "ok" and not str(entries["title"]["description"]).contains("Voxel Editor"):
+		status = "title_text"
+	checks += 1
+	if status == "ok" and not str(entries["palette"]["description"]).contains("Materials"):
+		status = "palette_text"
+	checks += 1
+	if status == "ok" and not str(entries["status"]["description"]).contains("Material 1"):
+		status = "status_text"
+	checks += 1
+	if status == "ok" and not str(entries["blueprint_name"]["description"]).contains(
+			_blueprint_name.text):
+		status = "blueprint_text"
+	checks += 1
+	if status == "ok" and not str(entries["save"]["description"]).contains("Save the current volume"):
+		status = "save_text"
+	checks += 1
+	if status == "ok" and not str(entries["load"]["description"]).contains(".tsbp"):
+		status = "load_text"
+	checks += 1
+	if status == "ok" and not str(entries["room_text"]["description"]).contains("bedroom"):
+		status = "room_text"
+	checks += 1
+	if status == "ok" and not str(entries["help"]["description"]).contains("WASD"):
+		status = "help_text"
+
+	# A failure is assertive, a success returns the same region to polite.
+	_status_error("base.editor.status.save_failed", ["disk full"])
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and str(snap["live"]["status"]) != "assertive":
+		status = "live_error"
+	checks += 1
+	if status == "ok" and not str(snap["entries"]["status"]["description"]).contains("disk full"):
+		status = "error_text"
+	_status("base.editor.status.saved", ["River House", "blake3:abc"])
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and str(snap["live"]["status"]) != "polite":
+		status = "live_restore"
+	checks += 1
+	if status == "ok" and not _a11y_no_leak(snap):
+		status = "leak_restore"
+
+	# Descriptions follow the active locale; names stay stable English.
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and not str(snap["entries"]["title"]["description"]).contains("Voxel-Editor"):
+		status = "de_title"
+	checks += 1
+	if status == "ok" and not str(snap["entries"]["palette"]["description"]).contains("Materialien"):
+		status = "de_palette"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	snap = accessibility_snapshot()
+	checks += 1
+	if status == "ok" and _i18n.locale() != "en":
+		status = "locale_en"
+	checks += 1
+	if status == "ok" and not _a11y_no_leak(snap):
+		status = "leak_locale"
+
+	print("BLUEPRINT_EDITOR_A11Y status=%s checks=%d" % [status, checks])
+	get_tree().quit(0 if status == "ok" else 1)
+
 func _is_locale_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--locale-smoke")
 
@@ -1689,6 +2032,9 @@ func _is_acceptance_smoke() -> bool:
 
 func _is_layout_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--layout-smoke")
+
+func _is_a11y_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--a11y-smoke")
 
 ## Headless contract check for undo/redo.
 func _run_undo_smoke() -> void:
