@@ -1624,4 +1624,208 @@ mod tests {
             Err(EconomyError::Invalid("seed is above i64::MAX"))
         ));
     }
+
+    #[test]
+    fn fresh_economy_collects_no_settlement_tax_and_omits_the_fields() {
+        let mut economy = Economy::new(2026);
+        economy
+            .set_settlement_tax_per_day(0.0)
+            .expect("zero is a valid neutral rate");
+        let before = economy.days_elapsed;
+        economy.tick(DAY_SECONDS, 0, 0, 0);
+
+        assert_eq!(economy.collect_settlement_tax(before), 0.0);
+        assert_eq!(economy.settlement_tax_collected(), 0.0);
+        assert_eq!(economy.settlement_tax_pending(), 0.0);
+        assert_eq!(economy.balance, STARTING_BALANCE);
+
+        let json = economy.to_json_pretty().expect("json");
+        for key in [
+            "settlement_tax_per_day",
+            "settlement_tax_collected",
+            "settlement_tax_pending",
+        ] {
+            assert!(
+                !json.contains(key),
+                "{key} must be omitted from a neutral save: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_whole_day_credits_the_daily_settlement_tax_exactly() {
+        let mut economy = Economy::new(2026);
+        economy
+            .set_settlement_tax_per_day(100.0)
+            .expect("valid amount");
+        let before = economy.days_elapsed;
+        economy.tick(DAY_SECONDS, 0, 0, 0);
+
+        assert_eq!(economy.collect_settlement_tax(before), 100.0);
+        assert_eq!(economy.settlement_tax_collected(), 100.0);
+        assert_eq!(economy.settlement_tax_pending(), 0.0);
+        assert_eq!(economy.balance, STARTING_BALANCE + 100.0);
+    }
+
+    #[test]
+    fn fractional_settlement_tax_carries_across_days_without_rounding_drift() {
+        let mut economy = Economy::new(2026);
+        economy
+            .set_settlement_tax_per_day(10.5)
+            .expect("valid amount");
+
+        // 10.5/day promotes 10, then 11 (10.5 + carried 0.5), then 10.
+        let expected_days = [10.0, 11.0, 10.0];
+        let mut credited = 0.0;
+        for expected in expected_days {
+            let before = economy.days_elapsed;
+            economy.tick(DAY_SECONDS, 0, 0, 0);
+            let day = economy.collect_settlement_tax(before);
+            assert!((day - expected).abs() < 1e-9, "day credited {day}");
+            credited += day;
+        }
+
+        assert!((credited - 31.0).abs() < 1e-9);
+        assert_eq!(economy.settlement_tax_collected(), 31.0);
+        assert!((economy.settlement_tax_pending() - 0.5).abs() < 1e-9);
+        assert!((economy.balance - (STARTING_BALANCE + 31.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_mid_day_rate_change_splits_the_day() {
+        let mut economy = Economy::new(2026);
+        let half_day = DAY_SECONDS / 2.0;
+        economy
+            .set_settlement_tax_per_day(12.0)
+            .expect("valid amount");
+
+        let before = economy.days_elapsed;
+        economy.tick(half_day, 0, 0, 0);
+        assert_eq!(economy.collect_settlement_tax(before), 0.0);
+        assert!((economy.settlement_tax_pending() - 6.0).abs() < 1e-9);
+
+        // The second half of the same game day is priced at the new rate.
+        let before = economy.days_elapsed;
+        economy
+            .set_settlement_tax_per_day(24.0)
+            .expect("valid amount");
+        economy.tick(half_day, 0, 0, 0);
+
+        assert_eq!(economy.collect_settlement_tax(before), 18.0);
+        assert_eq!(economy.settlement_tax_collected(), 18.0);
+        assert_eq!(economy.settlement_tax_pending(), 0.0);
+        assert_eq!(economy.balance, STARTING_BALANCE + 18.0);
+    }
+
+    #[test]
+    fn a_paused_watermark_collects_nothing_and_keeps_pending() {
+        let mut economy = Economy::new(2026);
+        economy
+            .set_settlement_tax_per_day(10.0)
+            .expect("valid amount");
+        economy.tick(DAY_SECONDS / 2.0, 0, 0, 0);
+
+        // The half-day tick accrues 5, but no day boundary is crossed yet.
+        assert_eq!(economy.collect_settlement_tax(0.0), 0.0);
+        assert!((economy.settlement_tax_pending() - 5.0).abs() < 1e-9);
+
+        // Re-collecting at the same watermark is a no-op, not double accrual.
+        let before = economy.days_elapsed;
+        let pending = economy.settlement_tax_pending();
+        let balance = economy.balance;
+        let collected = economy.settlement_tax_collected();
+        assert_eq!(economy.collect_settlement_tax(before), 0.0);
+        assert_eq!(economy.settlement_tax_pending(), pending);
+        assert_eq!(economy.balance, balance);
+        assert_eq!(economy.settlement_tax_collected(), collected);
+    }
+
+    #[test]
+    fn dormant_catch_up_applies_the_stored_rate_for_every_day() {
+        let mut economy = Economy::new(2026);
+        economy
+            .set_settlement_tax_per_day(2.5)
+            .expect("valid amount");
+
+        // Thirty simulated days pass with no collection, as in a dormant city.
+        for _ in 0..30 {
+            economy.tick(DAY_SECONDS, 0, 0, 0);
+        }
+        assert_eq!(economy.settlement_tax_collected(), 0.0);
+
+        assert_eq!(economy.collect_settlement_tax(0.0), 75.0);
+        assert_eq!(economy.settlement_tax_collected(), 75.0);
+        assert_eq!(economy.settlement_tax_pending(), 0.0);
+        assert_eq!(economy.balance, STARTING_BALANCE + 75.0);
+    }
+
+    #[test]
+    fn legacy_settlement_tax_json_round_trips_byte_identically() {
+        // A pre-accrual economy save: no settlement-tax keys at all.
+        const LEGACY: &str = r#"{
+  "format_version": 1,
+  "seed": 2026,
+  "balance": 100000.0,
+  "tax_per_resident_per_day": 8.0,
+  "business_tax_per_job_per_day": 4.0,
+  "upkeep_per_building_per_day": 5.0,
+  "construction_spent": 0.0,
+  "days_elapsed": 0.0,
+  "bankrupt": false,
+  "loans": []
+}"#;
+
+        let decoded = Economy::from_json(LEGACY).expect("legacy decode");
+        assert_eq!(decoded.settlement_tax_per_day(), 0.0);
+        assert_eq!(decoded.settlement_tax_collected(), 0.0);
+        assert_eq!(decoded.settlement_tax_pending(), 0.0);
+
+        // Neutral fields are omitted again, so the save is byte-identical and
+        // the checksum pin does not move.
+        assert_eq!(decoded.to_json_pretty().expect("json"), LEGACY);
+        assert_eq!(decoded.checksum(), 17_489_713_273_232_412_102);
+        assert_eq!(decoded.checksum(), Economy::new(2026).checksum());
+    }
+
+    #[test]
+    fn negative_or_non_finite_settlement_tax_fields_are_rejected() {
+        // The setter rejects bad caller input and leaves the ledger untouched.
+        for amount in [-0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut economy = Economy::new(2026);
+            assert!(economy.set_settlement_tax_per_day(amount).is_err());
+            assert_eq!(economy.settlement_tax_per_day(), 0.0);
+        }
+
+        // A corrupt loaded save is rejected by `validate`.
+        let mut economy = Economy::new(2026);
+        economy.settlement_tax_per_day = SettlementTaxSurcharge(-1.0);
+        assert!(matches!(
+            economy.validate(),
+            Err(EconomyError::Invalid("settlement tax per day"))
+        ));
+
+        let mut economy = Economy::new(2026);
+        economy.settlement_tax_collected = SettlementTaxSurcharge(f64::NAN);
+        assert!(matches!(
+            economy.validate(),
+            Err(EconomyError::Invalid("settlement tax collected"))
+        ));
+
+        let mut economy = Economy::new(2026);
+        economy.settlement_tax_pending = SettlementTaxSurcharge(f64::INFINITY);
+        assert!(matches!(
+            economy.validate(),
+            Err(EconomyError::Invalid("settlement tax pending"))
+        ));
+
+        // The same rejection applies through the parsing entry point.
+        let mut value: serde_json::Value =
+            serde_json::from_str(&Economy::new(2026).to_json_pretty().expect("json"))
+                .expect("value");
+        value["settlement_tax_per_day"] = serde_json::json!(-1.0);
+        assert!(matches!(
+            Economy::from_json(&value.to_string()),
+            Err(EconomyError::Invalid("settlement tax per day"))
+        ));
+    }
 }
