@@ -113,6 +113,7 @@ The preview revalidates at the new height, so a cut/fill that creates an illegal
 - a terrain edit at the fixture cell raises 41 m → 42 m;
 - the edit count is 1 and the streamer has a dirty chunk;
 - a border edit marks the adjacent chunk too, and a simulated in-flight first build is invalidated by load;
+- the chunk geometry is read from `terrain_chunk_cells(0, 0)`: the streamer's `chunk_cell_count()` must equal the bridge `cells`, `last` must be `cells - 1`, and the border probes use the bridge `last` (no literal 255/256); a mismatch fails with `status=chunk_cells_mismatch`;
 - the placement foundation follows the edited height;
 - the smoke clears in-memory deltas before load, so a passing load proves the edit came from the save;
 - save/load restores the placement, the edit, and the delta checksum;
@@ -126,7 +127,7 @@ WORLD_SCENE rooms=4 preview=ok water=ok rotate=ok edits=ok place=ok roads=ok lot
 
 `smoke_world_placement.sh` remains the bridge-only regression.
 
-`scripts/smoke_terrain_cells.sh` (F-036) is the read-only chunk-local border regression for `terrain_chunk_cells`. It edits `(0,0)` and `(255,255)` in chunk `(0,0)` plus a distant world cell `(519,-253)`, then checks that both origin edits stay local, the four neighbouring chunks are empty, the distant edit maps by floor division to chunk `(2,-1)` local `(7,3)`, and the `TerrainStreamer` agrees with `cells` / `cells - 1`. It runs headless twice and requires identical markers and checksums:
+`scripts/smoke_terrain_cells.sh` (F-036) is the read-only chunk-local border regression for `terrain_chunk_cells`. It edits `(0,0)` and `(255,255)` in chunk `(0,0)` plus a distant world cell `(519,-253)`, then checks that both origin edits stay local, the four neighbouring chunks are empty, the distant edit maps by floor division to chunk `(2,-1)` local `(7,3)`, and the `TerrainStreamer` agrees with `cells` / `cells - 1`. The `world_placement` scene smoke now uses the same bridge values instead of a copied constant: it asserts `cells == TerrainStreamer.chunk_cell_count()` and `last == cells - 1`, and probes the border with the bridge `last`. It runs headless twice and requires identical markers and checksums:
 
 ```text
 TERRAIN_CHUNK_CELLS status=ok near=2 far=1 cells=256 checksum=<8hex>

@@ -5969,13 +5969,20 @@ func _run_scene_smoke() -> void:
 			status = "settlement_failed"
 
 	edit_ok = _edit_target(1) and core.terrain_delta_count() == 1 and absf(core.world_height_at(SEED, FIXTURE_X, FIXTURE_Z) - 42.0) < 0.001 and streamer.dirty_count() > 0
-	var border_touched := _touched_chunks(Vector2i(0, 0), 0, 255)
+	# The bridge is the single source of truth for chunk geometry: the streamer
+	# must agree with `cells`, and the border probes below use the bridge's
+	# `last` instead of a copied 255/256.
+	var chunk_geometry: Dictionary = core.terrain_chunk_cells(0, 0)
+	var chunk_cells := int(chunk_geometry.get("cells", 0))
+	var last_cell := int(chunk_geometry.get("last", -1))
+	chunk_cells_ok = bool(chunk_geometry.get("ok", false))
+	chunk_cells_ok = chunk_cells_ok and chunk_cells > 0 and last_cell == chunk_cells - 1
+	chunk_cells_ok = chunk_cells_ok and chunk_cells == streamer.chunk_cell_count()
+	if not chunk_cells_ok and status == "ok":
+		status = "chunk_cells_mismatch"
+	var border_touched := _touched_chunks(Vector2i(0, 0), 0, last_cell)
 	edit_ok = edit_ok and border_touched.size() == 3 and border_touched.has(Vector2i(-1, 0)) and border_touched.has(Vector2i(0, 1))
-	# The border test must follow the streamer's cell count, not a copied 255.
-	var chunk_cells: int = streamer.chunk_cell_count()
-	var last_cell := chunk_cells - 1
 	var far_corner := _touched_chunks(Vector2i(0, 0), last_cell, last_cell)
-	chunk_cells_ok = chunk_cells == 256
 	chunk_cells_ok = chunk_cells_ok and far_corner.size() == 3
 	chunk_cells_ok = chunk_cells_ok and far_corner.has(Vector2i(1, 0))
 	chunk_cells_ok = chunk_cells_ok and far_corner.has(Vector2i(0, 1))
