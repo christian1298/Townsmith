@@ -2,7 +2,7 @@
 title: Terrain Edits
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-11-30
 tags:
   - townsmith
   - phase-2
@@ -125,6 +125,12 @@ WORLD_SCENE rooms=4 preview=ok water=ok rotate=ok edits=ok place=ok roads=ok lot
 ```
 
 `smoke_world_placement.sh` remains the bridge-only regression.
+
+`scripts/smoke_terrain_cells.sh` (F-036) is the read-only chunk-local border regression for `terrain_chunk_cells`. It edits `(0,0)` and `(255,255)` in chunk `(0,0)` plus a distant world cell `(519,-253)`, then checks that both origin edits stay local, the four neighbouring chunks are empty, the distant edit maps by floor division to chunk `(2,-1)` local `(7,3)`, and the `TerrainStreamer` agrees with `cells` / `cells - 1`. It runs headless twice and requires identical markers and checksums:
+
+```text
+TERRAIN_CHUNK_CELLS status=ok near=2 far=1 cells=256 checksum=<8hex>
+```
 
 ## 7. Limits
 

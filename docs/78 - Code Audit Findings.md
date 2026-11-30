@@ -2,7 +2,7 @@
 title: Code Audit Findings
 project: Townsmith
 status: audit-report
-updated: 2026-11-29
+updated: 2026-11-30
 tags:
   - townsmith
   - audit
@@ -149,7 +149,7 @@ Fix: treat write errors like read errors (`session_ended` → end session, keep 
 > [!success] Fixed 2026-11-23 — see the status table and the smoke markers above.
 
 - **F-035** `godot/world_placement.gd:333-340` — HUD issues ~15 bridge queries per `_advance_construction`, driven at ≥4 Hz plus every count change (the dashboard got a 0.5 s cadence for exactly this reason, comment at 23-27); a >2 s frame stall silently drops accumulated time via `fmod` truncation. Fix: throttle `_update_hud` like `_update_dashboard`; clamp explicitly rather than `fmod`.
-- **F-036** — **Partially fixed.** The shell already derives `_touched_chunks` from `streamer.chunk_cell_count()` (#243), and #546 adds read-only `terrain_chunk_cells(chunk_x, chunk_z)` with authoritative `cells`/`last`/`cell_count` and local edits. Remaining: a near/far border-edit smoke that compares the bridge count with `chunk_cell_count()` and a docs/43 marker.
+- **F-036** — **Fixed.** The shell derives `_touched_chunks` from `streamer.chunk_cell_count()` (#243), and #546 adds read-only `terrain_chunk_cells(chunk_x, chunk_z)` with authoritative `cells`/`last`/`cell_count` and local edits. `scripts/smoke_terrain_cells.sh` (`godot/terrain_chunk_cells_smoke.gd`) now pins near/far border edits in chunk `(0,0)`, an empty four-neighbour ring, floor-division mapping of a distant edit to chunk `(2,-1)` local `(7,3)`, and `cells`/`last` agreement with `chunk_cell_count()`; it runs twice and requires `TERRAIN_CHUNK_CELLS status=ok near=2 far=1 cells=256 checksum=<8hex>`. The marker is recorded in [[43 - Terrain Edits]] §6.
 - **F-037** `godot/benchmark.gd:247` (also `metropolis_gate.gd:327`, `metropolis_voxel_gate.gd:1249`, `slice_benchmark.gd:312`) — `camera.look_at(look)` unguarded for `pos ≈ look` or targets collinear with +Y; a malformed route JSON (position equal to look_at) spams an error every frame. `_load_route` accepts it. Fix: reject/clamp degenerate waypoints.
 - **F-038** `godot/world_placement.gd:3198-3211` — `_return_to_mayor` sets `Input.mouse_mode` without the `DisplayServer.get_name() != "headless"` guard used at every other site (:3192, `editor.gd:1159/1167`); the headless `--scene-smoke` path calls it. Fix: add the guard.
 
