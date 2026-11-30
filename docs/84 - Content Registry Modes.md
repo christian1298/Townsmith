@@ -2,7 +2,7 @@
 title: Content Registry Modes
 project: Townsmith
 status: proposed
-updated: 2026-11-27
+updated: 2026-11-30
 tags:
   - townsmith
   - modding
@@ -23,6 +23,7 @@ Related: [[06 - Modding and Resource Packs]], [[28 - Blueprint Package]], [[42 -
 >
 > - `parse_content_registry_manifest(&str) -> Result<ContentRegistryManifest, ContentRegistryError>` (also `ContentRegistryManifest::parse` / `::validate`).
 > - `ContentRegistryManifest::implicit_ids()`, `::select(&[&str])`, and `::provides(&str)`.
+> - `ContentRegistryManifest::exact_entry(&str)` and `::provides_kind(&str, ContentRegistryKind)` for D-042 kind-aware dependency resolution.
 > - `ContentRegistryManifest { format_version, ids }` and `ContentRegistryEntry { id, kind, namespace, checksum }` with `ContentRegistryKind::{Mod, ResourcePack}`.
 > - `ContentRegistryError::code()` returning the stable `content.invalid_registry`, `content.unsupported_registry_version`, `content.unknown_id`, and `content.kind_mismatch` codes.
 >
@@ -167,6 +168,14 @@ Mapping:
 - Base content is implicit; a package with no `dependencies` is valid in every mode.
 - The existing bridge and server `blueprint.missing_dependency` payload stays; it gains `missing_kinds` and `registry_checksum` in the manifest mode.
 - Placement rejects before metadata/idempotency/policy/age/terrain/overlap/charge/mutation, as it does today.
+
+> [!note] Implemented core lookup (2026-11-30)
+> `crates/core_city/src/content_registry.rs` now implements the kind-aware rule above; no server, bridge, or placement code was changed.
+>
+> - `ContentRegistryManifest::provides_kind(required, kind) -> bool` is true only when an entry of the required kind matches exactly, or when `required` is implicit `base`. A wrong-kind entry, unknown ID, empty token, or ambiguous hand-built duplicate returns `false`, so the check fails closed.
+> - `ContentRegistryManifest::exact_entry(required) -> Result<Option<&ContentRegistryEntry>, ContentRegistryError>` resolves a requirement by exact canonical ID or exact explicit namespace after trimming. Unlike `provides`/`select`, a bare namespace does not resolve a child ID: `mymod` does not resolve `mymod:pack`. Those existing methods keep their shared-namespace behavior unchanged.
+> - `base` has no entry and is neither a mod nor a pack, but it is always present, so it satisfies either requirement kind. This matches the existing `.tsbp` rule that drops a `base` dependency.
+> - `provides_kind` and `exact_entry` do not wire placement. The server/bridge still use the existing kind-agnostic dependency check until the D-042 placement wiring lands.
 
 ## 6. Errors and status
 
