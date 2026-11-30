@@ -72,6 +72,8 @@ fn status(paused: bool) -> ServerMessage {
         chat_seq: 4,
         locks: 0,
         paused,
+        lock_lease_ticks: 300,
+        retain_locks: false,
         checksum: "0123456789abcdef".to_string(),
     }
 }

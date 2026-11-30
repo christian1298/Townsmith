@@ -2840,6 +2840,8 @@ impl ServerWorld {
             chat_seq: self.chat_seq,
             locks: count(self.blueprint_locks.len()),
             paused: self.paused,
+            lock_lease_ticks: self.lock_lease_ticks,
+            retain_locks: self.retain_locks_on_disconnect,
             checksum: self.checksum(),
         })
     }
@@ -6971,6 +6973,8 @@ mod tests {
                 chat_seq,
                 locks,
                 paused,
+                lock_lease_ticks,
+                retain_locks,
                 checksum,
             } => {
                 assert_eq!(tick, 0, "status does not advance the tick");
@@ -6984,6 +6988,8 @@ mod tests {
                 assert_eq!(chat_seq, 0);
                 assert_eq!(locks, 0);
                 assert!(!paused);
+                assert_eq!(lock_lease_ticks, 300, "documented default lease");
+                assert!(!retain_locks, "locks are released on the last disconnect");
                 assert_eq!(checksum, expected_checksum);
             }
             other => panic!("expected server status, got {other:?}"),

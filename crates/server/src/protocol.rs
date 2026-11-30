@@ -929,6 +929,26 @@ pub enum ServerMessage {
         /// decode as paused (`false`).
         #[serde(default)]
         paused: bool,
+        /// Configured advisory blueprint lock lease in ticks.
+        ///
+        /// Read-only operator visibility into the server configuration that
+        /// new locks and refreshes use (default
+        /// [`DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS`]). Server configuration, not
+        /// save data, so it is excluded from the world checksum. Older
+        /// payloads without the field decode with the documented default.
+        ///
+        /// [`DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS`]: crate::world::DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS
+        #[serde(default = "default_lock_lease_ticks")]
+        lock_lease_ticks: u64,
+        /// Whether a disconnect retains the holder's advisory blueprint locks.
+        ///
+        /// Read-only operator visibility into the server configuration
+        /// (default `false`: the last session for a player releases their
+        /// locks). Server configuration, not save data, so it is excluded from
+        /// the world checksum. Older payloads without the field decode as
+        /// `false`.
+        #[serde(default)]
+        retain_locks: bool,
         /// World checksum at `tick`.
         checksum: String,
     },
@@ -1157,6 +1177,14 @@ pub enum ServerMessage {
 /// Default radius used when a peer omits `interest_radius_m` (older payloads).
 fn default_interest_radius() -> f32 {
     DEFAULT_INTEREST_RADIUS_M as f32
+}
+
+/// Serde default for the additive `server_status.lock_lease_ticks` field.
+///
+/// Mirrors [`crate::world::DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS`]; kept local so
+/// this wire type does not depend on the world module.
+fn default_lock_lease_ticks() -> u64 {
+    300
 }
 
 /// Write one length-prefixed frame.
