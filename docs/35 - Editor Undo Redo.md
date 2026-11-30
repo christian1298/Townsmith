@@ -67,3 +67,5 @@ The smoke covers setting from air, undoing to air, redoing the material, removin
 1. Multi-voxel edit transactions and prop undo.
 2. Dirty-chunk remeshing.
 3. Selection/copy/paste/rotate/mirror once those tools land.
+
+- `BLUEPRINT_EDITOR_A11Y status=ok checks=57`
