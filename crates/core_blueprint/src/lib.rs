@@ -21,7 +21,10 @@ pub mod metadata;
 pub mod package;
 
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
-pub use dependencies::{validate as validate_dependencies, DependencyIssue, DependencyReason};
+pub use dependencies::{
+    validate as validate_dependencies, validate_with as validate_dependencies_with,
+    DependencyIssue, DependencyKind, DependencyReason,
+};
 pub use error::BlueprintError;
 pub use format::{decode_voxels, encode_voxels, DecodedVoxels};
 pub use hash::compute_hash;
