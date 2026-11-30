@@ -276,7 +276,10 @@ fn select_content_registry_ids(
 fn plan_content_registry(
     path: &Path,
     requested: Option<&str>,
-) -> Result<(Vec<String>, ContentRegistryReport), ContentRegistryStartupError> {
+) -> Result<
+    (ContentRegistryManifest, Vec<String>, ContentRegistryReport),
+    ContentRegistryStartupError,
+> {
     let manifest = read_content_registry_manifest(path)?;
     let selected = select_content_registry_ids(&manifest, requested)?;
     let checksum = content_registry_checksum(&manifest, &selected);
@@ -285,7 +288,7 @@ fn plan_content_registry(
         selected: selected.len(),
         checksum,
     };
-    Ok((selected, report))
+    Ok((manifest, selected, report))
 }
 
 /// Apply an opt-in D-042 manifest to a served world.
@@ -298,10 +301,13 @@ fn apply_content_registry(
     path: &Path,
     requested: Option<&str>,
 ) -> Result<ContentRegistryReport, ContentRegistryStartupError> {
-    let (selected, report) = plan_content_registry(path, requested)?;
+    let (manifest, selected, report) = plan_content_registry(path, requested)?;
     let ids: Vec<&str> = selected.iter().map(String::as_str).collect();
     world
         .set_active_content_ids(&ids)
+        .map_err(|rejection| ContentRegistryStartupError::new(rejection.code, rejection.message))?;
+    world
+        .set_active_content_registry(manifest)
         .map_err(|rejection| ContentRegistryStartupError::new(rejection.code, rejection.message))?;
     Ok(report)
 }
@@ -322,7 +328,7 @@ fn run_content_registry_check(args: &[String]) -> ! {
         std::process::exit(2);
     };
     match plan_content_registry(Path::new(&raw_path), content_ids_arg(args).as_deref()) {
-        Ok((selected, report)) => {
+        Ok((_manifest, selected, report)) => {
             println!(
                 "SERVER_CONTENT_REGISTRY status=ok path={} ids={} selected={} checksum={}",
                 raw_path, report.manifest_ids, report.selected, report.checksum

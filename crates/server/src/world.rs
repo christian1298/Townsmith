@@ -31,6 +31,7 @@ use core_blueprint::{load_tsbp_with_dependency_issues, BlueprintLibrary, Bluepri
 use core_city::construction::{
     first_construction_payment, settle_first_installment, ConstructionError, ConstructionStore,
 };
+use core_city::content_registry::ContentRegistryManifest;
 use core_city::economy::{Economy, EconomyTick, DAY_SECONDS, STARTING_BALANCE};
 use core_city::placement::{
     normalize_rotation, validate_placement, Placement, PlacementError, PlacementRequest,
@@ -701,6 +702,14 @@ pub struct ServerWorld {
     /// namespace. Sorted and deduplicated by
     /// [`Self::set_active_content_ids`], and excluded from [`Self::checksum`].
     pub active_content_ids: Vec<String>,
+    /// Parsed manifest entries for the active content ids (server
+    /// configuration, not save data).
+    ///
+    /// Populated by [`Self::set_active_content_registry`] after the active ids
+    /// are selected. Entries are validated and filtered to
+    /// [`Self::active_content_ids`]. Excluded from [`Self::checksum`] and from
+    /// [`crate::save::ServerSave`]; [`Self::restore`] starts with `None`.
+    pub active_content_registry: Option<ContentRegistryManifest>,
     /// Per-session interest viewport centre `[x, z]` in metres.
     ///
     /// View state only: excluded from [`Self::checksum`] and not saved.
@@ -804,6 +813,7 @@ impl ServerWorld {
             policies: None,
             content_hash: None,
             active_content_ids: vec!["base".to_string()],
+            active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,
@@ -938,6 +948,37 @@ impl ServerWorld {
         Ok(())
     }
 
+    /// Install the parsed manifest backing [`Self::active_content_ids`].
+    ///
+    /// The manifest is validated first and then filtered to entries whose
+    /// canonical id is active, so the stored registry never describes content
+    /// the server has not selected. An invalid registry rejects with
+    /// `content.invalid_registry` and leaves the previous registry untouched.
+    /// This is process configuration: it is excluded from the save and the
+    /// world checksum, and a restored world starts without one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `content.invalid_registry` for an invalid manifest.
+    pub fn set_active_content_registry(
+        &mut self,
+        manifest: ContentRegistryManifest,
+    ) -> Result<(), Rejection> {
+        manifest.validate().map_err(|error| {
+            Rejection::new(
+                crate::protocol::codes::CONTENT_INVALID_REGISTRY,
+                error.to_string(),
+            )
+        })?;
+        let active: BTreeSet<&str> = self.active_content_ids.iter().map(String::as_str).collect();
+        let mut filtered = manifest;
+        filtered
+            .ids
+            .retain(|entry| active.contains(entry.id.as_str()));
+        self.active_content_registry = Some(filtered);
+        Ok(())
+    }
+
     /// Configure the pre-seeded content-addressed blueprint library.
     ///
     /// The root must be an absolute, existing directory without `.` or `..`
@@ -1049,6 +1090,7 @@ impl ServerWorld {
             policies: None,
             content_hash: None,
             active_content_ids: vec!["base".to_string()],
+            active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,

@@ -260,3 +260,8 @@ Deterministic:
 ## 12. Review trigger
 
 Accept before the first non-loopback server with a non-base registry, before a resource pack is allowed to satisfy a package dependency, or before the registry is distributed outside the operator's machine. Revisit when D-036/D-037 are accepted, when multiple active packs are proposed, or when a registry hot-reload/remote URL is requested.
+
+
+## Selected manifest installed (2026-11-30)
+
+`ServerWorld` now keeps the selected `ContentRegistryManifest` as process configuration, filtered to the active content IDs; it is not saved or checksummed. Placement still uses the existing dependency check until the provider wiring lands.
