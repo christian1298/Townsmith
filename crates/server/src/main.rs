@@ -5,6 +5,7 @@
 //! socket, and `--listen PORT [--sessions N]` serves the authoritative world
 //! with optional persistence. `--once` is shorthand for `--sessions 1`.
 
+use std::fmt::Write as _;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,10 @@ use core_city::content_registry::{
     BASE_CONTENT_ID, MAX_CONTENT_REGISTRY_BYTES,
 };
 use core_sim::{Cohort, CohortSimulation};
+use townsmith_server::auth::accounts::{
+    hash_password, validate_display_name, AccountId, AccountRecord, AccountStore,
+};
+use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::listen::{run_listen, run_save_load_smoke, ListenConfig};
 use townsmith_server::load_smoke;
@@ -370,6 +375,238 @@ fn content_registry_checksum(manifest: &ContentRegistryManifest, selected: &[Str
     format!("{:016x}", fnv1a64(summary.as_bytes()))
 }
 
+/// Environment variable `--account-add` reads when the operator does not pass
+/// `--account-password-env`.
+///
+/// There is deliberately no prompt and no command-line password: a password on
+/// `argv` is visible to every local process. The variable is only read by
+/// provisioning, never by a served session.
+const ACCOUNT_PASSWORD_ENV: &str = "TOWNSMITH_ACCOUNT_PASSWORD";
+
+/// Stable CLI code for `--account-add` without a usable `--accounts PATH`.
+const ACCOUNT_PATH_REQUIRED: &str = "account.path_required";
+
+/// Stable CLI code for a missing/empty provisioning password variable.
+const ACCOUNT_PASSWORD_MISSING: &str = "account.password_missing";
+
+/// Stable CLI code for a malformed account option (`--flag=VALUE`, dangling).
+const ACCOUNT_ARGUMENT_INVALID: &str = "account.argument_invalid";
+
+/// The canonical empty v1 account document.
+///
+/// `--account-add` starts here when the target file does not exist yet, so the
+/// first record and every later one share the same validated format.
+const EMPTY_ACCOUNT_FILE: &str = r#"{"format_version":1,"accounts":[]}"#;
+
+/// One successful `--account-add` provisioning step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountAddReport {
+    account_id: String,
+    display_name: String,
+    accounts: usize,
+    path: PathBuf,
+}
+
+/// Read a space-separated key/value flag from an explicit argument list.
+///
+/// `--flag=VALUE` is rejected instead of ignored: an ignored `--accounts=PATH`
+/// would start a listener with no account store, which is the wrong failure for
+/// a security-config option. A trailing flag is an error too.
+fn key_value_arg(args: &[String], flag: &str) -> Result<Option<String>, String> {
+    let prefixed = format!("{flag}=");
+    for (index, argument) in args.iter().enumerate() {
+        if argument.starts_with(&prefixed) {
+            return Err(format!(
+                "{flag} does not accept `=`, pass `{flag} VALUE` instead of `{argument}`"
+            ));
+        }
+        if argument != flag {
+            continue;
+        }
+        let Some(value) = args.get(index + 1) else {
+            return Err(format!("{flag} requires a value"));
+        };
+        return Ok(Some(value.clone()));
+    }
+    Ok(None)
+}
+
+/// Trim and lowercase a display name.
+///
+/// This is the same key [`AccountStore`] uses for display-name uniqueness, so a
+/// provisioning id and the store's duplicate check agree on what "the same
+/// name" means.
+fn account_name_key(display_name: &str) -> String {
+    display_name.trim().to_lowercase()
+}
+
+/// Derive a stable `local:<32 hex>` id from a display name.
+///
+/// The id is a BLAKE3 digest of a v1 domain tag and the normalized label:
+/// provisioning `Ada` twice resolves to the same identity, so the second call
+/// is a duplicate rather than a second account, and two runs over the same name
+/// produce the same id. The id is not a secret (it appears in audit output and
+/// in the account file); the password hash never feeds it, and no hash is ever
+/// printed.
+fn deterministic_account_id(display_name: &str) -> Result<AccountId, AuthError> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"townsmith.local-account.v1\0");
+    hasher.update(account_name_key(display_name).as_bytes());
+    let digest = hasher.finalize();
+    let mut id = String::with_capacity("local:".len() + 32);
+    id.push_str("local:");
+    for byte in &digest.as_bytes()[..16] {
+        write!(id, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    AccountId::parse(&id)
+}
+
+/// An empty, validated v1 store.
+fn empty_account_store() -> Result<AccountStore, AuthError> {
+    AccountStore::parse(EMPTY_ACCOUNT_FILE)
+}
+
+/// Add one deterministic local account to `path` and write it back at `0600`.
+///
+/// A missing file starts from [`EMPTY_ACCOUNT_FILE`]; an existing file is
+/// loaded and validated first, so a corrupt, insecure, or duplicate record is
+/// never overwritten. A duplicate id or label is
+/// [`townsmith_server::auth::codes::ACCOUNT_DUPLICATE`] and leaves the file
+/// untouched.
+fn provision_account(
+    display_name: &str,
+    password: &str,
+    now_secs: u64,
+    path: &Path,
+) -> Result<AccountAddReport, AuthError> {
+    validate_display_name(display_name)?;
+    let mut store = if path.exists() {
+        AccountStore::load(path)?
+    } else {
+        empty_account_store()?
+    };
+    let record = AccountRecord {
+        account_id: deterministic_account_id(display_name)?,
+        display_name: display_name.trim().to_owned(),
+        argon2id_hash: hash_password(password)?,
+        created_at: now_secs.max(1),
+        disabled: false,
+    };
+    let account_id = record.account_id.to_string();
+    let display_name = record.display_name.clone();
+    store.insert(record)?;
+    store.write(path)?;
+    Ok(AccountAddReport {
+        account_id,
+        display_name,
+        accounts: store.len(),
+        path: path.to_path_buf(),
+    })
+}
+
+/// Server clock in seconds, never zero (a zero `created_at` is rejected).
+fn clock_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |elapsed| elapsed.as_secs().max(1))
+}
+
+/// The stable `--accounts` startup marker.
+fn accounts_marker(accounts: usize) -> String {
+    format!("SERVER_ACCOUNTS accounts={accounts} status=ok")
+}
+
+fn print_accounts_marker(accounts: usize) {
+    println!("{}", accounts_marker(accounts));
+}
+
+fn account_add_error(code: &str, message: &str) -> ! {
+    eprintln!("SERVER_ACCOUNT_ADD status=error code={code} error={message}");
+    std::process::exit(2)
+}
+
+/// `--account-add NAME --accounts PATH`: provision one account, print a
+/// hash-free marker, and exit 0.
+///
+/// This is an operator mode. It never serves, never binds, and never writes a
+/// world save; a failed provisioning attempt exits 2 and leaves the file as it
+/// was.
+fn run_account_add(args: &[String], name: &str) -> ! {
+    let path = match key_value_arg(args, "--accounts") {
+        Ok(Some(path)) => PathBuf::from(path),
+        Ok(None) => account_add_error(
+            ACCOUNT_PATH_REQUIRED,
+            "--account-add requires --accounts PATH",
+        ),
+        Err(message) => account_add_error(ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    let env_name = match key_value_arg(args, "--account-password-env") {
+        Ok(Some(name)) => name,
+        Ok(None) => ACCOUNT_PASSWORD_ENV.to_string(),
+        Err(message) => account_add_error(ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    let password = match std::env::var(&env_name) {
+        Ok(password) if !password.is_empty() => password,
+        _ => account_add_error(
+            ACCOUNT_PASSWORD_MISSING,
+            &format!("set the password environment variable {env_name}; there is no prompt"),
+        ),
+    };
+    match provision_account(name, &password, clock_secs(), &path) {
+        Ok(report) => {
+            // Id, label, and count only: the hash, the password, and the salt
+            // never reach stdout or stderr.
+            println!(
+                "SERVER_ACCOUNT_ADD account_id={} name={} accounts={} status=ok path={}",
+                report.account_id,
+                report.display_name,
+                report.accounts,
+                report.path.display()
+            );
+            std::process::exit(0);
+        }
+        Err(error) => account_add_error(error.code(), error.message()),
+    }
+}
+
+/// `--accounts PATH` without `--listen`: validate the file, print the marker,
+/// and exit 0.
+///
+/// Mirrors `--check-content-registry`: one argument set can be validated in CI
+/// and then reused to serve. It never binds a socket, loads a world, or writes
+/// one.
+fn run_accounts_check(args: &[String]) -> ! {
+    let path = match key_value_arg(args, "--accounts") {
+        Ok(Some(path)) => PathBuf::from(path),
+        Ok(None) => {
+            eprintln!(
+                "SERVER_ACCOUNTS status=error code={ACCOUNT_PATH_REQUIRED} error=--accounts requires a path"
+            );
+            std::process::exit(2);
+        }
+        Err(message) => {
+            eprintln!(
+                "SERVER_ACCOUNTS status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    };
+    match AccountStore::load(&path) {
+        Ok(store) => {
+            print_accounts_marker(store.len());
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!(
+                "SERVER_ACCOUNTS status=error code={} error={}",
+                error.code(),
+                error.message()
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
 fn percentile(samples: &[f64], fraction: f64) -> f64 {
     if samples.is_empty() {
         return 0.0;
@@ -424,8 +661,20 @@ fn print_usage() {
             "  --blueprint-library DIR    Absolute content-addressed .tsbp library\n",
             "  --policies PATH            District policy registry JSON for this seed\n",
             "\n",
+            "Account file (D-041; validated before the listener binds):\n",
+            "  --accounts PATH            Operator account JSON, 0600 on Unix\n",
+            "                             Prints SERVER_ACCOUNTS accounts=N status=ok\n",
+            "                             Without --listen: validate and exit 0\n",
+            "  --account-add NAME         Provision one local account into --accounts,\n",
+            "                             then exit; never serves or prints a hash\n",
+            "  --account-password-env VAR Password variable (default\n",
+            "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
+            "                             An id is derived from the normalized name\n",
+            "\n",
             "--content-registry and --content-ids are independent process configuration;\n",
             "neither is saved, and a loaded world starts from the base-only registry.\n",
+            "The account store is process configuration too: no frame reads it yet, so\n",
+            "there is no protocol change and no client-supplied account.\n",
         )
     );
 }
@@ -436,6 +685,23 @@ fn main() {
     if has_flag("--help") {
         print_usage();
         return;
+    }
+
+    // One parsed argument list for the modes that need explicit values; every
+    // other accessor keeps its existing `std::env::args` read.
+    let args: Vec<String> = std::env::args().collect();
+
+    // Provisioning is an operator mode: it writes the account file and exits
+    // before any smoke, load, or bind runs. It is never a served command.
+    match key_value_arg(&args, "--account-add") {
+        Ok(Some(name)) => run_account_add(&args, &name),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!(
+                "SERVER_ACCOUNT_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
     }
 
     if has_flag("--loopback-smoke") {
@@ -643,13 +909,26 @@ fn main() {
     }
 
     if has_flag("--check-content-registry") {
-        let args: Vec<String> = std::env::args().collect();
         run_content_registry_check(&args);
     }
 
     if let Some(port) = arg_value("--listen") {
-        run_listen_mode(&port);
+        run_listen_mode(&port, &args);
         return;
+    }
+
+    // `--accounts` without `--listen` is a validation mode, like
+    // `--check-content-registry`. It exits before the standalone `--load`
+    // block, so one argument set never loads a world as a side effect.
+    match key_value_arg(&args, "--accounts") {
+        Ok(Some(_)) => run_accounts_check(&args),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!(
+                "SERVER_ACCOUNTS status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
     }
 
     if let Some(path) = arg_value("--load") {
@@ -671,7 +950,7 @@ fn main() {
     run_harness();
 }
 
-fn run_listen_mode(port: &str) {
+fn run_listen_mode(port: &str, args: &[String]) {
     let Ok(port) = port.parse::<u16>() else {
         eprintln!("SERVER_LISTEN status=error error=invalid port `{port}`");
         std::process::exit(1);
@@ -712,14 +991,42 @@ fn run_listen_mode(port: &str) {
 
     // Validate the lease override before any load or bind so a bad value has no
     // side effects and fails closed with a stable code.
-    let args: Vec<String> = std::env::args().collect();
-    let lock_lease = match lock_lease_ticks_arg(&args) {
+    let lock_lease = match lock_lease_ticks_arg(args) {
         Ok(value) => value,
         Err(message) => {
             eprintln!("SERVER_LISTEN status=error code={LOCK_LEASE_INVALID} error={message}");
             std::process::exit(2);
         }
     };
+
+    // D-041 account file: load and validate before any world load or bind, so a
+    // missing, insecure, corrupt, or duplicate file fails closed with a stable
+    // code and no listener. This milestone wires the store into startup only:
+    // the handshake is not wired, so no frame reads it and the protocol v1
+    // shapes are unchanged. A client can never supply an account.
+    let accounts = match key_value_arg(args, "--accounts") {
+        Ok(None) => None,
+        Ok(Some(path)) => match AccountStore::load(Path::new(&path)) {
+            Ok(store) => Some(store),
+            Err(error) => {
+                eprintln!(
+                    "SERVER_ACCOUNTS status=error code={} error={}",
+                    error.code(),
+                    error.message()
+                );
+                std::process::exit(2);
+            }
+        },
+        Err(message) => {
+            eprintln!(
+                "SERVER_ACCOUNTS status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    };
+    if let Some(store) = &accounts {
+        print_accounts_marker(store.len());
+    }
 
     let world = match &load_path {
         Some(path) => match ServerWorld::load_from(path) {
@@ -759,7 +1066,7 @@ fn run_listen_mode(port: &str) {
     world.set_role(role);
     // Apply the CLI retention choice after any load so a loaded world follows
     // the process, not the save: the flag is not persisted.
-    let retain_locks = retain_locks_requested(&args);
+    let retain_locks = retain_locks_requested(args);
     world.set_retain_locks_on_disconnect(retain_locks);
     // The lease override is the same kind of process configuration: applied
     // after any load, never written to `ServerSave`, and absent means the
@@ -780,9 +1087,9 @@ fn run_listen_mode(port: &str) {
     // D-042 is Proposed. `--content-registry` is the opt-in manifest catalog;
     // `--content-ids`, when both are present, is a requested subset of it.
     // `--content-ids` alone keeps the short-form behavior from #386.
-    if let Some(raw_path) = content_registry_arg(&args) {
+    if let Some(raw_path) = content_registry_arg(args) {
         let path = Path::new(&raw_path);
-        match apply_content_registry(&mut world, path, content_ids_arg(&args).as_deref()) {
+        match apply_content_registry(&mut world, path, content_ids_arg(args).as_deref()) {
             Ok(report) => println!(
                 "SERVER_CONTENT_REGISTRY status=ok path={} ids={} selected={} checksum={}",
                 raw_path, report.manifest_ids, report.selected, report.checksum
@@ -795,7 +1102,7 @@ fn run_listen_mode(port: &str) {
                 std::process::exit(2);
             }
         }
-    } else if let Some(raw) = content_ids_arg(&args) {
+    } else if let Some(raw) = content_ids_arg(args) {
         if let Err(error) = apply_content_ids(&mut world, &raw) {
             eprintln!(
                 "SERVER_CONTENT status=error code={} error={}",

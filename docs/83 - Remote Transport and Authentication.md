@@ -309,3 +309,8 @@ Accept D-041 before the first non-loopback listener, account file, or token issu
 ## Implemented modules (2026-11-30)
 
 `crates/server/src/auth/accounts.rs` provides the local operator account file (argon2id, 0600, duplicate-id/name rejection) and `token.rs` provides 32-byte CSPRNG session tokens with BLAKE3 hashes at rest, 24 h absolute expiry, generation rotation, stale-generation family revocation, and injected-clock tests. Listener/TLS wiring remains a follow-up.
+
+
+## Account CLI (2026-11-30)
+
+`--accounts PATH` validates the local account file before bind and prints `SERVER_ACCOUNTS accounts=N status=ok`; `--account-add NAME` provisions a deterministic `local:<hash>` account using `TOWNSMITH_ACCOUNT_PASSWORD` and exits without serving. No TLS or join handshake is wired yet.
