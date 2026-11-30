@@ -139,6 +139,28 @@ pub struct Economy {
     /// Outstanding loans. Older saves load with no debt.
     #[serde(default)]
     pub loans: Vec<Loan>,
+    /// Settlement tax accrued per game day, in cost units.
+    ///
+    /// This is the persisted D-039 surcharge snapshot that a treasury consumer
+    /// stores before a gap, so dormant catch-up applies the stored rate for
+    /// each simulated day instead of repricing the whole gap at the current UI
+    /// rate. Older saves load `0`, and a zero value is omitted from
+    /// serialization, so legacy economy JSON and checksums stay byte-identical.
+    #[serde(default, skip_serializing_if = "settlement_tax_surcharge_is_zero")]
+    settlement_tax_per_day: SettlementTaxSurcharge,
+    /// Cumulative settlement tax credited to the treasury, in cost units.
+    ///
+    /// Revenue only; settlement tax never increases upkeep or expenses. Older
+    /// saves load `0`, and a zero value is omitted from serialization.
+    #[serde(default, skip_serializing_if = "settlement_tax_surcharge_is_zero")]
+    settlement_tax_collected: SettlementTaxSurcharge,
+    /// Settlement tax accrued but not yet credited, in cost units.
+    ///
+    /// Whole units are promoted at a game-day boundary; the fraction carries
+    /// into the next day, so rounding never mints or loses revenue. Older
+    /// saves load `0`, and a zero value is omitted from serialization.
+    #[serde(default, skip_serializing_if = "settlement_tax_surcharge_is_zero")]
+    settlement_tax_pending: SettlementTaxSurcharge,
 }
 
 /// Daily operating upkeep totals for utility and civic service sites.
@@ -336,6 +358,50 @@ pub struct EconomyTick {
     pub bankrupt: bool,
 }
 
+/// A validated, non-negative settlement-tax amount in cost units.
+///
+/// Settlement tax is D-039 revenue only. The treasury stores the resolved
+/// daily amount, the cumulative collected total, and the accrued-but-unpaid
+/// remainder as this type. The type is private to this module: callers use the
+/// `f64` setters and getters on [`Economy`], so an invalid value cannot enter
+/// the ledger through the public API. It serializes as a bare number, and zero
+/// fields are omitted, so legacy saves and checksums do not move.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SettlementTaxSurcharge(f64);
+
+impl SettlementTaxSurcharge {
+    /// No settlement tax.
+    const ZERO: Self = Self(0.0);
+
+    /// Validate a settlement-tax amount.
+    ///
+    /// Negative and non-finite amounts are rejected: settlement tax is revenue
+    /// only, so a corrupt caller cannot turn it into an expense or poison the
+    /// balance with `NaN`.
+    fn new(amount: f64) -> Result<Self, EconomyError> {
+        if !amount.is_finite() || amount < 0.0 {
+            return Err(EconomyError::Invalid("settlement tax amount"));
+        }
+        Ok(Self(amount))
+    }
+
+    /// The stored amount in cost units.
+    const fn amount(self) -> f64 {
+        self.0
+    }
+
+    /// Whether the amount is exactly zero.
+    const fn is_zero(self) -> bool {
+        self.0 == 0.0
+    }
+
+    /// Whether a deserialized amount satisfies the constructor invariant.
+    fn is_valid(self) -> bool {
+        self.0.is_finite() && self.0 >= 0.0
+    }
+}
+
 impl Economy {
     /// Create a new city treasury with the starting balance and default rates.
     #[must_use]
@@ -353,6 +419,9 @@ impl Economy {
             days_elapsed: 0.0,
             bankrupt: false,
             loans: Vec::new(),
+            settlement_tax_per_day: SettlementTaxSurcharge::ZERO,
+            settlement_tax_collected: SettlementTaxSurcharge::ZERO,
+            settlement_tax_pending: SettlementTaxSurcharge::ZERO,
         }
     }
 
@@ -368,6 +437,129 @@ impl Economy {
     pub fn set_infrastructure_upkeep(&mut self, utility: f64, service: f64) {
         self.utility_upkeep_per_site_per_day = clamp_infrastructure_upkeep(utility);
         self.service_upkeep_per_site_per_day = clamp_infrastructure_upkeep(service);
+    }
+
+    /// Set the settlement-tax amount per game day, in cost units.
+    ///
+    /// Settlement tax is D-039 revenue only. The value must be finite and
+    /// non-negative. Unlike [`Self::set_taxes`] this does not clamp, because
+    /// the amount is resolved from a settlement and district composition
+    /// elsewhere and a bad value is a caller bug, not player input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EconomyError::Invalid`] for a negative, `NaN`, or infinite
+    /// amount.
+    pub fn set_settlement_tax_per_day(&mut self, amount: f64) -> Result<(), EconomyError> {
+        self.settlement_tax_per_day = SettlementTaxSurcharge::new(amount)?;
+        Ok(())
+    }
+
+    /// Settlement-tax amount per game day, in cost units.
+    #[must_use]
+    pub fn settlement_tax_per_day(&self) -> f64 {
+        self.settlement_tax_per_day.amount()
+    }
+
+    /// Cumulative settlement tax credited to the treasury, in cost units.
+    #[must_use]
+    pub fn settlement_tax_collected(&self) -> f64 {
+        self.settlement_tax_collected.amount()
+    }
+
+    /// Settlement tax accrued but not yet credited, in cost units.
+    #[must_use]
+    pub fn settlement_tax_pending(&self) -> f64 {
+        self.settlement_tax_pending.amount()
+    }
+
+    /// Accrue and promote settlement tax up to the current [`Self::days_elapsed`].
+    ///
+    /// `before_days` is the `days_elapsed` watermark from before the economy
+    /// tick that just ran. The call:
+    ///
+    /// 1. accrues `settlement_tax_per_day × (days_elapsed − before_days)` into
+    ///    the pending balance at the stored rate, so a mid-day rate change
+    ///    splits the day instead of repricing simulated time;
+    /// 2. if at least one whole game-day boundary was crossed, promotes the
+    ///    integer part of the pending balance into [`Self::balance`] and
+    ///    [`Self::settlement_tax_collected`], carrying the fraction;
+    /// 3. recomputes [`Self::bankrupt`] from the credited balance.
+    ///
+    /// Paused time (`before_days == days_elapsed`), a non-finite or reversed
+    /// watermark, and a zero rate on a clean ledger all return `0.0` and
+    /// change nothing. A zero rate stops new accrual, but tax that accrued
+    /// before the rate was cleared is still promoted at the next day boundary.
+    /// Dormant catch-up applies the persisted rate to every simulated day, so
+    /// a 30-day gap collects 30 stored days in one promotion.
+    ///
+    /// Returns the whole settlement-tax amount credited to the balance. The
+    /// call adds no [`EconomyTick`] field, so the legacy tick payload, save
+    /// JSON, and pinned checksums are unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core_city::{Economy, DAY_SECONDS};
+    ///
+    /// let mut economy = Economy::new(2026);
+    /// economy
+    ///     .set_settlement_tax_per_day(12.5)
+    ///     .expect("valid amount");
+    /// let before = economy.days_elapsed;
+    /// economy.tick(DAY_SECONDS, 0, 0, 0);
+    ///
+    /// // One gameday at 12.5 credits 12; the 0.5 carries.
+    /// assert_eq!(economy.collect_settlement_tax(before), 12.0);
+    /// assert_eq!(economy.settlement_tax_pending(), 0.5);
+    /// ```
+    pub fn collect_settlement_tax(&mut self, before_days: f64) -> f64 {
+        // A stale or corrupt watermark must not collect a guessed amount.
+        if !before_days.is_finite() || before_days < 0.0 || before_days > self.days_elapsed {
+            return 0.0;
+        }
+        let elapsed = self.days_elapsed - before_days;
+        if elapsed <= 0.0 {
+            return 0.0;
+        }
+
+        // Accrual uses the stored rate. A caller that collects after every
+        // tick therefore prices each slice at the rate in force for that
+        // slice, and a rate change is never retroactive.
+        if !self.settlement_tax_per_day.is_zero() {
+            let accrued = self.settlement_tax_per_day.amount() * elapsed;
+            let Ok(pending) =
+                SettlementTaxSurcharge::new(self.settlement_tax_pending.amount() + accrued)
+            else {
+                return 0.0;
+            };
+            self.settlement_tax_pending = pending;
+        }
+
+        // Collection happens once per whole game day, driven by the persisted
+        // `days_elapsed`, not wall time.
+        if self.days_elapsed.floor() <= before_days.floor() {
+            return 0.0;
+        }
+
+        let pending = self.settlement_tax_pending.amount();
+        let whole = pending.floor();
+        if whole <= 0.0 {
+            return 0.0;
+        }
+        let collected = self.settlement_tax_collected.amount() + whole;
+        let balance = self.balance + whole;
+        if !collected.is_finite() || !balance.is_finite() {
+            return 0.0;
+        }
+        let remainder = pending - whole;
+        self.settlement_tax_pending =
+            SettlementTaxSurcharge::new(remainder).expect("remainder is finite and non-negative");
+        self.settlement_tax_collected = SettlementTaxSurcharge::new(collected)
+            .expect("collected total is finite and non-negative");
+        self.balance = balance;
+        self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
+        whole
     }
 
     /// Record construction spending.
@@ -767,6 +959,15 @@ impl Economy {
         if !self.days_elapsed.is_finite() || self.days_elapsed < 0.0 {
             return Err(EconomyError::Invalid("elapsed days"));
         }
+        for (name, value) in [
+            ("settlement tax per day", self.settlement_tax_per_day),
+            ("settlement tax collected", self.settlement_tax_collected),
+            ("settlement tax pending", self.settlement_tax_pending),
+        ] {
+            if !value.is_valid() {
+                return Err(EconomyError::Invalid(name));
+            }
+        }
         if self.bankrupt != (self.balance <= BANKRUPTCY_THRESHOLD) {
             return Err(EconomyError::Invalid("bankruptcy flag"));
         }
@@ -889,6 +1090,10 @@ impl From<serde_json::Error> for EconomyError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
     }
+}
+
+fn settlement_tax_surcharge_is_zero(value: &SettlementTaxSurcharge) -> bool {
+    value.is_zero()
 }
 
 #[cfg(test)]

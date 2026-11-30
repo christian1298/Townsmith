@@ -176,3 +176,8 @@ D-039 stays **Proposed** until these are answered.
 ## Resolver landed (2026-11-30)
 
 `core_city::settlement_tax::resolve_settlement_tax` implements D-039: `owner_at` attribution (nearest centre, lower id on exact tie), per-location `min(8.0, m × (1 + rate/100))`, resident/staff weighting, neutral missing/foreign/unowned/outside sites, and stable `settlement.tax.*` errors. No treasury, server, or bridge consumer is wired yet.
+
+
+## Treasury accrual (2026-11-30)
+
+`Economy` now persists a neutral-by-default daily settlement surcharge and cumulative collected total, with `collect_settlement_tax(before_days)` applying once per whole economy day, promoting mid-day changes the next day, collecting nothing while paused, and using the stored rate for dormant catch-up. Neutral economies keep their legacy JSON/checksum. No bridge/server consumer is wired yet.
