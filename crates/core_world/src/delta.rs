@@ -323,6 +323,23 @@ mod tests {
     }
 
     #[test]
+    fn edits_for_returns_local_cells_in_insertion_order() {
+        let origin = WorldChunkCoord::new(0, 0);
+        let neighbour = WorldChunkCoord::new(1, 0);
+        let mut store = DeltaStore::new();
+        store.set_height(origin, 0, 0, 40).expect("near border");
+        store.set_height(origin, 255, 255, 41).expect("far border");
+        store.set_height(neighbour, 0, 0, 42).expect("neighbour");
+
+        let edits = store.edits_for(origin);
+        assert_eq!(edits.len(), 2);
+        assert_eq!((edits[0].x, edits[0].z, edits[0].height), (0, 0, 40));
+        assert_eq!((edits[1].x, edits[1].z, edits[1].height), (255, 255, 41));
+        assert_eq!(store.edits_for(neighbour).len(), 1);
+        assert!(store.edits_for(WorldChunkCoord::new(-1, 0)).is_empty());
+    }
+
+    #[test]
     fn applies_edits_to_the_matching_chunk() {
         let coord = WorldChunkCoord::new(2, -1);
         let mut store = DeltaStore::new();
