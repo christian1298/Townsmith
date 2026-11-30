@@ -1,6 +1,8 @@
 //! Additive lock-policy fields on `server_status`.
 
-use townsmith_server::protocol::{ClientCommand, ServerMessage, LOOPBACK_SEED, PROTOCOL_VERSION};
+use townsmith_server::protocol::{
+    codes, ClientCommand, ServerMessage, Session, LOOPBACK_SEED, PROTOCOL_VERSION,
+};
 use townsmith_server::world::ServerWorld;
 
 const CONTENT_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -67,4 +69,68 @@ fn status_reflects_the_world_policy_without_moving_the_checksum() {
     let (lease, _, _) = fields(&status(&mut world));
     assert_eq!(lease, 1_200);
     assert_eq!(world.checksum(), before);
+}
+
+#[test]
+fn transport_session_rejects_status_without_moving_tick_or_checksum() {
+    let mut session = Session::new(LOOPBACK_SEED);
+    let hello = ClientCommand::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        content_hash: CONTENT_HASH.to_string(),
+        player_name: "lock-policy-transport".to_string(),
+    };
+    assert!(matches!(
+        session.handle(hello.clone()).as_slice(),
+        [ServerMessage::Welcome { .. }]
+    ));
+
+    let tick = session.tick();
+    let checksum = session.checksum();
+    assert_eq!(tick, 0, "hello does not advance the transport tick");
+
+    match session.handle(ClientCommand::ServerStatus).as_slice() {
+        [ServerMessage::Reject { code, .. }] => assert_eq!(code, codes::STATUS_UNAVAILABLE),
+        other => panic!("expected a status.unavailable reject, got {other:?}"),
+    }
+    assert_eq!(
+        session.tick(),
+        tick,
+        "a rejected status must not advance the tick"
+    );
+    assert_eq!(
+        session.checksum(),
+        checksum,
+        "a rejected status must not move the checksum"
+    );
+
+    // A twin session that never asks for status ends in the same transport
+    // state: the additive lock-policy fields live on the authoritative
+    // `server_status` reply, not in transport tick/checksum bookkeeping.
+    let mut twin = Session::new(LOOPBACK_SEED);
+    assert!(matches!(
+        twin.handle(hello).as_slice(),
+        [ServerMessage::Welcome { .. }]
+    ));
+    assert_eq!(twin.tick(), session.tick());
+    assert_eq!(twin.checksum(), session.checksum());
+
+    // The ordinary tick/checksum path is not wedged by the rejection: one
+    // accepted command advances the tick exactly once and moves the checksum.
+    match session
+        .handle(ClientCommand::SetTax {
+            resident_rate: 10,
+            business_rate: 10,
+        })
+        .as_slice()
+    {
+        [ServerMessage::Snapshot {
+            tick: snapshot_tick,
+            ..
+        }] => {
+            assert_eq!(*snapshot_tick, tick + 1);
+        }
+        other => panic!("expected one snapshot, got {other:?}"),
+    }
+    assert_eq!(session.tick(), tick + 1);
+    assert_ne!(session.checksum(), checksum);
 }
