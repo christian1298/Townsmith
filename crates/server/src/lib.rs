@@ -7,6 +7,7 @@
 
 #[cfg(test)]
 mod chat_faults;
+pub mod auth;
 pub mod chat_smoke;
 pub mod listen;
 pub mod load_smoke;

@@ -304,3 +304,8 @@ The two unfiled items will take the next Q IDs if they remain open when D-041 is
 ## 13. Review trigger
 
 Accept D-041 before the first non-loopback listener, account file, or token issuer lands. Revisit when Q-125/Q-126 are answered, when a TLS-terminating proxy or shared ban list is proposed, when the protocol version changes, or when a deployment needs restart-persistent resume. If the contract cannot be implemented without changing a frozen v1 frame, stop and write a protocol-version ADR instead of extending this proposal.
+
+
+## Implemented modules (2026-11-30)
+
+`crates/server/src/auth/accounts.rs` provides the local operator account file (argon2id, 0600, duplicate-id/name rejection) and `token.rs` provides 32-byte CSPRNG session tokens with BLAKE3 hashes at rest, 24 h absolute expiry, generation rotation, stale-generation family revocation, and injected-clock tests. Listener/TLS wiring remains a follow-up.
