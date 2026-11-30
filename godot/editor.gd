@@ -88,6 +88,33 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## block cannot flood an assistive-technology announcement.
 const MAX_A11Y_DESCRIPTION := 200
 
+## Deterministic gamepad navigation. Up/Down move the active palette material
+## in id order (the same selection the number keys and the palette print),
+## Left/Right walk a linear focus ring across the palette, stats, blueprint
+## name, Save, Load, and the read-only room panel, Accept activates the focused
+## control through the same handler the mouse and keyboard already use, and
+## Cancel releases pad focus. Nothing here adds a bridge command or a mutation
+## of its own.
+const GAMEPAD_ACTIONS := [
+	"ui_up",
+	"ui_down",
+	"ui_left",
+	"ui_right",
+	"ui_accept",
+	"ui_cancel",
+]
+const STICK_DEADZONE := 0.5
+## Linear focus ring in visual order. `palette` owns material selection; the
+## rest are the HUD labels and the blueprint bar controls.
+const GAMEPAD_FOCUS_RING := [
+	"palette",
+	"stats",
+	"name",
+	"save",
+	"load",
+	"room_panel",
+]
+
 var _core
 var _i18n
 var _ui_root: Control
@@ -124,6 +151,15 @@ var _prop_nodes: Dictionary = {}
 var _active_prop := -1
 var _history: Array[Array] = []
 var _redo: Array[Array] = []
+
+## Whether the last handled navigation came from a gamepad action. Cancel
+## clears it; every other handled action sets it.
+var _gamepad_active := false
+## Last accepted gamepad action name. Diagnostic only.
+var _last_action := ""
+## Logical gamepad focus target: one `GAMEPAD_FOCUS_RING` entry.
+var _gamepad_focus := "palette"
+var _stick_held := false
 
 func _ready() -> void:
 	_i18n = EditorI18n.new()
@@ -183,6 +219,11 @@ func _ready() -> void:
 		_apply_locale(false)
 		call_deferred("_run_a11y_smoke")
 		return
+	if _is_gamepad_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_gamepad_smoke")
+		return
 
 	_build_shell()
 	_build_ui()
@@ -198,6 +239,152 @@ func _process(_delta: float) -> void:
 	if Time.get_ticks_msec() < _remesh_due_msec:
 		return
 	_rebuild_volume_mesh()
+
+# --- Gamepad navigation ----------------------------------------------------
+
+## Apply one named gamepad action and return the resulting snapshot. Unknown
+## actions are ignored and leave the last action unchanged. This is the
+## synthetic entry point used by the headless smoke; live joypad events call the
+## same dispatch from `_unhandled_input`.
+func gamepad_action(action: String) -> Dictionary:
+	_dispatch_gamepad(action)
+	return gamepad_snapshot()
+
+
+func gamepad_snapshot() -> Dictionary:
+	return {
+		"active": _gamepad_active,
+		"last_action": _last_action,
+		"focus": _gamepad_focus,
+		"material": _active_material,
+		"prop": _active_prop,
+		"name_focus": _blueprint_name != null and _blueprint_name.has_focus(),
+	}
+
+
+func _dispatch_gamepad(action: String) -> bool:
+	if not GAMEPAD_ACTIONS.has(action):
+		return false
+	var handled := false
+	match action:
+		"ui_up":
+			handled = _gamepad_step(-1)
+		"ui_down":
+			handled = _gamepad_step(1)
+		"ui_left":
+			handled = _gamepad_focus_move(-1)
+		"ui_right":
+			handled = _gamepad_focus_move(1)
+		"ui_accept":
+			handled = _gamepad_accept()
+		"ui_cancel":
+			handled = _gamepad_cancel()
+	if not handled:
+		return false
+	_gamepad_active = action != "ui_cancel"
+	_last_action = action
+	return true
+
+
+## Up/Down own the palette material, matching the number keys. Stepping past
+## either end wraps; moving focus back to the palette keeps the two in sync.
+## Choosing a material also clears the prop brush, exactly as `_select_material`
+## does for the keyboard and mouse.
+func _gamepad_step(step: int) -> bool:
+	var index := 0
+	for i in MATERIALS.size():
+		if int(MATERIALS[i]["id"]) == _active_material:
+			index = i
+			break
+	index = posmod(index + step, MATERIALS.size())
+	_gamepad_focus = "palette"
+	_select_material(int(MATERIALS[index]["id"]))
+	return true
+
+
+## Left/Right walk the linear focus ring, wrapping at both ends.
+func _gamepad_focus_move(direction: int) -> bool:
+	var index := GAMEPAD_FOCUS_RING.find(_gamepad_focus)
+	if index < 0:
+		index = 0
+	_gamepad_focus = GAMEPAD_FOCUS_RING[
+		posmod(index + direction, GAMEPAD_FOCUS_RING.size())
+	]
+	return true
+
+
+## Accept activates the focused control. The palette re-applies the selected
+## material; buttons open their existing dialogs; the name field takes keyboard
+## focus; the room panel refreshes its read-only snapshot. The stats label is
+## informational, so Accept on it is deliberately unhandled.
+func _gamepad_accept() -> bool:
+	match _gamepad_focus:
+		"palette":
+			_select_material(_active_material)
+			return true
+		"name":
+			if _blueprint_name == null:
+				return false
+			_blueprint_name.grab_focus()
+			return true
+		"save":
+			_open_save_dialog()
+			return true
+		"load":
+			_open_load_dialog()
+			return true
+		"room_panel":
+			_refresh_room_panel()
+			return true
+	return false
+
+
+## Cancel releases the gamepad focus; material selection, volume state, and the
+## read-only room snapshot stay exactly as they were.
+func _gamepad_cancel() -> bool:
+	_gamepad_focus = "palette"
+	return true
+
+
+## Process one live joypad event. Keys keep their native bindings; this only
+## consumes pad buttons and the left stick.
+func _gamepad_action_for_event(event: InputEvent) -> String:
+	if event is InputEventJoypadButton:
+		var button := event as InputEventJoypadButton
+		if not button.pressed:
+			return ""
+		for action in GAMEPAD_ACTIONS:
+			if InputMap.event_is_action(button, action):
+				return action
+		match button.button_index:
+			JOY_BUTTON_A:
+				return "ui_accept"
+			JOY_BUTTON_B:
+				return "ui_cancel"
+			JOY_BUTTON_DPAD_UP:
+				return "ui_up"
+			JOY_BUTTON_DPAD_DOWN:
+				return "ui_down"
+			JOY_BUTTON_DPAD_LEFT:
+				return "ui_left"
+			JOY_BUTTON_DPAD_RIGHT:
+				return "ui_right"
+		return ""
+	if event is InputEventJoypadMotion:
+		var motion := event as InputEventJoypadMotion
+		if motion.axis != JOY_AXIS_LEFT_X and motion.axis != JOY_AXIS_LEFT_Y:
+			return ""
+		if absf(motion.axis_value) < STICK_DEADZONE:
+			_stick_held = false
+			return ""
+		if _stick_held:
+			return ""
+		_stick_held = true
+		if motion.axis == JOY_AXIS_LEFT_X:
+			return "ui_right" if motion.axis_value > 0.0 else "ui_left"
+		return "ui_down" if motion.axis_value > 0.0 else "ui_up"
+	return ""
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -263,6 +450,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_place_prop_under_crosshair()
 			else:
 				_place_under_crosshair()
+
+	var gamepad_action_name := _gamepad_action_for_event(event)
+	if not gamepad_action_name.is_empty() and _dispatch_gamepad(gamepad_action_name):
+		get_viewport().set_input_as_handled()
 
 ## Cast from the crosshair to the first solid voxel.
 ##
@@ -2011,6 +2202,145 @@ func _run_a11y_smoke() -> void:
 
 	print("BLUEPRINT_EDITOR_A11Y status=%s checks=%d" % [status, checks])
 	get_tree().quit(0 if status == "ok" else 1)
+
+## Gamepad contract.
+##
+## Builds the real editor UI headlessly and walks the pad: Up/Down step the
+## palette material in id order with wrap and clear the prop brush, Left/Right
+## walk the six-entry focus ring with wrap, Accept re-applies the palette,
+## focuses the name field, and refreshes the read-only room panel, an unknown
+## action is ignored, and Cancel releases pad focus. The volume, mutation
+## history, and room snapshot stay untouched, so this block only moves focus and
+## palette selection. Prints `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=N`.
+func _run_gamepad_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var stats_before: Dictionary = _core.editor_volume_stats()
+
+	checks += 1
+	if status == "ok" and GAMEPAD_FOCUS_RING.size() != 6:
+		status = "ring"
+
+	# The prop brush must not survive a palette step; Up/Down behave exactly
+	# like the number keys through `_select_material`.
+	_select_material(1)
+	_select_prop(int(PROPS[0]["kind"]))
+	var pad: Dictionary = gamepad_action("ui_down")
+	checks += 1
+	if int(pad["material"]) != 2 or str(pad["focus"]) != "palette" \
+			or not bool(pad["active"]) or int(pad["prop"]) != -1:
+		status = "down"
+	pad = gamepad_action("ui_down")
+	checks += 1
+	if status == "ok" and int(pad["material"]) != 3:
+		status = "down_again"
+	pad = gamepad_action("ui_up")
+	checks += 1
+	if status == "ok" and int(pad["material"]) != 2:
+		status = "up"
+	_select_material(5)
+	pad = gamepad_action("ui_down")
+	checks += 1
+	if status == "ok" and int(pad["material"]) != 1:
+		status = "wrap_down"
+	pad = gamepad_action("ui_up")
+	checks += 1
+	if status == "ok" and int(pad["material"]) != 5:
+		status = "wrap_up"
+
+	# Right walks palette → stats → name → save → load → room panel; one more
+	# wraps back to the palette, and Left wraps the other way.
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "stats":
+		status = "focus_stats"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "name":
+		status = "focus_name"
+	pad = gamepad_action("ui_accept")
+	checks += 1
+	if status == "ok" and (
+		str(pad["focus"]) != "name"
+		or not bool(pad["name_focus"])
+		or str(pad["last_action"]) != "ui_accept"
+	):
+		status = "accept_name"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "save":
+		status = "focus_save"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "load":
+		status = "focus_load"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "room_panel":
+		status = "focus_room"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "palette":
+		status = "right_wrap"
+	pad = gamepad_action("ui_left")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "room_panel":
+		status = "left_wrap"
+
+	# Accept on the read-only room panel only refreshes its snapshot.
+	pad = gamepad_action("ui_accept")
+	checks += 1
+	if status == "ok" and (
+		str(pad["focus"]) != "room_panel"
+		or str(pad["last_action"]) != "ui_accept"
+		or _room_panel_plain.is_empty()
+	):
+		status = "accept_room"
+
+	# Unknown actions are ignored and keep the previous action name.
+	pad = gamepad_action("ui_unknown")
+	checks += 1
+	if status == "ok" and (
+		str(pad["focus"]) != "room_panel"
+		or str(pad["last_action"]) != "ui_accept"
+	):
+		status = "unknown"
+
+	pad = gamepad_action("ui_cancel")
+	checks += 1
+	if status == "ok" and (
+		str(pad["focus"]) != "palette"
+		or bool(pad["active"])
+		or str(pad["last_action"]) != "ui_cancel"
+	):
+		status = "cancel"
+
+	checks += 1
+	if status == "ok" and int(pad["material"]) != 5:
+		status = "cancel_material"
+	checks += 1
+	if status == "ok" and (
+		str(pad["last_action"]) != "ui_cancel" or _gamepad_focus != "palette"
+	):
+		status = "cancel_focus"
+
+	# The walk is selection/focus only: volume stats are byte-identical.
+	var stats_after: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and (
+		int(stats_after.get("solid_voxels", -1)) != int(stats_before.get("solid_voxels", -2))
+		or int(stats_after.get("last_mesh_quads", -1)) != int(stats_before.get("last_mesh_quads", -2))
+		or _history.size() != 0
+		or _redo.size() != 0
+	):
+		status = "volume"
+
+	print("BLUEPRINT_EDITOR_GAMEPAD status=%s checks=%d" % [status, checks])
+	get_tree().quit(0 if status == "ok" else 1)
+
+func _is_gamepad_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--gamepad-smoke")
 
 func _is_locale_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--locale-smoke")

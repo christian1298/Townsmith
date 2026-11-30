@@ -69,3 +69,5 @@ The smoke covers setting from air, undoing to air, redoing the material, removin
 3. Selection/copy/paste/rotate/mirror once those tools land.
 
 - `BLUEPRINT_EDITOR_A11Y status=ok checks=57`
+
+- `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20`

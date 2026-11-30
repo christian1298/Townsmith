@@ -169,3 +169,8 @@ CI runs the script in the Godot headless smoke job after `smoke_volume.sh`.
 ### Screen-reader semantics
 
 The blueprint editor exposes `accessibility_name`/bounded descriptions for the title, palette, stats, status, language, help, blueprint-name field, save/load, and room panel/text. Palette and room text are polite; failures are assertive. `accessibility_snapshot()` mirrors the model, and `--a11y-smoke` prints `BLUEPRINT_EDITOR_A11Y status=ok checks=57`.
+
+
+### Gamepad navigation
+
+Up/Down steps the palette material with wrap; Left/Right moves focus across palette, stats, blueprint name, Save, Load, and room panel; Accept activates the focused control; Cancel releases pad focus. No new bridge command. The smoke requires `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20`.
