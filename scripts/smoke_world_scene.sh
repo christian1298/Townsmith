@@ -130,3 +130,8 @@ if [[ "$CAP_LINE" != *"status=ok"* || "$CAP_LINE" != *"rows=8"* || "$CAP_LINE" !
 	echo "World scene smoke member cap contract mismatch: $CAP_LINE" >&2
 	exit 1
 fi
+A11Y_LINE="$(grep "DASHBOARD_SETTLEMENT_A11Y " <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$A11Y_LINE" =~ ^DASHBOARD_SETTLEMENT_A11Y\ status=ok\ checks=[0-9]+$ ]]; then
+	echo "World scene smoke settlement a11y contract mismatch: ${A11Y_LINE:-<none>}" >&2
+	exit 1
+fi
