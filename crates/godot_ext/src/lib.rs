@@ -2368,27 +2368,16 @@ impl TownsmithCore {
             Err(error) => return error,
         };
         let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(store) = world.as_ref() {
-            if store.seed != seed {
-                return placement_simple_error(
-                    "seed_mismatch",
-                    "the world belongs to a different seed",
-                );
-            }
-        }
         let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(store) = roads.as_ref() {
-            if store.seed != seed {
-                return placement_simple_error(
-                    "seed_mismatch",
-                    "the road store belongs to a different seed",
-                );
-            }
-        }
         let empty_roads = RoadStore::new(seed);
         let road_store = roads.as_ref().unwrap_or(&empty_roads);
         let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some((code, message)) = lot_seed_error(lots.as_ref(), seed) {
+        if let Err((code, message)) = lot_preview_result(
+            world.as_ref().map(|store| store.seed),
+            roads.as_ref().map(|store| store.seed),
+            lots.as_ref(),
+            seed,
+        ) {
             return placement_simple_error(code, message);
         }
         let lot_store = lots
@@ -2422,34 +2411,18 @@ impl TownsmithCore {
             Err(error) => return error,
         };
         let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(store) = world.as_ref() {
-            if store.seed != seed {
-                return placement_simple_error(
-                    "seed_mismatch",
-                    "the world belongs to a different seed",
-                );
-            }
-        }
         let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(store) = roads.as_ref() {
-            if store.seed != seed {
-                return placement_simple_error(
-                    "seed_mismatch",
-                    "the road store belongs to a different seed",
-                );
-            }
-        }
         let empty_roads = RoadStore::new(seed);
         let road_store = roads.as_ref().unwrap_or(&empty_roads);
         let created_world = world.is_none();
         let mut lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(store) = lots.as_ref() {
-            if store.seed != seed {
-                return placement_simple_error(
-                    "seed_mismatch",
-                    "the lot store belongs to a different seed",
-                );
-            }
+        if let Err((code, message)) = lot_preview_result(
+            world.as_ref().map(|store| store.seed),
+            roads.as_ref().map(|store| store.seed),
+            lots.as_ref(),
+            seed,
+        ) {
+            return placement_simple_error(code, message);
         }
         let created_lots = lots.is_none();
         let result = {
@@ -9490,6 +9463,28 @@ fn lot_seed_error(store: Option<&LotStore>, seed: u64) -> Option<(&'static str, 
     }
 }
 
+/// Preview-level seed guard shared by `lot_validate` and `lot_add`.
+///
+/// Checks the world, then the road store, then the lot store so a preview
+/// reports the same first failure as a mutation, without touching any store.
+fn lot_preview_result(
+    world_seed: Option<u64>,
+    road_seed: Option<u64>,
+    lots: Option<&LotStore>,
+    seed: u64,
+) -> Result<(), (&'static str, &'static str)> {
+    if world_seed.is_some_and(|value| value != seed) {
+        return Err(("seed_mismatch", "the world belongs to a different seed"));
+    }
+    if road_seed.is_some_and(|value| value != seed) {
+        return Err((
+            "seed_mismatch",
+            "the road store belongs to a different seed",
+        ));
+    }
+    lot_seed_error(lots, seed).map_or(Ok(()), Err)
+}
+
 fn acceptance_house_editor_state() -> EditorState {
     let mut state = EditorState::new(room_demo::acceptance_house());
     let dims = state.volume.config().voxels();
@@ -14103,6 +14098,74 @@ mod tests {
             lot_seed_error(Some(&store), 2027),
             Some(("seed_mismatch", "the lot store belongs to a different seed",))
         );
+    }
+
+    #[test]
+    fn lot_preview_result_orders_world_road_and_lot_seed_guards() {
+        let store = LotStore::new(2026);
+        assert_eq!(lot_preview_result(None, None, None, 2026), Ok(()));
+        assert_eq!(
+            lot_preview_result(Some(2027), Some(2027), Some(&store), 2026),
+            Err(("seed_mismatch", "the world belongs to a different seed"))
+        );
+        assert_eq!(
+            lot_preview_result(None, Some(2027), Some(&store), 2026),
+            Err((
+                "seed_mismatch",
+                "the road store belongs to a different seed",
+            ))
+        );
+        assert_eq!(
+            lot_preview_result(None, None, Some(&store), 2027),
+            Err(("seed_mismatch", "the lot store belongs to a different seed"))
+        );
+    }
+
+    #[test]
+    fn lot_preview_result_accepts_every_matching_seed() {
+        let store = LotStore::new(2026);
+        assert_eq!(
+            lot_preview_result(Some(2026), Some(2026), Some(&store), 2026),
+            Ok(())
+        );
+        assert_eq!(lot_preview_result(Some(2026), None, None, 2026), Ok(()));
+        assert_eq!(lot_preview_result(None, Some(2026), None, 2026), Ok(()));
+    }
+
+    #[test]
+    fn lot_preview_result_does_not_mutate_a_foreign_lot_store() {
+        let mut roads = RoadStore::new(2026);
+        roads
+            .add(
+                &RoadRequest {
+                    start: [180, 125],
+                    end: [200, 125],
+                    width_m: 8,
+                },
+                |_, _| 40,
+            )
+            .expect("road");
+        let mut store = LotStore::new(2026);
+        store
+            .add(
+                &LotRequest {
+                    bounds: [182, 128, 198, 144],
+                    zone: Zone::Residential,
+                },
+                |_, _| 40,
+                &roads,
+            )
+            .expect("lot");
+        let before = store.clone();
+        assert_eq!(
+            lot_preview_result(None, None, Some(&store), 2027),
+            Err(("seed_mismatch", "the lot store belongs to a different seed"))
+        );
+        assert_eq!(store, before);
+        assert_eq!(store.seed, 2026);
+        assert_eq!(store.next_id, before.next_id);
+        assert_eq!(store.lots.len(), before.lots.len());
+        assert_eq!(store.checksum(), before.checksum());
     }
 
     #[test]
