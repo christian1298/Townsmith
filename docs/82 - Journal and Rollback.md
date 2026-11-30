@@ -2,7 +2,7 @@
 title: Journal and Rollback
 project: Townsmith
 status: proposed
-updated: 2026-11-27
+updated: 2026-11-30
 tags:
   - townsmith
   - multiplayer
@@ -318,3 +318,12 @@ Accept D-040 before the first journal write, the first protocol replay field, or
 ## Implemented runtime (2026-11-30)
 
 `crates/server/src/journal.rs` adds a standalone crash-safe runtime over the pure journal model: length-prefixed hash-only records, append+fsync, truncated-tail prefix recovery, snapshot fallback, idempotent replay, 100k / 7-day retention, snapshot every 1,000 accepted entries, and atomic compaction. Listener, protocol, and rollback wiring remain follow-ups.
+
+`crates/server/src/journal_cli.rs` adds the unwired operator surface for that runtime:
+
+- `open_or_create(dir, seed, content_identity)` opens `world.journal` in a `--journal-dir` path, creating the directory and journal with a deterministic header when absent: derived journal id, epoch 1, `first_tick` 0, `created_at` 0, and the supplied seed and content identity.
+- The stable markers `SERVER_JOURNAL status=ok entries=N next_seq=N` and `SERVER_JOURNAL status=error code=<stable> error=<msg>`.
+- `check(dir)` for `--journal-check`: validates without creating, repairing, or closing the stored file (it opens a scratch copy, so a truncated tail or snapshot fallback is reported, not applied).
+- `close(&mut runtime)` writes the clean-shutdown marker once and is idempotent.
+
+There is no argument parsing, listener, protocol, save, or rollback wiring here; D-040 remains **Proposed**.
