@@ -5,11 +5,12 @@
 //! [`save`], and the listen/save loop in [`listen`]. The binary in `main.rs`
 //! keeps the existing Phase 0 tick harness.
 
+pub mod auth;
 #[cfg(test)]
 mod chat_faults;
-pub mod auth;
 pub mod chat_smoke;
 pub mod journal;
+pub mod journal_cli;
 pub mod listen;
 pub mod load_smoke;
 pub mod placement;
