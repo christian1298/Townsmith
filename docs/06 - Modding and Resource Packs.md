@@ -293,13 +293,15 @@ See [[10 - Decisions]] D-034 and [[12 - Technical Architecture]] §7; bridge det
 | `validate(deps, active_ids)` | Unchanged behavior; equivalent to `validate_with(deps, active_ids, None)` |
 | `validate_with(deps, active_ids, provider)` | Adds kind-aware resolution through `provider(id, required_kind) -> bool` |
 | `DependencyKind::{Mod, ResourcePack}` | Kind passed to the provider |
+| `package::load_tsbp_with_dependency_provider(path, active_ids, provider)` | Threads the same provider into package load; `None` is exactly `load_tsbp_with_dependencies` |
 
 - Matching is unchanged: active IDs are trimmed, empty entries and `base` are ignored, and an ID matches by exact equality or by namespace (`mymod` vs `mymod:furniture`).
 - **Without a provider**, required mods need only a matching active ID, and every non-empty resource-pack entry fails closed as `MissingResourcePack`. This is the loader behavior that existed before the provider was added.
 - **With a provider**, it is called as `provider(active_id, required_kind)` for each normalized active ID that matches the requirement. A declared mod is satisfied only when the provider reports `Mod`; a declared resource pack only when it reports `ResourcePack`. A mismatch reports `MissingMod` for a declared mod and `MissingResourcePack` for a declared pack, so the reason still names the declaration that failed. The provider does not add IDs or resolve namespaces, so an ID absent from `active_ids` still fails.
 - Issues keep the deterministic `(id, reason)` order with mods before packs for the same ID, and are deduplicated.
-- Scope: core API only. `package::load_tsbp` and `load_tsbp_with_dependencies` still call the provider-less `validate`, and the bridge and server pass no provider. There is no registry wiring, discovery, download, or save/network change. D-006 remains **Proposed**.
+- Scope: core API only. `package::load_tsbp`, `load_tsbp_with_dependencies`, and the in-memory byte loaders still pass `None` and keep their exact behavior and bytes; only the new `load_tsbp_with_dependency_provider` reaches the kind-aware check, and the bridge and server pass no provider. There is no registry wiring, discovery, download, or save/network change. D-006 remains **Proposed**.
 - Covered by the 19 `dependencies` module unit tests: the 8 existing cases plus 11 kind-provider cases (match and mismatch in both directions, provider absent, namespace/exact matching, normalized active IDs, provider not adding IDs, and no provider calls for blank or `base` requirements).
+- Covered by 3 `package` integration tests: a provider satisfies a declared mod and a declared resource pack, a mismatched kind rejects with the declaration's reason, and `None` matches `load_tsbp_with_dependencies` (including the fail-closed resource pack).
 
 ## 6. Resource packs
 
