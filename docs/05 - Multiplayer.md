@@ -2,7 +2,7 @@
 title: Multiplayer
 project: Townsmith
 status: proposed
-updated: 2026-11-28
+updated: 2026-11-30
 tags:
   - townsmith
   - multiplayer
@@ -737,13 +737,23 @@ Limits: the panel is not wired into `mp_client.gd`, has no push/notification pat
 
 The panel renders the additive `paused` field as a **Time** row: `Paused` or `Running`. `paused` is optional on the wire (a pre-pause server omits it) and decodes as running, so old payloads keep working; a present non-boolean value is a `status.shape` failure. It is not one of the integer status counters and is excluded from the watch checksum, which still hashes only `tick|population|settlements|checksum`; pause/resume never moves that aggregate marker. The panel is English-only (it has no locale table), so the Time row stays a literal like its other labels.
 
+The additive lock-policy fields render as **Lock lease** and **Retain locks** rows (`on`/`off`). Both are read-only server configuration: a missing `lock_lease_ticks` decodes as the documented default **300**, a missing `retain_locks` as **off**, so a pre-policy server still parses. A present `lock_lease_ticks` must be a non-negative integer and a present `retain_locks` a JSON boolean; a wrong type (or negative lease) is `status.shape`. They are not counters, are excluded from the watch checksum, and do not change the world checksum. Every one-shot or fixture success adds one line:
+
+```text
+SERVER_STATUS_PANEL_POLICY status=ok lease=<n> retain=<on|off>
+```
+
+Watch mode never prints it.
+
 ```bash
 GODOT=/path/to/godot ./scripts/smoke_server_status_panel.sh
 ```
 
 The smoke keeps `SERVER_STATUS_PANEL status=ok rendered=true` (and the one-shot `SERVER_STATUS_PANEL status=ok tick=…` line) unchanged and adds `SERVER_STATUS_PANEL_PAUSED status=ok paused=true running=false`, plus its `paused=false running=true` counterpart. It covers paused `true`, paused `false`, and a legacy payload with no `paused` on both the fixture path and the live wire path (the real server reports `false`; one-shot stubs serve `true`, `false`, and the pre-pause shape), rejects a non-boolean `paused` with `status.shape`, and compares two steady watch stubs whose counters are identical and whose `paused` flips versus stays false: the aggregate lines must match, and watch mode must never print the one-shot pause marker.
 
-The panel also exposes screen-reader semantics: every value row (including Time) and the status line has an `accessibility_name`/bounded `accessibility_description`, and `accessibility_snapshot()` mirrors them. Tick/snapshot updates are a polite live region; failures are assertive. `SERVER_STATUS_PANEL_A11Y status=ok checks=44` is emitted on every one-shot, fixture, watch, and failure path (repeated for start/stop), without changing any existing marker or the watch checksum.
+The policy rows get the same treatment: the real server's fresh world reports `lease=300 retain=off`; fixtures cover omitted fields (defaults), `600/on`, `1200/off`, and wrong-typed or negative values (`status.shape`); one wire stub serves `600/on` over the one-shot path. That stub follows the `paused-true` lifecycle exactly — one status, stay open until the panel's `disconnect`, answer `goodbye`, close — because a stub that waits for the panel to close instead leaves the one-shot waiting for the goodbye and it times out as `status.connect` after the policy line. The panel never reconnects after the one-shot success, and the watch stubs assert no policy line is printed.
+
+The panel also exposes screen-reader semantics: every value row (including Time, Lock lease, and Retain locks) and the status line has an `accessibility_name`/bounded `accessibility_description`, and `accessibility_snapshot()` mirrors the checked rows. Tick/snapshot updates are a polite live region; failures are assertive. `SERVER_STATUS_PANEL_A11Y status=ok checks=44` is emitted on every one-shot, fixture, watch, and failure path (repeated for start/stop), without changing any existing marker or the watch checksum.
 
 Limits: read-only developer tool. It has no reconnect, write path, or typed per-field model beyond the status shape checks; it is not wired into `mp_client.gd` and is not a benchmark gate.
 
