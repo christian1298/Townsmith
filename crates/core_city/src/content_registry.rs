@@ -305,6 +305,9 @@ impl ContentRegistryManifest {
     /// Matching is exact ID, exact explicit namespace, or shared namespace:
     /// `mymod` and `mymod:pack` match each other, mirroring the existing
     /// `.tsbp` dependency rule. `base` is always provided.
+    ///
+    /// This kind-agnostic check is unchanged by [`Self::provides_kind`] and
+    /// [`Self::exact_entry`]; use those for D-042 dependency resolution.
     #[must_use]
     pub fn provides(&self, required: &str) -> bool {
         let required = required.trim();
@@ -324,6 +327,65 @@ impl ContentRegistryManifest {
                     .as_deref()
                     .is_some_and(|namespace| namespace_of(namespace) == required_namespace)
         })
+    }
+
+    /// Resolve `id` to the one entry whose canonical ID or explicit namespace
+    /// matches exactly.
+    ///
+    /// This is the per-requirement lookup behind [`Self::provides_kind`].
+    /// Matching is exact after trimming and, unlike [`Self::provides`], does
+    /// not use the shared-namespace rule: `mymod` does not resolve to
+    /// `mymod:pack`. `base` is implicit and has no entry, so it resolves to
+    /// `None`; an empty or unknown token also resolves to `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContentRegistryError::InvalidRegistry`] when a hand-built,
+    /// unvalidated manifest has more than one entry claiming the same exact ID
+    /// or namespace. [`Self::parse`] rejects that manifest up front.
+    pub fn exact_entry(
+        &self,
+        id: &str,
+    ) -> Result<Option<&ContentRegistryEntry>, ContentRegistryError> {
+        let id = id.trim();
+        if id.is_empty() || id == BASE_CONTENT_ID {
+            return Ok(None);
+        }
+        let mut matches = self
+            .ids
+            .iter()
+            .filter(|entry| entry.id == id || entry.namespace.as_deref() == Some(id));
+        let Some(entry) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(ContentRegistryError::invalid(format!(
+                "content id or namespace `{id}` matches more than one registry entry"
+            )));
+        }
+        Ok(Some(entry))
+    }
+
+    /// Whether a requirement of `kind` for `required` is satisfied.
+    ///
+    /// This is the D-042 dependency rule: a `resource_pack` requirement is
+    /// satisfied only by a `resource_pack` entry and a `mod` requirement only
+    /// by a `mod` entry. Matching is exact ID or exact explicit namespace (see
+    /// [`Self::exact_entry`]); a wrong-kind entry does not satisfy the
+    /// requirement and an unknown or ambiguous ID fails closed. `base` is
+    /// implicit and is never a mod or pack, but it is always present, so it
+    /// satisfies either requirement kind, mirroring the `.tsbp` rule that
+    /// ignores a `base` dependency.
+    #[must_use]
+    pub fn provides_kind(&self, required: &str, kind: ContentRegistryKind) -> bool {
+        let required = required.trim();
+        if required.is_empty() {
+            return false;
+        }
+        if required == BASE_CONTENT_ID {
+            return true;
+        }
+        matches!(self.exact_entry(required), Ok(Some(entry)) if entry.kind == kind)
     }
 
     /// Resolve one selector token to a canonical entry ID.
@@ -519,7 +581,7 @@ impl Error for ContentRegistryError {}
 mod tests {
     use super::{
         is_canonical_content_checksum, is_valid_content_id, parse_content_registry_manifest,
-        ContentRegistryError, ContentRegistryKind, ContentRegistryManifest,
+        ContentRegistryEntry, ContentRegistryError, ContentRegistryKind, ContentRegistryManifest,
         MAX_CONTENT_REGISTRY_ENTRIES,
     };
     use serde_json::json;
@@ -869,6 +931,159 @@ mod tests {
         assert!(!parsed.provides("other"));
         assert!(!parsed.provides(""));
         assert!(parsed.provides(" base "));
+    }
+
+    #[test]
+    fn provides_kind_requires_the_matching_kind() {
+        let parsed = parse_content_registry_manifest(&manifest(vec![
+            entry("mymod", "mod", Some("mymod"), Some(&hash_a())),
+            entry(
+                "mymod:pack",
+                "resource_pack",
+                Some("mymod:pack"),
+                Some(&hash_b()),
+            ),
+        ]))
+        .expect("valid manifest");
+
+        assert!(parsed.provides_kind("mymod", ContentRegistryKind::Mod));
+        assert!(!parsed.provides_kind("mymod", ContentRegistryKind::ResourcePack));
+        assert!(parsed.provides_kind("mymod:pack", ContentRegistryKind::ResourcePack));
+        assert!(!parsed.provides_kind("mymod:pack", ContentRegistryKind::Mod));
+
+        let aliased = parse_content_registry_manifest(&manifest(vec![entry(
+            "other",
+            "mod",
+            Some("alias"),
+            Some(&hash_a()),
+        )]))
+        .expect("valid manifest");
+        assert!(aliased.provides_kind(" alias ", ContentRegistryKind::Mod));
+        assert!(!aliased.provides_kind("alias", ContentRegistryKind::ResourcePack));
+
+        // The kind-agnostic API is unchanged and still provides either entry.
+        assert!(parsed.provides("mymod"));
+        assert!(parsed.provides("mymod:pack"));
+        assert!(parsed.provides("mymod:other"));
+    }
+
+    #[test]
+    fn exact_entry_resolves_ids_and_namespaces_without_shared_matching() {
+        let parsed = parse_content_registry_manifest(&manifest(vec![
+            entry("mymod", "mod", Some("alias"), Some(&hash_a())),
+            entry(
+                "mymod:pack",
+                "resource_pack",
+                Some("mymod:pack"),
+                Some(&hash_b()),
+            ),
+        ]))
+        .expect("valid manifest");
+
+        let exact = parsed
+            .exact_entry("mymod")
+            .expect("exact id")
+            .expect("entry");
+        assert_eq!(exact.id, "mymod");
+        assert_eq!(exact.kind, ContentRegistryKind::Mod);
+        let aliased = parsed
+            .exact_entry(" alias ")
+            .expect("exact namespace")
+            .expect("entry");
+        assert_eq!(aliased.id, "mymod");
+        let pack = parsed
+            .exact_entry("mymod:pack")
+            .expect("exact pack id")
+            .expect("entry");
+        assert_eq!(pack.kind, ContentRegistryKind::ResourcePack);
+
+        // Shared namespace is intentionally not an exact match: a pack child
+        // does not resolve from its bare parent namespace.
+        let pack_only = parse_content_registry_manifest(&manifest(vec![entry(
+            "mymod:pack",
+            "resource_pack",
+            None,
+            Some(&hash_a()),
+        )]))
+        .expect("valid manifest");
+        assert_eq!(pack_only.exact_entry("mymod"), Ok(None));
+        assert!(!pack_only.provides_kind("mymod", ContentRegistryKind::ResourcePack));
+        // The legacy shared-namespace rule still applies to `provides`.
+        assert!(pack_only.provides("mymod"));
+    }
+
+    #[test]
+    fn exact_entry_is_none_for_base_empty_and_unknown_ids() {
+        let base_only =
+            parse_content_registry_manifest(&manifest(Vec::new())).expect("base-only manifest");
+
+        assert_eq!(base_only.exact_entry("base"), Ok(None));
+        assert_eq!(base_only.exact_entry(" base "), Ok(None));
+        assert_eq!(base_only.exact_entry(""), Ok(None));
+        assert_eq!(base_only.exact_entry("missing"), Ok(None));
+
+        assert!(base_only.provides_kind("base", ContentRegistryKind::Mod));
+        assert!(base_only.provides_kind("base", ContentRegistryKind::ResourcePack));
+        assert!(!base_only.provides_kind("missing", ContentRegistryKind::Mod));
+        assert!(!base_only.provides_kind("", ContentRegistryKind::ResourcePack));
+
+        // Base-only behavior is unchanged.
+        assert_eq!(base_only.implicit_ids(), ["base"]);
+        assert_eq!(base_only.select(&[]).expect("selection"), ["base"]);
+        assert!(base_only.provides("base"));
+        assert!(!base_only.provides("missing"));
+    }
+
+    #[test]
+    fn exact_entry_fails_closed_on_unvalidated_duplicate_claims() {
+        let mut duplicate_id = parse_content_registry_manifest(&manifest(vec![entry(
+            "mymod",
+            "mod",
+            None,
+            Some(&hash_a()),
+        )]))
+        .expect("valid manifest");
+        let repeated = duplicate_id.ids[0].clone();
+        duplicate_id.ids.push(repeated);
+
+        let error = duplicate_id
+            .exact_entry("mymod")
+            .expect_err("duplicate exact id");
+        assert_eq!(error.code(), "content.invalid_registry");
+        assert!(error.to_string().contains("more than one"));
+        assert!(!duplicate_id.provides_kind("mymod", ContentRegistryKind::Mod));
+
+        // The parser rejects the same duplicate claim up front.
+        let parse_error = parse_content_registry_manifest(&manifest(vec![
+            entry("mymod", "mod", None, Some(&hash_a())),
+            entry("mymod", "mod", None, Some(&hash_b())),
+        ]))
+        .expect_err("duplicate id");
+        assert_eq!(parse_error.code(), "content.invalid_registry");
+
+        let duplicate_namespace = ContentRegistryManifest {
+            format_version: 1,
+            ids: vec![
+                ContentRegistryEntry {
+                    id: "one".to_string(),
+                    kind: ContentRegistryKind::Mod,
+                    namespace: Some("shared".to_string()),
+                    checksum: Some(hash_a()),
+                },
+                ContentRegistryEntry {
+                    id: "two".to_string(),
+                    kind: ContentRegistryKind::Mod,
+                    namespace: Some("shared".to_string()),
+                    checksum: Some(hash_b()),
+                },
+            ],
+        };
+        let error = duplicate_namespace
+            .exact_entry("shared")
+            .expect_err("duplicate namespace");
+        assert_eq!(error.code(), "content.invalid_registry");
+        assert!(error.to_string().contains("more than one"));
+        assert!(!duplicate_namespace.provides_kind("shared", ContentRegistryKind::Mod));
     }
 
     #[test]
