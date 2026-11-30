@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use core_voxel::volume::VoxelVolume;
 
-use crate::dependencies::{self, DependencyIssue, DependencyReason};
+use crate::dependencies::{self, DependencyIssue, DependencyKind, DependencyReason};
 use crate::error::BlueprintError;
 use crate::format::{decode_voxels, encode_voxels};
 use crate::hash::compute_hash;
@@ -119,7 +119,7 @@ fn write_package(path: &Path, json: &[u8], voxels: &[u8]) -> Result<(), Blueprin
 pub fn load_tsbp(path: &Path) -> Result<Blueprint, BlueprintError> {
     let file = File::open(path)?;
     let archive = zip::ZipArchive::new(file)?;
-    load_archive(archive, None, &mut Vec::new())
+    load_archive(archive, None, None, &mut Vec::new())
 }
 
 /// Load a `.tsbp` package, resolving mod dependencies against `active_ids`.
@@ -158,11 +158,53 @@ pub fn load_tsbp_with_dependency_issues(
     path: &Path,
     active_ids: &[&str],
 ) -> Result<Blueprint, BlueprintDependencyError> {
+    load_tsbp_with_dependency_provider_issues(path, active_ids, None)
+}
+
+/// Load a `.tsbp` package, resolving dependencies against `active_ids` with a
+/// kind provider.
+///
+/// This is [`load_tsbp_with_dependencies`] plus the kind-aware check of
+/// [`crate::dependencies::validate_with`]. `provider` is called as
+/// `provider(active_id, required_kind)` for each normalized active id that
+/// matches a requirement, and the requirement is satisfied only when one such
+/// call returns `true`.
+///
+/// - `None` behaves exactly like [`load_tsbp_with_dependencies`]: a required
+///   mod matches by id or namespace, and any non-empty `resource_packs` entry
+///   fails closed as [`BlueprintError::MissingDependency`].
+/// - `Some(provider)` lets a declared resource pack resolve when the provider
+///   reports [`DependencyKind::ResourcePack`] for the matching active id, and
+///   rejects a declared mod or pack whose live kind does not match. A mismatch
+///   keeps the declaration's reason (`MissingMod` for mods,
+///   `MissingResourcePack` for packs), and the provider never adds ids, so an
+///   id absent from `active_ids` still fails.
+///
+/// The hash, metadata, and voxel validation are identical to every other
+/// loader, and the error message keeps the deterministic
+/// `mods: a; resource packs: b` form.
+#[allow(clippy::type_complexity)]
+pub fn load_tsbp_with_dependency_provider(
+    path: &Path,
+    active_ids: &[&str],
+    provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
+) -> Result<Blueprint, BlueprintError> {
+    load_tsbp_with_dependency_provider_issues(path, active_ids, provider)
+        .map_err(|error| error.error)
+}
+
+/// [`load_tsbp_with_dependency_provider`] with the structured issues exposed.
+#[allow(clippy::type_complexity)]
+fn load_tsbp_with_dependency_provider_issues(
+    path: &Path,
+    active_ids: &[&str],
+    provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
+) -> Result<Blueprint, BlueprintDependencyError> {
     let mut issues = Vec::new();
     let loaded = File::open(path)
         .map_err(BlueprintError::from)
         .and_then(|file| zip::ZipArchive::new(file).map_err(BlueprintError::from))
-        .and_then(|archive| load_archive(archive, Some(active_ids), &mut issues));
+        .and_then(|archive| load_archive(archive, Some(active_ids), provider, &mut issues));
     loaded.map_err(|error| BlueprintDependencyError { error, issues })
 }
 
@@ -174,7 +216,7 @@ pub fn load_tsbp_with_dependency_issues(
 /// input.
 pub(crate) fn load_tsbp_bytes(bytes: &[u8]) -> Result<Blueprint, BlueprintError> {
     let archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-    load_archive(archive, None, &mut Vec::new())
+    load_archive(archive, None, None, &mut Vec::new())
 }
 
 /// Load and verify a `.tsbp` package from bytes, resolving dependencies
@@ -186,12 +228,14 @@ pub(crate) fn load_tsbp_bytes_with_dependencies(
     active_ids: &[&str],
 ) -> Result<Blueprint, BlueprintError> {
     let archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-    load_archive(archive, Some(active_ids), &mut Vec::new())
+    load_archive(archive, Some(active_ids), None, &mut Vec::new())
 }
 
+#[allow(clippy::type_complexity)]
 fn load_archive<R: Read + Seek>(
     mut archive: zip::ZipArchive<R>,
     active_ids: Option<&[&str]>,
+    provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
     issues: &mut Vec<DependencyIssue>,
 ) -> Result<Blueprint, BlueprintError> {
     if archive.has_duplicate_names() {
@@ -264,9 +308,11 @@ fn load_archive<R: Read + Seek>(
     }
 
     match active_ids {
+        // The deny-all path is unchanged: no active ids means every declared
+        // dependency is missing and the provider is never consulted.
         None => {
             if !metadata.dependencies.mods.is_empty() {
-                *issues = dependencies::validate(&metadata.dependencies, &[])
+                *issues = dependencies::validate_with(&metadata.dependencies, &[], None)
                     .err()
                     .unwrap_or_default();
                 return Err(BlueprintError::MissingDependency(format!(
@@ -275,7 +321,7 @@ fn load_archive<R: Read + Seek>(
                 )));
             }
             if !metadata.dependencies.resource_packs.is_empty() {
-                *issues = dependencies::validate(&metadata.dependencies, &[])
+                *issues = dependencies::validate_with(&metadata.dependencies, &[], None)
                     .err()
                     .unwrap_or_default();
                 return Err(BlueprintError::MissingDependency(format!(
@@ -285,7 +331,9 @@ fn load_archive<R: Read + Seek>(
             }
         }
         Some(active) => {
-            if let Err(unsatisfied) = dependencies::validate(&metadata.dependencies, active) {
+            if let Err(unsatisfied) =
+                dependencies::validate_with(&metadata.dependencies, active, provider)
+            {
                 *issues = unsatisfied;
                 return Err(BlueprintError::MissingDependency(describe_issues(
                     issues.as_slice(),
