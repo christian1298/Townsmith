@@ -8,6 +8,7 @@
 #[cfg(test)]
 mod chat_faults;
 pub mod chat_smoke;
+pub mod journal;
 pub mod listen;
 pub mod load_smoke;
 pub mod placement;
