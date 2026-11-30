@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: proposed
-updated: 2026-11-24
+updated: 2026-11-30
 tags:
   - townsmith
   - modding
@@ -283,6 +283,23 @@ See [[10 - Decisions]] D-034 and [[12 - Technical Architecture]] §7; bridge det
 - **Migrations are explicit and versioned.** Each pack manifest declares a monotonic `content_version` and per-format `from -> to` ID maps for every prior version; base migrations ship with the game. A normal load never applies them. Unmapped IDs fail the load; nothing is substituted or deleted. Applying a migration is an explicit save rewrite that reports a summary, and saves and `.tsbp` blueprints use the same map.
 - **Ownership.** The base game owns base IDs and base migrations; each pack owns its namespace and may not map base or another pack's IDs. The server authorizes application; clients never migrate a world.
 - Until those ADRs are accepted and implemented, the opt-in read-only inspector (D-035) remains the only non-default load path, and it never writes.
+
+### 5.5 Blueprint dependency kinds (core only)
+
+`.tsbp` metadata declares `dependencies.mods` and `dependencies.resource_packs`. `core_blueprint::dependencies` now exposes a kind-aware check alongside the existing one:
+
+| Item | Purpose |
+|---|---|
+| `validate(deps, active_ids)` | Unchanged behavior; equivalent to `validate_with(deps, active_ids, None)` |
+| `validate_with(deps, active_ids, provider)` | Adds kind-aware resolution through `provider(id, required_kind) -> bool` |
+| `DependencyKind::{Mod, ResourcePack}` | Kind passed to the provider |
+
+- Matching is unchanged: active IDs are trimmed, empty entries and `base` are ignored, and an ID matches by exact equality or by namespace (`mymod` vs `mymod:furniture`).
+- **Without a provider**, required mods need only a matching active ID, and every non-empty resource-pack entry fails closed as `MissingResourcePack`. This is the loader behavior that existed before the provider was added.
+- **With a provider**, it is called as `provider(active_id, required_kind)` for each normalized active ID that matches the requirement. A declared mod is satisfied only when the provider reports `Mod`; a declared resource pack only when it reports `ResourcePack`. A mismatch reports `MissingMod` for a declared mod and `MissingResourcePack` for a declared pack, so the reason still names the declaration that failed. The provider does not add IDs or resolve namespaces, so an ID absent from `active_ids` still fails.
+- Issues keep the deterministic `(id, reason)` order with mods before packs for the same ID, and are deduplicated.
+- Scope: core API only. `package::load_tsbp` and `load_tsbp_with_dependencies` still call the provider-less `validate`, and the bridge and server pass no provider. There is no registry wiring, discovery, download, or save/network change. D-006 remains **Proposed**.
+- Covered by the 19 `dependencies` module unit tests: the 8 existing cases plus 11 kind-provider cases (match and mismatch in both directions, provider absent, namespace/exact matching, normalized active IDs, provider not adding IDs, and no provider calls for blank or `base` requirements).
 
 ## 6. Resource packs
 
