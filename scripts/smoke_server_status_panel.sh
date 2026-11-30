@@ -51,6 +51,19 @@ set -euo pipefail
 #   - two watch stubs with identical counters and flipped vs constant `paused`
 #     must print the same aggregate checksum (pause is not in the checksum)
 #
+# Lock policy (additive `lock_lease_ticks` / `retain_locks`):
+#   - every one-shot and fixture success adds
+#     SERVER_STATUS_PANEL_POLICY status=ok lease=<n> retain=<on|off>
+#   - omitted fields decode as 300 / off (pre-policy server); a wire stub and a
+#     fixture serve 600 / on and 1200 / off
+#   - a wrong-typed lease or retain is status.shape; a negative lease is too
+#   - watch mode never prints the policy line and the watch checksum is
+#     unchanged (policy is server configuration, not a counter)
+#   - the policy wire stub follows the paused-true stub exactly: one status,
+#     wait for the panel's `disconnect`, send `goodbye`, close, exit. A stub
+#     that instead waits for the panel to close deadlocks the one-shot into
+#     status.connect after the policy line, which is the regression this pins.
+#
 # Screen-reader semantics:
 #   - one-shot, fixture, legacy-no-paused, and watch start/stop runs each print
 #     SERVER_STATUS_PANEL_A11Y status=ok checks=44; a success prints one after
@@ -205,7 +218,7 @@ start_server() {
 #   close-after-one, close-before-answer, advance, malformed-json,
 #   partial-frame, missing-field, wrong-type, silent-status, silent-hello,
 #   exit-after-one, regress, pause-flip, pause-constant, legacy-no-paused,
-#   paused-true, paused-false.
+#   paused-true, paused-false, policy-rows.
 # Every mode accepts exactly one connection and closes the listener, so a panel
 # that reconnected would fail anyway. Completion is logged as
 # `STUB_DONE mode=<mode> requests=<n> accepts=1`.
@@ -381,6 +394,23 @@ if mode in ("legacy-no-paused", "paused-true", "paused-false"):
         status["paused"] = True
     elif mode == "paused-false":
         status["paused"] = False
+    send(conn, status)
+    request = read_frame(conn)
+    if request is None or request.get("type") != "disconnect":
+        error("expected=disconnect")
+    send(conn, {"type": "goodbye", "reason": "client_disconnect"})
+    conn.close()
+    done()
+    sys.exit(0)
+
+if mode == "policy-rows":
+    # Same lifecycle as paused-true on purpose: send one status, stay open
+    # until the panel's `disconnect`, answer with `goodbye`, then close. A stub
+    # that waits for the panel to close instead leaves the one-shot waiting
+    # for the goodbye and it times out as status.connect after the policy line.
+    status = make_status()
+    status["lock_lease_ticks"] = 600
+    status["retain_locks"] = True
     send(conn, status)
     request = read_frame(conn)
     if request is None or request.get("type") != "disconnect":
@@ -584,6 +614,10 @@ paused_marker_line() {
 	grep "^SERVER_STATUS_PANEL_PAUSED " <<<"$OUTPUT" | tail -1 || true
 }
 
+policy_marker_line() {
+	grep "^SERVER_STATUS_PANEL_POLICY " <<<"$OUTPUT" | tail -1 || true
+}
+
 # One stable line: the panel's own self-check of names, descriptions, live
 # modes, and the Time row. `checks` is fixed, so it never tracks the counters.
 A11Y_LINE="SERVER_STATUS_PANEL_A11Y status=ok checks=44"
@@ -659,6 +693,17 @@ assert_paused_marker() {
 	fi
 }
 
+assert_policy_marker() {
+	local label="$1"
+	local line="$2"
+	if [[ -z "$line" ]]; then
+		fail "$label" "no SERVER_STATUS_PANEL_POLICY marker"
+	fi
+	if [[ ! "$line" =~ ^SERVER_STATUS_PANEL_POLICY\ status=ok\ lease=[0-9]+\ retain=(on|off)$ ]]; then
+		fail "$label" "bad policy marker: $line"
+	fi
+}
+
 # expect_fail LABEL CODE [panel args...]
 #
 # A matching `--expect-fail` turns the panel failure into exit 0; the marker
@@ -703,12 +748,13 @@ expect_watch_fail() {
 	printf '%s\n' "$line"
 }
 
-# expect_fixture_ok LABEL PATH EXPECTED_MARKER [EXPECTED_PAUSED_MARKER]
+# expect_fixture_ok LABEL PATH EXPECTED_MARKER [EXPECTED_PAUSED_MARKER] [EXPECTED_POLICY_MARKER]
 expect_fixture_ok() {
 	local label="$1"
 	local path="$2"
 	local expected="$3"
 	local expected_paused="${4:-}"
+	local expected_policy="${5:-SERVER_STATUS_PANEL_POLICY status=ok lease=300 retain=off}"
 	run_godot "$label" --smoke --fixture-json "$path"
 	if [[ $GODOT_STATUS -ne 0 ]]; then
 		fail "$label" "Godot exited with status $GODOT_STATUS"
@@ -725,17 +771,24 @@ expect_fixture_ok() {
 			fail "$label" "expected paused '$expected_paused', got: ${paused_line:-<no marker>}"
 		fi
 	fi
+	local policy_line
+	policy_line="$(policy_marker_line)"
+	if [[ "$policy_line" != "$expected_policy" ]]; then
+		fail "$label" "expected policy '$expected_policy', got: ${policy_line:-<no marker>}"
+	fi
 	assert_a11y_marker "$label" 2
 }
 
-# run_status_stub LABEL MODE EXPECTED_PAUSED_MARKER
+# run_status_stub LABEL MODE EXPECTED_PAUSED_MARKER [EXPECTED_POLICY_MARKER]
 #
 # One-shot stub status. Asserts the unchanged ok marker plus the exact paused
-# marker, then waits for the stub to finish on its own. Prints the paused line.
+# and policy markers, then waits for the stub to finish on its own. Prints the
+# paused line.
 run_status_stub() {
 	local label="$1"
 	local mode="$2"
 	local expected_paused="$3"
+	local expected_policy="${4:-SERVER_STATUS_PANEL_POLICY status=ok lease=300 retain=off}"
 	local port
 	port="$(pick_port)"
 
@@ -750,6 +803,11 @@ run_status_stub() {
 	paused_line="$(paused_marker_line)"
 	if [[ "$paused_line" != "$expected_paused" ]]; then
 		fail "$label" "expected paused '$expected_paused', got: ${paused_line:-<no marker>}"
+	fi
+	local policy_line
+	policy_line="$(policy_marker_line)"
+	if [[ "$policy_line" != "$expected_policy" ]]; then
+		fail "$label" "expected policy '$expected_policy', got: ${policy_line:-<no marker>}"
 	fi
 	wait_for_log "$STUB_LOG" "$STUB_PID" "STUB_DONE mode=$mode requests=1 accepts=1" 10
 	wait_for_exit "$STUB_PID" 10
@@ -785,6 +843,9 @@ run_watch_stub_steady() {
 	if grep -q "^SERVER_STATUS_PANEL_PAUSED " <<<"$OUTPUT"; then
 		fail "$label" "watch mode must not print the one-shot pause marker"
 	fi
+	if grep -q "^SERVER_STATUS_PANEL_POLICY " <<<"$OUTPUT"; then
+		fail "$label" "watch mode must not print the one-shot policy marker"
+	fi
 	wait_for_log "$STUB_LOG" "$STUB_PID" "STUB_DONE mode=$mode requests=3 accepts=1" 10
 	wait_for_exit "$STUB_PID" 10
 	stop_stub
@@ -815,6 +876,13 @@ run_panel() {
 	# A fresh in-memory world is never paused.
 	if [[ "$paused_line" != "SERVER_STATUS_PANEL_PAUSED status=ok paused=false running=true" ]]; then
 		fail "$label" "expected a running server, got: ${paused_line:-<no marker>}"
+	fi
+	# A fresh world uses the documented lock policy defaults.
+	local policy_line
+	policy_line="$(policy_marker_line)"
+	assert_policy_marker "$label" "$policy_line"
+	if [[ "$policy_line" != "SERVER_STATUS_PANEL_POLICY status=ok lease=300 retain=off" ]]; then
+		fail "$label" "expected default lock policy, got: ${policy_line:-<no marker>}"
 	fi
 	assert_a11y_marker "$label" 2
 
@@ -873,6 +941,9 @@ run_watch() {
 	fi
 	if [[ -n "$(paused_marker_line)" ]]; then
 		fail "$label" "watch mode must not print the one-shot pause marker"
+	fi
+	if [[ -n "$(policy_marker_line)" ]]; then
+		fail "$label" "watch mode must not print the one-shot policy marker"
 	fi
 	assert_a11y_marker "$label" 2
 
@@ -1071,6 +1142,31 @@ paused_wrong_type = dict(base)
 paused_wrong_type["paused"] = "true"
 write("paused_wrong_type.json", paused_wrong_type)
 
+# Lock policy is additive and optional. `zero.json` omits both keys, so it is
+# also the defaults case (300 / off). Present values render and print the
+# additive policy line; a wrong type (or negative lease) is status.shape.
+policy_rows = dict(base)
+policy_rows["lock_lease_ticks"] = 600
+policy_rows["retain_locks"] = True
+write("policy_rows.json", policy_rows)
+
+policy_off = dict(base)
+policy_off["lock_lease_ticks"] = 1200
+policy_off["retain_locks"] = False
+write("policy_off.json", policy_off)
+
+lease_wrong_type = dict(base)
+lease_wrong_type["lock_lease_ticks"] = "600"
+write("lease_wrong_type.json", lease_wrong_type)
+
+retain_wrong_type = dict(base)
+retain_wrong_type["retain_locks"] = "on"
+write("retain_wrong_type.json", retain_wrong_type)
+
+lease_negative = dict(base)
+lease_negative["lock_lease_ticks"] = -1
+write("lease_negative.json", lease_negative)
+
 (root / "malformed.json").write_text('{"type": "server_status",\n', encoding="utf-8")
 PY
 
@@ -1206,6 +1302,12 @@ expect_fail "fixture-wrong-type" "status.shape" \
 	--smoke --fixture-json "$FIXTURE_DIR/wrong_type.json"
 expect_fail "fixture-paused-wrong-type" "status.shape" \
 	--smoke --fixture-json "$FIXTURE_DIR/paused_wrong_type.json"
+expect_fail "fixture-lease-wrong-type" "status.shape" \
+	--smoke --fixture-json "$FIXTURE_DIR/lease_wrong_type.json"
+expect_fail "fixture-retain-wrong-type" "status.shape" \
+	--smoke --fixture-json "$FIXTURE_DIR/retain_wrong_type.json"
+expect_fail "fixture-lease-negative" "status.shape" \
+	--smoke --fixture-json "$FIXTURE_DIR/lease_negative.json"
 expect_fail "fixture-malformed" "status.frame" \
 	--smoke --fixture-json "$FIXTURE_DIR/malformed.json"
 
@@ -1221,11 +1323,24 @@ expect_fixture_ok "fixture-paused-true" "$FIXTURE_DIR/paused_true.json" "$ZERO_M
 expect_fixture_ok "fixture-paused-false" "$FIXTURE_DIR/paused_false.json" "$ZERO_MARKER" "$PAUSED_FALSE_MARKER"
 expect_fixture_ok "fixture-legacy-no-paused" "$FIXTURE_DIR/legacy_no_paused.json" "$ZERO_MARKER" "$PAUSED_FALSE_MARKER"
 
+# Lock policy: omitted keys keep 300/off (already covered by every fixture
+# above), and present values render and print the additive policy line.
+expect_fixture_ok "fixture-policy-rows" "$FIXTURE_DIR/policy_rows.json" "$ZERO_MARKER" "$PAUSED_FALSE_MARKER" \
+	"SERVER_STATUS_PANEL_POLICY status=ok lease=600 retain=on"
+expect_fixture_ok "fixture-policy-off" "$FIXTURE_DIR/policy_off.json" "$ZERO_MARKER" "$PAUSED_FALSE_MARKER" \
+	"SERVER_STATUS_PANEL_POLICY status=ok lease=1200 retain=off"
+
 # One-shot wire path: stubs serve paused true, paused false, and the legacy
 # payload with no `paused` (an old server). The ok marker is unchanged.
 WIRE_PAUSED_TRUE="$(run_status_stub "wire-paused-true" "paused-true" "$PAUSED_TRUE_MARKER")"
 run_status_stub "wire-paused-false" "paused-false" "$PAUSED_FALSE_MARKER" >/dev/null
 run_status_stub "wire-legacy-no-paused" "legacy-no-paused" "$PAUSED_FALSE_MARKER" >/dev/null
+
+# A policy-bearing wire payload uses the same one-status -> disconnect ->
+# goodbye lifecycle as paused-true. The stub stays open until the panel asks
+# to disconnect, so the one-shot cannot time out as status.connect.
+run_status_stub "wire-policy-rows" "policy-rows" "$PAUSED_FALSE_MARKER" \
+	"SERVER_STATUS_PANEL_POLICY status=ok lease=600 retain=on" >/dev/null
 
 # Pause state must stay out of the watch checksum: two stubs with identical
 # counters, one flipping `paused` every poll and one constant, must print the
@@ -1239,9 +1354,11 @@ if [[ "$WATCH_PAUSE_FLIP" != "$WATCH_PAUSE_CONSTANT" ]]; then
 	exit 1
 fi
 
-echo "SERVER_STATUS_PANEL_FAULTS status=ok connect=1 reject=1 shape=3 frame=1 fixture_ok=5"
+echo "SERVER_STATUS_PANEL_FAULTS status=ok connect=1 reject=1 shape=6 frame=1 fixture_ok=7"
 echo "SERVER_STATUS_PANEL_PAUSED_WIRE status=ok cases=3 paused_true=1 paused_false=1 legacy=1"
 echo "SERVER_STATUS_PANEL_PAUSED_FIXTURES status=ok cases=4 paused_true=1 paused_false=1 legacy=1 shape=1"
+echo "SERVER_STATUS_PANEL_POLICY_WIRE status=ok cases=1 lease=600 retain=on"
+echo "SERVER_STATUS_PANEL_POLICY_FIXTURES status=ok cases=7 defaults=5 lease_set=1 retain_off=1 shape=3"
 echo "$WIRE_PAUSED_TRUE"
 echo "SERVER_STATUS_PANEL_PAUSE_WATCH status=ok cases=2 flip_ignored=true $WATCH_PAUSE_FLIP"
 echo "SERVER_STATUS_WATCH_SMOKE status=ok runs=2 $WATCH_FIRST_LINE"
