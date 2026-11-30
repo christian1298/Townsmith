@@ -9,6 +9,7 @@
 mod chat_faults;
 pub mod auth;
 pub mod chat_smoke;
+pub mod journal;
 pub mod listen;
 pub mod load_smoke;
 pub mod placement;

@@ -313,3 +313,8 @@ Both remain **Open** as of 2026-11-27. The pure record model and its unit tests 
 ## 11. Review trigger
 
 Accept D-040 before the first journal write, the first protocol replay field, or the first rollback command. Revisit when Q-123/Q-124 are answered, when payload capture or retention exceeds the save/disk budget, when a content or schema migration makes a snapshot unreadable, or when a rollback is requested on a live multiplayer server. If D-038 changes the edit stream shape, confirm the journal still records one bounded entry per edit batch before accepting.
+
+
+## Implemented runtime (2026-11-30)
+
+`crates/server/src/journal.rs` adds a standalone crash-safe runtime over the pure journal model: length-prefixed hash-only records, append+fsync, truncated-tail prefix recovery, snapshot fallback, idempotent replay, 100k / 7-day retention, snapshot every 1,000 accepted entries, and atomic compaction. Listener, protocol, and rollback wiring remain follow-ups.
