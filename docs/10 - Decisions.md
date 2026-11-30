@@ -2103,7 +2103,7 @@ The first renamed or removed content ID in a pack or in base content, the first 
 
 ## D-038 — Authoritative placed-blueprint voxel edits are bounded, revisioned, and lock-scoped
 
-**Status:** Proposed · **Date:** 2026-11-25 · **Affects:** [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[35 - Editor Undo Redo]], [[48 - Settlement Boundaries]], [[79 - Voxel Edit Sync]]
+**Status:** Accepted (2026-11-30) — accepted with the Q-119–Q-128 recommendations in [[09 - Open Questions]].
 
 ### Context
 
@@ -2160,7 +2160,7 @@ Accept before the first live-edit protocol command or save migration. Revisit if
 
 ## D-039 — Settlement tax composes as a per-location surcharge on the district-weighted base
 
-**Status:** Proposed · **Date:** 2026-11-25 · **Affects:** [[09 - Open Questions]], [[48 - Settlement Boundaries]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[81 - Settlement Tax Composition]]
+**Status:** Accepted (2026-11-30) — accepted with the Q-119–Q-128 recommendations in [[09 - Open Questions]].
 
 ### Context
 
@@ -2206,7 +2206,7 @@ Accept before the first treasury consumer reads `tax_rate`. Revisit if Q-121 sel
 
 ## D-040 — Authoritative command journal with bounded replay and Admin rollback
 
-**Status:** Proposed · **Date:** 2026-11-25 · **Affects:** [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[75 - Save Load Stress]], [[78 - Code Audit Findings]], [[82 - Journal and Rollback]]
+**Status:** Accepted (2026-11-30) — accepted with the Q-119–Q-128 recommendations in [[09 - Open Questions]].
 
 ### Context
 
@@ -2274,7 +2274,7 @@ Accept before the first journal write, replay field, or rollback command. Revisi
 
 ## D-041 — Remote transport and authentication: TLS, account identity, session tokens, bans
 
-**Status:** Proposed · **Date:** 2026-11-25 · **Affects:** [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[78 - Code Audit Findings]], [[83 - Remote Transport and Authentication]]
+**Status:** Accepted (2026-11-30) — accepted with the Q-119–Q-128 recommendations in [[09 - Open Questions]].
 
 ### Context
 
@@ -2346,7 +2346,7 @@ Accept before the first non-loopback listener, account file, token issuer, or ba
 
 ## D-042 — Server content registry modes: mods, resource packs, kinds, and checksums
 
-**Status:** Proposed (2026-11-25)
+**Status:** Accepted (2026-11-30) — accepted with the Q-119–Q-128 recommendations in [[09 - Open Questions]].
 
 **Context.** #386 adds `--content-ids base[,mymod[,mymod:pack]]` and `ServerWorld.active_content_ids`; the default is base-only, IDs are normalized, and placement already fails closed on missing package dependencies. The list does not say whether an ID is a mod or a resource pack, cannot carry checksums, and cannot express "this exact reviewed set." A package requiring a resource pack could be satisfied by a same-named mod entry, or vice versa, which defeats the separate `MissingMod`/`MissingResourcePack` reasons.
 
