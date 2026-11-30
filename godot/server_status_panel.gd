@@ -32,6 +32,16 @@ extends Control
 ## `paused` is rendered only; it is not an integer counter and is not part of
 ## the watch checksum.
 ##
+## The additive lock-policy fields are also optional and read-only. A missing
+## `lock_lease_ticks` decodes as 300 and a missing `retain_locks` as `false`,
+## so a pre-policy server keeps working. A present `lock_lease_ticks` must be a
+## non-negative integer and a present `retain_locks` a JSON boolean; anything
+## else is `status.shape`. They render as the **Lock lease** and **Retain
+## locks** rows and print one additive line for a one-shot or fixture status:
+##   SERVER_STATUS_PANEL_POLICY status=ok lease=<n> retain=<on|off>
+## They are server configuration, so they are not counters, are excluded from
+## the watch checksum, and watch mode never prints the policy line.
+##
 ## Opt-in watch mode keeps the one connection open and polls `server_status`
 ## repeatedly, updating the labels in place:
 ##   godot --path godot res://server_status_panel.tscn -- --port 47015 --watch
@@ -101,6 +111,8 @@ const WATCH_DEFAULT_INTERVAL_MS := 500
 const WATCH_MIN_INTERVAL_MS := 50
 const WATCH_MAX_INTERVAL_MS := 5000
 const WATCH_ARGS_CODE := "status.watch_args"
+## Documented decode default for `lock_lease_ticks` when the server omits it.
+const DEFAULT_LOCK_LEASE_TICKS := 300
 # Same 64-character placeholder hash the Rust loopback harness uses.
 const CONTENT_HASH := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -143,6 +155,8 @@ const A11Y_ROWS := {
 	"Online": ["Online players", "Players connected right now.", "Online players, currently %s."],
 	"Chat seq": ["Chat sequence", "Chat message sequence number.", "Chat seq, currently %s."],
 	"Locks": ["Locks", "Edit locks currently held.", "Locks, currently %s."],
+	"Lock lease": ["Lock lease", "Blueprint lock lease in ticks.", "Lock lease, currently %s ticks."],
+	"Retain locks": ["Retain locks", "Whether locks survive a disconnect.", "Retain locks, currently %s."],
 	"Checksum": ["Checksum", "Stable world checksum for this snapshot; the row shows the full value.", "Stable world checksum for this snapshot; the row shows the full value."],
 }
 
@@ -195,6 +209,8 @@ var _frames_received := 0
 var _status: Dictionary = {}
 var _checksum := ""
 var _paused := false
+var _lock_lease_ticks := DEFAULT_LOCK_LEASE_TICKS
+var _retain_locks := false
 
 var _status_label: Label
 var _value_labels: Dictionary = {}
@@ -447,6 +463,10 @@ func _on_server_status(message: Dictionary) -> void:
 				"false" if _paused else "true",
 			]
 		)
+		print(
+			"SERVER_STATUS_PANEL_POLICY status=ok lease=%d retain=%s"
+			% [_lock_lease_ticks, "on" if _retain_locks else "off"]
+		)
 	if _fixture_mode:
 		_finish_ok()
 		return
@@ -593,9 +613,28 @@ func _read_status(message: Dictionary) -> String:
 			return "status.shape"
 		paused = bool(paused_value)
 
+	# Lock policy is additive operator configuration, not a counter. Omitted
+	# fields keep the documented defaults so a pre-policy server is accepted.
+	var lock_lease_ticks := DEFAULT_LOCK_LEASE_TICKS
+	if message.has("lock_lease_ticks"):
+		var lease_value: Variant = message["lock_lease_ticks"]
+		if not _is_integer(lease_value):
+			return "status.shape"
+		lock_lease_ticks = int(lease_value)
+		if lock_lease_ticks < 0:
+			return "status.shape"
+	var retain_locks := false
+	if message.has("retain_locks"):
+		var retain_value: Variant = message["retain_locks"]
+		if typeof(retain_value) != TYPE_BOOL:
+			return "status.shape"
+		retain_locks = bool(retain_value)
+
 	_status = status
 	_checksum = str(checksum_value)
 	_paused = paused
+	_lock_lease_ticks = lock_lease_ticks
+	_retain_locks = retain_locks
 	return ""
 
 func _on_goodbye() -> void:
@@ -747,6 +786,8 @@ func _build_ui() -> void:
 		["Online", "Online"],
 		["Chat seq", "Chat seq"],
 		["Locks", "Locks"],
+		["Lock lease", "Lock lease"],
+		["Retain locks", "Retain locks"],
 		["Time", "Time"],
 		["Checksum", "Checksum"],
 	]:
@@ -778,6 +819,10 @@ func _refresh_ui() -> void:
 	if _value_labels.has("Time"):
 		# The panel is English-only (no locale table), so keep the row literal.
 		_value_labels["Time"].text = "Paused" if _paused else "Running"
+	if _value_labels.has("Lock lease"):
+		_value_labels["Lock lease"].text = str(_lock_lease_ticks)
+	if _value_labels.has("Retain locks"):
+		_value_labels["Retain locks"].text = "on" if _retain_locks else "off"
 	if _value_labels.has("Checksum"):
 		_value_labels["Checksum"].text = _checksum
 	_refresh_accessibility()
