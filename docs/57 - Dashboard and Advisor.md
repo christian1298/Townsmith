@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 tags:
   - townsmith
   - phase-3
@@ -393,6 +393,9 @@ Clearing rules:
 All seven new strings are keyed in EN/DE under `base.ui.dashboard.body.*`: detail title, identity, district, jobs, buildings, containing policy, and no-containing-policy. The world table floor is now **333** keys. The membership summary is one compact read-only status line built from the selected record: unowned records show `Members — · revision N`; owned records show the owner id, member count, role counts in stable sorted role-name order, the revision, and the data-only tax rate. It adds no member list, role, or permission control.
 
 All ten selector strings are keyed in EN/DE: section title, founded count, none/unavailable, row, selected row, focus line, focus hint, and the `PageUp`/`PageDown` hint. Settlement names, owners, ids, and centres stay verbatim.
+
+
+The Settlements section also exposes screen-reader proxies for the list, selected detail, and settlement status/error. List and detail are polite; errors are assertive. `accessibility_snapshot()` is scoped to those three, and the world-scene smoke requires `DASHBOARD_SETTLEMENT_A11Y status=ok checks=10`. Visible dashboard text and checksums are unchanged.
 
 ### 5.3 Compact dashboard policy editing
 

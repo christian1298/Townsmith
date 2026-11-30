@@ -326,6 +326,12 @@ var dashboard_visible := false
 var dashboard_title: Label
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
+# Off-screen, zero-alpha Label proxies that expose the settlement dashboard
+# blocks and the modal status line to screen readers. They never render, take
+# pointer input, or join the focus order.
+var dashboard_settlement_a11y_list: Label
+var dashboard_settlement_a11y_detail: Label
+var dashboard_settlement_a11y_status: Label
 ## Embedded production settlement screen (F10). One shared world core; the
 ## host owns show/hide and the screen never frees the injected core.
 var settlement_screen_layer: CanvasLayer
@@ -337,6 +343,14 @@ var settlement_rename_input: LineEdit
 var settlement_rename_hint: Label
 var ui_layer: CanvasLayer
 var dashboard_refresh_accum := 0.0
+## Upper bound on a proxy description; the visible dashboard keeps the full
+## text and the semantic copy only announces the start of the block.
+const A11Y_DESCRIPTION_LIMIT := 240
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
+## named enum constants). List/detail changes are polite; modal errors assertive.
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_ASSERTIVE := 2
 var citizen_panel: PanelContainer
 var citizen_text: RichTextLabel
 var citizen_visible := false
@@ -880,6 +894,14 @@ func _setup_ui() -> void:
 	dashboard_policy_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	dashboard_policy_hint.add_theme_color_override("font_color", Color(0.62, 0.78, 0.66))
 	dashboard_box.add_child(dashboard_policy_hint)
+	# Accessibility proxies. Copied text only: the visible labels above stay the
+	# single source of truth, and these labels never draw or receive input.
+	dashboard_settlement_a11y_list = _make_a11y_proxy("dashboard_settlement_a11y_list")
+	dashboard_box.add_child(dashboard_settlement_a11y_list)
+	dashboard_settlement_a11y_detail = _make_a11y_proxy("dashboard_settlement_a11y_detail")
+	dashboard_box.add_child(dashboard_settlement_a11y_detail)
+	dashboard_settlement_a11y_status = _make_a11y_proxy("dashboard_settlement_a11y_status")
+	dashboard_box.add_child(dashboard_settlement_a11y_status)
 
 	# Shift+R rename overlay. Small centered panel on the HUD layer with a
 	# title, a prefilled single-line field, and the Enter/Esc hint. It is
@@ -3307,6 +3329,117 @@ func _toggle_dashboard() -> bool:
 		_update_dashboard()
 	return dashboard_visible
 
+## Builds one hidden Label proxy. Kept explicit so the three nodes share the
+## same non-interactive setup: 1x1 minimum, fully transparent, no mouse, no
+## focus. Text is only ever assigned through `accessibility_*` properties.
+func _make_a11y_proxy(proxy_name: String) -> Label:
+	var proxy := Label.new()
+	proxy.name = proxy_name
+	proxy.custom_minimum_size = Vector2(1.0, 1.0)
+	proxy.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	proxy.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	proxy.focus_mode = Control.FOCUS_NONE
+	return proxy
+
+
+## Bounded, whitespace-trimmed description. The visible dashboard keeps the full
+## block; the semantic copy announces only its first `A11Y_DESCRIPTION_LIMIT`
+## characters, which stays deterministic for the smoke contract.
+func _a11y_clip(text: String) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > A11Y_DESCRIPTION_LIMIT:
+		clipped = clipped.substr(0, A11Y_DESCRIPTION_LIMIT)
+	return clipped
+
+
+## Deterministic read-only description of one proxy. `live` mirrors the numeric
+## `Control.accessibility_live` value as a stable English token.
+func _a11y_entry(control: Control, role: String) -> Dictionary:
+	if control == null:
+		return {
+			"name": "",
+			"description": "",
+			"role": role,
+			"live": "off",
+			"focus_mode": "none",
+			"labelled": false,
+		}
+	var live := "off"
+	if control.accessibility_live == A11Y_LIVE_POLITE:
+		live = "polite"
+	elif control.accessibility_live == A11Y_LIVE_ASSERTIVE:
+		live = "assertive"
+	var focus_mode := "none"
+	if control.focus_mode == Control.FOCUS_ALL:
+		focus_mode = "all"
+	elif control.focus_mode == Control.FOCUS_CLICK:
+		focus_mode = "click"
+	var entry_name := str(control.accessibility_name)
+	var description := str(control.accessibility_description)
+	return {
+		"name": entry_name,
+		"description": description,
+		"role": role,
+		"live": live,
+		"focus_mode": focus_mode,
+		"labelled": not entry_name.is_empty() and not description.is_empty(),
+	}
+
+
+func _a11y_labelled(entry: Dictionary) -> bool:
+	return bool(entry.get("labelled", false))
+
+
+## Read-only snapshot of the three dashboard settlement proxies plus labelled
+## and live-region counts. It queries no bridge state and mutates nothing.
+func accessibility_snapshot() -> Dictionary:
+	var entries := {
+		"list": _a11y_entry(dashboard_settlement_a11y_list, "list"),
+		"detail": _a11y_entry(dashboard_settlement_a11y_detail, "heading"),
+		"status": _a11y_entry(dashboard_settlement_a11y_status, "status"),
+	}
+	var unlabelled: Array[String] = []
+	for key in entries.keys():
+		if not _a11y_labelled(entries[key]):
+			unlabelled.append(str(key))
+	return {
+		"entries": entries,
+		"live": {
+			"list": str((entries["list"] as Dictionary)["live"]),
+			"detail": str((entries["detail"] as Dictionary)["live"]),
+			"status": str((entries["status"] as Dictionary)["live"]),
+		},
+		"counts": {
+			"total": entries.size(),
+			"labelled": entries.size() - unlabelled.size(),
+			"unlabelled": unlabelled,
+		},
+	}
+
+
+## Mirrors the two settlement blocks the visible dashboard just rendered. The
+## payloads come from this rebuild, so the proxies add no bridge call.
+func _update_dashboard_settlement_a11y(
+	state: Dictionary, district: Dictionary, policy_state: Dictionary
+) -> void:
+	if dashboard_settlement_a11y_list != null:
+		dashboard_settlement_a11y_list.accessibility_name = "Settlements"
+		dashboard_settlement_a11y_list.accessibility_description = _a11y_clip(
+			_settlements_section(state, district, policy_state)
+		)
+		dashboard_settlement_a11y_list.accessibility_live = A11Y_LIVE_POLITE
+	if dashboard_settlement_a11y_detail != null:
+		var selected := _settlement_by_id(selected_settlement_id, state)
+		var detail := ""
+		if not selected.is_empty():
+			detail = _settlement_detail_section(selected, district, policy_state)
+		dashboard_settlement_a11y_detail.accessibility_name = "Selected settlement"
+		dashboard_settlement_a11y_detail.accessibility_description = _a11y_clip(
+			detail if not detail.is_empty() else "No settlement selected."
+		)
+		dashboard_settlement_a11y_detail.accessibility_live = A11Y_LIVE_POLITE
+
+
 func _update_dashboard() -> void:
 	if dashboard_text == null:
 		return
@@ -3334,6 +3467,7 @@ func _update_dashboard() -> void:
 		SEED, district_center.x, district_center.y, DISTRICT_RADIUS_M
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
+	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
@@ -5603,6 +5737,12 @@ func _set_modal(message: String, is_error: bool) -> void:
 	modal_label.add_theme_color_override(
 		"font_color", Color(1.0, 0.55, 0.35) if is_error else Color(0.75, 1.0, 0.75)
 	)
+	if dashboard_settlement_a11y_status != null:
+		dashboard_settlement_a11y_status.accessibility_name = "Settlement status"
+		dashboard_settlement_a11y_status.accessibility_description = _a11y_clip(message)
+		dashboard_settlement_a11y_status.accessibility_live = (
+			A11Y_LIVE_ASSERTIVE if is_error else A11Y_LIVE_POLITE
+		)
 
 func _foundation_matches_bounds(node: Node) -> bool:
 	if node.get_child_count() < 2:
@@ -5701,6 +5841,7 @@ func _run_scene_smoke() -> void:
 	var dashboard_rename_ok := false
 	var dashboard_members_ok := false
 	var dashboard_member_cap_ok := false
+	var settlement_a11y_ok := false
 	var heatmap_ui_ok := false
 	var heatmap_modes_ok := false
 	var advisor_i18n_ok := false
@@ -8260,6 +8401,47 @@ func _run_scene_smoke() -> void:
 		status = "dashboard_members_failed"
 	if status == "ok" and not dashboard_member_cap_ok:
 		status = "dashboard_member_cap_failed"
+
+	if status == "ok":
+		# Dashboard settlement accessibility contract: the three hidden proxies
+		# must be labelled from the visible rebuild, list/detail polite, and the
+		# modal status polite for info plus assertive for errors.
+		_update_dashboard()
+		_set_modal("Settlement status check", false)
+		var a11y: Dictionary = accessibility_snapshot()
+		var a11y_entries: Dictionary = a11y.get("entries", {})
+		var a11y_counts: Dictionary = a11y.get("counts", {})
+		var a11y_live: Dictionary = a11y.get("live", {})
+		var a11y_checks := 0
+		settlement_a11y_ok = int(a11y_counts.get("total", 0)) == 3
+		a11y_checks += 1
+		settlement_a11y_ok = settlement_a11y_ok and int(a11y_counts.get("labelled", 0)) == 3
+		a11y_checks += 1
+		settlement_a11y_ok = settlement_a11y_ok and (a11y_counts.get("unlabelled", []) as Array).is_empty()
+		a11y_checks += 1
+		for key in ["list", "detail", "status"]:
+			settlement_a11y_ok = settlement_a11y_ok and bool(
+				(a11y_entries.get(key, {}) as Dictionary).get("labelled", false)
+			)
+			a11y_checks += 1
+		settlement_a11y_ok = settlement_a11y_ok and str(a11y_live.get("list", "")) == "polite"
+		a11y_checks += 1
+		settlement_a11y_ok = settlement_a11y_ok and str(a11y_live.get("detail", "")) == "polite"
+		a11y_checks += 1
+		settlement_a11y_ok = settlement_a11y_ok and str(a11y_live.get("status", "")) == "polite"
+		a11y_checks += 1
+		_set_modal("Settlement status error", true)
+		var error_a11y: Dictionary = accessibility_snapshot()
+		settlement_a11y_ok = settlement_a11y_ok and str(
+			(error_a11y.get("live", {}) as Dictionary).get("status", "")
+		) == "assertive"
+		a11y_checks += 1
+		_set_modal("", false)
+		if settlement_a11y_ok:
+			print("DASHBOARD_SETTLEMENT_A11Y status=ok checks=%d" % a11y_checks)
+
+	if status == "ok" and not settlement_a11y_ok:
+		status = "settlement_a11y"
 
 	if status == "ok" and rooms != 4:
 		status = "rooms_mismatch"
