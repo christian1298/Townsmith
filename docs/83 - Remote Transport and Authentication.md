@@ -37,8 +37,8 @@ The current server is a **loopback/debug** path, not a remote service. It is aut
 
 F-039 in [[78 - Code Audit Findings]] is the audit gap this proposal closes: resume must be rate-limited and must stop being an authentication substitute.
 
-> [!warning] Proposal status
-> D-041 is **Proposed**. Nothing here is implemented. The protocol shapes described as "additive" do not exist yet; this doc does not change the frozen v1 frames or the existing loopback transcripts.
+> [!warning] Status
+> D-041 is **Accepted** (2026-11-30) and Q-125/Q-126 are answered Option A. The rustls transport foundation (#585) is merged with PEM loading, `tls.*` codes, ALPN `townsmith/1`, and a handshake deadline, plus the account/token modules (#568) and the `--accounts` check (#572). The listener still binds plaintext, so authenticated join, TLS listener wiring, and bans are **not** implemented; the protocol shapes described as "additive" do not exist yet, and this doc does not change the frozen v1 frames or the existing loopback transcripts.
 
 ## 2. Threat model
 
