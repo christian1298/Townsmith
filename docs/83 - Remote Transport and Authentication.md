@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: proposed
-updated: 2026-11-25
+updated: 2026-12-01
 tags:
   - townsmith
   - multiplayer
@@ -306,7 +306,9 @@ The two unfiled items will take the next Q IDs if they remain open when D-041 is
 Accept D-041 before the first non-loopback listener, account file, or token issuer lands. Revisit when Q-125/Q-126 are answered, when a TLS-terminating proxy or shared ban list is proposed, when the protocol version changes, or when a deployment needs restart-persistent resume. If the contract cannot be implemented without changing a frozen v1 frame, stop and write a protocol-version ADR instead of extending this proposal.
 
 
-## Implemented modules (2026-11-30)
+## Implemented modules (2026-12-01)
+
+`crates/server/src/tls.rs` provides the transport foundation: PEM certificate/file loading with stable codes (`tls.cert_missing`, `tls.key_missing`, `tls.cert_invalid`, `tls.key_invalid`, `tls.key_mismatch`, `tls.handshake_failed`, `tls.required`), ALPN `townsmith/1`, a TLS 1.2 floor with TLS 1.3, a 10 s handshake deadline, and a `TlsStream` that delegates protocol v1 framing to `protocol::{read_frame, read_json_frame, write_json_frame}` (partial frames across TLS records are safe). `require_tls` is the guard a future listener uses to reject plaintext when TLS is required. Tests cover missing/unreadable paths, invalid PEM, a mismatched key, and an rcgen loopback handshake with JSON frame round trips. The listener still binds plaintext; `--tls-cert`/`--tls-key` and TLS-required wiring remain a follow-up.
 
 `crates/server/src/auth/accounts.rs` provides the local operator account file (argon2id, 0600, duplicate-id/name rejection) and `token.rs` provides 32-byte CSPRNG session tokens with BLAKE3 hashes at rest, 24 h absolute expiry, generation rotation, stale-generation family revocation, and injected-clock tests. Listener/TLS wiring remains a follow-up.
 

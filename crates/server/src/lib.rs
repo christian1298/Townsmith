@@ -29,5 +29,6 @@ mod settlement_faults;
 #[cfg(test)]
 mod settlement_paging_faults;
 pub mod settlement_smoke;
+pub mod tls;
 pub mod vote;
 pub mod world;
