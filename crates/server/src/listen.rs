@@ -12,6 +12,11 @@
 //! session end (disconnect, EOF, an idle timeout, or a failed response write)
 //! and optionally every `autosave_ticks` accepted tick changes. A session that
 //! read no command frame (a port probe or cancelled connect) writes no save.
+//!
+//! When a [`ListenConfig::journal`] is supplied, the run **closes** it exactly
+//! once with the clean-shutdown marker: after the accept loop returns, and from
+//! the shutdown-save handler. No command is appended yet (D-040 is proposed);
+//! closing is the only journal interaction the listener performs.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -24,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use crate::journal::{codes as journal_codes, JournalRuntime, JournalRuntimeError};
 use crate::protocol::{
     codes, configure_stream, decode_client_command, read_frame, read_json_frame, write_json_frame,
     ClientCommand, FrameError, ServerMessage, LOOPBACK_SEED, PROTOCOL_VERSION, SESSION_IO_TIMEOUT,
@@ -49,6 +55,14 @@ pub struct ListenConfig {
     /// tests and library callers keep it off so no process-global signal handler
     /// is installed.
     pub shutdown_save: bool,
+    /// Optional crash-safe journal (D-040, proposed) shared with the listener.
+    ///
+    /// `None` — the default — means the listener never touches a journal. When
+    /// set, the listener closes it exactly once with the clean-shutdown marker:
+    /// after the accept loop returns, and from the shutdown-save handler. The
+    /// handle is shared, so the caller keeps ownership and can inspect or
+    /// reopen the journal after the run. No command is appended yet.
+    pub journal: Option<Arc<Mutex<JournalRuntime>>>,
 }
 
 /// Summary of one listen run.
@@ -98,6 +112,31 @@ pub fn run_listen(
         install_shutdown_save(Arc::clone(&shared));
     }
 
+    let result = accept_sessions(&listener, &shared, max_sessions);
+    // The configured journal is closed once for the whole run, whether the
+    // accept loop returned a report or failed. A close failure never masks the
+    // failure that ended the run.
+    let reason = if result.is_ok() { "shutdown" } else { "error" };
+    let closed = close_journal(&shared, reason);
+    match (result, closed) {
+        (Ok(report), Ok(_)) => Ok(report),
+        (Ok(_), Err(error)) => Err(io::Error::other(format!(
+            "journal close failed: {}: {error}",
+            error.code()
+        ))),
+        (Err(error), _) => Err(error),
+    }
+}
+
+/// Accept concurrent sessions until `max_sessions` is reached.
+///
+/// Split from [`run_listen`] so every early `?` still runs the one journal
+/// close for the whole run.
+fn accept_sessions(
+    listener: &TcpListener,
+    shared: &Arc<SharedServer>,
+    max_sessions: Option<u64>,
+) -> io::Result<ListenReport> {
     let mut sessions = 0u64;
     let mut commands = 0u64;
     let mut handles: Vec<thread::JoinHandle<io::Result<u64>>> = Vec::new();
@@ -151,7 +190,7 @@ pub fn run_listen(
             .map_err(|_| io::Error::other("listen registry mutex poisoned"))?
             .register(connection_id, Arc::clone(&queue), broadcast_stream);
 
-        let shared = Arc::clone(&shared);
+        let shared = Arc::clone(shared);
         handles.push(thread::spawn(move || {
             serve_connection(stream, writer_stream, &shared, connection_id, queue)
         }));
@@ -597,6 +636,11 @@ fn save_on_shutdown(
 /// The closure runs on the `ctrlc` signal thread, not in an async-signal
 /// context, so it can take the existing mutexes. A handler that cannot be
 /// installed leaves the server running without shutdown-save protection.
+///
+/// The configured journal is closed after the save and before the process
+/// exits, so a clean stop always leaves a close marker behind. A journal close
+/// failure is reported but does not change the exit code, which follows the
+/// save: the marker is a recovery aid, not a second world state.
 fn install_shutdown_save(shared: Arc<SharedServer>) {
     let handler = move || {
         let code = match save_on_shutdown(&shared, "shutdown") {
@@ -616,11 +660,72 @@ fn install_shutdown_save(shared: Arc<SharedServer>) {
                 1
             }
         };
+        let _ = close_journal(&shared, "shutdown");
         std::process::exit(code);
     };
     match ctrlc::try_set_handler(handler) {
         Ok(()) => eprintln!("SERVER_SHUTDOWN install=ready"),
         Err(error) => eprintln!("SERVER_SHUTDOWN install=unavailable error={error}"),
+    }
+}
+
+/// Why the configured journal could not be closed.
+#[derive(Debug)]
+enum JournalCloseError {
+    /// Another thread panicked while holding the journal mutex.
+    Poisoned,
+    /// The runtime refused the close marker.
+    Runtime(JournalRuntimeError),
+}
+
+impl JournalCloseError {
+    /// Stable code for the `SERVER_JOURNAL` marker.
+    const fn code(&self) -> &'static str {
+        match self {
+            Self::Poisoned => journal_codes::IO,
+            Self::Runtime(error) => error.code(),
+        }
+    }
+}
+
+impl std::fmt::Display for JournalCloseError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Poisoned => formatter.write_str("journal mutex poisoned"),
+            Self::Runtime(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+/// Close the configured journal exactly once.
+///
+/// Returns `Ok(true)` when this call appended the close marker, `Ok(false)`
+/// when no journal is configured or it was already closed, and an error when
+/// the marker could not be written. The closed check and the append both run
+/// under the journal mutex, so concurrent callers — the accept loop returning
+/// while a shutdown handler runs — cannot append two markers. A runtime that is
+/// already closed is left byte-identical, so a double close cannot panic or
+/// grow the file.
+fn close_journal(shared: &SharedServer, reason: &str) -> Result<bool, JournalCloseError> {
+    let Some(journal) = shared.config.journal.as_ref() else {
+        return Ok(false);
+    };
+    let mut runtime = journal.lock().map_err(|_| JournalCloseError::Poisoned)?;
+    if runtime.is_closed() {
+        return Ok(false);
+    }
+    match runtime.close() {
+        Ok(()) => {
+            println!(
+                "SERVER_JOURNAL status=ok action=close reason={reason} path={} entries={} next_seq={} bytes={}",
+                runtime.path().display(),
+                runtime.len(),
+                runtime.next_seq(),
+                runtime.file_bytes()
+            );
+            Ok(true)
+        }
+        Err(error) => Err(JournalCloseError::Runtime(error)),
     }
 }
 
@@ -896,6 +1001,7 @@ pub fn run_save_load_smoke() -> io::Result<SaveSmokeReport> {
         save_path: Some(path.clone()),
         autosave_ticks: 0,
         shutdown_save: false,
+        journal: None,
     };
 
     let server = thread::spawn(move || {
@@ -1045,6 +1151,7 @@ mod tests {
                 save_path: Some(path.clone()),
                 autosave_ticks: 0,
                 shutdown_save: true,
+                journal: None,
             },
         };
 
@@ -1071,6 +1178,7 @@ mod tests {
             save_path: Some(path.clone()),
             autosave_ticks: 0,
             shutdown_save: false,
+            journal: None,
         };
 
         let server = thread::spawn(move || {
@@ -1131,6 +1239,7 @@ mod tests {
             save_path: Some(path.clone()),
             autosave_ticks: 1,
             shutdown_save: false,
+            journal: None,
         };
 
         let server = thread::spawn(move || {
