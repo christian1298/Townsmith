@@ -32,6 +32,7 @@ fn listener_closes_a_supplied_journal_once() {
             autosave_ticks: 0,
             shutdown_save: false,
             journal: Some(Arc::clone(&journal)),
+            tls: None,
         },
         Some(0),
     )

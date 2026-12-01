@@ -227,6 +227,7 @@ fn four_player_admin_command_surface() {
         autosave_ticks: 0,
         shutdown_save: false,
         journal: None,
+        tls: None,
     };
     let server = thread::spawn(move || run_listen(listener, world, config, Some(2)));
 
