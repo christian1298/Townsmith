@@ -316,3 +316,7 @@ Accept D-041 before the first non-loopback listener, account file, or token issu
 ## Account CLI (2026-11-30)
 
 `--accounts PATH` validates the local account file before bind and prints `SERVER_ACCOUNTS accounts=N status=ok`; `--account-add NAME` provisions a deterministic `local:<hash>` account using `TOWNSMITH_ACCOUNT_PASSWORD` and exits without serving. No TLS or join handshake is wired yet.
+
+### Auth-join frame (2026-12-01)
+
+`auth_join { account, credential }` is a Viewer-class pre-auth command and `auth_joined { account_id, player_id, session_token, expires_at }` is its response. The client cannot supply a role; an extra `role` field is `command.invalid_fields`. Account names are bounded to 71 characters and credentials to 1,024 bytes; empty, control-character, or oversize values are `auth.invalid`, and the credential is never echoed. The transport-only session and the authoritative executor currently reject the command with `auth.required`; account verification, role resolution, and token issuance are the next wiring slice.

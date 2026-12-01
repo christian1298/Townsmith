@@ -30,6 +30,12 @@ pub const MAX_FRAME_LEN: usize = 1024 * 1024;
 /// Maximum player name length in Unicode scalar values.
 pub const MAX_PLAYER_NAME_CHARS: usize = 32;
 
+/// Maximum account name length in Unicode scalar values.
+pub const MAX_AUTH_ACCOUNT_CHARS: usize = 71;
+
+/// Maximum credential length in bytes.
+pub const MAX_AUTH_CREDENTIAL_CHARS: usize = 1_024;
+
 /// Maximum chat message length in Unicode scalar values.
 pub const MAX_CHAT_CHARS: usize = 280;
 
@@ -160,6 +166,9 @@ pub mod codes {
     /// `resume` is only implemented by the authoritative executor; the
     /// transport-only reference session rejects it.
     pub const RESUME_UNAVAILABLE: &str = "resume.unavailable";
+
+    /// Malformed or unacceptable account credentials.
+    pub const AUTH_INVALID: &str = "auth.invalid";
 
     // Command payloads.
     pub const TAX_RATE_OUT_OF_RANGE: &str = "tax.rate_out_of_range";
@@ -359,6 +368,13 @@ pub enum ClientCommand {
         protocol_version: u16,
         content_hash: String,
         player_name: String,
+    },
+    /// Authenticate a local operator account.
+    ///
+    /// Carries no role: the server resolves the role from the account record.
+    AuthJoin {
+        account: String,
+        credential: String,
     },
     /// Reconnect to a session that disconnected within the grace window.
     ///
@@ -653,6 +669,7 @@ impl ClientCommand {
     pub fn tag(&self) -> &'static str {
         match self {
             ClientCommand::Hello { .. } => "hello",
+            ClientCommand::AuthJoin { .. } => "auth_join",
             ClientCommand::Resume { .. } => "resume",
             ClientCommand::Ping { .. } => "ping",
             ClientCommand::Chat { .. } => "chat",
@@ -952,6 +969,13 @@ pub enum ServerMessage {
         /// advance the tick.
         #[serde(default)]
         chat_seq: u64,
+    },
+    /// Successful local-account authentication.
+    AuthJoined {
+        account_id: String,
+        player_id: u64,
+        session_token: String,
+        expires_at: u64,
     },
     Pong {
         nonce: u64,
@@ -1421,6 +1445,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
 
     const KNOWN_TAGS: &[&str] = &[
         "hello",
+        "auth_join",
         "resume",
         "ping",
         "chat",
@@ -1459,8 +1484,53 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         ));
     }
 
+    if tag == "auth_join" {
+        validate_auth_join_fields(&value)?;
+    }
+
     serde_json::from_value(value)
         .map_err(|error| Rejection::new(codes::COMMAND_INVALID_FIELDS, error.to_string()))
+}
+
+/// Reject unknown fields and malformed account credentials before serde.
+fn validate_auth_join_fields(value: &serde_json::Value) -> Result<(), Rejection> {
+    let Some(object) = value.as_object() else {
+        return Err(Rejection::new(
+            codes::COMMAND_INVALID_FIELDS,
+            "auth_join must be an object",
+        ));
+    };
+    if object.len() != 3
+        || !object.contains_key("type")
+        || !object.contains_key("account")
+        || !object.contains_key("credential")
+    {
+        return Err(Rejection::new(
+            codes::COMMAND_INVALID_FIELDS,
+            "auth_join accepts exactly type, account, and credential",
+        ));
+    }
+    let account = object["account"].as_str().unwrap_or("");
+    let credential = object["credential"].as_str().unwrap_or("");
+    if account.trim().is_empty()
+        || account.chars().count() > MAX_AUTH_ACCOUNT_CHARS
+        || account.chars().any(char::is_control)
+    {
+        return Err(Rejection::new(
+            codes::AUTH_INVALID,
+            "account is empty, too long, or contains control characters",
+        ));
+    }
+    if credential.is_empty()
+        || credential.len() > MAX_AUTH_CREDENTIAL_CHARS
+        || credential.chars().any(char::is_control)
+    {
+        return Err(Rejection::new(
+            codes::AUTH_INVALID,
+            "credential is empty, too long, or contains control characters",
+        ));
+    }
+    Ok(())
 }
 
 /// Bound client-provided text before it is echoed in a rejection message.
@@ -1765,6 +1835,10 @@ impl Session {
         }
 
         match command {
+            ClientCommand::AuthJoin { .. } => reject(
+                crate::auth::codes::AUTH_REQUIRED,
+                "authentication is not available on the transport-only session",
+            ),
             ClientCommand::Hello {
                 protocol_version,
                 content_hash,
