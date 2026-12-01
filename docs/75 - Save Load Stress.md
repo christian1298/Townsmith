@@ -212,3 +212,8 @@ The full-world 1M save/load harness is `cargo run --release -p townsmith-bench -
 1. Add a bridge-level stress harness once the Godot test runtime is available.
 2. Add a mutation fuzzer for each store's validator.
 3. ~~Add the full world-save size limit and a disk/atomicity path.~~ Core size limit and bridge atomic/recovery path landed; compression and 1M bridge timing remain.
+
+
+## 7.3 Placement edit persistence
+
+A non-empty placement edit log is written as `placement_edits` with `format_version`, placement id/hash, base/edit revisions, a `revisions` array parallel to `edits`, and the core voxel deltas. Load validates the version, placement existence/hash, revision/delta length, core log shape, and the monotonic revision sequence before restoring any world; a failure is `save.invalid_placement_edits`. An empty log is omitted, so legacy saves stay byte-identical.

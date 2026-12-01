@@ -574,7 +574,12 @@ impl BlueprintLock {
     }
 }
 
-/// Runtime-only voxel edit log for one placed blueprint.
+/// Voxel edit log for one placed blueprint.
+///
+/// The log is authoritative process state and is persisted per placement in
+/// [`crate::save::ServerSave`] as a versioned record; it stays excluded from
+/// [`ServerWorld::checksum`] because the saved placement store already pins
+/// the building identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacementEditLog {
     log: PlacedBlueprintEdit,
@@ -587,6 +592,26 @@ impl PlacementEditLog {
             log: PlacedBlueprintEdit::new(placement.id, placement.blueprint_hash.clone(), 0),
             revisions: Vec::new(),
         }
+    }
+
+    /// Core edit record, for persistence.
+    pub(crate) fn core_log(&self) -> &PlacedBlueprintEdit {
+        &self.log
+    }
+
+    /// Batch revision of each retained delta, parallel to `core_log().edits`.
+    pub(crate) fn revisions(&self) -> &[u32] {
+        &self.revisions
+    }
+
+    /// Rebuild a log from an already validated save record.
+    pub(crate) fn from_saved(log: PlacedBlueprintEdit, revisions: Vec<u32>) -> Self {
+        Self { log, revisions }
+    }
+
+    /// Split into the core record and its parallel revisions.
+    pub(crate) fn into_parts(self) -> (PlacedBlueprintEdit, Vec<u32>) {
+        (self.log, self.revisions)
     }
 
     fn checksum_hex(&self) -> String {
@@ -796,9 +821,13 @@ pub struct ServerWorld {
     /// Keyed by placement id, ascending id order. Each log keeps the accepted
     /// delta sequence plus the batch revision that produced each delta, so a
     /// read-only `placement_edits` page can tag every delta with its revision.
-    /// The state is process-local: it is excluded from [`Self::checksum`] and
-    /// from [`crate::save::ServerSave`], and a loaded world starts with no
-    /// edit logs.
+    ///
+    /// The logs are persisted in [`crate::save::ServerSave`] as per-placement
+    /// delta records (not full volumes), keyed by placement id and validated
+    /// against the placement store on load. They stay excluded from
+    /// [`Self::checksum`]: edits are replicated through the interest view by
+    /// revision, and the checksum pins world-scale state, not per-building
+    /// volumes.
     pub placement_edits: BTreeMap<u64, PlacementEditLog>,
     /// Advisory lock lease applied to new locks and refreshes, in ticks.
     ///
@@ -1223,7 +1252,14 @@ impl ServerWorld {
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
-            placement_edits: BTreeMap::new(),
+            placement_edits: save
+                .placement_edits
+                .into_iter()
+                .map(|record| {
+                    let (id, log, revisions) = record.into_parts();
+                    (id, PlacementEditLog::from_saved(log, revisions))
+                })
+                .collect(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,
             interest_center: [0.0, 0.0],
@@ -5277,6 +5313,50 @@ mod tests {
             } => {
                 assert_eq!(revision, 1);
                 assert_eq!(edits.len(), 1);
+                assert_eq!(edits[0].revision, 1);
+            }
+            other => panic!("expected placement_edits, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn placement_edits_round_trip_through_save() {
+        let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
+        let mut world = world_with_placements(vec![placement]);
+        let edits = vec![
+            PlacementEditOp {
+                pos: [1, 2, 3],
+                material: 4,
+            },
+            PlacementEditOp {
+                pos: [4, 5, 6],
+                material: 5,
+            },
+        ];
+        assert!(matches!(
+            world.apply(&ClientCommand::EditPlacementVoxels {
+                placement_id: 7,
+                expected_revision: 0,
+                edits,
+            }),
+            ServerMessage::PlacementEditsApplied { revision: 1, .. }
+        ));
+        let json = world.to_save_json_pretty().expect("save");
+        assert!(json.contains("placement_edits"));
+        let mut loaded = ServerWorld::from_save_json(&json).expect("load");
+        assert!(matches!(
+            loaded.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        match loaded.apply(&ClientCommand::PlacementEdits {
+            placement_id: 7,
+            after_revision: 0,
+        }) {
+            ServerMessage::PlacementEdits {
+                revision, edits, ..
+            } => {
+                assert_eq!(revision, 1);
+                assert_eq!(edits.len(), 2);
                 assert_eq!(edits[0].revision, 1);
             }
             other => panic!("expected placement_edits, got {other:?}"),
