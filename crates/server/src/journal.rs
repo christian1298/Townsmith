@@ -371,6 +371,26 @@ pub struct JournalCompaction {
     pub reason: Option<&'static str>,
 }
 
+/// Outcome of one [`JournalRuntime::maintain_snapshot`] pass.
+///
+/// The pass runs retention, writes the snapshot, and compacts in that order.
+/// A pass that fails part-way returns the error instead, because the caller
+/// can only act on a complete one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalMaintenance {
+    /// Snapshot marker and sidecar written by this pass.
+    pub snapshot: SnapshotManifest,
+    /// Entries dropped by retention before the snapshot.
+    pub dropped: usize,
+    /// Retention cutoff applied before the snapshot.
+    ///
+    /// `None` when the retained history is younger than the retention window,
+    /// so nothing can be old enough to drop.
+    pub retention_cutoff: Option<u64>,
+    /// Compaction attempted after the snapshot.
+    pub compaction: JournalCompaction,
+}
+
 /// Stable runtime failure.
 #[derive(Debug)]
 pub enum JournalRuntimeError {
@@ -494,6 +514,8 @@ pub struct JournalRuntime {
     config: JournalConfig,
     last_snapshot: Option<SnapshotManifest>,
     accepted_since_snapshot: u64,
+    snapshots_recorded: u64,
+    compactions: u64,
     file_bytes: u64,
     floor_seq: u64,
     closed: bool,
@@ -534,6 +556,8 @@ impl JournalRuntime {
             config,
             last_snapshot: None,
             accepted_since_snapshot: 0,
+            snapshots_recorded: 0,
+            compactions: 0,
             file_bytes: record.len() as u64,
             floor_seq: 0,
             closed: false,
@@ -690,6 +714,8 @@ impl JournalRuntime {
                 config,
                 last_snapshot: effective_snapshot,
                 accepted_since_snapshot,
+                snapshots_recorded: 0,
+                compactions: 0,
                 file_bytes: parsed.valid_len as u64,
                 floor_seq: parsed.floor_seq,
                 closed: stop.closed(),
@@ -796,6 +822,68 @@ impl JournalRuntime {
     pub fn apply_retention(&mut self, now_tick: u64) -> usize {
         let cutoff = now_tick.saturating_sub(self.config.retention_ticks());
         self.model.retention_drop_through(cutoff)
+    }
+
+    /// Retention cutoff for a tick, or `None` when nothing can be old enough.
+    ///
+    /// A world that has not advanced past the retention window must not drop
+    /// tick-0 entries merely because the arithmetic cutoff is zero.
+    #[must_use]
+    pub fn retention_cutoff(&self, now_tick: u64) -> Option<u64> {
+        let window = self.config.retention_ticks();
+        if now_tick < window {
+            return None;
+        }
+        let cutoff = now_tick.saturating_sub(window);
+        (cutoff > 0).then_some(cutoff)
+    }
+
+    /// Run retention, write a snapshot, then compact atomically.
+    ///
+    /// This is the listener's maintenance entry point. It never deletes a
+    /// segment that the snapshot does not cover.
+    pub fn maintain_snapshot(
+        &mut self,
+        seq: u64,
+        tick: u64,
+        save_checksum: u64,
+        schema_version: u16,
+        content_identity: String,
+    ) -> Result<JournalMaintenance, JournalRuntimeError> {
+        let retention_cutoff = self.retention_cutoff(tick);
+        let dropped = retention_cutoff
+            .map(|cutoff| self.model.retention_drop_through(cutoff))
+            .unwrap_or(0);
+        let snapshot = self.record_snapshot(SnapshotInput {
+            tick,
+            last_seq: seq,
+            save_checksum,
+            schema_version,
+            content_identity,
+        })?;
+        self.snapshots_recorded = self.snapshots_recorded.saturating_add(1);
+        let compaction = self.compact()?;
+        if compaction.compacted {
+            self.compactions = self.compactions.saturating_add(1);
+        }
+        Ok(JournalMaintenance {
+            snapshot,
+            dropped,
+            retention_cutoff,
+            compaction,
+        })
+    }
+
+    /// Snapshot passes completed by this runtime.
+    #[must_use]
+    pub const fn snapshots_recorded(&self) -> u64 {
+        self.snapshots_recorded
+    }
+
+    /// Successful compactions performed by this runtime.
+    #[must_use]
+    pub const fn compactions(&self) -> u64 {
+        self.compactions
     }
 
     /// Physically rewrite the file with the retained window.
@@ -1215,6 +1303,8 @@ fn snapshot_fallback(
             config,
             last_snapshot: Some(snapshot),
             accepted_since_snapshot: 0,
+            snapshots_recorded: 0,
+            compactions: 0,
             file_bytes: bytes.len() as u64,
             floor_seq: floor,
             closed: false,
