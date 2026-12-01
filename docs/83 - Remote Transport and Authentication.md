@@ -320,3 +320,8 @@ Accept D-041 before the first non-loopback listener, account file, or token issu
 ### Auth-join frame (2026-12-01)
 
 `auth_join { account, credential }` is a Viewer-class pre-auth command and `auth_joined { account_id, player_id, session_token, expires_at }` is its response. The client cannot supply a role; an extra `role` field is `command.invalid_fields`. Account names are bounded to 71 characters and credentials to 1,024 bytes; empty, control-character, or oversize values are `auth.invalid`, and the credential is never echoed. The transport-only session and the authoritative executor currently reject the command with `auth.required`; account verification, role resolution, and token issuance are the next wiring slice.
+
+
+### Account roles (2026-12-01)
+
+Each account file record may carry an optional lowercase `role` of `viewer`, `mayor`, or `admin`; omitted means `mayor`. Roles are operator data, never client input: an `auth_join` frame has no role field and an extra field is `command.invalid_fields`. Unknown, uppercase, padded, or non-string roles fail the whole load with `account.role_invalid`. `--accounts` prints `SERVER_ACCOUNTS accounts=N roles=viewer:a mayor:b admin:c status=ok` before bind; `--account-add` provisions the default `mayor` role.

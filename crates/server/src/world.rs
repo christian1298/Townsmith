@@ -50,6 +50,7 @@ use core_city::settlement::{
 use core_city::settlement_tax::{resolve_settlement_tax, SettlementTaxSite};
 use core_city::structure_age_error;
 
+use crate::auth::accounts::AccountRole;
 use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
@@ -388,6 +389,22 @@ impl ClientRole {
     #[must_use]
     pub fn allows(self, required: Self) -> bool {
         self >= required
+    }
+}
+
+/// A server-granted account role is exactly a client role.
+///
+/// The account file stores the same three names as the executor, so the
+/// mapping is total and lossless. Keeping it in one direction means the
+/// executor never learns about accounts: the listener resolves the account
+/// role once and hands the world a [`ClientRole`].
+impl From<AccountRole> for ClientRole {
+    fn from(role: AccountRole) -> Self {
+        match role {
+            AccountRole::Viewer => Self::Viewer,
+            AccountRole::Mayor => Self::Mayor,
+            AccountRole::Admin => Self::Admin,
+        }
     }
 }
 
