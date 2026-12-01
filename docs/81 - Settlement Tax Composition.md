@@ -186,3 +186,7 @@ D-039 stays **Proposed** until these are answered.
 ## Server consumer landed (2026-12-01)
 
 `ServerWorld` resolves an aggregate per-day surcharge from owned settlements: the lowest-id owned centre is the home site (weighted by population), the highest-id owned centre is the workplace site (weighted by employment), and district multipliers come from `effect_at` (neutral 1.0 when absent). The amount is applied only when positive; a zero surcharge skips the setter/collector so legacy saves and checksums are byte-identical. `advance_day` collects once per whole game day, carries fractions, collects nothing while paused, and uses the stored rate for dormant catch-up.
+
+### City-loop matrix (2026-12-01)
+
+`./scripts/bench_settlement_tax.sh` pins the untaxed mid checksum `623f39c61b71b68a` and the taxed (`rate=5`) checksum `10a0dcf9a4f34eb2` with collected `12901.0`.

@@ -1111,4 +1111,73 @@ mod tests {
         );
         assert!(entry["checksum"].is_string());
     }
+    #[test]
+    fn settlement_tax_argument_parses_and_rejects() {
+        for value in ["0", "100", "0100"] {
+            assert!(parse_settlement_tax(value).is_ok(), "{value}");
+        }
+        for value in ["-1", "101", "abc", "", "+5"] {
+            assert!(parse_settlement_tax(value).is_err(), "{value}");
+        }
+        assert_eq!(parse_settlement_tax("0100").expect("rate"), 100);
+    }
+
+    #[test]
+    fn settlement_tax_marker_is_stable() {
+        assert_eq!(
+            settlement_tax_marker(5, 12_901.0, 13_523.994),
+            "SETTLEMENT_TAX rate=5 collected=12901.00 balance=13523.99 status=ok"
+        );
+    }
+
+    #[test]
+    fn seeded_settlement_is_owned_at_the_requested_rate() {
+        let store = seed_settlement(2026, 5);
+        let settlement = store.settlements().first().expect("settlement");
+        assert_eq!(settlement.id, 1);
+        assert_eq!(settlement.owner_id, Some(PlayerId::new(1).expect("player")));
+        assert_eq!(settlement.tax_rate, 5);
+    }
+
+    #[test]
+    fn surcharge_matches_the_server_aggregate_model() {
+        let store = seed_settlement(2026, 50);
+        assert_eq!(
+            settlement_tax_surcharge(&store, 500, 400, 20.0, 4.0),
+            5_800.0
+        );
+        let foreign = seed_settlement(2027, 50);
+        let sites = [
+            SettlementTaxSite::home(128, 128, 1.0, 500),
+            SettlementTaxSite::workplace(128, 128, 1.0, 400),
+        ];
+        let resolved = resolve_settlement_tax(Some(&foreign), foreign.seed + 1, &sites)
+            .expect("foreign seed is neutral");
+        assert_eq!(
+            resolved.home.combined_multiplier,
+            resolved.home.base_multiplier
+        );
+        assert_eq!(
+            resolved.workplace.combined_multiplier,
+            resolved.workplace.base_multiplier
+        );
+    }
+
+    #[test]
+    fn mid_rate_zero_matches_the_committed_baseline() {
+        let result = simulate(&SCENARIOS[1], 30, 300.0, None, 0);
+        assert_eq!(result["checksum"], "623f39c61b71b68a");
+        assert!(result.get("settlement_tax_rate").is_none());
+        assert!(result.get("settlement_tax_collected").is_none());
+    }
+
+    #[test]
+    fn mid_rate_five_is_deterministic_and_collects() {
+        let first = simulate(&SCENARIOS[1], 30, 300.0, None, 5);
+        let second = simulate(&SCENARIOS[1], 30, 300.0, None, 5);
+        assert_eq!(first, second);
+        assert_eq!(first["checksum"], "10a0dcf9a4f34eb2");
+        assert_eq!(first["settlement_tax_rate"], 5);
+        assert_eq!(first["settlement_tax_collected"], 12_901.0);
+    }
 }
