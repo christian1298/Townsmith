@@ -40,6 +40,6 @@ pub use metadata::{
 };
 pub use package::{
     load_tsbp, load_tsbp_with_dependencies, load_tsbp_with_dependency_issues,
-    load_tsbp_with_dependency_provider, save_tsbp, save_tsbp_with_hash, Blueprint,
-    BlueprintDependencyError,
+    load_tsbp_with_dependency_provider, load_tsbp_with_dependency_provider_issues, save_tsbp,
+    save_tsbp_with_hash, Blueprint, BlueprintDependencyError,
 };

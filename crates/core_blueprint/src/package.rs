@@ -193,9 +193,37 @@ pub fn load_tsbp_with_dependency_provider(
         .map_err(|error| error.error)
 }
 
-/// [`load_tsbp_with_dependency_provider`] with the structured issues exposed.
+/// Load a `.tsbp` package with a kind provider, returning the structured
+/// issues on failure.
+///
+/// This is [`load_tsbp_with_dependency_provider`] with the unsatisfied
+/// dependencies exposed, and the provider-aware counterpart of
+/// [`load_tsbp_with_dependency_issues`]. Validation, matching, hash, bounds,
+/// and solid-count rules are identical to
+/// [`load_tsbp_with_dependency_provider`]; the only difference is the error
+/// type.
+///
+/// - `issues` holds every unsatisfied dependency, sorted by `(id, reason)` and
+///   deduplicated, with the declaration's reason kept on a kind mismatch
+///   (`MissingMod` for a declared mod, `MissingResourcePack` for a declared
+///   resource pack). The provider never adds ids, so an id absent from
+///   `active_ids` still fails.
+/// - `error` is [`BlueprintError::MissingDependency`] carrying the same
+///   deterministic `mods: a; resource packs: b` text as the other loaders, so
+///   a caller that only reports the message is unaffected.
+/// - `issues` is empty for every other failure (bad zip, JSON, hash, bounds, or
+///   voxel stream), exactly like [`load_tsbp_with_dependency_issues`]; callers
+///   must branch on `issues.is_empty()` rather than on the error text.
+///
+/// A consumer that must fail closed before a mutation (for example a server
+/// mapping a stable missing-dependency code) uses this variant so it can name
+/// each missing id and its [`DependencyReason`].
+///
+/// # Errors
+///
+/// Returns [`BlueprintDependencyError`] for any package or dependency failure.
 #[allow(clippy::type_complexity)]
-fn load_tsbp_with_dependency_provider_issues(
+pub fn load_tsbp_with_dependency_provider_issues(
     path: &Path,
     active_ids: &[&str],
     provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
