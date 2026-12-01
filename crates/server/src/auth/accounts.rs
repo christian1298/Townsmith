@@ -370,7 +370,11 @@ impl AccountStore {
     /// accounts all return [`codes::AUTH_INVALID`] after equivalent Argon2id
     /// work, so success/failure timing does not reveal whether the account
     /// exists.
-    pub fn verify(&self, account_id: &AccountId, password: &str) -> Result<&AccountRecord, AuthError> {
+    pub fn verify(
+        &self,
+        account_id: &AccountId,
+        password: &str,
+    ) -> Result<&AccountRecord, AuthError> {
         let Some(record) = self.records.get(account_id) else {
             // Spend the same work as a real verification, then fail uniformly.
             let dummy = dummy_hash();
@@ -483,12 +487,14 @@ pub fn hash_password(password: &str) -> Result<String, AuthError> {
             format!("cannot encode salt: {error}"),
         )
     })?;
-    let hash = argon2().hash_password(password.as_bytes(), &salt).map_err(|error| {
-        AuthError::new(
-            codes::ACCOUNT_HASH_INVALID,
-            format!("cannot hash password: {error}"),
-        )
-    })?;
+    let hash = argon2()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|error| {
+            AuthError::new(
+                codes::ACCOUNT_HASH_INVALID,
+                format!("cannot hash password: {error}"),
+            )
+        })?;
     Ok(hash.to_string())
 }
 
@@ -584,9 +590,8 @@ fn verify_hash(hash: &str, password: &str) -> Result<bool, AuthError> {
 /// verification. Computed once per process.
 fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
-    DUMMY.get_or_init(|| {
-        hash_password("townsmith-dummy-password").unwrap_or_else(|_| String::new())
-    })
+    DUMMY
+        .get_or_init(|| hash_password("townsmith-dummy-password").unwrap_or_else(|_| String::new()))
 }
 
 /// Lowercase and trim a display name for uniqueness checks.
@@ -777,7 +782,12 @@ mod tests {
         .expect_err("wrong version");
         assert_eq!(error.code(), codes::ACCOUNT_FILE_VERSION);
 
-        for name in ["", "   ", "line\nbreak", &"n".repeat(MAX_DISPLAY_NAME_CHARS + 1)] {
+        for name in [
+            "",
+            "   ",
+            "line\nbreak",
+            &"n".repeat(MAX_DISPLAY_NAME_CHARS + 1),
+        ] {
             let error = AccountStore::from_file(AccountFile {
                 format_version: ACCOUNT_FILE_FORMAT_VERSION,
                 accounts: vec![record("local:aaaa1111", name)],
@@ -915,8 +925,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
-                .expect("widen for test");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("widen for test");
             let error = AccountStore::load(&path).expect_err("insecure mode");
             assert_eq!(error.code(), codes::ACCOUNT_FILE_INSECURE);
         }
@@ -931,7 +940,8 @@ mod tests {
     #[test]
     fn provisioning_is_consistent_and_hashes_are_salted() {
         let first = AccountRecord::provision("Ada", "same password", 1_796_000_000).expect("first");
-        let second = AccountRecord::provision("Grace", "same password", 1_796_000_000).expect("second");
+        let second =
+            AccountRecord::provision("Grace", "same password", 1_796_000_000).expect("second");
         assert_ne!(first.account_id, second.account_id);
         assert_ne!(
             first.argon2id_hash, second.argon2id_hash,

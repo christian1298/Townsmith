@@ -93,17 +93,17 @@ impl SessionToken {
     /// Rejects anything that is not exactly [`TOKEN_BYTES`] bytes, and rejects
     /// a non-canonical encoding so one token has exactly one wire form.
     pub fn parse(text: &str) -> Result<Self, AuthError> {
-        let decoded = URL_SAFE_NO_PAD.decode(text).map_err(|_| {
-            AuthError::invalid("session token is not valid base64url")
-        })?;
+        let decoded = URL_SAFE_NO_PAD
+            .decode(text)
+            .map_err(|_| AuthError::invalid("session token is not valid base64url"))?;
         let bytes: [u8; TOKEN_BYTES] = decoded.try_into().map_err(|_| {
-            AuthError::invalid(format!(
-                "session token must be {TOKEN_BYTES} bytes"
-            ))
+            AuthError::invalid(format!("session token must be {TOKEN_BYTES} bytes"))
         })?;
         let token = Self { bytes };
         if token.to_wire() != text {
-            return Err(AuthError::invalid("session token is not canonical base64url"));
+            return Err(AuthError::invalid(
+                "session token is not canonical base64url",
+            ));
         }
         Ok(token)
     }
@@ -344,14 +344,12 @@ impl SessionTokens {
         bound_channel: Option<[u8; BOUND_CHANNEL_LEN]>,
         now_secs: u64,
     ) -> Result<IssuedToken, AuthError> {
-        let expires_at = now_secs
-            .checked_add(self.ttl_secs)
-            .ok_or_else(|| {
-                AuthError::new(
-                    codes::TOKEN_TTL_INVALID,
-                    "session token expiry overflows the clock",
-                )
-            })?;
+        let expires_at = now_secs.checked_add(self.ttl_secs).ok_or_else(|| {
+            AuthError::new(
+                codes::TOKEN_TTL_INVALID,
+                "session token expiry overflows the clock",
+            )
+        })?;
         let family = self.new_family()?;
         let token = self.mint()?;
         let claims = TokenClaims {
@@ -472,9 +470,12 @@ impl SessionTokens {
             .filter(|claims| {
                 &claims.account_id == account_id
                     && claims.expires_at > now_secs
-                    && self.families.get(&claims.session_family).is_some_and(|state| {
-                        !state.revoked && state.current_generation == claims.generation
-                    })
+                    && self
+                        .families
+                        .get(&claims.session_family)
+                        .is_some_and(|state| {
+                            !state.revoked && state.current_generation == claims.generation
+                        })
             })
             .count()
     }
@@ -499,10 +500,8 @@ impl SessionTokens {
     /// bounded on a long-lived server.
     pub fn sweep_expired(&mut self, now_secs: u64) -> usize {
         let before = self.claims.len();
-        self.claims
-            .retain(|_, claims| claims.expires_at > now_secs);
-        self.families
-            .retain(|_, state| state.expires_at > now_secs);
+        self.claims.retain(|_, claims| claims.expires_at > now_secs);
+        self.families.retain(|_, state| state.expires_at > now_secs);
         before - self.claims.len()
     }
 
@@ -930,11 +929,8 @@ mod tests {
 
     #[test]
     fn sweeping_drops_expired_records_only() {
-        let mut store = SessionTokens::with_ttl(
-            ServerId::parse("server-one").expect("id"),
-            100,
-        )
-        .expect("ttl");
+        let mut store =
+            SessionTokens::with_ttl(ServerId::parse("server-one").expect("id"), 100).expect("ttl");
         let first = store
             .issue(account("local:aaaa1111"), None, T0)
             .expect("issue");
@@ -945,9 +941,7 @@ mod tests {
 
         assert_eq!(store.sweep_expired(T0 + 100), 1);
         assert_eq!(store.len(), 1);
-        assert!(store
-            .authenticate(&first.token, None, T0 + 100)
-            .is_err());
+        assert!(store.authenticate(&first.token, None, T0 + 100).is_err());
         assert_eq!(store.sweep_expired(T0 + 150), 1);
         assert!(store.is_empty());
     }

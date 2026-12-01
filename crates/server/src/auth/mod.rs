@@ -131,7 +131,10 @@ impl AuthError {
     /// The token expiry failure (`auth.expired`).
     #[must_use]
     pub fn expired() -> Self {
-        Self::new(codes::AUTH_EXPIRED, "session token expired; authenticate again")
+        Self::new(
+            codes::AUTH_EXPIRED,
+            "session token expired; authenticate again",
+        )
     }
 
     /// The revoked-family failure (`resume.revoked`).
