@@ -559,3 +559,7 @@ These are targets, not guarantees. The benchmark exists to tell us where reality
 - **Q-077:** Should modded benchmark scenes be supported at launch, or base-only?
 
 See [[09 - Open Questions]] and [[10 - Decisions]].
+
+## Settlement-tax city loop (2026-12-01)
+
+`./scripts/bench_settlement_tax.sh` runs the mid scenario twice untaxed and twice with `--settlement-tax 5`, requiring byte-identical runs, the untaxed checksum `623f39c61b71b68a`, the taxed checksum `10a0dcf9a4f34eb2`, collected `12901.0`, and the stderr marker `SETTLEMENT_TAX rate=5 collected=12901.00 balance=13523.99 status=ok`.

@@ -187,3 +187,7 @@ This is a scripted recovery, not a balanced default. The standard 8/4 policy los
 1. Add utility-outage, road-disconnection, and food-shortage scenarios to the matrix.
 2. Tune industry rates against the treasury and the headless baseline.
 3. Record the Q-101 human playtest before Phase 3 exit.
+
+### Settlement tax (2026-12-01)
+
+`city_loop --settlement-tax RATE` (0–100) seeds one owned settlement and applies the aggregate home/workplace surcharge each tick. Rate 0 is byte-identical to the committed mid baseline; rate 5 yields checksum `10a0dcf9a4f34eb2` and collects `12901.0`.
