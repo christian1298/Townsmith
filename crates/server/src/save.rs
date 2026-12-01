@@ -10,8 +10,10 @@
 //! to `<path>.bak` first. A load that finds a corrupt primary falls back to the
 //! backup and reports `recovered_from_backup`.
 //!
-//! There is no journal, compression, remote storage, multi-world support, or
-//! authentication here. Those are later milestones; see
+//! The D-040 command journal is not part of a save: it is a separate,
+//! operator-owned file (`docs/82 - Journal and Rollback.md`) and this module
+//! neither writes nor reads it. There is no compression, remote storage,
+//! multi-world support, or authentication here. Those are later milestones; see
 //! `docs/12 - Technical Architecture.md` §7.
 
 use std::fs;

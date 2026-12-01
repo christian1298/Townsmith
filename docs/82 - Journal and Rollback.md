@@ -14,7 +14,7 @@ tags:
 # 82 — Journal and Rollback
 
 > [!abstract] What this note is
-> A design proposal for the Phase 6 **authoritative command journal** and **admin rollback** path. It is planning only: a pure, unwired record model now exists in `core_city::journal`, but there is no journal writer, replay, or rollback path. It does not change D-004, D-020, D-021, D-032, D-034, or D-038; it describes how those decisions can be observed and recovered without adding a second simulation state.
+> A design proposal for the Phase 6 **authoritative command journal** and **admin rollback** path. The pure record model, crash-safe runtime, CLI, and live listener append are implemented. Admin rollback remains the only unwired part. It does not change D-004, D-020, D-021, D-032, D-034, or D-038; it describes how those decisions can be observed and recovered without adding a second simulation state.
 
 Related: [[05 - Multiplayer]], [[10 - Decisions]] D-040, [[09 - Open Questions]] Q-123/Q-124, [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[80 - Phase 6 Remaining Work]], [[78 - Code Audit Findings]].
 
@@ -38,7 +38,7 @@ Neither answers the Phase 6 questions:
 The journal is **not** a second simulation. It records decisions the server already made and the inputs needed to reproduce them; the save remains the source of world state.
 
 > [!warning] Proposal status
-> D-040 is **Proposed**. Nothing here is implemented, and no accepted ADR is amended. Rollback of a live city is an admin recovery tool, not player undo.
+> D-040 is **Accepted (2026-11-30)**. The runtime, CLI, and live append are implemented; Admin rollback remains unwired. Rollback of a live city is an admin recovery tool, not player undo.
 
 ## 2. Design principles
 
@@ -74,7 +74,7 @@ Each stored record adds a `chain` field:
 - The chain detects accidental corruption and naive edits. It is **not** a signature: an attacker with write access to the journal can rewrite the whole chain. The server remains the authority (D-004).
 
 > [!note] Core model landed (proposed)
-> A pure, unwired record model now exists in `crates/core_city/src/journal.rs` and is re-exported from `core_city::journal`.
+> The record model lives in `crates/core_city/src/journal.rs`; the crash-safe runtime is `crates/server/src/journal.rs`.
 >
 > - `JournalEntry { seq, tick, player_id, role, tag, command_checksum, accepted, result_code }`.
 > - `Journal::new(epoch, max_entries)`, `append`, `replay_after`, `gap_after`, `truncate_after`, `retention_drop_through`, `validate_loaded`, `checksum`, `chain_hash`, `len`, `is_empty`, plus `epoch`/`entries`/`next_seq`/`max_entries` accessors.
@@ -319,26 +319,30 @@ Accept D-040 before the first journal write, the first protocol replay field, or
 
 `crates/server/src/journal.rs` adds a standalone crash-safe runtime over the pure journal model: length-prefixed hash-only records, append+fsync, truncated-tail prefix recovery, snapshot fallback, idempotent replay, 100k / 7-day retention, snapshot every 1,000 accepted entries, and atomic compaction. Listener, protocol, and rollback wiring remain follow-ups.
 
-`crates/server/src/journal_cli.rs` adds the unwired operator surface for that runtime:
+`crates/server/src/journal_cli.rs` adds the operator surface for that runtime:
 
 - `open_or_create(dir, seed, content_identity)` opens `world.journal` in a `--journal-dir` path, creating the directory and journal with a deterministic header when absent: derived journal id, epoch 1, `first_tick` 0, `created_at` 0, and the supplied seed and content identity.
 - The stable markers `SERVER_JOURNAL status=ok entries=N next_seq=N` and `SERVER_JOURNAL status=error code=<stable> error=<msg>`.
 - `check(dir)` for `--journal-check`: validates without creating, repairing, or closing the stored file (it opens a scratch copy, so a truncated tail or snapshot fallback is reported, not applied).
 - `close(&mut runtime)` writes the clean-shutdown marker once and is idempotent.
 
-This module still owns no argument parsing or listener code; `main.rs` parses the two flags and hands the runtime to `run_listen` (see the CLI wiring section below). D-040 remains **Proposed**.
+`main.rs` parses the two flags and hands the runtime to `run_listen` (see the CLI wiring section below). D-040 is **Accepted**.
 
 
-`ListenConfig::journal` accepts an optional shared `JournalRuntime`; `run_listen` closes it exactly once with the clean-shutdown marker on normal return and in the shutdown-save handler. No command is appended yet. `crates/server/tests/journal_listen.rs` pins the close-on-return path.
+`ListenConfig::journal` accepts an optional shared `JournalRuntime`; `run_listen` closes it exactly once with the clean-shutdown marker on normal return and in the shutdown-save handler. Every decoded command is appended after the world mutex is released; `crates/server/tests/journal_listen.rs` pins close-on-return and `crates/server/tests/journal_append.rs` pins the live append.
 
 ## CLI wiring (2026-12-01)
 
-`townsmith-server` now exposes two operator flags over that runtime. Both are opt-in process configuration: nothing is saved, nothing is uploaded, and no command is recorded yet, so D-040 remains **Proposed**.
+`townsmith-server` now exposes two operator flags over that runtime. Both are opt-in process configuration: nothing is saved, nothing is uploaded, and every decoded command is recorded when a journal is supplied, so D-040 is **Accepted**.
 
 | Flag | Mode | Effect |
 |---|---|---|
 | `--journal-dir DIR` | `--listen` | Opens `DIR/world.journal`, creating the directory and journal when absent. |
 | `--journal-check` | validate-only | Validates `--journal-dir/world.journal` without creating, repairing, or closing it. |
+
+### Live append (2026-12-01)
+
+Every decoded command is appended once, after the world mutex is released and before responses are queued: post-evaluate tick, player id, role, protocol tag, canonical command checksum, accepted flag, and stable result code. Rejections are recorded with their code. Decode failures are not journaled because they never become a decided command. Sequence order follows world-mutex decision order, not socket arrival. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` without changing the decision, response, session, or save. `disconnect` is journaled; `hello` does not advance the tick.
 
 ### Startup order
 
@@ -370,3 +374,8 @@ SERVER_JOURNAL status=error code=<stable> error=<msg>
 - `--listen ... --once` closes the journal once with the clean-shutdown marker before the process exits, and a later `--journal-check` on that directory reports `entries=0 next_seq=1`.
 
 `--journal-check` is dispatched before `--listen`, like `--check-content-registry`, so one argument set can be validated in CI and then reused to serve. `crates/server/tests/journal_cli.rs` pins the eight cases above against the real binary.
+
+
+## Live append (2026-12-01)
+
+When `ListenConfig.journal` is supplied, the listener appends one hash-only `JournalEntry` for every decoded command after the world mutex is released and before the response is written. Decode failures are not commands and are not journaled. `player_id` and `role` are the post-`evaluate` values, so `hello` records the assigned id; `tick` is the post-command tick. Rejections are recorded with their stable result code. Sequence order follows world-mutex decision order, not socket arrival order. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` and never changes the response, session, or save. `crates/server/tests/journal_append.rs` pins hello/ping/rejected unlock/disconnect order, replay equality, and close/reopen.

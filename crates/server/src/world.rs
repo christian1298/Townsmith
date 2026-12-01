@@ -262,6 +262,21 @@ fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
+/// 64-bit fingerprint of a command for the D-040 journal.
+///
+/// It is FNV-1a-64 over `serde_json::to_vec(command)`. `ClientCommand` is a
+/// tagged enum of struct variants with no maps, so the derived `Serialize`
+/// order is the declaration order and the bytes are canonical for one command
+/// value. The fingerprint is an integrity hint, not a signature (D-004).
+///
+/// Serialization for this type cannot fail (no maps, no custom serializer);
+/// the fallback keeps the decision path panic-free if that ever stops being
+/// true.
+#[must_use]
+pub fn canonical_command_checksum(command: &ClientCommand) -> u64 {
+    serde_json::to_vec(command).map_or(FNV_OFFSET, |bytes| fnv_update(FNV_OFFSET, &bytes))
+}
+
 /// Whether `id` is a D-006 content namespace (`mymod`) or namespaced id
 /// (`mymod:pack`): `^[a-z0-9_]+(:[a-z0-9_]+)?$`.
 ///
@@ -372,6 +387,29 @@ impl ClientRole {
     pub fn allows(self, required: Self) -> bool {
         self >= required
     }
+}
+
+/// One decided command, captured for the D-040 journal.
+///
+/// `tick`, `player_id`, and `role` are read **after** [`ServerWorld::evaluate`]
+/// so a successful `hello` records the identity it just assigned and every
+/// command records the role that authorized it. `player_id` is `0` for a
+/// decision taken without a stable identity, matching
+/// [`core_city::journal::JournalEntry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandDecision {
+    /// Authoritative tick after the command was decided.
+    pub tick: u64,
+    /// Stable save-local player id at decision time; `0` when unassigned.
+    pub player_id: u64,
+    /// Role held by the session when the command was decided.
+    pub role: ClientRole,
+    /// Protocol command tag.
+    pub tag: &'static str,
+    /// Stable result code from the audit path (`ok`, `role.forbidden`, …).
+    pub code: &'static str,
+    /// Whether the command mutated state.
+    pub accepted: bool,
 }
 
 /// Deterministic token bucket for one session.
@@ -1200,13 +1238,30 @@ impl ServerWorld {
     /// is common to all connections. The handshake, role, interest viewport,
     /// rate bucket, audit ring, last-seen tick, and checksum are swapped in for
     /// this connection and saved back when another connection runs.
+    ///
+    /// This is [`Self::apply_session_decided`] with the decision discarded;
+    /// transport code that feeds the D-040 journal uses the decided form so it
+    /// records the tick, identity, role, and code the command was decided with.
     pub fn apply_session(
         &mut self,
         connection_id: u64,
         command: &ClientCommand,
     ) -> Vec<ServerMessage> {
+        self.apply_session_decided(connection_id, command).0
+    }
+
+    /// Apply a command for one connection and return its responses and decision.
+    ///
+    /// The returned [`CommandDecision`] is captured after the command ran, so a
+    /// successful `hello` carries the player id and role it assigned. It is
+    /// process-local: it is not part of the save or the world checksum.
+    pub fn apply_session_decided(
+        &mut self,
+        connection_id: u64,
+        command: &ClientCommand,
+    ) -> (Vec<ServerMessage>, CommandDecision) {
         self.activate_session(connection_id);
-        self.apply_all(command)
+        self.apply_all_decided(command)
     }
 
     /// Finish a connection, remembering a disconnect for a later resume.
@@ -1770,14 +1825,39 @@ impl ServerWorld {
     /// `welcome { resumed: true }` followed by the current `snapshot`, and a
     /// successful `set_interest` yields `snapshot` followed by the filtered
     /// `interest_view`. Rejections never mutate simulation state.
+    ///
+    /// This is [`Self::apply_all_decided`] with the decision discarded.
     pub fn apply_all(&mut self, command: &ClientCommand) -> Vec<ServerMessage> {
+        self.apply_all_decided(command).0
+    }
+
+    /// Validate and apply one command and return its responses and decision.
+    ///
+    /// The batch order is the same as [`Self::apply`]. The returned
+    /// [`CommandDecision`] is read after [`Self::evaluate`], so a successful
+    /// `hello` records the identity it just assigned and a rejected command
+    /// records the role that denied it. The decision is not stored in the
+    /// world and never affects the checksum or the save bytes.
+    pub fn apply_all_decided(
+        &mut self,
+        command: &ClientCommand,
+    ) -> (Vec<ServerMessage>, CommandDecision) {
         self.commands = self.commands.saturating_add(1);
         let (messages, code) = self.evaluate(command);
         self.record_audit(command.tag(), code);
-        if self.hello && audit_code_accepted(code) {
+        let accepted = audit_code_accepted(code);
+        if self.hello && accepted {
             self.last_seen_tick = self.tick;
         }
-        messages
+        let decision = CommandDecision {
+            tick: self.tick,
+            player_id: self.player_id.map_or(0, PlayerId::get),
+            role: self.role,
+            tag: command.tag(),
+            code,
+            accepted,
+        };
+        (messages, decision)
     }
 
     fn evaluate(&mut self, command: &ClientCommand) -> (Vec<ServerMessage>, &'static str) {

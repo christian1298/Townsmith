@@ -1,10 +1,11 @@
-//! Operator helpers for the unwired D-040 journal runtime.
+//! Operator helpers for the opt-in D-040 journal runtime.
 //!
 //! This module is the transport-free, CLI-shaped half of
 //! `docs/82 - Journal and Rollback.md`: it turns a `--journal-dir` path into a
 //! [`JournalRuntime`] and renders the stable `SERVER_JOURNAL` marker. It knows
-//! nothing about argument parsing, sockets, the protocol, the save path, or the
-//! listen loop, and it is not referenced by any of them.
+//! nothing about argument parsing, sockets, the protocol, or the save path; the
+//! binary parses `--journal-dir`/`--journal-check` and calls this module, and
+//! [`crate::listen`] owns the per-command append.
 //!
 //! # Surface
 //!
