@@ -49,17 +49,20 @@ use core_city::settlement::{
 };
 use core_city::settlement_tax::{resolve_settlement_tax, SettlementTaxSite};
 use core_city::structure_age_error;
+use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
+use core_voxel::coords::VOXEL_SIZE_M;
 
 use crate::auth::accounts::AccountRole;
 use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
     validate_place_blueprint, validate_road, validate_tax_rates, write_json_frame, AuditLogEntry,
-    BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError, PlacementView,
-    PlayerView, Rejection, RoadView, ServerMessage, SessionConfig, SettlementMemberView,
-    SettlementView, TimeAction, CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED,
-    MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLAYER_LIST_PAGE_CAP,
-    PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
+    BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError, PlacementEditOp,
+    PlacementEditView, PlacementView, PlayerView, Rejection, RoadView, ServerMessage,
+    SessionConfig, SettlementMemberView, SettlementView, TimeAction, CHAT_LOG_CAPACITY,
+    DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS,
+    MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION,
+    SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
 };
 
 /// Fixed road width for v0 placement commands.
@@ -571,6 +574,62 @@ impl BlueprintLock {
     }
 }
 
+/// Runtime-only voxel edit log for one placed blueprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacementEditLog {
+    log: PlacedBlueprintEdit,
+    revisions: Vec<u32>,
+}
+
+impl PlacementEditLog {
+    fn new(placement: &Placement) -> Self {
+        Self {
+            log: PlacedBlueprintEdit::new(placement.id, placement.blueprint_hash.clone(), 0),
+            revisions: Vec::new(),
+        }
+    }
+
+    fn checksum_hex(&self) -> String {
+        crate::protocol::placement_edit_checksum_hex(self.log.checksum())
+    }
+
+    fn push_batch(
+        &mut self,
+        expected_revision: u32,
+        edits: &[PlacementEditOp],
+        bounds: [u16; 3],
+    ) -> Result<u32, EditBatchError> {
+        let voxels: Vec<VoxelEdit> = edits
+            .iter()
+            .map(|edit| VoxelEdit {
+                pos: edit.pos,
+                material: edit.material,
+            })
+            .collect();
+        self.log.apply_batch(expected_revision, &voxels, bounds)?;
+        let revision = self.log.edit_revision;
+        for _ in 0..edits.len() {
+            self.revisions.push(revision);
+        }
+        Ok(revision)
+    }
+
+    fn page(&self, after_revision: u32, cap: usize) -> Vec<PlacementEditView> {
+        self.log
+            .edits
+            .iter()
+            .zip(self.revisions.iter())
+            .filter(|(_, revision)| **revision > after_revision)
+            .take(cap)
+            .map(|(edit, revision)| PlacementEditView {
+                revision: *revision,
+                pos: edit.pos,
+                material: edit.material,
+            })
+            .collect()
+    }
+}
+
 /// In-memory reconnect record for a disconnected session.
 ///
 /// The record is deliberately excluded from [`ServerWorld::checksum`] and is
@@ -732,6 +791,15 @@ pub struct ServerWorld {
     /// a package forever. Locks carry intent only and do not confer placement
     /// ownership.
     pub blueprint_locks: BTreeMap<String, BlueprintLock>,
+    /// Runtime voxel edit logs for placed buildings (D-038).
+    ///
+    /// Keyed by placement id, ascending id order. Each log keeps the accepted
+    /// delta sequence plus the batch revision that produced each delta, so a
+    /// read-only `placement_edits` page can tag every delta with its revision.
+    /// The state is process-local: it is excluded from [`Self::checksum`] and
+    /// from [`crate::save::ServerSave`], and a loaded world starts with no
+    /// edit logs.
+    pub placement_edits: BTreeMap<u64, PlacementEditLog>,
     /// Advisory lock lease applied to new locks and refreshes, in ticks.
     ///
     /// Server configuration, not save data. Clamped to
@@ -877,6 +945,7 @@ impl ServerWorld {
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
+            placement_edits: BTreeMap::new(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,
             interest_center: [0.0, 0.0],
@@ -1154,6 +1223,7 @@ impl ServerWorld {
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
+            placement_edits: BTreeMap::new(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,
             interest_center: [0.0, 0.0],
@@ -2117,12 +2187,15 @@ impl ServerWorld {
             ClientCommand::BlueprintLock { hash } => self.apply_blueprint_lock(hash),
             ClientCommand::BlueprintUnlock { hash } => self.apply_blueprint_unlock(hash),
             ClientCommand::BlueprintLocks => self.apply_blueprint_locks(),
-            ClientCommand::EditPlacementVoxels { .. } | ClientCommand::PlacementEdits { .. } => {
-                reject_with(
-                    crate::protocol::codes::BLUEPRINT_EDIT_UNAVAILABLE,
-                    "placed-building voxel edits are not implemented on this server build",
-                )
-            }
+            ClientCommand::EditPlacementVoxels {
+                placement_id,
+                expected_revision,
+                edits,
+            } => self.apply_edit_placement_voxels(*placement_id, *expected_revision, edits),
+            ClientCommand::PlacementEdits {
+                placement_id,
+                after_revision,
+            } => self.apply_placement_edits(*placement_id, *after_revision),
             ClientCommand::AuditLog {
                 limit,
                 tag,
@@ -3112,6 +3185,134 @@ impl ServerWorld {
             AUDIT_ACCEPTED
         };
         (vec![message], code)
+    }
+
+    fn placement_for_edit(&self, placement_id: u64) -> Option<Placement> {
+        self.placements
+            .as_ref()?
+            .placements
+            .iter()
+            .find(|placement| placement.id == placement_id)
+            .cloned()
+    }
+
+    fn placement_edit_bounds(placement: &Placement) -> [u16; 3] {
+        placement.bounds_m.map(|value| {
+            (value / VOXEL_SIZE_M)
+                .ceil()
+                .clamp(0.0, f32::from(u16::MAX)) as u16
+        })
+    }
+
+    fn placement_edit_code(error: EditBatchError) -> &'static str {
+        match error {
+            EditBatchError::EmptyBatch => crate::protocol::codes::BLUEPRINT_EDIT_BATCH_EMPTY,
+            EditBatchError::TooManyEdits { .. } | EditBatchError::Overflow { .. } => {
+                crate::protocol::codes::BLUEPRINT_EDIT_BATCH_TOO_LARGE
+            }
+            EditBatchError::StaleRevision { .. } => {
+                crate::protocol::codes::BLUEPRINT_REVISION_STALE
+            }
+            EditBatchError::DuplicatePosition { .. } => {
+                crate::protocol::codes::BLUEPRINT_EDIT_DUPLICATE_POSITION
+            }
+            EditBatchError::InvalidEdit(VoxelEditError::InvalidPosition { .. }) => {
+                crate::protocol::codes::BLUEPRINT_EDIT_OUT_OF_BOUNDS
+            }
+            EditBatchError::InvalidEdit(VoxelEditError::InvalidMaterial { .. }) => {
+                crate::protocol::codes::BLUEPRINT_EDIT_MATERIAL_UNKNOWN
+            }
+            EditBatchError::InvalidBlueprintHash | EditBatchError::RevisionMismatch { .. } => {
+                crate::protocol::codes::BLUEPRINT_EDIT_UNAVAILABLE
+            }
+        }
+    }
+
+    fn apply_edit_placement_voxels(
+        &mut self,
+        placement_id: u64,
+        expected_revision: u32,
+        edits: &[PlacementEditOp],
+    ) -> (Vec<ServerMessage>, &'static str) {
+        self.expire_blueprint_locks();
+        let Some(placement) = self.placement_for_edit(placement_id) else {
+            return reject_with(
+                crate::protocol::codes::BLUEPRINT_EDIT_UNKNOWN,
+                format!("placement {placement_id} does not exist"),
+            );
+        };
+        let Some(player_id) = self.player_id else {
+            return reject_with(
+                codes::PLAYER_IDENTITY,
+                "a stable player identity is required before editing voxels",
+            );
+        };
+        if self.role != ClientRole::Admin {
+            let Some(lock) = self.blueprint_locks.get(&placement.blueprint_hash) else {
+                return reject_with(
+                    crate::protocol::codes::BLUEPRINT_EDIT_LOCK_REQUIRED,
+                    format!(
+                        "blueprint {} must be locked before editing",
+                        placement.blueprint_hash
+                    ),
+                );
+            };
+            if lock.player_id != player_id.get() {
+                return reject_with(
+                    crate::protocol::codes::BLUEPRINT_EDIT_LOCKED,
+                    format!(
+                        "blueprint {} is locked by player #{}",
+                        placement.blueprint_hash, lock.player_id
+                    ),
+                );
+            }
+        }
+        let bounds = Self::placement_edit_bounds(&placement);
+        let mut log = self
+            .placement_edits
+            .remove(&placement_id)
+            .unwrap_or_else(|| PlacementEditLog::new(&placement));
+        match log.push_batch(expected_revision, edits, bounds) {
+            Ok(revision) => {
+                let checksum = log.checksum_hex();
+                self.placement_edits.insert(placement_id, log);
+                self.tick = self.tick.saturating_add(1);
+                self.refresh_checksum();
+                accepted(ServerMessage::PlacementEditsApplied {
+                    placement_id,
+                    revision,
+                    checksum,
+                })
+            }
+            Err(error) => {
+                self.placement_edits.insert(placement_id, log);
+                reject_with(Self::placement_edit_code(error), error.to_string())
+            }
+        }
+    }
+
+    fn apply_placement_edits(
+        &self,
+        placement_id: u64,
+        after_revision: u32,
+    ) -> (Vec<ServerMessage>, &'static str) {
+        let Some(placement) = self.placement_for_edit(placement_id) else {
+            return reject_with(
+                crate::protocol::codes::BLUEPRINT_EDIT_UNKNOWN,
+                format!("placement {placement_id} does not exist"),
+            );
+        };
+        let log = self
+            .placement_edits
+            .get(&placement_id)
+            .cloned()
+            .unwrap_or_else(|| PlacementEditLog::new(&placement));
+        accepted(ServerMessage::PlacementEdits {
+            placement_id,
+            revision: log.log.edit_revision,
+            edits: log.page(after_revision, PLACEMENT_EDITS_PAGE_CAP),
+            checksum: log.checksum_hex(),
+        })
     }
 
     fn apply_blueprint_locks(&mut self) -> (Vec<ServerMessage>, &'static str) {
@@ -5041,6 +5242,97 @@ mod tests {
             solid_voxels: 1,
             structure: None,
         }
+    }
+
+    #[test]
+    fn placement_edit_command_requires_lock_and_pages_by_revision() {
+        let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
+        let mut world = world_with_placements(vec![placement.clone()]);
+        let lock = ClientCommand::BlueprintLock {
+            hash: placement.blueprint_hash.clone(),
+        };
+        assert!(matches!(
+            world.apply(&lock),
+            ServerMessage::BlueprintLockResult { .. }
+        ));
+        let edit = ClientCommand::EditPlacementVoxels {
+            placement_id: 7,
+            expected_revision: 0,
+            edits: vec![PlacementEditOp {
+                pos: [1, 2, 3],
+                material: 4,
+            }],
+        };
+        assert!(matches!(
+            world.apply(&edit),
+            ServerMessage::PlacementEditsApplied { revision: 1, .. }
+        ));
+        let list = ClientCommand::PlacementEdits {
+            placement_id: 7,
+            after_revision: 0,
+        };
+        match world.apply(&list) {
+            ServerMessage::PlacementEdits {
+                edits, revision, ..
+            } => {
+                assert_eq!(revision, 1);
+                assert_eq!(edits.len(), 1);
+                assert_eq!(edits[0].revision, 1);
+            }
+            other => panic!("expected placement_edits, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn placement_edit_log_tracks_revisions_and_pages() {
+        let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
+        assert_eq!(ServerWorld::placement_edit_bounds(&placement), [80, 80, 80]);
+        let mut log = PlacementEditLog::new(&placement);
+        let add = [
+            PlacementEditOp {
+                pos: [1, 2, 3],
+                material: 4,
+            },
+            PlacementEditOp {
+                pos: [4, 5, 6],
+                material: 5,
+            },
+        ];
+        assert_eq!(log.push_batch(0, &add, [80, 80, 80]).expect("add"), 1);
+        assert_eq!(log.page(0, 4).len(), 2);
+        assert_eq!(log.page(0, 4)[0].revision, 1);
+        assert!(log.page(1, 4).is_empty());
+        let replace = [PlacementEditOp {
+            pos: [1, 2, 3],
+            material: 0,
+        }];
+        assert_eq!(
+            log.push_batch(1, &replace, [80, 80, 80]).expect("remove"),
+            2
+        );
+        assert_eq!(log.page(1, 4)[0].revision, 2);
+        assert!(log.push_batch(1, &replace, [80, 80, 80]).is_err());
+        assert!(log
+            .push_batch(
+                2,
+                &[PlacementEditOp {
+                    pos: [80, 0, 0],
+                    material: 1
+                }],
+                [80, 80, 80]
+            )
+            .is_err());
+        assert!(log
+            .push_batch(
+                2,
+                &[PlacementEditOp {
+                    pos: [1, 1, 1],
+                    material: u16::MAX
+                }],
+                [80, 80, 80]
+            )
+            .is_err());
+        assert_eq!(log.checksum_hex().len(), 16);
     }
 
     fn world_with_placements(placements: Vec<Placement>) -> ServerWorld {
