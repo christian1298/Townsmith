@@ -190,3 +190,8 @@ Both questions are answered (2026-11-30, Option A each), so D-039 is **Accepted*
 ### City-loop matrix (2026-12-01)
 
 `./scripts/bench_settlement_tax.sh` pins the untaxed mid checksum `623f39c61b71b68a` and the taxed (`rate=5`) checksum `10a0dcf9a4f34eb2` with collected `12901.0`.
+
+
+### Bridge consumer landed (2026-12-01)
+
+`economy_tick` now resolves the same aggregate home/workplace basis as the server and applies the per-day surcharge after taking the treasury lock. A non-positive or non-finite basis leaves the existing tick path untouched, adds no result key, and keeps the pinned zero-tax checksums byte-identical. A positive surcharge adds `settlement_tax_per_day` and collects through the economy day watermark.
