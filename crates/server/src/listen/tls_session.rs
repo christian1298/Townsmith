@@ -17,7 +17,7 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::protocol::{self, codes, FrameError, MAX_FRAME_LEN};
+use crate::protocol::{codes, FrameError, MAX_FRAME_LEN};
 use crate::tls::TlsConfig;
 
 use super::outbound::{self, OutboundError, OutboundQueue};
