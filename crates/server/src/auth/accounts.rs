@@ -11,7 +11,8 @@
 //!       "display_name": "Ada",
 //!       "argon2id_hash": "$argon2id$v=19$m=19456,t=2,p=1$...$...",
 //!       "created_at": 1796000000,
-//!       "disabled": false
+//!       "disabled": false,
+//!       "role": "admin"
 //!     }
 //!   ]
 //! }
@@ -32,6 +33,11 @@
 //! - `display_name` is a label, not identity. It is unique per file
 //!   (case-insensitively) so two accounts cannot present the same name, but
 //!   [`AccountStore::account_for_display_name`] must never authenticate a peer.
+//! - `role` is optional and server-granted: `viewer`, `mayor`, or `admin`, in
+//!   that exact lowercase spelling. A record without it is [`AccountRole::Mayor`],
+//!   so an existing account file keeps its full-player behaviour. A bad role is
+//!   [`codes::ACCOUNT_ROLE_INVALID`] and fails the whole load. No client frame
+//!   can supply or change a role.
 //! - Authentication failures are uniform: an unknown account, a wrong
 //!   password, and a disabled account all return [`codes::AUTH_INVALID`] after
 //!   the same Argon2id work, so the caller cannot enumerate accounts.
@@ -82,6 +88,122 @@ pub const LOCAL_NAMESPACE: &str = "local";
 
 /// The `steam:` account namespace (reserved for a later provider).
 pub const STEAM_NAMESPACE: &str = "steam";
+
+/// The role an operator grants an account.
+///
+/// This is the **server-granted** role: it is read only from the operator
+/// account file (`role`) and never from a client frame. It maps one-to-one
+/// onto [`crate::world::ClientRole`] via `From`, so the executor keeps a single
+/// permission scale.
+///
+/// The default is [`AccountRole::Mayor`], not viewer: an account file written
+/// before roles existed must keep the full-player behaviour it had, and a
+/// missing role is not an implicit downgrade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum AccountRole {
+    /// Read-only.
+    Viewer,
+    /// Viewer plus economy and placement commands.
+    #[default]
+    Mayor,
+    /// Mayor plus admin-only commands, including time control.
+    Admin,
+}
+
+impl AccountRole {
+    /// Every role, weakest first.
+    pub const ALL: [Self; 3] = [Self::Viewer, Self::Mayor, Self::Admin];
+
+    /// The strict lowercase spelling used in the account file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Mayor => "mayor",
+            Self::Admin => "admin",
+        }
+    }
+
+    /// Parse the strict lowercase spelling.
+    ///
+    /// Unlike [`crate::world::ClientRole::parse`] this is deliberately
+    /// case-sensitive and does not trim: an operator file that says `Admin`,
+    /// ` admin`, or `owner` is a typo, and a silent accept would grant a role
+    /// the operator did not write.
+    pub fn parse(value: &str) -> Result<Self, AuthError> {
+        match value {
+            "viewer" => Ok(Self::Viewer),
+            "mayor" => Ok(Self::Mayor),
+            "admin" => Ok(Self::Admin),
+            _ => Err(AuthError::new(
+                codes::ACCOUNT_ROLE_INVALID,
+                "role must be one of viewer, mayor, admin in lowercase",
+            )),
+        }
+    }
+
+    /// True for the default role (`mayor`).
+    ///
+    /// Used by serde to omit a default role, so an account file written by an
+    /// older server and one rewritten now stay equivalent.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl std::fmt::Display for AccountRole {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl Serialize for AccountRole {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AccountRole {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(|error| {
+            serde::de::Error::custom(format!("{}: {}", error.code(), error.message()))
+        })
+    }
+}
+
+/// How many accounts hold each [`AccountRole`].
+///
+/// Printed by the `SERVER_ACCOUNTS` marker in stable role order so an operator
+/// can see a mis-set role without reading the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RoleCounts {
+    /// Accounts with [`AccountRole::Viewer`].
+    pub viewer: usize,
+    /// Accounts with [`AccountRole::Mayor`].
+    pub mayor: usize,
+    /// Accounts with [`AccountRole::Admin`].
+    pub admin: usize,
+}
+
+impl RoleCounts {
+    /// The count for one role.
+    #[must_use]
+    pub fn count(self, role: AccountRole) -> usize {
+        match role {
+            AccountRole::Viewer => self.viewer,
+            AccountRole::Mayor => self.mayor,
+            AccountRole::Admin => self.admin,
+        }
+    }
+
+    /// Sum of all three roles.
+    #[must_use]
+    pub fn total(self) -> usize {
+        self.viewer + self.mayor + self.admin
+    }
+}
 
 /// Maximum characters in an account-id suffix after the namespace.
 const MAX_ACCOUNT_SUFFIX_CHARS: usize = 64;
@@ -197,8 +319,13 @@ impl<'de> Deserialize<'de> for AccountId {
 }
 
 /// One account record as stored on disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// Deserialization is not derived: [`AccountStore::parse`] first decodes
+/// [`RawAccountFile`] (where `role` is an unvalidated optional JSON value) and
+/// then converts through `TryFrom`, so a bad role keeps
+/// [`codes::ACCOUNT_ROLE_INVALID`] instead of collapsing into a generic JSON
+/// error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountRecord {
     /// Namespaced account identity (`local:<id>`).
     pub account_id: AccountId,
@@ -212,14 +339,29 @@ pub struct AccountRecord {
     /// but can never authenticate.
     #[serde(default)]
     pub disabled: bool,
+    /// Server-granted role. Omitted from the file when it is the default
+    /// (`mayor`), so a pre-role account file round-trips unchanged.
+    #[serde(default, skip_serializing_if = "AccountRole::is_default")]
+    pub role: AccountRole,
 }
 
 impl AccountRecord {
-    /// Provision a new local account with an Argon2id hash.
+    /// Provision a new local account with an Argon2id hash and the default
+    /// [`AccountRole::Mayor`].
     ///
     /// `now_secs` is injected so provisioning is deterministic in tests; the
     /// server passes its own clock.
     pub fn provision(display_name: &str, password: &str, now_secs: u64) -> Result<Self, AuthError> {
+        Self::provision_with_role(display_name, password, AccountRole::default(), now_secs)
+    }
+
+    /// Provision a new local account with an explicit role.
+    pub fn provision_with_role(
+        display_name: &str,
+        password: &str,
+        role: AccountRole,
+        now_secs: u64,
+    ) -> Result<Self, AuthError> {
         validate_display_name(display_name)?;
         validate_password(password)?;
         Ok(Self {
@@ -228,18 +370,87 @@ impl AccountRecord {
             argon2id_hash: hash_password(password)?,
             created_at: now_secs,
             disabled: false,
+            role,
         })
     }
 }
 
-/// The account file document.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The account file document, ready to serialize.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountFile {
     /// [`ACCOUNT_FILE_FORMAT_VERSION`] for this server.
     pub format_version: u16,
     /// Account records; order is irrelevant, ids and names must be unique.
     pub accounts: Vec<AccountRecord>,
+}
+
+/// Decoded account file before role validation.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccountFile {
+    format_version: u16,
+    accounts: Vec<RawAccountRecord>,
+}
+
+/// Decoded record before role validation.
+///
+/// `role` stays an optional raw JSON value here: a string is checked against
+/// the strict lowercase set by `TryFrom`, and any other JSON type (number,
+/// boolean, array, object) is [`codes::ACCOUNT_ROLE_INVALID`] rather than a
+/// generic parse failure. `null` and an absent field both mean "use the
+/// default".
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccountRecord {
+    account_id: AccountId,
+    display_name: String,
+    argon2id_hash: String,
+    created_at: u64,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    role: Option<serde_json::Value>,
+}
+
+impl TryFrom<RawAccountRecord> for AccountRecord {
+    type Error = AuthError;
+
+    fn try_from(raw: RawAccountRecord) -> Result<Self, AuthError> {
+        let role = match raw.role {
+            None => AccountRole::default(),
+            Some(serde_json::Value::String(name)) => AccountRole::parse(&name)?,
+            Some(_) => {
+                return Err(AuthError::new(
+                    codes::ACCOUNT_ROLE_INVALID,
+                    "role must be a JSON string",
+                ))
+            }
+        };
+        Ok(Self {
+            account_id: raw.account_id,
+            display_name: raw.display_name,
+            argon2id_hash: raw.argon2id_hash,
+            created_at: raw.created_at,
+            disabled: raw.disabled,
+            role,
+        })
+    }
+}
+
+impl TryFrom<RawAccountFile> for AccountFile {
+    type Error = AuthError;
+
+    fn try_from(raw: RawAccountFile) -> Result<Self, AuthError> {
+        let accounts = raw
+            .accounts
+            .into_iter()
+            .map(AccountRecord::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            format_version: raw.format_version,
+            accounts,
+        })
+    }
 }
 
 /// An immutable, validated account store loaded from one file.
@@ -256,13 +467,19 @@ pub struct AccountStore {
 
 impl AccountStore {
     /// Parse and validate an account file's text.
+    ///
+    /// Decoding happens in two steps: the raw JSON document (unknown fields
+    /// rejected) then `TryFrom` for each record, so a malformed `role` reports
+    /// [`codes::ACCOUNT_ROLE_INVALID`] while structural JSON errors stay
+    /// [`codes::ACCOUNT_FILE_INVALID`].
     pub fn parse(text: &str) -> Result<Self, AuthError> {
-        let file: AccountFile = serde_json::from_str(text).map_err(|error| {
+        let raw: RawAccountFile = serde_json::from_str(text).map_err(|error| {
             AuthError::new(
                 codes::ACCOUNT_FILE_INVALID,
                 format!("account file is not valid JSON: {error}"),
             )
         })?;
+        let file = AccountFile::try_from(raw)?;
         Self::from_file(file).map(|mut store| {
             store.path = None;
             store
@@ -405,6 +622,29 @@ impl AccountStore {
     #[must_use]
     pub fn get(&self, account_id: &AccountId) -> Option<&AccountRecord> {
         self.records.get(account_id)
+    }
+
+    /// The server-granted role for an account, if it exists.
+    ///
+    /// A missing account is `None`, never a default role: callers must not
+    /// grant permissions to an id they could not resolve.
+    #[must_use]
+    pub fn role(&self, account_id: &AccountId) -> Option<AccountRole> {
+        self.records.get(account_id).map(|record| record.role)
+    }
+
+    /// Count accounts per role, in stable role order.
+    #[must_use]
+    pub fn role_counts(&self) -> RoleCounts {
+        let mut counts = RoleCounts::default();
+        for record in self.records.values() {
+            match record.role {
+                AccountRole::Viewer => counts.viewer += 1,
+                AccountRole::Mayor => counts.mayor += 1,
+                AccountRole::Admin => counts.admin += 1,
+            }
+        }
+        counts
     }
 
     /// Number of records.
@@ -658,12 +898,17 @@ mod tests {
     const VALID_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$YWJjZGVmZ2hpamtsbW5vcA";
 
     fn record(id: &str, name: &str) -> AccountRecord {
+        record_with_role(id, name, AccountRole::default())
+    }
+
+    fn record_with_role(id: &str, name: &str, role: AccountRole) -> AccountRecord {
         AccountRecord {
             account_id: AccountId::parse(id).expect("valid id"),
             display_name: name.to_owned(),
             argon2id_hash: VALID_PHC.to_owned(),
             created_at: 1_796_000_000,
             disabled: false,
+            role,
         }
     }
 
@@ -673,6 +918,28 @@ mod tests {
             accounts: records.to_vec(),
         };
         AccountStore::from_file(file).expect("valid store")
+    }
+
+    #[test]
+    fn account_roles_parse_default_and_reject_unknown() {
+        let base = format!(
+            r#"{{"format_version":{},"accounts":[{{"account_id":"local:0f8c8f6d1c2b4a1e","display_name":"Mayor","argon2id_hash":"{}","created_at":1796000000,"disabled":false,"role":"admin"}}]}}"#,
+            ACCOUNT_FILE_FORMAT_VERSION, VALID_PHC
+        );
+        let store = AccountStore::parse(&base).expect("explicit role");
+        let id = AccountId::parse("local:0f8c8f6d1c2b4a1e").expect("id");
+        assert_eq!(store.role(&id), Some(AccountRole::Admin));
+        assert_eq!(store.role_counts().admin, 1);
+
+        let missing = base.replace(r#","role":"admin""#, "");
+        let store = AccountStore::parse(&missing).expect("default role");
+        assert_eq!(store.role(&id), Some(AccountRole::Mayor));
+
+        for bad in [r#""Admin""#, r#"" mayor""#, r#""owner""#, "1"] {
+            let text = base.replace(r#""admin""#, bad);
+            let error = AccountStore::parse(&text).expect_err("bad role");
+            assert_eq!(error.code(), codes::ACCOUNT_ROLE_INVALID, "role={bad}");
+        }
     }
 
     #[test]
@@ -803,7 +1070,7 @@ mod tests {
     #[test]
     fn rejects_unknown_fields_and_account_limit() {
         let json = format!(
-            r#"{{"format_version":1,"accounts":[{{"account_id":"local:aaaa1111","display_name":"Ada","argon2id_hash":"{VALID_PHC}","created_at":1,"role":"admin"}}]}}"#
+            r#"{{"format_version":1,"accounts":[{{"account_id":"local:aaaa1111","display_name":"Ada","argon2id_hash":"{VALID_PHC}","created_at":1,"nickname":"ada"}}]}}"#
         );
         let error = AccountStore::parse(&json).expect_err("unknown field");
         assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID);

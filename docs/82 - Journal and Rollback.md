@@ -84,7 +84,7 @@ Each stored record adds a `chain` field:
 >
 > The chain uses four FNV-1a-64 lanes over the previous head plus canonical fields (32-byte `chain_hash`), and `checksum` folds that head with epoch and length into a `u64`. FNV is a dependency-free choice for corruption and naive-edit detection; it is not a signature. Retention re-bases the chain over the retained window; a fully drained window seeds from the epoch.
 >
-> Deliberate limits: no server, protocol, save, GDExtension, or bridge wiring; no segments, disk I/O, snapshots, payload capture, replay feed, or rollback command. The entry carries a 64-bit command fingerprint rather than the proposed 64-hex BLAKE3 value, and the 64-byte tag/result-code caps are documented (`MAX_JOURNAL_TAG_BYTES`, `MAX_JOURNAL_RESULT_CODE_BYTES`) but not enforced by the model. D-040 remains **Proposed**; Q-123 and Q-124 remain **Open**, and the §11 review trigger still gates any write path.
+> Deliberate limits of the pure model: no protocol, save, GDExtension, or bridge wiring; no segments, disk I/O, snapshots, payload capture, replay feed, or rollback command. The later #569 runtime adds segments, disk I/O, and crash recovery, #574 adds the CLI open/check/close helpers, and #587 appends decided commands over the listener. The entry carries a 64-bit command fingerprint rather than the proposed 64-hex BLAKE3 value, and the 64-byte tag/result-code caps are documented (`MAX_JOURNAL_TAG_BYTES`, `MAX_JOURNAL_RESULT_CODE_BYTES`) but not enforced by the model. D-040 is **Accepted** (2026-11-30); Q-123 and Q-124 are answered Option A, and the §11 review trigger still gates the replay and rollback write path.
 
 Rejected commands are journaled so the audit trail shows what the server refused and why. Replay applies **accepted** entries only; rejected entries affect no state.
 
@@ -379,3 +379,8 @@ SERVER_JOURNAL status=error code=<stable> error=<msg>
 ## Live append (2026-12-01)
 
 When `ListenConfig.journal` is supplied, the listener appends one hash-only `JournalEntry` for every decoded command after the world mutex is released and before the response is written. Decode failures are not commands and are not journaled. `player_id` and `role` are the post-`evaluate` values, so `hello` records the assigned id; `tick` is the post-command tick. Rejections are recorded with their stable result code. Sequence order follows world-mutex decision order, not socket arrival order. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` and never changes the response, session, or save. `crates/server/tests/journal_append.rs` pins hello/ping/rejected unlock/disconnect order, replay equality, and close/reopen.
+
+
+## Snapshot maintenance (2026-12-01)
+
+When an append reports `snapshot_due`, the listener runs retention → snapshot → atomic compaction in one maintenance pass. A world younger than the retention window keeps its tick-0 entries; the cutoff is applied only once the clock passes the window. The close marker adds `snapshots=N compactions=N`; `--journal-check`, open, and error markers are unchanged.

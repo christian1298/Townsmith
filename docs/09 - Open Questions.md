@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-11-25
+updated: 2026-12-01
 tags:
   - townsmith
   - questions
@@ -233,7 +233,7 @@ These support D-038 (Accepted, 2026-11-30) and [[79 - Voxel Edit Sync]].
 
 ## Journal and rollback questions
 
-These support D-040 (Proposed, 2026-11-25) and [[82 - Journal and Rollback]]. The journal is not implemented; the existing audit ring and 300-tick resume window are unchanged.
+These support D-040 (Accepted 2026-11-30) and [[82 - Journal and Rollback]]. The pure model, crash-safe runtime, and CLI helpers are merged (#469/#495/#569/#574) and #587 appends decided commands over the listener; replay and rollback are not wired, and the existing audit ring and 300-tick resume window are unchanged.
 
 ### Q-123 — Journal retention, payload capture, and snapshot cadence
 
@@ -273,7 +273,7 @@ These support D-040 (Proposed, 2026-11-25) and [[82 - Journal and Rollback]]. Th
 
 ## Remote transport and authentication questions
 
-These support D-041 (Proposed, 2026-11-25) and [[83 - Remote Transport and Authentication]]. The current listener is loopback-only and plaintext; the resume token is seed-derived and is not authentication (F-039). Nothing in this section is implemented.
+These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authentication]]. The current listener is loopback-only and plaintext; the resume token is seed-derived and is not authentication (F-039). The account/token modules, `--accounts` check, and rustls transport foundation are merged (#568/#572/#585); join authentication, the TLS listener, and bans are not wired.
 
 ### Q-125 — Launch account provider
 

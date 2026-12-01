@@ -114,7 +114,7 @@ The numbers are illustrative; the formula and rounding rule are the contract.
 > - `compose_tax_multiplier(&[TaxLocation]) -> Result<f64, TaxCompositionError>` returns the base-multiplier-weighted mean `Σ(m_i × combined_i) / Σ m_i`. Empty input, or zero total weight, is neutral `1.0`. Values are summed in a canonical order, so the same multiset is order-independent.
 > - Stable errors: `tax.composition.invalid_multiplier`, `tax.composition.invalid_settlement_rate`, `tax.composition.non_finite_result`.
 >
-> `TaxLocation` is not serialized. This change lands **no** treasury, server, bridge, or Godot consumer, and `Settlement.tax_rate` still has no economy reader. D-039 remains **Proposed**; Q-121/Q-122 remain open.
+> `TaxLocation` is not serialized. This change lands **no** treasury, server, bridge, or Godot consumer; the later #575 change adds persisted accrual in `Economy` and #588 a city-loop surcharge matrix, but `Settlement.tax_rate` still has no treasury collection path. D-039 is **Accepted** (2026-11-30); Q-121/Q-122 are answered Option A.
 
 ## 5. Treasury timing and idempotency
 
@@ -170,7 +170,7 @@ The numbers are illustrative; the formula and rounding rule are the contract.
 - **Q-121:** Is option A (multiplicative surcharge, per-location cap 8.0) the accepted composition, or should C (additive) be used?
 - **Q-122:** Should collection be per economy day with the `days_elapsed` watermark, and how should a mid-day rate change or dormant catch-up be attributed?
 
-D-039 stays **Proposed** until these are answered.
+Both questions are answered (2026-11-30, Option A each), so D-039 is **Accepted** and the composition and timing are fixed.
 
 
 ## Resolver landed (2026-11-30)
