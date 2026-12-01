@@ -284,3 +284,8 @@ The feature is incomplete until it survives save/load, a second player, and a re
 - Compaction threshold and whether the persisted log is capped by bytes or entries.
 - Whether structural invalidity should reject the batch or allow a "damaged" state.
 - Whether the edit log belongs in `ServerSave` or a sidecar per-placement file.
+
+
+## In-memory world slice (2026-12-01)
+
+The authoritative server now keeps a process-local `placement_edits` log per placement: `PlacementEditLog` records the core `PlacedBlueprintEdit` plus one revision per retained delta so `placement_edits` can page by `after_revision`. Edits require the existing package-hash advisory lock (v0; no placement-scoped lease yet), an exact `expected_revision`, and bounds derived as `ceil(bounds_m / 0.1)` clamped to `u16`. Success advances the tick; rejection and reads never mutate. The log is excluded from save and the world checksum; persistence remains the next slice.
