@@ -260,6 +260,11 @@ Placement with a registry (`crates/server/src/world.rs` unit tests, package fixt
 - `placement_with_a_registry_rejects_an_active_id_absent_from_the_registry` — an active id with no manifest entry stays rejected, and the stored registry is filtered to the active ids.
 - `placement_with_a_registry_rejects_an_ambiguous_hand_built_registry` — two entries claiming the same id make `provides_kind` fail closed.
 - `placement_without_a_registry_keeps_the_legacy_kind_agnostic_rules` — the `None` path still accepts a declared mod from `--content-ids` and still fails closed for a declared pack.
+- `active_content_registry_filters_to_the_active_ids` — entries `mymod`, `mymod:pack`, and `other` with active `base,mymod` store exactly `["mymod"]`.
+- `active_content_registry_rejects_duplicates_kinds_and_bad_version_without_mutation` — duplicate id, duplicate namespace, cross-kind, version 2, explicit `base`, and malformed/missing checksum each return `content.invalid_registry` and leave the installed registry and placement state untouched.
+- `active_content_registry_keeps_mod_and_pack_kinds_and_provides_kind_agrees` — both kinds are retained, the `provides_kind` truth table matches the dependency rule, and placement accepts a declared mod and a declared resource pack.
+- `active_content_registry_absent_is_none_and_placement_is_legacy` — a world without a registry reports `None` and resolves a declared mod through the legacy short-form id list.
+- `active_content_registry_is_process_only` — installing a registry leaves the world checksum unchanged, adds no save field, and a reloaded world has no registry and the same checksum.
 
 Deterministic:
 
