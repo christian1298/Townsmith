@@ -80,6 +80,10 @@ pub mod cli_codes {
     pub const CREATED: &str = "journal.created";
     /// `--journal-check` found no journal file in the directory.
     pub const MISSING: &str = "journal.missing";
+    /// A journal mode was requested without a `--journal-dir` value.
+    pub const DIR_REQUIRED: &str = "journal.dir_required";
+    /// A journal flag was spelled `--journal-dir=VALUE` or left dangling.
+    pub const ARGUMENT_INVALID: &str = "journal.argument_invalid";
 }
 
 /// Failure from a journal CLI helper.
@@ -151,6 +155,8 @@ pub fn journal_path(dir: impl AsRef<Path>) -> PathBuf {
 pub struct JournalCliOpen {
     /// Ready-to-append runtime.
     pub runtime: JournalRuntime,
+    /// Journal file the runtime owns.
+    pub path: PathBuf,
     /// Whether this call created the journal.
     pub created: bool,
     /// Stable recovery code, or [`cli_codes::CREATED`] for a new journal.
@@ -176,6 +182,33 @@ impl JournalCliOpen {
     #[must_use]
     pub fn marker(&self) -> String {
         status_marker(self.runtime.len(), self.runtime.next_seq())
+    }
+
+    /// The `SERVER_JOURNAL status=ok action=open` startup line.
+    ///
+    /// It names the file, the retained entry count, the next sequence, whether
+    /// this call created the journal, and the recovery code the runtime
+    /// reported (`journal.clean`, `journal.unclosed`, `journal.truncated`,
+    /// `journal.snapshot_fallback`, or `journal.created`).
+    ///
+    /// ```
+    /// use townsmith_server::journal_cli::open_marker_for;
+    ///
+    /// assert_eq!(
+    ///     open_marker_for("/srv/world/world.journal", 4, 5, false, "journal.clean"),
+    ///     "SERVER_JOURNAL status=ok action=open path=/srv/world/world.journal \
+    ///      entries=4 next_seq=5 created=0 recovery=journal.clean"
+    /// );
+    /// ```
+    #[must_use]
+    pub fn open_marker(&self) -> String {
+        open_marker_for(
+            &self.path,
+            self.runtime.len(),
+            self.runtime.next_seq(),
+            self.created,
+            self.recovery,
+        )
     }
 }
 
@@ -259,6 +292,7 @@ pub fn open_or_create(
         let JournalOpen { runtime, report } = JournalRuntime::open(&path, config())?;
         Ok(JournalCliOpen {
             runtime,
+            path,
             created: false,
             recovery: report.recovery.code(),
             entries_replayed: report.entries_replayed,
@@ -276,6 +310,7 @@ pub fn open_or_create(
         let runtime = JournalRuntime::create(&path, header, config())?;
         Ok(JournalCliOpen {
             runtime,
+            path,
             created: true,
             recovery: cli_codes::CREATED,
             entries_replayed: 0,
@@ -351,6 +386,27 @@ pub fn close(runtime: &mut JournalRuntime) -> Result<bool, JournalCliError> {
 #[must_use]
 pub fn status_marker(entries: usize, next_seq: u64) -> String {
     format!("SERVER_JOURNAL status=ok entries={entries} next_seq={next_seq}")
+}
+
+/// The `SERVER_JOURNAL status=ok action=open` line.
+///
+/// Split from [`JournalCliOpen::open_marker`] so the exact byte layout can be
+/// asserted without a runtime, and so the listener and a test agree on one
+/// formatter.
+#[must_use]
+pub fn open_marker_for(
+    path: impl AsRef<Path>,
+    entries: usize,
+    next_seq: u64,
+    created: bool,
+    recovery: &str,
+) -> String {
+    format!(
+        "SERVER_JOURNAL status=ok action=open path={} entries={entries} next_seq={next_seq} \
+         created={} recovery={recovery}",
+        path.as_ref().display(),
+        u8::from(created)
+    )
 }
 
 /// The `SERVER_JOURNAL status=error` line, flattened to one line.
@@ -480,11 +536,13 @@ mod tests {
 
         let JournalCliOpen {
             mut runtime,
+            path,
             created,
             recovery,
             entries_replayed,
         } = open_or_create(&nested, 0x5eed, content).expect("create");
         assert!(created);
+        assert_eq!(path, journal_path(&nested));
         assert_eq!(recovery, cli_codes::CREATED);
         assert_eq!(entries_replayed, 0);
 
@@ -515,11 +573,13 @@ mod tests {
 
         let JournalCliOpen {
             runtime,
+            path,
             created,
             recovery,
             entries_replayed,
         } = open_or_create(&nested, 0x5eed, content).expect("reopen");
         assert!(!created);
+        assert_eq!(path, journal_path(&nested));
         assert_eq!(recovery, codes::RECOVERY_CLEAN);
         assert_eq!(entries_replayed, 2);
         assert_eq!(runtime.len(), 2);
@@ -569,6 +629,7 @@ mod tests {
             created,
             recovery,
             entries_replayed,
+            ..
         } = open_or_create(&dir, 1, "base:test").expect("recover");
         assert!(!created);
         assert_eq!(recovery, codes::RECOVERY_TRUNCATED);
@@ -615,6 +676,7 @@ mod tests {
             created,
             recovery,
             entries_replayed,
+            ..
         } = open_or_create(&dir, 7, "base:test").expect("fallback");
         assert!(!created);
         assert_eq!(recovery, codes::RECOVERY_SNAPSHOT);

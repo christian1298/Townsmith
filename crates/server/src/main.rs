@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use core_city::content_registry::{
@@ -21,6 +22,8 @@ use townsmith_server::auth::accounts::{
 };
 use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
+use townsmith_server::journal::JournalRuntime;
+use townsmith_server::journal_cli;
 use townsmith_server::listen::{run_listen, run_save_load_smoke, ListenConfig};
 use townsmith_server::load_smoke;
 use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
@@ -613,6 +616,63 @@ fn run_accounts_check(args: &[String]) -> ! {
     }
 }
 
+/// Print the one-line `SERVER_JOURNAL status=error` marker and exit 2.
+///
+/// Both journal modes (check and listen) fail closed with the same stable
+/// marker, so a missing value, a `=` spelling, and a runtime rejection are
+/// distinguishable only by `code`.
+fn journal_cli_error(code: &str, message: &str) -> ! {
+    eprintln!("{}", journal_cli::error_marker(code, message));
+    std::process::exit(2)
+}
+
+/// `--journal-check --journal-dir DIR`: validate the stored journal and exit 0.
+///
+/// This mirrors `--check-content-registry` and `--accounts` without `--listen`:
+/// one argument set can be validated in CI and then reused to serve. The
+/// validate-only path never creates, repairs, or closes the journal, so the
+/// stored bytes are unchanged even when a truncated tail or a corrupt record is
+/// reported. It never binds a socket, loads a world, or writes a save.
+fn run_journal_check(args: &[String]) -> ! {
+    let dir = match key_value_arg(args, "--journal-dir") {
+        Ok(Some(dir)) => PathBuf::from(dir),
+        Ok(None) => journal_cli_error(
+            journal_cli::cli_codes::DIR_REQUIRED,
+            "--journal-check requires --journal-dir DIR",
+        ),
+        Err(message) => journal_cli_error(journal_cli::cli_codes::ARGUMENT_INVALID, &message),
+    };
+    match journal_cli::check(&dir) {
+        Ok(report) => {
+            println!("{}", report.marker());
+            std::process::exit(0);
+        }
+        Err(error) => journal_cli_error(error.code(), &error.to_string()),
+    }
+}
+
+/// Open the opt-in journal for a served world, or exit 2.
+///
+/// This is process configuration applied after the world, content registry,
+/// and placement config and before the listener binds, so a corrupt journal
+/// fails closed with a stable code and no socket. The supplied seed and content
+/// identity only matter when the journal is created; a stored header wins.
+fn open_served_journal(args: &[String], world: &ServerWorld) -> Option<Arc<Mutex<JournalRuntime>>> {
+    let dir = match key_value_arg(args, "--journal-dir") {
+        Ok(None) => return None,
+        Ok(Some(dir)) => PathBuf::from(dir),
+        Err(message) => journal_cli_error(journal_cli::cli_codes::ARGUMENT_INVALID, &message),
+    };
+    let content_identity = world.active_content_ids.join(",");
+    match journal_cli::open_or_create(&dir, world.seed, &content_identity) {
+        Ok(open) => {
+            println!("{}", open.open_marker());
+            Some(Arc::new(Mutex::new(open.runtime)))
+        }
+        Err(error) => journal_cli_error(error.code(), &error.to_string()),
+    }
+}
+
 fn percentile(samples: &[f64], fraction: f64) -> f64 {
     if samples.is_empty() {
         return 0.0;
@@ -666,6 +726,21 @@ fn print_usage() {
             "                             selects every id; with --content-ids, a subset\n",
             "  --blueprint-library DIR    Absolute content-addressed .tsbp library\n",
             "  --policies PATH            District policy registry JSON for this seed\n",
+            "  --journal-dir DIR          Opt-in D-040 journal: DIR/world.journal, created\n",
+            "                             when absent. Opened after the world, registry,\n",
+            "                             and placement config, before the listener binds\n",
+            "                             Prints SERVER_JOURNAL status=ok action=open\n",
+            "                             path=… entries=N next_seq=N created=0|1\n",
+            "                             recovery=journal.<code>. The listener closes\n",
+            "                             it once on a clean stop; no command is recorded\n",
+            "\n",
+            "Journal check mode (D-040, proposed):\n",
+            "  --journal-check            Validate --journal-dir/world.journal without\n",
+            "                             creating, repairing, or closing it, print\n",
+            "                             SERVER_JOURNAL status=ok entries=N next_seq=N,\n",
+            "                             then exit 0. Never binds or loads a world.\n",
+            "                             A missing or corrupt journal exits 2 with\n",
+            "                             SERVER_JOURNAL status=error code=…\n",
             "\n",
             "Account file (D-041; validated before the listener binds):\n",
             "  --accounts PATH            Operator account JSON, 0600 on Unix\n",
@@ -918,6 +993,13 @@ fn main() {
         run_content_registry_check(&args);
     }
 
+    // `--journal-check` is a validate-only operator mode, dispatched before
+    // `--listen` so one argument set (`--journal-check --journal-dir DIR
+    // --listen PORT`) validates instead of serving.
+    if has_flag("--journal-check") {
+        run_journal_check(&args);
+    }
+
     if let Some(port) = arg_value("--listen") {
         run_listen_mode(&port, &args);
         return;
@@ -1123,6 +1205,13 @@ fn run_listen_mode(port: &str, args: &[String]) {
     );
     configure_placement(&mut world);
 
+    // D-040 (proposed) journal: opt-in process configuration, opened after the
+    // world, content registry, and placement config and before the listener
+    // binds, so a corrupt journal fails closed with a stable code and no
+    // socket. The runtime is shared with `run_listen`, which closes it exactly
+    // once when the run returns; no command is appended yet.
+    let journal = open_served_journal(args, &world);
+
     let listener = match TcpListener::bind(address) {
         Ok(listener) => listener,
         Err(error) => {
@@ -1162,7 +1251,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
 
     let config = ListenConfig {
         shutdown_save: save_path.is_some(),
-        journal: None,
+        journal,
         save_path,
         autosave_ticks,
     };
