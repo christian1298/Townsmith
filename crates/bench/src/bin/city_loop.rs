@@ -10,10 +10,11 @@
 use std::collections::BTreeSet;
 
 use core_city::{
-    summarize, Age, CityRuntime, ConstructionStore, ConstructionTimeScale, Economy, FlowFieldCache,
-    Home, IndustryKind, IndustryStore, Placement, PlacementPlan, PlacementRequest, PlacementStore,
-    RoadGraph, RoadSegment, RoadStore, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    Workplace, MAX_LOAN,
+    resolve_settlement_tax, summarize, Age, CityRuntime, ConstructionStore, ConstructionTimeScale,
+    Economy, FlowFieldCache, Home, IndustryKind, IndustryStore, Placement, PlacementPlan,
+    PlacementRequest, PlacementStore, PlayerId, RoadGraph, RoadSegment, RoadStore, Settlement,
+    SettlementRequest, SettlementStore, SettlementTaxSite, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, Workplace, MAX_LOAN,
 };
 
 const DEFAULT_DAYS: u64 = 30;
@@ -29,6 +30,16 @@ const CONSTRUCTION_COST_PER_BUILDING: f64 = 3_000.0;
 const MAX_FINANCED_BUILDINGS: u64 = 116;
 const RECOVERY_TAX_PER_RESIDENT: f64 = 20.0;
 const RECOVERY_TAX_PER_JOB: f64 = 4.0;
+/// Settlement id `--settlement-tax` prices; a fresh store assigns this first.
+const SETTLEMENT_ID: u64 = 1;
+/// Owner of the seeded settlement.
+const SETTLEMENT_OWNER: u64 = 1;
+/// Settlement centre `[x, z]`, reused as the home and workplace site.
+const SETTLEMENT_CENTER: [i32; 2] = [128, 128];
+/// Settlement radius in metres; valid range is `16..=2000`.
+const SETTLEMENT_RADIUS_M: u32 = 256;
+/// Largest accepted `--settlement-tax` percent.
+const MAX_SETTLEMENT_TAX_PERCENT: u16 = 100;
 
 /// One named city-loop scenario.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,10 +167,17 @@ fn main() {
     };
     if days == 0 || !step_is_valid(step) {
         eprintln!(
-            "usage: city_loop [--scenario early|mid|late] [--days N] [--houses N] [--workplaces N] [--step SECONDS] [--campaign-days [--seconds-per-day 60]] [--matrix] [--balance] [--degraded no_water|no_power|no_industry|no_roads|no_utilities] [--degraded-matrix]"
+            "usage: city_loop [--scenario early|mid|late] [--days N] [--houses N] [--workplaces N] [--step SECONDS] [--campaign-days [--seconds-per-day 60]] [--settlement-tax PERCENT] [--matrix] [--balance] [--degraded no_water|no_power|no_industry|no_roads|no_utilities] [--degraded-matrix]"
         );
         std::process::exit(2);
     }
+    let settlement_tax = match settlement_tax_arg() {
+        Ok(rate) => rate,
+        Err(message) => {
+            eprintln!("city_loop: {message}");
+            std::process::exit(2);
+        }
+    };
     let modes = [matrix, balance, degraded_matrix, degraded_name.is_some()]
         .into_iter()
         .filter(|enabled| *enabled)
@@ -174,8 +192,13 @@ fn main() {
     if degraded_matrix {
         println!(
             "{}",
-            serde_json::to_string_pretty(&degraded_matrix_report(days, step, campaign))
-                .expect("pretty json")
+            serde_json::to_string_pretty(&degraded_matrix_report(
+                days,
+                step,
+                campaign,
+                settlement_tax
+            ))
+            .expect("pretty json")
         );
         return;
     }
@@ -187,7 +210,14 @@ fn main() {
             );
             std::process::exit(2);
         };
-        let output = simulate_with(&SCENARIOS[1], days, step, Some(degraded), campaign);
+        let output = simulate_with(
+            &SCENARIOS[1],
+            days,
+            step,
+            Some(degraded),
+            campaign,
+            settlement_tax,
+        );
         println!(
             "{}",
             serde_json::to_string_pretty(&output).expect("pretty json")
@@ -198,7 +228,7 @@ fn main() {
     if matrix {
         let scenarios: Vec<serde_json::Value> = SCENARIOS
             .iter()
-            .map(|scenario| simulate(scenario, days, step, campaign))
+            .map(|scenario| simulate(scenario, days, step, campaign, settlement_tax))
             .collect();
         let output = serde_json::json!({
             "scene": "city_loop_matrix",
@@ -216,8 +246,14 @@ fn main() {
     if balance {
         println!(
             "{}",
-            serde_json::to_string_pretty(&balance_report(&SCENARIOS, days, step, campaign))
-                .expect("pretty json")
+            serde_json::to_string_pretty(&balance_report(
+                &SCENARIOS,
+                days,
+                step,
+                campaign,
+                settlement_tax
+            ))
+            .expect("pretty json")
         );
         return;
     }
@@ -251,15 +287,31 @@ fn main() {
         std::process::exit(2);
     }
 
-    let output = simulate(&scenario, days, step, campaign);
+    let output = simulate(&scenario, days, step, campaign, settlement_tax);
+    if settlement_tax > 0 {
+        let collected = output["settlement_tax_collected"]
+            .as_f64()
+            .expect("a taxed run reports its collected settlement tax");
+        let balance = output["balance"].as_f64().expect("balance");
+        eprintln!(
+            "{}",
+            settlement_tax_marker(settlement_tax, collected, balance)
+        );
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&output).expect("pretty json")
     );
 }
 
-fn simulate(scenario: &Scenario, days: u64, step: f64, campaign: Option<f64>) -> serde_json::Value {
-    simulate_with(scenario, days, step, None, campaign)
+fn simulate(
+    scenario: &Scenario,
+    days: u64,
+    step: f64,
+    campaign: Option<f64>,
+    settlement_tax: u16,
+) -> serde_json::Value {
+    simulate_with(scenario, days, step, None, campaign, settlement_tax)
 }
 
 fn simulate_with(
@@ -268,6 +320,7 @@ fn simulate_with(
     step: f64,
     degraded: Option<Degraded>,
     campaign: Option<f64>,
+    settlement_tax: u16,
 ) -> serde_json::Value {
     let houses = scenario.houses;
     let workplaces_count = scenario.workplaces;
@@ -283,6 +336,13 @@ fn simulate_with(
         planned_industry_count
     };
     let seed = 2026;
+    // Seeding is opt-in: a rate-0 run builds no settlement at all, so its
+    // whole JSON and checksum stay identical to the pre-tax baseline.
+    let settlements = if settlement_tax > 0 {
+        Some(seed_settlement(seed, settlement_tax))
+    } else {
+        None
+    };
     let mut placements = PlacementStore::new(seed);
     let mut construction = ConstructionStore::new(CREW_CAPACITY, MATERIALS_STOCK);
     if let Some(seconds_per_day) = campaign {
@@ -532,12 +592,27 @@ fn simulate_with(
             .iter()
             .map(|work| u64::from(work.slots))
             .sum::<u64>();
-        economy.tick(
-            step,
-            runtime.population(),
-            runtime.workers().min(jobs),
-            completed,
-        );
+        let population = runtime.population();
+        let employed = runtime.workers().min(jobs);
+        let surcharge = settlements.as_ref().map_or(0.0, |store| {
+            settlement_tax_surcharge(
+                store,
+                population,
+                employed,
+                economy.tax_per_resident_per_day,
+                economy.business_tax_per_job_per_day,
+            )
+        });
+        if surcharge > 0.0 {
+            economy
+                .set_settlement_tax_per_day(surcharge)
+                .expect("a finite, non-negative settlement surcharge");
+        }
+        let before_days = economy.days_elapsed;
+        economy.tick(step, population, employed, completed);
+        if surcharge > 0.0 {
+            economy.collect_settlement_tax(before_days);
+        }
         if economy.balance < min_balance {
             min_balance = economy.balance;
             min_balance_day = economy.days_elapsed;
@@ -627,16 +702,105 @@ fn simulate_with(
         result["age"] =
             serde_json::Value::String(Age::from_population(summary.population).name().to_string());
     }
+    // Only a taxed run reports the surcharge inputs and revenue, so a rate-0
+    // run keeps the pre-tax payload byte-identical.
+    if settlement_tax > 0 {
+        result["settlement_tax_rate"] = serde_json::json!(settlement_tax);
+        result["settlement_tax_collected"] = serde_json::json!(economy.settlement_tax_collected());
+    }
     let checksum = checksum_json(&result);
     result["checksum"] = serde_json::Value::String(format!("{checksum:016x}"));
     result
 }
 
-fn degraded_matrix_report(days: u64, step: f64, campaign: Option<f64>) -> serde_json::Value {
-    let control = simulate(&SCENARIOS[1], days, step, campaign);
+/// Seed the one owned settlement that carries `--settlement-tax`.
+///
+/// The bench has no player registry, so the owner is a fixed player id and the
+/// settlement covers the whole placement grid around [`SETTLEMENT_CENTER`].
+fn seed_settlement(seed: u64, rate: u16) -> SettlementStore {
+    let owner = PlayerId::new(SETTLEMENT_OWNER).expect("settlement owner id is valid");
+    let mut store = SettlementStore::new(seed);
+    store
+        .found_for_player(
+            &SettlementRequest {
+                name: "city_loop".to_string(),
+                owner: "city_loop".to_string(),
+                center: SETTLEMENT_CENTER,
+                radius_m: SETTLEMENT_RADIUS_M,
+            },
+            owner,
+        )
+        .expect("seed settlement");
+    store
+        .set_tax_rate(owner, SETTLEMENT_ID, rate)
+        .expect("seed settlement tax rate");
+    store
+}
+
+/// Daily settlement-tax surcharge for the seeded settlement.
+///
+/// Mirrors the server's aggregate approximation: the lowest-id owned
+/// settlement is the home site weighted by population and the highest-id owned
+/// settlement is the workplace site weighted by employment. Both resolve with a
+/// neutral district multiplier, so the surcharge depends only on the settlement
+/// rate and the economy's per-resident and per-job rates.
+fn settlement_tax_surcharge(
+    settlements: &SettlementStore,
+    population: u64,
+    employed: u64,
+    per_resident_per_day: f64,
+    per_job_per_day: f64,
+) -> f64 {
+    let owned: Vec<&Settlement> = settlements
+        .settlements()
+        .iter()
+        .filter(|settlement| settlement.is_owned())
+        .collect();
+    let Some(home) = owned.iter().min_by_key(|settlement| settlement.id) else {
+        return 0.0;
+    };
+    let Some(work) = owned.iter().max_by_key(|settlement| settlement.id) else {
+        return 0.0;
+    };
+    let sites = [
+        SettlementTaxSite::home(home.center[0], home.center[1], 1.0, population),
+        SettlementTaxSite::workplace(work.center[0], work.center[1], 1.0, employed),
+    ];
+    let Ok(resolved) = resolve_settlement_tax(Some(settlements), settlements.seed, &sites) else {
+        return 0.0;
+    };
+    let amount = population as f64
+        * per_resident_per_day
+        * (resolved.home.combined_multiplier - resolved.home.base_multiplier)
+        + employed as f64
+            * per_job_per_day
+            * (resolved.workplace.combined_multiplier - resolved.workplace.base_multiplier);
+    if amount.is_finite() && amount > 0.0 {
+        amount
+    } else {
+        0.0
+    }
+}
+
+fn degraded_matrix_report(
+    days: u64,
+    step: f64,
+    campaign: Option<f64>,
+    settlement_tax: u16,
+) -> serde_json::Value {
+    let control = simulate(&SCENARIOS[1], days, step, campaign, settlement_tax);
     let variants: Vec<serde_json::Value> = Degraded::ALL
         .iter()
-        .map(|degraded| simulate_with(&SCENARIOS[1], days, step, Some(*degraded), campaign))
+        .map(|degraded| {
+            simulate_with(
+                &SCENARIOS[1],
+                days,
+                step,
+                Some(*degraded),
+                campaign,
+                settlement_tax,
+            )
+        })
         .collect();
     serde_json::json!({
         "scene": "city_loop_degraded_matrix",
@@ -653,10 +817,11 @@ fn balance_report(
     days: u64,
     step: f64,
     campaign: Option<f64>,
+    settlement_tax: u16,
 ) -> serde_json::Value {
     let scenarios: Vec<serde_json::Value> = scenarios
         .iter()
-        .map(|scenario| balance_entry(scenario, days, step, campaign))
+        .map(|scenario| balance_entry(scenario, days, step, campaign, settlement_tax))
         .collect();
     serde_json::json!({
         "scene": "city_loop_balance",
@@ -671,8 +836,9 @@ fn balance_entry(
     days: u64,
     step: f64,
     campaign: Option<f64>,
+    settlement_tax: u16,
 ) -> serde_json::Value {
-    let result = simulate(scenario, days, step, campaign);
+    let result = simulate(scenario, days, step, campaign, settlement_tax);
     let population = result["population"].as_u64().expect("population");
     let final_balance = result["balance"].as_f64().expect("balance");
     let bankrupt = result["bankrupt"].as_bool().expect("bankrupt");
@@ -732,6 +898,39 @@ fn arg_value(name: &str) -> Option<String> {
     None
 }
 
+/// Parse `--settlement-tax` into a rate in percent.
+///
+/// Only ASCII digits are accepted; leading zeros are fine. The value must fit
+/// `0..=100`, matching [`core_city::MAX_SETTLEMENT_TAX_RATE`].
+fn parse_settlement_tax(value: &str) -> Result<u16, String> {
+    let out_of_range = || {
+        format!("--settlement-tax must be within 0..={MAX_SETTLEMENT_TAX_PERCENT}, got '{value}'")
+    };
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!(
+            "--settlement-tax must be ASCII digits, got '{value}'"
+        ));
+    }
+    let rate = value.parse::<u16>().map_err(|_| out_of_range())?;
+    if rate > MAX_SETTLEMENT_TAX_PERCENT {
+        return Err(out_of_range());
+    }
+    Ok(rate)
+}
+
+/// Read `--settlement-tax`, defaulting to a neutral `0`.
+fn settlement_tax_arg() -> Result<u16, String> {
+    match arg_value("--settlement-tax") {
+        Some(value) => parse_settlement_tax(&value),
+        None => Ok(0),
+    }
+}
+
+/// Stable stderr marker for a taxed run.
+fn settlement_tax_marker(rate: u16, collected: f64, balance: f64) -> String {
+    format!("SETTLEMENT_TAX rate={rate} collected={collected:.2} balance={balance:.2} status=ok")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,7 +947,7 @@ mod tests {
 
     #[test]
     fn a_five_house_city_completes_and_fills() {
-        let result = simulate(&test_scenario(5, 5), 1, 60.0, None);
+        let result = simulate(&test_scenario(5, 5), 1, 60.0, None, 0);
         assert_eq!(result["population"], 50);
         assert_eq!(
             result["jobs"],
@@ -780,13 +979,13 @@ mod tests {
         assert!(result["traffic_edges"].as_u64().expect("edges") >= 1);
         assert_eq!(
             result["checksum"],
-            simulate(&test_scenario(5, 5), 1, 60.0, None)["checksum"]
+            simulate(&test_scenario(5, 5), 1, 60.0, None, 0)["checksum"]
         );
     }
 
     #[test]
     fn houses_beyond_the_first_row_use_road_commutes() {
-        let result = simulate(&test_scenario(15, 5), 1, 60.0, None);
+        let result = simulate(&test_scenario(15, 5), 1, 60.0, None, 0);
         assert_eq!(result["population"], 150);
         assert_eq!(result["jobs"], 500);
         assert!(result["average_commute_m"].as_f64().expect("commute") > 10.0);
@@ -795,8 +994,8 @@ mod tests {
 
     #[test]
     fn campaign_days_change_the_construction_timeline() {
-        let developer = simulate(&test_scenario(5, 5), 1, 60.0, None);
-        let campaign = simulate(&test_scenario(5, 5), 1, 60.0, Some(60.0));
+        let developer = simulate(&test_scenario(5, 5), 1, 60.0, None, 0);
+        let campaign = simulate(&test_scenario(5, 5), 1, 60.0, Some(60.0), 0);
         assert_eq!(campaign["construction_time_scale"], "campaign_days");
         assert_eq!(campaign["campaign_seconds_per_day"], 60.0);
         assert!(campaign["construction_days"].as_f64().unwrap() > 0.0);
@@ -815,36 +1014,39 @@ mod tests {
 
     #[test]
     fn degraded_variants_are_deterministic_and_short() {
-        let no_water = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Water), None);
-        let no_water_again = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Water), None);
+        let no_water = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Water), None, 0);
+        let no_water_again =
+            simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Water), None, 0);
         assert_eq!(no_water["checksum"], no_water_again["checksum"]);
         assert_eq!(no_water["degraded"], "no_water");
         assert!(no_water["water_supply"].as_f64().expect("water") < 0.01);
 
-        let no_power = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Power), None);
+        let no_power = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Power), None, 0);
         assert!(no_power["power_supply"].as_f64().expect("power") < 0.01);
         assert!(no_power["food_supply"].as_f64().expect("food") < 0.01);
 
-        let no_industry = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Industry), None);
+        let no_industry =
+            simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Industry), None, 0);
         assert_eq!(no_industry["industry_sites"], 0);
         assert!(no_industry["food_supply"].as_f64().expect("food") < 0.01);
 
-        let no_roads = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Roads), None);
+        let no_roads = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Roads), None, 0);
         assert_eq!(no_roads["traffic_nodes"], 0);
         assert_eq!(no_roads["road_segments"], 0);
         assert!(no_roads["average_commute_m"].as_f64().expect("commute") > 0.0);
 
-        let no_utilities = simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Utilities), None);
+        let no_utilities =
+            simulate_with(&SCENARIOS[1], 10, 300.0, Some(Degraded::Utilities), None, 0);
         assert!(no_utilities["water_supply"].as_f64().expect("water") < 0.01);
         assert!(no_utilities["power_supply"].as_f64().expect("power") < 0.01);
     }
 
     #[test]
     fn degraded_matrix_has_one_entry_per_variant() {
-        let matrix = degraded_matrix_report(2, 3_600.0, None);
+        let matrix = degraded_matrix_report(2, 3_600.0, None, 0);
         assert_eq!(matrix["scene"], "city_loop_degraded_matrix");
         assert_eq!(matrix["variants"].as_array().expect("variants").len(), 5);
-        let again = degraded_matrix_report(2, 3_600.0, None);
+        let again = degraded_matrix_report(2, 3_600.0, None, 0);
         assert_eq!(matrix, again);
     }
 
@@ -862,7 +1064,7 @@ mod tests {
     #[test]
     fn early_scenario_completes_and_fills() {
         let early = SCENARIOS[0];
-        let result = simulate(&early, 30, 300.0, None);
+        let result = simulate(&early, 30, 300.0, None, 0);
         assert_eq!(result["scenario"], "early");
         assert_eq!(result["population"], 100);
         assert_eq!(result["jobs"], 110);
@@ -876,15 +1078,15 @@ mod tests {
         assert!(result["food_supply"].as_f64().expect("food") > 0.99);
         assert_eq!(
             result["checksum"],
-            simulate(&early, 30, 300.0, None)["checksum"]
+            simulate(&early, 30, 300.0, None, 0)["checksum"]
         );
     }
 
     #[test]
     fn balance_report_has_a_stable_shape() {
         let scenarios = [test_scenario(5, 5)];
-        let first = balance_report(&scenarios, 1, 60.0, None);
-        let second = balance_report(&scenarios, 1, 60.0, None);
+        let first = balance_report(&scenarios, 1, 60.0, None, 0);
+        let second = balance_report(&scenarios, 1, 60.0, None, 0);
         assert_eq!(first, second);
         assert_eq!(first["scene"], "city_loop_balance");
         assert_eq!(first["days"], 1);
