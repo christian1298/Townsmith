@@ -2,7 +2,7 @@
 title: Content Registry Modes
 project: Townsmith
 status: proposed
-updated: 2026-11-30
+updated: 2026-12-01
 tags:
   - townsmith
   - modding
@@ -169,13 +169,21 @@ Mapping:
 - The existing bridge and server `blueprint.missing_dependency` payload stays; it gains `missing_kinds` and `registry_checksum` in the manifest mode.
 - Placement rejects before metadata/idempotency/policy/age/terrain/overlap/charge/mutation, as it does today.
 
+> [!note] Placement wiring landed (2026-12-01)
+> `ServerWorld::apply_place_blueprint` in `crates/server/src/world.rs` now resolves a package with the registry when one is installed.
+>
+> - Installed registry: `load_tsbp_with_dependency_provider_issues` is called with a closure mapping `DependencyKind::Mod` to `ContentRegistryKind::Mod` and `DependencyKind::ResourcePack` to `ContentRegistryKind::ResourcePack`, then `ContentRegistryManifest::provides_kind(active_id, kind)`. The provider is only consulted for an active id that already matched the requirement, so it never adds ids.
+> - No registry: the legacy `load_tsbp_with_dependency_issues` call is unchanged, so base-only and `--content-ids` short-form servers keep the kind-agnostic rule (a declared mod matches any active id; a declared resource pack still fails closed).
+> - Both paths keep the `blueprint.missing_dependency` code and the `blueprint package <hash> requires missing content: <id> (<reason>)` message; `missing_kinds` and `registry_checksum` remain unshipped design.
+> - Rejection happens before any store, treasury, or policy mutation, and the registry stays process configuration excluded from the save and the world checksum.
+
 > [!note] Implemented core lookup (2026-11-30)
-> `crates/core_city/src/content_registry.rs` now implements the kind-aware rule above; no server, bridge, or placement code was changed.
+> `crates/core_city/src/content_registry.rs` now implements the kind-aware rule above. Placement wiring landed on 2026-12-01 (see §5).
 >
 > - `ContentRegistryManifest::provides_kind(required, kind) -> bool` is true only when an entry of the required kind matches exactly, or when `required` is implicit `base`. A wrong-kind entry, unknown ID, empty token, or ambiguous hand-built duplicate returns `false`, so the check fails closed.
 > - `ContentRegistryManifest::exact_entry(required) -> Result<Option<&ContentRegistryEntry>, ContentRegistryError>` resolves a requirement by exact canonical ID or exact explicit namespace after trimming. Unlike `provides`/`select`, a bare namespace does not resolve a child ID: `mymod` does not resolve `mymod:pack`. Those existing methods keep their shared-namespace behavior unchanged.
 > - `base` has no entry and is neither a mod nor a pack, but it is always present, so it satisfies either requirement kind. This matches the existing `.tsbp` rule that drops a `base` dependency.
-> - `provides_kind` and `exact_entry` do not wire placement. The server/bridge still use the existing kind-agnostic dependency check until the D-042 placement wiring lands.
+> - Placement now uses `provides_kind` when a registry is installed; the bridge still uses the existing kind-agnostic dependency check.
 
 ## 6. Errors and status
 
@@ -242,6 +250,17 @@ Integration:
 - Placement rejection leaves placement/construction/treasury checksums unchanged.
 - Save/load and content-bound saves are unaffected.
 
+Placement with a registry (`crates/server/src/world.rs` unit tests, package fixtures written with `save_tsbp_with_hash` and copied to `<library>/<hex[..2]>/<hex>.tsbp`):
+
+- `placement_with_a_registry_accepts_a_resource_pack_dependency` — a declared pack resolves when the selected manifest marks the active id `resource_pack`.
+- `placement_with_a_registry_accepts_a_mod_dependency_with_the_legacy_tuple` — a declared mod resolves, and the placement result tuple plus the full placement state equal the no-registry run.
+- `placement_with_a_registry_rejects_a_wrong_kind_mod_dependency` — a pack entry does not satisfy `mods: ["mymod"]`; rejection is `blueprint.missing_dependency` with `mymod (missing mod)` and no state change.
+- `placement_with_a_registry_rejects_a_wrong_kind_resource_pack_dependency` — a mod entry does not satisfy `resource_packs: ["mymod:pack"]`; rejection names `mymod:pack (missing resource pack)`.
+- `placement_with_a_registry_keeps_the_missing_dependency_message_and_state` — the rejection tuple (code and message) is identical with and without a registry, the message equals the legacy `load_tsbp_with_dependency_issues` issue formatting, and the placement state is untouched.
+- `placement_with_a_registry_rejects_an_active_id_absent_from_the_registry` — an active id with no manifest entry stays rejected, and the stored registry is filtered to the active ids.
+- `placement_with_a_registry_rejects_an_ambiguous_hand_built_registry` — two entries claiming the same id make `provides_kind` fail closed.
+- `placement_without_a_registry_keeps_the_legacy_kind_agnostic_rules` — the `None` path still accepts a declared mod from `--content-ids` and still fails closed for a declared pack.
+
 Deterministic:
 
 - Fixed manifest and package fixture; two runs produce the same registry checksum and the same rejection payload.
@@ -264,4 +283,4 @@ Accept before the first non-loopback server with a non-base registry, before a r
 
 ## Selected manifest installed (2026-11-30)
 
-`ServerWorld` now keeps the selected `ContentRegistryManifest` as process configuration, filtered to the active content IDs; it is not saved or checksummed. Placement still uses the existing dependency check until the provider wiring lands.
+`ServerWorld` now keeps the selected `ContentRegistryManifest` as process configuration, filtered to the active content IDs; it is not saved or checksummed. Placement now resolves dependencies through the selected registry with kind matching (mod vs resource pack); without a registry the legacy kind-agnostic check is unchanged.
