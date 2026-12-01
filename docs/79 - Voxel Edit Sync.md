@@ -1,7 +1,7 @@
 ---
 title: Voxel Edit Sync
 project: Townsmith
-status: proposed
+status: accepted
 updated: 2026-12-01
 tags:
   - townsmith
@@ -13,8 +13,8 @@ tags:
 
 # Voxel Edit Sync
 
-> [!abstract] Proposal
-> This document proposes the Phase 6 authoritative voxel-edit path for **placed blueprints**. It is a design for review, not an implemented feature. It defines a bounded edit batch, optimistic revision checks, a placement-scoped lock, interest replication, save representation, and a deterministic test plan. Arbitrary terrain editing, destruction physics, rollback/history, and upload/fetch stay out of scope.
+> [!abstract] Accepted design
+> This document specifies the Phase 6 authoritative voxel-edit path for **placed blueprints**. D-038 is **Accepted** (2026-11-30) and Q-119/Q-120 are answered (Option A each); the wire, save, server, bridge, and editor wiring are not yet implemented. It defines a bounded edit batch, optimistic revision checks, a placement-scoped lock, interest replication, save representation, and a deterministic test plan. Arbitrary terrain editing, destruction physics, rollback/history, and upload/fetch stay out of scope.
 
 Related: [[05 - Multiplayer]] §6, [[10 - Decisions]] D-026/D-032/D-033/D-038, [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[35 - Editor Undo Redo]], [[42 - World Placement Bridge]], [[48 - Settlement Boundaries]], [[78 - Code Audit Findings]].
 
@@ -79,8 +79,8 @@ The server owns the authoritative volume. In v1 it may materialize the package v
 
 The edit log is append-only for the life of the placement. Compaction (rewriting repeated edits to the same cell) is a storage optimization, not a semantic one; if added it must produce the same effective volume and checksum.
 
-> [!note] Core model landed (proposed)
-> `core_city::voxel_edit` implements the pure §3 model. D-038 remains **Proposed** and Q-119/Q-120 remain **Open**. There is no protocol, save, server, bridge, or Godot wiring; behavior is unchanged.
+> [!note] Core model and protocol types landed
+> `core_city::voxel_edit` implements the pure §3 model (#468, hardened by #492). D-038 is **Accepted** (2026-11-30) and Q-119/Q-120 are answered Option A each; #586 adds the additive protocol types and bounds in `crates/server/src/protocol.rs`. There is no server apply path, save store, bridge call, or Godot wiring, so behavior is unchanged.
 >
 > - `VoxelEdit { pos: [u16; 3], material: u16 }`; material `0` removes, `65535` is reserved and rejected.
 > - `PlacedBlueprintEdit { placement_id, blueprint_hash, base_revision, edit_revision, edits }`, with `new`, `delta_count`, `is_empty`, `checksum`, `delta_at`, `effective_voxel`, `apply_batch`, and `validate_loaded`.
@@ -89,10 +89,10 @@ The edit log is append-only for the life of the placement. Compaction (rewriting
 > - `checksum()` is FNV-1a over placement id, hash, `base_revision`, `edit_revision`, and the ordered delta log; `effective_voxel` applies deltas in order with the last accepted edit winning.
 > - Stable codes: `edit.empty_batch`, `edit.too_many`, `edit.stale_revision`, `edit.invalid_position`, `edit.invalid_material`, `edit.duplicate_position`, `edit.overflow`, plus `edit.invalid_hash` and `edit.invalid_revision` for load-time shape checks.
 > - `MAX_EDIT_LOG` (262,144 edits) is a storage guard for the pure model, not a wire limit. Registry membership, placement existence, hash equality, and structure checks stay with the future server layer (§4).
-> - Current coverage: 31 unit tests pin the happy path, stale **and** future revision rejection, exact batch/log cap boundaries, zero and maximum coordinates, the rejection-without-mutation matrix, order-sensitive checksum, construction-path checksum equality, apply-then-revert effective volume, clone/equality, and load shape. `validate_loaded` rejects a non-empty log whose revision is `0`. Q-119 and Q-120 remain **Open**; no protocol, save, server, bridge, or Godot path is wired.
+> - Current coverage: 31 unit tests pin the happy path, stale **and** future revision rejection, exact batch/log cap boundaries, zero and maximum coordinates, the rejection-without-mutation matrix, order-sensitive checksum, construction-path checksum equality, apply-then-revert effective volume, clone/equality, and load shape. `validate_loaded` rejects a non-empty log whose revision is `0`. Q-119 (exact-revision optimistic concurrency) and Q-120 (300-tick lease, release on disconnect, Admin force-release, no silent reclaim) are answered; the server apply path, save store, bridge call, and Godot path remain unwired.
 
 
-## 4. Wire contract (proposed, additive protocol v1)
+## 4. Wire contract (additive protocol v1; types landed in #586, apply path pending)
 
 ### Commands
 
@@ -164,12 +164,12 @@ The current advisory `blueprint_lock` is keyed by **package hash** and is proces
 
 - **v1 live edit lock:** `placement_id` + holder `player_id`, with `acquired_tick` and a short lease. The existing package lock stays for package authoring.
 - A player must hold the placement lock to send `edit_placement_voxels`; Admin may force-release.
-- Locks are in-memory and released on disconnect. A lock expires after a fixed number of ticks (proposed 300) without a refresh; `refresh` is implicit on an accepted edit or an explicit `lock` command.
+- Locks are in-memory and released on disconnect. A lock expires after a fixed number of ticks (300, Q-120 answered) without a refresh; `refresh` is implicit on an accepted edit or an explicit `lock` command.
 - A stale `expected_revision` is rejected with `blueprint.revision_stale`; the client reloads and re-applies its local intent.
 - No automatic merge. If two players edit different voxels, the second one still needs the current revision; the design prefers a visible reject over a silent CRDT merge.
 - Undo is local to the editor's session. The server sees an undo as another edit batch, so it is subject to the same lock/revision rules. Undo history remains capped at 500 operations ([[35 - Editor Undo Redo]]).
 
-Q-119 and Q-120 carry the remaining policy choices: conflict UX and lock lease/ownership across reconnect.
+Q-119 and Q-120 are answered (Option A each): conflict UX is a visible `blueprint.revision_stale` reject, and the 300-tick lease is released on disconnect with no silent reclaim on reconnect.
 
 ## 6. Replication and rendering
 
@@ -268,19 +268,19 @@ All codes are stable API; messages are human-readable and not parsed.
 
 ## 11. Rollout
 
-1. Land this ADR as **Proposed**; answer Q-119/Q-120.
-2. Implement the pure core edit log and validation in `core_city`/`core_blueprint` with no protocol.
-3. Add the placement lock and `edit_placement_voxels` command behind an opt-in server flag.
+1. ✅ Land this ADR as **Accepted** and answer Q-119/Q-120 (Option A each, 2026-11-30).
+2. ✅ Implement the pure core edit log and validation in `core_city`/`core_blueprint` with no protocol (#468/#492).
+3. ✅ Land the additive protocol types and bounds in `crates/server` (#586); the placement lock apply path behind an opt-in server flag is next.
 4. Add save persistence and a deterministic smoke.
 5. Add interest revision/delta replication and a client cache.
 6. Only then wire the editor UI and undo.
 
 The feature is incomplete until it survives save/load, a second player, and a reconnect, per the Phase 6 definition of done.
 
-## 12. Open questions
+## 12. Resolved and remaining questions
 
-- **Q-119:** What is the conflict policy when two players edit the same voxel? The proposal rejects stale revisions; alternatives are a per-cell last-writer-wins rule or a merge UI.
-- **Q-120:** How long should a placement edit lock live, and does it survive reconnect? The proposal uses a 300-tick lease and release on disconnect; alternatives are explicit unlock only or a resume-time reclaim.
+- **Q-119 (answered Option A):** exact-revision optimistic concurrency; a stale batch is rejected with `blueprint.revision_stale` and the client reloads. No CRDT and no silent last-writer-wins.
+- **Q-120 (answered Option A):** a 300-tick lease refreshed by accepted edits, released on disconnect, Admin force-release; reconnect does not silently reclaim.
 - Compaction threshold and whether the persisted log is capped by bytes or entries.
 - Whether structural invalidity should reject the batch or allow a "damaged" state.
 - Whether the edit log belongs in `ServerSave` or a sidecar per-placement file.

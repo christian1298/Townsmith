@@ -2,7 +2,7 @@
 title: Phase 6 Remaining Work
 project: Townsmith
 status: proposed
-updated: 2026-11-30
+updated: 2026-12-01
 tags:
   - townsmith
   - multiplayer
@@ -13,7 +13,7 @@ tags:
 # Phase 6 Remaining Work
 
 > [!abstract] Purpose
-> This is the dependency-ordered remainder of **Phase 6 — Multiplayer**. It replaces the stale Phase 6 checklist in [[08 - Roadmap]] with the actual code, gaps, acceptance criteria, and cut lines at master `cc768e7` (2026-11-30). It is a plan, not an implementation claim.
+> This is the dependency-ordered remainder of **Phase 6 — Multiplayer**. It replaces the stale Phase 6 checklist in [[08 - Roadmap]] with the actual code, gaps, acceptance criteria, and cut lines at master `b76baed` (2026-12-01). It is a plan, not an implementation claim.
 
 Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/D-032/D-033/D-035/D-038/D-039/D-040/D-041/D-042, [[09 - Open Questions]] Q-101/Q-117/Q-119/Q-120/Q-121/Q-122/Q-123/Q-124/Q-125/Q-126/Q-127/Q-128, [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[48 - Settlement Boundaries]], [[79 - Voxel Edit Sync]], [[81 - Settlement Tax Composition]], [[82 - Journal and Rollback]], [[83 - Remote Transport and Authentication]], [[84 - Content Registry Modes]].
 
@@ -66,7 +66,8 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 | ✅ Done | Wave-39 reconciliation; `status_lock_policy` integration coverage for the read-only lease/retention fields | #557/#558 |
 | ✅ Done | F-036 follow-up: world-scene smoke reads chunk cells from the bridge; status-panel lock-policy rows (`SERVER_STATUS_PANEL_POLICY`) | #560/#561 |
 | ✅ Done | Wave-41 reconciliation; transport-only session rejects `server_status` (`status.unavailable`) without moving tick or checksum (suite 1982) | #562/#563 |
-| ✅ Done | Wave-43 reconciliation; kind-aware content-registry lookup, account/token modules, crash-safe journal runtime, settlement tax resolver, kind-aware blueprint dependency provider, account CLI, kind-provider package loader, journal CLI, persisted settlement tax accrual (suite 2064) | #567–#575 |
+| ✅ Done | Wave-43 reconciliation; kind-aware content-registry lookup, account/token modules, crash-safe journal runtime, settlement tax resolver, kind-aware blueprint dependency provider, account CLI, kind-provider package loader, journal CLI, persisted settlement tax accrual | #567–#575 |
+| ✅ Done | Wave-44 reconciliation; rustls transport foundation (no listener change), D-038 placement-edit protocol types and bounds, live decided-command journal append, settlement-tax city-loop matrix, Windows POSIX-probe skips (suite 2124) | #585–#590 |
 | ⛔ Blocked | Q-101 human playtest; 1M/RTX 3060 render gate | person / reference hardware |
 
 ## 2. Dependency order
@@ -78,7 +79,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 | 3 | Blueprint lock reconnect-retention UX | #349 v0 locks, #363/#374 UI, #369 leases, #375 retention, #380 CLI, #393 player scope | Lease expiry, retention, CLI, and concurrent-session release are done; decide automatic renewal and client lock list |
 | 4 | Concurrent listener remote-load tuning | #269, #350, #373, #383, #389, #395, #402 | Slow readers, closed queues, shutdown, session cap, fan-out, sustained load, status watchers, and step-count latency injection are covered; remote WAN jitter/loss benchmarking remains |
 | 5 | Chat reconnect/catch-up presentation | #389, #394, #395, #398, #406 | Server push, passive listener, HUD unread, and panel badge are done; remaining is reconnect catch-up presentation |
-| 6 | Voxel edit sync v1 | D-038 accepted, Q-119/Q-120, 3, 4 | The largest slice; do not start before the conflict/lease decisions |
+| 6 | Voxel edit sync v1 (D-038 accepted; Q-119/Q-120 answered) | 3, 4 | The largest slice; the conflict policy and lease are decided, so the remaining work is the apply path, save store, and editor |
 | 7 | Journal/rollback v1 after D-040/Q-123/Q-124 | 6 | Needs the edit command stream and a crash-safe boundary |
 | 8 | Save migration/versioning freeze | 1–7 | Freeze settlement/edit/journal/lock schemas before remote exposure |
 | 9 | Remote transport + authentication | 4, 8 | Resume tokens are not auth; F-039 documents the gap |
@@ -100,7 +101,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.2 Settlement tax treasury consumer
 
-**Scope.** Give `Settlement.tax_rate` a defined economic effect. The open decision is composition with D-030 home/workplace weights and D-031 service funding: settlement surcharge first, district multiplier first, or cap the combined rate. D-039 records the proposed option A; #366 adds the pure helper and #414 a read-only dashboard preview. Record acceptance before wiring a treasury consumer.
+**Scope.** Give `Settlement.tax_rate` a defined economic effect. The open decision is composition with D-030 home/workplace weights and D-031 service funding. D-039 is accepted and Q-121/Q-122 are answered Option A (per-location multiplicative surcharge, cap 8.0; collected once per economy day via `days_elapsed`); #366 adds the pure helper, #414 a read-only dashboard preview, #575 persisted accrual in `Economy`, and #588 the city-loop surcharge matrix with `scripts/bench_settlement_tax.sh`. The treasury consumer that collects the rate remains.
 
 **Protocol/save.** Prefer no protocol change; the rate already round-trips. If revenue is reported, extend the snapshot/audit read model, not the save.
 
@@ -148,7 +149,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.6 Voxel edit sync v1
 
-**Scope.** Implement [[79 - Voxel Edit Sync]] after D-038 acceptance and Q-119/Q-120 answers. One placed blueprint, bounded batches, exact-revision optimistic concurrency, placement-scoped lease, interest-view revisions, optional additive `ServerSave.placement_edits`.
+**Scope.** Implement [[79 - Voxel Edit Sync]]. D-038 is accepted and Q-119/Q-120 are answered, so the design is fixed: one placed blueprint, bounded batches, exact-revision optimistic concurrency, placement-scoped lease, interest-view revisions, optional additive `ServerSave.placement_edits`. The pure model landed in #468/#492 and the additive protocol types and bounds in #586; the server apply path, save store, bridge call, and editor are unwired.
 
 **Protocol/save.** `edit_placement_voxels` / `placement_edits` and `placement_edits_applied`; `save.invalid_placement_edits`; no full-volume network payloads.
 
@@ -160,7 +161,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.7 Journal/rollback v1
 
-**Scope.** Crash-safe command journal for accepted mutations plus a bounded rollback/history surface. The journal is for recovery and audit, not a second simulation state. D-040 is accepted and [[82 - Journal and Rollback]] defines the v1 contract; Q-123/Q-124 are answered.
+**Scope.** Crash-safe command journal for accepted mutations plus a bounded rollback/history surface. The journal is for recovery and audit, not a second simulation state. D-040 is accepted and [[82 - Journal and Rollback]] defines the v1 contract; Q-123/Q-124 are answered. The core record/chain (#469/#495), the crash-safe runtime (#569), the CLI helpers (#574), and live append of decided commands over the listener (#587) are merged; replay, rollback, and the Admin surface remain.
 
 **Protocol/save.** Append-only journal with sequence and checksum; replay validates schema/version; rollback is Admin-only and audited.
 
@@ -180,7 +181,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.9 Remote transport and authentication
 
-**Scope.** Move beyond loopback: TLS (or an operator-terminated tunnel), authenticated join, per-player identity that survives reconnect/restart, and a documented trusted-LAN/operator-token mode. F-039 applies: the resume token is derivable and not auth. D-041 is accepted and [[83 - Remote Transport and Authentication]] defines the contract; Q-125/Q-126 are answered.
+**Scope.** Move beyond loopback: TLS (or an operator-terminated tunnel), authenticated join, per-player identity that survives reconnect/restart, and a documented trusted-LAN/operator-token mode. F-039 applies: the resume token is derivable and not auth. D-041 is accepted and [[83 - Remote Transport and Authentication]] defines the contract; Q-125/Q-126 are answered. The account-file and session-token modules (#568), the `--accounts` startup check plus `--account-add` provisioning (#572), and the rustls transport foundation with PEM loading, `tls.*` codes, ALPN `townsmith/1`, and a handshake deadline (#585) are merged; the listener still binds plaintext, so join authentication, TLS wiring, and bans remain.
 
 **Tests.** Bad token, expired token, replay, reconnect, certificate/hostname failure, rate-limit, role escalation attempts, no state mutation on rejection.
 
@@ -238,10 +239,39 @@ Prove, on reference hardware and with four players:
 
 ## 7. Immediate order
 
-1. Tax consumer after D-039 acceptance (§3.2); the connected confirmation modal is done.
+1. Tax treasury consumer: D-039 is accepted and Q-121/Q-122 are answered, so this is now implementation only (§3.2); the connected confirmation modal is done.
 2. No unblocked settlement-surface item; the stale-revision badge/retry landed in #531.
 3. Concurrent listener remote-load tuning (§3.4); the status-watch, stalled-watcher, segmented-transport, and step-count latency-injection paths are covered. Real WAN jitter/loss remains operator/hardware work.
-4. Resource-pack registry policy after D-042/Q-127/Q-128 (§3.5/§3.9); the parser, opt-in server manifest path, and bridge reader exist.
-5. D-038 is accepted and Q-119/Q-120 answered; implement voxel edit v1 (§3.6).
-6. Journal after D-040/Q-123/Q-124 (§3.7), remote auth after D-041 (§3.9); the wired-schema version matrix is done in #502, while the edit/journal freeze waits on those schemas.
+4. Resource-pack namespace policy: D-042 is accepted and Q-127/Q-128 are answered (§3.5/§3.9); the parser, opt-in server manifest path, bridge reader, check mode, and kind-aware loader exist.
+5. D-038 is accepted and Q-119/Q-120 are answered; implement the voxel edit apply path, save store, and editor (§3.6). The protocol types landed in #586.
+6. Journal replay/rollback after D-040/Q-123/Q-124 (§3.7) — append landed in #587 — plus the TLS listener and join auth after D-041/Q-125/Q-126 (§3.9) — the foundation landed in #585. The wired-schema version matrix is done in #502, while the edit/journal freeze waits on those schemas.
 7. Extend the automated exit script (§3.10), then run the human/reference-hardware gates.
+
+## 8. Acceptance checklist
+
+Twenty items, checked against master `b76baed` (2026-12-01). An item is **done** only when the code path, its regression test, and its docs agree; a pure model or a foundation type without a wired path is **pending**.
+
+| # | Item | State | Evidence |
+|---:|---|---|---|
+| 1 | Authoritative loop: protocol v1, validation, snapshots, deterministic tick and checksum | ✅ Done | #262/#266/#287, docs/05 |
+| 2 | Dev roles, token-bucket rate limits, 256-entry audit ring, Admin `audit_log` with filters | ✅ Done | #287/#337/#399 |
+| 3 | Reconnect v0 inside the process-local 300-tick window | ✅ Done | #269, docs/05 |
+| 4 | Interest views bounded to ≤64 roads and ≤64 building records | ✅ Done | #262/#266/#284/#308 |
+| 5 | D-021 time control: admin pause/resume/step, simple-majority vote, wire-visible `paused`, persistence | ✅ Done | #287/#506/#514/#517/#519/#521 |
+| 6 | D-032 server-authoritative `place_blueprint`, bridge references, catalog placement UI | ✅ Done | #306/#308/#309/#311/#318 |
+| 7 | D-038 voxel edits: server apply path, save store, bridge call, editor | ⬜ Pending | model #468/#492, protocol types #586; apply path unwired |
+| 8 | D-040 journal: replay, bounded rollback, Admin surface | ⬜ Pending | model #469/#495, runtime #569, CLI #574, append #587; replay/rollback unwired |
+| 9 | D-041 remote transport: TLS listener, authenticated join, bans | ⬜ Pending | accounts/tokens #568, `--accounts` #572, rustls foundation #585; listener still plaintext |
+| 10 | Chat: bounded log, push, resume catch-up, unread badge, screen-reader semantics | ✅ Done | #344/#389/#394/#398/#406/#411–#413/#508 |
+| 11 | Blueprint locks: leases, opt-in retention, `--lock-lease-ticks`, player-scoped release, audited Admin force-unlock | ✅ Done | #349/#369/#375/#380/#385/#393/#496 |
+| 12 | D-033 settlements over the wire plus dashboard and production shell | ✅ Done | #319/#321–#330/#342/#343/#356/#382/#388/#392/#401/#407/#449/#454/#465/#472/#488/#497 |
+| 13 | D-039 treasury consumer that actually collects `Settlement.tax_rate` | ⬜ Pending | helper #366, preview #414, accrual #575, matrix #588; no treasury collection |
+| 14 | Save schema freeze and migration fixtures for edits and journal | ⬜ Pending | wired-schema matrix #502; edit/journal stores not wired |
+| 15 | D-035 fail-closed missing/mismatched pack path, `--content-hash` pin, client mismatch screen | ✅ Done | #331/#332/#340 |
+| 16 | D-042 content registry: parser, `--content-ids`, opt-in manifest, bridge reader, check mode, kind-aware loader | ✅ Done | #386/#400/#404/#405/#410/#567/#571 |
+| 17 | Four-player one-hour soak with concurrent edit/place and reconnect mid-edit | ⬜ Pending | bounded tape #535/#494; no human hour, no voxel edits to edit |
+| 18 | Reference-hardware bandwidth and tick-time matrix | ⬜ Pending | local loopback only; operator/reference work |
+| 19 | Q-101 30-minute human playtest | ⬜ Pending | capture form #259, summarizer #267; no session |
+| 20 | 1M / RTX 3060 render gate | ⬜ Pending | local evidence `insufficient`; no reference hardware |
+
+Totals: **11 done** (1–6, 10–12, 15–16), **9 pending** (7–9, 13–14, 17–20). None of the pending items is a documentation gap; they are the unwired halves of accepted ADRs plus the two human/hardware gates.

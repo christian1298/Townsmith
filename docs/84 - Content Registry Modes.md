@@ -29,7 +29,7 @@ Related: [[06 - Modding and Resource Packs]], [[28 - Blueprint Package]], [[42 -
 >
 > The parser rejects unknown fields, `format_version` other than 1, explicit `base`, invalid IDs/namespaces, missing or non-canonical `blake3:<64 lowercase hex>` checksums, duplicate IDs/namespaces, and cross-kind claims. It enforces the §8 caps (256 entries, 1 MiB, 64-byte IDs).
 >
-> **Opt-in implementation landed (proposed).** The core parser and the server `--content-registry PATH` startup path exist; the default remains base-only and no save, protocol, or world checksum changes. `--check-content-registry` validates the same manifest/selection without starting a server. D-042 remains **Proposed**; Q-127 and Q-128 remain **Open**.
+> **Opt-in implementation landed.** The core parser and the server `--content-registry PATH` startup path exist; the default remains base-only and no save, protocol, or world checksum changes. `--check-content-registry` validates the same manifest/selection without starting a server. D-042 is **Accepted** (2026-11-30) and Q-127/Q-128 are answered Option A; multi-pack namespace merging policy remains.
 
 ## 1. Why now
 

@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-11-28
+updated: 2026-12-01
 tags:
   - townsmith
   - ui
@@ -39,7 +39,7 @@ The menu forwards `--smoke`, `--volume-smoke`, and `--world-placement-smoke` to 
 - Esc / east face: close the settings overlay, or return focus to New City.
 - The Settings overlay edits master volume (0–100) and mute, previews live, saves to `user://settings.cfg`, and restores the snapshot on Cancel. Missing/corrupt/future-version files fall back to 100/unmuted.
 
-All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **511** world keys after the chat and settlement accessibility additions.
+All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **665** world keys after the chat and settlement accessibility additions (`LOCALE_CHECK editor=111 world=665 content=34 status=ok`).
 
 ## 3. Smoke
 
