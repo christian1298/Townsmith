@@ -18,6 +18,8 @@ pub mod placement;
 mod player_faults;
 pub mod protocol;
 #[cfg(test)]
+mod protocol_auth_faults;
+#[cfg(test)]
 mod protocol_command_faults;
 #[cfg(test)]
 mod protocol_edit_faults;
