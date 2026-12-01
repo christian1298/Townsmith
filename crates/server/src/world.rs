@@ -330,10 +330,11 @@ impl ClientRole {
         match tag {
             "hello" | "resume" | "ping" | "chat" | "chat_since" | "disconnect" | "time_vote"
             | "set_interest" | "settlement_list" | "player_list" | "settlement_at"
-            | "blueprint_locks" | "server_status" => Self::Viewer,
+            | "blueprint_locks" | "server_status" | "placement_edits" => Self::Viewer,
             "set_tax"
             | "place_road"
             | "place_blueprint"
+            | "edit_placement_voxels"
             | "blueprint_lock"
             | "blueprint_unlock"
             | "found_settlement"
@@ -1997,6 +1998,12 @@ impl ServerWorld {
             ClientCommand::BlueprintLock { hash } => self.apply_blueprint_lock(hash),
             ClientCommand::BlueprintUnlock { hash } => self.apply_blueprint_unlock(hash),
             ClientCommand::BlueprintLocks => self.apply_blueprint_locks(),
+            ClientCommand::EditPlacementVoxels { .. } | ClientCommand::PlacementEdits { .. } => {
+                reject_with(
+                    crate::protocol::codes::BLUEPRINT_EDIT_UNAVAILABLE,
+                    "placed-building voxel edits are not implemented on this server build",
+                )
+            }
             ClientCommand::AuditLog {
                 limit,
                 tag,

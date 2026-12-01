@@ -49,6 +49,13 @@ pub const SETTLEMENT_LIST_PAGE_CAP: u32 = 256;
 /// [`core_city::player::MAX_PLAYERS`] (256), so an unlimited page is bounded.
 pub const PLAYER_LIST_PAGE_CAP: u32 = 256;
 
+/// Maximum placement edit entries returned by one `placement_edits` page.
+///
+/// Requests carry only `after_revision`; the server answers with at most this
+/// many deltas newer than that revision so one response is bounded well below
+/// [`MAX_FRAME_LEN`]. A client that needs more requests again.
+pub const PLACEMENT_EDITS_PAGE_CAP: usize = 4_096;
+
 /// Maximum number of client-provided characters echoed in a rejection message.
 ///
 /// Rejections must always fit in one [`MAX_FRAME_LEN`] frame: a client can send
@@ -218,6 +225,33 @@ pub mod codes {
     pub const BLUEPRINT_LOCKED: &str = "blueprint.locked";
     /// `blueprint_unlock` named a hash with no advisory lock.
     pub const BLUEPRINT_LOCK_UNKNOWN: &str = "blueprint.lock_unknown";
+
+    // D-038 authoritative placed-building voxel edits (proposed). These codes
+    // are the §8 wire contract; messages are human-readable and never parsed.
+    /// No editable placement exists for the requested id.
+    pub const BLUEPRINT_EDIT_UNKNOWN: &str = "blueprint.edit_unknown";
+    /// The global role or the settlement `build` permission denies the edit.
+    pub const BLUEPRINT_EDIT_FORBIDDEN: &str = "blueprint.edit_forbidden";
+    /// Another player holds the placement edit lock.
+    pub const BLUEPRINT_EDIT_LOCKED: &str = "blueprint.edit_locked";
+    /// The caller does not hold the placement edit lock.
+    pub const BLUEPRINT_EDIT_LOCK_REQUIRED: &str = "blueprint.edit_lock_required";
+    /// `expected_revision` is not the placement's current edit revision.
+    pub const BLUEPRINT_REVISION_STALE: &str = "blueprint.revision_stale";
+    /// `edit_placement_voxels` carried no edits.
+    pub const BLUEPRINT_EDIT_BATCH_EMPTY: &str = "blueprint.edit_batch_empty";
+    /// More than the 1,024-edit batch cap, or over the payload cap.
+    pub const BLUEPRINT_EDIT_BATCH_TOO_LARGE: &str = "blueprint.edit_batch_too_large";
+    /// A coordinate lies outside the package volume.
+    pub const BLUEPRINT_EDIT_OUT_OF_BOUNDS: &str = "blueprint.edit_out_of_bounds";
+    /// A material id is not in the active content registry.
+    pub const BLUEPRINT_EDIT_MATERIAL_UNKNOWN: &str = "blueprint.edit_material_unknown";
+    /// The batch edits the same cell more than once.
+    pub const BLUEPRINT_EDIT_DUPLICATE_POSITION: &str = "blueprint.edit_duplicate_position";
+    /// The resulting structure fails the structure check.
+    pub const BLUEPRINT_EDIT_STRUCTURE_INVALID: &str = "blueprint.edit_structure_invalid";
+    /// Transport-only session or no authoritative executor.
+    pub const BLUEPRINT_EDIT_UNAVAILABLE: &str = "blueprint.edit_unavailable";
 }
 
 /// A framing or JSON failure. `code()` is stable for logs and tests.
@@ -548,6 +582,33 @@ pub enum ClientCommand {
     },
     /// Read the advisory lock table in ascending hash order (Viewer).
     BlueprintLocks,
+    /// Apply one bounded voxel edit batch to a placed building (D-038).
+    ///
+    /// `placement_id` selects a server-owned placement; the client never sends
+    /// a package hash or a volume. `expected_revision` must equal the
+    /// placement's current edit revision, otherwise the batch is rejected as
+    /// [`codes::BLUEPRINT_REVISION_STALE`] and nothing is applied. The batch is
+    /// capped at 1,024 edits. Requires the Mayor role.
+    EditPlacementVoxels {
+        /// Placement id from `place_blueprint`.
+        placement_id: u64,
+        /// Edit revision the client believes is current.
+        expected_revision: u32,
+        /// Add/remove/replace operations, applied in supplied order.
+        edits: Vec<PlacementEditOp>,
+    },
+    /// Read the placement edit log newer than a revision (Viewer).
+    ///
+    /// The response is [`ServerMessage::PlacementEdits`], capped at
+    /// [`PLACEMENT_EDITS_PAGE_CAP`] entries. Transport-only: the query never
+    /// advances the tick or mutates the world.
+    PlacementEdits {
+        /// Placement id from `place_blueprint`.
+        placement_id: u64,
+        /// Return deltas recorded after this edit revision; 0 reads from the
+        /// oldest retained delta.
+        after_revision: u32,
+    },
     /// Bounded read of this session's audit ring (Admin only).
     ///
     /// The ring is per-session and in-memory: it is neither shared between
@@ -605,6 +666,8 @@ impl ClientCommand {
             ClientCommand::BlueprintLock { .. } => "blueprint_lock",
             ClientCommand::BlueprintUnlock { .. } => "blueprint_unlock",
             ClientCommand::BlueprintLocks => "blueprint_locks",
+            ClientCommand::EditPlacementVoxels { .. } => "edit_placement_voxels",
+            ClientCommand::PlacementEdits { .. } => "placement_edits",
             ClientCommand::AuditLog { .. } => "audit_log",
             ClientCommand::ServerStatus => "server_status",
             ClientCommand::Disconnect => "disconnect",
@@ -711,6 +774,36 @@ pub struct PlacementView {
     pub job_slots: u32,
     /// Blueprint solid voxels, used as construction material litres.
     pub solid_voxels: u64,
+}
+
+/// One voxel edit operation in [`ClientCommand::EditPlacementVoxels`] (D-038).
+///
+/// `pos` is a cell coordinate inside the placed package volume; `material` is
+/// the target material id, where the empty id removes the cell and any other id
+/// replaces it. Unknown fields are rejected so a typo cannot silently apply a
+/// default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementEditOp {
+    /// Cell coordinate inside the package volume: x, y, z.
+    pub pos: [u16; 3],
+    /// Target material id; the empty id removes the cell.
+    pub material: u16,
+}
+
+/// One recorded voxel edit delta in [`ServerMessage::PlacementEdits`] (D-038).
+///
+/// `revision` is the placement edit revision the delta produced, so a client
+/// can resume from the highest revision it has applied. The record is a
+/// read-only copy of the authoritative delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementEditView {
+    /// Edit revision this delta produced (1-based, monotonic).
+    pub revision: u32,
+    /// Cell coordinate inside the package volume: x, y, z.
+    pub pos: [u16; 3],
+    /// Material id written to the cell; the empty id removes it.
+    pub material: u16,
 }
 
 /// One settlement member in [`SettlementView`].
@@ -1053,6 +1146,31 @@ pub enum ServerMessage {
         /// Retained locks in ascending canonical hash order.
         locks: Vec<BlueprintLockView>,
     },
+    /// One page of recorded placed-building voxel edits (D-038).
+    ///
+    /// `edits` holds at most [`PLACEMENT_EDITS_PAGE_CAP`] deltas newer than the
+    /// request's `after_revision`, in ascending revision order. `revision` is
+    /// the placement's current edit revision, so a client can tell whether it
+    /// is caught up. `checksum` is the stable placement edit-log checksum.
+    PlacementEdits {
+        /// Placement id the deltas belong to.
+        placement_id: u64,
+        /// Current edit revision of the placement.
+        revision: u32,
+        /// Deltas newer than the request's `after_revision`.
+        edits: Vec<PlacementEditView>,
+        /// Stable checksum of the placement edit log.
+        checksum: String,
+    },
+    /// Accepted placed-building voxel edit batch (D-038).
+    PlacementEditsApplied {
+        /// Placement id the batch was applied to.
+        placement_id: u64,
+        /// Edit revision after the batch.
+        revision: u32,
+        /// Stable checksum of the placement edit log.
+        checksum: String,
+    },
     /// Accepted authoritative settlement creation (D-033).
     SettlementFound {
         /// Authoritative tick after the accepted command.
@@ -1316,6 +1434,8 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "blueprint_lock",
         "blueprint_unlock",
         "blueprint_locks",
+        "edit_placement_voxels",
+        "placement_edits",
         "audit_log",
         "server_status",
         "disconnect",
@@ -1764,6 +1884,10 @@ impl Session {
             | ClientCommand::BlueprintLocks => reject(
                 codes::BLUEPRINT_UNAVAILABLE,
                 "blueprint locks require the authoritative executor with a player identity, not the transport-only session",
+            ),
+            ClientCommand::EditPlacementVoxels { .. } | ClientCommand::PlacementEdits { .. } => reject(
+                codes::BLUEPRINT_EDIT_UNAVAILABLE,
+                "placed-building voxel edits require an authoritative placement edit log, not the transport-only session",
             ),
         }
     }
