@@ -63,7 +63,7 @@ fn message_type(message: &ServerMessage) -> &'static str {
         ServerMessage::Snapshot { .. } => "snapshot",
         ServerMessage::Pong { .. } => "pong",
         ServerMessage::Reject { .. } => "reject",
-        ServerMessage::Goodbye { .. } => "goodbye",
+        ServerMessage::Goodbye => "goodbye",
         _ => "other",
     }
 }
