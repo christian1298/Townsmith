@@ -2,7 +2,7 @@
 title: Localization Audit
 project: Townsmith
 status: active
-updated: 2026-11-27
+updated: 2026-12-01
 tags:
   - townsmith
   - localization
@@ -15,7 +15,7 @@ tags:
 > [!info] What this note is
 > A coverage audit of user-facing strings at the Phase 3 slice, plus a concrete expansion plan. It records the current state, separates player-facing text from developer-only text, proposes key conventions and interpolation rules, and defines the migration phases and the smoke/CI gate. No code or locale files were changed by this audit.
 
-> [!note] Current status (2026-11-27)
+> [!note] Current status (2026-12-01)
 > The runtime tables now hold **111 editor keys, 665 world keys, and 34 content keys**, each with full EN/DE parity. The world table covers the HUD, status, dashboard body, compact policy editing, role-player modals, advisor titles/details, and heatmap text; `content_i18n.gd` is wired into the HUD, panels, modals, and 3D labels; `WorldI18n.format_int`/`format_float` handle EN/DE numbers. `scripts/check_locale.sh` prints `LOCALE_CHECK editor=111 world=665 content=34 status=ok`, and the pseudo-locale gate prints `PSEUDO_LOCALE editor=111 world=665 content=34 long=11 status=ok`. Sections 2.1–2.6 below are the original audit snapshot; their "not wired" notes are historical. The current coverage table in §1 and the `*_i18n=ok` world-scene markers are authoritative.
 
 > [!warning] Runtime layout differs from the original brief
@@ -40,7 +40,7 @@ Dashboard, advisor, and modal counts are subsets of the 665-key world table, not
 
 ### 1.1 Current world-table prefixes
 
-`godot/world_i18n.gd` holds **665** EN and 458 DE keys. The table reconciles exactly:
+`godot/world_i18n.gd` holds **665** EN and **665** DE keys (full parity). The table reconciles exactly:
 
 | Prefix | Keys |
 |---|---:|
@@ -324,16 +324,16 @@ Acceptance checks:
 
 ### Static gate
 
-`scripts/check_locale.sh` parses the `TABLES` const in `godot/editor_i18n.gd` and `godot/world_i18n.gd`, plus the `DISPLAY` const in `godot/content_i18n.gd`, and checks key parity, per-file key floors, empty values, duplicate keys, and `{0}`/`{name}` placeholder parity. The floors ratchet independently: editor `111`, world `458` (currently 458 keys), content `34`. Default mode prints one line per table plus a summary:
+`scripts/check_locale.sh` parses the `TABLES` const in `godot/editor_i18n.gd` and `godot/world_i18n.gd`, plus the `DISPLAY` const in `godot/content_i18n.gd`, and checks key parity, per-file key floors, empty values, duplicate keys, and `{0}`/`{name}` placeholder parity. The floors ratchet independently: editor `111` (`EDITOR_MIN_KEYS`), world `265` (`WORLD_MIN_KEYS`; currently 665 keys), content `34` (`CONTENT_MIN_KEYS`). Default mode prints one line per table plus a summary (measured 2026-12-01):
 
 ```text
 LOCALE_CHECK file=godot/editor_i18n.gd keys=111 min=111 status=ok
-LOCALE_CHECK file=godot/world_i18n.gd keys=458 min=458 status=ok
+LOCALE_CHECK file=godot/world_i18n.gd keys=665 min=265 status=ok
 LOCALE_CHECK file=godot/content_i18n.gd keys=34 min=34 status=ok
 LOCALE_CHECK editor=111 world=665 content=34 status=ok
 ```
 
-Single-file mode (`scripts/check_locale.sh [FILE]`) keeps the original `LOCALE_CHECK keys=N status=ok` marker and derives the floor from the file name (`world_i18n.gd` gets 143, `content_i18n.gd` gets 34, anything else 96). `--self-test` covers twelve cases: the six editor cases (valid, missing DE key, extra DE key, empty value, placeholder mismatch, too few keys), a world-style fixture pass, a too-few world table, a world EN/DE placeholder mismatch, and the same three checks for the `DISPLAY` content table. The gate runs in `scripts/check.sh` and the Rust CI job before the Godot locale smoke.
+Single-file mode (`scripts/check_locale.sh [FILE]`) keeps the original `LOCALE_CHECK keys=N status=ok` marker and derives the floor from the file name (`world_i18n.gd` gets 265, `content_i18n.gd` gets 34, anything else 111). `--self-test` covers twelve cases: the six editor cases (valid, missing DE key, extra DE key, empty value, placeholder mismatch, too few keys), a world-style fixture pass, a too-few world table, a world EN/DE placeholder mismatch, and the same three checks for the `DISPLAY` content table. The gate runs in `scripts/check.sh` and the Rust CI job before the Godot locale smoke.
 
 A pseudo-localization gate follows the table check in default mode:
 
@@ -350,7 +350,7 @@ It accents vowels, keeps `{name}`/`{0}` placeholders byte-for-byte, and expands 
 if [[ -z "$KEYS" || "$KEYS" -lt 111 || "$STATUS" != "ok" ]]; then
 ```
 
-The exact `96` was a hand-edited constant in the runtime smoke. The static gate now enforces independent floors (`EDITOR_MIN_KEYS=111`, `WORLD_MIN_KEYS=143`, `CONTENT_MIN_KEYS=34`) plus EN/DE parity, empty values, and placeholder parity for all three tables; `smoke_locale.sh` accepts editor `keys >= 111`. Adding keys is no longer a red build.
+The exact `96` was a hand-edited constant in the runtime smoke. The static gate now enforces independent floors (`EDITOR_MIN_KEYS=111`, `WORLD_MIN_KEYS=265`, `CONTENT_MIN_KEYS=34`) plus EN/DE parity, empty values, and placeholder parity for all three tables; `smoke_locale.sh` accepts editor `keys >= 111`. Adding keys is no longer a red build.
 
 ### Proposed contract
 
