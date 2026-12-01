@@ -813,6 +813,71 @@ fn valid_manifest_applies_on_listen_startup_before_bind() {
 }
 
 #[test]
+fn listen_mode_content_ids_selects_a_subset_of_the_manifest() {
+    let dir = TempDir::new("listen-subset");
+    let manifest_path = dir.write(
+        "registry.json",
+        &manifest(&[("mymod", "mod"), ("mymod:pack", "resource_pack")]),
+    );
+    let registry = path_arg(&manifest_path);
+
+    let run = run_until_line(
+        &[
+            "--listen",
+            "0",
+            "--content-registry",
+            &registry,
+            "--content-ids",
+            "base,mymod:pack",
+        ],
+        "SERVER_LISTEN status=ok",
+    );
+
+    assert!(
+        !run.timed_out,
+        "server did not become ready (status {:?}); lines: {:?} stderr: {}",
+        run.status, run.lines, run.stderr
+    );
+    assert_eq!(
+        run.lines.len(),
+        4,
+        "registry, content, locks, listen: {:?}",
+        run.lines
+    );
+    assert!(
+        run.lines[0].starts_with("SERVER_CONTENT_REGISTRY status=ok "),
+        "{:?}",
+        run.lines
+    );
+    assert!(
+        run.lines[0].contains(&format!("path={registry}")),
+        "{:?}",
+        run.lines
+    );
+    assert!(run.lines[0].contains("ids=2 selected=2"), "{:?}", run.lines);
+    assert_eq!(
+        run.lines[1], "SERVER_CONTENT status=ok ids=base,mymod:pack",
+        "the requested subset is the active list: {:?}",
+        run.lines
+    );
+    assert!(
+        run.lines[2].starts_with("SERVER_LOCKS retention="),
+        "{:?}",
+        run.lines
+    );
+    assert!(
+        run.lines[3].starts_with("SERVER_LISTEN status=ok"),
+        "{:?}",
+        run.lines
+    );
+    assert!(
+        run.stderr.is_empty(),
+        "no diagnostics on a clean startup: {}",
+        run.stderr
+    );
+}
+
+#[test]
 fn checksum_is_stable_across_entry_order_and_repeated_runs() {
     let dir = TempDir::new("checksum-stability");
     let first_path = dir.write(

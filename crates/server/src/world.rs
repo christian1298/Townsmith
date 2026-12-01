@@ -8312,6 +8312,227 @@ mod tests {
     }
 
     #[test]
+    fn active_content_registry_filters_to_the_active_ids() {
+        let mut world = ServerWorld::new(SEED);
+        install_registry(
+            &mut world,
+            &["base", "mymod"],
+            vec![
+                registry_entry("mymod", ContentRegistryKind::Mod),
+                registry_entry("mymod:pack", ContentRegistryKind::ResourcePack),
+                registry_entry("other", ContentRegistryKind::Mod),
+            ],
+        );
+        let stored: Vec<&str> = world
+            .active_content_registry
+            .as_ref()
+            .expect("registry")
+            .ids
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(
+            stored,
+            vec!["mymod"],
+            "entries are filtered to the active ids"
+        );
+        assert_eq!(
+            world.active_content_ids,
+            vec!["base".to_string(), "mymod".to_string()]
+        );
+    }
+
+    #[test]
+    fn active_content_registry_rejects_duplicates_kinds_and_bad_version_without_mutation() {
+        let mut world = ServerWorld::new(SEED);
+        install_registry(
+            &mut world,
+            &["base", "mymod"],
+            vec![registry_entry("mymod", ContentRegistryKind::Mod)],
+        );
+        let registry_before = world.active_content_registry.clone();
+        let state_before = placement_state(&world);
+
+        let duplicate_id = ContentRegistryManifest {
+            format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+            ids: vec![
+                registry_entry("mymod", ContentRegistryKind::Mod),
+                registry_entry("mymod", ContentRegistryKind::Mod),
+            ],
+        };
+        let mut shared_namespace_first = registry_entry("alpha", ContentRegistryKind::Mod);
+        shared_namespace_first.namespace = Some("shared".to_string());
+        let mut shared_namespace_second = registry_entry("beta", ContentRegistryKind::Mod);
+        shared_namespace_second.namespace = Some("shared".to_string());
+        let duplicate_namespace = ContentRegistryManifest {
+            format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+            ids: vec![shared_namespace_first, shared_namespace_second],
+        };
+        let mut mod_claim = registry_entry("mymod", ContentRegistryKind::Mod);
+        mod_claim.namespace = None;
+        let mut pack_claim = registry_entry("mymod", ContentRegistryKind::ResourcePack);
+        pack_claim.namespace = None;
+        let cross_kind = ContentRegistryManifest {
+            format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+            ids: vec![mod_claim, pack_claim],
+        };
+        let unsupported_version = ContentRegistryManifest {
+            format_version: CONTENT_REGISTRY_FORMAT_VERSION + 1,
+            ids: vec![registry_entry("mymod", ContentRegistryKind::Mod)],
+        };
+        let explicit_base = ContentRegistryManifest {
+            format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+            ids: vec![registry_entry("base", ContentRegistryKind::Mod)],
+        };
+        let mut malformed_checksum = registry_entry("mymod", ContentRegistryKind::Mod);
+        malformed_checksum.checksum = Some("blake3:not-hex".to_string());
+        let mut missing_checksum = registry_entry("mymod", ContentRegistryKind::Mod);
+        missing_checksum.checksum = None;
+        let bad_checksums = [
+            ContentRegistryManifest {
+                format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+                ids: vec![malformed_checksum],
+            },
+            ContentRegistryManifest {
+                format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+                ids: vec![missing_checksum],
+            },
+        ];
+
+        let mut invalid = vec![
+            ("duplicate id", duplicate_id),
+            ("duplicate namespace", duplicate_namespace),
+            ("cross kind", cross_kind),
+            ("version 2", unsupported_version),
+            ("explicit base", explicit_base),
+        ];
+        invalid.extend(
+            bad_checksums
+                .into_iter()
+                .map(|manifest| ("bad checksum", manifest)),
+        );
+
+        for (label, manifest) in invalid {
+            let error = world
+                .set_active_content_registry(manifest)
+                .expect_err(label);
+            assert_eq!(
+                error.code,
+                crate::protocol::codes::CONTENT_INVALID_REGISTRY,
+                "{label}"
+            );
+            assert_eq!(
+                world.active_content_registry, registry_before,
+                "{label} leaves the previous registry unchanged"
+            );
+            assert_eq!(
+                placement_state(&world),
+                state_before,
+                "{label} mutates nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn active_content_registry_keeps_mod_and_pack_kinds_and_provides_kind_agrees() {
+        let dir = PlacementTempDir::new("registry-both-kinds");
+        let r#mod = write_content_package(&dir, "townsmith:bothmod", &["mymod"], &[]);
+        let pack = write_content_package(&dir, "townsmith:bothpack", &[], &["mymod:pack"]);
+        let mut world = placement_world(&dir);
+        install_registry(
+            &mut world,
+            &["base", "mymod", "mymod:pack"],
+            vec![
+                registry_entry("mymod", ContentRegistryKind::Mod),
+                registry_entry("mymod:pack", ContentRegistryKind::ResourcePack),
+            ],
+        );
+        let registry = world.active_content_registry.as_ref().expect("registry");
+        let stored: Vec<(&str, ContentRegistryKind)> = registry
+            .ids
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.kind))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("mymod", ContentRegistryKind::Mod),
+                ("mymod:pack", ContentRegistryKind::ResourcePack),
+            ],
+            "both kinds are retained"
+        );
+
+        assert!(registry.provides_kind("mymod", ContentRegistryKind::Mod));
+        assert!(!registry.provides_kind("mymod", ContentRegistryKind::ResourcePack));
+        assert!(registry.provides_kind("mymod:pack", ContentRegistryKind::ResourcePack));
+        assert!(!registry.provides_kind("mymod:pack", ContentRegistryKind::Mod));
+        assert!(registry.provides_kind("base", ContentRegistryKind::Mod));
+        assert!(registry.provides_kind("base", ContentRegistryKind::ResourcePack));
+        assert!(!registry.provides_kind("absent", ContentRegistryKind::Mod));
+
+        let placed_mod = world.apply(&place(&r#mod, 0.0, 0.0, 0));
+        expect_placement_result(&placed_mod);
+        let placed_pack = world.apply(&place(&pack, 8.0, 0.0, 0));
+        expect_placement_result(&placed_pack);
+        assert_eq!(
+            world
+                .placements
+                .as_ref()
+                .map_or(0, |store| store.placements.len()),
+            2,
+            "a matching registry accepts both dependency kinds"
+        );
+    }
+
+    #[test]
+    fn active_content_registry_absent_is_none_and_placement_is_legacy() {
+        let dir = PlacementTempDir::new("registry-absent");
+        let hash = write_content_package(&dir, "townsmith:absentmod", &["mymod"], &[]);
+        let mut world = placement_world(&dir);
+        assert!(
+            world.active_content_registry.is_none(),
+            "a world starts without a registry"
+        );
+        world
+            .set_active_content_ids(&["base", "mymod"])
+            .expect("active ids");
+        assert!(world.active_content_registry.is_none());
+
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        expect_placement_result(&placed);
+    }
+
+    #[test]
+    fn active_content_registry_is_process_only() {
+        let mut world = ServerWorld::new(SEED);
+        let checksum = world.checksum();
+        install_registry(
+            &mut world,
+            &["base", "mymod", "mymod:pack"],
+            vec![
+                registry_entry("mymod", ContentRegistryKind::Mod),
+                registry_entry("mymod:pack", ContentRegistryKind::ResourcePack),
+            ],
+        );
+        assert_eq!(world.checksum(), checksum, "installing is not checksummed");
+
+        let save = world.to_save_json_pretty().expect("save json");
+        assert!(
+            !save.contains("active_content_registry")
+                && !save.contains("content_registry")
+                && !save.contains("resource_pack")
+                && !save.contains("mymod"),
+            "the registry is not a save field"
+        );
+        let loaded = ServerWorld::from_save_json(&save).expect("load");
+        assert!(
+            loaded.active_content_registry.is_none(),
+            "a restored world starts without a registry"
+        );
+        assert_eq!(loaded.checksum(), checksum, "the checksum round-trips");
+    }
+
+    #[test]
     fn place_blueprint_requires_the_mayor_role() {
         assert_eq!(
             ClientRole::required_role("place_blueprint"),
