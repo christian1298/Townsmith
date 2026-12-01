@@ -2,7 +2,7 @@
 title: Voxel Edit Sync
 project: Townsmith
 status: proposed
-updated: 2026-11-27
+updated: 2026-12-01
 tags:
   - townsmith
   - multiplayer
@@ -226,6 +226,7 @@ All codes are stable API; messages are human-readable and not parsed.
 
 - The server trusts no client dimensions, materials, or revision. Every coordinate and material is validated against the package and the live registry.
 - Batch cap 1,024 edits; frame cap remains 1 MiB. A 1,000-edit batch is roughly 8–16 KB, matching the [[05 - Multiplayer]] estimate.
+- A `placement_edits` response pages at most **4,096** deltas (`PLACEMENT_EDITS_PAGE_CAP`), distinct from the 1,024 request batch cap. Wire checksums are the core `u64` rendered as 16 lowercase hex via `placement_edit_checksum_hex`.
 - Per-session rate limiting reuses the existing token bucket; a lock prevents one player from monopolizing a building.
 - Audit entries record the command, actor, placement id, revision, and code; no player names in the wire audit.
 - A structure check runs on a scratch copy; a batch that would make the building unsupported is rejected rather than partially applied.
