@@ -56,6 +56,18 @@ pub const PLAYER_LIST_PAGE_CAP: u32 = 256;
 /// [`MAX_FRAME_LEN`]. A client that needs more requests again.
 pub const PLACEMENT_EDITS_PAGE_CAP: usize = 4_096;
 
+/// Maximum edit operations accepted by one `edit_placement_voxels` command.
+///
+/// Distinct from [`PLACEMENT_EDITS_PAGE_CAP`]: the request cap is the core
+/// mutation batch bound, while a response may page up to 4,096 entries.
+pub const PLACEMENT_EDIT_BATCH_CAP: usize = core_city::MAX_EDITS_PER_BATCH;
+
+/// Render a core edit-log checksum as the wire's 16-hex projection.
+#[must_use]
+pub fn placement_edit_checksum_hex(checksum: u64) -> String {
+    format!("{checksum:016x}")
+}
+
 /// Maximum number of client-provided characters echoed in a rejection message.
 ///
 /// Rejections must always fit in one [`MAX_FRAME_LEN`] frame: a client can send

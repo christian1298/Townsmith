@@ -19,6 +19,8 @@ mod player_faults;
 pub mod protocol;
 #[cfg(test)]
 mod protocol_command_faults;
+#[cfg(test)]
+mod protocol_edit_faults;
 pub mod save;
 #[cfg(test)]
 mod save_crash;
