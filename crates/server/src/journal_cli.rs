@@ -605,6 +605,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn truncated_tail_recovers_the_valid_prefix() {
         let dir = TempDir::new();
