@@ -53,15 +53,15 @@ use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
 use core_voxel::coords::VOXEL_SIZE_M;
 
 use crate::protocol::{
-    configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash,
-    placement_edit_checksum_hex, read_frame, read_json_frame, session_id_for_seed, validate_hello,
-    validate_interest, validate_place_blueprint, validate_road, validate_tax_rates,
-    write_json_frame, AuditLogEntry, BlueprintLockView, BuildingView, ChatEntry, ClientCommand,
-    FrameError, PlacementEditOp, PlacementEditView, PlacementView, PlayerView, Rejection, RoadView,
-    ServerMessage, SessionConfig, SettlementMemberView, SettlementView, TimeAction,
-    CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS,
-    MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP,
-    PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
+    configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
+    read_json_frame, session_id_for_seed, validate_hello, validate_interest,
+    validate_place_blueprint, validate_road, validate_tax_rates, write_json_frame, AuditLogEntry,
+    BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError, PlacementEditOp,
+    PlacementEditView, PlacementView, PlayerView, Rejection, RoadView, ServerMessage,
+    SessionConfig, SettlementMemberView, SettlementView, TimeAction, CHAT_LOG_CAPACITY,
+    DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS,
+    MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION,
+    SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
 };
 
 /// Fixed road width for v0 placement commands.
