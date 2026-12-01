@@ -148,7 +148,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.6 Voxel edit sync v1
 
-**Scope.** Implement [[79 - Voxel Edit Sync]] after **D-038 is accepted** and Q-119/Q-120 are answered. One placed blueprint, bounded batches, exact-revision optimistic concurrency, placement-scoped lease, interest-view revisions, optional additive `ServerSave.placement_edits`.
+**Scope.** Implement [[79 - Voxel Edit Sync]] after D-038 acceptance and Q-119/Q-120 answers. One placed blueprint, bounded batches, exact-revision optimistic concurrency, placement-scoped lease, interest-view revisions, optional additive `ServerSave.placement_edits`.
 
 **Protocol/save.** `edit_placement_voxels` / `placement_edits` and `placement_edits_applied`; `save.invalid_placement_edits`; no full-volume network payloads.
 
@@ -160,7 +160,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.7 Journal/rollback v1
 
-**Scope.** Crash-safe command journal for accepted mutations plus a bounded rollback/history surface. The journal is for recovery and audit, not a second simulation state. D-040 and [[82 - Journal and Rollback]] propose the v1 contract; Q-123/Q-124 remain open.
+**Scope.** Crash-safe command journal for accepted mutations plus a bounded rollback/history surface. The journal is for recovery and audit, not a second simulation state. D-040 is accepted and [[82 - Journal and Rollback]] defines the v1 contract; Q-123/Q-124 are answered.
 
 **Protocol/save.** Append-only journal with sequence and checksum; replay validates schema/version; rollback is Admin-only and audited.
 
@@ -180,7 +180,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 
 ### 3.9 Remote transport and authentication
 
-**Scope.** Move beyond loopback: TLS (or an operator-terminated tunnel), authenticated join, per-player identity that survives reconnect/restart, and a documented trusted-LAN/operator-token mode. F-039 applies: the resume token is derivable and not auth. D-041/[[83 - Remote Transport and Authentication]] proposes the contract; Q-125/Q-126 are open.
+**Scope.** Move beyond loopback: TLS (or an operator-terminated tunnel), authenticated join, per-player identity that survives reconnect/restart, and a documented trusted-LAN/operator-token mode. F-039 applies: the resume token is derivable and not auth. D-041 is accepted and [[83 - Remote Transport and Authentication]] defines the contract; Q-125/Q-126 are answered.
 
 **Tests.** Bad token, expired token, replay, reconnect, certificate/hostname failure, rate-limit, role escalation attempts, no state mutation on rejection.
 
@@ -242,6 +242,6 @@ Prove, on reference hardware and with four players:
 2. No unblocked settlement-surface item; the stale-revision badge/retry landed in #531.
 3. Concurrent listener remote-load tuning (§3.4); the status-watch, stalled-watcher, segmented-transport, and step-count latency-injection paths are covered. Real WAN jitter/loss remains operator/hardware work.
 4. Resource-pack registry policy after D-042/Q-127/Q-128 (§3.5/§3.9); the parser, opt-in server manifest path, and bridge reader exist.
-5. Accept or revise D-038; answer Q-119/Q-120; then voxel edit v1 (§3.6).
+5. D-038 is accepted and Q-119/Q-120 answered; implement voxel edit v1 (§3.6).
 6. Journal after D-040/Q-123/Q-124 (§3.7), remote auth after D-041 (§3.9); the wired-schema version matrix is done in #502, while the edit/journal freeze waits on those schemas.
 7. Extend the automated exit script (§3.10), then run the human/reference-hardware gates.
