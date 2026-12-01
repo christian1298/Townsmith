@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use core_blueprint::{
     compute_hash, encode_voxels, load_tsbp, load_tsbp_with_dependencies,
-    load_tsbp_with_dependency_issues, load_tsbp_with_dependency_provider, save_tsbp,
-    save_tsbp_with_hash, Blueprint, BlueprintError, BlueprintMetadata, BlueprintStats,
-    DependencyIssue, DependencyKind, DependencyReason, StructuralSystem, StructureSpec,
-    FORMAT_VERSION,
+    load_tsbp_with_dependency_issues, load_tsbp_with_dependency_provider,
+    load_tsbp_with_dependency_provider_issues, save_tsbp, save_tsbp_with_hash, Blueprint,
+    BlueprintError, BlueprintMetadata, BlueprintStats, DependencyIssue, DependencyKind,
+    DependencyReason, StructuralSystem, StructureSpec, FORMAT_VERSION,
 };
 use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume};
 
@@ -509,5 +509,172 @@ fn dependency_provider_none_keeps_the_existing_loader() {
         }
         other => panic!("expected MissingDependency, got {other:?}"),
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dependency_provider_issues_accept_a_matching_kind() {
+    let dir = temp_dir("dependency-provider-issues-match");
+    let mod_path = dir.join("provider-issues-mod.tsbp");
+    let pack_path = dir.join("provider-issues-pack.tsbp");
+    save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
+    save_tsbp(
+        &pack_path,
+        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+    )
+    .expect("save pack");
+
+    let mods = |_: &str, kind: DependencyKind| kind == DependencyKind::Mod;
+    let loaded = load_tsbp_with_dependency_provider_issues(&mod_path, &["mymod"], Some(&mods))
+        .expect("declared mod resolves when the provider reports Mod");
+    assert_eq!(loaded.metadata.dependencies.mods, vec!["mymod".to_string()]);
+    assert_eq!(
+        loaded,
+        load_tsbp_with_dependency_provider(&mod_path, &["mymod"], Some(&mods))
+            .expect("the plain loader accepts the same package")
+    );
+
+    let packs = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
+    load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain-pack"], Some(&packs))
+        .expect("declared resource pack resolves when the provider reports ResourcePack");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dependency_provider_issues_reject_a_wrong_kind() {
+    let dir = temp_dir("dependency-provider-issues-mismatch");
+    let mod_path = dir.join("provider-issues-mod.tsbp");
+    let pack_path = dir.join("provider-issues-pack.tsbp");
+    save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
+    save_tsbp(
+        &pack_path,
+        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+    )
+    .expect("save pack");
+
+    let packs = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
+    let error = load_tsbp_with_dependency_provider_issues(&mod_path, &["mymod"], Some(&packs))
+        .expect_err("a declared mod cannot resolve as a resource pack");
+    assert!(matches!(
+        error.error,
+        BlueprintError::MissingDependency(ref message) if message == "mods: mymod"
+    ));
+    assert_eq!(
+        error.issues,
+        vec![DependencyIssue {
+            id: "mymod".to_string(),
+            reason: DependencyReason::MissingMod,
+        }],
+        "a kind mismatch keeps the declaration's reason"
+    );
+
+    let mods = |_: &str, kind: DependencyKind| kind == DependencyKind::Mod;
+    let error =
+        load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain-pack"], Some(&mods))
+            .expect_err("a declared resource pack cannot resolve as a mod");
+    assert!(matches!(
+        error.error,
+        BlueprintError::MissingDependency(ref message) if message == "resource packs: terrain-pack"
+    ));
+    assert_eq!(
+        error.issues,
+        vec![DependencyIssue {
+            id: "terrain-pack".to_string(),
+            reason: DependencyReason::MissingResourcePack,
+        }],
+        "a kind mismatch keeps the declaration's reason"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dependency_provider_issues_report_a_missing_provider_dependency() {
+    let dir = temp_dir("dependency-provider-issues-missing");
+    let path = dir.join("provider-issues-missing.tsbp");
+    save_tsbp(
+        &path,
+        &blueprint_with_dependencies(&["mymod"], &["terrain-pack"]),
+    )
+    .expect("save");
+
+    // The provider never adds ids, so an id absent from `active_ids` still fails.
+    let accepts_everything = |_: &str, _: DependencyKind| true;
+    let error =
+        load_tsbp_with_dependency_provider_issues(&path, &["othermod"], Some(&accepts_everything))
+            .expect_err("no active id satisfies either declaration");
+    assert_eq!(
+        error.issues,
+        vec![
+            DependencyIssue {
+                id: "mymod".to_string(),
+                reason: DependencyReason::MissingMod,
+            },
+            DependencyIssue {
+                id: "terrain-pack".to_string(),
+                reason: DependencyReason::MissingResourcePack,
+            },
+        ],
+        "issues are sorted and keep each declaration's reason"
+    );
+    match error.error {
+        BlueprintError::MissingDependency(message) => {
+            assert_eq!(message, "mods: mymod; resource packs: terrain-pack");
+        }
+        other => panic!("expected MissingDependency, got {other:?}"),
+    }
+
+    // An id that is absent fails, and the empty active list still fails closed.
+    let missing_provider = |id: &str, _: DependencyKind| id == "mymod";
+    let error = load_tsbp_with_dependency_provider_issues(&path, &[], Some(&missing_provider))
+        .expect_err("an empty active list cannot satisfy a declaration");
+    assert_eq!(error.issues.len(), 2, "{:?}", error.issues);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dependency_provider_issues_none_matches_the_plain_loader() {
+    let dir = temp_dir("dependency-provider-issues-none");
+    let mod_path = dir.join("provider-issues-mod.tsbp");
+    let pack_path = dir.join("provider-issues-pack.tsbp");
+    let unknown = dir.join("provider-issues-unknown.tsbp");
+    save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
+    save_tsbp(
+        &pack_path,
+        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+    )
+    .expect("save pack");
+    write_zip(&unknown, &[("evil.txt", b"no")]);
+
+    // A satisfied package returns the same blueprint as the other loaders.
+    let structured = load_tsbp_with_dependency_provider_issues(&mod_path, &["mymod"], None)
+        .expect("namespace match");
+    assert_eq!(
+        structured,
+        load_tsbp_with_dependencies(&mod_path, &["mymod"]).expect("plain loader")
+    );
+    assert_eq!(
+        structured,
+        load_tsbp_with_dependency_issues(&mod_path, &["mymod"]).expect("structured loader")
+    );
+
+    // Without a provider, resource packs still fail closed with the same issue.
+    let error = load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain-pack"], None)
+        .expect_err("resource packs fail closed without a provider");
+    let existing = load_tsbp_with_dependency_issues(&pack_path, &["terrain-pack"])
+        .expect_err("the existing structured loader agrees");
+    assert_eq!(error.issues, existing.issues);
+    match (error.error, existing.error) {
+        (
+            BlueprintError::MissingDependency(provider_message),
+            BlueprintError::MissingDependency(existing_message),
+        ) => assert_eq!(provider_message, existing_message),
+        other => panic!("expected MissingDependency on both sides, got {other:?}"),
+    }
+
+    // A non-dependency failure keeps the empty issue list on both paths.
+    let error = load_tsbp_with_dependency_provider_issues(&unknown, &["mymod"], None)
+        .expect_err("unknown entry");
+    assert!(matches!(error.error, BlueprintError::UnknownEntry(_)));
+    assert!(error.issues.is_empty(), "{:?}", error.issues);
     fs::remove_dir_all(dir).unwrap();
 }
