@@ -410,7 +410,7 @@ fn serve_connection(
         // The decoded command and the decision it produced, if it reached the
         // world. Kept out of the world guard so the journal append happens
         // after the lock is released and before any response is written.
-        let mut decided: Option<(ClientCommand, CommandDecision)> = None;
+        let mut decided: Option<(ClientCommand, CommandDecision, u64)> = None;
         let applied = match decode_client_command(&payload) {
             Ok(command) => {
                 let mut world = match shared.lock_world() {
@@ -428,7 +428,8 @@ fn serve_connection(
                     hello: Some(world.hello_accepted()),
                     advanced: world.tick > tick_before,
                 };
-                decided = Some((command, decision));
+                let checksum_units = world.checksum_units();
+                decided = Some((command, decision, checksum_units));
                 applied
             }
             Err(rejection) => Applied {
@@ -439,8 +440,8 @@ fn serve_connection(
             },
         };
 
-        if let Some((command, decision)) = decided {
-            append_journal(shared, &command, decision);
+        if let Some((command, decision, checksum_units)) = decided {
+            append_journal(shared, &command, decision, checksum_units);
         }
 
         if let Some(hello) = applied.hello {
@@ -736,11 +737,13 @@ fn close_journal(shared: &SharedServer, reason: &str) -> Result<bool, JournalClo
     match runtime.close() {
         Ok(()) => {
             println!(
-                "SERVER_JOURNAL status=ok action=close reason={reason} path={} entries={} next_seq={} bytes={}",
+                "SERVER_JOURNAL status=ok action=close reason={reason} path={} entries={} next_seq={} bytes={} snapshots={} compactions={}",
                 runtime.path().display(),
                 runtime.len(),
                 runtime.next_seq(),
-                runtime.file_bytes()
+                runtime.file_bytes(),
+                runtime.snapshots_recorded(),
+                runtime.compactions()
             );
             Ok(true)
         }
@@ -762,7 +765,12 @@ fn close_journal(shared: &SharedServer, reason: &str) -> Result<bool, JournalClo
 /// without touching the response, the session, or the save path. A poisoned
 /// mutex is reported the same way; the runtime itself marks a failed write and
 /// refuses later appends until it is reopened.
-fn append_journal(shared: &SharedServer, command: &ClientCommand, decision: CommandDecision) {
+fn append_journal(
+    shared: &SharedServer,
+    command: &ClientCommand,
+    decision: CommandDecision,
+    checksum_units: u64,
+) {
     let Some(journal) = shared.config.journal.as_ref() else {
         return;
     };
@@ -776,7 +784,27 @@ fn append_journal(shared: &SharedServer, command: &ClientCommand, decision: Comm
         decision.code,
     );
     let result = match journal.lock() {
-        Ok(mut runtime) => runtime.append(entry).map(drop),
+        Ok(mut runtime) => match runtime.append(entry) {
+            Ok(appended) => {
+                if appended.snapshot_due {
+                    let header = runtime.header().clone();
+                    if let Err(error) = runtime.maintain_snapshot(
+                        appended.seq,
+                        decision.tick,
+                        checksum_units,
+                        header.schema_version,
+                        header.content_identity,
+                    ) {
+                        eprintln!(
+                            "SERVER_JOURNAL status=error action=snapshot code={}",
+                            error.code()
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        },
         Err(_) => Err(JournalRuntimeError::Unavailable),
     };
     if let Err(error) = result {
