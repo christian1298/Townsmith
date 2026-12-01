@@ -5228,6 +5228,45 @@ mod tests {
     }
 
     #[test]
+    fn placement_edit_command_requires_lock_and_pages_by_revision() {
+        let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
+        let mut world = world_with_placements(vec![placement.clone()]);
+        let lock = ClientCommand::BlueprintLock {
+            hash: placement.blueprint_hash.clone(),
+        };
+        assert!(matches!(
+            world.apply(&lock),
+            ServerMessage::BlueprintLockResult { .. }
+        ));
+        let edit = ClientCommand::EditPlacementVoxels {
+            placement_id: 7,
+            expected_revision: 0,
+            edits: vec![PlacementEditOp {
+                pos: [1, 2, 3],
+                material: 4,
+            }],
+        };
+        assert!(matches!(
+            world.apply(&edit),
+            ServerMessage::PlacementEditsApplied { revision: 1, .. }
+        ));
+        let list = ClientCommand::PlacementEdits {
+            placement_id: 7,
+            after_revision: 0,
+        };
+        match world.apply(&list) {
+            ServerMessage::PlacementEdits {
+                edits, revision, ..
+            } => {
+                assert_eq!(revision, 1);
+                assert_eq!(edits.len(), 1);
+                assert_eq!(edits[0].revision, 1);
+            }
+            other => panic!("expected placement_edits, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn placement_edit_log_tracks_revisions_and_pages() {
         let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
         assert_eq!(ServerWorld::placement_edit_bounds(&placement), [80, 80, 80]);
