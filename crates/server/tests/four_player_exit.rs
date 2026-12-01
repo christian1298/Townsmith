@@ -236,6 +236,7 @@ fn four_players_scripted_exit_scenario() {
         save_path: Some(save.clone()),
         autosave_ticks: 0,
         shutdown_save: false,
+        journal: None,
     };
     let server = thread::spawn(move || run_listen(listener, world, config, Some(5)));
 

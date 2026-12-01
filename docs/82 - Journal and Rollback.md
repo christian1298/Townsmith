@@ -327,3 +327,6 @@ Accept D-040 before the first journal write, the first protocol replay field, or
 - `close(&mut runtime)` writes the clean-shutdown marker once and is idempotent.
 
 There is no argument parsing, listener, protocol, save, or rollback wiring here; D-040 remains **Proposed**.
+
+
+`ListenConfig::journal` accepts an optional shared `JournalRuntime`; `run_listen` closes it exactly once with the clean-shutdown marker on normal return and in the shutdown-save handler. No command is appended yet. `crates/server/tests/journal_listen.rs` pins the close-on-return path.

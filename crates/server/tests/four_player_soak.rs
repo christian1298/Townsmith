@@ -414,6 +414,7 @@ fn four_player_bounded_soak() {
         save_path: Some(save.clone()),
         autosave_ticks: 1,
         shutdown_save: false,
+        journal: None,
     };
     let server =
         thread::spawn(move || run_listen(listener, world, config, Some(EXPECTED_SESSIONS)));

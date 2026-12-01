@@ -1162,6 +1162,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
 
     let config = ListenConfig {
         shutdown_save: save_path.is_some(),
+        journal: None,
         save_path,
         autosave_ticks,
     };

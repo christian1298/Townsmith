@@ -478,6 +478,7 @@ fn a_held_hello_joins_on_release_and_matches_the_direct_reference() {
         save_path: Some(save_path.clone()),
         autosave_ticks: 0,
         shutdown_save: false,
+        journal: None,
     };
     let server = thread::spawn(move || {
         run_listen(listener, ServerWorld::new(LOOPBACK_SEED), config, Some(2))
