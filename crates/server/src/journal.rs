@@ -2169,6 +2169,29 @@ mod tests {
     }
 
     #[test]
+    fn maintain_snapshot_records_retention_and_counts() {
+        let dir = TempDir::new();
+        let path = dir.join("world.journal");
+        let mut runtime = JournalRuntime::create(&path, header(), config()).expect("create");
+        assert_eq!(runtime.retention_cutoff(69), None);
+        assert_eq!(runtime.retention_cutoff(70), None);
+        assert_eq!(runtime.retention_cutoff(100), Some(30));
+
+        for tick in 1..=3 {
+            runtime.append(entry(tick, true)).expect("append");
+        }
+        let maintenance = runtime
+            .maintain_snapshot(3, 100, 0xabc, 3, "base:test".to_string())
+            .expect("maintain");
+        assert_eq!(maintenance.snapshot.last_seq, 3);
+        assert_eq!(maintenance.retention_cutoff, Some(30));
+        assert_eq!(maintenance.dropped, 3);
+        assert_eq!(runtime.snapshots_recorded(), 1);
+        assert!(runtime.compactions() <= 1);
+        assert!(snapshot_path(&path).is_file());
+    }
+
+    #[test]
     fn snapshot_cadence_counts_only_accepted_entries() {
         assert_eq!(DEFAULT_SNAPSHOT_INTERVAL, 1_000);
         let dir = TempDir::new();
