@@ -1,7 +1,7 @@
 ---
 title: Journal and Rollback
 project: Townsmith
-status: proposed
+status: accepted
 updated: 2026-12-01
 tags:
   - townsmith
