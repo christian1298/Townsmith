@@ -31,24 +31,24 @@ use core_blueprint::{
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::{
     advise, compose_tax_multiplier, diff_selection, evaluate_tutorial, first_construction_payment,
-    heatmap_grid, normalize_rotation, policy_placement_denial, settle_first_installment, starter,
-    structure_age_error, summarize, summarize_district, summarize_heatmap, AdvisorInput,
-    AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityLayout,
-    CityRuntime, CitySummary, CityTier, ConstructionSite, ConstructionStore, ConstructionTimeScale,
-    ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, Home, Household,
-    IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, Placement, PlacementError, PlacementRequest,
-    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
-    ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError,
-    SettlementRequest, SettlementRole, SettlementStore, TaxLocation, TechTree, Trade, TradePool,
-    TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, Workplace, Zone,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
-    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    heatmap_grid, normalize_rotation, policy_placement_denial, resolve_settlement_tax,
+    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
+    summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion,
+    CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier, ConstructionSite,
+    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, Home, Household, IndustryKind, IndustryStore,
+    InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    Placement, PlacementError, PlacementRequest, PlacementStore, PolicyPlacementDenial,
+    PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError, RoadGraph, RoadRequest,
+    RoadSegment, RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceStore,
+    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
+    SettlementTaxSite, TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer,
+    UtilityKind, UtilityReport, UtilityStore, Workplace, Zone, DEFAULT_LOAN_RATE_PER_DAY,
+    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M,
+    MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -4903,7 +4903,13 @@ impl TownsmithCore {
         // economy lock. This block holds world -> construction -> policies ->
         // population -> services in the documented order (services are read
         // last and every store is released before the treasury lock).
-        let (policy_weights, policy_service_weight, service_sites, service_upkeep) = {
+        let (
+            policy_weights,
+            policy_service_weight,
+            service_sites,
+            service_upkeep,
+            settlement_basis,
+        ) = {
             let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
                 .construction
@@ -4919,6 +4925,10 @@ impl TownsmithCore {
                 .unwrap_or_else(|error| error.into_inner());
             let services = self
                 .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlements = self
+                .settlements
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let (homes, workplaces) = match placements.as_ref() {
@@ -4959,11 +4969,19 @@ impl TownsmithCore {
                         services.total_upkeep_per_day(),
                     )
                 });
+            let settlement_basis = settlement_tax_basis(
+                settlements.as_ref(),
+                policies.as_ref(),
+                seed,
+                population,
+                employed,
+            );
             (
                 policy_weights,
                 policy_service_weight,
                 service_sites,
                 service_upkeep,
+                settlement_basis,
             )
         };
         // Read the utility site count and upkeep total before taking the
@@ -4987,15 +5005,20 @@ impl TownsmithCore {
             );
         }
         let economy = guard.get_or_insert_with(|| Economy::new(seed));
-        let tick = economy.tick_with_policy_weights(
-            seconds,
-            population,
-            employed,
-            buildings,
-            infrastructure,
-            policy_weights,
-            policy_service_weight,
-        );
+        let surcharge = settlement_basis.home_delta * economy.tax_per_resident_per_day
+            + settlement_basis.work_delta * economy.business_tax_per_job_per_day;
+        let (tick, settlement_tax_collected) =
+            tick_with_settlement_tax(economy, surcharge, |economy| {
+                economy.tick_with_policy_weights(
+                    seconds,
+                    population,
+                    employed,
+                    buildings,
+                    infrastructure,
+                    policy_weights,
+                    policy_service_weight,
+                )
+            });
         let utility_payment_due = self.settle_utility_payments(seed, economy);
         let service_payment_due = self.settle_service_payments(seed, economy);
         let mut result = VarDictionary::new();
@@ -5020,6 +5043,9 @@ impl TownsmithCore {
             "infrastructure_payment_due",
             utility_payment_due + service_payment_due,
         );
+        if settlement_tax_collected > 0.0 {
+            result.set("settlement_tax_per_day", surcharge);
+        }
         result.set("days_elapsed", tick.days_elapsed);
         result.set("loan_interest", tick.loan_interest);
         result.set("loan_principal", tick.loan_principal);
@@ -10878,6 +10904,94 @@ fn completed_workplaces(
 /// [`PolicyTaxWeights::ONE`]. A side with no residents or staff stays neutral
 /// while the other side keeps its weight, and the final pair is validated by
 /// [`PolicyTaxWeights::new`]; anything out of range falls back to neutral.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SettlementTaxBasis {
+    home_delta: f64,
+    work_delta: f64,
+}
+
+impl SettlementTaxBasis {
+    const ZERO: Self = Self {
+        home_delta: 0.0,
+        work_delta: 0.0,
+    };
+}
+
+fn settlement_tax_basis(
+    settlements: Option<&SettlementStore>,
+    policies: Option<&DistrictPolicyStore>,
+    seed: u64,
+    population: u64,
+    employed: u64,
+) -> SettlementTaxBasis {
+    let Some(store) = settlements else {
+        return SettlementTaxBasis::ZERO;
+    };
+    if store.seed != seed {
+        return SettlementTaxBasis::ZERO;
+    }
+    let owned: Vec<&Settlement> = store
+        .settlements()
+        .iter()
+        .filter(|settlement| settlement.is_owned())
+        .collect();
+    let Some(home) = owned.iter().min_by_key(|settlement| settlement.id) else {
+        return SettlementTaxBasis::ZERO;
+    };
+    let work = owned
+        .iter()
+        .max_by_key(|settlement| settlement.id)
+        .copied()
+        .unwrap_or(home);
+    let multiplier = |settlement: &Settlement| -> f64 {
+        let Some(policies) = policies.filter(|policies| policies.seed == seed) else {
+            return 1.0;
+        };
+        policies
+            .effect_at(
+                [settlement.center[0] as f32, settlement.center[1] as f32],
+                1.0,
+                1.0,
+            )
+            .map_or(1.0, |effect| f64::from(effect.tax_multiplier))
+    };
+    let sites = [
+        SettlementTaxSite::home(home.center[0], home.center[1], multiplier(home), population),
+        SettlementTaxSite::workplace(work.center[0], work.center[1], multiplier(work), employed),
+    ];
+    let Ok(resolution) = resolve_settlement_tax(Some(store), seed, &sites) else {
+        return SettlementTaxBasis::ZERO;
+    };
+    let home_delta =
+        population as f64 * (resolution.home.combined_multiplier - resolution.home.base_multiplier);
+    let work_delta = employed as f64
+        * (resolution.workplace.combined_multiplier - resolution.workplace.base_multiplier);
+    if home_delta.is_finite() && work_delta.is_finite() {
+        SettlementTaxBasis {
+            home_delta,
+            work_delta,
+        }
+    } else {
+        SettlementTaxBasis::ZERO
+    }
+}
+
+fn tick_with_settlement_tax<F>(economy: &mut Economy, surcharge: f64, tick: F) -> (EconomyTick, f64)
+where
+    F: FnOnce(&mut Economy) -> EconomyTick,
+{
+    if !surcharge.is_finite() || surcharge <= 0.0 {
+        return (tick(economy), 0.0);
+    }
+    let before_days = economy.days_elapsed;
+    if economy.set_settlement_tax_per_day(surcharge).is_err() {
+        return (tick(economy), 0.0);
+    }
+    let result = tick(economy);
+    let collected = economy.collect_settlement_tax(before_days);
+    (result, collected)
+}
+
 fn policy_tax_weights(
     policies: Option<&DistrictPolicyStore>,
     seed: u64,
@@ -16377,6 +16491,42 @@ mod tests {
     fn drop_joins_workers_without_hanging() {
         let bridge = TerrainBridge::new();
         drop(bridge);
+    }
+
+    #[test]
+    fn settlement_tax_basis_uses_owned_min_max_and_policy() {
+        let mut settlements = SettlementStore::new(2026);
+        let player = PlayerId::new(1).expect("player");
+        let home = settlements
+            .found_for_player(&bridge_settlement_request("Home"), player)
+            .expect("home");
+        let work = settlements
+            .found_for_player(
+                &SettlementRequest {
+                    center: [100, 100],
+                    ..bridge_settlement_request("Work")
+                },
+                player,
+            )
+            .expect("work");
+        settlements
+            .set_tax_rate(player, home.id, 5)
+            .expect("home rate");
+        settlements
+            .set_tax_rate(player, work.id, 10)
+            .expect("work rate");
+        let policies = test_policy(2026, "district", [0.0, 0.0], 500.0, 2.0);
+        let basis = settlement_tax_basis(Some(&settlements), Some(&policies), 2026, 10, 4);
+        assert!((basis.home_delta - 1.0).abs() < 1e-9, "{basis:?}");
+        assert!((basis.work_delta - 0.8).abs() < 1e-9, "{basis:?}");
+        assert_eq!(
+            settlement_tax_basis(Some(&settlements), Some(&policies), 2027, 10, 4),
+            SettlementTaxBasis::ZERO
+        );
+        assert_eq!(
+            settlement_tax_basis(None, Some(&policies), 2026, 10, 4),
+            SettlementTaxBasis::ZERO
+        );
     }
 
     fn test_policy(
