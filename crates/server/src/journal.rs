@@ -1,10 +1,12 @@
 //! Standalone on-disk runtime for the proposed D-040 command journal.
 //!
-//! This module is deliberately **unwired**: it is not referenced by
-//! [`crate::listen`], the protocol, the save path, or the GDExtension. It turns
-//! the pure [`core_city::journal`] model into a bounded, append-only file with
-//! deterministic framing, crash recovery, snapshots, retention, and a close
-//! marker.
+//! This module turns the pure [`core_city::journal`] model into a bounded,
+//! append-only file with deterministic framing, crash recovery, snapshots,
+//! retention, and a close marker. [`crate::listen`] appends one record per
+//! decided command when [`crate::listen::ListenConfig::journal`] is set, and
+//! [`crate::journal_cli`] provides the operator open/check/close surface. The
+//! journal is an observation channel: it never feeds the world, the protocol,
+//! the save path, or the GDExtension (D-040 is still proposed).
 //!
 //! # File layout
 //!

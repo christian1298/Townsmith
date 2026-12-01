@@ -13,10 +13,14 @@
 //! and optionally every `autosave_ticks` accepted tick changes. A session that
 //! read no command frame (a port probe or cancelled connect) writes no save.
 //!
-//! When a [`ListenConfig::journal`] is supplied, the run **closes** it exactly
-//! once with the clean-shutdown marker: after the accept loop returns, and from
-//! the shutdown-save handler. No command is appended yet (D-040 is proposed);
-//! closing is the only journal interaction the listener performs.
+//! When a [`ListenConfig::journal`] is supplied, every decoded command is
+//! appended to it after the shared world lock is released and before its
+//! responses are queued, and the run **closes** it exactly once with the
+//! clean-shutdown marker. Decode failures never reach the world, so they are
+//! not journaled. An append failure is reported as
+//! `SERVER_JOURNAL status=error action=append code=<code>` and never changes
+//! the response, session, or save path (D-040 is proposed: the journal is an
+//! observation channel, not a source of authority).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -29,13 +33,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
+use core_city::journal::JournalEntry;
+
 use crate::journal::{codes as journal_codes, JournalRuntime, JournalRuntimeError};
 use crate::protocol::{
     codes, configure_stream, decode_client_command, read_frame, read_json_frame, write_json_frame,
     ClientCommand, FrameError, ServerMessage, LOOPBACK_SEED, PROTOCOL_VERSION, SESSION_IO_TIMEOUT,
 };
 use crate::save::{codes as save_codes, temp_path, SaveReport};
-use crate::world::ServerWorld;
+use crate::world::{canonical_command_checksum, CommandDecision, ServerWorld};
 
 // Bounded per-connection outbound queue drained by the session writer thread.
 mod outbound;
@@ -57,11 +63,14 @@ pub struct ListenConfig {
     pub shutdown_save: bool,
     /// Optional crash-safe journal (D-040, proposed) shared with the listener.
     ///
-    /// `None` — the default — means the listener never touches a journal. When
-    /// set, the listener closes it exactly once with the clean-shutdown marker:
-    /// after the accept loop returns, and from the shutdown-save handler. The
-    /// handle is shared, so the caller keeps ownership and can inspect or
-    /// reopen the journal after the run. No command is appended yet.
+    /// `None` — the default — means the listener never touches a journal and
+    /// responses, saves, and session accounting are byte-identical to a run
+    /// without one. When set, every decoded command is appended once the world
+    /// lock is released and before its responses are queued, and the listener
+    /// closes it exactly once with the clean-shutdown marker: after the accept
+    /// loop returns, and from the shutdown-save handler. The handle is shared,
+    /// so the caller keeps ownership and can inspect or reopen the journal
+    /// after the run.
     pub journal: Option<Arc<Mutex<JournalRuntime>>>,
 }
 
@@ -398,6 +407,10 @@ fn serve_connection(
         };
         session_commands += 1;
 
+        // The decoded command and the decision it produced, if it reached the
+        // world. Kept out of the world guard so the journal append happens
+        // after the lock is released and before any response is written.
+        let mut decided: Option<(ClientCommand, CommandDecision)> = None;
         let applied = match decode_client_command(&payload) {
             Ok(command) => {
                 let mut world = match shared.lock_world() {
@@ -408,13 +421,15 @@ fn serve_connection(
                     }
                 };
                 let tick_before = world.tick;
-                let responses = world.apply_session(connection_id, &command);
-                Applied {
+                let (responses, decision) = world.apply_session_decided(connection_id, &command);
+                let applied = Applied {
                     responses,
                     closed: world.is_closed(),
                     hello: Some(world.hello_accepted()),
                     advanced: world.tick > tick_before,
-                }
+                };
+                decided = Some((command, decision));
+                applied
             }
             Err(rejection) => Applied {
                 responses: vec![rejection.into_message()],
@@ -423,6 +438,10 @@ fn serve_connection(
                 advanced: false,
             },
         };
+
+        if let Some((command, decision)) = decided {
+            append_journal(shared, &command, decision);
+        }
 
         if let Some(hello) = applied.hello {
             match shared.registry.lock() {
@@ -726,6 +745,45 @@ fn close_journal(shared: &SharedServer, reason: &str) -> Result<bool, JournalClo
             Ok(true)
         }
         Err(error) => Err(JournalCloseError::Runtime(error)),
+    }
+}
+
+/// Append one decided command to the configured journal.
+///
+/// The caller has already released the world lock and has not queued a
+/// response yet, so the journal cannot deadlock on the world and cannot reorder
+/// a frame ahead of its own record. Entry sequence order follows the shared
+/// world lock's hand-off order, which is the same order in which commands were
+/// decided; separate connections therefore interleave in decision order, not in
+/// arrival order.
+///
+/// This is observation only. A failed append prints the stable
+/// `SERVER_JOURNAL status=error action=append code=<code>` line and returns
+/// without touching the response, the session, or the save path. A poisoned
+/// mutex is reported the same way; the runtime itself marks a failed write and
+/// refuses later appends until it is reopened.
+fn append_journal(shared: &SharedServer, command: &ClientCommand, decision: CommandDecision) {
+    let Some(journal) = shared.config.journal.as_ref() else {
+        return;
+    };
+    let entry = JournalEntry::new(
+        decision.tick,
+        decision.player_id,
+        decision.role.as_str(),
+        decision.tag,
+        canonical_command_checksum(command),
+        decision.accepted,
+        decision.code,
+    );
+    let result = match journal.lock() {
+        Ok(mut runtime) => runtime.append(entry).map(drop),
+        Err(_) => Err(JournalRuntimeError::Unavailable),
+    };
+    if let Err(error) = result {
+        eprintln!(
+            "SERVER_JOURNAL status=error action=append code={}",
+            error.code()
+        );
     }
 }
 
