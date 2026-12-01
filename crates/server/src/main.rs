@@ -1122,7 +1122,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
         }
     };
     if let Some(store) = &accounts {
-        print_accounts_marker(&store);
+        print_accounts_marker(store);
     }
 
     let world = match &load_path {
