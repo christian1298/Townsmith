@@ -609,11 +609,6 @@ impl PlacementEditLog {
         Self { log, revisions }
     }
 
-    /// Split into the core record and its parallel revisions.
-    pub(crate) fn into_parts(self) -> (PlacedBlueprintEdit, Vec<u32>) {
-        (self.log, self.revisions)
-    }
-
     fn checksum_hex(&self) -> String {
         crate::protocol::placement_edit_checksum_hex(self.log.checksum())
     }
