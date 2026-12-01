@@ -766,6 +766,7 @@ fn autosave_fires_exactly_at_the_tick_boundary() {
         journal: None,
         save_path: Some(path.clone()),
         autosave_ticks: 2,
+        tls: None,
     };
     let mut world = mayor_world();
 

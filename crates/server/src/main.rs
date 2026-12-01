@@ -30,6 +30,7 @@ use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
 use townsmith_server::save::LoadedWorld;
 use townsmith_server::settlement_smoke::run_settlement_smoke;
+use townsmith_server::tls::{codes as tls_codes, TlsConfig};
 use townsmith_server::vote::run_time_vote_loopback;
 use townsmith_server::world::{
     run_authority_loopback, run_interest_loopback, run_resume_loopback, run_roles_loopback,
@@ -1047,6 +1048,49 @@ fn main() {
     run_harness();
 }
 
+fn resolve_tls(args: &[String], ip: IpAddr) -> Option<TlsConfig> {
+    let cert = key_value_arg(args, "--tls-cert");
+    let key = key_value_arg(args, "--tls-key");
+    let (cert, key) = match (cert, key) {
+        (Ok(None), Ok(None)) => {
+            if !ip.is_loopback() {
+                eprintln!(
+                    "SERVER_TLS status=error code={} error=non-loopback listeners require TLS",
+                    tls_codes::REQUIRED
+                );
+                std::process::exit(2);
+            }
+            return None;
+        }
+        (Ok(Some(cert)), Ok(Some(key))) => (cert, key),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!(
+                "SERVER_TLS status=error code={} error={error}",
+                tls_codes::CERT_INVALID
+            );
+            std::process::exit(2);
+        }
+        _ => {
+            eprintln!(
+                "SERVER_TLS status=error code={} error=--tls-cert and --tls-key must be supplied together",
+                tls_codes::REQUIRED
+            );
+            std::process::exit(2);
+        }
+    };
+    match TlsConfig::from_paths(&cert, &key) {
+        Ok(config) => Some(config),
+        Err(error) => {
+            eprintln!(
+                "SERVER_TLS status=error code={} error={}",
+                error.code(),
+                error.message()
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
 fn run_listen_mode(port: &str, args: &[String]) {
     let Ok(port) = port.parse::<u16>() else {
         eprintln!("SERVER_LISTEN status=error error=invalid port `{port}`");
@@ -1058,6 +1102,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
         std::process::exit(1);
     };
     let address = SocketAddr::new(ip, port);
+    let tls = resolve_tls(args, ip);
 
     let load_path = arg_value("--load").map(PathBuf::from);
     let save_path = arg_value("--save")
@@ -1236,6 +1281,9 @@ fn run_listen_mode(port: &str, args: &[String]) {
         }
     };
 
+    if tls.is_some() {
+        println!("SERVER_TLS status=ok alpn=townsmith/1");
+    }
     println!(
         "SERVER_LOCKS retention={}",
         if retain_locks { "on" } else { "off" }
@@ -1263,6 +1311,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
         journal,
         save_path,
         autosave_ticks,
+        tls,
     };
     match run_listen(listener, world, config, max_sessions) {
         Ok(report) => println!(

@@ -10,13 +10,14 @@
 //! [`crate::protocol::write_json_frame`]. Those helpers loop until a frame is
 //! complete, so a frame split across TLS records (or TCP segments) is safe.
 //!
-//! The listener still binds plaintext; `--tls-cert`/`--tls-key` and the
-//! TLS-required mode are follow-up wiring.
+//! [`crate::listen`] selects this transport when `--tls-cert`/`--tls-key` are
+//! configured; without them the listener stays plaintext and byte-identical.
+//! See [`TlsStream`] for the session-phase socket policy.
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -278,6 +279,25 @@ impl TlsStream {
     /// Read one length-prefixed frame, tolerating partial reads.
     pub fn read_frame(&mut self) -> Result<Vec<u8>, FrameError> {
         protocol::read_frame(&mut self.stream)
+    }
+
+    /// Set the socket read timeout for the session phase.
+    ///
+    /// [`TlsConfig::accept`] clears both socket timeouts after the handshake so
+    /// the session keeps its own I/O policy. The listener restores a short read
+    /// timeout here so an idle session can re-check its outbound queue.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.stream.sock.set_read_timeout(timeout)
+    }
+
+    /// Set the socket write timeout for the session phase.
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.stream.sock.set_write_timeout(timeout)
+    }
+
+    /// Stop the underlying socket in the requested direction.
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        self.stream.sock.shutdown(how)
     }
 
     /// Read one JSON frame.

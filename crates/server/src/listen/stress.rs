@@ -1122,5 +1122,6 @@ fn test_shared() -> SharedServer {
             saves: 0,
         }),
         config: ListenConfig::default(),
+        tls_handshake_failures: Mutex::new(0),
     }
 }

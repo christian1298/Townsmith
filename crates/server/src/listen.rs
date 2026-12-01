@@ -21,6 +21,12 @@
 //! `SERVER_JOURNAL status=error action=append code=<code>` and never changes
 //! the response, session, or save path (D-040 is proposed: the journal is an
 //! observation channel, not a source of authority).
+//!
+//! When a [`ListenConfig::tls`] is supplied the same sessions are served over
+//! TLS (docs/83). The handshake runs on the session thread before a connection
+//! id is issued, so a failed handshake closes only that socket and never
+//! reaches the world, the registry, or the save path. The default —
+//! `tls: None` — is the unchanged plaintext listener.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -41,10 +47,14 @@ use crate::protocol::{
     ClientCommand, FrameError, ServerMessage, LOOPBACK_SEED, PROTOCOL_VERSION, SESSION_IO_TIMEOUT,
 };
 use crate::save::{codes as save_codes, temp_path, SaveReport};
+use crate::tls::TlsConfig;
 use crate::world::{canonical_command_checksum, CommandDecision, ServerWorld};
 
 // Bounded per-connection outbound queue drained by the session writer thread.
 mod outbound;
+
+// TLS session loop (docs/83). Plaintext sessions never enter this module.
+mod tls_session;
 
 use outbound::{drain, OutboundError, OutboundQueue};
 
@@ -72,12 +82,23 @@ pub struct ListenConfig {
     /// so the caller keeps ownership and can inspect or reopen the journal
     /// after the run.
     pub journal: Option<Arc<Mutex<JournalRuntime>>>,
+    /// Optional TLS server configuration (docs/83).
+    ///
+    /// `None` — the default — is the plaintext listener, byte for byte. `Some`
+    /// serves every accepted connection over TLS: the handshake completes
+    /// before a connection id is issued, so a plaintext client or a failed
+    /// handshake is closed without touching the world. There is no mixed mode
+    /// and no per-connection downgrade.
+    pub tls: Option<TlsConfig>,
 }
 
 /// Summary of one listen run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListenReport {
-    /// Connections accepted.
+    /// TCP connections accepted.
+    ///
+    /// A TLS connection whose handshake failed is counted here (it was
+    /// accepted) and in [`Self::tls_handshake_failures`].
     pub sessions: u64,
     /// Command frames read.
     pub commands: u64,
@@ -87,6 +108,10 @@ pub struct ListenReport {
     pub tick: u64,
     /// Final world checksum.
     pub checksum: String,
+    /// TLS handshakes that failed and closed without a session.
+    ///
+    /// Always `0` for a plaintext listener.
+    pub tls_handshake_failures: u64,
 }
 
 /// Accept concurrent sessions until `max_sessions` is reached.
@@ -115,6 +140,7 @@ pub fn run_listen(
             saves: 0,
         }),
         config,
+        tls_handshake_failures: Mutex::new(0),
     });
 
     if shared.config.shutdown_save {
@@ -156,6 +182,35 @@ fn accept_sessions(
             break;
         }
         let (stream, _peer) = listener.accept()?;
+
+        // TLS sessions hand the accepted socket to their own thread and
+        // complete the handshake there, so a plaintext peer or a bad
+        // certificate never delays the accept loop and never reaches the
+        // world. Only the dup used for shutdown is taken here.
+        if let Some(tls) = shared.config.tls.clone() {
+            let shutdown_stream = match stream.try_clone() {
+                Ok(stream) => stream,
+                Err(error) => {
+                    eprintln!(
+                        "SERVER_SESSION status=end reason=shutdown_clone_error code={} message={}",
+                        codes::FRAME_IO,
+                        error
+                    );
+                    continue;
+                }
+            };
+            // Counted on accept, not after the handshake: the report answers
+            // "how many TCP connections were served", and a failed handshake
+            // is counted again in `tls_handshake_failures`.
+            sessions += 1;
+            let shared = Arc::clone(shared);
+            handles.push(thread::spawn(move || {
+                tls_session::serve(stream, shutdown_stream, &tls, &shared)
+            }));
+            reap_finished(&mut handles, &mut commands, &mut failure);
+            continue;
+        }
+
         if let Err(error) = configure_stream(&stream) {
             eprintln!("SERVER_LISTEN status=error phase=configure error={error}");
             continue;
@@ -238,6 +293,7 @@ fn accept_sessions(
         saves: save.saves,
         tick: world.tick,
         checksum: world.checksum(),
+        tls_handshake_failures: shared.handshake_failures(),
     })
 }
 
@@ -247,6 +303,11 @@ struct SharedServer {
     registry: Mutex<SessionRegistry>,
     save: Mutex<SaveState>,
     config: ListenConfig,
+    /// TLS handshakes that failed before a connection id was issued.
+    ///
+    /// Written by the TLS session thread and read once by the accept loop when
+    /// it builds [`ListenReport`]; plaintext listeners never touch it.
+    tls_handshake_failures: Mutex<u64>,
 }
 
 impl SharedServer {
@@ -254,6 +315,97 @@ impl SharedServer {
         self.world
             .lock()
             .map_err(|_| io::Error::other("listen world mutex poisoned"))
+    }
+
+    /// Count one failed TLS handshake.
+    ///
+    /// A handshake failure is not a session: no connection id was issued, the
+    /// world was not touched, and no save is written. The counter is the only
+    /// trace the run keeps, so an operator can tell a plaintext client hitting
+    /// a TLS port from an idle port.
+    fn record_handshake_failure(&self) -> u64 {
+        let mut failures = self
+            .tls_handshake_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *failures = failures.saturating_add(1);
+        *failures
+    }
+
+    /// Handshake failures recorded so far.
+    fn handshake_failures(&self) -> u64 {
+        *self
+            .tls_handshake_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Decode and decide one frame, journal it, and publish the hello state.
+    ///
+    /// The shared world lock is released before the journal append and before
+    /// any response is encoded, so both the plaintext and the TLS session loop
+    /// observe the same order. A poisoned world or registry mutex is a fatal
+    /// session error; a malformed frame is not — it produces a rejection
+    /// response and leaves the world untouched.
+    fn apply_frame(&self, connection_id: u64, payload: &[u8]) -> io::Result<Step> {
+        // The decoded command and the decision it produced, if it reached the
+        // world. Kept out of the world guard so the journal append happens
+        // after the lock is released and before any response is written.
+        let mut decided: Option<(ClientCommand, CommandDecision, u64)> = None;
+        let mut hello: Option<bool> = None;
+
+        let step = match decode_client_command(payload) {
+            Ok(command) => {
+                let mut world = self.lock_world()?;
+                let tick_before = world.tick;
+                let (responses, decision) = world.apply_session_decided(connection_id, &command);
+                let step = Step {
+                    responses,
+                    closed: world.is_closed(),
+                    advanced: world.tick > tick_before,
+                };
+                hello = Some(world.hello_accepted());
+                let checksum_units = world.checksum_units();
+                decided = Some((command, decision, checksum_units));
+                step
+            }
+            Err(rejection) => Step {
+                responses: vec![rejection.into_message()],
+                closed: false,
+                advanced: false,
+            },
+        };
+
+        if let Some((command, decision, checksum_units)) = decided {
+            append_journal(self, &command, decision, checksum_units);
+        }
+
+        if let Some(hello) = hello {
+            match self.registry.lock() {
+                Ok(mut registry) => registry.set_hello(connection_id, hello),
+                Err(_) => {
+                    eprintln!(
+                        "SERVER_SESSION status=end reason=registry_poisoned connection={connection_id}"
+                    );
+                    return Err(io::Error::other("listen registry mutex poisoned"));
+                }
+            }
+        }
+
+        Ok(step)
+    }
+
+    /// Push one encoded chat frame to every other hello-complete connection.
+    ///
+    /// A poisoned registry drops the push instead of ending the sender: chat is
+    /// the one response whose fan-out failure must not take a session down.
+    fn broadcast_chat(&self, sender: u64, frame: &[u8]) {
+        match self.registry.lock() {
+            Ok(mut registry) => registry.broadcast_chat(sender, frame),
+            Err(_) => {
+                eprintln!("SERVER_CHAT status=drop sender={sender} code=registry.poisoned");
+            }
+        }
     }
 }
 
@@ -333,12 +485,60 @@ impl SessionRegistry {
 }
 
 /// What one decoded command produced for the shared world.
-struct Applied {
+///
+/// Both session loops — plaintext and TLS — consume the same shape, so the
+/// command decision and its journal record exist once.
+struct Step {
     responses: Vec<ServerMessage>,
     closed: bool,
-    /// `Some` when the command changed the connection's hello state.
-    hello: Option<bool>,
+    /// `true` when the command advanced the authoritative tick.
     advanced: bool,
+}
+
+/// One response encoded to the exact bytes the transport writes.
+///
+/// Encoding happens once per response: the same bytes go to this connection's
+/// queue and, for `chat_sent`, to every other live session. Re-encoding per
+/// recipient could reorder or diverge from the frame the sender received.
+struct EncodedFrame {
+    /// Length-prefixed JSON frame.
+    bytes: Vec<u8>,
+    /// `true` when every other hello-complete session receives this frame.
+    broadcast: bool,
+}
+
+impl EncodedFrame {
+    fn encode(response: &ServerMessage) -> Result<Self, FrameError> {
+        let mut bytes = Vec::new();
+        write_json_frame(&mut bytes, response)?;
+        Ok(Self {
+            bytes,
+            broadcast: matches!(response, ServerMessage::ChatSent { .. }),
+        })
+    }
+}
+
+/// Encode a step's responses once, queue them for this connection, and fan out
+/// chat pushes.
+///
+/// A rejected push means the queue is full or closed, which ends this session
+/// through the documented backpressure path. Later responses are not encoded.
+fn deliver(
+    shared: &SharedServer,
+    connection_id: u64,
+    step: &Step,
+    queue: &OutboundQueue,
+) -> Result<(), FrameSinkError> {
+    for response in &step.responses {
+        let encoded = EncodedFrame::encode(response).map_err(FrameSinkError::Write)?;
+        queue
+            .push(encoded.bytes.clone())
+            .map_err(FrameSinkError::Outbound)?;
+        if encoded.broadcast {
+            shared.broadcast_chat(connection_id, &encoded.bytes);
+        }
+    }
+    Ok(())
 }
 
 /// Serve one connection with a dedicated writer thread.
@@ -407,79 +607,15 @@ fn serve_connection(
         };
         session_commands += 1;
 
-        // The decoded command and the decision it produced, if it reached the
-        // world. Kept out of the world guard so the journal append happens
-        // after the lock is released and before any response is written.
-        let mut decided: Option<(ClientCommand, CommandDecision, u64)> = None;
-        let applied = match decode_client_command(&payload) {
-            Ok(command) => {
-                let mut world = match shared.lock_world() {
-                    Ok(world) => world,
-                    Err(error) => {
-                        fatal = Some(error);
-                        break;
-                    }
-                };
-                let tick_before = world.tick;
-                let (responses, decision) = world.apply_session_decided(connection_id, &command);
-                let applied = Applied {
-                    responses,
-                    closed: world.is_closed(),
-                    hello: Some(world.hello_accepted()),
-                    advanced: world.tick > tick_before,
-                };
-                let checksum_units = world.checksum_units();
-                decided = Some((command, decision, checksum_units));
-                applied
+        let step = match shared.apply_frame(connection_id, &payload) {
+            Ok(step) => step,
+            Err(error) => {
+                fatal = Some(error);
+                break;
             }
-            Err(rejection) => Applied {
-                responses: vec![rejection.into_message()],
-                closed: false,
-                hello: None,
-                advanced: false,
-            },
         };
 
-        if let Some((command, decision, checksum_units)) = decided {
-            append_journal(shared, &command, decision, checksum_units);
-        }
-
-        if let Some(hello) = applied.hello {
-            match shared.registry.lock() {
-                Ok(mut registry) => registry.set_hello(connection_id, hello),
-                Err(_) => {
-                    eprintln!(
-                        "SERVER_SESSION status=end reason=registry_poisoned connection={connection_id}"
-                    );
-                    fatal = Some(io::Error::other("listen registry mutex poisoned"));
-                    break;
-                }
-            }
-        }
-
-        let mut sink_error: Option<FrameSinkError> = None;
-        for response in &applied.responses {
-            let mut frame = Vec::new();
-            if let Err(error) = write_json_frame(&mut frame, response) {
-                sink_error = Some(FrameSinkError::Write(error));
-                break;
-            }
-            if let Err(error) = queue.push(frame.clone()) {
-                sink_error = Some(FrameSinkError::Outbound(error));
-                break;
-            }
-            if matches!(response, ServerMessage::ChatSent { .. }) {
-                match shared.registry.lock() {
-                    Ok(mut registry) => registry.broadcast_chat(connection_id, &frame),
-                    Err(_) => {
-                        eprintln!(
-                            "SERVER_CHAT status=drop sender={connection_id} code=registry.poisoned"
-                        );
-                    }
-                }
-            }
-        }
-        if let Some(error) = sink_error {
+        if let Err(error) = deliver(shared, connection_id, &step, &queue) {
             outbound = match &error {
                 FrameSinkError::Outbound(error) => Some(*error),
                 FrameSinkError::Write(_) => None,
@@ -497,11 +633,11 @@ fn serve_connection(
             break;
         }
 
-        if applied.closed {
+        if step.closed {
             break;
         }
 
-        if applied.advanced {
+        if step.advanced {
             if let Err(error) = autosave_world(shared) {
                 fatal = Some(error);
                 break;
@@ -1088,6 +1224,7 @@ pub fn run_save_load_smoke() -> io::Result<SaveSmokeReport> {
         autosave_ticks: 0,
         shutdown_save: false,
         journal: None,
+        tls: None,
     };
 
     let server = thread::spawn(move || {
@@ -1238,7 +1375,9 @@ mod tests {
                 autosave_ticks: 0,
                 shutdown_save: true,
                 journal: None,
+                tls: None,
             },
+            tls_handshake_failures: Mutex::new(0),
         };
 
         let report = save_on_shutdown(&shared, "shutdown").expect("shutdown save");
@@ -1265,6 +1404,7 @@ mod tests {
             autosave_ticks: 0,
             shutdown_save: false,
             journal: None,
+            tls: None,
         };
 
         let server = thread::spawn(move || {
@@ -1326,6 +1466,7 @@ mod tests {
             autosave_ticks: 1,
             shutdown_save: false,
             journal: None,
+            tls: None,
         };
 
         let server = thread::spawn(move || {
