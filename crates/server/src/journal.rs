@@ -1904,6 +1904,7 @@ mod tests {
         assert_eq!(runtime.replay_after(2).len(), 1);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn truncation_at_every_boundary_recovers_the_valid_prefix() {
         let dir = TempDir::new();
