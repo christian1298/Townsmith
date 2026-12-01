@@ -47,6 +47,7 @@ use core_city::road::{RoadError, RoadRequest, RoadSegment, RoadStore};
 use core_city::settlement::{
     Settlement, SettlementPermission, SettlementRequest, SettlementRole, SettlementStore,
 };
+use core_city::settlement_tax::{resolve_settlement_tax, SettlementTaxSite};
 use core_city::structure_age_error;
 
 use crate::protocol::{
@@ -3534,8 +3535,77 @@ impl ServerWorld {
         self.advance_day(dt_s)
     }
 
+    /// Aggregate-site approximation of the daily settlement surcharge.
+    ///
+    /// The server has no household/staffing model, so the lowest-id owned
+    /// settlement is the home site (weighted by population) and the highest-id
+    /// owned settlement is the workplace site (weighted by employment). The
+    /// district multiplier is queried at each centre; a missing or foreign
+    /// policy store is neutral `1.0`.
+    fn settlement_tax_per_day(&self) -> f64 {
+        let Some(store) = self.settlements.as_ref() else {
+            return 0.0;
+        };
+        if store.seed != self.seed {
+            return 0.0;
+        }
+        let owned: Vec<_> = store
+            .settlements()
+            .iter()
+            .filter(|settlement| settlement.is_owned())
+            .collect();
+        let Some(home) = owned.iter().min_by_key(|settlement| settlement.id) else {
+            return 0.0;
+        };
+        let Some(work) = owned.iter().max_by_key(|settlement| settlement.id) else {
+            return 0.0;
+        };
+        let multiplier = |center: [i32; 2]| {
+            self.policies
+                .as_ref()
+                .filter(|policies| policies.seed == self.seed)
+                .and_then(|policies| {
+                    policies.effect_at([center[0] as f32, center[1] as f32], 1.0, 1.0)
+                })
+                .map_or(1.0, |effect| f64::from(effect.tax_multiplier))
+        };
+        let sites = [
+            SettlementTaxSite::home(
+                home.center[0],
+                home.center[1],
+                multiplier(home.center),
+                u64::from(self.population),
+            ),
+            SettlementTaxSite::workplace(
+                work.center[0],
+                work.center[1],
+                multiplier(work.center),
+                u64::from(self.employed),
+            ),
+        ];
+        let Ok(resolved) = resolve_settlement_tax(Some(store), self.seed, &sites) else {
+            return 0.0;
+        };
+        let amount = f64::from(self.population)
+            * self.economy.tax_per_resident_per_day
+            * (resolved.home.combined_multiplier - resolved.home.base_multiplier)
+            + f64::from(self.employed)
+                * self.economy.business_tax_per_job_per_day
+                * (resolved.workplace.combined_multiplier - resolved.workplace.base_multiplier);
+        if amount.is_finite() && amount > 0.0 {
+            amount
+        } else {
+            0.0
+        }
+    }
+
     fn advance_unpaused(&mut self, dt_s: f64) -> EconomyTick {
         let dt = sanitize_dt(dt_s);
+        let before_days = self.economy.days_elapsed;
+        let settlement_tax = self.settlement_tax_per_day();
+        if settlement_tax > 0.0 {
+            let _ = self.economy.set_settlement_tax_per_day(settlement_tax);
+        }
         let tick = self.economy.tick_with_infrastructure(
             dt,
             u64::from(self.population),
@@ -3544,6 +3614,9 @@ impl ServerWorld {
             0,
             0,
         );
+        if settlement_tax > 0.0 {
+            let _ = self.economy.collect_settlement_tax(before_days);
+        }
         self.tick = self.tick.saturating_add(1);
         self.expire_blueprint_locks();
         let now = self.rate_clock_ms();
@@ -8595,6 +8668,49 @@ mod tests {
     }
 
     /// Seed one settlement, owned by `owner` or unowned when `None`.
+    #[test]
+    fn settlement_tax_is_neutral_without_a_rate() {
+        let mut world = world_with_hello();
+        seed_settlement(
+            &mut world,
+            Some(PlayerId::new(7).expect("player")),
+            "Alpha",
+            [0, 0],
+            64,
+        );
+        world.advance_day(DAY_SECONDS);
+        assert_eq!(world.economy.settlement_tax_collected(), 0.0);
+        assert_eq!(world.economy.settlement_tax_pending(), 0.0);
+    }
+
+    #[test]
+    fn settlement_tax_collects_once_per_whole_day() {
+        let mut world = world_with_hello();
+        let owner = PlayerId::new(7).expect("player");
+        let id = seed_settlement(&mut world, Some(owner), "Alpha", [0, 0], 64);
+        let mut store = world.settlements.take().expect("settlements");
+        store.set_tax_rate(owner, id, 10).expect("tax");
+        world.settlements = Some(store);
+        world.advance_day(DAY_SECONDS);
+        let first = world.economy.settlement_tax_collected();
+        assert!(first > 0.0, "a taxed owned settlement collects");
+        world.advance_day(DAY_SECONDS * 0.5);
+        assert_eq!(
+            world.economy.settlement_tax_collected(),
+            first,
+            "half a day carries"
+        );
+    }
+
+    #[test]
+    fn unowned_settlement_tax_is_neutral() {
+        let mut world = world_with_hello();
+        seed_settlement(&mut world, None, "Unowned", [0, 0], 64);
+        world.advance_day(DAY_SECONDS);
+        assert_eq!(world.economy.settlement_tax_collected(), 0.0);
+        assert_eq!(world.economy.settlement_tax_pending(), 0.0);
+    }
+
     fn seed_settlement(
         world: &mut ServerWorld,
         owner: Option<PlayerId>,
