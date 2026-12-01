@@ -220,7 +220,7 @@ These support D-034 (accepted 2026-11-23). The bridge v1 is implemented: a base-
 
 ## Voxel edit questions
 
-These support D-038 (Proposed, 2026-11-25) and [[79 - Voxel Edit Sync]].
+These support D-038 (Accepted, 2026-11-30) and [[79 - Voxel Edit Sync]].
 
 | ID | Question | Current assumption / recommendation | Priority |
 |---|---|---|---|
@@ -506,8 +506,8 @@ These support D-041 (Proposed, 2026-11-25) and [[83 - Remote Transport and Authe
 | Q-107–Q-110 | Server-authoritative blueprint placement |
 | Q-111–Q-115 | Settlement ownership, membership, and permissions (Q-111 answered) |
 | Q-116–Q-118 | Content-pack identity in world saves (D-034 accepted; D-035 bridge v1; Q-116/Q-118 answered as proposed ADRs) |
-| Q-119–Q-120 | Authoritative placed-blueprint voxel edits (D-038 proposed) |
-| Q-121–Q-122 | Settlement tax composition and collection (D-039 proposed) |
-| Q-123–Q-124 | Authoritative command journal and Admin rollback (D-040 proposed) |
-| Q-125–Q-126 | Remote transport and authentication (D-041 proposed) |
-| Q-127–Q-128 | Content registry modes and trust (D-042 proposed) |
+| Q-119–Q-120 | Authoritative placed-blueprint voxel edits (D-038 accepted; answered Option A) |
+| Q-121–Q-122 | Settlement tax composition and collection (D-039 accepted; answered Option A) |
+| Q-123–Q-124 | Authoritative command journal and Admin rollback (D-040 accepted; answered Option A) |
+| Q-125–Q-126 | Remote transport and authentication (D-041 accepted; answered Option A) |
+| Q-127–Q-128 | Content registry modes and trust (D-042 accepted; answered Option A) |
