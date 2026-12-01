@@ -1948,12 +1948,10 @@ impl ServerWorld {
 
         self.tick_vote();
         match command {
-            ClientCommand::AuthJoin { .. } => {
-                return reject_with(
-                    crate::auth::codes::AUTH_REQUIRED,
-                    "authentication is not wired into the authoritative session yet",
-                );
-            }
+            ClientCommand::AuthJoin { .. } => reject_with(
+                crate::auth::codes::AUTH_REQUIRED,
+                "authentication is not wired into the authoritative session yet",
+            ),
             ClientCommand::Hello {
                 protocol_version,
                 content_hash,
