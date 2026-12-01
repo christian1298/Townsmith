@@ -1874,10 +1874,12 @@ impl ServerWorld {
         // duplicate, resumable, or pre-hello command keeps its stable code.
         self.tick_vote();
         match command {
-            ClientCommand::AuthJoin { .. } => reject_with(
-                crate::auth::codes::AUTH_REQUIRED,
-                "authentication is not wired into the authoritative session yet",
-            ),
+            ClientCommand::AuthJoin { .. } => {
+                return reject_with(
+                    crate::auth::codes::AUTH_REQUIRED,
+                    "authentication is not wired into the authoritative session yet",
+                );
+            }
             ClientCommand::Hello { .. } if self.hello => {
                 return reject_with(
                     crate::protocol::codes::HELLO_DUPLICATE,
