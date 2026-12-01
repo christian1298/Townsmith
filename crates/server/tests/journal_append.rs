@@ -94,6 +94,7 @@ fn listener_appends_decided_commands_in_decision_order() {
                     autosave_ticks: 0,
                     shutdown_save: false,
                     journal: Some(journal),
+                    tls: None,
                 },
                 Some(1),
             )

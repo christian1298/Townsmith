@@ -130,7 +130,9 @@ impl OutboundQueue {
     ///
     /// Never blocks. A closed queue still yields its remaining frames; `None`
     /// means the queue is empty, whether or not it has been closed.
-    #[cfg(test)]
+    ///
+    /// A single-threaded transport (the TLS session loop) drains its own
+    /// outbound backlog with this instead of a dedicated writer thread.
     pub(crate) fn pop(&self) -> Option<Vec<u8>> {
         self.lock().frames.pop_front()
     }
