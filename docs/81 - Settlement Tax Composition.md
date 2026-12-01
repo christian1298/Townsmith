@@ -2,7 +2,7 @@
 title: Settlement Tax Composition
 project: Townsmith
 status: proposed
-updated: 2026-11-25
+updated: 2026-12-01
 tags:
   - townsmith
   - economy
@@ -181,3 +181,8 @@ D-039 stays **Proposed** until these are answered.
 ## Treasury accrual (2026-11-30)
 
 `Economy` now persists a neutral-by-default daily settlement surcharge and cumulative collected total, with `collect_settlement_tax(before_days)` applying once per whole economy day, promoting mid-day changes the next day, collecting nothing while paused, and using the stored rate for dormant catch-up. Neutral economies keep their legacy JSON/checksum. No bridge/server consumer is wired yet.
+
+
+## Server consumer landed (2026-12-01)
+
+`ServerWorld` resolves an aggregate per-day surcharge from owned settlements: the lowest-id owned centre is the home site (weighted by population), the highest-id owned centre is the workplace site (weighted by employment), and district multipliers come from `effect_at` (neutral 1.0 when absent). The amount is applied only when positive; a zero surcharge skips the setter/collector so legacy saves and checksums are byte-identical. `advance_day` collects once per whole game day, carries fractions, collects nothing while paused, and uses the stored rate for dormant catch-up.
