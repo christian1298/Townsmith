@@ -18,7 +18,7 @@ use core_city::content_registry::{
 };
 use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
-    hash_password, validate_display_name, AccountId, AccountRecord, AccountStore,
+    hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
 };
 use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
@@ -500,6 +500,7 @@ fn provision_account(
         argon2id_hash: hash_password(password)?,
         created_at: now_secs.max(1),
         disabled: false,
+        role: AccountRole::default(),
     };
     let account_id = record.account_id.to_string();
     let display_name = record.display_name.clone();
@@ -521,12 +522,19 @@ fn clock_secs() -> u64 {
 }
 
 /// The stable `--accounts` startup marker.
-fn accounts_marker(accounts: usize) -> String {
-    format!("SERVER_ACCOUNTS accounts={accounts} status=ok")
+fn accounts_marker(store: &AccountStore) -> String {
+    let roles = store.role_counts();
+    format!(
+        "SERVER_ACCOUNTS accounts={} roles=viewer:{} mayor:{} admin:{} status=ok",
+        store.len(),
+        roles.viewer,
+        roles.mayor,
+        roles.admin
+    )
 }
 
-fn print_accounts_marker(accounts: usize) {
-    println!("{}", accounts_marker(accounts));
+fn print_accounts_marker(store: &AccountStore) {
+    println!("{}", accounts_marker(store));
 }
 
 fn account_add_error(code: &str, message: &str) -> ! {
@@ -602,7 +610,7 @@ fn run_accounts_check(args: &[String]) -> ! {
     };
     match AccountStore::load(&path) {
         Ok(store) => {
-            print_accounts_marker(store.len());
+            print_accounts_marker(&store);
             std::process::exit(0);
         }
         Err(error) => {
@@ -1114,7 +1122,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
         }
     };
     if let Some(store) = &accounts {
-        print_accounts_marker(store.len());
+        print_accounts_marker(&store);
     }
 
     let world = match &load_path {
