@@ -343,9 +343,11 @@ impl ClientRole {
     #[must_use]
     pub fn required_role(tag: &str) -> Self {
         match tag {
-            "hello" | "resume" | "ping" | "chat" | "chat_since" | "disconnect" | "time_vote"
-            | "set_interest" | "settlement_list" | "player_list" | "settlement_at"
-            | "blueprint_locks" | "server_status" | "placement_edits" => Self::Viewer,
+            "hello" | "auth_join" | "resume" | "ping" | "chat" | "chat_since" | "disconnect"
+            | "time_vote" | "set_interest" | "settlement_list" | "player_list"
+            | "settlement_at" | "blueprint_locks" | "server_status" | "placement_edits" => {
+                Self::Viewer
+            }
             "set_tax"
             | "place_road"
             | "place_blueprint"
@@ -1882,6 +1884,12 @@ impl ServerWorld {
         // duplicate, resumable, or pre-hello command keeps its stable code.
         self.tick_vote();
         match command {
+            ClientCommand::AuthJoin { .. } => {
+                return reject_with(
+                    crate::auth::codes::AUTH_REQUIRED,
+                    "authentication is not wired into the authoritative session yet",
+                );
+            }
             ClientCommand::Hello { .. } if self.hello => {
                 return reject_with(
                     crate::protocol::codes::HELLO_DUPLICATE,
@@ -1950,6 +1958,10 @@ impl ServerWorld {
 
         self.tick_vote();
         match command {
+            ClientCommand::AuthJoin { .. } => reject_with(
+                crate::auth::codes::AUTH_REQUIRED,
+                "authentication is not wired into the authoritative session yet",
+            ),
             ClientCommand::Hello {
                 protocol_version,
                 content_hash,
