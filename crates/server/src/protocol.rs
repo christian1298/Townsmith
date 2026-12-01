@@ -1835,12 +1835,10 @@ impl Session {
         }
 
         match command {
-            ClientCommand::AuthJoin { .. } => {
-                return reject(
-                    crate::auth::codes::AUTH_REQUIRED,
-                    "authentication is not available on the transport-only session",
-                );
-            }
+            ClientCommand::AuthJoin { .. } => reject(
+                crate::auth::codes::AUTH_REQUIRED,
+                "authentication is not available on the transport-only session",
+            ),
             ClientCommand::Hello {
                 protocol_version,
                 content_hash,
