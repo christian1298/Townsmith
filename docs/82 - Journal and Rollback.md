@@ -2,7 +2,7 @@
 title: Journal and Rollback
 project: Townsmith
 status: proposed
-updated: 2026-11-30
+updated: 2026-12-01
 tags:
   - townsmith
   - multiplayer
@@ -326,7 +326,47 @@ Accept D-040 before the first journal write, the first protocol replay field, or
 - `check(dir)` for `--journal-check`: validates without creating, repairing, or closing the stored file (it opens a scratch copy, so a truncated tail or snapshot fallback is reported, not applied).
 - `close(&mut runtime)` writes the clean-shutdown marker once and is idempotent.
 
-There is no argument parsing, listener, protocol, save, or rollback wiring here; D-040 remains **Proposed**.
+This module still owns no argument parsing or listener code; `main.rs` parses the two flags and hands the runtime to `run_listen` (see the CLI wiring section below). D-040 remains **Proposed**.
 
 
 `ListenConfig::journal` accepts an optional shared `JournalRuntime`; `run_listen` closes it exactly once with the clean-shutdown marker on normal return and in the shutdown-save handler. No command is appended yet. `crates/server/tests/journal_listen.rs` pins the close-on-return path.
+
+## CLI wiring (2026-12-01)
+
+`townsmith-server` now exposes two operator flags over that runtime. Both are opt-in process configuration: nothing is saved, nothing is uploaded, and no command is recorded yet, so D-040 remains **Proposed**.
+
+| Flag | Mode | Effect |
+|---|---|---|
+| `--journal-dir DIR` | `--listen` | Opens `DIR/world.journal`, creating the directory and journal when absent. |
+| `--journal-check` | validate-only | Validates `--journal-dir/world.journal` without creating, repairing, or closing it. |
+
+### Startup order
+
+For `--listen`, the journal is opened **after** the save/world load, the content registry, and the placement configuration, and **before** `TcpListener::bind`. A rejected journal therefore exits 2 with no socket, no `SERVER_LISTEN` line, and no save. A journal open never changes an existing startup line; without `--journal-dir` the output is byte-identical to a run before this wiring.
+
+`--journal-dir` is strict: `--journal-dir=VALUE` and a dangling flag are `journal.argument_invalid`, not a silently ignored value. Four stable codes cover the CLI layer:
+
+| Code | Meaning |
+|---|---|
+| `journal.dir_required` | A journal mode was requested without a `--journal-dir` value. |
+| `journal.argument_invalid` | `--journal-dir=VALUE` or a trailing flag with no value. |
+| `journal.missing` | `--journal-check` found no `world.journal` in the directory. |
+| `journal.created` | `open_or_create` created the journal on this run. |
+
+Runtime rejections keep their own codes (`journal.header_incomplete`, `journal.checksum_mismatch`, `journal.snapshot_mismatch`, `journal.io`, …).
+
+### Markers
+
+```text
+SERVER_JOURNAL status=ok action=open path=<DIR>/world.journal entries=N next_seq=N created=0|1 recovery=journal.<code>
+SERVER_JOURNAL status=ok entries=N next_seq=N
+SERVER_JOURNAL status=error code=<stable> error=<msg>
+```
+
+- The `action=open` line is printed by `--listen` when the journal is opened, before `SERVER_LISTEN`. `created=1` only when this run created the file; `recovery=` is the runtime's open outcome (`journal.created`, `journal.clean`, `journal.unclosed`, `journal.truncated`, `journal.snapshot_fallback`).
+- The bare `status=ok entries=… next_seq=…` line is printed by `--journal-check` and exits 0. It reports the validated prefix, so a truncated tail shows the retained entries rather than the on-disk tail.
+- `--journal-check` opens a scratch copy, so the stored journal and its snapshot sidecar are byte-identical before and after the check, including when it reports `journal.checksum_mismatch`.
+- Errors always go to stderr as one line and exit 2. A `--journal-check` failure creates no file, so a missing directory stays missing.
+- `--listen ... --once` closes the journal once with the clean-shutdown marker before the process exits, and a later `--journal-check` on that directory reports `entries=0 next_seq=1`.
+
+`--journal-check` is dispatched before `--listen`, like `--check-content-registry`, so one argument set can be validated in CI and then reused to serve. `crates/server/tests/journal_cli.rs` pins the eight cases above against the real binary.
