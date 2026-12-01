@@ -731,8 +731,9 @@ fn print_usage() {
             "                             and placement config, before the listener binds\n",
             "                             Prints SERVER_JOURNAL status=ok action=open\n",
             "                             path=… entries=N next_seq=N created=0|1\n",
-            "                             recovery=journal.<code>. The listener closes\n",
-            "                             it once on a clean stop; no command is recorded\n",
+            "                             recovery=journal.<code>. With --listen, each\n",
+            "                             decoded command is appended after its world\n",
+            "                             decision, and a clean stop closes the journal\n",
             "\n",
             "Journal check mode (D-040, proposed):\n",
             "  --journal-check            Validate --journal-dir/world.journal without\n",
@@ -1208,8 +1209,8 @@ fn run_listen_mode(port: &str, args: &[String]) {
     // D-040 (proposed) journal: opt-in process configuration, opened after the
     // world, content registry, and placement config and before the listener
     // binds, so a corrupt journal fails closed with a stable code and no
-    // socket. The runtime is shared with `run_listen`, which closes it exactly
-    // once when the run returns; no command is appended yet.
+    // socket. The runtime is shared with `run_listen`, which appends one record
+    // per decided command and closes it exactly once when the run returns.
     let journal = open_served_journal(args, &world);
 
     let listener = match TcpListener::bind(address) {
