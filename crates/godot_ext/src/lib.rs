@@ -16494,6 +16494,23 @@ mod tests {
     }
 
     #[test]
+    fn settlement_tax_tick_is_neutral_at_zero_and_collects_when_positive() {
+        let mut zero = Economy::new(2026);
+        let (_, collected) = tick_with_settlement_tax(&mut zero, 0.0, |economy| {
+            economy.tick(core_city::DAY_SECONDS, 10, 4, 2)
+        });
+        assert_eq!(collected, 0.0);
+        assert_eq!(zero.settlement_tax_per_day(), 0.0);
+
+        let mut taxed = Economy::new(2026);
+        let (_, collected) = tick_with_settlement_tax(&mut taxed, 100.0, |economy| {
+            economy.tick(core_city::DAY_SECONDS, 10, 4, 2)
+        });
+        assert!(collected > 0.0);
+        assert!(taxed.settlement_tax_per_day() > 0.0);
+    }
+
+    #[test]
     fn settlement_tax_basis_uses_owned_min_max_and_policy() {
         let mut settlements = SettlementStore::new(2026);
         let player = PlayerId::new(1).expect("player");
