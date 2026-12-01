@@ -27,11 +27,14 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::thread;
 
-use core_blueprint::{load_tsbp_with_dependency_issues, BlueprintLibrary, BlueprintLibraryError};
+use core_blueprint::{
+    load_tsbp_with_dependency_issues, load_tsbp_with_dependency_provider_issues, BlueprintLibrary,
+    BlueprintLibraryError, DependencyKind,
+};
 use core_city::construction::{
     first_construction_payment, settle_first_installment, ConstructionError, ConstructionStore,
 };
-use core_city::content_registry::ContentRegistryManifest;
+use core_city::content_registry::{ContentRegistryKind, ContentRegistryManifest};
 use core_city::economy::{Economy, EconomyTick, DAY_SECONDS, STARTING_BALANCE};
 use core_city::placement::{
     normalize_rotation, validate_placement, Placement, PlacementError, PlacementRequest,
@@ -2392,7 +2395,15 @@ impl ServerWorld {
             }
         };
         let active_ids: Vec<&str> = self.active_content_ids.iter().map(String::as_str).collect();
-        let blueprint = match load_tsbp_with_dependency_issues(&path, &active_ids) {
+        let loaded = if let Some(registry) = self.active_content_registry.as_ref() {
+            let provider = |id: &str, kind: DependencyKind| {
+                registry.provides_kind(id, content_registry_kind(kind))
+            };
+            load_tsbp_with_dependency_provider_issues(&path, &active_ids, Some(&provider))
+        } else {
+            load_tsbp_with_dependency_issues(&path, &active_ids)
+        };
+        let blueprint = match loaded {
             Ok(blueprint) => blueprint,
             Err(error) if !error.issues.is_empty() => {
                 let missing = error
@@ -3699,6 +3710,19 @@ fn reject_road_error(error: RoadError) -> (Vec<ServerMessage>, &'static str) {
 #[must_use]
 pub fn placement_package_reference(canonical_hash: &str) -> String {
     format!("tsbp:{canonical_hash}")
+}
+
+/// Map a `.tsbp` dependency kind onto its D-042 content-registry kind.
+///
+/// The two enums are kept separate on purpose: the package format owns
+/// [`DependencyKind`], and the server manifest owns [`ContentRegistryKind`].
+/// Placement only consults the registry when the active manifest is installed,
+/// and this is the one place the kinds are translated.
+const fn content_registry_kind(kind: DependencyKind) -> ContentRegistryKind {
+    match kind {
+        DependencyKind::Mod => ContentRegistryKind::Mod,
+        DependencyKind::ResourcePack => ContentRegistryKind::ResourcePack,
+    }
 }
 
 /// Read-only wire copy of one authoritative placement.
@@ -6838,6 +6862,7 @@ mod tests {
         save_tsbp_with_hash, Blueprint, BlueprintMetadata, StructuralSystem, StructureSpec,
     };
     use core_city::construction::ConstructionPhase;
+    use core_city::content_registry::{ContentRegistryEntry, CONTENT_REGISTRY_FORMAT_VERSION};
     use core_city::policy::DistrictPolicyRequest;
     use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume};
     use std::path::Path;
@@ -6926,6 +6951,83 @@ mod tests {
             })
             .expect("insert package");
         hash
+    }
+
+    /// Write a package with declared mod and resource-pack dependencies.
+    ///
+    /// The file is copied to the content-addressed library layout directly
+    /// (`<root>/<hex[..2]>/<hex>.tsbp`), because
+    /// [`BlueprintLibrary::insert_file_with_dependencies`] still fails closed
+    /// for a declared resource pack and these tests must exercise placement
+    /// rather than insertion.
+    fn write_content_package(
+        dir: &PlacementTempDir,
+        id: &str,
+        mods: &[&str],
+        resource_packs: &[&str],
+    ) -> String {
+        let library_root = dir.library();
+        std::fs::create_dir_all(&library_root).expect("library root");
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(1, 1, 1).expect("config")).expect("volume");
+        volume
+            .fill_box(VolumePos::new(0, 0, 0), VolumePos::new(1, 1, 1), 1)
+            .expect("fill");
+        let mut metadata = BlueprintMetadata::new(id, "Content House");
+        metadata.stats.material_cost = 1_000.0;
+        metadata.stats.resident_capacity = 2;
+        metadata.stats.job_slots = 1;
+        metadata.dependencies.mods = mods.iter().map(|value| (*value).to_string()).collect();
+        metadata.dependencies.resource_packs = resource_packs
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect();
+        let blueprint = Blueprint::new(metadata, volume);
+        let package = dir.path().join(format!("{}.tsbp", id.replace(':', "_")));
+        let hash = save_tsbp_with_hash(&package, &blueprint).expect("save package");
+        let hex = hash.strip_prefix("blake3:").expect("canonical hash");
+        let shard = library_root.join(&hex[..2]);
+        std::fs::create_dir_all(&shard).expect("shard");
+        std::fs::copy(&package, shard.join(format!("{hex}.tsbp"))).expect("copy package");
+        hash
+    }
+
+    fn library_package_path(dir: &PlacementTempDir, hash: &str) -> PathBuf {
+        let hex = hash.strip_prefix("blake3:").expect("canonical hash");
+        dir.library().join(&hex[..2]).join(format!("{hex}.tsbp"))
+    }
+
+    fn registry_entry(id: &str, kind: ContentRegistryKind) -> ContentRegistryEntry {
+        ContentRegistryEntry {
+            id: id.to_string(),
+            kind,
+            namespace: Some(id.to_string()),
+            checksum: Some(format!("blake3:{}", "ab".repeat(32))),
+        }
+    }
+
+    fn install_registry(
+        world: &mut ServerWorld,
+        active_ids: &[&str],
+        entries: Vec<ContentRegistryEntry>,
+    ) {
+        world
+            .set_active_content_ids(active_ids)
+            .expect("active ids");
+        world
+            .set_active_content_registry(ContentRegistryManifest {
+                format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+                ids: entries,
+            })
+            .expect("registry");
+    }
+
+    /// The rejection tuple (code, message) for a single placement attempt.
+    fn placement_rejection(world: &mut ServerWorld, hash: &str) -> (String, String) {
+        match world.apply(&place(hash, 0.0, 0.0, 0)) {
+            ServerMessage::Reject { code, message } => (code, message),
+            other => panic!("expected reject, got {other:?}"),
+        }
     }
 
     fn placement_world(dir: &PlacementTempDir) -> ServerWorld {
@@ -7900,6 +8002,240 @@ mod tests {
             .expect("registry");
         let namespace_result = namespace_world.apply(&place(&namespace, 8.0, 0.0, 0));
         expect_placement_result(&namespace_result);
+    }
+
+    #[test]
+    fn placement_with_a_registry_accepts_a_resource_pack_dependency() {
+        let dir = PlacementTempDir::new("registry-pack");
+        let hash = write_content_package(&dir, "townsmith:packdep", &[], &["mymod:pack"]);
+        let mut world = placement_world(&dir);
+        install_registry(
+            &mut world,
+            &["base", "mymod:pack"],
+            vec![registry_entry(
+                "mymod:pack",
+                ContentRegistryKind::ResourcePack,
+            )],
+        );
+
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, ..) = expect_placement_result(&placed);
+        assert_eq!(view.blueprint_hash, hash);
+        assert_eq!(
+            world
+                .placements
+                .as_ref()
+                .map_or(0, |store| store.placements.len()),
+            1
+        );
+    }
+
+    #[test]
+    fn placement_with_a_registry_accepts_a_mod_dependency_with_the_legacy_tuple() {
+        let dir = PlacementTempDir::new("registry-mod");
+        let hash = write_content_package(&dir, "townsmith:moddep", &["mymod"], &[]);
+
+        // The legacy no-registry path stays byte-identical for a satisfied mod.
+        let mut legacy = placement_world(&dir);
+        legacy
+            .set_active_content_ids(&["base", "mymod"])
+            .expect("active ids");
+        let legacy_result = legacy.apply(&place(&hash, 0.0, 0.0, 0));
+        let (_, legacy_tick, legacy_placement_sum, legacy_world_sum) =
+            expect_placement_result(&legacy_result);
+
+        let mut registry_world = placement_world(&dir);
+        install_registry(
+            &mut registry_world,
+            &["base", "mymod"],
+            vec![registry_entry("mymod", ContentRegistryKind::Mod)],
+        );
+        let registry_result = registry_world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (_, registry_tick, registry_placement_sum, registry_world_sum) =
+            expect_placement_result(&registry_result);
+
+        assert_eq!(
+            (legacy_tick, legacy_placement_sum, legacy_world_sum),
+            (registry_tick, registry_placement_sum, registry_world_sum),
+            "an agreeing registry must not perturb the placement result"
+        );
+        assert_eq!(placement_state(&legacy), placement_state(&registry_world));
+    }
+
+    #[test]
+    fn placement_with_a_registry_rejects_a_wrong_kind_mod_dependency() {
+        let dir = PlacementTempDir::new("wrong-kind-mod");
+        let hash = write_content_package(&dir, "townsmith:wrongkindmod", &["mymod"], &[]);
+        let mut world = placement_world(&dir);
+        install_registry(
+            &mut world,
+            &["base", "mymod"],
+            vec![registry_entry("mymod", ContentRegistryKind::ResourcePack)],
+        );
+        let before = placement_state(&world);
+
+        let (code, message) = placement_rejection(&mut world, &hash);
+        assert_eq!(code, crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY);
+        assert!(message.contains("mymod (missing mod)"), "{message}");
+        assert_eq!(placement_state(&world), before, "rejection mutates nothing");
+    }
+
+    #[test]
+    fn placement_with_a_registry_rejects_a_wrong_kind_resource_pack_dependency() {
+        let dir = PlacementTempDir::new("wrong-kind-pack");
+        let hash = write_content_package(&dir, "townsmith:wrongkindpack", &[], &["mymod:pack"]);
+        let mut world = placement_world(&dir);
+        install_registry(
+            &mut world,
+            &["base", "mymod:pack"],
+            vec![registry_entry("mymod:pack", ContentRegistryKind::Mod)],
+        );
+        let before = placement_state(&world);
+
+        let (code, message) = placement_rejection(&mut world, &hash);
+        assert_eq!(code, crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY);
+        assert!(
+            message.contains("mymod:pack (missing resource pack)"),
+            "{message}"
+        );
+        assert_eq!(placement_state(&world), before, "rejection mutates nothing");
+    }
+
+    #[test]
+    fn placement_with_a_registry_keeps_the_missing_dependency_message_and_state() {
+        let dir = PlacementTempDir::new("registry-missing");
+        let hash = write_content_package(&dir, "townsmith:registrymissing", &["absentmod"], &[]);
+
+        let mut legacy = placement_world(&dir);
+        legacy
+            .set_active_content_ids(&["base", "mymod"])
+            .expect("active ids");
+        let legacy_before = placement_state(&legacy);
+        let legacy_rejection = placement_rejection(&mut legacy, &hash);
+        assert_eq!(
+            legacy_rejection.0,
+            crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY
+        );
+        assert_eq!(placement_state(&legacy), legacy_before);
+
+        let mut registry_world = placement_world(&dir);
+        install_registry(
+            &mut registry_world,
+            &["base", "mymod"],
+            vec![registry_entry("mymod", ContentRegistryKind::Mod)],
+        );
+        let registry_before = placement_state(&registry_world);
+        let registry_rejection = placement_rejection(&mut registry_world, &hash);
+        assert_eq!(
+            registry_rejection, legacy_rejection,
+            "the message shape is identical with and without a registry"
+        );
+        assert_eq!(
+            placement_state(&registry_world),
+            registry_before,
+            "rejection mutates nothing"
+        );
+
+        // The server text is still the deterministic legacy issue list.
+        let path = library_package_path(&dir, &hash);
+        let legacy_error =
+            load_tsbp_with_dependency_issues(&path, &["base", "mymod"]).expect_err("missing");
+        let issue = legacy_error.issues.first().expect("one issue");
+        assert_eq!(
+            registry_rejection.1,
+            format!(
+                "blueprint package {hash} requires missing content: {} ({})",
+                issue.id,
+                issue.reason.as_str()
+            )
+        );
+    }
+
+    #[test]
+    fn placement_with_a_registry_rejects_an_active_id_absent_from_the_registry() {
+        let dir = PlacementTempDir::new("registry-unknown");
+        let hash = write_content_package(&dir, "townsmith:registryunknown", &["othermod"], &[]);
+        let mut world = placement_world(&dir);
+        // `othermod` is active but has no registry entry, so the provider
+        // cannot satisfy it and the id stays rejected.
+        install_registry(
+            &mut world,
+            &["base", "mymod", "othermod"],
+            vec![registry_entry("mymod", ContentRegistryKind::Mod)],
+        );
+        assert_eq!(
+            world
+                .active_content_registry
+                .as_ref()
+                .expect("registry")
+                .ids
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["mymod"],
+            "the registry is filtered to the active ids"
+        );
+        let before = placement_state(&world);
+
+        let (code, message) = placement_rejection(&mut world, &hash);
+        assert_eq!(code, crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY);
+        assert!(message.contains("othermod (missing mod)"), "{message}");
+        assert_eq!(placement_state(&world), before, "rejection mutates nothing");
+    }
+
+    #[test]
+    fn placement_with_a_registry_rejects_an_ambiguous_hand_built_registry() {
+        let dir = PlacementTempDir::new("registry-ambiguous");
+        let hash = write_content_package(&dir, "townsmith:registryambiguous", &["mymod"], &[]);
+        let mut world = placement_world(&dir);
+        world
+            .set_active_content_ids(&["base", "mymod"])
+            .expect("active ids");
+        let mut first = registry_entry("mymod", ContentRegistryKind::Mod);
+        first.namespace = None;
+        let mut second = registry_entry("mymod", ContentRegistryKind::Mod);
+        second.namespace = None;
+        // A hand-built manifest bypasses `set_active_content_registry`, so the
+        // duplicate claims reach placement exactly as a corrupt in-process
+        // registry would.
+        world.active_content_registry = Some(ContentRegistryManifest {
+            format_version: CONTENT_REGISTRY_FORMAT_VERSION,
+            ids: vec![first, second],
+        });
+        let before = placement_state(&world);
+
+        let (code, message) = placement_rejection(&mut world, &hash);
+        assert_eq!(code, crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY);
+        assert!(message.contains("mymod (missing mod)"), "{message}");
+        assert_eq!(placement_state(&world), before, "rejection mutates nothing");
+    }
+
+    #[test]
+    fn placement_without_a_registry_keeps_the_legacy_kind_agnostic_rules() {
+        let dir = PlacementTempDir::new("legacy-kind");
+        let pack = write_content_package(&dir, "townsmith:legacypack", &[], &["mymod:pack"]);
+
+        let mut world = placement_world(&dir);
+        world
+            .set_active_content_ids(&["base", "mymod:pack"])
+            .expect("active ids");
+        let before = placement_state(&world);
+        let (code, message) = placement_rejection(&mut world, &pack);
+        assert_eq!(code, crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY);
+        assert!(
+            message.contains("mymod:pack (missing resource pack)"),
+            "{message}"
+        );
+        assert_eq!(placement_state(&world), before, "rejection mutates nothing");
+
+        // A declared mod still resolves against the short-form id list.
+        let r#mod = write_content_package(&dir, "townsmith:legacymod", &["mymod"], &[]);
+        let mut mod_world = placement_world(&dir);
+        mod_world
+            .set_active_content_ids(&["base", "mymod"])
+            .expect("active ids");
+        let placed = mod_world.apply(&place(&r#mod, 0.0, 0.0, 0));
+        expect_placement_result(&placed);
     }
 
     #[test]
