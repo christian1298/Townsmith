@@ -1740,6 +1740,16 @@ impl ServerWorld {
     /// state, so a client changing its camera must not move the world golden.
     #[must_use]
     pub fn checksum(&self) -> String {
+        format!("{:016x}", self.checksum_units())
+    }
+
+    /// The same value [`Self::checksum`] formats, as an integer.
+    ///
+    /// [`Self::checksum`] renders this value as exactly 16 lowercase hex
+    /// digits, so a caller that stores the number (the D-040 journal snapshot
+    /// sidecar) can take it here instead of parsing hex on a per-command path.
+    #[must_use]
+    pub fn checksum_units(&self) -> u64 {
         let mut hash = fnv_update(FNV_OFFSET, &self.tick.to_le_bytes());
         hash = fnv_update(hash, &self.population.to_le_bytes());
         hash = fnv_update(hash, &self.balance_units().to_le_bytes());
@@ -1758,7 +1768,7 @@ impl ServerWorld {
         if let Some(settlements) = &self.settlements {
             hash = fnv_update(hash, &settlements.checksum().to_le_bytes());
         }
-        format!("{hash:016x}")
+        hash
     }
 
     /// Authoritative chat sequence watermark.

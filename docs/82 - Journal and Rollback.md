@@ -379,3 +379,8 @@ SERVER_JOURNAL status=error code=<stable> error=<msg>
 ## Live append (2026-12-01)
 
 When `ListenConfig.journal` is supplied, the listener appends one hash-only `JournalEntry` for every decoded command after the world mutex is released and before the response is written. Decode failures are not commands and are not journaled. `player_id` and `role` are the post-`evaluate` values, so `hello` records the assigned id; `tick` is the post-command tick. Rejections are recorded with their stable result code. Sequence order follows world-mutex decision order, not socket arrival order. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` and never changes the response, session, or save. `crates/server/tests/journal_append.rs` pins hello/ping/rejected unlock/disconnect order, replay equality, and close/reopen.
+
+
+## Snapshot maintenance (2026-12-01)
+
+When an append reports `snapshot_due`, the listener runs retention → snapshot → atomic compaction in one maintenance pass. A world younger than the retention window keeps its tick-0 entries; the cutoff is applied only once the clock passes the window. The close marker adds `snapshots=N compactions=N`; `--journal-check`, open, and error markers are unchanged.
