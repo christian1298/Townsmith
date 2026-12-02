@@ -1,0 +1,592 @@
+extends Control
+
+## Standalone developer panel for the D-038 placed-blueprint voxel edit log.
+##
+## This scene is outside the world scene and the in-game dashboard. It owns one
+## `TownsmithCore` instance and drives only the bridge call
+## `edit_placement_voxels(placement_id, edits_json)`. No server connection,
+## simulation, save, or rendering code is involved: the bridge keeps a
+## process-local `PlacedBlueprintEdit` per placement and never writes it to a
+## save. See docs/79 §"In-engine voxel editor panel".
+##
+## Run:
+##   godot --path godot res://voxel_editor.tscn
+##   godot --headless --path godot res://voxel_editor.tscn -- --smoke
+##
+## Headless smoke: rejects a missing placement with the documented
+## `blueprint.edit_unknown` code, places a deterministic fixture blueprint
+## through the bridge placement API, applies one 1-voxel add batch, asserts the
+## revision advanced 0 → 1, and prints exactly one marker:
+##   VOXEL_EDITOR_SMOKE status=ok revision=1 code=ok
+##
+## The UI converts metre inputs on the 10 cm voxel grid to local cell indices
+## and sends one bounded cube batch per press (size 1–8 → at most 512 edits,
+## under the 1,024 batch cap). Error codes are shown verbatim; the form keeps
+## out-of-range values so the bridge, not the widget, is authoritative.
+
+const WorldI18n = preload("res://world_i18n.gd")
+
+const BRIDGE_CLASS := "TownsmithCore"
+const SEED := 2026
+const DEFAULT_PLACEMENT_ID := "1"
+const DEFAULT_MATERIAL := 1
+const VOXEL_SIZE_M := 0.1
+const MIN_SIZE := 1
+const MAX_SIZE := 8
+const MAX_CELL_COORD := 65535
+
+const OK_COLOR := Color(0.36, 0.86, 0.55)
+const ERROR_COLOR := Color(0.96, 0.42, 0.38)
+const MUTED_COLOR := Color(0.66, 0.71, 0.78)
+const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+
+var smoke_mode := false
+
+var _core = null
+var _revisions := {}
+
+var _placement_edit: LineEdit
+var _refresh_button: Button
+var _bridge_label: Label
+var _revision_label: Label
+var _bounds_label: Label
+var _material_spin: SpinBox
+var _x_spin: SpinBox
+var _y_spin: SpinBox
+var _z_spin: SpinBox
+var _size_spin: SpinBox
+var _remove_toggle: CheckBox
+var _apply_button: Button
+var _log_label: RichTextLabel
+var _status_label: Label
+
+
+func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	smoke_mode = args.has("--smoke")
+	_build_ui()
+	_core = _make_core()
+	_sync_bridge_state()
+	if smoke_mode:
+		_run_smoke()
+	else:
+		_on_refresh_pressed()
+
+
+# --- Bridge ---------------------------------------------------------------
+
+func _make_core():
+	if not ClassDB.class_exists(BRIDGE_CLASS):
+		return null
+	return ClassDB.instantiate(BRIDGE_CLASS)
+
+
+func _sync_bridge_state() -> void:
+	var available := _core != null
+	_apply_button.disabled = not available
+	_refresh_button.disabled = not available
+	if available:
+		_bridge_label.text = "Bridge ready."
+		_bridge_label.add_theme_color_override("font_color", OK_COLOR)
+	else:
+		_bridge_label.text = "Bridge unavailable: TownsmithCore is not registered."
+		_bridge_label.add_theme_color_override("font_color", ERROR_COLOR)
+
+
+func _placement_id() -> String:
+	return _placement_edit.text.strip_edges()
+
+
+func _on_refresh_pressed() -> void:
+	if _core == null:
+		_append_log("bridge unavailable: TownsmithCore is not registered")
+		return
+	var pid := _placement_id()
+	if not pid.is_valid_int():
+		_append_log("placement id %s is not a decimal u64" % pid)
+		_set_status("Invalid placement id.", true)
+		return
+	var state: Dictionary = _core.world_placements()
+	if not bool(state.get("ok", false)):
+		_append_log("world_placements -> %s" % str(state.get("error_code", "error")))
+		return
+	var found := {}
+	for placement in state.get("placements", []):
+		if str(placement.get("id", "")) == pid:
+			found = placement
+			break
+	if found.is_empty():
+		_bounds_label.text = "Placement #%s not placed in this session." % pid
+		_append_log("placement #%s: not found (world_placements count=%d)" % [
+			pid,
+			int(state.get("count", 0)),
+		])
+	else:
+		var bounds = found.get("bounds", PackedFloat32Array())
+		_bounds_label.text = "Placement bounds: %s" % _format_floats(bounds)
+		_append_log("placement #%s bounds=%s hash=%s" % [
+			pid,
+			_format_floats(bounds),
+			str(found.get("blueprint_hash", "")),
+		])
+	_show_revision(pid)
+
+
+func _show_revision(pid: String) -> void:
+	if _revisions.has(pid):
+		_revision_label.text = "Revision: %d (last accepted batch this session)" % int(_revisions[pid])
+	else:
+		_revision_label.text = "Revision: — (no batch accepted this session)"
+
+
+func _on_apply_pressed() -> void:
+	if _core == null:
+		_append_log("bridge unavailable: TownsmithCore is not registered")
+		_set_status("Bridge unavailable.", true)
+		return
+	var pid := _placement_id()
+	if not pid.is_valid_int():
+		_append_log("placement id %s is not a decimal u64" % pid)
+		_set_status("Invalid placement id.", true)
+		return
+	var size := int(round(_size_spin.value))
+	if size < MIN_SIZE or size > MAX_SIZE:
+		_append_log("size %d is outside %d–%d" % [size, MIN_SIZE, MAX_SIZE])
+		_set_status("Size must be 1–8.", true)
+		return
+
+	var edits := _build_edits(pid, size)
+	if edits.is_empty():
+		return
+
+	var payload := JSON.stringify(edits)
+	var result_text := ""
+	# The bridge returns JSON as a String; a missing method or failed call is
+	# still surfaced instead of aborting the panel.
+	if _core.has_method("edit_placement_voxels"):
+		result_text = _core.edit_placement_voxels(pid, payload)
+	else:
+		_append_log("bridge has no edit_placement_voxels")
+		_set_status("Bridge unavailable.", true)
+		return
+	var result = JSON.parse_string(result_text)
+	if typeof(result) != TYPE_DICTIONARY:
+		_append_log("edit_placement_voxels -> invalid response")
+		_set_status("Invalid bridge response.", true)
+		return
+
+	var code := "ok"
+	if bool(result.get("ok", false)):
+		var revision := int(result.get("revision", 0))
+		var applied := int(result.get("edit_count", 0))
+		_revisions[pid] = revision
+		_show_revision(pid)
+		_append_log("apply %d edits -> code=ok revision=%d applied=%d" % [
+			edits.size(),
+			revision,
+			applied,
+		])
+		if result.has("bounds"):
+			_bounds_label.text = "Response bounds: %s" % _format_floats(result.get("bounds"))
+		_set_status("Applied: code=ok revision=%d applied=%d" % [revision, applied], false)
+	else:
+		code = str(result.get("error_code", "unknown"))
+		_append_log("apply %d edits -> code=%s message=%s" % [
+			edits.size(),
+			code,
+			str(result.get("error", "")),
+		])
+		_set_status("Rejected: code=%s" % code, true)
+	# The code is always shown verbatim; the form stays usable so a corrected
+	# batch can follow without restarting the scene.
+	_status_label.text += " · code=" + code
+
+
+func _build_edits(pid: String, size: int) -> Array:
+	var start_x := _cells(_x_spin.value)
+	var start_y := _cells(_y_spin.value)
+	var start_z := _cells(_z_spin.value)
+	if start_x < 0 or start_y < 0 or start_z < 0:
+		_append_log("position is negative on the 10 cm grid")
+		_set_status("Position must be on the 0.1 m grid at or above 0.", true)
+		return []
+	if start_x + size > MAX_CELL_COORD or start_y + size > MAX_CELL_COORD or start_z + size > MAX_CELL_COORD:
+		_append_log("position plus size exceeds the u16 cell range")
+		_set_status("Position plus size exceeds the cell range.", true)
+		return []
+
+	var material := 0
+	if not _remove_toggle.button_pressed:
+		material = int(round(_material_spin.value))
+	var edits: Array = []
+	for dx in size:
+		for dy in size:
+			for dz in size:
+				edits.append({
+					"pos": [start_x + dx, start_y + dy, start_z + dz],
+					"material": material,
+				})
+	_append_log("placement #%s %s pos=[%d,%d,%d] size=%d material=%d" % [
+		pid,
+		"remove" if material == 0 else "add",
+		start_x,
+		start_y,
+		start_z,
+		size,
+		material,
+	])
+	return edits
+
+
+func _cells(metres: float) -> int:
+	return int(round(metres / VOXEL_SIZE_M))
+
+
+# --- Smoke ----------------------------------------------------------------
+
+func _run_smoke() -> void:
+	var status := "ok"
+	var revision := 0
+	var code := "ok"
+	if _core == null:
+		status = "no_core"
+
+	# A missing placement proves the documented rejection code and that the
+	# smoke is exercising the bridge call, not a local shortcut.
+	if status == "ok":
+		var missing = JSON.parse_string(_core.edit_placement_voxels("999999", "[]"))
+		if typeof(missing) != TYPE_DICTIONARY:
+			status = "missing_invalid_response"
+		elif bool(missing.get("ok", true)):
+			status = "missing_accepted"
+		elif str(missing.get("error_code", "")) != "blueprint.edit_unknown":
+			status = "missing_code"
+		else:
+			code = str(missing.get("error_code", ""))
+
+	# Build and place a deterministic fixture package through the same bridge
+	# placement API used by the world scenes.
+	if status == "ok":
+		var fixture_dir := OS.get_user_data_dir().path_join("voxel_editor_smoke")
+		DirAccess.make_dir_recursive_absolute(fixture_dir)
+		var fixture_path := fixture_dir.path_join("fixture_house.tsbp")
+		if not _core.create_editor_volume(0, 0, 0):
+			status = "editor_volume"
+		elif not _core.editor_build_acceptance_house():
+			status = "fixture_build"
+		else:
+			var saved: Dictionary = _core.editor_save_blueprint(
+				fixture_path, "local:voxel_editor_fixture", "Voxel Editor Fixture"
+			)
+			if not bool(saved.get("ok", false)):
+				status = "fixture_save:" + str(saved.get("error", "error"))
+			else:
+				var placed: Dictionary = _core.world_place_blueprint(
+					SEED, fixture_path, 169.0, 125.0, 0
+				)
+				if not bool(placed.get("ok", false)):
+					status = "fixture_place:" + str(placed.get("error_code", "error"))
+				else:
+					var placement: Dictionary = placed.get("placement", {})
+					var pid := str(placement.get("id", 0))
+
+					# One add batch. The bridge derives the expected revision
+					# from its own log, so the first accepted batch is 0 → 1.
+					var edits := [{"pos": [1, 1, 1], "material": 1}]
+					var applied = JSON.parse_string(
+						_core.edit_placement_voxels(pid, JSON.stringify(edits))
+					)
+					if typeof(applied) != TYPE_DICTIONARY:
+						status = "edit_invalid_response"
+					elif not bool(applied.get("ok", false)):
+						status = "edit_rejected:" + str(applied.get("error_code", "error"))
+					elif int(applied.get("revision", -1)) != 1:
+						status = "revision_not_advanced"
+					elif int(applied.get("edit_count", -1)) != 1:
+						status = "edit_count"
+					else:
+						revision = int(applied.get("revision", 0))
+						code = "ok"
+
+	var ok := status == "ok"
+	print("VOXEL_EDITOR_SMOKE status=%s revision=%d code=%s%s" % [
+		"ok" if ok else "fail",
+		revision,
+		code if ok else (code if code != "ok" else "smoke"),
+		"" if ok else " reason=" + status,
+	])
+	if not ok:
+		push_error("Voxel editor smoke failed: " + status)
+	get_tree().quit(0 if ok else 1)
+
+
+# --- UI -------------------------------------------------------------------
+
+func _build_ui() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var background := ColorRect.new()
+	background.color = Color(0.055, 0.065, 0.08)
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(background)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 22)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 20)
+	add_child(margin)
+
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 10)
+	margin.add_child(root)
+
+	var title := Label.new()
+	title.text = "Placed blueprint voxel editor"
+	title.add_theme_font_size_override("font_size", 30)
+	root.add_child(title)
+
+	var subtitle := Label.new()
+	subtitle.text = (
+		"Developer panel over the bridge edit log (docs/79, D-038). "
+		+ "Batches apply to one placement in this process only; nothing is saved, "
+		+ "replicated, or rendered. Coordinates are local 10 cm cells."
+	)
+	subtitle.add_theme_color_override("font_color", MUTED_COLOR)
+	subtitle.add_theme_font_size_override("font_size", 14)
+	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(subtitle)
+
+	root.add_child(_build_toolbar())
+
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation", 16)
+	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(columns)
+	columns.add_child(_build_form_panel())
+	columns.add_child(_build_log_panel())
+
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 12)
+	root.add_child(footer)
+
+	var hint := Label.new()
+	hint.text = "Bridge codes are shown verbatim; a rejection mutates nothing."
+	hint.add_theme_color_override("font_color", MUTED_COLOR)
+	hint.add_theme_font_size_override("font_size", 13)
+	footer.add_child(hint)
+
+	_status_label = Label.new()
+	_status_label.text = "Ready."
+	_status_label.add_theme_font_size_override("font_size", 13)
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer.add_child(_status_label)
+
+
+func _build_toolbar() -> Control:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _panel_style())
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	panel.add_child(row)
+
+	var label := Label.new()
+	label.text = "Placement id"
+	row.add_child(label)
+
+	_placement_edit = LineEdit.new()
+	_placement_edit.text = DEFAULT_PLACEMENT_ID
+	_placement_edit.custom_minimum_size = Vector2(120.0, 0.0)
+	_placement_edit.text_changed.connect(func(_text: String) -> void: _show_revision(_placement_id()))
+	row.add_child(_placement_edit)
+
+	_refresh_button = Button.new()
+	_refresh_button.text = "Refresh placement"
+	_refresh_button.pressed.connect(_on_refresh_pressed)
+	row.add_child(_refresh_button)
+
+	_bridge_label = Label.new()
+	_bridge_label.add_theme_font_size_override("font_size", 13)
+	_bridge_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bridge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(_bridge_label)
+	return panel
+
+
+func _build_form_panel() -> Control:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", _panel_style())
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+
+	var heading := Label.new()
+	heading.text = "Edit batch"
+	heading.add_theme_font_size_override("font_size", 18)
+	box.add_child(heading)
+
+	_revision_label = Label.new()
+	_revision_label.text = "Revision: — (no batch accepted this session)"
+	_revision_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_revision_label.add_theme_font_size_override("font_size", 13)
+	box.add_child(_revision_label)
+
+	_bounds_label = Label.new()
+	_bounds_label.text = "Placement bounds: —"
+	_bounds_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_bounds_label.add_theme_font_size_override("font_size", 12)
+	_bounds_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_bounds_label)
+
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 6)
+	box.add_child(grid)
+
+	_material_spin = _add_spin(grid, "Material / voxel id", 0.0, 65535.0, 1.0, DEFAULT_MATERIAL)
+	_x_spin = _add_spin(grid, "X (m)", 0.0, 6553.5, VOXEL_SIZE_M, 0.0)
+	_y_spin = _add_spin(grid, "Y (m)", 0.0, 6553.5, VOXEL_SIZE_M, 0.0)
+	_z_spin = _add_spin(grid, "Z (m)", 0.0, 6553.5, VOXEL_SIZE_M, 0.0)
+	_size_spin = _add_spin(grid, "Size (voxels)", float(MIN_SIZE), float(MAX_SIZE), 1.0, 1.0)
+
+	var remove_label := Label.new()
+	remove_label.text = "Remove mode"
+	grid.add_child(remove_label)
+	_remove_toggle = CheckBox.new()
+	_remove_toggle.text = "Write material 0 (remove)"
+	_remove_toggle.toggled.connect(_on_remove_toggled)
+	grid.add_child(_remove_toggle)
+
+	var hint := Label.new()
+	hint.text = (
+		"One press writes a size³ cube at the metre position on the 0.1 m grid "
+		+ "(max 512 edits). Material 65535 is reserved and rejected. "
+		+ "Remove mode sends material 0."
+	)
+	hint.add_theme_color_override("font_color", MUTED_COLOR)
+	hint.add_theme_font_size_override("font_size", 12)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(hint)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	box.add_child(actions)
+
+	_apply_button = Button.new()
+	_apply_button.text = "Apply add"
+	_apply_button.pressed.connect(_on_apply_pressed)
+	actions.add_child(_apply_button)
+	return panel
+
+
+func _build_log_panel() -> Control:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.custom_minimum_size = Vector2(520.0, 0.0)
+	panel.add_theme_stylebox_override("panel", _panel_style())
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+
+	var heading := Label.new()
+	heading.text = "Bridge responses"
+	heading.add_theme_font_size_override("font_size", 18)
+	box.add_child(heading)
+
+	var hint := Label.new()
+	hint.text = "`edit_placement_voxels` result: code, applied count, revision, checksum."
+	hint.add_theme_color_override("font_color", MUTED_COLOR)
+	hint.add_theme_font_size_override("font_size", 12)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(hint)
+
+	_log_label = RichTextLabel.new()
+	_log_label.bbcode_enabled = false
+	_log_label.scroll_active = true
+	_log_label.scroll_following = true
+	_log_label.selection_enabled = true
+	_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_log_label.custom_minimum_size = Vector2(0.0, 260.0)
+	box.add_child(_log_label)
+	return panel
+
+
+func _add_spin(
+	grid: GridContainer,
+	label_text: String,
+	min_value: float,
+	max_value: float,
+	step: float,
+	value: float
+) -> SpinBox:
+	var label := Label.new()
+	label.text = label_text
+	grid.add_child(label)
+	var spin := SpinBox.new()
+	spin.min_value = min_value
+	spin.max_value = max_value
+	spin.step = step
+	spin.value = value
+	# Out-of-range entry stays possible so the bridge is the authority and its
+	# stable code is what the log shows.
+	spin.allow_lesser = true
+	spin.allow_greater = true
+	spin.custom_minimum_size = Vector2(150.0, 0.0)
+	grid.add_child(spin)
+	return spin
+
+
+func _on_remove_toggled(enabled: bool) -> void:
+	_apply_button.text = "Apply remove" if enabled else "Apply add"
+	_material_spin.editable = not enabled
+
+
+func _panel_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.09, 0.105, 0.125)
+	style.border_color = Color(0.20, 0.24, 0.30)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.content_margin_left = 14.0
+	style.content_margin_top = 12.0
+	style.content_margin_right = 14.0
+	style.content_margin_bottom = 12.0
+	return style
+
+
+func _append_log(line: String) -> void:
+	_log_label.append_text(line + "\n")
+
+
+func _set_status(text: String, is_error: bool) -> void:
+	_status_label.text = text
+	_status_label.add_theme_color_override(
+		"font_color", ERROR_COLOR if is_error else OK_COLOR
+	)
+
+
+func _format_floats(value) -> String:
+	if value is PackedFloat32Array:
+		if value.is_empty():
+			return "—"
+		var i18n = WorldI18n.new()
+		return "%s, %s, %s m" % [
+			i18n.format_float(value[0], 1),
+			i18n.format_float(value[1], 1),
+			i18n.format_float(value[2], 1),
+		]
+	if value is Array:
+		if value.is_empty():
+			return "—"
+		return "%s, %s, %s" % [str(value[0]), str(value[1]), str(value[2])]
+	return str(value)
