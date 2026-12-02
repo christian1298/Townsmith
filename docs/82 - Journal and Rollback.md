@@ -14,7 +14,7 @@ tags:
 # 82 — Journal and Rollback
 
 > [!abstract] What this note is
-> A design proposal for the Phase 6 **authoritative command journal** and **admin rollback** path. The pure record model, crash-safe runtime, CLI, and live listener append are implemented. Admin rollback remains the only unwired part. It does not change D-004, D-020, D-021, D-032, D-034, or D-038; it describes how those decisions can be observed and recovered without adding a second simulation state.
+> A design proposal for the Phase 6 **authoritative command journal** and **admin rollback** path. The pure record model, crash-safe runtime, CLI, live listener append, and bounded Admin boundary rollback are implemented; the reconnect-replay feed remains proposed. It does not change D-004, D-020, D-021, D-032, D-034, or D-038; it describes how those decisions can be observed and recovered without adding a second simulation state.
 
 Related: [[05 - Multiplayer]], [[10 - Decisions]] D-040, [[09 - Open Questions]] Q-123/Q-124, [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[80 - Phase 6 Remaining Work]], [[78 - Code Audit Findings]].
 
@@ -84,7 +84,7 @@ Each stored record adds a `chain` field:
 >
 > The chain uses four FNV-1a-64 lanes over the previous head plus canonical fields (32-byte `chain_hash`), and `checksum` folds that head with epoch and length into a `u64`. FNV is a dependency-free choice for corruption and naive-edit detection; it is not a signature. Retention re-bases the chain over the retained window; a fully drained window seeds from the epoch.
 >
-> Deliberate limits of the pure model: no protocol, save, GDExtension, or bridge wiring; no segments, disk I/O, snapshots, payload capture, replay feed, or rollback command. The later #569 runtime adds segments, disk I/O, and crash recovery, #574 adds the CLI open/check/close helpers, and #587 appends decided commands over the listener. The entry carries a 64-bit command fingerprint rather than the proposed 64-hex BLAKE3 value, and the 64-byte tag/result-code caps are documented (`MAX_JOURNAL_TAG_BYTES`, `MAX_JOURNAL_RESULT_CODE_BYTES`) but not enforced by the model. D-040 is **Accepted** (2026-11-30); Q-123 and Q-124 are answered Option A, and the §11 review trigger still gates the replay and rollback write path.
+> Deliberate limits of the pure model: no protocol, save, GDExtension, or bridge wiring; no segments, disk I/O, snapshots, payload capture, replay feed, or rollback command. The later #569 runtime adds segments, disk I/O, and crash recovery, #574 adds the CLI open/check/close helpers, #587 appends decided commands over the listener, and #604 adds the bounded listener boundary rollback. The entry carries a 64-bit command fingerprint rather than the proposed 64-hex BLAKE3 value, and the 64-byte tag/result-code caps are documented (`MAX_JOURNAL_TAG_BYTES`, `MAX_JOURNAL_RESULT_CODE_BYTES`) but not enforced by the model. D-040 is **Accepted** (2026-11-30); Q-123 and Q-124 are answered Option A, and the §11 review trigger is satisfied for the write and rollback paths — only the §4 reconnect-replay feed remains unwired.
 
 Rejected commands are journaled so the audit trail shows what the server refused and why. Replay applies **accepted** entries only; rejected entries affect no state.
 
@@ -146,7 +146,7 @@ flowchart LR
 - A snapshot is a normal `ServerSave`-shaped file written with the existing atomic `.tmp`/`.bak` path. No new `ServerSave` field is required.
 - A sidecar manifest records `{tick, last_seq, save_checksum, schema_version, content_identity, journal_id}` and is written atomically with the snapshot.
 - Proposed cadence: every 1,000 accepted entries and on clean shutdown. Cadence is Q-123.
-- Snapshots are periodic and bounded; the journal does not keep an unbounded snapshot history. A rollback needs the newest snapshot at or before the target, not every snapshot.
+- Snapshots are periodic and bounded; the journal does not keep an unbounded snapshot history. The shipped rollback path (§5) restores an in-memory boundary and does not read a snapshot file; the snapshot+replay variant would need the newest snapshot at or before the target.
 
 ## 4. Reconnect and replay
 
@@ -225,15 +225,15 @@ The command is intercepted by the listener before the world evaluator, is never 
 
 | Condition | Stable code | Behavior |
 |---|---|---|
-| Malformed record | `journal.malformed` | Stop at the first bad record; keep the validated prefix; require a snapshot or explicit tail quarantine |
-| Chain/checksum mismatch | `journal.checksum_mismatch` | Treat as corruption/tamper; refuse replay and rollback; Admin repairs or restores a snapshot |
+| Malformed record | `journal.malformed` | Stop at the first bad record; keep the validated prefix; require a snapshot or explicit tail quarantine before replay. Boundary rollback reads no journal records. |
+| Chain/checksum mismatch | `journal.checksum_mismatch` | Treat as corruption/tamper; refuse the reconnect replay feed. Boundary rollback is unaffected because it restores a validated in-memory save, not a journal replay. |
 | Missing or duplicate `seq`, backward tick | `journal.gap` / `journal.sequence_conflict` | No replay past the gap; full snapshot resync |
 | No boundary ring, or removal below the retained floor | `journal.unavailable` / `journal.boundary_missing` | Reject; no mutation |
 | Preview checksum does not match the boundary | `journal.checksum_mismatch` | Reject; re-preview |
 | More than one player online and `confirm` is absent | `journal.confirm_required` | Reject; resend with confirmation |
 | Content identity differs from the live world | `journal.content_mismatch` | Reject; no restore |
 | Boundary restore fails validation | `journal.rollback_failed` | Reject; pre-rollback world kept |
-| Player removed from the registry | `journal.player_removed` | Attribution is retained and the player is never recreated; dry-run warns; replay fails closed if an effect needs the live record |
+| Player removed from the registry | `journal.player_removed` | Attribution is retained and the player is never recreated; the preview warns; the replay feed fails closed if an effect needs the live record |
 | Journal append/write failure | `journal.unavailable` / `journal.disk_full` | Reject the command and mutate nothing; enter explicit degraded mode only by Admin opt-in |
 
 ## 7. Security and limits
@@ -267,7 +267,7 @@ The command is intercepted by the listener before the world evaluator, is never 
 - Malformed record, wrong length, unknown control record, and unknown field version fail with the documented code.
 - Payload mode off writes no body; payload mode on writes a bounded canonical body; the denylist excludes chat/auth tags.
 - Target resolution with paused equal-tick entries uses `seq`, not file order.
-- Epoch and rollback-floor rules reject an already-rolled-back target.
+- Epoch reporting reflects each rollback; an already-rolled-back world can still select a newer retained boundary.
 
 ### Current coverage — pure model (2026-11-27)
 
@@ -282,18 +282,24 @@ The command is intercepted by the listener before the world evaluator, is never 
 - serde roundtrip and a partial-tail truncation with stale metadata (refused) versus a repaired prefix (accepted);
 - replay, gap, and validation idempotence, empty-journal helper no-ops, checksum stability across clones and independence from `max_entries`, and the documented non-enforcement of the 64-byte tag/result caps (the chain still covers bytes past the cap).
 
-Not covered because none of it is implemented: the writer, segments, malformed-record quarantine, payload capture/denylist, replay feed, snapshots, rollback commands/floors, protocol/save/GDExtension wiring, and the 100k-entry benchmark. Q-123 and Q-124 remain **Open**; D-040 remains **Proposed**, so no write path may consume this model.
+Historical snapshot (2026-11-27): at the time none of the writer, segments, malformed-record quarantine, payload capture/denylist, replay feed, snapshots, rollback commands/floors, protocol/save/GDExtension wiring, or the 100k-entry benchmark existed, and the note recorded Q-123/Q-124 as **Open** with D-040 **Proposed**. Current status: D-040 is **Accepted** (2026-11-30), Q-123 and Q-124 are answered **Option A** (see [[09 - Open Questions]]), and the runtime (#569), CLI (#574), live append (#587), and bounded boundary rollback (#604) shipped after this snapshot.
 
 ### Integration
 
+Boundary rollback (shipped, §5):
+
+- `journal_rollback_preview` is Admin-only, mutates nothing, and is deterministic; `journal_rollback_apply` requires the preview checksum and, with more than one player online, `confirm`.
+- A matching apply restores the selected boundary exactly: the post-apply tick, road count, and checksum equal the boundary and preview values, with no journal replay.
+- Content mismatch, a disabled ring, a target below the retained boundary, and a missing `confirm` fail with the documented codes and leave the live world untouched.
+- The journal stays append-only and the sequence stays monotonic across a rollback; the in-memory epoch increments.
+- Save/load after a rollback round-trips the restored world checksum. The boundary ring and epoch are process state: a restart reseeds the ring and does not persist the epoch.
+- Every hello-complete client receives a post-rollback snapshot; no client keeps pre-rollback optimistic state.
+
+Reconnect replay (proposal, §4):
+
 - Reconnect after N accepted commands replays only the suffix; a gap forces snapshot resync; an expired window refuses resume.
 - A restart invalidates the resume token and does not resurrect a session from the journal.
-- `rollback_preview` mutates nothing and is deterministic; apply requires the preview checksum.
-- Apply from a snapshot + replay produces the same world checksum as the original run to that target.
-- Content mismatch, schema mismatch, missing snapshot, and removed player fail with the documented codes and leave the live world untouched.
-- Save/load roundtrip after rollback preserves the journal epoch and the new save checksum; `.bak` is retained.
-- Crash between `rollback_intent` and save rename is resolved deterministically on startup.
-- Online clients receive a post-rollback snapshot; no client keeps pre-rollback optimistic state.
+- The snapshot+replay rollback variant is not the shipped path: an interrupted `rollback_intent`/save rename only matters if that variant is built; the boundary path writes no rollback marker.
 
 ### Deterministic and golden
 
@@ -315,16 +321,16 @@ Not covered because none of it is implemented: the writer, segments, malformed-r
 | Q-123 | What are the default retention (entries and ticks), payload capture policy, and snapshot cadence? |
 | Q-124 | Who may authorize a rollback, and does it require a second Admin or a player quorum? |
 
-Both remain **Open** as of 2026-11-27. The pure record model and its unit tests do not answer either; Q-123 must be answered before any retention or payload default is committed, and Q-124 before any rollback command exists.
+Historical note (2026-11-27): both were **Open** at that snapshot, and the table is kept as history. Current status (2026-11-30): both are answered **Option A** in [[09 - Open Questions]] — Q-123 hash-only by default, 100,000 entries / 7 in-game days with a snapshot every 1,000 accepted entries and Admin-only opt-in payload capture; Q-124 single Admin, audited, always with the two-step preview/apply, plus the `confirm` gate when more than one player is online.
 
 ## 11. Review trigger
 
-Accept D-040 before the first journal write, the first protocol replay field, or the first rollback command. Revisit when Q-123/Q-124 are answered, when payload capture or retention exceeds the save/disk budget, when a content or schema migration makes a snapshot unreadable, or when a rollback is requested on a live multiplayer server. If D-038 changes the edit stream shape, confirm the journal still records one bounded entry per edit batch before accepting.
+**Satisfied for write and rollback (2026-12-02).** D-040 was accepted (2026-11-30) before the first journal write and the first rollback command; the crash-safe runtime (#569), CLI (#574), live append (#587), and bounded Admin rollback (#604) have since shipped, and `--rollback-smoke` plus `scripts/smoke_rollback.sh` pin the path. The first protocol replay field is still future work and belongs to the separate reconnect-replay proposal in §4, not to rollback. Revisit when payload capture or retention exceeds the save/disk budget, when a content or schema migration makes a snapshot or boundary unusable, or when a rollback is requested on a live multiplayer server. If D-038 changes the edit stream shape, confirm the journal still records one bounded entry per edit batch before accepting.
 
 
 ## Implemented runtime (2026-11-30)
 
-`crates/server/src/journal.rs` adds a standalone crash-safe runtime over the pure journal model: length-prefixed hash-only records, append+fsync, truncated-tail prefix recovery, snapshot fallback, idempotent replay, 100k / 7-day retention, snapshot every 1,000 accepted entries, and atomic compaction. Listener, protocol, and rollback wiring remain follow-ups.
+`crates/server/src/journal.rs` adds a standalone crash-safe runtime over the pure journal model: length-prefixed hash-only records, append+fsync, truncated-tail prefix recovery, snapshot fallback, idempotent replay, 100k / 7-day retention, snapshot every 1,000 accepted entries, and atomic compaction. At that point, listener, protocol, and rollback wiring remained follow-ups.
 
 `crates/server/src/journal_cli.rs` adds the operator surface for that runtime:
 
@@ -333,23 +339,20 @@ Accept D-040 before the first journal write, the first protocol replay field, or
 - `check(dir)` for `--journal-check`: validates without creating, repairing, or closing the stored file (it opens a scratch copy, so a truncated tail or snapshot fallback is reported, not applied).
 - `close(&mut runtime)` writes the clean-shutdown marker once and is idempotent.
 
-`main.rs` parses the two flags and hands the runtime to `run_listen` (see the CLI wiring section below). D-040 is **Accepted**.
+`main.rs` parses the journal flags and hands the runtime to `run_listen` (see the CLI wiring section below). D-040 is **Accepted**.
 
 
 `ListenConfig::journal` accepts an optional shared `JournalRuntime`; `run_listen` closes it exactly once with the clean-shutdown marker on normal return and in the shutdown-save handler. Every decoded command is appended after the world mutex is released; `crates/server/tests/journal_listen.rs` pins close-on-return and `crates/server/tests/journal_append.rs` pins the live append.
 
 ## CLI wiring (2026-12-01)
 
-`townsmith-server` now exposes two operator flags over that runtime. Both are opt-in process configuration: nothing is saved, nothing is uploaded, and every decoded command is recorded when a journal is supplied, so D-040 is **Accepted**.
+`townsmith-server` now exposes the operator flags over that runtime. All are opt-in process configuration: nothing is saved, nothing is uploaded, and every decoded command is recorded when a journal is supplied, so D-040 is **Accepted**.
 
 | Flag | Mode | Effect |
 |---|---|---|
 | `--journal-dir DIR` | `--listen` | Opens `DIR/world.journal`, creating the directory and journal when absent. |
 | `--journal-check` | validate-only | Validates `--journal-dir/world.journal` without creating, repairing, or closing it. |
-
-### Live append (2026-12-01)
-
-Every decoded command is appended once, after the world mutex is released and before responses are queued: post-evaluate tick, player id, role, protocol tag, canonical command checksum, accepted flag, and stable result code. Rejections are recorded with their code. Decode failures are not journaled because they never become a decided command. Sequence order follows world-mutex decision order, not socket arrival. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` without changing the decision, response, session, or save. `disconnect` is journaled; `hello` does not advance the tick.
+| `--journal-boundaries N` | `--listen` | Captures a rollback boundary every `N` journal sequences; default 100 with a journal, `0` disables the ring (§5.1, 2026-12-02). |
 
 ### Startup order
 
@@ -385,7 +388,7 @@ SERVER_JOURNAL status=error code=<stable> error=<msg>
 
 ## Live append (2026-12-01)
 
-When `ListenConfig.journal` is supplied, the listener appends one hash-only `JournalEntry` for every decoded command after the world mutex is released and before the response is written. Decode failures are not commands and are not journaled. `player_id` and `role` are the post-`evaluate` values, so `hello` records the assigned id; `tick` is the post-command tick. Rejections are recorded with their stable result code. Sequence order follows world-mutex decision order, not socket arrival order. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` and never changes the response, session, or save. `crates/server/tests/journal_append.rs` pins hello/ping/rejected unlock/disconnect order, replay equality, and close/reopen.
+When `ListenConfig.journal` is supplied, the listener appends one hash-only `JournalEntry` for every decoded command after the world mutex is released and before responses are queued. Each entry records the post-`evaluate` tick, player id and role (so `hello` records the assigned id), protocol tag, canonical command checksum, accepted flag, and stable result code. Decode failures are not commands and are not journaled. Rejections are recorded with their stable result code. Sequence order follows world-mutex decision order, not socket arrival order. An append failure prints `SERVER_JOURNAL status=error action=append code=<code>` and never changes the decision, response, session, or save. `disconnect` is journaled; `hello` does not advance the tick. `crates/server/tests/journal_append.rs` pins hello/ping/rejected unlock/disconnect order, replay equality, and close/reopen.
 
 
 ## Snapshot maintenance (2026-12-01)
