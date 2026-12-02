@@ -5,10 +5,12 @@
 # placement with `blueprint.edit_unknown`, places a deterministic fixture
 # blueprint through the bridge, applies one 1-voxel add (revision 0 -> 1) plus a
 # second two-cell add (revision 2), then undoes that add as a removal batch and
-# asserts the add-only undo rules. It prints exactly one `VOXEL_EDITOR_SMOKE`
-# marker; the marker reports the undone add batch's revision (2). The two
-# markers must be identical and the captured logs must diff clean. No display
-# or human input is required.
+# asserts the add-only undo rules. It then audits the screen-reader contract and
+# prints exactly one `VOXEL_EDITOR_A11Y` marker (`status=ok checks=24`) plus
+# exactly one `VOXEL_EDITOR_SMOKE` marker; the latter reports the undone add
+# batch's revision (2). Both markers are pinned, the two markers must be
+# identical, and the captured logs must diff clean. No display or human input
+# is required.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,6 +66,21 @@ run_editor() {
 	fi
 	if [[ "$marker" != "VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1" ]]; then
 		echo "Voxel editor smoke contract mismatch: $marker" >&2
+		exit 1
+	fi
+
+	local a11y_marker
+	a11y_marker="$(grep '^VOXEL_EDITOR_A11Y ' <<<"$output" | tail -1 || true)"
+	if [[ -z "$a11y_marker" ]]; then
+		echo "Voxel editor smoke failed: no VOXEL_EDITOR_A11Y marker" >&2
+		exit 1
+	fi
+	if [[ "$(grep -c '^VOXEL_EDITOR_A11Y ' <<<"$output")" -ne 1 ]]; then
+		echo "Voxel editor smoke failed: a11y marker must appear exactly once" >&2
+		exit 1
+	fi
+	if [[ "$a11y_marker" != "VOXEL_EDITOR_A11Y status=ok checks=24" ]]; then
+		echo "Voxel editor a11y contract mismatch: $a11y_marker" >&2
 		exit 1
 	fi
 
