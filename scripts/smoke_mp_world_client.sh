@@ -14,11 +14,12 @@ set -euo pipefail
 #   MP_WORLD_PAUSE status=ok checks=6 paused=false
 #   MP_WORLD_A11Y status=ok checks=9
 #   MP_INTEREST_REVISION status=ok buildings=4 edited=0
+#   MP_PLACEMENT_DELTAS status=ok deltas=0 revision=0
 #   MP_WORLD_CLIENT_ZERO status=ok ... roads=0 buildings=0 ...
 #   MP_WORLD_CLIENT_DONE status=ok ... frames_sent=10 frames_received=12
 #
 # The second run must produce identical marker lines, the a11y line, the
-# interest-revision line, and checksums. Readiness is a bounded poll of the
+# interest-revision line, the placement-delta line, and checksums. Readiness is a bounded poll of the
 # server log; there are no fixed sleeps. This is a debug render integration, not
 # gameplay networking, a prediction/streaming implementation, a benchmark gate,
 # or the 1M render gate.
@@ -174,14 +175,15 @@ run_block() {
 	pause_line="$(grep '^MP_WORLD_PAUSE status=ok ' <<<"$output" | tail -1 || true)"
 	a11y_line="$(grep '^MP_WORLD_A11Y status=ok ' <<<"$output" | tail -1 || true)"
 	revision_line="$(grep '^MP_INTEREST_REVISION status=ok ' <<<"$output" | tail -1 || true)"
+	deltas_line="$(grep '^MP_PLACEMENT_DELTAS status=ok ' <<<"$output" | tail -1 || true)"
 	done_line="$(grep '^MP_WORLD_CLIENT_DONE status=ok ' <<<"$output" | tail -1 || true)"
 
 	if grep -q '^MP_WORLD_CLIENT status=fail ' <<<"$output"; then
 		echo "3D world client smoke ($name) failed: client reported a failure" >&2
 		exit 1
 	fi
-	if [[ -z "$main_line" || -z "$zero_line" || -z "$pause_line" || -z "$a11y_line" || -z "$revision_line" || -z "$done_line" ]]; then
-		echo "3D world client smoke ($name) failed: missing main, zero, pause, a11y, revision, or done marker" >&2
+	if [[ -z "$main_line" || -z "$zero_line" || -z "$pause_line" || -z "$a11y_line" || -z "$revision_line" || -z "$deltas_line" || -z "$done_line" ]]; then
+		echo "3D world client smoke ($name) failed: missing main, zero, pause, a11y, revision, deltas, or done marker" >&2
 		exit 1
 	fi
 	if [[ "$(grep -c '^MP_WORLD_PAUSE status=ok ' <<<"$output" || true)" -ne 1 ]]; then
@@ -194,6 +196,10 @@ run_block() {
 	fi
 	if [[ "$(grep -c '^MP_INTEREST_REVISION status=ok ' <<<"$output" || true)" -ne 1 ]]; then
 		echo "3D world client smoke ($name) failed: expected exactly one MP_INTEREST_REVISION marker" >&2
+		exit 1
+	fi
+	if [[ "$(grep -c '^MP_PLACEMENT_DELTAS status=ok ' <<<"$output" || true)" -ne 1 ]]; then
+		echo "3D world client smoke ($name) failed: expected exactly one MP_PLACEMENT_DELTAS marker" >&2
 		exit 1
 	fi
 
@@ -215,6 +221,10 @@ run_block() {
 	fi
 	if [[ ! "$revision_line" =~ ^MP_INTEREST_REVISION\ status=ok\ buildings=4\ edited=0$ ]]; then
 		echo "3D world client smoke ($name) interest-revision marker mismatch: $revision_line" >&2
+		exit 1
+	fi
+	if [[ ! "$deltas_line" =~ ^MP_PLACEMENT_DELTAS\ status=ok\ deltas=0\ revision=0$ ]]; then
+		echo "3D world client smoke ($name) placement-deltas marker mismatch: $deltas_line" >&2
 		exit 1
 	fi
 	if [[ ! "$done_line" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=6\ frames_sent=10\ frames_received=12$ ]]; then
@@ -242,6 +252,7 @@ run_block() {
 	printf '%s\n' "$pause_line" >"$prefix.pause"
 	printf '%s\n' "$a11y_line" >"$prefix.a11y"
 	printf '%s\n' "$revision_line" >"$prefix.revision"
+	printf '%s\n' "$deltas_line" >"$prefix.deltas"
 	printf '%s\n' "$main_checksum" >"$prefix.checksum"
 
 	# The server reports the accepted session and command count after the
@@ -290,6 +301,10 @@ if ! diff -u "$SMOKE_DIR/first.a11y" "$SMOKE_DIR/second.a11y"; then
 fi
 if ! diff -u "$SMOKE_DIR/first.revision" "$SMOKE_DIR/second.revision"; then
 	echo "3D world client smoke failed: interest-revision markers differ between runs" >&2
+	exit 1
+fi
+if ! diff -u "$SMOKE_DIR/first.deltas" "$SMOKE_DIR/second.deltas"; then
+	echo "3D world client smoke failed: placement-delta markers differ between runs" >&2
 	exit 1
 fi
 if ! diff -u "$SMOKE_DIR/first.txt" "$SMOKE_DIR/second.txt"; then
