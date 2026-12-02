@@ -2155,6 +2155,14 @@ impl ServerWorld {
                 content_hash,
                 player_name,
             } => {
+                // D-041: an auth-enabled server never binds identity from a
+                // client-chosen name. Authentication is the only entry point.
+                if self.auth.is_some() {
+                    return reject_with(
+                        crate::auth::codes::AUTH_REQUIRED,
+                        "this server requires an authenticated join",
+                    );
+                }
                 if let Err(rejection) = validate_hello(*protocol_version, content_hash, player_name)
                 {
                     return from_rejection(rejection);
@@ -2404,6 +2412,9 @@ impl ServerWorld {
         if token.is_empty() {
             return reject_with(codes::RESUME_UNKNOWN, "resume token must not be empty");
         }
+        if self.auth.is_some() {
+            return self.apply_auth_resume(token, last_tick);
+        }
         if token != self.session_token() {
             return self.adopt_parked_session(token, last_tick);
         }
@@ -2459,6 +2470,87 @@ impl ServerWorld {
         self.closed = false;
         self.last_seen_tick = self.tick;
         accepted_all(vec![welcome(self, true), self.snapshot()])
+    }
+
+    /// Resume an auth-enabled session with a server-issued token.
+    ///
+    /// The token replaces the dev reconnect handle and is the only credential:
+    /// it resolves the account and role server-side. The presented generation
+    /// is rotated to generation + 1 with the same absolute expiry, so the old
+    /// token can never be replayed. The rotated token travels back in the
+    /// resumed `welcome`, matching the documented `resume` contract without a
+    /// new frame type.
+    fn apply_auth_resume(
+        &mut self,
+        token: &str,
+        last_tick: u64,
+    ) -> (Vec<ServerMessage>, &'static str) {
+        let parsed = match crate::auth::token::SessionToken::parse(token) {
+            Ok(parsed) => parsed,
+            Err(error) => return reject_with(error.code(), error.to_string()),
+        };
+        if last_tick > self.tick {
+            return reject_with(
+                codes::RESUME_STALE,
+                format!(
+                    "last_tick {last_tick} is ahead of the authoritative tick {}",
+                    self.tick
+                ),
+            );
+        }
+        let claims = match self.auth.as_mut() {
+            Some(auth) => match auth.authenticate(&parsed) {
+                Ok(claims) => claims,
+                Err(error) => return reject_with(error.code(), error.to_string()),
+            },
+            None => {
+                return reject_with(
+                    crate::auth::codes::AUTH_REQUIRED,
+                    "this server has no account store",
+                )
+            }
+        };
+        let Some(record) = self
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.record_for(&claims.account_id))
+            .cloned()
+        else {
+            return reject_with(
+                crate::auth::codes::AUTH_INVALID,
+                "the authenticated account is no longer available",
+            );
+        };
+        if record.disabled {
+            return reject_with(crate::auth::codes::ACCOUNT_DISABLED, "account is disabled");
+        }
+        let role = ClientRole::from(record.role);
+        let player_id = match self.resolve_player_id(&record.display_name) {
+            Ok(player_id) => player_id,
+            Err(code) => return reject_with(code, "account name cannot be assigned an identity"),
+        };
+        let rotated = match self
+            .auth
+            .as_mut()
+            .expect("auth checked above")
+            .rotate(&parsed)
+        {
+            Ok(rotated) => rotated,
+            Err(error) => return reject_with(error.code(), error.to_string()),
+        };
+        self.hello = true;
+        self.player = Some(record.display_name.clone());
+        self.player_id = Some(player_id);
+        self.role = role;
+        self.online.insert(record.display_name);
+        self.closed = false;
+        self.resume_window = None;
+        self.last_seen_tick = self.tick;
+        self.refresh_checksum();
+        accepted_all(vec![
+            welcome_with_token(self, true, &rotated.token.to_wire()),
+            self.snapshot(),
+        ])
     }
 
     /// Adopt a disconnected session parked under a different connection id.
@@ -4160,9 +4252,17 @@ fn grid_axis_bounds(low: f64, high: f64, spacing: f64, max_index: u64) -> Option
 }
 
 fn welcome(world: &ServerWorld, resumed: bool) -> ServerMessage {
+    welcome_with_token(world, resumed, world.session_token())
+}
+
+/// Build a welcome that carries an explicit session token.
+///
+/// The dev handshake uses the seed-derived token; an authenticated resume
+/// passes the rotated token so the client can present it on the next resume.
+fn welcome_with_token(world: &ServerWorld, resumed: bool, session_token: &str) -> ServerMessage {
     ServerMessage::Welcome {
         session_id: world.session_id().to_string(),
-        session_token: world.session_token().to_string(),
+        session_token: session_token.to_string(),
         tick: world.tick,
         protocol_version: PROTOCOL_VERSION,
         resumed,
@@ -5428,6 +5528,31 @@ mod tests {
         }
     }
 
+    fn auth_store_json() -> String {
+        let hash = crate::auth::accounts::hash_password("password123").expect("hash");
+        format!(
+            r#"{{"format_version":1,"accounts":[{{"account_id":"local:0f8c8f6d1c2b4a1e","display_name":"alice","argon2id_hash":"{hash}","created_at":1700000000,"disabled":false,"role":"admin"}}]}}"#
+        )
+    }
+
+    fn auth_world(now: u64) -> ServerWorld {
+        let store =
+            crate::auth::accounts::AccountStore::parse(&auth_store_json()).expect("account store");
+        let mut world = ServerWorld::new(SEED);
+        world.enable_auth(store, now);
+        world
+    }
+
+    fn join_as_alice(world: &mut ServerWorld) -> String {
+        match world.apply(&ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        }) {
+            ServerMessage::AuthJoined { session_token, .. } => session_token,
+            other => panic!("expected auth_joined, got {other:?}"),
+        }
+    }
+
     #[test]
     fn auth_join_verifies_and_binds_operator_role() {
         let hash = crate::auth::accounts::hash_password("password123").expect("hash");
@@ -5470,6 +5595,112 @@ mod tests {
             ServerMessage::Reject { .. }
         ));
         assert!(!world.hello);
+    }
+
+    #[test]
+    fn auth_requires_join_before_plain_hello() {
+        let mut world = auth_world(1_700_000_000);
+        let before = world.checksum();
+        match world.apply(&hello()) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_REQUIRED);
+            }
+            other => panic!("expected auth.required, got {other:?}"),
+        }
+        assert!(!world.hello_accepted());
+        assert_eq!(
+            world.players.count(),
+            0,
+            "rejection must not register a player"
+        );
+        assert_eq!(world.checksum(), before, "rejection must not move state");
+
+        let token = join_as_alice(&mut world);
+        assert!(!token.is_empty());
+        assert!(world.hello_accepted());
+        assert_eq!(world.role, ClientRole::Admin);
+    }
+
+    #[test]
+    fn auth_resume_rotates_and_invalidates_the_old_token() {
+        let mut world = auth_world(1_700_000_000);
+        let first = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        world.begin_connection();
+
+        let responses = world.apply_all(&ClientCommand::Resume {
+            session_id: first.clone(),
+            last_tick: world.tick,
+        });
+        assert_eq!(responses.len(), 2, "welcome plus snapshot");
+        assert!(matches!(
+            &responses[0],
+            ServerMessage::Welcome { resumed: true, .. }
+        ));
+        let rotated = welcome_token(&responses[0]);
+        assert_ne!(rotated, first, "resume must rotate the token");
+        assert!(world.hello_accepted());
+        assert_eq!(world.role, ClientRole::Admin);
+        assert_eq!(world.player.as_deref(), Some("alice"));
+
+        // A stale generation revokes the whole family, including the token
+        // that was issued a moment ago.
+        world.apply(&ClientCommand::Disconnect);
+        world.begin_connection();
+        match world.apply(&ClientCommand::Resume {
+            session_id: first,
+            last_tick: world.tick,
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::RESUME_REVOKED);
+            }
+            other => panic!("expected resume.revoked, got {other:?}"),
+        }
+        match world.apply(&ClientCommand::Resume {
+            session_id: rotated,
+            last_tick: world.tick,
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::RESUME_REVOKED);
+            }
+            other => panic!("expected resume.revoked, got {other:?}"),
+        }
+        assert!(!world.hello_accepted());
+    }
+
+    #[test]
+    fn auth_resume_rejects_expired_and_stale_tokens() {
+        let mut world = auth_world(1_700_000_000);
+        let token = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        world.begin_connection();
+
+        // The token lives 24 h from issue; the injected clock does not extend.
+        world.set_auth_now(1_700_086_400);
+        match world.apply(&ClientCommand::Resume {
+            session_id: token.clone(),
+            last_tick: 0,
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_EXPIRED);
+            }
+            other => panic!("expected auth.expired, got {other:?}"),
+        }
+        assert!(!world.hello_accepted());
+
+        let mut world = auth_world(1_700_000_000);
+        let token = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        world.begin_connection();
+        match world.apply(&ClientCommand::Resume {
+            session_id: token,
+            last_tick: world.tick + 1,
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, codes::RESUME_STALE);
+            }
+            other => panic!("expected resume.stale, got {other:?}"),
+        }
     }
 
     #[test]

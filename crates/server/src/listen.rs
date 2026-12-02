@@ -357,6 +357,9 @@ impl SharedServer {
         let step = match decode_client_command(payload) {
             Ok(command) => {
                 let mut world = self.lock_world()?;
+                // D-041: tokens expire against the real clock; tests inject a
+                // fixed `now_secs` through `enable_auth` and never reach here.
+                world.set_auth_now(clock_secs());
                 let tick_before = world.tick;
                 let (responses, decision) = world.apply_session_decided(connection_id, &command);
                 let step = Step {
@@ -1012,6 +1015,16 @@ struct ServeOutcome {
 /// Returns the number of command frames read. The only `Err` is a save failure:
 /// a read error ends the session quietly and a response-write or queue error
 /// ends it too, without taking down the accept loop.
+/// Server clock in seconds for token expiry, never zero.
+///
+/// The listener loop is the only wall-clock boundary: the world itself stores
+/// an injected clock so unit tests stay deterministic.
+fn clock_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |elapsed| elapsed.as_secs().max(1))
+}
+
 #[cfg(test)]
 fn serve_frames<R, F>(
     reader: &mut R,
@@ -1057,6 +1070,7 @@ where
         };
         session_commands += 1;
 
+        world.set_auth_now(clock_secs());
         let tick_before = world.tick;
         let responses = match decode_client_command(&payload) {
             Ok(command) => world.apply_all(&command),

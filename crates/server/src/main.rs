@@ -1206,6 +1206,14 @@ fn run_listen_mode(port: &str, args: &[String]) {
 
     let mut world = world;
     world.set_role(role);
+    // D-041: an operator-supplied account store turns on the authenticated
+    // join. Tokens are minted against the wall clock and refreshed per command
+    // by the listener; without `--accounts` the dev handshake stays open.
+    if let Some(store) = accounts {
+        let account_count = store.len();
+        world.enable_auth(store, clock_secs());
+        println!("SERVER_AUTH status=ok accounts={account_count}");
+    }
     // Apply the CLI retention choice after any load so a loaded world follows
     // the process, not the save: the flag is not persisted.
     let retain_locks = retain_locks_requested(args);

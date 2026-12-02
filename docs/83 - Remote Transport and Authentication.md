@@ -330,3 +330,21 @@ Each account file record may carry an optional lowercase `role` of `viewer`, `ma
 ### Account verification and join (2026-12-02)
 
 With an account store enabled, `auth_join { account, credential }` verifies Argon2id with uniform `auth.invalid` for unknown accounts and bad passwords, maps the operator role to the client role, resolves or registers the stable player id from the display name, and issues a 24 h token. The reply is `auth_joined { account_id, player_id, session_token, expires_at }`; the client never supplies a role or player id. Without an account store the command remains `auth.required`. Rejections leave hello/player/role/online and the checksum untouched. Hello gating and resume rotation remain the next slice.
+
+
+### Hello gating and token resume (2026-12-02)
+
+An auth-enabled server (`--accounts PATH`) rejects plain `hello` with
+`auth.required`; a client must send `auth_join` first. The flag also prints
+`SERVER_AUTH status=ok accounts=<n>` after the store loads, and the listener
+refreshes the injected auth clock from the wall clock before each command, so a
+24 h token expires in production without making unit tests time-dependent.
+
+`resume { session_id, last_tick }` carries the token issued by `auth_joined`.
+Under auth the server validates it, rotates it to generation + 1 with the same
+absolute expiry, and returns the rotated token in `welcome.session_token`; the
+presented token is then stale. Presenting a stale generation revokes the whole
+family (`resume.revoked`), including the token issued a moment earlier. Unknown
+tokens, expired tokens (`auth.expired`), disabled accounts, and a `last_tick`
+ahead of the authority are rejected without changing the session. Non-auth
+servers keep the seed-derived resume handle.
