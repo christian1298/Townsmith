@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - multiplayer
@@ -348,3 +348,28 @@ family (`resume.revoked`), including the token issued a moment earlier. Unknown
 tokens, expired tokens (`auth.expired`), disabled accounts, and a `last_tick`
 ahead of the authority are rejected without changing the session. Non-auth
 servers keep the seed-derived resume handle.
+
+### Client authentication probe (2026-12-02)
+
+`godot/mp_client.gd` accepts `--auth ACCOUNT:PASSWORD`. On a server started with
+`--accounts PATH` it first sends a plain `hello` and requires the
+`auth.required` reject, then sends `auth_join { account, credential }` and
+requires `auth_joined` with a `local:` account id, `player_id >= 1`, a non-empty
+token, and a future `expires_at`. With `--reconnect`, `resume` carries that
+token; the resumed `welcome` must return a different token
+(`resume_token_not_rotated` otherwise). A third connection replays the first
+token and must be refused with `resume.revoked`. The client never prints the
+password or the tokens; the reconnect marker reports `token=redacted` and the
+final marker is:
+
+```text
+MP_CLIENT_AUTH status=ok account_id=local:<32 hex> player_id=<n> \
+  token_rotated=true auth_required=true old_token=revoked frames_sent=9 frames_received=10
+```
+
+`scripts/smoke_mp_auth_client.sh` provisions one account with
+`--account-add` and `TOWNSMITH_ACCOUNT_PASSWORD`, starts
+`townsmith-server --listen … --sessions 3 --accounts <file>`, asserts the
+`SERVER_ACCOUNTS`/`SERVER_AUTH` markers, and requires two identical runs. It
+keeps the account file on a chmod-honoring temp filesystem because the store
+must be `0600`. The non-auth `scripts/smoke_mp_client.sh` path is unchanged.
