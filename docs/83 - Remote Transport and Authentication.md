@@ -38,7 +38,7 @@ The current server is a **loopback/debug** path, not a remote service. It is aut
 F-039 in [[78 - Code Audit Findings]] is the audit gap this proposal closes: resume must be rate-limited and must stop being an authentication substitute.
 
 > [!warning] Status
-> D-041 is **Accepted** (2026-11-30) and Q-125/Q-126 are answered Option A. The rustls transport foundation (#585) is merged with PEM loading, `tls.*` codes, ALPN `townsmith/1`, and a handshake deadline, plus the account/token modules (#568) and the `--accounts` check (#572). The listener still binds plaintext, so authenticated join, TLS listener wiring, and bans are **not** implemented; the protocol shapes described as "additive" do not exist yet, and this doc does not change the frozen v1 frames or the existing loopback transcripts.
+> D-041 is **Accepted** (2026-11-30) and Q-125/Q-126 are answered Option A. The rustls foundation (#585), TLS listener (#596), account/token modules (#568), `--accounts` check (#572), `auth_join` with hello gating and 24 h rotating tokens (#600), developer certificates (#614), pinned-CA probes (#615, TLS world view #622), and four-player account roles (#606) are merged. **Not implemented:** bans (`auth.banned`), logout/kick revocation, a listener-level TLS matrix, and the combined TLS+auth client, which is being added separately. The shipped protocol remains additive and does not change the frozen v1 frames or the existing loopback transcripts.
 
 ## 2. Threat model
 
