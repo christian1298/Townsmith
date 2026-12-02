@@ -48,13 +48,18 @@ use crate::protocol::{
 };
 use crate::save::{codes as save_codes, temp_path, SaveReport};
 use crate::tls::TlsConfig;
-use crate::world::{canonical_command_checksum, CommandDecision, ServerWorld};
+use crate::world::{canonical_command_checksum, ClientRole, CommandDecision, ServerWorld};
 
 // Bounded per-connection outbound queue drained by the session writer thread.
 mod outbound;
 
 // TLS session loop (docs/83). Plaintext sessions never enter this module.
 mod tls_session;
+
+// Bounded journal rollback boundaries (D-040).
+mod rollback;
+
+use rollback::{BoundaryRing, RollbackBoundary};
 
 use outbound::{drain, OutboundError, OutboundQueue};
 
@@ -90,6 +95,15 @@ pub struct ListenConfig {
     /// handshake is closed without touching the world. There is no mixed mode
     /// and no per-connection downgrade.
     pub tls: Option<TlsConfig>,
+    /// Capture one bounded journal rollback boundary every this many journal
+    /// sequences (D-040).
+    ///
+    /// `0` — the default — disables the boundary ring, so both
+    /// `journal_rollback_preview` and `journal_rollback_apply` report
+    /// `journal.unavailable` and the listener behaves exactly as before. A
+    /// journal is required for capture; without one the ring stays empty.
+    /// Capturing holds the world lock for one `to_save()`.
+    pub journal_boundary_entries: u64,
 }
 
 /// Summary of one listen run.
@@ -132,6 +146,14 @@ pub fn run_listen(
     max_sessions: Option<u64>,
 ) -> io::Result<ListenReport> {
     let last_saved_tick = world.tick;
+    let mut boundaries = BoundaryRing::new(config.journal_boundary_entries);
+    if boundaries.is_enabled() {
+        boundaries.push(RollbackBoundary {
+            last_seq: 0,
+            tick: world.tick,
+            save: world.to_save(),
+        });
+    }
     let shared = Arc::new(SharedServer {
         world: Mutex::new(world),
         registry: Mutex::new(SessionRegistry::default()),
@@ -140,6 +162,7 @@ pub fn run_listen(
             saves: 0,
         }),
         config,
+        boundaries: Mutex::new(boundaries),
         tls_handshake_failures: Mutex::new(0),
     });
 
@@ -303,6 +326,8 @@ struct SharedServer {
     registry: Mutex<SessionRegistry>,
     save: Mutex<SaveState>,
     config: ListenConfig,
+    /// Bounded rollback boundaries captured from accepted journal sequences.
+    boundaries: Mutex<BoundaryRing>,
     /// TLS handshakes that failed before a connection id was issued.
     ///
     /// Written by the TLS session thread and read once by the accept loop when
@@ -355,6 +380,14 @@ impl SharedServer {
         let mut hello: Option<bool> = None;
 
         let step = match decode_client_command(payload) {
+            // D-040 rollback is listener state, not a world command: it is
+            // intercepted before the world evaluator and never journaled.
+            Ok(
+                command @ (ClientCommand::JournalRollbackPreview { .. }
+                | ClientCommand::JournalRollbackApply { .. }),
+            ) => {
+                return self.handle_rollback(connection_id, &command);
+            }
             Ok(command) => {
                 let mut world = self.lock_world()?;
                 // D-041: tokens expire against the real clock; tests inject a
@@ -380,7 +413,9 @@ impl SharedServer {
         };
 
         if let Some((command, decision, checksum_units)) = decided {
-            append_journal(self, &command, decision, checksum_units);
+            if let Some(seq) = append_journal(self, &command, decision, checksum_units) {
+                self.capture_boundary(seq);
+            }
         }
 
         if let Some(hello) = hello {
@@ -396,6 +431,193 @@ impl SharedServer {
         }
 
         Ok(step)
+    }
+
+    /// Capture a rollback boundary when `seq` is a configured capture point.
+    ///
+    /// The world lock is taken after the journal append and released before any
+    /// response is queued. Under concurrent sessions a later command may land
+    /// between the append and the capture, so the captured state is at-or-after
+    /// its sequence label; the preview checksum, not the label, is what an
+    /// apply must match.
+    fn capture_boundary(&self, seq: u64) {
+        let due = match self.boundaries.lock() {
+            Ok(ring) => ring.due(seq),
+            Err(_) => return,
+        };
+        if !due {
+            return;
+        }
+        let (save, tick) = match self.lock_world() {
+            Ok(world) => (world.to_save(), world.tick),
+            Err(_) => return,
+        };
+        if let Ok(mut ring) = self.boundaries.lock() {
+            ring.push(RollbackBoundary {
+                last_seq: seq,
+                tick,
+                save,
+            });
+        }
+    }
+
+    /// Preview or apply a bounded Admin rollback (D-040).
+    ///
+    /// Both commands are Admin-only, read the boundary ring instead of the
+    /// world evaluator, and never advance the tick or append a journal entry.
+    /// A successful apply restores the boundary save, transplants live session
+    /// and process state, increments the in-memory epoch, and pushes a fresh
+    /// snapshot to every hello-complete connection.
+    fn handle_rollback(&self, connection_id: u64, command: &ClientCommand) -> io::Result<Step> {
+        let (through_seq, expected_checksum, confirm, preview) = match command {
+            ClientCommand::JournalRollbackPreview { through_seq } => {
+                (*through_seq, "", false, true)
+            }
+            ClientCommand::JournalRollbackApply {
+                through_seq,
+                expected_checksum,
+                confirm,
+            } => (*through_seq, expected_checksum.as_str(), *confirm, false),
+            _ => unreachable!("caller only routes rollback commands"),
+        };
+
+        let mut world = self.lock_world()?;
+        if world.session_role(connection_id) != ClientRole::Admin {
+            return Ok(reject_step(
+                crate::world::codes::FORBIDDEN,
+                "journal rollback requires the admin role",
+            ));
+        }
+
+        let selected = match self.boundaries.lock() {
+            Ok(ring) => {
+                if ring.is_enabled() {
+                    ring.select(through_seq).cloned()
+                } else {
+                    return Ok(reject_step(
+                        codes::JOURNAL_UNAVAILABLE,
+                        "this server has no journal boundary ring",
+                    ));
+                }
+            }
+            Err(_) => {
+                return Ok(reject_step(
+                    crate::protocol::codes::JOURNAL_UNAVAILABLE,
+                    "the journal boundary ring is poisoned",
+                ))
+            }
+        };
+        let Some(boundary) = selected else {
+            return Ok(reject_step(
+                codes::JOURNAL_BOUNDARY_MISSING,
+                format!("no retained boundary at or before sequence {through_seq}"),
+            ));
+        };
+
+        let (discarded_entries, discarded_tags) = self.rollback_journal_report(boundary.last_seq);
+        let checksum = match ServerWorld::rollback_preview_checksum(&boundary.save) {
+            Ok(checksum) => checksum,
+            Err(error) => return Ok(reject_step(error.code(), error.to_string())),
+        };
+
+        if preview {
+            let epoch = world.rollback_epoch();
+            return Ok(Step {
+                responses: vec![ServerMessage::JournalRollbackPreview {
+                    through_seq,
+                    boundary_tick: Some(boundary.tick),
+                    boundary_last_seq: boundary.last_seq,
+                    discarded_entries,
+                    discarded_tags,
+                    checksum,
+                    epoch,
+                }],
+                closed: false,
+                advanced: false,
+            });
+        }
+
+        if expected_checksum != checksum {
+            return Ok(reject_step(
+                codes::JOURNAL_CHECKSUM_MISMATCH,
+                "expected_checksum does not match the selected boundary",
+            ));
+        }
+        if !confirm && world.online_player_count() > 1 {
+            return Ok(reject_step(
+                codes::JOURNAL_CONFIRM_REQUIRED,
+                "more than one player is online; resend with confirm",
+            ));
+        }
+
+        let content_hash = world.content_hash().map(str::to_owned);
+        let applied_checksum =
+            match world.apply_rollback_save(boundary.save.clone(), content_hash.as_deref()) {
+                Ok(checksum) => checksum,
+                Err(error) => return Ok(reject_step(error.code(), error.to_string())),
+            };
+        let epoch = world.rollback_epoch();
+        let snapshot = world.snapshot();
+        drop(world);
+
+        self.broadcast_snapshot(&snapshot);
+        Ok(Step {
+            responses: vec![ServerMessage::JournalRollbackApplied {
+                through_seq,
+                boundary_tick: boundary.tick,
+                boundary_last_seq: boundary.last_seq,
+                discarded_entries,
+                checksum: applied_checksum,
+                epoch,
+            }],
+            closed: false,
+            advanced: false,
+        })
+    }
+
+    /// Exact discarded count and bounded distinct tags after `last_seq`.
+    fn rollback_journal_report(&self, last_seq: u64) -> (u64, Vec<String>) {
+        let Some(journal) = self.config.journal.as_ref() else {
+            return (0, Vec::new());
+        };
+        let Ok(runtime) = journal.lock() else {
+            return (0, Vec::new());
+        };
+        let discarded = runtime
+            .next_seq()
+            .saturating_sub(1)
+            .saturating_sub(last_seq);
+        let mut tags: Vec<String> = Vec::new();
+        for entry in runtime.entries() {
+            if entry.seq <= last_seq || tags.contains(&entry.tag) {
+                continue;
+            }
+            if tags.len() == crate::protocol::JOURNAL_ROLLBACK_TAG_CAP {
+                break;
+            }
+            tags.push(entry.tag.clone());
+        }
+        (discarded, tags)
+    }
+
+    /// Push one encoded snapshot to every hello-complete connection.
+    fn broadcast_snapshot(&self, snapshot: &ServerMessage) {
+        let frame = match EncodedFrame::encode(snapshot) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!(
+                    "SERVER_ROLLBACK status=error action=snapshot code={}",
+                    error.code()
+                );
+                return;
+            }
+        };
+        match self.registry.lock() {
+            Ok(mut registry) => registry.broadcast_all(&frame.bytes),
+            Err(_) => {
+                eprintln!("SERVER_ROLLBACK status=drop code=registry.poisoned");
+            }
+        }
     }
 
     /// Push one encoded chat frame to every other hello-complete connection.
@@ -474,6 +696,29 @@ impl SessionRegistry {
             if let Err(error) = entry.queue.push(frame.to_vec()) {
                 eprintln!(
                     "SERVER_CHAT status=drop sender={sender} recipient={connection_id} code={} message={error}",
+                    error.code()
+                );
+                entry.queue.close();
+                let _ = entry.stream.shutdown(Shutdown::Both);
+                closed.push(*connection_id);
+            }
+        }
+        for connection_id in closed {
+            self.sessions.remove(&connection_id);
+        }
+    }
+
+    /// Push one encoded frame to every hello-complete connection, including the
+    /// sender. Used by the post-rollback resync snapshot.
+    fn broadcast_all(&mut self, frame: &[u8]) {
+        let mut closed = Vec::new();
+        for (connection_id, entry) in &self.sessions {
+            if !entry.hello {
+                continue;
+            }
+            if let Err(error) = entry.queue.push(frame.to_vec()) {
+                eprintln!(
+                    "SERVER_ROLLBACK status=drop recipient={connection_id} code={} message={error}",
                     error.code()
                 );
                 entry.queue.close();
@@ -909,10 +1154,8 @@ fn append_journal(
     command: &ClientCommand,
     decision: CommandDecision,
     checksum_units: u64,
-) {
-    let Some(journal) = shared.config.journal.as_ref() else {
-        return;
-    };
+) -> Option<u64> {
+    let journal = shared.config.journal.as_ref()?;
     let entry = JournalEntry::new(
         decision.tick,
         decision.player_id,
@@ -940,17 +1183,33 @@ fn append_journal(
                         );
                     }
                 }
-                Ok(())
+                Ok(appended.seq)
             }
             Err(error) => Err(error),
         },
         Err(_) => Err(JournalRuntimeError::Unavailable),
     };
-    if let Err(error) = result {
-        eprintln!(
-            "SERVER_JOURNAL status=error action=append code={}",
-            error.code()
-        );
+    match result {
+        Ok(seq) => Some(seq),
+        Err(error) => {
+            eprintln!(
+                "SERVER_JOURNAL status=error action=append code={}",
+                error.code()
+            );
+            None
+        }
+    }
+}
+
+/// Build a one-frame rejection step for the listener-owned rollback path.
+fn reject_step(code: &'static str, message: impl Into<String>) -> Step {
+    Step {
+        responses: vec![ServerMessage::Reject {
+            code: code.to_string(),
+            message: message.into(),
+        }],
+        closed: false,
+        advanced: false,
     }
 }
 
@@ -1239,6 +1498,7 @@ pub fn run_save_load_smoke() -> io::Result<SaveSmokeReport> {
         shutdown_save: false,
         journal: None,
         tls: None,
+        journal_boundary_entries: 0,
     };
 
     let server = thread::spawn(move || {
@@ -1390,7 +1650,9 @@ mod tests {
                 shutdown_save: true,
                 journal: None,
                 tls: None,
+                journal_boundary_entries: 0,
             },
+            boundaries: Mutex::new(BoundaryRing::new(0)),
             tls_handshake_failures: Mutex::new(0),
         };
 
@@ -1419,6 +1681,7 @@ mod tests {
             shutdown_save: false,
             journal: None,
             tls: None,
+            journal_boundary_entries: 0,
         };
 
         let server = thread::spawn(move || {
@@ -1481,6 +1744,7 @@ mod tests {
             shutdown_save: false,
             journal: None,
             tls: None,
+            journal_boundary_entries: 0,
         };
 
         let server = thread::spawn(move || {

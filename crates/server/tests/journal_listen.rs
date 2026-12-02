@@ -33,6 +33,7 @@ fn listener_closes_a_supplied_journal_once() {
             shutdown_save: false,
             journal: Some(Arc::clone(&journal)),
             tls: None,
+            journal_boundary_entries: 0,
         },
         Some(0),
     )
