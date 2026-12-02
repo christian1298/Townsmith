@@ -370,8 +370,13 @@ impl ClientRole {
             | "settlement_set_tax" => Self::Mayor,
             // Time control is admin-only in D-021; unknown tags fail closed.
             // Settlement release is the Q-113 admin override; the per-session
-            // audit ring is admin-only because it records role rejections.
-            "time_control" | "settlement_release" | "audit_log" => Self::Admin,
+            // audit ring and the bounded journal rollback (D-040) are
+            // admin-only because they record or discard authoritative state.
+            "time_control"
+            | "settlement_release"
+            | "audit_log"
+            | "journal_rollback_preview"
+            | "journal_rollback_apply" => Self::Admin,
             _ => Self::Admin,
         }
     }
@@ -927,6 +932,12 @@ pub struct ServerWorld {
     ///
     /// `None` is the legacy default slot used by [`Self::apply`].
     active_connection: Option<u64>,
+    /// In-memory rollback counter (D-040).
+    ///
+    /// Starts at 0 for a fresh or loaded world and increments once per applied
+    /// boundary rollback. It is process state: never saved, never part of
+    /// [`Self::checksum`], and deliberately lost on restart.
+    rollback_epoch: u64,
     /// Last connection id issued by [`Self::open_connection`].
     next_connection: u64,
 }
@@ -1009,6 +1020,7 @@ impl ServerWorld {
             session_id: session_id_for_seed(seed),
             sessions: BTreeMap::new(),
             active_connection: None,
+            rollback_epoch: 0,
             next_connection: 0,
         };
         world.refresh_checksum();
@@ -1295,6 +1307,7 @@ impl ServerWorld {
             session_id: session_id_for_seed(save.seed),
             sessions: BTreeMap::new(),
             active_connection: None,
+            rollback_epoch: 0,
             next_connection: 0,
         };
         world.refresh_checksum();
@@ -1930,6 +1943,94 @@ impl ServerWorld {
         }
     }
 
+    /// Current in-memory rollback epoch (D-040).
+    ///
+    /// Zero on a fresh or loaded world; incremented once per applied boundary.
+    #[must_use]
+    pub fn rollback_epoch(&self) -> u64 {
+        self.rollback_epoch
+    }
+
+    /// Deterministic checksum a boundary save would produce.
+    ///
+    /// Validates the save and restores a detached world; the live world is not
+    /// touched. The listener uses this for `journal_rollback_preview`.
+    pub fn rollback_preview_checksum(
+        save: &crate::save::ServerSave,
+    ) -> Result<String, crate::save::SaveError> {
+        save.validate()?;
+        Ok(Self::restore(save.clone()).checksum())
+    }
+
+    /// Replace save-owned world state with a retained rollback boundary.
+    ///
+    /// Session and process state survives: connections, identities, roles,
+    /// auth/token state, rate credits, the audit ring, blueprint locks and
+    /// library, chat, vote state, and the content-registry pin. The save-owned
+    /// state (tick, pause, treasury, roads, placements, construction, players,
+    /// settlements, placement edits) comes from `save`.
+    ///
+    /// `content_hash` is the boundary's registry pin; it must equal the live
+    /// world's pin, otherwise the call fails with
+    /// [`crate::save::codes::JOURNAL_CONTENT_MISMATCH`] and changes nothing.
+    ///
+    /// On success the epoch advances by one, one audited
+    /// `journal.rollback_applied` record is appended, and the post-rollback
+    /// checksum is returned. The client-visible checksum must equal
+    /// [`Self::rollback_preview_checksum`] for the same save.
+    pub fn apply_rollback_save(
+        &mut self,
+        save: crate::save::ServerSave,
+        content_hash: Option<&str>,
+    ) -> Result<String, crate::save::SaveError> {
+        if content_hash != self.content_hash.as_deref() {
+            return Err(crate::save::SaveError::RollbackContentMismatch);
+        }
+        let expected = Self::rollback_preview_checksum(&save)?;
+        let next_epoch = self.rollback_epoch.saturating_add(1);
+        let mut restored = Self::restore(save);
+        if restored.checksum() != expected {
+            return Err(crate::save::SaveError::RollbackFailed);
+        }
+        restored.rollback_epoch = next_epoch;
+        restored.seed = self.seed;
+        restored.blueprint_library = self.blueprint_library.take();
+        restored.policies = self.policies.take();
+        restored.blueprint_locks = std::mem::take(&mut self.blueprint_locks);
+        restored.lock_lease_ticks = self.lock_lease_ticks;
+        restored.retain_locks_on_disconnect = self.retain_locks_on_disconnect;
+        restored.content_hash = self.content_hash.clone();
+        restored.active_content_ids = self.active_content_ids.clone();
+        restored.active_content_registry = self.active_content_registry.take();
+        restored.interest_center = self.interest_center;
+        restored.interest_radius_m = self.interest_radius_m;
+        restored.vote = std::mem::take(&mut self.vote);
+        restored.chat = std::mem::take(&mut self.chat);
+        restored.chat_seq = self.chat_seq;
+        restored.online = std::mem::take(&mut self.online);
+        restored.player = self.player.clone();
+        restored.player_id = self.player_id;
+        restored.session_checksum = self.session_checksum.clone();
+        restored.role = self.role;
+        restored.default_role = self.default_role;
+        restored.commands = self.commands;
+        restored.rate = self.rate.clone();
+        restored.audit = std::mem::take(&mut self.audit);
+        restored.hello = self.hello;
+        restored.closed = self.closed;
+        restored.resume_window = self.resume_window.clone();
+        restored.last_seen_tick = self.last_seen_tick;
+        restored.session_id = self.session_id.clone();
+        restored.sessions = std::mem::take(&mut self.sessions);
+        restored.active_connection = self.active_connection;
+        restored.next_connection = self.next_connection;
+        restored.auth = self.auth.take();
+        restored.refresh_checksum();
+        restored.record_audit("journal_rollback_apply", "journal.rollback_applied");
+        *self = restored;
+        Ok(self.checksum())
+    }
+
     /// Number of live hello-complete player names.
     #[must_use]
     pub fn online_player_count(&self) -> usize {
@@ -2222,6 +2323,11 @@ impl ServerWorld {
                 session_id,
                 last_tick,
             } => self.apply_resume(session_id, *last_tick),
+            ClientCommand::JournalRollbackPreview { .. }
+            | ClientCommand::JournalRollbackApply { .. } => reject_with(
+                crate::protocol::codes::JOURNAL_UNAVAILABLE,
+                "journal rollback requires the listener boundary ring",
+            ),
             ClientCommand::Disconnect => {
                 let was_active = self.hello;
                 self.closed = true;
@@ -5752,6 +5858,126 @@ mod tests {
             }
             other => panic!("expected resume.stale, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rollback_preview_is_read_only_and_stable() {
+        let mut world = world_with_hello();
+        world.apply(&ClientCommand::SetTax {
+            resident_rate: 12,
+            business_rate: 8,
+        });
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 0],
+            end: [8, 0],
+        });
+        let save = world.to_save();
+        let before = (world.tick, world.checksum(), world.rollback_epoch());
+
+        let first = ServerWorld::rollback_preview_checksum(&save).expect("preview");
+        let second = ServerWorld::rollback_preview_checksum(&save).expect("preview");
+        assert_eq!(first, second);
+        assert_eq!(
+            (world.tick, world.checksum(), world.rollback_epoch()),
+            before,
+            "preview must not mutate the live world"
+        );
+    }
+
+    #[test]
+    fn rollback_apply_restores_boundary_and_keeps_sessions() {
+        let mut world = world_with_hello();
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 0],
+            end: [8, 0],
+        });
+        world.apply(&ClientCommand::SetTax {
+            resident_rate: 12,
+            business_rate: 8,
+        });
+        let boundary = world.to_save();
+        let boundary_tick = boundary.tick;
+        let expected = ServerWorld::rollback_preview_checksum(&boundary).expect("preview");
+        let online_before = world.online.len();
+
+        world.apply(&ClientCommand::SetTax {
+            resident_rate: 99,
+            business_rate: 77,
+        });
+        world.apply(&ClientCommand::PlaceRoad {
+            start: [0, 8],
+            end: [8, 8],
+        });
+        assert!(world.tick > boundary_tick);
+        let audit_before_apply = world.audit_len();
+
+        let checksum = world
+            .apply_rollback_save(boundary, None)
+            .expect("rollback apply");
+        assert_eq!(checksum, expected);
+        assert_eq!(world.checksum(), expected);
+        assert_eq!(world.tick, boundary_tick);
+        assert_eq!(world.rollback_epoch(), 1);
+        assert!(world.hello_accepted(), "session must survive a rollback");
+        assert_eq!(world.online.len(), online_before);
+        assert_eq!(world.audit_len(), audit_before_apply + 1);
+        assert_eq!(
+            world.audit_state().last().expect("rollback audit").tag,
+            "journal_rollback_apply"
+        );
+
+        let replay = world.to_save();
+        let again = world
+            .apply_rollback_save(replay, None)
+            .expect("second rollback apply");
+        assert_eq!(again, expected);
+        assert_eq!(world.rollback_epoch(), 2);
+    }
+
+    #[test]
+    fn rollback_rejects_a_mismatched_content_pin_without_mutation() {
+        let mut world = world_with_hello();
+        world
+            .set_content_hash(Some(&"a".repeat(64)))
+            .expect("valid pin");
+        let save = world.to_save();
+        let before = (
+            world.tick,
+            world.checksum(),
+            world.rollback_epoch(),
+            world.audit_len(),
+        );
+
+        let error = world
+            .apply_rollback_save(save, Some(&"b".repeat(64)))
+            .expect_err("pin mismatch");
+        assert_eq!(error.code(), crate::save::codes::JOURNAL_CONTENT_MISMATCH);
+        assert_eq!(
+            (
+                world.tick,
+                world.checksum(),
+                world.rollback_epoch(),
+                world.audit_len()
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn rollback_commands_need_the_listener_ring() {
+        let mut world = world_with_hello();
+        expect_reject(
+            &world.apply(&ClientCommand::JournalRollbackPreview { through_seq: 0 }),
+            crate::protocol::codes::JOURNAL_UNAVAILABLE,
+        );
+        expect_reject(
+            &world.apply(&ClientCommand::JournalRollbackApply {
+                through_seq: 0,
+                expected_checksum: String::new(),
+                confirm: true,
+            }),
+            crate::protocol::codes::JOURNAL_UNAVAILABLE,
+        );
     }
 
     #[test]
