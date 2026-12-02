@@ -79,8 +79,8 @@ The server owns the authoritative volume. In v1 it may materialize the package v
 
 The edit log is append-only for the life of the placement. Compaction (rewriting repeated edits to the same cell) is a storage optimization, not a semantic one; if added it must produce the same effective volume and checksum.
 
-> [!note] Core model and protocol types landed
-> `core_city::voxel_edit` implements the pure §3 model (#468, hardened by #492). D-038 is **Accepted** (2026-11-30) and Q-119/Q-120 are answered Option A each; #586 adds the additive protocol types and bounds in `crates/server/src/protocol.rs`. There is no server apply path, save store, bridge call, or Godot wiring, so behavior is unchanged.
+> [!note] Core model, protocol, server apply path, and save store landed
+> `core_city::voxel_edit` implements the pure §3 model (#468, hardened by #492). D-038 is **Accepted** (2026-11-30) and Q-119/Q-120 are answered Option A each; #586 adds the protocol types and bounds, #587 wires the authoritative apply path and placement lock, #598 persists the per-placement log with a parallel `revisions` vector, #599 exposes `placement_revision` in interest views, and #602 covers the save matrix. Remaining: the GDExtension bridge call and the Godot editor UI (selection, local delta cache, undo).
 >
 > - `VoxelEdit { pos: [u16; 3], material: u16 }`; material `0` removes, `65535` is reserved and rejected.
 > - `PlacedBlueprintEdit { placement_id, blueprint_hash, base_revision, edit_revision, edits }`, with `new`, `delta_count`, `is_empty`, `checksum`, `delta_at`, `effective_voxel`, `apply_batch`, and `validate_loaded`.
@@ -89,10 +89,10 @@ The edit log is append-only for the life of the placement. Compaction (rewriting
 > - `checksum()` is FNV-1a over placement id, hash, `base_revision`, `edit_revision`, and the ordered delta log; `effective_voxel` applies deltas in order with the last accepted edit winning.
 > - Stable codes: `edit.empty_batch`, `edit.too_many`, `edit.stale_revision`, `edit.invalid_position`, `edit.invalid_material`, `edit.duplicate_position`, `edit.overflow`, plus `edit.invalid_hash` and `edit.invalid_revision` for load-time shape checks.
 > - `MAX_EDIT_LOG` (262,144 edits) is a storage guard for the pure model, not a wire limit. Registry membership, placement existence, hash equality, and structure checks stay with the future server layer (§4).
-> - Current coverage: 31 unit tests pin the happy path, stale **and** future revision rejection, exact batch/log cap boundaries, zero and maximum coordinates, the rejection-without-mutation matrix, order-sensitive checksum, construction-path checksum equality, apply-then-revert effective volume, clone/equality, and load shape. `validate_loaded` rejects a non-empty log whose revision is `0`. Q-119 (exact-revision optimistic concurrency) and Q-120 (300-tick lease, release on disconnect, Admin force-release, no silent reclaim) are answered; the server apply path, save store, bridge call, and Godot path remain unwired.
+> - Current coverage: 31 unit tests pin the happy path, stale **and** future revision rejection, exact batch/log cap boundaries, zero and maximum coordinates, the rejection-without-mutation matrix, order-sensitive checksum, construction-path checksum equality, apply-then-revert effective volume, clone/equality, and load shape. `validate_loaded` rejects a non-empty log whose revision is `0`. Q-119 (exact-revision optimistic concurrency) and Q-120 (300-tick lease, release on disconnect, Admin force-release, no silent reclaim) are answered; the server apply path and save store are wired; the bridge call and Godot editor path remain.
 
 
-## 4. Wire contract (additive protocol v1; types landed in #586, apply path pending)
+## 4. Wire contract (additive protocol v1; apply path and save store implemented)
 
 ### Commands
 
@@ -262,10 +262,10 @@ All codes are stable API; messages are human-readable and not parsed.
 
 1. ✅ Land this ADR as **Accepted** and answer Q-119/Q-120 (Option A each, 2026-11-30).
 2. ✅ Implement the pure core edit log and validation in `core_city`/`core_blueprint` with no protocol (#468/#492).
-3. ✅ Land the additive protocol types and bounds in `crates/server` (#586); the placement lock apply path behind an opt-in server flag is next.
-4. Add save persistence and a deterministic smoke.
-5. Add interest revision/delta replication and a client cache.
-6. Only then wire the editor UI and undo.
+3. ✅ Land the protocol types and bounds (#586) and the placement-scoped lock apply path (#587).
+4. ✅ Persist the log per placement, including per-delta batch revisions, and cover the save matrix (#598/#602).
+5. ✅ Publish the per-building `placement_revision` in interest views (#599) and surface it in the 3D client (#603); an incremental delta cache remains.
+6. Remaining: the GDExtension bridge call and the editor UI (selection, undo) on top of the same revision rules.
 
 The feature is incomplete until it survives save/load, a second player, and a reconnect, per the Phase 6 definition of done.
 
