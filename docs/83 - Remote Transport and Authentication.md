@@ -375,6 +375,21 @@ keeps the account file on a chmod-honoring temp filesystem because the store
 must be `0600`. The non-auth `scripts/smoke_mp_client.sh` path is unchanged.
 
 
+### TLS authenticated client (2026-12-02)
+
+`godot/mp_client.gd --tls --ca <cert.pem> [--server-name localhost]` runs the full `--auth ACCOUNT:PASSWORD --reconnect` probe from the section above over the pinned-CA TLS listener instead of plain loopback. The phase machine, resume rotation, revocation replay, and the `MP_CLIENT_AUTH` line are unchanged; the transport is a `StreamPeerTCP` upgraded to `StreamPeerTLS` with `TLSOptions.client(ca, server_name)`, and the client drains before polling so the final frame survives the mbedTLS close. A missing `--ca` fails before the socket opens.
+
+TLS mode adds exactly one line after the auth marker:
+
+```text
+MP_CLIENT_TLS_AUTH status=ok handshake=ok account_id=local:<32 hex> player_id=<n> \
+  token_rotated=true old_token=revoked frames_sent=9 frames_received=8
+```
+
+The TLS frame count is one lower than plain (9/8 versus 9/10) because mbedTLS consumes the server's final `goodbye` behind `close_notify`; the client completes only when every command except the final disconnect has its response. The plain path and its `frames_sent=9 frames_received=10` pin are unchanged.
+
+`scripts/smoke_mp_auth_tls.sh` mints a dev pair with `scripts/gen_dev_tls.sh`, provisions one account with `--account-add` and `TOWNSMITH_ACCOUNT_PASSWORD`, starts `townsmith-server --listen <port> --sessions 3 --accounts <path> --tls-cert ... --tls-key ...`, runs the client twice, requires one `MP_CLIENT_TLS_AUTH` per run, and diffs the markers before printing `MP_CLIENT_TLS_AUTH_SMOKE status=ok runs=2 accounts=1 token_rotated=true old_token=revoked`. The plain `scripts/smoke_mp_auth_client.sh` remains the regression check for the non-TLS path.
+
 ### TLS client probe (2026-12-02)
 
 `godot/mp_tls_client.tscn` (+ `mp_tls_client.gd`) is a standalone pinned-CA probe for the rustls listener. It opens TCP to `127.0.0.1`, loads the supplied CA with `X509Certificate.load`, wraps the stream in `StreamPeerTLS` with `TLSOptions.client(cert, server_name)`, sends `hello` and one `ping`, and prints one line:

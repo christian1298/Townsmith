@@ -26,6 +26,25 @@ extends Control
 ## The token and password are never printed; the reconnect marker reports
 ## `token=redacted`.
 ##
+## `--tls --ca PATH` layers the same pinned-CA `StreamPeerTLS` transport used by
+## `godot/mp_tls_client.gd` under every connection (initial, resume, revoke).
+## The certificate from `--ca` replaces the platform trust store for this
+## client (`TLSOptions.client(cert, name)`), and `--server-name` (default
+## `localhost`) is the name the certificate must match. `--tls` without `--ca`
+## fails closed. In TLS mode the client prints one extra line after the auth
+## marker:
+##
+## ```text
+## MP_CLIENT_TLS_AUTH status=ok handshake=ok account_id=<id> player_id=<n> \
+##   token_rotated=true old_token=revoked frames_sent=<n> frames_received=<n>
+## ```
+##
+## Plain mode is unchanged: same frames, the same `MP_CLIENT_AUTH` marker, and
+## the same exit path. mbedTLS reports a peer close during `poll()` and can
+## refuse to hand back already-decrypted bytes afterwards, so TLS mode drains
+## before polling and treats a `goodbye` eaten by `close_notify` as the
+## farewell that was the only outstanding frame in that phase.
+##
 ## The client is deliberately a protocol probe, not a game client: it has no
 ## production render integration, roles, entity streaming, or delta
 ## snapshots. The one visual is a bounded flat top-down preview of the received
@@ -40,6 +59,9 @@ extends Control
 ##     --smoke --reconnect --port 47015
 ##   godot --headless --path godot res://mp_client.tscn -- \
 ##     --smoke --reconnect --auth alice:secret --port 47015
+##   godot --headless --path godot res://mp_client.tscn -- \
+##     --smoke --reconnect --auth alice:secret --tls --ca /path/cert.pem \
+##     --server-name localhost --port 47015
 ##   godot --headless --path godot res://mp_client.tscn -- --self-test
 ##
 ## `scripts/smoke_mp_client.sh` runs the pure-helper self-test first, then starts
@@ -51,6 +73,10 @@ extends Control
 ## `scripts/smoke_mp_auth_client.sh` starts an account-enabled server and
 ## asserts `MP_CLIENT_AUTH ... token_rotated=true auth_required=ok
 ## old_token=revoked` plus the redacted reconnect marker.
+## `scripts/smoke_mp_auth_tls.sh` starts the same account server behind the
+## rustls listener, runs this client with `--tls --ca`, and asserts the
+## unchanged `MP_CLIENT_AUTH` line plus exactly one `MP_CLIENT_TLS_AUTH` line
+## per run.
 ##
 ## See docs/05 - Multiplayer.md §Protocol v0 and §Session resume v0, and
 ## docs/83 - Remote Transport and Authentication.md §Client authentication probe.
@@ -85,13 +111,21 @@ const MAX_FRAME_LEN := 1024 * 1024
 const DEFAULT_HOST := "127.0.0.1"
 const DEFAULT_PORT := 47015
 const DEFAULT_NAME := "godot-client"
+const DEFAULT_SERVER_NAME := "localhost"
 const CONNECT_TIMEOUT_MS := 5000
+const HANDSHAKE_TIMEOUT_MS := 10000
 const STEP_TIMEOUT_MS := 5000
 const PING_NONCE := 20261123
 # Same 64-character placeholder hash the Rust loopback harness uses.
 const CONTENT_HASH := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 var _peer: StreamPeerTCP
+var _tls: StreamPeerTLS
+var _tls_enabled := false
+var _tls_ready := false
+var _tls_handshakes := 0
+var _ca_path := ""
+var _server_name := DEFAULT_SERVER_NAME
 var _phase: int = Phase.CONNECTING
 var _rx := PackedByteArray()
 var _deadline_ms := 0
@@ -157,6 +191,9 @@ func _ready() -> void:
 	_host = _arg(args, "--host", DEFAULT_HOST)
 	_player_name = _arg(args, "--name", DEFAULT_NAME)
 	_timeout_ms = _positive_int(_arg(args, "--timeout-ms", ""), STEP_TIMEOUT_MS)
+	_tls_enabled = args.has("--tls")
+	_ca_path = _arg(args, "--ca", "")
+	_server_name = _arg(args, "--server-name", DEFAULT_SERVER_NAME)
 	if args.has("--self-test"):
 		_run_self_test()
 		return
@@ -174,6 +211,14 @@ func _ready() -> void:
 		_fail("invalid_player_name")
 		return
 	if not _parse_auth_flag(_arg(args, "--auth", "")):
+		return
+	if _tls_enabled and _ca_path.strip_edges().is_empty():
+		# A pinned CA is the point of `--tls`: without one there is nothing to
+		# trust, and the platform store would silently accept a public CA.
+		_fail("tls_ca_missing")
+		return
+	if _tls_enabled and _server_name.strip_edges().is_empty():
+		_fail("invalid_server_name")
 		return
 
 	_peer = StreamPeerTCP.new()
@@ -194,7 +239,18 @@ func _process(_delta: float) -> void:
 		_fail("peer_missing")
 		return
 
-	_peer.poll()
+	# mbedTLS reports the peer close during `poll()` and can refuse to hand back
+	# already-decrypted bytes afterwards, so read what an earlier poll buffered
+	# before polling again (`mp_tls_client.gd` documents the same race). Plain
+	# mode has no such race and keeps the single drain below.
+	if _tls_enabled and _tls_ready:
+		_drain()
+		if _finished:
+			return
+	_poll_peer()
+	if _tls_enabled and not _tls_ready:
+		_poll_tls_handshake()
+		return
 	if (
 		_phase == Phase.CONNECTING
 		or _phase == Phase.RECONNECT_CONNECTING
@@ -222,11 +278,107 @@ func _process(_delta: float) -> void:
 		# A goodbye in reconnect mode already replaced the peer; the next
 		# poll connects the new socket.
 		return
-	if _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+	if not _stream_connected():
 		# Read the goodbye or final reject before treating FIN as a failure.
 		_drain()
-		if not _finished:
-			_fail("connection_lost_%s" % _phase_name())
+		if _finished:
+			return
+		if _can_tolerate_lost_goodbye():
+			# mbedTLS consumed the server's `goodbye` behind `close_notify` (the
+			# same close path `mp_tls_client.gd` documents). In this phase every
+			# other response already arrived, so the exchange is complete.
+			_on_goodbye()
+			return
+		_fail("connection_lost_%s" % _phase_name())
+
+## Poll whichever stream owns the connection. The raw socket is always polled;
+## the TLS peer is polled only after its handshake completes.
+func _poll_peer() -> void:
+	if _peer != null:
+		_peer.poll()
+	if _tls != null and _tls_ready:
+		_tls.poll()
+
+## True when the application stream is usable. Plain mode keeps the exact
+## `StreamPeerTCP` check it always had; TLS requires the completed handshake.
+func _stream_connected() -> bool:
+	if _tls_enabled:
+		return _tls != null and _tls.get_status() == StreamPeerTLS.STATUS_CONNECTED
+	return _peer != null and _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
+
+## The stream application frames are read from and written to.
+func _stream_peer() -> StreamPeer:
+	if _tls_enabled and _tls_ready:
+		return _tls
+	return _peer
+
+## Advance the TLS client handshake after the raw TCP socket connects. The
+## phase machine stays in the connect phase until the encrypted stream is ready,
+## so `_on_connected` still owns hello, resume, and revoke.
+func _poll_tls_handshake() -> void:
+	var first := _phase == Phase.CONNECTING
+	var second := _phase == Phase.RECONNECT_CONNECTING
+	if _tls == null:
+		match _peer.get_status():
+			StreamPeerTCP.STATUS_CONNECTED:
+				_start_tls()
+			StreamPeerTCP.STATUS_ERROR:
+				_fail("connect_failed" if first else ("reconnect_failed" if second else "revoke_failed"))
+			StreamPeerTCP.STATUS_NONE:
+				_fail("connect_lost" if first else ("reconnect_lost" if second else "revoke_lost"))
+		return
+	_tls.poll()
+	match _tls.get_status():
+		StreamPeerTLS.STATUS_CONNECTED:
+			_tls_ready = true
+			_tls_handshakes += 1
+			_on_connected()
+		StreamPeerTLS.STATUS_ERROR:
+			_fail("tls_handshake_failed")
+		StreamPeerTLS.STATUS_DISCONNECTED:
+			_fail("tls_handshake_closed")
+
+## Start the client handshake with the certificate from `--ca` as the only trust
+## anchor. `TLSOptions.client(cert, name)` also checks the certificate name, so
+## a different self-signed key fails even with a matching subject/SAN.
+func _start_tls() -> void:
+	var certificate := X509Certificate.new()
+	var load_error := certificate.load(_ca_path)
+	if load_error != OK:
+		_fail("tls_ca_load_%s" % error_string(load_error))
+		return
+	_tls = StreamPeerTLS.new()
+	var error := _tls.connect_to_stream(
+		_peer, _server_name, TLSOptions.client(certificate, _server_name)
+	)
+	if error != OK:
+		_fail("tls_start_%s" % error_string(error))
+		return
+	_arm_deadline(HANDSHAKE_TIMEOUT_MS)
+
+## Close whichever transports exist. Plain mode is the original
+## `disconnect_from_host()`; TLS also closes the encrypted stream first.
+func _close_stream() -> void:
+	if _tls != null:
+		_tls.disconnect_from_stream()
+	_tls = null
+	_tls_ready = false
+	if _peer != null:
+		_peer.disconnect_from_host()
+
+## True when the only frame still outstanding is the server's `goodbye`, so a
+## TLS close that ate it does not look like a dropped exchange. Plain mode never
+## qualifies: its close path delivers the farewell or fails the probe.
+func _can_tolerate_lost_goodbye() -> bool:
+	if not _tls_enabled or _tls == null:
+		return false
+	if _phase == Phase.RESUME_DISCONNECT_WAIT:
+		# The resumed pong already arrived; only `goodbye` is outstanding.
+		return _ok_resume_ping
+	if _phase == Phase.DISCONNECT_SENT:
+		# Reconnect: the road snapshot arrived. Probe: the interest view did.
+		return _ok_road if _reconnect else _ok_interest
+	return false
 
 func _on_connected() -> void:
 	if _phase == Phase.REVOKE_CONNECTING:
@@ -277,13 +429,23 @@ func _on_connected() -> void:
 	_arm_deadline(_timeout_ms)
 
 func _drain() -> void:
-	var available := _peer.get_available_bytes()
-	if available > 0:
-		var result := _peer.get_partial_data(available)
-		if result[0] != OK:
-			_fail("recv_%s" % error_string(result[0]))
-			return
-		_rx.append_array(result[1])
+	var stream := _stream_peer()
+	if stream == null:
+		return
+	if _tls_enabled and not _stream_connected():
+		# mbedTLS refuses a read once the peer close is observed, and probing it
+		# only logs engine errors. The pre-poll drain above is what recovers the
+		# final frame; a genuinely lost `goodbye` is handled by the narrow
+		# `_can_tolerate_lost_goodbye()` fallback. Plain mode never enters here.
+		return
+	else:
+		var available := stream.get_available_bytes()
+		if available > 0:
+			var result := stream.get_partial_data(available)
+			if result[0] != OK:
+				_fail("recv_%s" % error_string(result[0]))
+				return
+			_rx.append_array(result[1])
 
 	while not _finished and _rx.size() >= 4:
 		var length := _read_u32_be(_rx, 0)
@@ -690,7 +852,7 @@ func _show_content_mismatch(message: Dictionary) -> void:
 		"content_hash.mismatch", str(message.get("message", "")), CONTENT_HASH
 	)
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_stream()
 	print(
 		(
 			"MP_CLIENT status=fail %s error=content_hash.mismatch content_hash=%s"
@@ -722,7 +884,7 @@ func _start_reconnect() -> void:
 		_fail("reconnect_state_missing")
 		return
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_stream()
 	_peer = StreamPeerTCP.new()
 	_rx = PackedByteArray()
 	var error := _peer.connect_to_host(_host, _port)
@@ -793,7 +955,7 @@ func _start_revoke() -> void:
 		_fail("revoke_token_missing")
 		return
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_stream()
 	_peer = StreamPeerTCP.new()
 	_rx = PackedByteArray()
 	var error := _peer.connect_to_host(_host, _port)
@@ -811,7 +973,7 @@ func _finish_auth_ok() -> void:
 	_set_status("First token rejected as revoked.")
 	_refresh_ui()
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_stream()
 	print(
 		(
 			"MP_CLIENT_AUTH status=ok account_id=%s player_id=%d"
@@ -827,11 +989,27 @@ func _finish_auth_ok() -> void:
 			_frames_received,
 		]
 	)
+	if _tls_enabled:
+		print(
+			(
+				"MP_CLIENT_TLS_AUTH status=ok handshake=ok account_id=%s player_id=%d"
+				+ " token_rotated=%s old_token=revoked"
+				+ " frames_sent=%d frames_received=%d"
+			)
+			% [
+				_account_id,
+				_player_id,
+				str(_token_rotated),
+				_frames_sent,
+				_frames_received,
+			]
+		)
 	if _smoke:
 		get_tree().quit(0)
 
 func _send(message: Dictionary) -> bool:
-	if _peer == null or _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+	var stream := _stream_peer()
+	if stream == null or not _stream_connected():
 		_fail("send_not_connected")
 		return false
 	var payload := JSON.stringify(message).to_utf8_buffer()
@@ -845,7 +1023,7 @@ func _send(message: Dictionary) -> bool:
 	frame.resize(4)
 	_write_u32_be(frame, 0, payload.size())
 	frame.append_array(payload)
-	var error := _peer.put_data(frame)
+	var error := stream.put_data(frame)
 	if error != OK:
 		_fail("send_%s" % error_string(error))
 		return false
@@ -871,7 +1049,7 @@ func _finish_ok() -> void:
 	_set_status("Protocol v0 exchange complete.")
 	_refresh_ui()
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_stream()
 	print(
 		(
 			"MP_CLIENT status=ok welcome=ok ping=ok snapshot=ok reject=ok road=ok interest=ok"
@@ -909,7 +1087,7 @@ func _fail(reason: String) -> void:
 	_set_status("Protocol v0 failed: " + reason)
 	_refresh_ui()
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_stream()
 	print(
 		"MP_CLIENT status=fail %s error=%s frames_sent=%d frames_received=%d"
 		% [_flags_text(), reason, _frames_sent, _frames_received]
@@ -938,6 +1116,12 @@ func _ok_text(ok: bool) -> String:
 	return "ok" if ok else "pending"
 
 func _phase_name() -> String:
+	if _tls_enabled and not _tls_ready and (
+		_phase == Phase.CONNECTING
+		or _phase == Phase.RECONNECT_CONNECTING
+		or _phase == Phase.REVOKE_CONNECTING
+	):
+		return "tls_handshake"
 	match _phase:
 		Phase.CONNECTING:
 			return "connecting"
