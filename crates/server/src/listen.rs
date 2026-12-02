@@ -59,6 +59,11 @@ mod tls_session;
 // Bounded journal rollback boundaries (D-040).
 mod rollback;
 
+// Deterministic rollback smoke shared by the binary and integration tests.
+mod rollback_smoke;
+
+pub use rollback_smoke::{run_rollback_smoke, RollbackSmokeReport};
+
 use rollback::{BoundaryRing, RollbackBoundary};
 
 use outbound::{drain, OutboundError, OutboundQueue};
