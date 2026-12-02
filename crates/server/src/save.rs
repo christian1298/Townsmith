@@ -107,15 +107,26 @@ impl PlacementEditSave {
             edits: self.edits.clone(),
         };
         log.validate_loaded().map_err(|error| error.to_string())?;
-        let mut previous = 0_u32;
-        for revision in &self.revisions {
-            if *revision == 0 || *revision > self.edit_revision || *revision < previous {
+        // Every accepted batch appends one revision per delta, so a persisted
+        // log always starts at 1 and never skips or goes backwards. There is
+        // no compaction, so a first revision above 1 is not a valid prefix.
+        for (index, revision) in self.revisions.iter().enumerate() {
+            if *revision == 0 || *revision > self.edit_revision {
                 return Err("placement edit revision sequence is invalid".to_string());
             }
-            if *revision != previous && *revision != previous.saturating_add(1) && previous != 0 {
+            if index == 0 {
+                if *revision != 1 {
+                    return Err("placement edit revisions must start at 1".to_string());
+                }
+                continue;
+            }
+            let previous = self.revisions[index - 1];
+            if *revision < previous {
                 return Err("placement edit revision sequence is invalid".to_string());
             }
-            previous = *revision;
+            if *revision != previous && *revision != previous.saturating_add(1) {
+                return Err("placement edit revision sequence is invalid".to_string());
+            }
         }
         if self.revisions.last().copied() != Some(self.edit_revision) {
             return Err("placement edit revisions do not end at edit_revision".to_string());
@@ -511,7 +522,15 @@ impl ServerWorld {
     /// must handshake again. The tick, paused flag, treasury, and roads resume
     /// exactly as saved.
     pub fn from_save_json(json: &str) -> Result<Self, SaveError> {
-        let save: ServerSave = serde_json::from_str(json)?;
+        let value: serde_json::Value = serde_json::from_str(json)?;
+        if let Some(raw) = value.get("placement_edits") {
+            if !raw.is_array() {
+                return Err(SaveError::InvalidPlacementEdits(
+                    "placement_edits must be an array".to_string(),
+                ));
+            }
+        }
+        let save: ServerSave = serde_json::from_value(value)?;
         save.validate()?;
         Ok(Self::restore(save))
     }
