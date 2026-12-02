@@ -325,3 +325,8 @@ Accept D-041 before the first non-loopback listener, account file, or token issu
 ### Account roles (2026-12-01)
 
 Each account file record may carry an optional lowercase `role` of `viewer`, `mayor`, or `admin`; omitted means `mayor`. Roles are operator data, never client input: an `auth_join` frame has no role field and an extra field is `command.invalid_fields`. Unknown, uppercase, padded, or non-string roles fail the whole load with `account.role_invalid`. `--accounts` prints `SERVER_ACCOUNTS accounts=N roles=viewer:a mayor:b admin:c status=ok` before bind; `--account-add` provisions the default `mayor` role.
+
+
+### Account verification and join (2026-12-02)
+
+With an account store enabled, `auth_join { account, credential }` verifies Argon2id with uniform `auth.invalid` for unknown accounts and bad passwords, maps the operator role to the client role, resolves or registers the stable player id from the display name, and issues a 24 h token. The reply is `auth_joined { account_id, player_id, session_token, expires_at }`; the client never supplies a role or player id. Without an account store the command remains `auth.required`. Rejections leave hello/player/role/online and the checksum untouched. Hello gating and resume rotation remain the next slice.

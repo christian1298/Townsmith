@@ -2029,12 +2029,7 @@ impl ServerWorld {
         // duplicate, resumable, or pre-hello command keeps its stable code.
         self.tick_vote();
         match command {
-            ClientCommand::AuthJoin { .. } => {
-                return reject_with(
-                    crate::auth::codes::AUTH_REQUIRED,
-                    "authentication is not wired into the authoritative session yet",
-                );
-            }
+            ClientCommand::AuthJoin { .. } => {}
             ClientCommand::Hello { .. } if self.hello => {
                 return reject_with(
                     crate::protocol::codes::HELLO_DUPLICATE,
@@ -2103,10 +2098,58 @@ impl ServerWorld {
 
         self.tick_vote();
         match command {
-            ClientCommand::AuthJoin { .. } => reject_with(
-                crate::auth::codes::AUTH_REQUIRED,
-                "authentication is not wired into the authoritative session yet",
-            ),
+            ClientCommand::AuthJoin {
+                account,
+                credential,
+            } => {
+                if self.hello {
+                    return reject_with(
+                        crate::protocol::codes::HELLO_DUPLICATE,
+                        "this session is already authenticated",
+                    );
+                }
+                let Some(auth) = self.auth.as_ref() else {
+                    return reject_with(
+                        crate::auth::codes::AUTH_REQUIRED,
+                        "this server has no account store",
+                    );
+                };
+                let record = match auth.verify(account, credential) {
+                    Ok(record) => record,
+                    Err(error) => return reject_with(error.code(), error.to_string()),
+                };
+                let role = ClientRole::from(record.role);
+                let player_id = match self.resolve_player_id(&record.display_name) {
+                    Ok(player_id) => player_id,
+                    Err(code) => {
+                        return reject_with(code, "account name cannot be assigned an identity")
+                    }
+                };
+                let issued = match self
+                    .auth
+                    .as_mut()
+                    .expect("auth checked above")
+                    .issue(record.account_id.clone())
+                {
+                    Ok(issued) => issued,
+                    Err(error) => return reject_with(error.code(), error.to_string()),
+                };
+                self.hello = true;
+                self.player = Some(record.display_name.clone());
+                self.player_id = Some(player_id);
+                self.role = role;
+                self.online.insert(record.display_name.clone());
+                self.closed = false;
+                self.resume_window = None;
+                self.last_seen_tick = self.tick;
+                self.refresh_checksum();
+                accepted(ServerMessage::AuthJoined {
+                    account_id: record.account_id.to_string(),
+                    player_id: player_id.get(),
+                    session_token: issued.token.to_wire(),
+                    expires_at: issued.claims.expires_at,
+                })
+            }
             ClientCommand::Hello {
                 protocol_version,
                 content_hash,
@@ -5383,6 +5426,50 @@ mod tests {
             }
             other => panic!("expected placement_edits, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn auth_join_verifies_and_binds_operator_role() {
+        let hash = crate::auth::accounts::hash_password("password123").expect("hash");
+        let json = format!(
+            r#"{{"format_version":1,"accounts":[{{"account_id":"local:0f8c8f6d1c2b4a1e","display_name":"alice","argon2id_hash":"{hash}","created_at":1700000000,"disabled":false,"role":"admin"}}]}}"#
+        );
+        let store = crate::auth::accounts::AccountStore::parse(&json).expect("store");
+        let mut world = ServerWorld::new(SEED);
+        world.enable_auth(store, 1_700_000_000);
+        match world.apply(&ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        }) {
+            ServerMessage::AuthJoined {
+                account_id,
+                player_id,
+                session_token,
+                expires_at,
+            } => {
+                assert_eq!(account_id, "local:0f8c8f6d1c2b4a1e");
+                assert!(player_id >= 1);
+                assert!(!session_token.is_empty());
+                assert_eq!(expires_at, 1_700_086_400);
+            }
+            other => panic!("expected auth_joined, got {other:?}"),
+        }
+        assert_eq!(world.role, ClientRole::Admin);
+        assert!(world.hello);
+
+        let mut world = ServerWorld::new(SEED);
+        world.enable_auth(
+            crate::auth::accounts::AccountStore::parse(&json).expect("store"),
+            1_700_000_000,
+        );
+        assert!(matches!(
+            world.apply(&ClientCommand::AuthJoin {
+                account: "alice".to_string(),
+                credential: "wrong".to_string(),
+            }),
+            ServerMessage::Reject { .. }
+        ));
+        assert!(!world.hello);
     }
 
     #[test]
