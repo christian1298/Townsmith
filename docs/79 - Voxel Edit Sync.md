@@ -89,7 +89,7 @@ The edit log is append-only for the life of the placement. Compaction (rewriting
 > - `checksum()` is FNV-1a over placement id, hash, `base_revision`, `edit_revision`, and the ordered delta log; `effective_voxel` applies deltas in order with the last accepted edit winning.
 > - Stable codes: `edit.empty_batch`, `edit.too_many`, `edit.stale_revision`, `edit.invalid_position`, `edit.invalid_material`, `edit.duplicate_position`, `edit.overflow`, plus `edit.invalid_hash` and `edit.invalid_revision` for load-time shape checks.
 > - `MAX_EDIT_LOG` (262,144 edits) is a storage guard for the pure model, not a wire limit. Registry membership, placement existence, hash equality, and structure checks stay with the future server layer (§4).
-> - Current coverage: 31 unit tests pin the happy path, stale **and** future revision rejection, exact batch/log cap boundaries, zero and maximum coordinates, the rejection-without-mutation matrix, order-sensitive checksum, construction-path checksum equality, apply-then-revert effective volume, clone/equality, and load shape. `validate_loaded` rejects a non-empty log whose revision is `0`. Q-119 (exact-revision optimistic concurrency) and Q-120 (300-tick lease, release on disconnect, Admin force-release, no silent reclaim) are answered; the server apply path and save store are wired, and the bridge call shipped on 2026-12-02; the Godot editor path remains.
+> - Current coverage: 31 unit tests pin the happy path, stale **and** future revision rejection, exact batch/log cap boundaries, zero and maximum coordinates, the rejection-without-mutation matrix, order-sensitive checksum, construction-path checksum equality, apply-then-revert effective volume, clone/equality, and load shape. `validate_loaded` rejects a non-empty log whose revision is `0`. Q-119 (exact-revision optimistic concurrency) and Q-120 (300-tick lease, release on disconnect, Admin force-release, no silent reclaim) are answered; the server apply path and save store are wired, and the bridge call shipped on 2026-12-02 and the editor panel now calls it; undo remains.
 
 
 ## 4. Wire contract (additive protocol v1; apply path and save store implemented)
@@ -265,7 +265,7 @@ All codes are stable API; messages are human-readable and not parsed.
 3. ✅ Land the protocol types and bounds (#586) and the placement-scoped lock apply path (#587).
 4. ✅ Persist the log per placement, including per-delta batch revisions, and cover the save matrix (#598/#602).
 5. ✅ Publish the per-building `placement_revision` in interest views (#599) and surface it in the 3D client (#603); an incremental delta cache remains.
-6. Remaining: the GDExtension bridge call and the editor UI (selection, undo) on top of the same revision rules.
+6. Remaining: the editor undo path (the selection/apply panel now calls the bridge).
 
 The feature is incomplete until it survives save/load, a second player, and a reconnect, per the Phase 6 definition of done.
 
@@ -287,4 +287,16 @@ The authoritative server now keeps a process-local `placement_edits` log per pla
 
 `TownsmithCore.edit_placement_voxels(placement_id: String, edits_json: String) -> String` exposes the D-038 batch to the single-player/developer bridge without a `townsmith-server` dependency. `placement_id` is decimal; `edits_json` is a JSON array of `{"pos":[x,y,z],"material":n}`. The call keeps a bridge-local `BTreeMap<u64, PlacedBlueprintEdit>` (process state, never serialized and never part of a checksum), applies the same pure-model `apply_batch` semantics as the server, and derives bounds as `ceil(bounds_m / 0.1)` clamped to `u16`. The expected revision is the log's own current revision because the bridge has no competing writer.
 
-Success returns `{"ok":true,"placement_id":<id>,"revision":<new>,"checksum":"<16 hex>","edit_count":<n>}`. Rejections return `{"ok":false,"error_code":"<code>","error":"<message>"}` with the shared protocol strings: `blueprint.edit_unknown`, `blueprint.edit_batch_empty`, `blueprint.edit_batch_too_large`, `blueprint.edit_out_of_bounds`, `blueprint.edit_material_unknown`, `blueprint.edit_duplicate_position`, `blueprint.revision_stale`, plus `invalid_json` for a malformed array or id and `content_read_only` for a D-034 read-only world. Logs are pruned by `world_clear_placements`, `world_remove_placement`, and a successful `world_load`, so a stale id can never alias a new placement. The Godot editor UI (selection, apply, undo) is the remaining D-038 client work.
+Success returns `{"ok":true,"placement_id":<id>,"revision":<new>,"checksum":"<16 hex>","edit_count":<n>}`. Rejections return `{"ok":false,"error_code":"<code>","error":"<message>"}` with the shared protocol strings: `blueprint.edit_unknown`, `blueprint.edit_batch_empty`, `blueprint.edit_batch_too_large`, `blueprint.edit_out_of_bounds`, `blueprint.edit_material_unknown`, `blueprint.edit_duplicate_position`, `blueprint.revision_stale`, plus `invalid_json` for a malformed array or id and `content_read_only` for a D-034 read-only world. Logs are pruned by `world_clear_placements`, `world_remove_placement`, and a successful `world_load`, so a stale id can never alias a new placement. The standalone editor panel now provides selection and apply; undo is the remaining D-038 client work.
+
+
+## In-engine voxel editor panel (2026-12-02)
+
+`godot/voxel_editor.tscn` (with `voxel_editor.gd`) is a standalone developer scene, outside the world scene and the dashboard. It owns one `TownsmithCore` instance and drives only `edit_placement_voxels`:
+
+- placement id and revision readout, with the placement bounds and hash read from `world_placements`;
+- material, metre-space X/Y/Z (0.1 m steps) and a 1–8 cube size, converted to local cell indices;
+- add/remove mode (remove sends `material: 0`) and one bounded batch per press (at most 512 edits, under the 1,024 cap);
+- every returned code shown verbatim, including `blueprint.edit_unknown`, `blueprint.edit_out_of_bounds`, `blueprint.edit_material_unknown`, `blueprint.edit_duplicate_position`, and `blueprint.revision_stale`.
+
+`--smoke` proves the call path deterministically: it rejects a missing placement with `blueprint.edit_unknown`, places a fixture house through `world_place_blueprint`, applies one 1-voxel add, asserts revision `0 -> 1` and `edit_count=1`, and prints exactly `VOXEL_EDITOR_SMOKE status=ok revision=1 code=ok`. `scripts/smoke_voxel_editor.sh` runs the scene twice headlessly, requires one marker per run, diffs the marker files, and prints `VOXEL_EDITOR_SMOKE status=ok runs=2 revision=1 code=ok`. The bridge log stays process-local: the panel never saves, renders, or connects to a server, and undo is not part of this slice.
