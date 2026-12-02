@@ -2408,7 +2408,7 @@ Accept before the first non-loopback listener, account file, token issuer, or ba
 - **Freeze only placements:** leaves settlements and the edit log unguarded.
 - **Allow unknown fields for forward compatibility:** hides typos and makes a future reader silently ignore data it should reject.
 
-**Open questions.** None; Q-129 records the freeze process if a question is opened later. See [[87 - Save Schema Freeze]].
+**Open questions.** None. See [[87 - Save Schema Freeze]].
 
 **Review trigger.** Accept before the Phase 6 exit gate. Revisit on the first request to remove or rename a v1 field, to save rollback/journal state, or to accept a future outer version.
 
