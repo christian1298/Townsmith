@@ -89,6 +89,10 @@ extends Node3D
 ## one pre-resume entry, which is merged and printed as
 ## `MP_CHAT_RECONNECT status=ok entries=1 last_seq=1 token_reused=true
 ## checksum=...` instead of `MP_CHAT`; the normal done marker still follows.
+## The catch-up merge itself is presented once: only entries above the client's
+## last-seen watermark are applied (duplicates are skipped, never re-added), the
+## badge is pushed to zero once, the status line shows `catchup=<n>`, and
+## `MP_CHAT_CATCHUP status=ok lines=<n> unread=<n>` is printed exactly once.
 ## The first message is never re-sent. It cannot be combined with
 ## `--chat-listen` (`chat_mode_conflict`) or `--chat-script`.
 ##
@@ -509,6 +513,12 @@ var _chat_script := DEFAULT_CHAT_SCRIPT
 var _chat_reconnect_text := DEFAULT_CHAT_RECONNECT_TEXT
 var _chat_reconnect_first_seq := 0
 var _chat_reconnect_token_reused := false
+## Catch-up watermark: the highest seq already merged by this client. The
+## resumed session drops its transcript, so the floor starts at 0 and the whole
+## retained log is applied once; a replayed reply would be skipped, not doubled.
+var _chat_catchup_floor := 0
+var _chat_catchup_merged := 0
+var _chat_catchup_reported := false
 var _chat_actions: Array = []
 var _chat_action_index := 0
 var _chat_awaiting := ""
@@ -1651,10 +1661,18 @@ func _refresh_chat_unread_hud() -> void:
 	_chat_unread_label.text = "Chat: %d new" % _chat_unread
 	_chat_unread_label.visible = _chat_unread > 0
 	_chat_unread_label.accessibility_name = "Chat unread"
+	var catchup_suffix := ""
+	if _chat_catchup_merged > 0:
+		catchup_suffix = (
+			" Reconnect catch-up merged %d messages." % _chat_catchup_merged
+		)
 	_chat_unread_label.accessibility_description = (
-		"%d unread chat messages." % _chat_unread
-		if _chat_unread > 0
-		else "No unread chat messages."
+		(
+			"%d unread chat messages." % _chat_unread
+			if _chat_unread > 0
+			else "No unread chat messages."
+		)
+		+ catchup_suffix
 	)
 	_chat_unread_label.accessibility_live = A11Y_LIVE_POLITE
 
@@ -1746,6 +1764,12 @@ func _start_chat_resume() -> void:
 		_fail("chat_reconnect_state")
 		return
 	_chat_panel.set_log([])
+	# The transcript is dropped, so the catch-up watermark restarts at 0: the
+	# next `chat_since` reply is the only source and every line is new. The
+	# presentation counters reset with it so the marker cannot print twice.
+	_chat_catchup_floor = 0
+	_chat_catchup_merged = 0
+	_chat_catchup_reported = false
 	_set_chat_unread(0)
 	if _peer != null:
 		_peer.disconnect_from_host()
@@ -1787,6 +1811,8 @@ func _on_chat_resume_welcome(message: Dictionary) -> void:
 ## The resumed session asks for the whole retained log (`after: 0`). On a fresh
 ## server the log holds exactly the one pre-resume line, so both the count and
 ## the seq are asserted here; a missing or repeated line fails before the marker.
+## The merge goes through the panel's catch-up path above the client's watermark,
+## so a replayed entry is skipped instead of appearing twice.
 func _on_chat_reconnect_log(message: Dictionary) -> void:
 	if _chat_awaiting != "log":
 		_fail("chat_log_in_%s" % _phase_name())
@@ -1796,16 +1822,19 @@ func _on_chat_reconnect_log(message: Dictionary) -> void:
 		_fail("chat_log_entries")
 		return
 	var entries: Array = entries_raw
-	if entries.size() != 1:
-		_fail("chat_reconnect_entries_%d" % entries.size())
+	if entries.is_empty():
+		_fail("chat_reconnect_entries_0")
 		return
-	var entry_raw: Variant = entries[0]
-	if typeof(entry_raw) != TYPE_DICTIONARY:
-		_fail("chat_reconnect_entry")
-		return
-	var entry: Dictionary = entry_raw
-	if int(entry.get("seq", 0)) != _chat_reconnect_first_seq:
-		_fail("chat_reconnect_seq_%d" % int(entry.get("seq", 0)))
+	var entry: Dictionary = {}
+	for raw in entries:
+		if (
+			typeof(raw) == TYPE_DICTIONARY
+			and int(raw.get("seq", 0)) == _chat_reconnect_first_seq
+		):
+			entry = raw
+			break
+	if entry.is_empty():
+		_fail("chat_reconnect_seq_missing")
 		return
 	if (
 		str(entry.get("player", "")) != _player_name
@@ -1813,18 +1842,49 @@ func _on_chat_reconnect_log(message: Dictionary) -> void:
 	):
 		_fail("chat_reconnect_entry_fields")
 		return
-	_chat_panel.apply_chat_log(message)
-	if str(_chat_panel.snapshot().get("error_code", "")) != "":
+	var merged: Dictionary = _chat_panel.apply_chat_catchup(entries, _chat_catchup_floor)
+	if (
+		not bool(merged.get("ok", false))
+		or int(merged.get("skipped", 0)) != 0
+		or str(_chat_panel.snapshot().get("error_code", "")) != ""
+	):
 		_fail("chat_reconnect_log_invalid")
 		return
+	var added := int(merged.get("added", 0))
+	if added != 1:
+		_fail("chat_reconnect_entries_%d" % added)
+		return
+	var catchup_snapshot: Dictionary = _chat_panel.snapshot()
+	if (
+		int(catchup_snapshot.get("line_count", 0)) != 1
+		or int(catchup_snapshot.get("last_seq", 0)) != _chat_reconnect_first_seq
+	):
+		_fail("chat_reconnect_merge_count")
+		return
+	_chat_catchup_floor = int(merged.get("last_seq", _chat_catchup_floor))
+	_chat_catchup_merged = added
 	_chat_awaiting = ""
+	# One badge push and one description refresh for the whole merge: the
+	# catch-up is presented once, then the transcript is at the server head.
 	_set_chat_unread(0)
+	_refresh_chat_unread_hud()
 	_refresh_hud()
-	_set_status("Chat catch-up merged; disconnecting.")
+	_print_chat_catchup(added, _chat_unread)
+	# `catchup=<n>` appears in the status line for this one update; the next
+	# status (the disconnect acknowledgement) replaces it.
+	_set_status("Chat catch-up merged; disconnecting. catchup=%d" % added)
 	if not _send({"type": "disconnect"}):
 		return
 	_phase = Phase.DISCONNECT_SENT
 	_arm_deadline(_timeout_ms)
+
+## One line per reconnect, after the merge: retained lines applied and the badge
+## afterwards. Guarded so a re-entered handler cannot print it twice.
+func _print_chat_catchup(lines: int, unread: int) -> void:
+	if _chat_catchup_reported:
+		return
+	_chat_catchup_reported = true
+	print("MP_CHAT_CATCHUP status=ok lines=%d unread=%d" % [lines, unread])
 
 ## Deterministic 16-hex digest over the caught-up transcript, same line format
 ## as `MP_CHAT`. `token_reused` is only true after the resumed welcome matched
