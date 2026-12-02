@@ -37,18 +37,19 @@ use core_city::{
     CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier, ConstructionSite,
     ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap,
     DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, Home, Household, IndustryKind, IndustryStore,
-    InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    Placement, PlacementError, PlacementRequest, PlacementStore, PolicyPlacementDenial,
-    PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError, RoadGraph, RoadRequest,
-    RoadSegment, RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceStore,
-    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
-    SettlementTaxSite, TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer,
-    UtilityKind, UtilityReport, UtilityStore, Workplace, Zone, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M,
-    MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
-    MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, Home, Household, IndustryKind,
+    IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore,
+    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
+    NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
+    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
+    RoadError, RoadGraph, RoadRequest, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
+    ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError,
+    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
+    Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
+    VoxelEdit, VoxelEditError, Workplace, Zone, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -941,6 +942,9 @@ struct TownsmithCore {
     terrain: Mutex<Option<TerrainBridge>>,
     editor: Mutex<Option<EditorState>>,
     world: Mutex<Option<PlacementStore>>,
+    /// Bridge-local D-038 voxel-edit logs keyed by placement id. Developer-only
+    /// process state: never serialized into a save and not part of a checksum.
+    voxel_edits: Mutex<BTreeMap<u64, PlacedBlueprintEdit>>,
     /// Content hash → library package path resolved during the last portable
     /// load. Bridge-only: never serialized and not part of any checksum.
     resolved_blueprint_paths: Mutex<ResolvedBlueprintPaths>,
@@ -976,6 +980,7 @@ impl Default for TownsmithCore {
             terrain: Mutex::new(None),
             editor: Mutex::new(None),
             world: Mutex::new(None),
+            voxel_edits: Mutex::new(BTreeMap::new()),
             resolved_blueprint_paths: Mutex::new(ResolvedBlueprintPaths::default()),
             construction: Mutex::new(ConstructionStore::default()),
             roads: Mutex::new(None),
@@ -3142,6 +3147,38 @@ impl TownsmithCore {
         }
     }
 
+    /// Apply one D-038 voxel-edit batch to a placement (developer path).
+    ///
+    /// `placement_id` is decimal; `edits_json` is a JSON array of
+    /// `{"pos":[x,y,z],"material":n}`. Returns result JSON with `ok`, the new
+    /// `revision`, a 16-hex log `checksum`, and `edit_count`, or `ok=false`
+    /// with a stable `error_code`. Never panics on bad input.
+    #[func]
+    fn edit_placement_voxels(&self, placement_id: String, edits_json: String) -> String {
+        if *self
+            .world_content_read_only
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+        {
+            return placement_edit_json_error(
+                "content_read_only",
+                "this world was opened without its required content pack",
+            );
+        }
+        let Ok(placement_id) = placement_id.parse::<u64>() else {
+            return placement_edit_json_error("invalid_json", "placement_id must be a decimal u64");
+        };
+        let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return placement_edit_json_error(BLUEPRINT_EDIT_UNKNOWN, "no placement store");
+        };
+        let mut logs = self
+            .voxel_edits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        apply_placement_voxel_edits(store, &mut logs, placement_id, &edits_json)
+    }
+
     /// Remove every placement. The seed and an empty store stay open.
     #[func]
     fn world_clear_placements(&self) -> bool {
@@ -3149,6 +3186,10 @@ impl TownsmithCore {
         if let Some(store) = guard.as_mut() {
             store.clear();
         }
+        self.voxel_edits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         self.resolved_blueprint_paths
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -3197,6 +3238,10 @@ impl TownsmithCore {
         let mut guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
         let removed = guard.as_mut().is_some_and(|store| store.remove(id));
         if removed {
+            self.voxel_edits
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&id);
             self.construction
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -7732,6 +7777,22 @@ impl TownsmithCore {
         *lots_guard = lots;
         *settlements_guard = settlements;
         *guard = Some(store);
+        {
+            let live: BTreeSet<u64> = guard
+                .as_ref()
+                .map(|store| {
+                    store
+                        .placements
+                        .iter()
+                        .map(|placement| placement.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.voxel_edits
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|id, _| live.contains(id));
+        }
         // Plain `world_load` installs an empty map; a portable load installs
         // the fallback entries collected above. The map changes only after
         // every store and package check has passed.
@@ -9624,6 +9685,94 @@ fn road_to_dictionary(road: &RoadSegment) -> VarDictionary {
     );
     result.set("runs_along_x", road.runs_along_x());
     result
+}
+
+// Stable D-038 codes mirrored from `townsmith_server::protocol::codes`. The
+// bridge does not depend on `townsmith-server`; these strings are the shared
+// wire contract and must stay byte-identical.
+const BLUEPRINT_EDIT_UNKNOWN: &str = "blueprint.edit_unknown";
+const BLUEPRINT_EDIT_BATCH_EMPTY: &str = "blueprint.edit_batch_empty";
+const BLUEPRINT_EDIT_BATCH_TOO_LARGE: &str = "blueprint.edit_batch_too_large";
+const BLUEPRINT_EDIT_OUT_OF_BOUNDS: &str = "blueprint.edit_out_of_bounds";
+const BLUEPRINT_EDIT_MATERIAL_UNKNOWN: &str = "blueprint.edit_material_unknown";
+const BLUEPRINT_EDIT_DUPLICATE_POSITION: &str = "blueprint.edit_duplicate_position";
+const BLUEPRINT_REVISION_STALE: &str = "blueprint.revision_stale";
+
+/// Cell bounds for a placement volume, matching the server's
+/// `ceil(bounds_m / 0.1)` rule and clamping into `u16`.
+fn placement_edit_bounds(bounds_m: [f32; 3]) -> [u16; 3] {
+    bounds_m.map(|value| {
+        let cells = (value.max(0.0) / 0.1).ceil();
+        cells.clamp(1.0, f32::from(u16::MAX)) as u16
+    })
+}
+
+/// Map a pure-model batch error to the protocol code the server returns.
+fn placement_edit_error_code(error: &EditBatchError) -> &'static str {
+    match error {
+        EditBatchError::EmptyBatch => BLUEPRINT_EDIT_BATCH_EMPTY,
+        EditBatchError::TooManyEdits { .. } => BLUEPRINT_EDIT_BATCH_TOO_LARGE,
+        EditBatchError::StaleRevision { .. } => BLUEPRINT_REVISION_STALE,
+        EditBatchError::DuplicatePosition { .. } => BLUEPRINT_EDIT_DUPLICATE_POSITION,
+        EditBatchError::Overflow { .. } => BLUEPRINT_EDIT_BATCH_TOO_LARGE,
+        EditBatchError::InvalidEdit(error) => match error {
+            VoxelEditError::InvalidPosition { .. } => BLUEPRINT_EDIT_OUT_OF_BOUNDS,
+            VoxelEditError::InvalidMaterial { .. } => BLUEPRINT_EDIT_MATERIAL_UNKNOWN,
+        },
+        EditBatchError::InvalidBlueprintHash | EditBatchError::RevisionMismatch { .. } => {
+            BLUEPRINT_REVISION_STALE
+        }
+    }
+}
+
+fn placement_edit_json_error(code: &str, message: &str) -> String {
+    serde_json::json!({"ok": false, "error_code": code, "error": message}).to_string()
+}
+
+/// Apply one JSON batch to a placement log and return the result JSON.
+///
+/// Unknown placements, malformed JSON, and every pure-model rejection leave
+/// the log untouched. `expected_revision` is the log's own current revision:
+/// the bridge is the single-player/developer path and has no competing writer.
+fn apply_placement_voxel_edits(
+    store: &PlacementStore,
+    logs: &mut BTreeMap<u64, PlacedBlueprintEdit>,
+    placement_id: u64,
+    edits_json: &str,
+) -> String {
+    let Some(placement) = store
+        .placements
+        .iter()
+        .find(|placement| placement.id == placement_id)
+    else {
+        return placement_edit_json_error(BLUEPRINT_EDIT_UNKNOWN, "unknown placement");
+    };
+    let edits: Vec<VoxelEdit> = match serde_json::from_str(edits_json) {
+        Ok(edits) => edits,
+        Err(error) => {
+            return placement_edit_json_error("invalid_json", &format!("edits: {error}"));
+        }
+    };
+    let record = logs.entry(placement_id).or_insert_with(|| {
+        PlacedBlueprintEdit::new(placement_id, placement.blueprint_hash.clone(), 0)
+    });
+    if record.blueprint_hash != placement.blueprint_hash {
+        record.blueprint_hash = placement.blueprint_hash.clone();
+        record.edit_revision = 0;
+        record.edits.clear();
+    }
+    let bounds = placement_edit_bounds(placement.bounds_m);
+    if let Err(error) = record.apply_batch(record.edit_revision, &edits, bounds) {
+        return placement_edit_json_error(placement_edit_error_code(&error), &error.to_string());
+    }
+    serde_json::json!({
+        "ok": true,
+        "placement_id": placement_id,
+        "revision": record.edit_revision,
+        "checksum": format!("{:016x}", record.checksum()),
+        "edit_count": record.delta_count(),
+    })
+    .to_string()
 }
 
 fn placement_simple_error(code: &str, message: impl Into<String>) -> VarDictionary {
@@ -18165,6 +18314,101 @@ mod tests {
             structure: None,
         };
         store.place(&request, |_, _| 40).expect("placement")
+    }
+
+    fn edit_result(result: &str) -> serde_json::Value {
+        serde_json::from_str(result).expect("result json")
+    }
+
+    #[test]
+    fn placement_voxel_edits_bump_revision_and_count() {
+        let mut store = PlacementStore::new(7);
+        let placement = place_world_house(
+            &mut store,
+            Path::new("/tmp/house.tsbp"),
+            "blake3:test",
+            "house",
+            "House",
+            0.0,
+        );
+        let mut logs = BTreeMap::new();
+        let result = apply_placement_voxel_edits(
+            &store,
+            &mut logs,
+            placement.id,
+            r#"[{"pos":[1,1,1],"material":1},{"pos":[2,1,1],"material":2}]"#,
+        );
+        let value = edit_result(&result);
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["revision"], 1);
+        assert_eq!(value["edit_count"], 2);
+        assert_eq!(value["checksum"].as_str().map(str::len), Some(16));
+        assert_eq!(
+            logs.get(&placement.id)
+                .map(PlacedBlueprintEdit::delta_count),
+            Some(2)
+        );
+
+        let second = apply_placement_voxel_edits(
+            &store,
+            &mut logs,
+            placement.id,
+            r#"[{"pos":[3,1,1],"material":1}]"#,
+        );
+        assert_eq!(edit_result(&second)["revision"], 2);
+    }
+
+    #[test]
+    fn placement_voxel_edits_reject_bad_batches() {
+        let mut store = PlacementStore::new(7);
+        let placement = place_world_house(
+            &mut store,
+            Path::new("/tmp/house.tsbp"),
+            "blake3:test",
+            "house",
+            "House",
+            0.0,
+        );
+        let mut logs = BTreeMap::new();
+        let unknown = apply_placement_voxel_edits(&store, &mut logs, 999, "[]");
+        assert_eq!(edit_result(&unknown)["error_code"], BLUEPRINT_EDIT_UNKNOWN);
+
+        let malformed = apply_placement_voxel_edits(&store, &mut logs, placement.id, "{");
+        assert_eq!(edit_result(&malformed)["error_code"], "invalid_json");
+
+        let empty = apply_placement_voxel_edits(&store, &mut logs, placement.id, "[]");
+        assert_eq!(
+            edit_result(&empty)["error_code"],
+            BLUEPRINT_EDIT_BATCH_EMPTY
+        );
+
+        let too_many: Vec<String> = (0..=core_city::MAX_EDITS_PER_BATCH)
+            .map(|_| r#"{"pos":[0,0,0],"material":1}"#.to_string())
+            .collect();
+        let too_many = apply_placement_voxel_edits(
+            &store,
+            &mut logs,
+            placement.id,
+            &format!("[{}]", too_many.join(",")),
+        );
+        assert_eq!(
+            edit_result(&too_many)["error_code"],
+            BLUEPRINT_EDIT_BATCH_TOO_LARGE
+        );
+
+        let out_of_bounds = apply_placement_voxel_edits(
+            &store,
+            &mut logs,
+            placement.id,
+            r#"[{"pos":[40,0,0],"material":1}]"#,
+        );
+        assert_eq!(
+            edit_result(&out_of_bounds)["error_code"],
+            BLUEPRINT_EDIT_OUT_OF_BOUNDS
+        );
+        assert!(logs
+            .get(&placement.id)
+            .is_none_or(PlacedBlueprintEdit::is_empty));
     }
 
     #[test]
