@@ -2,7 +2,7 @@
 title: Content Registry Modes
 project: Townsmith
 status: accepted
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - modding
@@ -289,3 +289,19 @@ Accept before the first non-loopback server with a non-base registry, before a r
 ## Selected manifest installed (2026-11-30)
 
 `ServerWorld` now keeps the selected `ContentRegistryManifest` as process configuration, filtered to the active content IDs; it is not saved or checksummed. Placement now resolves dependencies through the selected registry with kind matching (mod vs resource pack); without a registry the legacy kind-agnostic check is unchanged.
+
+## Policy status (2026-12-02)
+
+This section closes out Q-127 against implemented behavior. It adds no new rules to §1–§12.
+
+- **Namespaced IDs are mandatory for non-base packs.** A pack manifest ID is either `namespace` or `namespace:pack` (`^[a-z0-9_]+(:[a-z0-9_]+)?$`), and every content ID in the pack must use the manifest's namespace (the part before the first `:`). `crates/core_city/src/manifest.rs` (`ModManifest::namespace`, `validate_id`) and `crates/core_city/src/pack.rs` (`ContentPack::from_json`, base-collision checks) enforce this.
+- **`base` is implicit and unprefixed in the registry.** It is never listed as an entry, is always selected, and satisfies either dependency kind. Listing `base` as an ID or namespace is rejected with `content.invalid_registry` (`rejects_explicit_base`). Base's own content IDs keep their `base:` prefix; no non-base pack may claim the `base` namespace.
+- **Duplicate IDs and duplicate namespaces are rejected across kinds.** `ContentRegistryManifest::validate` in `crates/core_city/src/content_registry.rs` rejects a same-kind duplicate as `content.invalid_registry` (`rejects_duplicate_id`, `rejects_duplicate_namespace`) and a cross-kind claim as `content.kind_mismatch` (`rejects_cross_kind_id_or_namespace_claim`, `select_rejects_cross_kind_namespace_ambiguity`). The same rules are pinned at server level by `active_content_registry_rejects_duplicates_kinds_and_bad_version_without_mutation`.
+- **The registry is validated before the listener binds.** `crates/server/src/main.rs` applies `--content-registry` after any save load and before `--listen`, printing `SERVER_CONTENT_REGISTRY status=error` and exiting 2 on failure; `--check-content-registry` runs the same plan without binding. `crates/server/tests/content_registry_startup.rs` and `content_registry_consistency.rs` pin the startup matrix and failure-code parity.
+- **The registry is process-local.** It is not written to the save, not part of `ServerWorld::checksum`, and does not change outer save v1/v2. `active_content_registry_is_process_only` asserts an unchanged world checksum, no new save field, and a reloaded world with no registry. See [[42 - World Placement Bridge]].
+- **The D-034 envelope carries pack identity, not registry identity.** A content-bound save records only `content { pack_id, pack_checksum, registry_checksum }` for the one live pack; the server registry and its checksum stay deployment configuration outside the save. See [[06 - Modding and Resource Packs]] and [[42 - World Placement Bridge]] §3.1.
+- **Multi-pack merging is explicitly out of scope for v1.** One D-034 content pack plus an explicit registry of additional mods/packs is the only supported shape (Q-127 Option A). Overlapping namespaces are rejected rather than merged; ordered multi-pack identity needs a new ADR.
+
+Implemented public error codes in `ContentRegistryError::code()` are exactly `content.invalid_registry`, `content.unsupported_registry_version`, `content.unknown_id`, and `content.kind_mismatch`. The server additionally emits `content.registry_io` and `content.registry_required`. `content.pin_mismatch` and `content.cli_conflict` remain design-listed in D-042 and §6 with no code path in the current tree.
+
+Verification: `TMPDIR=/media/Y/tmp cargo test -q -p core_city content_registry` → **67 passed, 0 failed** (2026-12-02).

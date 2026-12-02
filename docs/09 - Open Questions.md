@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - questions
@@ -328,6 +328,8 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 **Current assumption:** v1 keeps one D-034 content pack and an explicit registry of additional mods/packs; duplicate IDs/namespaces across entries are rejected.
 **Recommendation:** keep the one-pack rule until a real mixed-server use case appears; then write a new ADR for ordered multi-pack identity rather than loosening D-034 silently.
 **Status:** Answered (2026-11-30) — Option A.
+
+**Close-out (2026-12-02):** Option A is implemented. `crates/core_city/src/content_registry.rs` keeps `base` implicit, rejects duplicate IDs (`rejects_duplicate_id`) and duplicate namespaces (`rejects_duplicate_namespace`) as `content.invalid_registry`, and rejects cross-kind claims (`rejects_cross_kind_id_or_namespace_claim`) as `content.kind_mismatch`. The registry stays process-local (`active_content_registry_is_process_only`) and the D-034 envelope remains the only save identity; multi-pack merging stays out of scope for v1. `TMPDIR=/media/Y/tmp cargo test -q -p core_city content_registry` → 67 passed, 0 failed. See [[84 - Content Registry Modes]] §"Policy status (2026-12-02)".
 
 ### Q-128 — Registry distribution and trust
 
