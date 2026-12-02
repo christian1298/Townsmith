@@ -2,7 +2,7 @@
 title: Save Load Stress
 project: Townsmith
 status: active
-updated: 2026-11-27
+updated: 2026-12-02
 tags:
   - townsmith
   - testing
@@ -216,4 +216,53 @@ The full-world 1M save/load harness is `cargo run --release -p townsmith-bench -
 
 ## 7.3 Placement edit persistence
 
-A non-empty placement edit log is written as `placement_edits` with `format_version`, placement id/hash, base/edit revisions, a `revisions` array parallel to `edits`, and the core voxel deltas. Load validates the version, placement existence/hash, revision/delta length, core log shape, and the monotonic revision sequence before restoring any world; a failure is `save.invalid_placement_edits`. An empty log is omitted, so legacy saves stay byte-identical.
+A non-empty placement edit log is written as `placement_edits` with
+`format_version`, placement id/hash, base/edit revisions, a `revisions` array
+parallel to `edits`, and the core voxel deltas. Load validates the version,
+placement existence/hash, revision/delta length, core log shape, and the
+monotonic revision sequence before restoring any world; a failure is
+`save.invalid_placement_edits`. An empty log is omitted, so legacy saves stay
+byte-identical.
+
+`crates/server/tests/placement_edit_matrix.rs` pins the matrix through the
+public `ServerWorld` API with the fixed `LOOPBACK_SEED` and process-unique
+temporary directories (no wall-clock reads):
+
+| Case | Document | Result |
+|---|---|---|
+| Legacy | `placement_edits` key absent | Loads and re-saves byte-identically; no `.tmp`/`.bak`. |
+| Absent log | omitted | Omitted on save; `world.checksum()` unchanged. |
+| Empty log | `"placement_edits": []` | Omitted on save; `world.checksum()` unchanged. |
+| Round-trip | revisions `[1, 1, 2, 3]` from three batches | Re-save byte-identical; pages for `after_revision` 0/1/2/3 match before and after reload. |
+| Non-array | object/string instead of `[]` | `save.invalid_placement_edits` (`placement_edits must be an array`) before record validation. |
+| Duplicate id | two records with one placement id | `save.invalid_placement_edits`. |
+| Record version | `format_version` 0 or 2 | `save.invalid_placement_edits`. |
+| Unknown placement | id not in the placement store | `save.invalid_placement_edits`. |
+| Hash mismatch | record hash differs from the placement | `save.invalid_placement_edits`. |
+| Length mismatch | `revisions.len() != edits.len()` | `save.invalid_placement_edits`. |
+| Start rule | first revision is 2 | `save.invalid_placement_edits` (`must start at 1`). |
+| Gap | revisions `[1, 1, 3, 3]` | `save.invalid_placement_edits`. |
+| Backwards | revisions `[1, 2, 1, 3]` | `save.invalid_placement_edits`. |
+| Last revision | last revision != `edit_revision` | `save.invalid_placement_edits`. |
+| Future outer version | outer `format_version` 2 or 99 with a valid v1 `.bak` | `save.unsupported_version`; no downgrade; primary and backup untouched; no `.tmp`. |
+
+Two rules are easy to miss:
+
+- **Revisions start at 1.** Every accepted batch appends one revision per
+  delta, there is no compaction, and a first revision above 1 cannot be a valid
+  prefix. The sequence may repeat a revision (a multi-delta batch), but each
+  next value must equal the previous or the previous + 1, and the last value
+  must equal `edit_revision`.
+- **`placement_edits` must be an array.** `from_save_json` checks the JSON
+  shape before deserializing, so an object or scalar reports
+  `save.invalid_placement_edits` rather than a generic `save.invalid_json`.
+
+At the file boundary, `load_from` on a malformed primary with no backup keeps
+the established wrapper: it returns `save.corrupt` and the inner reason
+contains `invalid saved placement edits` (the primary failure). The primary
+file is left untouched and no `.tmp`/`.bak` is created.
+
+The edit log stays **excluded from `world.checksum()`**: removing
+`placement_edits` from the same document (same tick and placements) loads to
+the same checksum, and repeated load/save cycles keep both bytes and checksum
+stable.
