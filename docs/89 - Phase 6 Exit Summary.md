@@ -13,7 +13,7 @@ tags:
 # 89 — Phase 6 Exit Summary
 
 > [!abstract] What this note is
-> Phase 6 — Multiplayer is **implementation-complete** at master `75c7f44` (2026-12-02). This note records what shipped by area with PR numbers, the commands and markers that verify it, the final gate result, the external evidence still required, and the gaps accepted for the exit. It does not replace the dependency order in [[80 - Phase 6 Remaining Work]] or the ADRs in [[10 - Decisions]].
+> Phase 6 — Multiplayer is **implementation-complete** at master `bf2b39d` (2026-12-02). This note records what shipped by area with PR numbers, the commands and markers that verify it, the final gate result, the external evidence still required, and the gaps accepted for the exit. It does not replace the dependency order in [[80 - Phase 6 Remaining Work]] or the ADRs in [[10 - Decisions]].
 
 Related: [[05 - Multiplayer]], [[10 - Decisions]], [[79 - Voxel Edit Sync]], [[80 - Phase 6 Remaining Work]], [[82 - Journal and Rollback]], [[83 - Remote Transport and Authentication]], [[87 - Save Schema Freeze]], [[88 - Developer TLS Certificates]], [[90 - Network Jitter Benchmarks]].
 
@@ -23,9 +23,10 @@ Related: [[05 - Multiplayer]], [[10 - Decisions]], [[79 - Voxel Edit Sync]], [[8
 |---|---|
 | Implementation | **Complete.** All implementation slices in [[80 - Phase 6 Remaining Work]] §2 are Done except the D-041 ban/logout/kick remainder; the exit-scenario slice is external by design. |
 | Automated verification | **Green.** Full gate exit 0, **2173 tests** in **77 test binaries**, plus the CI rollback and dev-TLS smokes. |
-| Frozen at | Master `75c7f44`, 2026-12-02. |
+| Frozen at | Master `bf2b39d`, 2026-12-02. |
 | External evidence | **Outstanding.** Q-101 playtest, one-hour four-player session, real WAN hardware, 1M/RTX 3060 render gate. |
-| Accepted gaps | Voxel undo is add-only; auth bans/logout/kick are not implemented; the combined TLS+auth client is being added separately. See §6. |
+| Developer panels | The voxel editor has an accessibility contract (#628, `VOXEL_EDITOR_A11Y checks=24`) but keeps English labels; it is a developer scene, not player-facing UI, so D-022's key-based rule applies to the player panels. |
+| Accepted gaps | Voxel undo is add-only; auth bans/logout/kick are not implemented; the combined TLS+auth client shipped in #629; the voxel editor panel remains a developer scene with English labels. See §6. |
 
 Phase 6 is exited on **implementation completeness and automated verification**, not on the four external evidence items. This is deliberate: none of them is an agent task, and treating them as code gaps would hide the real state. The gate that is green is the Rust/static gate; the Godot client smokes are deterministic but have not been re-run as part of the recorded gate log.
 
@@ -34,8 +35,8 @@ Phase 6 is exited on **implementation completeness and automated verification**,
 ### 2.1 Auth and TLS (D-041)
 
 - Account store, roles, `auth_join`, hello gating, and 24 h rotating/revocable session tokens: #568 (modules), #572 (`--accounts` check and `--account-add`), #593 (auth frames), #594 (operator roles), #600 (join + token resume), with the authenticated client probe #605 and four-player account roles #606.
-- TLS: rustls foundation #585, listener and `SERVER_TLS` #596, developer certificate tooling #614, pinned-CA client probe #615, and the 3D world view over TLS #622. See [[83 - Remote Transport and Authentication]] and [[88 - Developer TLS Certificates]].
-- **Not in this slice:** bans (`auth.banned`), logout/kick, and a listener-level TLS matrix. The combined TLS+auth client is being added separately; it adds no v1 frame.
+- TLS: rustls foundation #585, listener and `SERVER_TLS` #596, developer certificate tooling #614, pinned-CA client probe #615, the 3D world view over TLS #622, and the authenticated client over TLS #629 (`MP_CLIENT_TLS_AUTH`). See [[83 - Remote Transport and Authentication]] and [[88 - Developer TLS Certificates]].
+- **Not in this slice:** bans (`auth.banned`), logout/kick, and a listener-level TLS matrix. The combined TLS+auth client shipped in #629 (`MP_CLIENT_TLS_AUTH`), adding no v1 frame.
 
 ### 2.2 Voxel edits, persistence, bridge, and editor (D-038)
 
@@ -103,7 +104,7 @@ The Godot rows are deterministic and run twice where noted, but they are not par
 
 | Field | Value |
 |---|---|
-| Commit | `75c7f44` (`feat(client): add voxel editor undo (#627)`) |
+| Commit | gate at `75c7f44`; master `bf2b39d` adds docs #630 and Godot-only smokes #628/#629 |
 | Date | 2026-12-02 |
 | Command | `TMPDIR=/var/tmp ./scripts/check.sh` |
 | Result | `GATE_EXIT=0` |
