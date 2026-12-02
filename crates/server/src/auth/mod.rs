@@ -43,6 +43,147 @@ pub mod token;
 
 use std::fmt;
 
+use accounts::{AccountId, AccountRecord, AccountStore};
+use token::{IssuedToken, ServerId, SessionToken, SessionTokens};
+
+/// Process-only authentication state attached to one [`crate::world::ServerWorld`].
+///
+/// It bundles the operator account store, the server-issued token authority,
+/// and the injected wall clock the executor uses for token expiry. It is
+/// **not** save data: it is never serialized, never part of the world
+/// checksum, and a loaded world starts with [`None`].
+///
+/// The world holds this behind an `Option`; `None` is the unchanged loopback
+/// and debug path where `hello` is open and `auth_join` is rejected with
+/// [`codes::AUTH_REQUIRED`]. `Some` enables the D-041 handshake: plain `hello`
+/// is rejected, `auth_join` verifies a password and issues a token, and
+/// `resume` rotates that token.
+#[derive(Debug, Clone)]
+pub struct AuthState {
+    accounts: AccountStore,
+    tokens: SessionTokens,
+    /// Injected server clock, seconds since the Unix epoch. The listener
+    /// refreshes it once per decoded frame; tests set it directly.
+    now_secs: u64,
+}
+
+impl AuthState {
+    /// Build the state for one server instance.
+    ///
+    /// `server_id` must be stable for the lifetime of the process: a token
+    /// minted under one id is rejected by another.
+    #[must_use]
+    pub fn new(accounts: AccountStore, server_id: ServerId, now_secs: u64) -> Self {
+        Self {
+            accounts,
+            tokens: SessionTokens::new(server_id),
+            now_secs,
+        }
+    }
+
+    /// The operator account store.
+    #[must_use]
+    pub fn accounts(&self) -> &AccountStore {
+        &self.accounts
+    }
+
+    /// The server-issued token authority.
+    #[must_use]
+    pub fn tokens(&self) -> &SessionTokens {
+        &self.tokens
+    }
+
+    /// Mutable access to the token authority.
+    pub fn tokens_mut(&mut self) -> &mut SessionTokens {
+        &mut self.tokens
+    }
+
+    /// Current injected server clock.
+    #[must_use]
+    pub const fn now_secs(&self) -> u64 {
+        self.now_secs
+    }
+
+    /// Advance or reset the injected server clock.
+    pub fn set_now_secs(&mut self, now_secs: u64) {
+        self.now_secs = now_secs;
+    }
+
+    /// Resolve the `auth_join` account field to an account id.
+    ///
+    /// A namespaced account id (`local:…`) is accepted first, then a display
+    /// name (case-insensitively) because the local file guarantees unique
+    /// labels. A display name is a label, not identity: the returned id always
+    /// comes from the operator file.
+    #[must_use]
+    pub fn account_id_for(&self, account: &str) -> Option<AccountId> {
+        if let Ok(id) = AccountId::parse(account) {
+            if self.accounts.get(&id).is_some() {
+                return Some(id);
+            }
+        }
+        self.accounts
+            .account_for_display_name(account)
+            .map(|record| record.account_id.clone())
+    }
+
+    /// Verify a password uniformly.
+    ///
+    /// An unknown account and a wrong password return the same
+    /// [`codes::AUTH_INVALID`] error after equivalent Argon2id work. The
+    /// caller must never branch on which one failed.
+    pub fn verify(&self, account: &str, credential: &str) -> Result<AccountRecord, AuthError> {
+        match self.account_id_for(account) {
+            Some(account_id) => self.accounts.verify(&account_id, credential).cloned(),
+            None => {
+                // Spend the same verification work as a real account so the
+                // unknown-account path is not a timing oracle.
+                let _ = self.accounts.verify(&dummy_account_id(), credential);
+                Err(AuthError::invalid("invalid account or password"))
+            }
+        }
+    }
+
+    /// The operator record for an authenticated account, if it still exists.
+    #[must_use]
+    pub fn record_for(&self, account_id: &AccountId) -> Option<&AccountRecord> {
+        self.accounts.get(account_id)
+    }
+
+    /// Issue the first token of a new family for `account_id`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`codes::TOKEN_TTL_INVALID`] if the expiry overflows the
+    /// clock or [`codes::RNG_UNAVAILABLE`] if the CSPRNG fails.
+    pub fn issue(&mut self, account_id: AccountId) -> Result<IssuedToken, AuthError> {
+        let now = self.now_secs;
+        self.tokens.issue(account_id, None, now)
+    }
+
+    /// Rotate a presented resume token, using the injected clock.
+    ///
+    /// A stale generation revokes the family inside the authority and fails
+    /// with [`codes::RESUME_REVOKED`]; every other rejection leaves the
+    /// authority untouched.
+    pub fn rotate(&mut self, token: &SessionToken) -> Result<IssuedToken, AuthError> {
+        let now = self.now_secs;
+        self.tokens.rotate(token, None, now)
+    }
+
+    /// Validate a presented resume token without rotating it.
+    pub fn authenticate(&mut self, token: &SessionToken) -> Result<token::TokenClaims, AuthError> {
+        let now = self.now_secs;
+        self.tokens.authenticate(token, None, now)
+    }
+}
+
+/// A syntactically valid account id used only to spend dummy verification work.
+fn dummy_account_id() -> AccountId {
+    AccountId::parse("local:00000000000000000000000000000000")
+        .expect("built-in dummy account id is valid")
+}
+
 /// Stable authentication and account error codes.
 ///
 /// These strings are the wire/API contract from

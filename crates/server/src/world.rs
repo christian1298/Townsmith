@@ -52,7 +52,9 @@ use core_city::structure_age_error;
 use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
 use core_voxel::coords::VOXEL_SIZE_M;
 
-use crate::auth::accounts::AccountRole;
+use crate::auth::accounts::{AccountId, AccountRole, AccountStore};
+use crate::auth::token::{ServerId, SessionFamily, SessionToken};
+use crate::auth::AuthState;
 use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
@@ -883,6 +885,8 @@ pub struct ServerWorld {
     chat_seq: u64,
     /// Players currently online in this process.
     online: BTreeSet<String>,
+    /// Optional authenticated-join state (D-041). Process config, not saved.
+    pub auth: Option<AuthState>,
     /// Hello player name for the session.
     player: Option<String>,
     /// Stable player identity for the session, if one has been assigned.
@@ -979,6 +983,7 @@ impl ServerWorld {
             chat: VecDeque::with_capacity(CHAT_LOG_CAPACITY),
             chat_seq: 0,
             online: BTreeSet::new(),
+            auth: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1264,6 +1269,7 @@ impl ServerWorld {
             chat: VecDeque::with_capacity(CHAT_LOG_CAPACITY),
             chat_seq: 0,
             online: BTreeSet::new(),
+            auth: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1889,6 +1895,27 @@ impl ServerWorld {
             hash = fnv_update(hash, &settlements.checksum().to_le_bytes());
         }
         hash
+    }
+
+    /// Enable the D-041 authenticated-join handshake.
+    pub fn enable_auth(&mut self, accounts: crate::auth::accounts::AccountStore, now_secs: u64) {
+        let server_id =
+            crate::auth::token::ServerId::parse(&format!("townsmith-{:016x}", self.seed))
+                .expect("deterministic server id");
+        self.auth = Some(AuthState::new(accounts, server_id, now_secs));
+    }
+
+    /// Refresh the injected auth clock.
+    pub fn set_auth_now(&mut self, now_secs: u64) {
+        if let Some(auth) = self.auth.as_mut() {
+            auth.set_now_secs(now_secs);
+        }
+    }
+
+    /// Number of live hello-complete player names.
+    #[must_use]
+    pub fn online_player_count(&self) -> usize {
+        self.online.len()
     }
 
     /// Authoritative chat sequence watermark.
