@@ -2602,6 +2602,9 @@ impl ServerWorld {
         self.hello = true;
         self.closed = false;
         self.last_seen_tick = self.tick;
+        if let Some(player_id) = player_id {
+            self.renew_player_locks(player_id);
+        }
         accepted_all(vec![welcome(self, true), self.snapshot()])
     }
 
@@ -2679,6 +2682,7 @@ impl ServerWorld {
         self.closed = false;
         self.resume_window = None;
         self.last_seen_tick = self.tick;
+        self.renew_player_locks(player_id);
         self.refresh_checksum();
         accepted_all(vec![
             welcome_with_token(self, true, &rotated.token.to_wire()),
@@ -2777,6 +2781,9 @@ impl ServerWorld {
         self.hello = true;
         self.closed = false;
         self.last_seen_tick = self.tick;
+        if let Some(player_id) = player_id {
+            self.renew_player_locks(player_id);
+        }
         accepted_all(vec![welcome(self, true), self.snapshot()])
     }
 
@@ -3378,6 +3385,34 @@ impl ServerWorld {
     fn release_blueprint_locks(&mut self, player_id: PlayerId) {
         self.blueprint_locks
             .retain(|_, lock| lock.player_id != player_id.get());
+    }
+
+    /// Extend every live lock held by `player_id` to a full lease from now.
+    ///
+    /// A reconnect installs the returning identity but carries no lock command,
+    /// so a lease granted before the disconnect would otherwise keep counting
+    /// down while the holder is online again and could expire mid-lease. This
+    /// is the resume counterpart of a `blueprint_lock` refresh: it re-stamps
+    /// `expires_tick` at `tick + lock_lease_ticks` for the resumed player's
+    /// live locks only.
+    ///
+    /// Lazy expiry runs first, so an entry that already elapsed at [`Self::tick`]
+    /// is dropped instead of revived, and another player's lock is never
+    /// touched. Locks are advisory in-memory intent: renewal leaves [`Self::tick`],
+    /// the world checksum, the applied-command count, and the audit/journal
+    /// stream alone. The stored `tick` still means "last accepted lock command",
+    /// so it is not re-stamped. Returns the number of locks renewed.
+    fn renew_player_locks(&mut self, player_id: PlayerId) -> usize {
+        self.expire_blueprint_locks();
+        let expires_tick = self.tick.saturating_add(self.lock_lease_ticks);
+        let mut renewed = 0;
+        for lock in self.blueprint_locks.values_mut() {
+            if lock.player_id == player_id.get() {
+                lock.expires_tick = expires_tick;
+                renewed += 1;
+            }
+        }
+        renewed
     }
 
     /// Drop every advisory lock whose lease has elapsed at the current tick.
@@ -8815,6 +8850,114 @@ mod tests {
         assert!(
             world.blueprint_locks.is_empty(),
             "disconnect still releases an unexpired leased lock"
+        );
+    }
+
+    #[test]
+    fn resume_renews_the_players_live_locks() {
+        let dir = PlacementTempDir::new("lock-resume-renew");
+        let hash = write_test_package(&dir, "townsmith:resume-renew", 100.0, None);
+        let mut world = ServerWorld::with_role(SEED, ClientRole::Mayor);
+        world.set_blueprint_library(dir.library()).expect("library");
+        world.set_retain_locks_on_disconnect(true);
+        world.apply(&hello_named("alice"));
+
+        match world.apply(&lock_command(&hash)) {
+            ServerMessage::BlueprintLockResult { tick, lock, .. } => {
+                assert_eq!(tick, 1);
+                assert_eq!(lock.player_id, 1);
+                assert_eq!(lock.expires_tick, 300);
+            }
+            other => panic!("expected lock result, got {other:?}"),
+        }
+        let token = world.session_token().to_string();
+        world.apply(&ClientCommand::Disconnect);
+        assert_eq!(world.blueprint_locks.len(), 1, "the lock is retained");
+
+        world.tick = 250;
+        let checksum = world.checksum();
+        let commands = world.commands();
+        world.begin_connection();
+        let responses = world.apply_all(&ClientCommand::Resume {
+            session_id: token,
+            last_tick: 250,
+        });
+        assert!(matches!(
+            responses.first(),
+            Some(ServerMessage::Welcome { resumed: true, .. })
+        ));
+        assert_eq!(world.tick, 250, "resume does not advance the tick");
+        assert_eq!(
+            world.checksum(),
+            checksum,
+            "locks stay outside the checksum"
+        );
+        assert_eq!(world.commands(), commands + 1, "only the resume is counted");
+        let lock = world
+            .blueprint_locks
+            .values()
+            .next()
+            .expect("lock is still retained");
+        assert_eq!(
+            lock.expires_tick, 550,
+            "resume renews the lease from the resume tick"
+        );
+    }
+
+    #[test]
+    fn resume_never_revives_an_expired_lock_or_touches_another_player() {
+        let dir = PlacementTempDir::new("lock-resume-expiry");
+        let alice_hash = write_test_package(&dir, "townsmith:resume-expiry-a", 100.0, None);
+        let bob_hash = write_test_package(&dir, "townsmith:resume-expiry-b", 100.0, None);
+        let mut world = ServerWorld::with_role(SEED, ClientRole::Mayor);
+        world.set_blueprint_library(dir.library()).expect("library");
+        world.set_retain_locks_on_disconnect(true);
+
+        let alice = world.open_connection();
+        world.apply_session(alice, &hello_named("alice"));
+        world.apply_session(alice, &lock_command(&alice_hash));
+        let alice_token = session_id_for_connection(SEED, alice);
+
+        let bob = world.open_connection();
+        world.apply_session(bob, &hello_named("bob"));
+        world.apply_session(bob, &lock_command(&bob_hash));
+        let bob_expiry = world
+            .blueprint_locks
+            .values()
+            .find(|lock| lock.player_id == 2)
+            .expect("bob lock")
+            .expires_tick;
+
+        world.close_connection(alice);
+        world.tick = 300;
+        world.begin_connection();
+        let responses = world.apply_all(&ClientCommand::Resume {
+            session_id: alice_token,
+            last_tick: 0,
+        });
+        assert!(
+            matches!(
+                responses.first(),
+                Some(ServerMessage::Welcome { resumed: true, .. })
+            ),
+            "{responses:?}"
+        );
+        assert_eq!(world.tick, 300);
+        assert!(
+            !world
+                .blueprint_locks
+                .values()
+                .any(|lock| lock.player_id == 1),
+            "an expired lock is not revived by a resume"
+        );
+        let bob_lock = world
+            .blueprint_locks
+            .values()
+            .find(|lock| lock.player_id == 2)
+            .expect("bob lock");
+        assert_eq!(
+            bob_lock.expires_tick, bob_expiry,
+            "another player's lock is untouched"
         );
     }
 
