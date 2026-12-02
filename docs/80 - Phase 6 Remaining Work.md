@@ -2,7 +2,7 @@
 title: Phase 6 Remaining Work
 project: Townsmith
 status: proposed
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - multiplayer
@@ -13,7 +13,7 @@ tags:
 # Phase 6 Remaining Work
 
 > [!abstract] Purpose
-> This is the dependency-ordered remainder of **Phase 6 — Multiplayer**. It replaces the stale Phase 6 checklist in [[08 - Roadmap]] with the actual code, gaps, acceptance criteria, and cut lines at master `b76baed` (2026-12-01). It is a plan, not an implementation claim.
+> This is the dependency-ordered remainder of **Phase 6 — Multiplayer**. It replaces the stale Phase 6 checklist in [[08 - Roadmap]] with the actual code, gaps, acceptance criteria, and cut lines at master `12fa418` (2026-12-02). It is a plan, not an implementation claim.
 
 Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/D-032/D-033/D-035/D-038/D-039/D-040/D-041/D-042, [[09 - Open Questions]] Q-101/Q-117/Q-119/Q-120/Q-121/Q-122/Q-123/Q-124/Q-125/Q-126/Q-127/Q-128, [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[48 - Settlement Boundaries]], [[79 - Voxel Edit Sync]], [[81 - Settlement Tax Composition]], [[82 - Journal and Rollback]], [[83 - Remote Transport and Authentication]], [[84 - Content Registry Modes]].
 
@@ -68,6 +68,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 | ✅ Done | Wave-41 reconciliation; transport-only session rejects `server_status` (`status.unavailable`) without moving tick or checksum (suite 1982) | #562/#563 |
 | ✅ Done | Wave-43 reconciliation; kind-aware content-registry lookup, account/token modules, crash-safe journal runtime, settlement tax resolver, kind-aware blueprint dependency provider, account CLI, kind-provider package loader, journal CLI, persisted settlement tax accrual | #567–#575 |
 | ✅ Done | Wave-44 reconciliation; rustls transport foundation (no listener change), D-038 placement-edit protocol types and bounds, live decided-command journal append, settlement-tax city-loop matrix, Windows POSIX-probe skips (suite 2124) | #585–#590 |
+| ✅ Done | Wave-45 reconciliation; account store/roles/auth join + token resume (#600), authenticated client probe (#605), four-player account-role harness (#606), placement-edit save matrix (#602), 3D interest revisions (#603), bounded journal rollback with boundary ring (#604), TLS listener (#591), voxel edit protocol + persistence (#587/#598) | #591–#600, #602–#606 |
 | ⛔ Blocked | Q-101 human playtest; 1M/RTX 3060 render gate | person / reference hardware |
 
 ## 2. Dependency order
@@ -75,15 +76,15 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 | # | Slice | Depends on | Why this order |
 |---:|---|---|---|
 | 1 | ~~Production settlement UI~~ **done** | #343, #449/#454/#465/#472/#488/#497/#503 | The production shell, connected mutations, shared-core embedding, gamepad navigation, and modality footer are complete |
-| 2 | Settlement tax treasury consumer after D-039 acceptance | D-030/D-031 | The pure helper exists, but the rate is data-only; applying it needs a precedence decision against district weights |
+| 2 | ~~Settlement tax treasury consumer~~ **done** | D-030/D-031 | #597 wires `resolve_settlement_tax` into the economy tick; the helper, persisted accrual, and city-loop matrix are complete |
 | 3 | Blueprint lock reconnect-retention UX | #349 v0 locks, #363/#374 UI, #369 leases, #375 retention, #380 CLI, #393 player scope | Lease expiry, retention, CLI, and concurrent-session release are done; decide automatic renewal and client lock list |
 | 4 | Concurrent listener remote-load tuning | #269, #350, #373, #383, #389, #395, #402 | Slow readers, closed queues, shutdown, session cap, fan-out, sustained load, status watchers, and step-count latency injection are covered; remote WAN jitter/loss benchmarking remains |
-| 5 | Chat reconnect/catch-up presentation | #389, #394, #395, #398, #406 | Server push, passive listener, HUD unread, and panel badge are done; remaining is reconnect catch-up presentation |
-| 6 | Voxel edit sync v1 (D-038 accepted; Q-119/Q-120 answered) | 3, 4 | The largest slice; the conflict policy and lease are decided, so the remaining work is the apply path, save store, and editor |
-| 7 | Journal/rollback v1 after D-040/Q-123/Q-124 | 6 | Needs the edit command stream and a crash-safe boundary |
-| 8 | Save migration/versioning freeze | 1–7 | Freeze settlement/edit/journal/lock schemas before remote exposure |
-| 9 | Remote transport + authentication | 4, 8 | Resume tokens are not auth; F-039 documents the gap |
-| 10 | Phase 6 exit scenarios | 1–9 | The 4-player proof, not a feature |
+| 5 | Chat reconnect/catch-up presentation | #389, #394, #395, #398, #406 | Server push, passive listener, HUD unread, and panel badge are done; reconnect catch-up presentation remains |
+| 6 | Voxel edit sync v1 (D-038 accepted; Q-119/Q-120 answered) | 3, 4 | Protocol, in-memory apply, save store, and persistence are done (#587/#598). Remaining: bridge call and Godot editor wiring |
+| 7 | ~~Journal/rollback v1~~ **done** | 6 | Runtime, CLI, live append, and bounded Admin rollback with preview/apply/resync (#604); docs/82 §5 |
+| 8 | Save migration/versioning freeze | 1–7 | Placement-edit phase increments and matrix coverage are done (#598/#602); settlement/journal/lock schema freeze remains |
+| 9 | ~~Remote transport + authentication~~ **done** | 4, 8 | TLS listener (#591), account store/roles, `auth_join`, hello gate, 24 h tokens with rotation/revocation (#600), authenticated client probe (#605), four-player account roles (#606) |
+| 10 | Phase 6 exit scenarios | 1–9 | Four-player account-role harness (#606) and 3D interest/auth client smokes complete; final full-suite gate remains |
 
 ## 3. Slice details
 

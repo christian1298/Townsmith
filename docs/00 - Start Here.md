@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - moc
@@ -49,6 +49,9 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 | Server placement | **Accepted and implemented (D-032, #306):** server-authoritative `place_blueprint` with a pre-seeded content-addressed `.tsbp` library, hash-only command, JSON policy registry, deterministic placeholder terrain, and optional `ServerSave` placement/construction fields. The server record uses the content-addressed reference `tsbp:blake3:<hex>` and never exposes a filesystem path. The **bridge/world save** keeps the recorded absolute `blueprint_path`; the opt-in `world_save_with_library` (#311) adds an optional `tsbp:blake3:<hex>` `blueprint_ref`, and a default plain `world_save` still writes no reference. Portable load (#302) remains opt-in. Upload/fetch, mod auto-download, rollback, demolition/refunds, per-settlement permissions, ghost preview, and a full Godot placement UI were **not v1**; #309 added a debug client path, and #318 replaces it with a catalog-driven placement UI (ghost, rotation, authoritative results); #331 adds the server `--content-hash` hello pin, which rejects a mismatched client content hash before registering a player or mutating session state. |
 | Biggest open risk | Whether 1M+ at ~30 FPS on RTX 3060-class hardware with real 10 cm building detail is tractable. The box-city MultiMesh path is measured well above target on an RTX 4080; the target 3060-class run and voxel building LOD remain. See [[03 - Voxel and Scale]], [[23 - City Rendering Benchmark]], and [[09 - Open Questions]]. |
 | Next action | **Phase 6 in progress.** Settlement/dashboard/local UI, chat push/catch-up, locks, content registry, roster, save/load, journal append, and shutdown hardening are merged. Remaining: connected mutations beyond rename/tax and production-shell embedding, the D-039 tax consumer, resource-pack namespace policy after D-042, the D-038 apply path, journal replay/rollback after D-040, and the D-041 TLS listener plus join auth. Q-101 and the 1M/RTX 3060 gate remain blocked on people/hardware. D-033 is **Accepted**; D-034 is **Accepted**; D-038–D-042 are **Accepted** (2026-11-30) with their remaining work tracked in [[80 - Phase 6 Remaining Work]]. See [[08 - Roadmap]] §7. |
+
+> [!note] Wave 45 (2026-12-02)
+> The Phase 6 remainder closed its implementation gaps: provider loader and registry placement coverage, the crash-safe journal CLI and live append, the settlement-tax treasury consumer (#597), the rustls TLS listener (#591), account roles with `auth_join`, the plain-`hello` gate, and 24 h tokens with rotation/revocation (#600), the authenticated Godot client probe (#605) and four-player account-role harness (#606), the D-038 voxel-edit protocol, in-memory apply, save store, persistence, and save matrix (#587/#598/#602), per-building `placement_revision` in interest views (#599) and the 3D client (#603), and the bounded D-040 Admin rollback with a 32-boundary ring, checksum-matched preview/apply, confirm gate, audit, and client resync (#604). `[[82 - Journal and Rollback]]` §5 and `[[83 - Remote Transport and Authentication]]` describe the shipped behavior; `[[79 - Voxel Edit Sync]]` now lists only the bridge call and editor UI as remaining. The full Rust suite is green, including the new `journal_rollback_listen`, `four_player_auth`, and `placement_edit_matrix` integration tests.
 
 ## Current capabilities
 
