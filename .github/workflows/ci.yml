@@ -23,6 +23,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # Runtime smokes. Both are headless, deterministic, and need no display,
+      # Godot, or extra system packages; the debug server binary is already
+      # built by `cargo test`, so each step is a link + run. See docs/82
+      # (rollback) and docs/88 (dev TLS). The Godot UI smokes stay out of this
+      # job: they need the GDExtension build and a scene runtime.
+      - name: Rollback smoke
+        run: cargo run -p townsmith-server -- --rollback-smoke
+      - name: Dev TLS certificates
+        run: bash scripts/gen_dev_tls.sh --self-test
       - name: Build GDExtension
         run: cargo build -p godot_ext
 
