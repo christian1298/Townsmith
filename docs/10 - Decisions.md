@@ -60,6 +60,7 @@ tags:
 | D-040 | Authoritative command journal with bounded replay and Admin rollback | Accepted | 2026-11-30 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[75 - Save Load Stress]], [[78 - Code Audit Findings]], [[82 - Journal and Rollback]] |
 | D-041 | Remote transport and authentication: TLS, account identity, session tokens, bans | Accepted | 2026-11-30 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[78 - Code Audit Findings]], [[83 - Remote Transport and Authentication]] |
 | D-042 | Server content registry modes: mods, resource packs, kinds, and checksums | Accepted | 2026-11-30 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]], [[84 - Content Registry Modes]] |
+| D-043 | Freeze the Phase 6 server save schema | Proposed | 2026-12-02 | [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], [[87 - Save Schema Freeze]] |
 
 ---
 
@@ -2377,6 +2378,39 @@ Accept before the first non-loopback listener, account file, token issuer, or ba
 **Open questions.** Q-127 (multiple active packs/namespaces) and Q-128 (distribution and trust). See [[84 - Content Registry Modes]].
 
 **Review trigger.** Accept before the first non-loopback server with a non-base registry, before a resource pack may satisfy a package dependency, or before the registry is distributed off the operator's machine. Revisit when D-036/D-037 are accepted, multiple active packs are proposed, or remote/hot-reload registries are requested.
+
+---
+
+## D-043 — Freeze the Phase 6 server save schema
+
+**Status:** Proposed (2026-12-02).
+
+**Context.** The Phase 6 work added D-038 placement edit logs, D-040 journal/rollback state, and the D-033 settlement store to a save format that had already changed additively several times. The server still writes `format_version: 1`, the bridge owns the outer v2 content envelope, and the version matrix already refuses a future outer version without downgrading to `.bak`. Without a written freeze, the next slice can rename or reinterpret a field and silently break saves, fixtures, and the two-client smoke.
+
+**Decision.**
+
+1. Freeze the v1 server save fields listed in [[87 - Save Schema Freeze]]: names, types, and meanings do not change inside v1.
+2. New data is additive and optional with `serde(default)` and `skip_serializing_if`, so legacy saves remain byte-identical and unknown future fields are rejected rather than dropped.
+3. Keep the server save identity-free: the outer v2 `content` envelope stays a bridge/D-034 concern. The server rejects v2 and later with `save.unsupported_version`.
+4. Journal entries, snapshots, the boundary ring, and the rollback epoch are process or operator state and are not added to the save. Chat, audit, and vote state stay session state.
+5. The placement edit log stays in the save but out of the world checksum; accepted edits move the tick, which is checksummed.
+6. Any breaking change requires a new ADR, a new outer version, a golden migration fixture, and a `save_version_matrix` row.
+
+**Consequences.**
+
+- Positive: the Phase 6 exit has a stable persistence contract, the save/load and placement-edit matrices become the guardrail, and the server/bridge version split is explicit.
+- Negative: additive fields still need a version-matrix row, and a genuine schema change costs an ADR and a migration.
+- Neutral: base-only and legacy saves are unchanged; the rollback and journal stay sidecar state.
+
+**Alternatives considered.**
+
+- **Bump to v2 now for placement edits:** breaks byte-identical legacy saves and mixes the bridge content envelope with server state.
+- **Freeze only placements:** leaves settlements and the edit log unguarded.
+- **Allow unknown fields for forward compatibility:** hides typos and makes a future reader silently ignore data it should reject.
+
+**Open questions.** None; Q-129 records the freeze process if a question is opened later. See [[87 - Save Schema Freeze]].
+
+**Review trigger.** Accept before the Phase 6 exit gate. Revisit on the first request to remove or rename a v1 field, to save rollback/journal state, or to accept a future outer version.
 
 ---
 
