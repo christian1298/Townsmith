@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-11-27
+updated: 2026-12-02
 tags:
   - townsmith
   - performance
@@ -75,6 +75,11 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 
 > [!info] Player-registry microbenchmark (`players`) — non-gating
 > `cargo run --release -p townsmith-bench --bin players -- --smoke` measures the D-033 `PlayerRegistry` at its 256-player cap with a deterministic fixture: names `player-000`…`player-255`, ids 1…256, fixed seed. Each iteration registers all 256 names, repeats 256 case-varied registrations that must be rejected as duplicate names, copies the `players()` slice, runs 256 exact + 256 case-insensitive `find_by_display_name` hits and 256 misses, computes the registry checksum, and walks a 4 × 64 page projection by id. `--smoke` builds the fixture twice, requires identical name sets and registry checksums, and pins the name-set checksum `0xf6e7c3625f24883f` and registry checksum `0x488bdf830fd501ee`; `--iterations N` overrides the default 100 (smoke 10). A developer-machine release sample at 100 iterations: register ~2.6 µs/call, list copy ~2.6 µs, find ~3.0 µs/query, checksum ~13.8 µs, page lookup ~32 ns, ~3.65 ms per full iteration. The stable summary line and `workload_checksum` (`0xcc5289976cc8a197`) hold only deterministic fixture/workload identity — timings are printed separately and vary between runs. CPU-only: no server, file I/O, network, or render path, and **not** a gate.
+
+> [!info] Voxel-edit batch microbenchmark (`voxel_edits`) — non-gating
+> `cargo run --release -p townsmith-bench --bin voxel_edits -- --batches 256 --edits 1024` measures the D-038 append path ([[79 - Voxel Edit Sync]] §3–§6) on one placed blueprint: a synthetic 3.2 m cube (`bounds=[32,32,32]` = 32,768 cells at 10 cm), a fixed seed `0x564f58454c454449`, and a dependency-free SplitMix64 generator. Each batch is a deterministic pseudo-random set of **distinct** cells (bounds, material, duplicate checks all run inside `apply_batch`); the log grows until `MAX_EDIT_LOG`, so the default 256 × 1,024 = **262,144 edits** lands exactly on the cap (`--batches` beyond capacity is clamped and reported as `capped`). Output is a 3-run median in the usual `VOXEL_EDITS_BENCH {json}` marker: `edits`, `batches`, `median_ms`, `edits_per_second`, `revision`, `checksum`, `len`.
+>
+> Measured on `x86_64`, AMD Ryzen 9 7950X (16C/32T): full run **median 3.13 ms**, min 3.12 ms, max 3.51 ms, batch p50 0.012 ms, **~83.8M edits/s**, `revision=256`, `len=262144`, `checksum=0x11028267db516cf7`. `--smoke` (16 × 64 = 1,024 edits) runs in ~0.012 ms with `checksum=0xa1ed3507a4bd5678`; both checksums are deterministic fixture pins. `--edits` is clamped to `MAX_EDITS_PER_BATCH` (1,024); unknown options and non-integer values exit non-zero with `VOXEL_EDITS_BENCH status=error`. Timing is output only — no assertion depends on wall time. CPU-only microbenchmark (no package I/O, server, or render path), **not** the 1M gate.
 
 > [!info] Job-assignment index microbenchmark
 > `cargo run --release -p townsmith-bench --bin jobs` assigns 2,000 residents across 1,000 homes and 1,000 workplaces (1,000,000 possible pairs) and checks the indexed result against a brute-force scan. On the current developer machine the indexed tick is **~1.77 ms** versus **~47.1 ms** for the scan (**~26.6×**), with an exact match. This is a microbenchmark, not the 1M-city gate; see [[51 - Jobs and Wages]].
