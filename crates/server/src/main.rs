@@ -745,6 +745,9 @@ fn print_usage() {
             "                             decision, and a clean stop closes the journal\n",
             "\n",
             "Journal check mode (D-040, proposed):\n",
+            "  --journal-boundaries N     Capture a D-040 rollback boundary every N\n",
+            "                             journal sequences (default 100 with a journal,\n",
+            "                             0 disables; at most 32 are retained)\n",
             "  --journal-check            Validate --journal-dir/world.journal without\n",
             "                             creating, repairing, or closing it, print\n",
             "                             SERVER_JOURNAL status=ok entries=N next_seq=N,\n",
@@ -1314,12 +1317,29 @@ fn run_listen_mode(port: &str, args: &[String]) {
         max_sessions.map_or_else(|| "unlimited".to_string(), |limit| limit.to_string())
     );
 
+    // D-040 rollback boundaries default to every 100 journal sequences when a
+    // journal is served, and stay off without one. The ring holds at most 32
+    // full save documents, so this is a bounded checkpoint cost.
+    let journal_boundary_entries = match key_value_arg(args, "--journal-boundaries") {
+        Ok(Some(value)) => value.parse::<u64>().unwrap_or_else(|_| {
+            journal_cli_error(
+                journal_cli::cli_codes::ARGUMENT_INVALID,
+                "--journal-boundaries requires a non-negative integer",
+            )
+        }),
+        Ok(None) => journal.as_ref().map_or(0, |_| 100),
+        Err(message) => journal_cli_error(journal_cli::cli_codes::ARGUMENT_INVALID, &message),
+    };
+    if journal_boundary_entries > 0 {
+        println!("SERVER_JOURNAL_BOUNDARIES every={journal_boundary_entries} cap=32");
+    }
     let config = ListenConfig {
         shutdown_save: save_path.is_some(),
         journal,
         save_path,
         autosave_ticks,
         tls,
+        journal_boundary_entries,
     };
     match run_listen(listener, world, config, max_sessions) {
         Ok(report) => println!(

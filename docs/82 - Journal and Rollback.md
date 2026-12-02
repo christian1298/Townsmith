@@ -2,7 +2,7 @@
 title: Journal and Rollback
 project: Townsmith
 status: accepted
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - multiplayer
@@ -31,14 +31,14 @@ Neither answers the Phase 6 questions:
 |---|---|---|
 | Reconnect/replay | Resume returns a fresh snapshot at the current tick | A client cannot catch up on accepted commands after its last tick, and cannot tell a bounded replay from a gap |
 | Save reliability | Atomic `.tmp`/`.bak` save, no write-ahead record | A crash can lose accepted commands between saves, and there is no way to prove what was accepted |
-| Admin rollback | None; only the last `.bak` | No target tick, no preview, no snapshot requirement, no resync, no audit of the rollback itself |
+| Admin rollback | Bounded boundary ring with preview/apply | In-memory boundaries every N sequences, checksum-matched apply, confirm gate, audit, client resync |
 | Audit vs journal | Per-session ring, memory only | No world-scoped, ordered, tamper-evident record with stable sequence numbers |
 | Support/diagnosis | Logs and the save checksum | No bounded evidence of which command produced a state change |
 
 The journal is **not** a second simulation. It records decisions the server already made and the inputs needed to reproduce them; the save remains the source of world state.
 
 > [!warning] Proposal status
-> D-040 is **Accepted (2026-11-30)**. The runtime, CLI, and live append are implemented; Admin rollback remains unwired. Rollback of a live city is an admin recovery tool, not player undo.
+> D-040 is **Accepted (2026-11-30)**. The runtime, CLI, live append, and the bounded Admin rollback (boundary ring, preview, apply, resync) are implemented. Rollback of a live city is an admin recovery tool, not player undo.
 
 ## 2. Design principles
 
@@ -47,7 +47,7 @@ The journal is **not** a second simulation. It records decisions the server alre
 3. **Order is `seq`, not `tick`.** A paused world accepts edits without advancing the tick (D-021), so several commands can share a tick. `seq` is the global acceptance order.
 4. **Hash by default, payload by opt-in.** The default journal records a command checksum, not the command body. Raw payload capture is an explicit admin mode for replay.
 5. **Fail closed on write.** If the journal cannot append, an accepted mutation is rejected and nothing changes. The journal is a gate, not a best-effort log.
-6. **Snapshots are required for rollback.** The journal never replays from genesis. A rollback starts at a validated snapshot and replays a bounded suffix.
+6. **Boundaries are required for rollback.** The journal never replays from genesis. A rollback restores a validated in-memory boundary at or before the target sequence.
 7. **One content/schema identity.** A snapshot and its journal range are usable only under the content identity and schema versions they recorded (D-034).
 8. **Recovery is audited.** Reading payloads and applying a rollback are Admin actions and produce their own audit records.
 
@@ -98,7 +98,7 @@ The journal also writes control records, which are not command entries:
 | `rollback_applied` | Target, new epoch, post-rollback save checksum |
 | `rotate` / `close` | Segment boundary and clean-shutdown marker |
 
-A rollback does not erase entries. It appends a marker, increments the journal epoch, and starts a new replay range. Older entries stay for audit and chain continuity; the active replay path stops at the latest rollback marker.
+A rollback does not erase entries. It increments the in-memory epoch, audits the operation, and leaves the journal append-only for audit and chain continuity; v1 does not append a rollback marker.
 
 ### 3.2 Payload policy
 
@@ -106,7 +106,7 @@ Default mode, `payload = hash`:
 
 - The journal stores only `command_checksum`, never the raw command body.
 - Chat text, personal text, tokens, and credentials are never captured, even in payload mode.
-- Rollback in this mode is limited to a target that is exactly a snapshot tick. Any other target reports `rollback.payload_missing` in the dry run.
+- Rollback never needs raw payloads: it restores a listener boundary, so hash mode is sufficient.
 
 Admin mode, `payload = capture` (reserved flag `--journal-payloads`):
 
@@ -145,7 +145,7 @@ flowchart LR
 
 - A snapshot is a normal `ServerSave`-shaped file written with the existing atomic `.tmp`/`.bak` path. No new `ServerSave` field is required.
 - A sidecar manifest records `{tick, last_seq, save_checksum, schema_version, content_identity, journal_id}` and is written atomically with the snapshot.
-- Proposed cadence: every 1,000 accepted entries, on clean shutdown, and before an Admin rollback. Cadence is Q-123.
+- Proposed cadence: every 1,000 accepted entries and on clean shutdown. Cadence is Q-123.
 - Snapshots are periodic and bounded; the journal does not keep an unbounded snapshot history. A rollback needs the newest snapshot at or before the target, not every snapshot.
 
 ## 4. Reconnect and replay
@@ -171,47 +171,55 @@ Details:
 
 ## 5. Rollback
 
-Rollback restores the world to the state after a chosen accepted command. It is an **Admin-only recovery operation**, not player undo.
+Rollback restores the world to a state captured at a **journal boundary**. It is an **Admin-only recovery operation**, not player undo. It never replays the journal and never deletes entries.
 
-### 5.1 Preconditions
+### 5.1 Boundaries
 
-1. The caller is Admin and authenticated to the server process.
-2. A snapshot exists at or before the target tick, and its manifest validates.
-3. The snapshot's schema version and content identity match the active server, or the operator passes an explicit verified-compatibility path (D-036) with no pending content migration (D-037). Otherwise `rollback.content_mismatch` or `rollback.schema_unsupported`.
-4. The target is in the current epoch and after the rollback floor. Otherwise `rollback.already_rolled_back`.
-5. Payload capture covers the target range, or the target is exactly a snapshot tick. Otherwise `rollback.payload_missing`.
+The listener keeps a bounded, in-memory ring of whole-world boundaries:
 
-### 5.2 Dry run first
+- one boundary at journal sequence 0 when the listener starts;
+- one every `N` appended sequences, where `N` is `journal_boundary_entries` (`--journal-boundaries`, default 100 when a journal is served, `0` disables the ring);
+- at most 32 boundaries; the oldest is evicted first.
 
-`rollback_preview { target_tick, target_seq? }` returns:
+A boundary stores a validated `ServerSave`, its tick, and its journal sequence. It is a full save document, so the ring is process state: it is not written to disk, and a restart reseeds it from the loaded world. Capturing holds the world lock for one `to_save()`; under concurrent sessions the captured state may be at-or-after its sequence label.
 
-- resolved target `(tick, seq)`, snapshot used, entries to replay, and the first/last `seq`;
-- content/schema identity comparison and the list of affected stores;
-- a deterministic preview checksum over the proposed post-rollback world state;
-- warnings for removed players, missing payloads, rejected entries in range, and saves that would be replaced;
-- no mutation, no save, no journal marker.
+A rollback target is therefore an **existing boundary at or before `through_seq`**, not an arbitrary point. Quarter-hour granularity is acceptable for an admin recovery tool; a finer target needs a smaller `N`.
 
-Apply requires the preview checksum and a second explicit confirmation. The server rejects `rollback.apply` without a matching preview unless the caller passes a documented emergency flag; the default is two-step.
+### 5.2 Preview
+
+`journal_rollback_preview { through_seq }` returns:
+
+- the selected boundary's `boundary_tick` and `boundary_last_seq`;
+- `discarded_entries`, the exact number of journal entries after the boundary;
+- `discarded_tags`, a deduplicated first-seen sample capped at 8;
+- a deterministic `checksum` over the boundary save;
+- the current in-memory `epoch`.
+
+The query is read-only: it does not advance the tick, restore a save, write the journal, or change the world checksum. A server without an enabled ring answers `journal.unavailable`; a sequence below the retained floor answers `journal.boundary_missing`.
 
 ### 5.3 Apply
 
-1. Append `rollback_intent` with the target, admin id, and preview checksum, and flush it.
-2. Load the chosen snapshot into a scratch world, validate it, and replay accepted entries in `seq` order up to the resolved target.
-3. Validate the result (schema, checksums, content references, player/settlement invariants).
-4. Write the rolled-back world to the normal atomic save path: `.tmp`, flush, rename, retain `.bak`.
-5. Append `rollback_applied` with the new save checksum and increment the journal epoch.
-6. Audit the operation with the admin id, target, snapshot, and result.
-7. Resynchronize online clients: each receives a new snapshot at the rollback tick and discards optimistic state. A client that cannot resync is disconnected rather than left on divergent state.
+`journal_rollback_apply { through_seq, expected_checksum, confirm }` is a two-step operation:
 
-Crash recovery: on startup, an unmatched `rollback_intent` is resolved by comparing the save tick/checksum with the intent. If the save already matches, append `rollback_applied`; otherwise discard the intent and keep the pre-rollback world. A rollback never commits half a world.
+1. The caller is Admin. Otherwise `role.forbidden`.
+2. `expected_checksum` equals the preview checksum. Otherwise `journal.checksum_mismatch`.
+3. More than one player is online requires `confirm: true`. Otherwise `journal.confirm_required`.
+4. The boundary save's content identity matches the live world. Otherwise `journal.content_mismatch`.
+5. The boundary is restored into a scratch world, its checksum verified, and only then swapped in. The live world is never left half-rolled-back; a failed validation keeps the pre-rollback world and answers `journal.rollback_failed`.
+6. Sessions, rates, audit rings, locks, libraries, chat, vote, auth, and the in-memory rollback epoch are transplanted; the epoch increments.
+7. The operation is audited as `journal_rollback_apply` with result code `journal.rollback_applied`.
+8. Every hello-complete connection receives a fresh snapshot at the rollback tick. The journal itself is untouched: entries stay for audit, and the next append keeps the monotonic sequence.
+
+The command is intercepted by the listener before the world evaluator, is never journaled as a world command, and never advances the tick.
 
 ### 5.4 What rollback does not do
 
-- It does not rewrite the journal backwards or reuse `seq`.
+- It does not rewrite the journal backwards, delete entries, or reuse `seq`.
 - It does not undo a rejected command (there is nothing to undo).
 - It does not restore deleted content packs or apply D-037 migrations.
 - It does not roll back a single voxel edit; voxel edits are D-038's revisioned deltas, and a rollback restores the whole world boundary.
 - It does not run while the world is paused differently from normal: pause stops simulation, not the rollback operation or the editing commands around it.
+- It does not persist the boundary ring or the epoch across a restart in v1.
 
 ## 6. Failure modes
 
@@ -220,13 +228,12 @@ Crash recovery: on startup, an unmatched `rollback_intent` is resolved by compar
 | Malformed record | `journal.malformed` | Stop at the first bad record; keep the validated prefix; require a snapshot or explicit tail quarantine |
 | Chain/checksum mismatch | `journal.checksum_mismatch` | Treat as corruption/tamper; refuse replay and rollback; Admin repairs or restores a snapshot |
 | Missing or duplicate `seq`, backward tick | `journal.gap` / `journal.sequence_conflict` | No replay past the gap; full snapshot resync |
-| Target already rolled back or outside the epoch | `rollback.already_rolled_back` | Reject; no-op, no marker |
-| Content pack or registry identity differs | `rollback.content_mismatch` | Reject unless the exact identity or a verified D-036 compatibility path applies |
-| Schema version unsupported | `rollback.schema_unsupported` | Reject; migrations are not run by rollback in v1 |
+| No boundary ring, or removal below the retained floor | `journal.unavailable` / `journal.boundary_missing` | Reject; no mutation |
+| Preview checksum does not match the boundary | `journal.checksum_mismatch` | Reject; re-preview |
+| More than one player online and `confirm` is absent | `journal.confirm_required` | Reject; resend with confirmation |
+| Content identity differs from the live world | `journal.content_mismatch` | Reject; no restore |
+| Boundary restore fails validation | `journal.rollback_failed` | Reject; pre-rollback world kept |
 | Player removed from the registry | `journal.player_removed` | Attribution is retained and the player is never recreated; dry-run warns; replay fails closed if an effect needs the live record |
-| Snapshot missing or invalid | `rollback.snapshot_missing` | Reject; no rollback below the oldest retained snapshot |
-| Payload not captured for the range | `rollback.payload_missing` | Only an exact snapshot-tick target is allowed |
-| Target ahead of current state | `rollback.target_ahead` | Reject |
 | Journal append/write failure | `journal.unavailable` / `journal.disk_full` | Reject the command and mutate nothing; enter explicit degraded mode only by Admin opt-in |
 
 ## 7. Security and limits

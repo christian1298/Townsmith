@@ -55,6 +55,13 @@ pub const SETTLEMENT_LIST_PAGE_CAP: u32 = 256;
 /// [`core_city::player::MAX_PLAYERS`] (256), so an unlimited page is bounded.
 pub const PLAYER_LIST_PAGE_CAP: u32 = 256;
 
+/// Maximum distinct discarded command tags reported by a journal rollback.
+///
+/// A rollback can discard an arbitrary number of journal entries, so the
+/// report carries only a bounded, deduplicated sample of their command tags in
+/// first-seen order. The entry count stays exact; the tag list is advisory.
+pub const JOURNAL_ROLLBACK_TAG_CAP: usize = 8;
+
 /// Maximum placement edit entries returned by one `placement_edits` page.
 ///
 /// Requests carry only `after_revision`; the server answers with at most this
@@ -273,6 +280,20 @@ pub mod codes {
     pub const BLUEPRINT_EDIT_STRUCTURE_INVALID: &str = "blueprint.edit_structure_invalid";
     /// Transport-only session or no authoritative executor.
     pub const BLUEPRINT_EDIT_UNAVAILABLE: &str = "blueprint.edit_unavailable";
+
+    // D-040 bounded Admin rollback. `unavailable` is returned by both the
+    // transport-only session and the authoritative world evaluator; the
+    // listener intercepts the two commands before they reach either.
+    /// No journal, no rollback boundary ring, or no authoritative executor.
+    pub const JOURNAL_UNAVAILABLE: &str = "journal.unavailable";
+    /// No retained boundary exists at or before the requested sequence.
+    pub const JOURNAL_BOUNDARY_MISSING: &str = "journal.boundary_missing";
+    /// `expected_checksum` is not the selected boundary's world checksum.
+    pub const JOURNAL_CHECKSUM_MISMATCH: &str = "journal.checksum_mismatch";
+    /// More than one player is online and `confirm` was not set.
+    pub const JOURNAL_CONFIRM_REQUIRED: &str = "journal.confirm_required";
+    /// The selected boundary could not be applied to the live world.
+    pub const JOURNAL_ROLLBACK_FAILED: &str = "journal.rollback_failed";
 }
 
 /// A framing or JSON failure. `code()` is stable for logs and tests.
@@ -662,6 +683,33 @@ pub enum ClientCommand {
         #[serde(default)]
         role: Option<String>,
     },
+    /// Preview a bounded Admin rollback to a journal boundary (D-040).
+    ///
+    /// The listener selects the newest retained boundary whose `last_seq` is
+    /// at or before `through_seq`. The query is read-only: it does not advance
+    /// the tick, restore a save, write the journal, or change the world
+    /// checksum. Admin only.
+    JournalRollbackPreview {
+        /// Roll back through at most this journal sequence.
+        through_seq: u64,
+    },
+    /// Apply a bounded Admin rollback to a verified journal boundary (D-040).
+    ///
+    /// `expected_checksum` must equal the preview's `checksum`, and `confirm`
+    /// must be set whenever more than one player is online. The listener
+    /// restores the boundary's saved world fields while preserving sessions,
+    /// rates, audit rings, locks, libraries, chat, and vote state; it audits
+    /// the operation and increments the in-memory rollback epoch. Journal
+    /// entries are never deleted. Admin only.
+    JournalRollbackApply {
+        /// Roll back through at most this journal sequence.
+        through_seq: u64,
+        /// World checksum returned by `journal_rollback_preview`.
+        expected_checksum: String,
+        /// Explicit confirmation when more than one player is online.
+        #[serde(default)]
+        confirm: bool,
+    },
     Disconnect,
 }
 
@@ -698,6 +746,8 @@ impl ClientCommand {
             ClientCommand::EditPlacementVoxels { .. } => "edit_placement_voxels",
             ClientCommand::PlacementEdits { .. } => "placement_edits",
             ClientCommand::AuditLog { .. } => "audit_log",
+            ClientCommand::JournalRollbackPreview { .. } => "journal_rollback_preview",
+            ClientCommand::JournalRollbackApply { .. } => "journal_rollback_apply",
             ClientCommand::ServerStatus => "server_status",
             ClientCommand::Disconnect => "disconnect",
         }
@@ -1315,6 +1365,53 @@ pub enum ServerMessage {
         /// Matching entries, oldest first, at most `limit`.
         entries: Vec<AuditLogEntry>,
     },
+    /// Read-only preview of a bounded Admin journal rollback (D-040).
+    ///
+    /// The listener selects the newest retained boundary whose `last_seq` is at
+    /// or before `through_seq`. `boundary_tick` and `boundary_last_seq` identify
+    /// that boundary; when no boundary applies they stay `None`/`0` and the
+    /// preview is rejected with [`codes::JOURNAL_BOUNDARY_MISSING`]. `checksum`
+    /// is the deterministic post-rollback world checksum the apply step must
+    /// echo back, and `epoch` is the current journal epoch. A preview mutates
+    /// nothing: it does not advance the tick, restore a save, or write the
+    /// journal.
+    JournalRollbackPreview {
+        /// Requested journal sequence bound.
+        through_seq: u64,
+        /// Tick of the selected boundary, if one was found.
+        boundary_tick: Option<u64>,
+        /// Journal sequence of the selected boundary.
+        boundary_last_seq: u64,
+        /// Entries that would be discarded after the boundary (exact count).
+        discarded_entries: u64,
+        /// Distinct discarded command tags, first-seen order, at most
+        /// [`JOURNAL_ROLLBACK_TAG_CAP`].
+        discarded_tags: Vec<String>,
+        /// Deterministic preview checksum over the proposed world state.
+        checksum: String,
+        /// Journal epoch the preview was evaluated in.
+        epoch: u64,
+    },
+    /// Accepted bounded Admin journal rollback (D-040).
+    ///
+    /// The report names the boundary that was applied, how many journal entries
+    /// were discarded from the active replay path (entries are retained for
+    /// audit), the post-rollback world checksum, and the incremented journal
+    /// epoch.
+    JournalRollbackApplied {
+        /// Requested journal sequence bound.
+        through_seq: u64,
+        /// Tick of the applied boundary.
+        boundary_tick: u64,
+        /// Journal sequence of the applied boundary.
+        boundary_last_seq: u64,
+        /// Entries discarded from the active replay path (exact count).
+        discarded_entries: u64,
+        /// World checksum after the rollback, matching the preview.
+        checksum: String,
+        /// Journal epoch after the rollback.
+        epoch: u64,
+    },
     /// Vote snapshot/status, sent after every accepted vote command.
     ///
     /// `online` is the roster snapshot at vote start (the denominator), `clock`
@@ -1483,6 +1580,8 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "edit_placement_voxels",
         "placement_edits",
         "audit_log",
+        "journal_rollback_preview",
+        "journal_rollback_apply",
         "server_status",
         "disconnect",
     ];
@@ -1969,6 +2068,11 @@ impl Session {
             ClientCommand::AuditLog { .. } => reject(
                 codes::AUDIT_UNAVAILABLE,
                 "audit queries require the authoritative executor, not the transport-only session",
+            ),
+            ClientCommand::JournalRollbackPreview { .. }
+            | ClientCommand::JournalRollbackApply { .. } => reject(
+                codes::JOURNAL_UNAVAILABLE,
+                "journal rollback requires a configured journal boundary ring, not the transport-only session",
             ),
             ClientCommand::ServerStatus => reject(
                 codes::STATUS_UNAVAILABLE,

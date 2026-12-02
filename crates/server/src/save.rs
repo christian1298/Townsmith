@@ -161,6 +161,10 @@ pub mod codes {
     pub const INVALID_PLACEMENTS: &str = "save.invalid_placements";
     /// A persisted placement edit log is malformed.
     pub const INVALID_PLACEMENT_EDITS: &str = "save.invalid_placement_edits";
+    /// Rollback boundary content identity does not match the live world.
+    pub const JOURNAL_CONTENT_MISMATCH: &str = "journal.content_mismatch";
+    /// Rollback boundary restored to an unexpected checksum.
+    pub const JOURNAL_ROLLBACK_FAILED: &str = "journal.rollback_failed";
     /// The construction store failed validation.
     pub const INVALID_CONSTRUCTION: &str = "save.invalid_construction";
     /// The player registry failed validation.
@@ -371,6 +375,10 @@ pub enum SaveError {
     InvalidPlacements(PlacementError),
     /// A persisted placement edit log is malformed.
     InvalidPlacementEdits(String),
+    /// A rollback boundary's content identity differs from the live world.
+    RollbackContentMismatch,
+    /// A rollback boundary restored to an unexpected checksum.
+    RollbackFailed,
     /// The construction store failed validation.
     InvalidConstruction(ConstructionError),
     /// The player registry failed validation.
@@ -402,6 +410,8 @@ impl SaveError {
             Self::InvalidEconomy(_) => codes::INVALID_ECONOMY,
             Self::InvalidPlacements(_) => codes::INVALID_PLACEMENTS,
             Self::InvalidPlacementEdits(_) => codes::INVALID_PLACEMENT_EDITS,
+            Self::RollbackContentMismatch => codes::JOURNAL_CONTENT_MISMATCH,
+            Self::RollbackFailed => codes::JOURNAL_ROLLBACK_FAILED,
             Self::InvalidConstruction(_) => codes::INVALID_CONSTRUCTION,
             Self::InvalidPlayers(_) => codes::INVALID_PLAYERS,
             Self::InvalidSettlements(_) => codes::INVALID_SETTLEMENTS,
@@ -437,6 +447,10 @@ impl std::fmt::Display for SaveError {
             Self::InvalidEconomy(error) => write!(formatter, "invalid saved economy: {error}"),
             Self::InvalidPlacements(error) => write!(formatter, "invalid saved placements: {error}"),
             Self::InvalidPlacementEdits(error) => write!(formatter, "invalid saved placement edits: {error}"),
+            Self::RollbackContentMismatch => {
+                formatter.write_str("rollback boundary content identity does not match the live world")
+            }
+            Self::RollbackFailed => formatter.write_str("rollback boundary failed checksum validation"),
             Self::InvalidConstruction(error) => {
                 write!(formatter, "invalid saved construction: {error}")
             }
@@ -461,7 +475,9 @@ impl std::error::Error for SaveError {
             Self::InvalidRoads(error) => Some(error),
             Self::InvalidEconomy(error) => Some(error),
             Self::InvalidPlacements(error) => Some(error),
-            Self::InvalidPlacementEdits(_) => None,
+            Self::InvalidPlacementEdits(_)
+            | Self::RollbackContentMismatch
+            | Self::RollbackFailed => None,
             Self::InvalidConstruction(error) => Some(error),
             Self::InvalidPlayers(error) => Some(error),
             Self::InvalidSettlements(error) => Some(error),
