@@ -26,12 +26,103 @@ use core_city::placement::{PlacementError, PlacementStore};
 use core_city::player::{PlayerError, PlayerRegistry};
 use core_city::road::{RoadError, RoadStore};
 use core_city::settlement::{SettlementError, SettlementStore};
+use core_city::{PlacedBlueprintEdit, VoxelEdit};
 use serde::{Deserialize, Serialize};
 
-use crate::world::ServerWorld;
+use crate::world::{PlacementEditLog, ServerWorld};
 
 /// Current server save format.
 pub const SERVER_SAVE_FORMAT_VERSION: u16 = 1;
+/// Version of one persisted placement edit log record.
+pub const PLACEMENT_EDIT_SAVE_VERSION: u16 = 1;
+
+/// Persisted voxel edit log for one placement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlacementEditSave {
+    pub format_version: u16,
+    pub placement_id: u64,
+    pub blueprint_hash: String,
+    pub base_revision: u32,
+    pub edit_revision: u32,
+    pub revisions: Vec<u32>,
+    pub edits: Vec<VoxelEdit>,
+}
+
+impl PlacementEditSave {
+    fn from_log(log: &PlacementEditLog) -> Self {
+        let core = log.core_log();
+        Self {
+            format_version: PLACEMENT_EDIT_SAVE_VERSION,
+            placement_id: core.placement_id,
+            blueprint_hash: core.blueprint_hash.clone(),
+            base_revision: core.base_revision,
+            edit_revision: core.edit_revision,
+            revisions: log.revisions().to_vec(),
+            edits: core.edits.clone(),
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (u64, PlacedBlueprintEdit, Vec<u32>) {
+        (
+            self.placement_id,
+            PlacedBlueprintEdit {
+                placement_id: self.placement_id,
+                blueprint_hash: self.blueprint_hash,
+                base_revision: self.base_revision,
+                edit_revision: self.edit_revision,
+                edits: self.edits,
+            },
+            self.revisions,
+        )
+    }
+
+    fn validate(&self, placements: &PlacementStore) -> Result<(), String> {
+        if self.format_version != PLACEMENT_EDIT_SAVE_VERSION {
+            return Err(format!(
+                "unsupported placement edit version {}",
+                self.format_version
+            ));
+        }
+        let Some(placement) = placements
+            .placements
+            .iter()
+            .find(|p| p.id == self.placement_id)
+        else {
+            return Err(format!("placement {} does not exist", self.placement_id));
+        };
+        if placement.blueprint_hash != self.blueprint_hash {
+            return Err(format!("placement {} hash mismatch", self.placement_id));
+        }
+        if self.edits.is_empty() {
+            return Err("placement edit log is empty".to_string());
+        }
+        if self.revisions.len() != self.edits.len() {
+            return Err("placement edit revisions do not match edits".to_string());
+        }
+        let log = PlacedBlueprintEdit {
+            placement_id: self.placement_id,
+            blueprint_hash: self.blueprint_hash.clone(),
+            base_revision: self.base_revision,
+            edit_revision: self.edit_revision,
+            edits: self.edits.clone(),
+        };
+        log.validate_loaded().map_err(|error| error.to_string())?;
+        let mut previous = 0_u32;
+        for revision in &self.revisions {
+            if *revision == 0 || *revision > self.edit_revision || *revision < previous {
+                return Err("placement edit revision sequence is invalid".to_string());
+            }
+            if *revision != previous && *revision != previous.saturating_add(1) && previous != 0 {
+                return Err("placement edit revision sequence is invalid".to_string());
+            }
+            previous = *revision;
+        }
+        if self.revisions.last().copied() != Some(self.edit_revision) {
+            return Err("placement edit revisions do not end at edit_revision".to_string());
+        }
+        Ok(())
+    }
+}
 
 /// Suffix appended to the save path for the previous valid save.
 pub const SAVE_BACKUP_SUFFIX: &str = ".bak";
@@ -57,6 +148,8 @@ pub mod codes {
     pub const INVALID_ECONOMY: &str = "save.invalid_economy";
     /// The placement store failed validation.
     pub const INVALID_PLACEMENTS: &str = "save.invalid_placements";
+    /// A persisted placement edit log is malformed.
+    pub const INVALID_PLACEMENT_EDITS: &str = "save.invalid_placement_edits";
     /// The construction store failed validation.
     pub const INVALID_CONSTRUCTION: &str = "save.invalid_construction";
     /// The player registry failed validation.
@@ -116,6 +209,9 @@ pub struct ServerSave {
     /// Omitted when the world has no settlement store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settlements: Option<SettlementStore>,
+    /// Persisted placement voxel edit logs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement_edits: Vec<PlacementEditSave>,
 }
 
 impl ServerSave {
@@ -164,6 +260,24 @@ impl ServerSave {
             placements
                 .validate_loaded()
                 .map_err(SaveError::InvalidPlacements)?;
+        }
+        if !self.placement_edits.is_empty() {
+            let Some(placements) = &self.placements else {
+                return Err(SaveError::InvalidPlacementEdits(
+                    "placement edits require a placement store".to_string(),
+                ));
+            };
+            let mut ids = std::collections::BTreeSet::new();
+            for record in &self.placement_edits {
+                if !ids.insert(record.placement_id) {
+                    return Err(SaveError::InvalidPlacementEdits(
+                        "duplicate placement edit id".to_string(),
+                    ));
+                }
+                record
+                    .validate(placements)
+                    .map_err(SaveError::InvalidPlacementEdits)?;
+            }
         }
         if let Some(construction) = &self.construction {
             construction
@@ -244,6 +358,8 @@ pub enum SaveError {
     InvalidEconomy(EconomyError),
     /// The placement store failed validation.
     InvalidPlacements(PlacementError),
+    /// A persisted placement edit log is malformed.
+    InvalidPlacementEdits(String),
     /// The construction store failed validation.
     InvalidConstruction(ConstructionError),
     /// The player registry failed validation.
@@ -274,6 +390,7 @@ impl SaveError {
             Self::InvalidRoads(_) => codes::INVALID_ROADS,
             Self::InvalidEconomy(_) => codes::INVALID_ECONOMY,
             Self::InvalidPlacements(_) => codes::INVALID_PLACEMENTS,
+            Self::InvalidPlacementEdits(_) => codes::INVALID_PLACEMENT_EDITS,
             Self::InvalidConstruction(_) => codes::INVALID_CONSTRUCTION,
             Self::InvalidPlayers(_) => codes::INVALID_PLAYERS,
             Self::InvalidSettlements(_) => codes::INVALID_SETTLEMENTS,
@@ -308,6 +425,7 @@ impl std::fmt::Display for SaveError {
             Self::InvalidRoads(error) => write!(formatter, "invalid saved roads: {error}"),
             Self::InvalidEconomy(error) => write!(formatter, "invalid saved economy: {error}"),
             Self::InvalidPlacements(error) => write!(formatter, "invalid saved placements: {error}"),
+            Self::InvalidPlacementEdits(error) => write!(formatter, "invalid saved placement edits: {error}"),
             Self::InvalidConstruction(error) => {
                 write!(formatter, "invalid saved construction: {error}")
             }
@@ -332,6 +450,7 @@ impl std::error::Error for SaveError {
             Self::InvalidRoads(error) => Some(error),
             Self::InvalidEconomy(error) => Some(error),
             Self::InvalidPlacements(error) => Some(error),
+            Self::InvalidPlacementEdits(_) => None,
             Self::InvalidConstruction(error) => Some(error),
             Self::InvalidPlayers(error) => Some(error),
             Self::InvalidSettlements(error) => Some(error),
@@ -370,6 +489,12 @@ impl ServerWorld {
             construction: self.construction.clone(),
             players: (!self.players.is_empty()).then(|| self.players.clone()),
             settlements: self.settlements.clone(),
+            placement_edits: self
+                .placement_edits
+                .values()
+                .filter(|log| !log.core_log().is_empty())
+                .map(PlacementEditSave::from_log)
+                .collect(),
         }
     }
 
