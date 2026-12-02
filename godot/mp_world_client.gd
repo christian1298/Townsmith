@@ -187,6 +187,17 @@ const SNAPSHOT_PAUSED_TYPE := "snapshot_paused_type"
 # Number of deterministic pause checks the smoke covers: live HUD, paused true,
 # paused false, legacy missing field, wrong type, and the panel mirror.
 const PAUSE_CHECKS := 6
+# Additive `interest_view.buildings[].placement_revision`. A missing field means
+# the legacy "no accepted edits" 0; a present value must be an integer in
+# `0..=u32::MAX`. Godot's JSON parser decodes every number as a float, so an
+# integral float in range is the wire form of that integer and is accepted; a
+# non-integral, non-finite, out-of-range, or non-numeric value is rejected with
+# this stable code.
+const INTEREST_REVISION_TYPE := "interest_revision_type"
+const MAX_PLACEMENT_REVISION := 4294967295
+# Number of deterministic revision checks: live view, missing, three accepted
+# integers, five rejected values, and the parse accept/propagate pair.
+const INTEREST_REVISION_CHECKS := 12
 # Screen-reader semantics. `Control.accessibility_live` values (Godot 4.7
 # exposes the property but not named enum constants). The pause state is polite
 # so a transition is announced; the status/error line is assertive on failure.
@@ -280,6 +291,9 @@ const COLOR_INSIDE := Color(0.96, 0.78, 0.32)
 const COLOR_OUTSIDE := Color(0.92, 0.28, 0.22)
 const COLOR_BUILDING_INSIDE := Color(0.30, 0.82, 0.92)
 const COLOR_BUILDING_OUTSIDE := Color(0.86, 0.36, 0.94)
+# Revision > 0: this placement has accepted voxel edits, so it leaves the
+# teal/violet inside/outside palette.
+const COLOR_BUILDING_EDITED := Color(0.55, 0.95, 0.40)
 const COLOR_PLACEMENT := Color(0.98, 0.64, 0.24)
 const COLOR_UI_GHOST := Color(0.40, 0.96, 0.72, 0.42)
 const COLOR_UI_PLACEMENT := Color(0.98, 0.64, 0.24)
@@ -392,6 +406,7 @@ var _inside := 0
 var _outside := 0
 var _buildings_inside := 0
 var _buildings_outside := 0
+var _buildings_edited := 0
 var _view_tick := -1
 var _view_center := Vector2.ZERO
 var _view_radius_m := 0.0
@@ -1364,6 +1379,9 @@ func _on_interest_view(message: Dictionary) -> void:
 		_fail("interest_view_buildings")
 		return
 	var building_info := _parse_buildings(buildings_raw)
+	if building_info.has("error"):
+		_fail(str(building_info["error"]))
+		return
 	var buildings: Array = building_info.get("buildings", [])
 	var buildings_truncated := bool(
 		message.get("buildings_truncated", false)
@@ -1398,6 +1416,8 @@ func _on_interest_view(message: Dictionary) -> void:
 				_chat_begin()
 			return
 		if _smoke:
+			if not _run_interest_revision_checks():
+				return
 			if not _run_pause_checks():
 				return
 			if not _run_a11y_checks():
@@ -3319,6 +3339,107 @@ func _sync_time_vote_paused() -> void:
 func _pause_text() -> String:
 	return "PAUSED" if _last_paused else "RUNNING"
 
+## Deterministic smoke coverage for the additive building revision field. Reads
+## only local values and never sends a command or mutates `_buildings`, so the
+## frame counts, markers, and checksums stay pinned.
+func _run_interest_revision_checks() -> bool:
+	var checks := 0
+
+	if _buildings.size() != 4 or _buildings_edited != 0:
+		_fail("revision_check_live_counts")
+		return false
+	if not _hud_label.text.contains("edited=%d" % _buildings_edited):
+		_fail("revision_check_live_hud")
+		return false
+	checks += 1
+
+	var accepted := [
+		[{}, 0],
+		[{"placement_revision": 0}, 0],
+		[{"placement_revision": 7}, 7],
+		[{"placement_revision": 4294967295.0}, MAX_PLACEMENT_REVISION],
+	]
+	for case in accepted:
+		var result := _read_placement_revision(case[0])
+		if not bool(result.get("ok", false)) or int(result.get("value", -1)) != int(case[1]):
+			_fail("revision_check_accept_%s" % str(case[1]))
+			return false
+		checks += 1
+
+	var rejected := [
+		{"placement_revision": -1},
+		{"placement_revision": 4294967296.0},
+		{"placement_revision": 2.5},
+		{"placement_revision": "7"},
+		{"placement_revision": true},
+	]
+	for case in rejected:
+		var result := _read_placement_revision(case)
+		if bool(result.get("ok", true)):
+			_fail("revision_check_reject_ok_%s" % str(case["placement_revision"]))
+			return false
+		if str(result.get("error", "")) != INTEREST_REVISION_TYPE:
+			_fail("revision_check_reject_error_%s" % str(case["placement_revision"]))
+			return false
+		checks += 1
+
+	# Parse accept: the revision reaches the parsed record and the building
+	# checksum, which deliberately ignores it, still matches the live view.
+	var raw: Array = []
+	for building in _buildings:
+		var center: Vector2 = building.get("center", Vector2.ZERO)
+		raw.append(
+			{
+				"id": int(building.get("id", 0)),
+				"center": [center.x, center.y],
+				"radius_m": float(building.get("radius_m", DEFAULT_BUILDING_RADIUS_M)),
+				"placement_revision": 3.0,
+			}
+		)
+	var parsed := _parse_buildings(raw)
+	var parsed_buildings: Array = parsed.get("buildings", [])
+	if parsed.has("error") or parsed_buildings.size() != _buildings.size():
+		_fail("revision_check_parse_count")
+		return false
+	for building in parsed_buildings:
+		if int(building.get("placement_revision", 0)) != 3:
+			_fail("revision_check_parse_revision")
+			return false
+	if _checksum_buildings(parsed_buildings) != _building_checksum:
+		_fail("revision_check_parse_checksum")
+		return false
+	checks += 1
+
+	# Parse propagate: an invalid revision on an otherwise valid entry fails the
+	# whole view instead of being skipped or coerced.
+	var propagated := _parse_buildings(
+		[
+			{
+				"id": 1,
+				"center": [0.0, 0.0],
+				"radius_m": DEFAULT_BUILDING_RADIUS_M,
+				"placement_revision": -1.0,
+			},
+		]
+	)
+	if str(propagated.get("error", "")) != INTEREST_REVISION_TYPE:
+		_fail("revision_check_parse_error")
+		return false
+	var propagated_buildings: Array = propagated.get("buildings", [null])
+	if not propagated_buildings.is_empty():
+		_fail("revision_check_parse_error_buildings")
+		return false
+	checks += 1
+
+	if checks != INTEREST_REVISION_CHECKS:
+		_fail("revision_check_count_%d" % checks)
+		return false
+	print(
+		"MP_INTEREST_REVISION status=ok buildings=%d edited=%d"
+		% [_buildings.size(), _buildings_edited]
+	)
+	return true
+
 ## Deterministic smoke coverage for the authoritative pause field. The live HUD
 ## must agree with the last snapshot, the parser must accept `true`/`false` and
 ## a legacy field-free payload, reject a non-bool with the stable code, and an
@@ -3714,10 +3835,11 @@ func _refresh_accessibility() -> void:
 	if _a11y_counts != null:
 		_a11y_counts.accessibility_name = "Interest counts"
 		_a11y_counts.accessibility_description = (
-			"%d roads, %d buildings; truncated %s, buildings truncated %s."
+			"%d roads, %d buildings, %d edited; truncated %s, buildings truncated %s."
 			% [
 				_roads.size(),
 				_buildings.size(),
+				_buildings_edited,
 				"true" if _truncated else "false",
 				"true" if _buildings_truncated else "false",
 			]
@@ -3967,6 +4089,7 @@ func _clear_scene() -> void:
 	_outside = 0
 	_buildings_inside = 0
 	_buildings_outside = 0
+	_buildings_edited = 0
 	_road_checksum = ""
 	_building_checksum = ""
 	_grid_lines = 0
@@ -3985,7 +4108,10 @@ func _classify_roads() -> void:
 func _classify_buildings() -> void:
 	_buildings_inside = 0
 	_buildings_outside = 0
+	_buildings_edited = 0
 	for building in _buildings:
+		if int(building.get("placement_revision", 0)) > 0:
+			_buildings_edited += 1
 		var center: Vector2 = building.get("center", Vector2.ZERO)
 		if center.distance_to(_view_center) <= _view_radius_m + 0.0001:
 			_buildings_inside += 1
@@ -4023,6 +4149,17 @@ func _building_transform(building: Dictionary) -> Transform3D:
 	)
 	var basis := Basis.from_scale(Vector3(footprint, height, footprint))
 	return Transform3D(basis, Vector3(center.x, height * 0.5, center.y))
+
+## Revision > 0 means the placement has accepted voxel edits, so it leaves the
+## teal/violet inside/outside palette. The edited colour wins over the position
+## hint: an edited building is not just an out-of-view box.
+func _building_color(building: Dictionary) -> Color:
+	if int(building.get("placement_revision", 0)) > 0:
+		return COLOR_BUILDING_EDITED
+	var center: Vector2 = building.get("center", Vector2.ZERO)
+	if center.distance_to(_view_center) > _view_radius_m + 0.0001:
+		return COLOR_BUILDING_OUTSIDE
+	return COLOR_BUILDING_INSIDE
 
 func _add_environment() -> void:
 	var env := Environment.new()
@@ -4225,13 +4362,7 @@ func _add_buildings() -> void:
 		var transform := _building_transform(building)
 		_building_transforms.append(transform)
 		_building_multimesh.set_instance_transform(index, transform)
-		var center: Vector2 = building.get("center", Vector2.ZERO)
-		var color := (
-			COLOR_BUILDING_OUTSIDE
-			if center.distance_to(_view_center) > _view_radius_m + 0.0001
-			else COLOR_BUILDING_INSIDE
-		)
-		_building_multimesh.set_instance_color(index, color)
+		_building_multimesh.set_instance_color(index, _building_color(building))
 
 	var node := MultiMeshInstance3D.new()
 	node.name = "WorldClientBuildings"
@@ -4290,9 +4421,37 @@ func _road_count() -> int:
 func _building_count() -> int:
 	return _building_multimesh.instance_count if _building_multimesh != null else 0
 
+## Decode the additive `interest_view.buildings[].placement_revision`. A missing
+## key is the legacy "no accepted edits" 0. Godot's JSON parser decodes every
+## number as a float, so an integral float in `0..=u32::MAX` is the wire form of
+## that integer and is accepted; a negative, out-of-range, non-integral,
+## non-finite, or non-numeric value is rejected with the stable code instead of
+## being coerced. The float range check runs before `int()`, which would
+## otherwise saturate.
+func _read_placement_revision(entry: Dictionary) -> Dictionary:
+	if not entry.has("placement_revision"):
+		return {"ok": true, "value": 0}
+	var value: Variant = entry["placement_revision"]
+	if typeof(value) == TYPE_INT:
+		if value < 0 or value > MAX_PLACEMENT_REVISION:
+			return {"ok": false, "value": 0, "error": INTEREST_REVISION_TYPE}
+		return {"ok": true, "value": int(value)}
+	if typeof(value) == TYPE_FLOAT:
+		var candidate := float(value)
+		if (
+			not is_finite(candidate)
+			or candidate != floorf(candidate)
+			or candidate < 0.0
+			or candidate > float(MAX_PLACEMENT_REVISION)
+		):
+			return {"ok": false, "value": 0, "error": INTEREST_REVISION_TYPE}
+		return {"ok": true, "value": int(candidate)}
+	return {"ok": false, "value": 0, "error": INTEREST_REVISION_TYPE}
+
 ## Parse and bound the optional `interest_view.buildings` payload. Entries are
-## `{id, center: Vector2, radius_m}` sorted by ascending id, capped at
-## [`MAX_BUILDINGS`]; malformed entries are skipped.
+## `{id, center: Vector2, radius_m, placement_revision}` sorted by ascending id,
+## capped at [`MAX_BUILDINGS`]; malformed entries are skipped, but a present
+## revision on an otherwise valid entry must decode or the whole view fails.
 func _parse_buildings(raw: Variant) -> Dictionary:
 	var buildings: Array = []
 	var raw_count := 0
@@ -4312,11 +4471,19 @@ func _parse_buildings(raw: Variant) -> Dictionary:
 				var candidate := float(radius_raw)
 				if is_finite(candidate) and candidate > 0.0:
 					radius_m = clampf(candidate, MIN_BUILDING_RADIUS_M, MAX_BUILDING_RADIUS_M)
+			var revision_info := _read_placement_revision(entry)
+			if not bool(revision_info.get("ok", false)):
+				return {
+					"buildings": [],
+					"truncated": false,
+					"error": INTEREST_REVISION_TYPE,
+				}
 			buildings.append(
 				{
 					"id": int(entry.get("id", 0)),
 					"center": Vector2(float(center_raw[0]), float(center_raw[1])),
 					"radius_m": radius_m,
+					"placement_revision": int(revision_info.get("value", 0)),
 				}
 			)
 	buildings.sort_custom(
@@ -4679,6 +4846,7 @@ func _refresh_hud() -> void:
 	var state_text := _pause_text() if _last_tick >= 0 else "-"
 	var roads_text := str(_roads.size()) if _has_view else "-"
 	var buildings_text := str(_buildings.size()) if _has_view else "-"
+	var edited_text := str(_buildings_edited) if _has_view else "-"
 	var truncated_text := str(_truncated) if _has_view else "-"
 	var buildings_truncated_text := str(_buildings_truncated) if _has_view else "-"
 	var checksum_text := _last_checksum if not _last_checksum.is_empty() else "-"
@@ -4688,7 +4856,7 @@ func _refresh_hud() -> void:
 		+ "session: %s\n"
 		+ "tick=%s population=%s balance=%s state=%s\n"
 		+ "interest: center=(%.1f, %.1f) radius=%.1f m\n"
-		+ "roads=%s buildings=%s truncated=%s buildings_truncated=%s\n"
+		+ "roads=%s buildings=%s edited=%s truncated=%s buildings_truncated=%s\n"
 		+ "rendered: roads=%d buildings=%d grid_lines=%d camera=%s\n"
 		+ "checksum=%s\n"
 		+ "road_checksum=%s building_checksum=%s"
@@ -4704,6 +4872,7 @@ func _refresh_hud() -> void:
 		_view_radius_m,
 		roads_text,
 		buildings_text,
+		edited_text,
 		truncated_text,
 		buildings_truncated_text,
 		_road_count(),
