@@ -15,14 +15,23 @@ extends Control
 ##
 ## Headless smoke: rejects a missing placement with the documented
 ## `blueprint.edit_unknown` code, places a deterministic fixture blueprint
-## through the bridge placement API, applies one 1-voxel add batch, asserts the
-## revision advanced 0 → 1, and prints exactly one marker:
-##   VOXEL_EDITOR_SMOKE status=ok revision=1 code=ok
+## through the bridge placement API, applies one 1-voxel add batch (revision
+## 1), applies a second two-cell add batch (revision 2), undoes it, asserts the
+## undo reports `undone=1` and leaves the Undo button disabled, and prints
+## exactly one marker:
+##   VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1
 ##
 ## The UI converts metre inputs on the 10 cm voxel grid to local cell indices
 ## and sends one bounded cube batch per press (size 1–8 → at most 512 edits,
 ## under the 1,024 batch cap). Error codes are shown verbatim; the form keeps
 ## out-of-range values so the bridge, not the widget, is authoritative.
+##
+## Undo is add-only in v1. The panel records each accepted add batch (bounded
+## history) and sends the inverse as a `material: 0` removal batch at the
+## current bridge revision. The bridge has no read API, so the material a cell
+## held before the add cannot be recovered: a removal batch is never recorded
+## for undo, and the button disables after a removal, when no add is recorded,
+## or when the current revision is not the recorded batch's next revision.
 
 const WorldI18n = preload("res://world_i18n.gd")
 
@@ -34,6 +43,8 @@ const VOXEL_SIZE_M := 0.1
 const MIN_SIZE := 1
 const MAX_SIZE := 8
 const MAX_CELL_COORD := 65535
+## Bounded add-batch history per placement. Older entries fall off the front.
+const HISTORY_LIMIT := 8
 
 const OK_COLOR := Color(0.36, 0.86, 0.55)
 const ERROR_COLOR := Color(0.96, 0.42, 0.38)
@@ -44,12 +55,17 @@ var smoke_mode := false
 
 var _core = null
 var _revisions := {}
+## placement id -> Array of {cells, revision_before, revision_after, kind}.
+var _history := {}
+## placement id -> "add" or "remove" for the last accepted batch this session.
+var _last_kind := {}
 
 var _placement_edit: LineEdit
 var _refresh_button: Button
 var _bridge_label: Label
 var _revision_label: Label
 var _bounds_label: Label
+var _history_label: Label
 var _material_spin: SpinBox
 var _x_spin: SpinBox
 var _y_spin: SpinBox
@@ -57,6 +73,7 @@ var _z_spin: SpinBox
 var _size_spin: SpinBox
 var _remove_toggle: CheckBox
 var _apply_button: Button
+var _undo_button: Button
 var _log_label: RichTextLabel
 var _status_label: Label
 
@@ -84,6 +101,7 @@ func _make_core():
 func _sync_bridge_state() -> void:
 	var available := _core != null
 	_apply_button.disabled = not available
+	_undo_button.disabled = not available
 	_refresh_button.disabled = not available
 	if available:
 		_bridge_label.text = "Bridge ready."
@@ -91,6 +109,7 @@ func _sync_bridge_state() -> void:
 	else:
 		_bridge_label.text = "Bridge unavailable: TownsmithCore is not registered."
 		_bridge_label.add_theme_color_override("font_color", ERROR_COLOR)
+	_update_undo_button()
 
 
 func _placement_id() -> String:
@@ -137,6 +156,7 @@ func _show_revision(pid: String) -> void:
 		_revision_label.text = "Revision: %d (last accepted batch this session)" % int(_revisions[pid])
 	else:
 		_revision_label.text = "Revision: — (no batch accepted this session)"
+	_update_undo_button()
 
 
 func _on_apply_pressed() -> void:
@@ -159,19 +179,10 @@ func _on_apply_pressed() -> void:
 	if edits.is_empty():
 		return
 
-	var payload := JSON.stringify(edits)
-	var result_text := ""
 	# The bridge returns JSON as a String; a missing method or failed call is
 	# still surfaced instead of aborting the panel.
-	if _core.has_method("edit_placement_voxels"):
-		result_text = _core.edit_placement_voxels(pid, payload)
-	else:
-		_append_log("bridge has no edit_placement_voxels")
-		_set_status("Bridge unavailable.", true)
-		return
-	var result = JSON.parse_string(result_text)
-	if typeof(result) != TYPE_DICTIONARY:
-		_append_log("edit_placement_voxels -> invalid response")
+	var result := _apply_batch(pid, edits)
+	if result.is_empty():
 		_set_status("Invalid bridge response.", true)
 		return
 
@@ -179,7 +190,6 @@ func _on_apply_pressed() -> void:
 	if bool(result.get("ok", false)):
 		var revision := int(result.get("revision", 0))
 		var applied := int(result.get("edit_count", 0))
-		_revisions[pid] = revision
 		_show_revision(pid)
 		_append_log("apply %d edits -> code=ok revision=%d applied=%d" % [
 			edits.size(),
@@ -197,9 +207,186 @@ func _on_apply_pressed() -> void:
 			str(result.get("error", "")),
 		])
 		_set_status("Rejected: code=%s" % code, true)
+	_update_undo_button()
 	# The code is always shown verbatim; the form stays usable so a corrected
 	# batch can follow without restarting the scene.
 	_status_label.text += " · code=" + code
+
+
+func _on_undo_pressed() -> void:
+	if _core == null:
+		_append_log("bridge unavailable: TownsmithCore is not registered")
+		_set_status("Bridge unavailable.", true)
+		return
+	var pid := _placement_id()
+	if not pid.is_valid_int():
+		_append_log("placement id %s is not a decimal u64" % pid)
+		_set_status("Invalid placement id.", true)
+		return
+	if not _can_undo(pid):
+		_append_log("undo -> unavailable (no recorded add at the current revision)")
+		_set_status("Undo unavailable: no recorded add at the current revision.", true)
+		_update_undo_button()
+		return
+
+	var result := _undo_last_add(pid)
+	if result.is_empty():
+		_set_status("Invalid bridge response.", true)
+		return
+
+	var code := "ok"
+	if bool(result.get("ok", false)):
+		var revision := int(result.get("revision", 0))
+		var entry_revision := int(result.get("entry_revision", 0))
+		var undone := int(result.get("undone", 0))
+		_show_revision(pid)
+		_append_log("undo add revision=%d -> code=ok revision=%d undone=%d" % [
+			entry_revision,
+			revision,
+			undone,
+		])
+		_set_status("Undid add at revision=%d: undone=%d · revision=%d" % [
+			entry_revision,
+			undone,
+			revision,
+		], false)
+	else:
+		code = str(result.get("error_code", "unknown"))
+		_append_log("undo -> code=%s message=%s" % [
+			code,
+			str(result.get("error", "")),
+		])
+		_set_status("Rejected: code=%s" % code, true)
+	_update_undo_button()
+	_status_label.text += " · code=" + code
+
+
+## Call the bridge and return the parsed result, or `{}` on a missing method or
+## malformed response. Nothing is recorded or retried here.
+func _send_edits(pid: String, edits: Array) -> Dictionary:
+	if _core == null:
+		_append_log("bridge unavailable: TownsmithCore is not registered")
+		return {}
+	if not _core.has_method("edit_placement_voxels"):
+		_append_log("bridge has no edit_placement_voxels")
+		return {}
+	var result_text: String = _core.edit_placement_voxels(pid, JSON.stringify(edits))
+	var result = JSON.parse_string(result_text)
+	if typeof(result) != TYPE_DICTIONARY:
+		_append_log("edit_placement_voxels -> invalid response")
+		return {}
+	return result
+
+
+## Send one batch and, when it is accepted, update the tracked revision and the
+## add history. A removal batch clears undo eligibility (the previous material
+## is not recoverable) but a rejected batch changes nothing.
+func _apply_batch(pid: String, edits: Array) -> Dictionary:
+	var previous_revision := int(_revisions.get(pid, 0))
+	var result := _send_edits(pid, edits)
+	if result.is_empty():
+		return result
+	if bool(result.get("ok", false)):
+		var revision := int(result.get("revision", previous_revision))
+		_revisions[pid] = revision
+		var material := int(edits[0].get("material", 0))
+		if material == 0:
+			_last_kind[pid] = "remove"
+		else:
+			_last_kind[pid] = "add"
+			_push_history(pid, _cells_from_edits(edits), previous_revision, revision)
+		_update_undo_button()
+	return result
+
+
+## Send the inverse of the newest add batch as a `material: 0` removal at the
+## current bridge revision. On acceptance, pop that entry and return the bridge
+## result plus `entry_revision` and `undone` (batches undone, always 1 here).
+func _undo_last_add(pid: String) -> Dictionary:
+	var entries: Array = _history.get(pid, [])
+	if entries.is_empty():
+		return {}
+	var entry: Dictionary = entries[entries.size() - 1]
+	var edits: Array = []
+	for cell in entry.get("cells", []):
+		edits.append({"pos": cell, "material": 0})
+	var result := _send_edits(pid, edits)
+	if result.is_empty():
+		return result
+	if bool(result.get("ok", false)):
+		entries.pop_back()
+		_revisions[pid] = int(result.get("revision", 0))
+		_last_kind[pid] = "remove"
+		result["entry_revision"] = int(entry.get("revision_after", 0))
+		result["undone"] = 1
+		_update_undo_button()
+	return result
+
+
+## Undo is valid only for a recorded add batch that is still the last accepted
+## batch. `current == revision_before + 1` rejects any later or external batch,
+## and `_last_kind` rejects a removal (including our own undo removal).
+func _can_undo(pid: String) -> bool:
+	if _core == null or not pid.is_valid_int():
+		return false
+	if str(_last_kind.get(pid, "")) != "add":
+		return false
+	var entries: Array = _history.get(pid, [])
+	if entries.is_empty():
+		return false
+	var entry: Dictionary = entries[entries.size() - 1]
+	var current := int(_revisions.get(pid, -1))
+	return current == int(entry.get("revision_before", -2)) + 1
+
+
+func _push_history(pid: String, cells: Array, revision_before: int, revision_after: int) -> void:
+	if not _history.has(pid):
+		_history[pid] = []
+	var entries: Array = _history[pid]
+	entries.append({
+		"cells": cells,
+		"revision_before": revision_before,
+		"revision_after": revision_after,
+		"kind": "add",
+	})
+	while entries.size() > HISTORY_LIMIT:
+		entries.pop_front()
+
+
+func _cells_from_edits(edits: Array) -> Array:
+	var cells: Array = []
+	for edit in edits:
+		cells.append(Array(edit.get("pos", [])))
+	return cells
+
+
+func _update_undo_button() -> void:
+	if _undo_button == null:
+		return
+	var pid := _placement_id()
+	_undo_button.disabled = not _can_undo(pid)
+	if _history_label == null:
+		return
+	var entries: Array = _history.get(pid, []) if pid.is_valid_int() else []
+	if _core == null:
+		_history_label.text = "Undo history: bridge unavailable"
+	elif not pid.is_valid_int():
+		_history_label.text = "Undo history: enter a placement id"
+	elif entries.is_empty():
+		_history_label.text = "Undo history: no recorded add batches (limit %d)" % HISTORY_LIMIT
+	else:
+		var suffix := ""
+		if not _can_undo(pid):
+			if str(_last_kind.get(pid, "")) == "remove":
+				suffix = " · last accepted batch was a removal"
+			else:
+				suffix = " · not at the current revision"
+		_history_label.text = "Undo history: %d add batch(es) for #%s (limit %d)%s" % [
+			entries.size(),
+			pid,
+			HISTORY_LIMIT,
+			suffix,
+		]
 
 
 func _build_edits(pid: String, size: int) -> Array:
@@ -247,6 +434,7 @@ func _cells(metres: float) -> int:
 func _run_smoke() -> void:
 	var status := "ok"
 	var revision := 0
+	var undone := 0
 	var code := "ok"
 	if _core == null:
 		status = "no_core"
@@ -289,14 +477,13 @@ func _run_smoke() -> void:
 				else:
 					var placement: Dictionary = placed.get("placement", {})
 					var pid := str(placement.get("id", 0))
+					_placement_edit.text = pid
 
 					# One add batch. The bridge derives the expected revision
 					# from its own log, so the first accepted batch is 0 → 1.
 					var edits := [{"pos": [1, 1, 1], "material": 1}]
-					var applied = JSON.parse_string(
-						_core.edit_placement_voxels(pid, JSON.stringify(edits))
-					)
-					if typeof(applied) != TYPE_DICTIONARY:
+					var applied := _apply_batch(pid, edits)
+					if applied.is_empty():
 						status = "edit_invalid_response"
 					elif not bool(applied.get("ok", false)):
 						status = "edit_rejected:" + str(applied.get("error_code", "error"))
@@ -304,15 +491,64 @@ func _run_smoke() -> void:
 						status = "revision_not_advanced"
 					elif int(applied.get("edit_count", -1)) != 1:
 						status = "edit_count"
-					else:
-						revision = int(applied.get("revision", 0))
-						code = "ok"
+
+					# A second two-cell add batch must be recorded for undo. Its
+					# revision is 2; the Undo button must be enabled before the
+					# removal batch is sent.
+					var second_edits := [
+						{"pos": [2, 2, 2], "material": 3},
+						{"pos": [3, 2, 2], "material": 3},
+					]
+					var second := {}
+					if status == "ok":
+						second = _apply_batch(pid, second_edits)
+						if second.is_empty():
+							status = "undo_add_invalid_response"
+						elif not bool(second.get("ok", false)):
+							status = "undo_add_rejected:" + str(second.get("error_code", "error"))
+						elif int(second.get("revision", -1)) != 2:
+							status = "undo_add_revision"
+						elif int(second.get("edit_count", -1)) != 3:
+							status = "undo_add_edit_count"
+						elif not _can_undo(pid):
+							status = "undo_not_enabled"
+						elif _undo_button.disabled:
+							status = "undo_button_disabled"
+
+					# Undo sends the inverse two-cell removal batch at the current
+					# revision. The bridge accepts it as a new batch (revision 3),
+					# reports one undone batch, and no longer enables undo.
+					if status == "ok":
+						var undone_result := _undo_last_add(pid)
+						if undone_result.is_empty():
+							status = "undo_invalid_response"
+						elif not bool(undone_result.get("ok", false)):
+							status = "undo_rejected:" + str(undone_result.get("error_code", "error"))
+						elif int(undone_result.get("revision", -1)) != 3:
+							status = "undo_revision"
+						elif int(undone_result.get("edit_count", -1)) != 5:
+							status = "undo_edit_count"
+						elif int(undone_result.get("undone", 0)) != 1:
+							status = "undo_count"
+						elif int(undone_result.get("entry_revision", -1)) != 2:
+							status = "undo_entry_revision"
+						elif _can_undo(pid):
+							status = "undo_still_enabled"
+						elif not _undo_button.disabled:
+							status = "undo_button_enabled"
+						else:
+							# The marker reports the undone add batch's revision
+							# (2); the removal itself advanced the log to 3.
+							revision = int(undone_result.get("entry_revision", 0))
+							undone = int(undone_result.get("undone", 0))
+							code = "ok"
 
 	var ok := status == "ok"
-	print("VOXEL_EDITOR_SMOKE status=%s revision=%d code=%s%s" % [
+	print("VOXEL_EDITOR_SMOKE status=%s revision=%d code=%s undone=%d%s" % [
 		"ok" if ok else "fail",
 		revision,
 		code if ok else (code if code != "ok" else "smoke"),
+		undone,
 		"" if ok else " reason=" + status,
 	])
 	if not ok:
@@ -445,6 +681,13 @@ func _build_form_panel() -> Control:
 	_bounds_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_bounds_label)
 
+	_history_label = Label.new()
+	_history_label.text = "Undo history: no recorded add batches (limit %d)" % HISTORY_LIMIT
+	_history_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_history_label.add_theme_font_size_override("font_size", 12)
+	_history_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_history_label)
+
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
@@ -469,7 +712,8 @@ func _build_form_panel() -> Control:
 	hint.text = (
 		"One press writes a size³ cube at the metre position on the 0.1 m grid "
 		+ "(max 512 edits). Material 65535 is reserved and rejected. "
-		+ "Remove mode sends material 0."
+		+ "Remove mode sends material 0. Undo removes the last recorded add's "
+		+ "cells only; the material a cell held before the add is not restored."
 	)
 	hint.add_theme_color_override("font_color", MUTED_COLOR)
 	hint.add_theme_font_size_override("font_size", 12)
@@ -484,6 +728,16 @@ func _build_form_panel() -> Control:
 	_apply_button.text = "Apply add"
 	_apply_button.pressed.connect(_on_apply_pressed)
 	actions.add_child(_apply_button)
+
+	_undo_button = Button.new()
+	_undo_button.text = "Undo last add"
+	_undo_button.disabled = true
+	_undo_button.tooltip_text = (
+		"Send material 0 for the last accepted add batch's cells. "
+		+ "Add-only: the previous material is not recoverable."
+	)
+	_undo_button.pressed.connect(_on_undo_pressed)
+	actions.add_child(_undo_button)
 	return panel
 
 
