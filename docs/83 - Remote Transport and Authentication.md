@@ -373,3 +373,14 @@ MP_CLIENT_AUTH status=ok account_id=local:<32 hex> player_id=<n> \
 `SERVER_ACCOUNTS`/`SERVER_AUTH` markers, and requires two identical runs. It
 keeps the account file on a chmod-honoring temp filesystem because the store
 must be `0600`. The non-auth `scripts/smoke_mp_client.sh` path is unchanged.
+
+
+### TLS client probe (2026-12-02)
+
+`godot/mp_tls_client.tscn` (+ `mp_tls_client.gd`) is a standalone pinned-CA probe for the rustls listener. It opens TCP to `127.0.0.1`, loads the supplied CA with `X509Certificate.load`, wraps the stream in `StreamPeerTLS` with `TLSOptions.client(cert, server_name)`, sends `hello` and one `ping`, and prints one line:
+
+```text
+MP_TLS_CLIENT status=ok handshake=ok hello=ok ping=ok closed=1 frames_sent=3 frames_received=2 server_name=localhost
+```
+
+`--expect-fail handshake` with a different self-signed CA must print `MP_TLS_CLIENT status=ok handshake=fail`, proving the pin is enforced rather than falling back to the platform store. The probe finishes as soon as the pong arrives: mbedTLS can discard the server's `goodbye` behind `close_notify`, so waiting for it would test the TLS close path instead of the handshake. `scripts/smoke_mp_tls_client.sh` generates two ECDSA P-256 dev certificates, starts `townsmith-server --tls-cert ... --tls-key ...`, requires each marker exactly once, repeats the positive case, and prints `MP_TLS_CLIENT_SMOKE status=ok positive=1 negative=1`.
