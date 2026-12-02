@@ -84,7 +84,7 @@ Related: [[05 - Multiplayer]], [[08 - Roadmap]], [[10 - Decisions]] D-004/D-021/
 | 7 | ~~Journal/rollback v1~~ **done** | 6 | Runtime, CLI, live append, and bounded Admin rollback with preview/apply/resync (#604); docs/82 §5 |
 | 8 | Save migration/versioning freeze | 1–7 | Placement-edit phase increments and matrix coverage are done (#598/#602); settlement/journal/lock schema freeze remains |
 | 9 | ~~Remote transport + authentication~~ **done** | 4, 8 | TLS listener (#591), account store/roles, `auth_join`, hello gate, 24 h tokens with rotation/revocation (#600), authenticated client probe (#605), four-player account roles (#606) |
-| 10 | Phase 6 exit scenarios | 1–9 | Four-player account-role harness (#606) and 3D interest/auth client smokes complete; final full-suite gate remains |
+| 10 | Phase 6 exit scenarios | 1–9 | Four-player account-role harness (#606), the four-player settlement ownership/permission harness (this wave), and 3D interest/auth client smokes complete; final full-suite gate remains |
 
 ## 3. Slice details
 
