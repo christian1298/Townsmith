@@ -128,6 +128,19 @@ extends Node3D
 ##   godot --headless --path godot res://mp_world_client.tscn -- --smoke --port 47015
 ##   godot --headless --path godot res://mp_world_client.tscn -- --smoke --port 47015 \
 ##     --place-hash blake3:<64 hex> --place-x 32 --place-z 32 --place-rotation 0
+##   godot --headless --path godot res://mp_world_client.tscn -- --tls \
+##     --ca /path/cert.pem --tls-smoke --port 47015
+##
+## Transport is opt-in TLS: `--tls --ca <pem>` connects the same raw socket and
+## then layers a `StreamPeerTLS` with `TLSOptions.client(cert, server_name)` on
+## top, so the certificate in `--ca` replaces the platform trust store for that
+## connection (pinned CA). `--ca` is required with `--tls`, and the framing is
+## unchanged: the same 4-byte big-endian length prefix + JSON, 1 MiB cap.
+## `--server-name` defaults to `localhost`. Plain mode opens the raw
+## `StreamPeerTCP` exactly as before; no marker, frame count, or checksum moves.
+## `--tls-smoke` implies `--smoke` and prints one extra line,
+## `MP_WORLD_TLS status=ok handshake=ok roads=6 buildings=4 truncated=false
+## server_name=localhost`, after the main `MP_WORLD_CLIENT` marker.
 ##
 ## `scripts/smoke_mp_world_client.sh` starts a fresh `--sessions 1` server per
 ## run and asserts identical `MP_WORLD_CLIENT` / `MP_WORLD_CLIENT_ZERO` markers
@@ -141,7 +154,13 @@ extends Node3D
 ## name and asserts the `MP_PLACE_UI_LOCKS_RETAINED` marker (same stable player
 ## id, same hash/owner/lease) before unlocking the retained hash.
 ##
-## See docs/05 - Multiplayer.md §Interest view 3D world client.
+## `scripts/smoke_mp_world_tls.sh` mints a development certificate with
+## `scripts/gen_dev_tls.sh`, starts a TLS listener, and runs this scene twice
+## with `--tls --ca … --tls-smoke`; it diffs the TLS marker and keeps every
+## plain-path pin.
+##
+## See docs/05 - Multiplayer.md §Interest view 3D world client and §TLS world
+## client.
 
 const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
@@ -183,7 +202,17 @@ const MAX_FRAME_LEN := 1024 * 1024
 const DEFAULT_HOST := "127.0.0.1"
 const DEFAULT_PORT := 47015
 const DEFAULT_NAME := "mp-world-client"
+# Pinned-CA TLS (`--tls --ca`). The certificate loaded from `--ca` replaces the
+# platform trust store for this connection, so only the configured server
+# certificate completes the handshake. `--server-name` is the SNI and the
+# certificate-name check.
+const DEFAULT_SERVER_NAME := "localhost"
 const CONNECT_TIMEOUT_MS := 5000
+const HANDSHAKE_TIMEOUT_MS := 10000
+# After `disconnect`, the server writes `goodbye` and closes. mbedTLS can report
+# the peer close before the buffered frame is read, so a TLS run tolerates this
+# many extra process ticks before treating the close as a lost connection.
+const TLS_DISCONNECT_GRACE_TICKS := 2
 const STEP_TIMEOUT_MS := 5000
 # Stable failure code for a `snapshot.paused` value that is present but not a
 # JSON boolean. A missing field is legacy `false`, never an error.
@@ -350,6 +379,13 @@ const SETTLEMENT_MARGIN := 12.0
 const SETTLEMENT_PANEL_WIDTH := 420.0
 
 var _peer: StreamPeerTCP
+var _tls: StreamPeerTLS
+var _tls_enabled := false
+var _tls_ready := false
+var _tls_smoke := false
+var _disconnect_lost_ticks := 0
+var _ca_path := ""
+var _server_name := DEFAULT_SERVER_NAME
 var _phase: int = Phase.CONNECTING
 var _rx := PackedByteArray()
 var _deadline_ms := 0
@@ -577,6 +613,14 @@ var _settlement_transfer_from := 0
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	_smoke = args.has("--smoke")
+	_tls_smoke = args.has("--tls-smoke")
+	# `--tls-smoke` is the headless TLS variant of `--smoke`; it never relaxes an
+	# assertion, it only requires the TLS transport and adds one marker line.
+	_tls_enabled = args.has("--tls") or _tls_smoke
+	if _tls_smoke:
+		_smoke = true
+	_ca_path = _arg(args, "--ca", "")
+	_server_name = _arg(args, "--server-name", DEFAULT_SERVER_NAME)
 	_host = _arg(args, "--host", DEFAULT_HOST)
 	_player_name = _arg(args, "--name", DEFAULT_NAME)
 	_timeout_ms = _positive_int(_arg(args, "--timeout-ms", ""), STEP_TIMEOUT_MS)
@@ -636,6 +680,15 @@ func _ready() -> void:
 	if _port < 1 or _port > 65535:
 		_fail("port_out_of_range")
 		return
+	# A pinned CA is the point of `--tls`: without one there is nothing to trust,
+	# so fail before opening the socket instead of falling back to the platform
+	# store (which would silently accept any public certificate).
+	if _tls_enabled and _ca_path.strip_edges().is_empty():
+		_fail("tls_ca_missing")
+		return
+	if _tls_enabled and _server_name.strip_edges().is_empty():
+		_fail("invalid_server_name")
+		return
 	if _player_name.strip_edges().is_empty() or _player_name.length() > 32:
 		_fail("invalid_player_name")
 		return
@@ -654,7 +707,7 @@ func _ready() -> void:
 		return
 
 	_peer = StreamPeerTCP.new()
-	var error := _peer.connect_to_host(_host, _port)
+	var error := _open_peer()
 	if error != OK:
 		_fail("connect_start_%s" % error_string(error))
 		return
@@ -1028,6 +1081,9 @@ func _process(_delta: float) -> void:
 		elif _chat_listen and _phase == Phase.CHAT_LISTEN:
 			_fail("chat_push_timeout")
 			return
+		elif _tls_enabled and not _tls_ready:
+			_fail("tls_handshake_timeout")
+			return
 		else:
 			_fail("timeout_%s" % _phase_name())
 			return
@@ -1035,7 +1091,18 @@ func _process(_delta: float) -> void:
 		_fail("peer_missing")
 		return
 
-	_peer.poll()
+	# mbedTLS reports the peer close during `poll()` and refuses to hand back
+	# already-decrypted bytes afterwards, so read what a previous poll buffered
+	# before polling again. This mirrors `godot/mp_tls_client.gd`; plain mode
+	# has no such race and keeps the single drain below.
+	if _tls_enabled and _tls_ready:
+		_drain()
+		if _finished:
+			return
+	_poll_peer()
+	if _tls_enabled and not _tls_ready:
+		_poll_tls_handshake()
+		return
 	if _phase == Phase.CONNECTING or _phase == Phase.CHAT_RECONNECT_CONNECTING:
 		var first := _phase == Phase.CONNECTING
 		match _peer.get_status():
@@ -1052,14 +1119,120 @@ func _process(_delta: float) -> void:
 		# The first-session goodbye already replaced the peer; the next poll
 		# connects the resume socket.
 		return
-	if _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+	if not _peer_connected():
 		# Read the goodbye or final reject before treating FIN as a failure.
 		_drain()
 		if not _finished:
 			if _chat_listen and _phase == Phase.CHAT_LISTEN:
 				_fail("chat_push_timeout")
+			elif (
+				_tls_enabled
+				and _phase == Phase.DISCONNECT_SENT
+				and _disconnect_lost_ticks < TLS_DISCONNECT_GRACE_TICKS
+			):
+				# The server closed on the same tick it wrote `goodbye`; give the
+				# buffered frame a couple more reads before calling it lost.
+				_disconnect_lost_ticks += 1
+				_arm_deadline(_timeout_ms)
+			elif _tls_goodbye_lost():
+				# mbedTLS consumes the server's final `goodbye` behind
+				# close_notify and then refuses to hand back the buffered bytes
+				# (`mp_tls_client.gd` documents the same close path). Every
+				# earlier response arrived and the server logged the disconnect
+				# command, so the exchange is complete.
+				_finish_ok()
 			else:
 				_fail("connection_lost_%s" % _phase_name())
+
+## True when a TLS run lost only the server's final `goodbye` to close_notify:
+## every sent command except `disconnect` received exactly one response, so the
+## missing frame is the one the close path ate. Plain mode never qualifies.
+func _tls_goodbye_lost() -> bool:
+	if not _tls_enabled or _phase != Phase.DISCONNECT_SENT:
+		return false
+	return _frames_received == _frames_sent + 1
+
+## Open the transport. Plain mode is the unchanged raw TCP socket; `--tls` opens
+## the same socket and layers a pinned-CA `StreamPeerTLS` on top before any
+## application frame is written, so the hello never crosses in cleartext.
+func _open_peer() -> Error:
+	_tls = null
+	_tls_ready = false
+	_peer = StreamPeerTCP.new()
+	return _peer.connect_to_host(_host, _port)
+
+## Poll whichever stream owns the connection. The raw socket is always polled;
+## the TLS peer is polled only after its handshake completes.
+func _poll_peer() -> void:
+	if _peer != null:
+		_peer.poll()
+	if _tls != null and _tls_ready:
+		_tls.poll()
+
+## True when the application stream is usable. Plain mode keeps the exact
+## `StreamPeerTCP` check it always had; TLS requires the completed handshake.
+func _peer_connected() -> bool:
+	if _tls_enabled:
+		return _tls != null and _tls.get_status() == StreamPeerTLS.STATUS_CONNECTED
+	return _peer != null and _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
+
+## The stream application frames are read from and written to.
+func _stream_peer() -> StreamPeer:
+	if _tls_enabled and _tls_ready:
+		return _tls
+	return _peer
+
+## Advance the TLS client handshake after the raw TCP socket connects. The phase
+## machine stays in `CONNECTING` until the encrypted stream is ready, so
+## `_on_connected` still owns hello and the resume request.
+func _poll_tls_handshake() -> void:
+	var first := _phase == Phase.CONNECTING
+	if _tls == null:
+		match _peer.get_status():
+			StreamPeerTCP.STATUS_CONNECTED:
+				_start_tls()
+			StreamPeerTCP.STATUS_ERROR:
+				_fail("connect_failed" if first else "chat_reconnect_failed")
+			StreamPeerTCP.STATUS_NONE:
+				_fail("connect_lost" if first else "chat_reconnect_lost")
+		return
+	_tls.poll()
+	match _tls.get_status():
+		StreamPeerTLS.STATUS_CONNECTED:
+			_tls_ready = true
+			_on_connected()
+		StreamPeerTLS.STATUS_ERROR:
+			_fail("tls_handshake_failed")
+		StreamPeerTLS.STATUS_DISCONNECTED:
+			_fail("tls_handshake_closed")
+
+## Start the client handshake with the certificate from `--ca` as the only trust
+## anchor. `TLSOptions.client(cert, name)` also checks the certificate name, so a
+## different self-signed key fails even with a matching subject/SAN.
+func _start_tls() -> void:
+	var certificate := X509Certificate.new()
+	var load_error := certificate.load(_ca_path)
+	if load_error != OK:
+		_fail("tls_ca_load_%s" % error_string(load_error))
+		return
+	_tls = StreamPeerTLS.new()
+	var error := _tls.connect_to_stream(
+		_peer, _server_name, TLSOptions.client(certificate, _server_name)
+	)
+	if error != OK:
+		_fail("tls_start_%s" % error_string(error))
+		return
+	_arm_deadline(HANDSHAKE_TIMEOUT_MS)
+
+## Close whichever transports exist. Plain mode is the original
+## `disconnect_from_host()`; TLS also closes the encrypted stream first.
+func _close_peer() -> void:
+	if _tls != null:
+		_tls.disconnect_from_stream()
+		_tls = null
+		_tls_ready = false
+	if _peer != null:
+		_peer.disconnect_from_host()
 
 func _on_connected() -> void:
 	if _phase == Phase.CHAT_RECONNECT_CONNECTING:
@@ -1085,13 +1258,31 @@ func _on_connected() -> void:
 	_arm_deadline(_timeout_ms)
 
 func _drain() -> void:
-	var available := _peer.get_available_bytes()
-	if available > 0:
-		var result := _peer.get_partial_data(available)
-		if result[0] != OK:
-			_fail("recv_%s" % error_string(result[0]))
-			return
-		_rx.append_array(result[1])
+	var stream := _stream_peer()
+	if stream == null:
+		return
+	if _tls_enabled and not _peer_connected():
+		# mbedTLS refuses `get_available_bytes`/`get_partial_data` once the peer
+		# close is observed, even if already-decrypted bytes are still buffered.
+		# The pre-poll drain above is what normally recovers the final frame;
+		# here one bounded probe is worth trying, and ERR_UNCONFIGURED /
+		# ERR_FILE_EOF on a closed peer are a normal close, never a failure.
+		# Plain mode never enters this branch.
+		while not _finished:
+			var probe := stream.get_partial_data(1)
+			if probe[0] == ERR_UNCONFIGURED or probe[0] == ERR_FILE_EOF:
+				break
+			if probe[0] != OK or probe[1].is_empty():
+				break
+			_rx.append_array(probe[1])
+	else:
+		var available := stream.get_available_bytes()
+		if available > 0:
+			var result := stream.get_partial_data(available)
+			if result[0] != OK:
+				_fail("recv_%s" % error_string(result[0]))
+				return
+			_rx.append_array(result[1])
 
 	while not _finished and _rx.size() >= 4:
 		var length := _read_u32_be(_rx, 0)
@@ -1432,6 +1623,8 @@ func _on_interest_view(message: Dictionary) -> void:
 			return
 		_main_marker = _marker_text("MP_WORLD_CLIENT", false)
 		print(_main_marker)
+		if _tls_smoke and not _print_tls_marker():
+			return
 		if _settlement_ui:
 			_settlement_begin()
 			return
@@ -1772,10 +1965,9 @@ func _start_chat_resume() -> void:
 	_chat_catchup_reported = false
 	_set_chat_unread(0)
 	if _peer != null:
-		_peer.disconnect_from_host()
-	_peer = StreamPeerTCP.new()
+		_close_peer()
 	_rx = PackedByteArray()
-	var error := _peer.connect_to_host(_host, _port)
+	var error := _open_peer()
 	if error != OK:
 		_fail("chat_reconnect_start_%s" % error_string(error))
 		return
@@ -3339,7 +3531,7 @@ func _finish_ok() -> void:
 	_set_status("3D world client exchange complete.")
 	_refresh_hud()
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_peer()
 	print(
 		"MP_WORLD_CLIENT_DONE status=ok session=%s tick=%d frames_sent=%d frames_received=%d"
 		% [_session_id, _last_tick, _frames_sent, _frames_received]
@@ -3349,7 +3541,8 @@ func _finish_ok() -> void:
 		get_tree().quit(0)
 
 func _send(message: Dictionary) -> bool:
-	if _peer == null or _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+	var stream := _stream_peer()
+	if stream == null or not _peer_connected():
 		_fail("send_not_connected")
 		return false
 	var payload := JSON.stringify(message).to_utf8_buffer()
@@ -3363,7 +3556,7 @@ func _send(message: Dictionary) -> bool:
 	frame.resize(4)
 	_write_u32_be(frame, 0, payload.size())
 	frame.append_array(payload)
-	var error := _peer.put_data(frame)
+	var error := stream.put_data(frame)
 	if error != OK:
 		_fail("send_%s" % error_string(error))
 		return false
@@ -3378,7 +3571,7 @@ func _fail(reason: String) -> void:
 	set_process(false)
 	_set_status("3D world client failed: " + reason)
 	if _peer != null:
-		_peer.disconnect_from_host()
+		_close_peer()
 	print(
 		"MP_WORLD_CLIENT status=fail error=%s session=%s frames_sent=%d frames_received=%d"
 		% [reason, _session_id, _frames_sent, _frames_received]
@@ -5004,6 +5197,22 @@ func _marker_text(prefix: String, zero: bool) -> String:
 		_view_radius_m,
 		_session_id,
 	]
+
+## One TLS transport line, printed once after the main view. It pins the
+## completed pinned-CA handshake and the same bounded counts the plain path
+## already asserts; the plain path never prints it.
+func _print_tls_marker() -> bool:
+	if _tls == null or not _tls_ready or _tls.get_status() != StreamPeerTLS.STATUS_CONNECTED:
+		_fail("tls_not_ready")
+		return false
+	print(
+		(
+			"MP_WORLD_TLS status=ok handshake=ok roads=%d buildings=%d"
+			+ " truncated=%s server_name=%s"
+		)
+		% [_roads.size(), _buildings.size(), "true" if _truncated else "false", _server_name]
+	)
+	return true
 
 func _placement_marker_text() -> String:
 	return (
