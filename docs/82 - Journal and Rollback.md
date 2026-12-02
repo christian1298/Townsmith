@@ -391,3 +391,14 @@ When `ListenConfig.journal` is supplied, the listener appends one hash-only `Jou
 ## Snapshot maintenance (2026-12-01)
 
 When an append reports `snapshot_due`, the listener runs retention → snapshot → atomic compaction in one maintenance pass. A world younger than the retention window keeps its tick-0 entries; the cutoff is applied only once the clock passes the window. The close marker adds `snapshots=N compactions=N`; `--journal-check`, open, and error markers are unchanged.
+
+
+## Rollback smoke (2026-12-02)
+
+`townsmith-server --rollback-smoke` drives the D-040 Admin rollback over one ephemeral loopback listener with a journal and `journal_boundary_entries = 1`. It accepts hello, three roads, previews the retained boundary through sequence 2 (asserting the preview leaves tick and checksum unchanged), rejects an apply with a deliberately wrong checksum, applies the matching checksum, delivers the resync snapshot, and verifies the restored tick/road count, the `journal.rollback_applied` audit entry, and epoch 1. It prints exactly one line:
+
+```text
+SERVER_ROLLBACK preview=1 checksum=1 wrong_checksum=1 apply=1 restore=1 audit=1 epoch=1 status=ok
+```
+
+`scripts/smoke_rollback.sh` wraps the flag, requires exactly one matching marker and no `SERVER_ROLLBACK status=error` line, and prints `ROLLBACK_SMOKE status=ok preview=1 apply=1 restore=1 audit=1 epoch=1`. The driver is deterministic: an ephemeral port, a temp directory named from the process id and a process-local counter, response-driven pacing, and no wall clock. `SERVER_JOURNAL ... action=close` is expected alongside the marker.
