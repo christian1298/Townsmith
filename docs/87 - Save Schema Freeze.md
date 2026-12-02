@@ -1,7 +1,7 @@
 ---
 title: Save Schema Freeze
 project: Townsmith
-status: draft
+status: accepted
 updated: 2026-12-02
 tags:
   - townsmith
@@ -12,7 +12,7 @@ tags:
 
 # 87 — Save Schema Freeze
 
-> This document freezes the Phase 6 server save schema for the fields shipped by the D-038 voxel-edit, D-040 journal/rollback, and D-033 settlement work. It records what "frozen" means, which fields are covered, and how a change is made. It does not change an accepted ADR; the freeze itself is proposed as D-043.
+> This document freezes the Phase 6 server save schema for the fields shipped by the D-038 voxel-edit, D-040 journal/rollback, and D-033 settlement work. It records what "frozen" means, which fields are covered, and how a change is made. It does not change an accepted ADR; the freeze itself is accepted as D-043 (2026-12-02).
 
 ## 1. Scope and non-goals
 
