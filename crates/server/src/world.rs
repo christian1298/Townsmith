@@ -1951,6 +1951,15 @@ impl ServerWorld {
         self.rollback_epoch
     }
 
+    /// Active content identity hash, if the world runs a content pack.
+    ///
+    /// The listener passes this to [`Self::apply_rollback_save`] so a boundary
+    /// captured under different content cannot be restored.
+    #[must_use]
+    pub fn content_hash(&self) -> Option<&str> {
+        self.content_hash.as_deref()
+    }
+
     /// Deterministic checksum a boundary save would produce.
     ///
     /// Validates the save and restores a detached world; the live world is not

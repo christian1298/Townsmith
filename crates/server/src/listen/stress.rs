@@ -38,6 +38,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::outbound::{OutboundError, OutboundQueue};
+use super::rollback::BoundaryRing;
 use super::{
     run_listen, serve_connection, ListenConfig, ListenReport, SaveState, SessionRegistry,
     SharedServer,
@@ -1122,6 +1123,7 @@ fn test_shared() -> SharedServer {
             saves: 0,
         }),
         config: ListenConfig::default(),
+        boundaries: Mutex::new(BoundaryRing::new(0)),
         tls_handshake_failures: Mutex::new(0),
     }
 }
