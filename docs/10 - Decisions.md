@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-11-25
+updated: 2026-12-02
 tags:
   - townsmith
   - adr
@@ -60,7 +60,7 @@ tags:
 | D-040 | Authoritative command journal with bounded replay and Admin rollback | Accepted | 2026-11-30 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[75 - Save Load Stress]], [[78 - Code Audit Findings]], [[82 - Journal and Rollback]] |
 | D-041 | Remote transport and authentication: TLS, account identity, session tokens, bans | Accepted | 2026-11-30 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[78 - Code Audit Findings]], [[83 - Remote Transport and Authentication]] |
 | D-042 | Server content registry modes: mods, resource packs, kinds, and checksums | Accepted | 2026-11-30 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]], [[84 - Content Registry Modes]] |
-| D-043 | Freeze the Phase 6 server save schema | Proposed | 2026-12-02 | [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], [[87 - Save Schema Freeze]] |
+| D-043 | Freeze the Phase 6 server save schema | Accepted | 2026-12-02 | [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], [[87 - Save Schema Freeze]] |
 
 ---
 
@@ -2383,7 +2383,7 @@ Accept before the first non-loopback listener, account file, token issuer, or ba
 
 ## D-043 — Freeze the Phase 6 server save schema
 
-**Status:** Proposed (2026-12-02).
+**Status:** Accepted (2026-12-02). Accepted after the field list, the outer-version matrix, and the placement-edit matrix were reviewed against the shipped server; no field changed relative to the proposal.
 
 **Context.** The Phase 6 work added D-038 placement edit logs, D-040 journal/rollback state, and the D-033 settlement store to a save format that had already changed additively several times. The server still writes `format_version: 1`, the bridge owns the outer v2 content envelope, and the version matrix already refuses a future outer version without downgrading to `.bak`. Without a written freeze, the next slice can rename or reinterpret a field and silently break saves, fixtures, and the two-client smoke.
 
