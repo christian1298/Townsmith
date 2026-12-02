@@ -50,9 +50,11 @@ set -euo pipefail
 # local transcript, and asks `chat_since {after: 0}`. The returned log must
 # contain exactly that one pre-resume entry, merged once. Each run must print
 # `MP_CHAT_RECONNECT status=ok entries=1 last_seq=1 token_reused=true
-# checksum=<16 hex>` (no `MP_CHAT`, no unread/push markers, badge updates only
-# at 0) and end at 13 sent / 15 received. Both markers must be byte-identical,
-# which proves the token was reused and the catch-up did not duplicate the line.
+# checksum=<16 hex>` and exactly one `MP_CHAT_CATCHUP status=ok lines=1
+# unread=0` (the presentation of the merge: one badge push to zero, one status
+# line with `catchup=1`, one marker) and no `MP_CHAT`, unread, or push markers;
+# it ends at 13 sent / 15 received. Both markers must be byte-identical, which
+# proves the token was reused and the catch-up did not duplicate the line.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -468,6 +470,8 @@ run_reconnect_block() {
 	local reconnect_line
 	local reconnect_count
 	local reconnect_checksum
+	local catchup_line
+	local catchup_count
 	local done_line
 	local badge_lines
 	local badge_count
@@ -495,9 +499,9 @@ run_reconnect_block() {
 		echo "chat reconnect smoke ($name) failed: reconnect mode ran the zero-view probe" >&2
 		exit 1
 	fi
-	# Reconnect prints MP_CHAT_RECONNECT only. A scripted MP_CHAT marker would
-	# mean the normal chat path ran, and a push/unread marker would mean the
-	# first line was echoed back instead of caught up.
+	# Reconnect prints MP_CHAT_RECONNECT and MP_CHAT_CATCHUP only. A scripted
+	# MP_CHAT marker would mean the normal chat path ran, and a push/unread
+	# marker would mean the first line was echoed back instead of caught up.
 	if grep -q '^MP_CHAT ' <<<"$output"; then
 		echo "chat reconnect smoke ($name) failed: printed a scripted MP_CHAT marker" >&2
 		exit 1
@@ -520,13 +524,24 @@ run_reconnect_block() {
 	main_line="$(grep '^MP_WORLD_CLIENT status=ok ' <<<"$output" | tail -1 || true)"
 	reconnect_line="$(grep '^MP_CHAT_RECONNECT status=ok ' <<<"$output" | tail -1 || true)"
 	reconnect_count="$(grep -c '^MP_CHAT_RECONNECT ' <<<"$output" || true)"
+	catchup_line="$(grep '^MP_CHAT_CATCHUP status=ok ' <<<"$output" | tail -1 || true)"
+	catchup_count="$(grep -c '^MP_CHAT_CATCHUP ' <<<"$output" || true)"
 	done_line="$(grep '^MP_WORLD_CLIENT_DONE status=ok ' <<<"$output" | tail -1 || true)"
-	if [[ -z "$main_line" || -z "$reconnect_line" || -z "$done_line" ]]; then
-		echo "chat reconnect smoke ($name) failed: missing main, reconnect, or done marker" >&2
+	if [[ -z "$main_line" || -z "$reconnect_line" || -z "$catchup_line" || -z "$done_line" ]]; then
+		echo "chat reconnect smoke ($name) failed: missing main, reconnect, catch-up, or done marker" >&2
 		exit 1
 	fi
 	if [[ "$reconnect_count" != "1" ]]; then
 		echo "chat reconnect smoke ($name) failed: saw $reconnect_count reconnect markers" >&2
+		exit 1
+	fi
+	# Exactly one catch-up presentation per reconnect, with the fixture counts.
+	if [[ "$catchup_count" != "1" ]]; then
+		echo "chat reconnect smoke ($name) failed: saw $catchup_count catch-up markers" >&2
+		exit 1
+	fi
+	if [[ "$catchup_line" != "MP_CHAT_CATCHUP status=ok lines=1 unread=0" ]]; then
+		echo "chat reconnect smoke ($name) catch-up marker mismatch: $catchup_line" >&2
 		exit 1
 	fi
 
@@ -558,6 +573,7 @@ run_reconnect_block() {
 	printf '%s\n' "$reconnect_line" >"$prefix.reconnect"
 	printf '%s\n' "$done_line" >"$prefix.done"
 	printf '%s\n' "$reconnect_checksum" >"$prefix.checksum"
+	printf '%s\n' "$catchup_line" >"$prefix.catchup"
 	{ grep '^MP_CHAT_BADGE ' <<<"$output" || true; } >"$prefix.badge"
 
 	wait_for_log "$SERVER_LOG" "$SERVER_PID" "SERVER_LISTEN status=ok sessions=2 commands=13 " 10
@@ -639,7 +655,7 @@ run_push_block "$THIRD_PORT"
 run_reconnect_block reconnect_a "$RECONNECT_FIRST_PORT" "$SMOKE_DIR/reconnect_a"
 run_reconnect_block reconnect_b "$RECONNECT_SECOND_PORT" "$SMOKE_DIR/reconnect_b"
 
-for marker in main reconnect done badge; do
+for marker in main reconnect done badge catchup; do
 	if ! diff -u "$SMOKE_DIR/reconnect_a.$marker" "$SMOKE_DIR/reconnect_b.$marker"; then
 		echo "chat reconnect smoke failed: $marker markers differ between runs" >&2
 		exit 1
