@@ -216,6 +216,8 @@ The full-world 1M save/load harness is `cargo run --release -p townsmith-bench -
 
 ## 7.3 Placement edit persistence
 
+The frozen field contract and change process are in [[87 - Save Schema Freeze]].
+
 A non-empty placement edit log is written as `placement_edits` with
 `format_version`, placement id/hash, base/edit revisions, a `revisions` array
 parallel to `edits`, and the core voxel deltas. Load validates the version,

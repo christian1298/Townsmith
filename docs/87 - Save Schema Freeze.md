@@ -1,0 +1,91 @@
+---
+title: Save Schema Freeze
+project: Townsmith
+status: draft
+updated: 2026-12-02
+tags:
+  - townsmith
+  - persistence
+  - multiplayer
+  - planning
+---
+
+# 87 — Save Schema Freeze
+
+> This document freezes the Phase 6 server save schema for the fields shipped by the D-038 voxel-edit, D-040 journal/rollback, and D-033 settlement work. It records what "frozen" means, which fields are covered, and how a change is made. It does not change an accepted ADR; the freeze itself is proposed as D-043.
+
+## 1. Scope and non-goals
+
+"Frozen" means:
+
+- Existing field names, types, and meanings do not change inside a schema version.
+- New data is additive and optional: a reader that predates the field must still load the save, and an old save must load into a new server.
+- An unknown future **outer** version fails closed; there is no downgrade and no silent rewrite.
+
+Non-goals:
+
+- This is not a promise that every field is permanent. A breaking change is allowed through a new outer version and a new ADR.
+- It does not freeze the hash-only journal file format or the `.tsbp` package format; those have their own documents.
+- It does not freeze process state (sessions, locks, vote state, audit rings, rollback epochs, boundary rings).
+
+## 2. Version envelope
+
+`ServerSave.format_version` is `1` (`SERVER_SAVE_FORMAT_VERSION`). The server writes and accepts v1 only. An outer `format_version` of `2` or higher is rejected with `save.unsupported_version`, even when a valid `.bak` exists; load never falls back from a future version.
+
+The bridge's portable D-034 envelope is separate: a base-only bridge save stays outer v1 and is byte-identical, while a save made with one live content pack writes outer v2 plus a top-level `content` identity. The **server** save remains identity-free, so the server load matrix is:
+
+| Outer version | Server `from_save_json` / `load_from` |
+|---|---|
+| `1` | accepted, validated |
+| `2` | `save.unsupported_version` (bridge/content envelope only) |
+| `3+` | `save.unsupported_version`, fail closed, no `.bak` downgrade |
+| missing | `save.invalid_json` |
+
+A future server schema bump requires:
+
+1. a new ADR that states the migration and the old-version window;
+2. a golden migration fixture and a `save_version_matrix` row for both directions;
+3. keeping the previous reader available for at least one release.
+
+## 3. Frozen fields
+
+| Area | Field(s) | Rules |
+|---|---|---|
+| Core | `format_version`, `seed`, `tick`, `population`, `employed`, `buildings`, `paused` | Required, scalar, no renaming. `paused` is additive for older readers. |
+| Economy | `economy` | Optional object; missing means the default economy. |
+| Roads | `roads` | Optional; missing means no roads. |
+| Placements | `placements` | Optional; each record keeps `id`, `blueprint_id`, `blueprint_hash`, `bounds_m`, `center`, `rotation_deg`, `footprint_m`, `foundation_m`, `material_cost`, `resident_capacity`, `job_slots`, optional `solid_voxels`, optional `structure`, optional `blueprint_ref`. |
+| Construction | `construction` | Optional; a missing site list is treated as empty. |
+| Players | `players` | Optional address book; stable `PlayerId` values are per save. |
+| Settlements | `settlements` | Optional store; ownership, membership, roles, and tax rate are additive and versioned by the store's own `format_version`. |
+| Placement edits | `placement_edits` | Optional array, skipped when empty. Each entry carries `version`, `placement_id`, `blueprint_hash`, `edit_revision`, and parallel `edits`/`revisions` arrays. Excluded from the world checksum. |
+| Journal | operator sidecar | **Not saved.** `next_seq`, entries, segments, snapshots, and the boundary ring are process/operator state. |
+| Rollback | `rollback_epoch` | **Not saved.** In-memory only; restored sessions keep it, a reload starts at 0. |
+| Chat / audit / votes | session state | **Not saved.** Chat is replayable from the journal; audit and vote rings are process state. |
+
+### Placement edit shape
+
+- `placement_edits` must be a JSON array when present; any other shape is `save.invalid_placement_edits` (not `save.invalid_json`).
+- An absent or empty log is omitted on save and does not move the world checksum.
+- Revisions start at `1`, never decrease, step by `0` or `1`, and the last revision equals `edit_revision`.
+- `revisions.len() == edits.len()`; the placement must exist and the hash must match the placement record.
+- A malformed document loaded from a file is reported at the file boundary as `save.corrupt` wrapping the inner `invalid saved placement edits` reason; `from_save_json` returns `save.invalid_placement_edits` directly.
+
+## 4. Compatibility rules
+
+- **Additive optional fields only** in v1: `#[serde(default)]` plus `skip_serializing_if` so legacy saves stay byte-identical.
+- **Unknown fields are rejected** by the save structs (deny-unknown-fields policy), so a typo cannot be silently dropped.
+- **No field removal or renaming** without a version bump and ADR.
+- **No semantic reuse**: a field name keeps its meaning for the life of the version.
+- **Checksum inputs are explicit**: adding a field does not change the world checksum unless the ADR says so. The placement edit log is deliberately excluded; accepted edits move the tick, which is included.
+- **Empty and absent are equivalent** for optional stores, but a present malformed store is an error, not an empty default.
+
+## 5. Change process
+
+1. Write an ADR with the field, the reason, the migration, and the rollback.
+2. Add or update a golden fixture under the save tests.
+3. Add a `save_version_matrix` or `placement_edit_matrix` row for accept, reject, and round-trip.
+4. Run `cargo test -p townsmith-server` and the save/load stress harness.
+5. Update this document and the affected ADRs in the same change.
+
+See [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], and [[10 - Decisions]].
