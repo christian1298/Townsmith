@@ -3,8 +3,10 @@
 #
 # Runs `godot/voxel_editor.tscn --smoke` twice. The smoke rejects a missing
 # placement with `blueprint.edit_unknown`, places a deterministic fixture
-# blueprint through the bridge, applies one 1-voxel batch, asserts the revision
-# advanced 0 -> 1, and prints exactly one `VOXEL_EDITOR_SMOKE` marker. The two
+# blueprint through the bridge, applies one 1-voxel add (revision 0 -> 1) plus a
+# second two-cell add (revision 2), then undoes that add as a removal batch and
+# asserts the add-only undo rules. It prints exactly one `VOXEL_EDITOR_SMOKE`
+# marker; the marker reports the undone add batch's revision (2). The two
 # markers must be identical and the captured logs must diff clean. No display
 # or human input is required.
 set -euo pipefail
@@ -60,7 +62,7 @@ run_editor() {
 		echo "Voxel editor smoke failed: marker must appear exactly once" >&2
 		exit 1
 	fi
-	if [[ ! "$marker" =~ ^VOXEL_EDITOR_SMOKE\ status=ok\ revision=[0-9]+\ code=ok$ ]]; then
+	if [[ "$marker" != "VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1" ]]; then
 		echo "Voxel editor smoke contract mismatch: $marker" >&2
 		exit 1
 	fi
@@ -88,4 +90,4 @@ if ! diff -u "$SMOKE_DIR/first.txt" "$SMOKE_DIR/second.txt"; then
 	exit 1
 fi
 
-echo "VOXEL_EDITOR_SMOKE status=ok runs=2 revision=${REVISION} code=ok"
+echo "VOXEL_EDITOR_SMOKE status=ok runs=2 revision=${REVISION} code=ok undone=1"
