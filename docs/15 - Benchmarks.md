@@ -571,3 +571,56 @@ See [[09 - Open Questions]] and [[10 - Decisions]].
 ## Settlement-tax city loop (2026-12-01)
 
 `./scripts/bench_settlement_tax.sh` runs the mid scenario twice untaxed and twice with `--settlement-tax 5`, requiring byte-identical runs, the untaxed checksum `623f39c61b71b68a`, the taxed checksum `10a0dcf9a4f34eb2`, collected `12901.0`, and the stderr marker `SETTLEMENT_TAX rate=5 collected=12901.00 balance=13523.99 status=ok`.
+
+## Measured baselines (2026-12-02)
+
+Fresh host measurements at commit `1a03881` on the `perf/bench-baseline` branch. This table records what the machine produced; it does **not** change any target, threshold, or earlier result.
+
+**Host:** AMD Ryzen 9 7950X (16 cores / 32 threads), 30 GiB RAM, CachyOS Linux 7.3.6-3-cachyos (x86_64), rustc 1.99.0 (b940084d7 2026-09-28).
+
+### Core hot paths
+
+`./scripts/bench_core.sh` (release build, 3 runs per bin; values are medians of the three runs).
+
+| Bench | Metric | Value |
+|---|---|---:|
+| `townsmith-bench 100` | checkerboard mesh | 2.572 ms |
+| `townsmith-bench 100` | hut mesh | 0.630 ms |
+| `worldgen` | load | 128.415 ms |
+| `worldgen` | reload | 128.493 ms |
+| `worldgen` | edit | 0.147 ms |
+| `terrain` | mesh | 1.497 ms |
+| `terrain` | LOD 2 | 0.387 ms |
+| `terrain` | LOD 4 | 0.102 ms |
+| `cohort` | tick | 0.176 ms |
+| `cohort` | tick p95 | 0.192 ms |
+| `rooms` | detection | 2.079 ms |
+| `city_layout` | early generate | 0.0055 ms |
+| `city_layout` | mid generate | 0.463 ms |
+| `city_layout` | late generate | 4.889 ms |
+| `city_layout` | late checksum | `13094279148273860104` |
+| `agents` | sparse tick | 0.194 ms |
+| `agents` | sparse tick p95 | 0.232 ms |
+| `agents` | dense tick | 0.893 ms |
+| `agents` | dense tick p95 | 1.000 ms |
+| `volume` | mesh | 73.955 ms |
+
+The volume scene meshed 266,432 solid voxels into 293 quads with checksum `6fb7acce989419b7`.
+
+### Voxel edit batch
+
+`cargo run --release -p townsmith-bench --bin voxel_edits` (not part of `bench_core.sh`; the bin reports the median of its own 3 measured runs after one warm-up). Three process invocations agreed within ~3%; the table uses the first run.
+
+| Command | Workload | Median | Edits/s | Checksum |
+|---|---|---:|---:|---|
+| `voxel_edits` | 256 batches × 1,024 = 262,144 edits (fills `MAX_EDIT_LOG`) | 3.242 ms | 80.9M | `0x11028267db516cf7` |
+| `voxel_edits --smoke` | 16 batches × 64 = 1,024 edits | 0.0121 ms | 84.7M | `0xa1ed3507a4bd5678` |
+
+Per-batch p50 on the full run was 0.0117 ms; `revision=256`, `len=262144`.
+
+### City loop
+
+`./scripts/bench_city_loop.sh` passed against the committed `benchmarks/baselines/phase3_city_loop.json` with all checksums equal (`early 2c3f7f5addabcce4`, `mid 623f39c61b71b68a`, `late f8ca4399dfed44b0`). The matrix emits functional results only, so there is no new timing row.
+
+> [!note] Comparison
+> There is no committed core-benchmark JSON baseline, so the rows above are a first recorded reference rather than a regression diff. The render baseline (`rtx4080_1080p_gl_compatibility.json`) was not re-run: this measurement pass used headless core binaries and no Godot frame capture.
