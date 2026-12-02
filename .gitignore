@@ -12,3 +12,6 @@
 .DS_Store
 __pycache__/
 *.pyc
+
+# Local development TLS material (scripts/gen_dev_tls.sh)
+tls-dev/
