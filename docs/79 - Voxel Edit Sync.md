@@ -2,7 +2,7 @@
 title: Voxel Edit Sync
 project: Townsmith
 status: accepted
-updated: 2026-12-01
+updated: 2026-12-02
 tags:
   - townsmith
   - multiplayer
@@ -133,15 +133,7 @@ placement_edits {
 }
 ```
 
-`placement_edits` returns at most **4,096** entries after `after_revision`; `truncated` tells the client to request again. The interest view adds a bounded `blueprint_revisions` list for visible placements:
-
-```text
-blueprint_revisions: [
-  { placement_id, edit_revision, checksum }
-]
-```
-
-A client compares revisions with its local cache and fetches only the missing slice. No push/broadcast is required in v1; the existing interest refresh is the synchronization point. A later push channel can reuse the same revision/checksum.
+`placement_edits` returns at most **4,096** entries after `after_revision`; `truncated` tells the client to request again. The interest view carries the edit revision on each placement-backed `BuildingView` as `placement_revision` (0 when no batch has been accepted, and for synthetic fixtures). A client compares that per-building revision with its local cache and fetches only the missing slice. No push/broadcast is required in v1; the existing interest refresh is the synchronization point. A later push channel can reuse the same revision/checksum.
 
 ### Validation order
 

@@ -768,6 +768,15 @@ pub struct BuildingView {
     pub center: [f32; 2],
     /// Building footprint radius in metres (a render hint, not authoritative).
     pub radius_m: f32,
+    /// Accepted voxel-edit revision for this building.
+    ///
+    /// `0` means no accepted edit batch. A synthetic record (no authoritative
+    /// placement) always reports `0`. An older payload without the field
+    /// decodes as `0`, so revision-aware clients see "no edits" instead of
+    /// failing the frame. The field is a per-building number; there is no
+    /// separate revision list in the interest view.
+    #[serde(default)]
+    pub placement_revision: u32,
 }
 
 /// One authoritative placement returned by `place_blueprint`.
@@ -3264,6 +3273,7 @@ mod tests {
                 id: 1,
                 center: [0.0, 0.0],
                 radius_m: 8.0,
+                placement_revision: 3,
             }],
             buildings_truncated: true,
         };
@@ -3278,6 +3288,7 @@ mod tests {
         assert_eq!(value["buildings"][0]["id"], 1);
         assert_eq!(value["buildings"][0]["center"][1], 0.0);
         assert_eq!(value["buildings"][0]["radius_m"], 8.0);
+        assert_eq!(value["buildings"][0]["placement_revision"], 3);
         assert_eq!(value["buildings_truncated"], true);
 
         let decoded: ServerMessage = decode_json(&payload).expect("interest view decodes");
@@ -3323,6 +3334,7 @@ mod tests {
                 id,
                 center: [(id as f32) * 64.0, 0.0],
                 radius_m: 8.0,
+                placement_revision: 0,
             })
             .collect();
         let message = ServerMessage::InterestView {
