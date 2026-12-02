@@ -17,8 +17,10 @@ extends Control
 ## `blueprint.edit_unknown` code, places a deterministic fixture blueprint
 ## through the bridge placement API, applies one 1-voxel add batch (revision
 ## 1), applies a second two-cell add batch (revision 2), undoes it, asserts the
-## undo reports `undone=1` and leaves the Undo button disabled, and prints
-## exactly one marker:
+## undo reports `undone=1` and leaves the Undo button disabled. It then audits
+## the screen-reader contract (all controls labelled, bounded descriptions,
+## live regions, and disabled states) and prints exactly one marker each:
+##   VOXEL_EDITOR_A11Y status=ok checks=<n>
 ##   VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1
 ##
 ## The UI converts metre inputs on the 10 cm voxel grid to local cell indices
@@ -50,6 +52,17 @@ const OK_COLOR := Color(0.36, 0.86, 0.55)
 const ERROR_COLOR := Color(0.96, 0.42, 0.38)
 const MUTED_COLOR := Color(0.66, 0.71, 0.78)
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
+## named enum constants). The revision/bounds readouts and the bridge log are
+## polite so a batch update is announced; the status line is assertive.
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_ASSERTIVE := 2
+
+## Screen-reader descriptions are bounded so a long bridge message, bounds
+## readout, or log line cannot flood an assistive-technology announcement.
+const MAX_A11Y_DESCRIPTION := 160
 
 var smoke_mode := false
 
@@ -157,6 +170,7 @@ func _show_revision(pid: String) -> void:
 	else:
 		_revision_label.text = "Revision: — (no batch accepted this session)"
 	_update_undo_button()
+	_refresh_a11y()
 
 
 func _on_apply_pressed() -> void:
@@ -211,6 +225,7 @@ func _on_apply_pressed() -> void:
 	# The code is always shown verbatim; the form stays usable so a corrected
 	# batch can follow without restarting the scene.
 	_status_label.text += " · code=" + code
+	_refresh_a11y()
 
 
 func _on_undo_pressed() -> void:
@@ -259,6 +274,7 @@ func _on_undo_pressed() -> void:
 		_set_status("Rejected: code=%s" % code, true)
 	_update_undo_button()
 	_status_label.text += " · code=" + code
+	_refresh_a11y()
 
 
 ## Call the bridge and return the parsed result, or `{}` on a missing method or
@@ -387,6 +403,7 @@ func _update_undo_button() -> void:
 			HISTORY_LIMIT,
 			suffix,
 		]
+	_refresh_a11y()
 
 
 func _build_edits(pid: String, size: int) -> Array:
@@ -543,16 +560,28 @@ func _run_smoke() -> void:
 							undone = int(undone_result.get("undone", 0))
 							code = "ok"
 
-	var ok := status == "ok"
+	# The screen-reader audit runs after every state check, so a bridge failure
+	# still reports the state reason and a passing walk still has a live panel
+	# to inspect.
+	var a11y_status := "skipped"
+	if status == "ok":
+		a11y_status = str(_run_a11y_checks().get("status", "fail"))
+	else:
+		print("VOXEL_EDITOR_A11Y status=fail checks=0 reason=state_" + status)
+
+	var ok := status == "ok" and a11y_status == "ok"
+	var reason := status
+	if status == "ok" and a11y_status != "ok":
+		reason = "a11y_" + a11y_status
 	print("VOXEL_EDITOR_SMOKE status=%s revision=%d code=%s undone=%d%s" % [
 		"ok" if ok else "fail",
 		revision,
 		code if ok else (code if code != "ok" else "smoke"),
 		undone,
-		"" if ok else " reason=" + status,
+		"" if ok else " reason=" + reason,
 	])
 	if not ok:
-		push_error("Voxel editor smoke failed: " + status)
+		push_error("Voxel editor smoke failed: " + reason)
 	get_tree().quit(0 if ok else 1)
 
 
@@ -803,6 +832,7 @@ func _add_spin(
 func _on_remove_toggled(enabled: bool) -> void:
 	_apply_button.text = "Apply remove" if enabled else "Apply add"
 	_material_spin.editable = not enabled
+	_refresh_a11y()
 
 
 func _panel_style() -> StyleBoxFlat:
@@ -820,6 +850,7 @@ func _panel_style() -> StyleBoxFlat:
 
 func _append_log(line: String) -> void:
 	_log_label.append_text(line + "\n")
+	_refresh_a11y()
 
 
 func _set_status(text: String, is_error: bool) -> void:
@@ -827,6 +858,7 @@ func _set_status(text: String, is_error: bool) -> void:
 	_status_label.add_theme_color_override(
 		"font_color", ERROR_COLOR if is_error else OK_COLOR
 	)
+	_refresh_a11y()
 
 
 func _format_floats(value) -> String:
@@ -844,3 +876,270 @@ func _format_floats(value) -> String:
 			return "—"
 		return "%s, %s, %s" % [str(value[0]), str(value[1]), str(value[2])]
 	return str(value)
+
+
+# --- Screen-reader semantics ----------------------------------------------
+
+## One deterministic snapshot entry. Mirrors the other developer panels so the
+## same smoke assertions and tooling apply.
+func _a11y_entry(control: Control, role: String) -> Dictionary:
+	if control == null:
+		return {
+			"name": "",
+			"description": "",
+			"role": role,
+			"class": "",
+			"live": "off",
+			"visible": false,
+			"disabled": false,
+		}
+	var live := "off"
+	if control.accessibility_live == A11Y_LIVE_POLITE:
+		live = "polite"
+	elif control.accessibility_live == A11Y_LIVE_ASSERTIVE:
+		live = "assertive"
+	var disabled := false
+	if control is BaseButton:
+		disabled = (control as BaseButton).disabled
+	return {
+		"name": control.accessibility_name,
+		"description": control.accessibility_description,
+		"role": role,
+		"class": control.get_class(),
+		"live": live,
+		"visible": control.visible,
+		"disabled": disabled,
+	}
+
+
+## Deterministic read-only snapshot: every labelled control, live-region modes,
+## and labelled/unlabelled counts for the smoke.
+func accessibility_snapshot() -> Dictionary:
+	var entries := {
+		"placement": _a11y_entry(_placement_edit, "text_field"),
+		"refresh": _a11y_entry(_refresh_button, "button"),
+		"material": _a11y_entry(_material_spin, "number_field"),
+		"x": _a11y_entry(_x_spin, "number_field"),
+		"y": _a11y_entry(_y_spin, "number_field"),
+		"z": _a11y_entry(_z_spin, "number_field"),
+		"size": _a11y_entry(_size_spin, "number_field"),
+		"remove": _a11y_entry(_remove_toggle, "check_box"),
+		"apply": _a11y_entry(_apply_button, "button"),
+		"undo": _a11y_entry(_undo_button, "button"),
+		"revision": _a11y_entry(_revision_label, "status"),
+		"bounds": _a11y_entry(_bounds_label, "status"),
+		"log": _a11y_entry(_log_label, "log"),
+		"status": _a11y_entry(_status_label, "status"),
+	}
+	var unlabelled: Array = []
+	var longest := 0
+	var live := {}
+	for key in entries:
+		var entry: Dictionary = entries[key]
+		var name := str(entry["name"]).strip_edges()
+		var description := str(entry["description"]).strip_edges()
+		if name.is_empty() or description.is_empty():
+			unlabelled.append(key)
+		longest = maxi(longest, str(entry["description"]).length())
+		live[key] = entry["live"]
+	return {
+		"entries": entries,
+		"live": live,
+		"counts": {
+			"labelled": entries.size() - unlabelled.size(),
+			"unlabelled": unlabelled,
+			"max_description": longest,
+			"bound": MAX_A11Y_DESCRIPTION,
+		},
+	}
+
+
+## Copies the current visible text into each semantic description after every
+## update, so a readout never drifts from what the panel shows. The scene's
+## labels are English developer text, matching the rest of this panel.
+func _refresh_a11y() -> void:
+	if _placement_edit == null:
+		return
+	_placement_edit.accessibility_name = "Placement id"
+	_placement_edit.accessibility_description = _field_description(
+		_placement_edit.text, "Decimal placement id to edit."
+	)
+	_refresh_button.accessibility_name = "Refresh placement"
+	_refresh_button.accessibility_description = _bounded(
+		"Re-reads the placement bounds and hash. No voxels are changed."
+	)
+	_material_spin.accessibility_name = "Material voxel id"
+	_material_spin.accessibility_description = _field_description(
+		_spin_text(_material_spin), "Voxel material 0 to 65535. 65535 is reserved."
+	)
+	_x_spin.accessibility_name = "X position (m)"
+	_x_spin.accessibility_description = _field_description(
+		_spin_text(_x_spin), "Metre X on the 0.1 m grid, as a local cell."
+	)
+	_y_spin.accessibility_name = "Y position (m)"
+	_y_spin.accessibility_description = _field_description(
+		_spin_text(_y_spin), "Metre Y on the 0.1 m grid, as a local cell."
+	)
+	_z_spin.accessibility_name = "Z position (m)"
+	_z_spin.accessibility_description = _field_description(
+		_spin_text(_z_spin), "Metre Z on the 0.1 m grid, as a local cell."
+	)
+	_size_spin.accessibility_name = "Cube size (voxels)"
+	_size_spin.accessibility_description = _field_description(
+		_spin_text(_size_spin), "Cube edge 1 to 8. One press writes at most 512 edits."
+	)
+	_remove_toggle.accessibility_name = "Remove mode"
+	_remove_toggle.accessibility_description = _bounded(
+		"Sends material 0 to clear the cube. State: %s." % (
+			"on" if _remove_toggle.button_pressed else "off"
+		)
+	)
+	_apply_button.accessibility_name = "Apply batch"
+	_apply_button.accessibility_description = _bounded(
+		"Applies the cube as one bounded batch. Codes are shown verbatim."
+	)
+	_undo_button.accessibility_name = "Undo last add"
+	_undo_button.accessibility_description = _bounded(
+		"Removes the last recorded add's cells. The previous material is not restored."
+	)
+	_revision_label.accessibility_name = "Revision"
+	_revision_label.accessibility_description = _field_description(
+		_revision_label.text, "Accepted batch revision this session."
+	)
+	_revision_label.accessibility_live = A11Y_LIVE_POLITE
+	_bounds_label.accessibility_name = "Placement bounds"
+	_bounds_label.accessibility_description = _field_description(
+		_bounds_label.text, "Bounds reported by the bridge placement record."
+	)
+	_bounds_label.accessibility_live = A11Y_LIVE_POLITE
+	_log_label.accessibility_name = "Bridge log"
+	_log_label.accessibility_description = _field_description(
+		_last_log_line(), "Bridge responses, newest last."
+	)
+	_log_label.accessibility_live = A11Y_LIVE_POLITE
+	_status_label.accessibility_name = "Editor status"
+	_status_label.accessibility_description = _field_description(
+		_status_label.text, "Latest apply or undo result."
+	)
+	_status_label.accessibility_live = A11Y_LIVE_ASSERTIVE
+
+
+func _spin_text(spin: SpinBox) -> String:
+	var line := spin.get_line_edit()
+	if line == null:
+		return str(spin.value)
+	return line.text
+
+
+func _last_log_line() -> String:
+	if _log_label == null:
+		return ""
+	var text := _log_label.get_parsed_text().strip_edges()
+	if text.is_empty():
+		return ""
+	var lines := text.split("\n", false)
+	return lines[lines.size() - 1].strip_edges()
+
+
+func _field_description(value: String, hint: String) -> String:
+	var trimmed := value.strip_edges()
+	if trimmed.is_empty():
+		return _bounded(hint)
+	return _bounded("%s · %s" % [trimmed, hint])
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
+		return trimmed
+	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+
+
+## True when no snapshot name or description leaked a localization placeholder
+## (`!key!` fallback) or a raw dotted key.
+func _a11y_no_leak(snapshot: Dictionary) -> bool:
+	var entries: Dictionary = snapshot["entries"]
+	for key in entries:
+		var entry: Dictionary = entries[key]
+		for field in ["name", "description"]:
+			var text := str(entry[field])
+			var open := text.find("!")
+			if open >= 0 and text.find("!", open + 1) > open:
+				return false
+			if text.contains("base.ui.") or text.contains("base.advisor."):
+				return false
+	return true
+
+
+## Screen-reader contract: every control is labelled, descriptions are bounded
+## and key-free, Apply/Undo report their disabled state, the revision readout
+## and bridge log are polite live regions, and the status line is assertive.
+## Returns the status and assertion count; prints `VOXEL_EDITOR_A11Y` once.
+func _run_a11y_checks() -> Dictionary:
+	var checks := 0
+	var status := "ok"
+	# Show the tracked revision before snapshotting so the readout check covers
+	# the post-batch state; this only changes widget text, never bridge state.
+	_show_revision(_placement_id())
+	var snap := accessibility_snapshot()
+	var entries: Dictionary = snap["entries"]
+
+	checks += 1
+	if not (snap["counts"] as Dictionary)["unlabelled"].is_empty():
+		status = "unlabelled"
+
+	var required := [
+		"placement",
+		"refresh",
+		"material",
+		"x",
+		"y",
+		"z",
+		"size",
+		"remove",
+		"apply",
+		"undo",
+		"revision",
+		"bounds",
+		"log",
+		"status",
+	]
+	for key in required:
+		checks += 1
+		if status == "ok" and not entries.has(key):
+			status = "missing_" + str(key)
+
+	checks += 1
+	if status == "ok" and not _a11y_no_leak(snap):
+		status = "leak"
+	checks += 1
+	if status == "ok" and int((snap["counts"] as Dictionary)["max_description"]) > MAX_A11Y_DESCRIPTION:
+		status = "bound"
+	checks += 1
+	if status == "ok" and str(snap["live"]["status"]) != "assertive":
+		status = "live_status"
+	checks += 1
+	if status == "ok" and str(snap["live"]["log"]) != "polite":
+		status = "live_log"
+	checks += 1
+	if status == "ok" and str(snap["live"]["revision"]) != "polite":
+		status = "live_revision"
+	checks += 1
+	if status == "ok" and bool(entries["apply"]["disabled"]):
+		status = "apply_disabled"
+	checks += 1
+	if status == "ok" and not bool(entries["undo"]["disabled"]):
+		status = "undo_enabled"
+	checks += 1
+	if status == "ok" and not str(entries["revision"]["description"]).contains("Revision: 3"):
+		status = "revision_text"
+	checks += 1
+	if status == "ok" and str(entries["status"]["description"]).strip_edges().is_empty():
+		status = "status_text"
+
+	print("VOXEL_EDITOR_A11Y status=%s checks=%d%s" % [
+		"ok" if status == "ok" else "fail",
+		checks,
+		"" if status == "ok" else " reason=" + status,
+	])
+	return {"status": status, "checks": checks}
