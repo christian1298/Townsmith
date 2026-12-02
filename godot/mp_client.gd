@@ -14,8 +14,20 @@ extends Control
 ## by a snapshot at or past `last_tick`, pings, and disconnects again. The
 ## server must be started with `--sessions 2` (or left uncapped).
 ##
+## `--auth ACCOUNT:PASSWORD` opts into the authenticated join on a server
+## started with `--accounts PATH`. The first connection sends a plain `hello`
+## and requires the `auth.required` reject, then sends
+## `auth_join {account, credential}` and requires `auth_joined` with a
+## non-empty session token, `player_id >= 1`, a `local:` account id, and a
+## future `expires_at`. It then runs the same probe as the non-auth path.
+## With `--reconnect`, `resume` carries the token from `auth_joined` and the
+## resumed welcome must rotate it (a different token). A third connection
+## replays the first token and must be rejected with `resume.revoked`.
+## The token and password are never printed; the reconnect marker reports
+## `token=redacted`.
+##
 ## The client is deliberately a protocol probe, not a game client: it has no
-## production render integration, auth, roles, entity streaming, or delta
+## production render integration, roles, entity streaming, or delta
 ## snapshots. The one visual is a bounded flat top-down preview of the received
 ## `interest_view` road set (`mp_interest_canvas.gd`), so viewport filtering is
 ## visible without implicating the world renderer or streaming terrain.
@@ -26,6 +38,8 @@ extends Control
 ##     --smoke --port 47015
 ##   godot --headless --path godot res://mp_client.tscn -- \
 ##     --smoke --reconnect --port 47015
+##   godot --headless --path godot res://mp_client.tscn -- \
+##     --smoke --reconnect --auth alice:secret --port 47015
 ##   godot --headless --path godot res://mp_client.tscn -- --self-test
 ##
 ## `scripts/smoke_mp_client.sh` runs the pure-helper self-test first, then starts
@@ -34,8 +48,12 @@ extends Control
 ## marker including `interest_render=ok roads=N checksum=<16hex>`. It then
 ## starts a second server with `--sessions 2`, runs `--reconnect`, and asserts
 ## `MP_CLIENT_RECONNECT status=ok resumed=true tick=... checksum=...`.
+## `scripts/smoke_mp_auth_client.sh` starts an account-enabled server and
+## asserts `MP_CLIENT_AUTH ... token_rotated=true auth_required=ok
+## old_token=revoked` plus the redacted reconnect marker.
 ##
-## See docs/05 - Multiplayer.md §Protocol v0 and §Session resume v0.
+## See docs/05 - Multiplayer.md §Protocol v0 and §Session resume v0, and
+## docs/83 - Remote Transport and Authentication.md §Client authentication probe.
 
 const InterestRender = preload("res://mp_interest_render.gd")
 const InterestCanvas = preload("res://mp_interest_canvas.gd")
@@ -44,6 +62,8 @@ const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
 enum Phase {
 	CONNECTING,
 	HELLO_SENT,
+	AUTH_HELLO_SENT,
+	AUTH_JOIN_SENT,
 	PING_SENT,
 	TAX_SENT,
 	TAX_REJECT_WAIT,
@@ -56,6 +76,8 @@ enum Phase {
 	RESUME_SNAPSHOT_WAIT,
 	RESUME_PING_WAIT,
 	RESUME_DISCONNECT_WAIT,
+	REVOKE_CONNECTING,
+	REVOKE_WAIT,
 }
 
 const PROTOCOL_VERSION := 1
@@ -82,6 +104,10 @@ var _port := DEFAULT_PORT
 var _player_name := DEFAULT_NAME
 var _timeout_ms := STEP_TIMEOUT_MS
 
+var _auth := false
+var _auth_account := ""
+var _auth_credential := ""
+
 var _frames_sent := 0
 var _frames_received := 0
 var _ok_welcome := false
@@ -93,6 +119,13 @@ var _ok_interest := false
 var _ok_resumed := false
 var _ok_resume_snapshot := false
 var _ok_resume_ping := false
+var _ok_auth_required := false
+var _ok_auth := false
+var _ok_revoked := false
+var _token_rotated := false
+var _account_id := ""
+var _player_id := -1
+var _auth_first_token := ""
 var _interest_roads := -1
 var _interest_truncated := true
 var _interest_render_checksum := ""
@@ -140,6 +173,8 @@ func _ready() -> void:
 	if _player_name.strip_edges().is_empty() or _player_name.length() > 32:
 		_fail("invalid_player_name")
 		return
+	if not _parse_auth_flag(_arg(args, "--auth", "")):
+		return
 
 	_peer = StreamPeerTCP.new()
 	var error := _peer.connect_to_host(_host, _port)
@@ -160,7 +195,11 @@ func _process(_delta: float) -> void:
 		return
 
 	_peer.poll()
-	if _phase == Phase.CONNECTING or _phase == Phase.RECONNECT_CONNECTING:
+	if (
+		_phase == Phase.CONNECTING
+		or _phase == Phase.RECONNECT_CONNECTING
+		or _phase == Phase.REVOKE_CONNECTING
+	):
 		match _peer.get_status():
 			StreamPeerTCP.STATUS_CONNECTED:
 				_on_connected()
@@ -168,18 +207,18 @@ func _process(_delta: float) -> void:
 				_fail(
 					"connect_failed"
 					if _phase == Phase.CONNECTING
-					else "reconnect_failed"
+					else ("reconnect_failed" if _phase == Phase.RECONNECT_CONNECTING else "revoke_failed")
 				)
 			StreamPeerTCP.STATUS_NONE:
 				_fail(
 					"connect_lost"
 					if _phase == Phase.CONNECTING
-					else "reconnect_lost"
+					else ("reconnect_lost" if _phase == Phase.RECONNECT_CONNECTING else "revoke_lost")
 				)
 		return
 
 	_drain()
-	if _finished or _phase == Phase.RECONNECT_CONNECTING:
+	if _finished or _phase == Phase.RECONNECT_CONNECTING or _phase == Phase.REVOKE_CONNECTING:
 		# A goodbye in reconnect mode already replaced the peer; the next
 		# poll connects the new socket.
 		return
@@ -190,6 +229,17 @@ func _process(_delta: float) -> void:
 			_fail("connection_lost_%s" % _phase_name())
 
 func _on_connected() -> void:
+	if _phase == Phase.REVOKE_CONNECTING:
+		_set_status("Replaying the first token to confirm the family is revoked.")
+		if not _send({
+			"type": "resume",
+			"session_id": _auth_first_token,
+			"last_tick": _last_tick,
+		}):
+			return
+		_phase = Phase.REVOKE_WAIT
+		_arm_deadline(_timeout_ms)
+		return
 	if _phase == Phase.RECONNECT_CONNECTING:
 		_set_status("Reconnected; sending resume for tick %d." % _last_tick)
 		if not _send({
@@ -199,6 +249,20 @@ func _on_connected() -> void:
 		}):
 			return
 		_phase = Phase.RESUME_WELCOME_WAIT
+		_arm_deadline(_timeout_ms)
+		return
+	if _auth:
+		# Confirm the server refuses anonymous identity before presenting the
+		# credential. The reject is expected and leaves the connection open.
+		_set_status("Connected; sending hello to confirm auth is required.")
+		if not _send({
+			"type": "hello",
+			"protocol_version": PROTOCOL_VERSION,
+			"content_hash": CONTENT_HASH,
+			"player_name": _player_name,
+		}):
+			return
+		_phase = Phase.AUTH_HELLO_SENT
 		_arm_deadline(_timeout_ms)
 		return
 	_set_status("Connected; sending hello.")
@@ -245,6 +309,8 @@ func _handle_message(message: Dictionary) -> void:
 	match tag:
 		"welcome":
 			_on_welcome(message)
+		"auth_joined":
+			_on_auth_joined(message)
 		"pong":
 			_on_pong(message)
 		"snapshot":
@@ -296,10 +362,23 @@ func _on_resume_welcome(message: Dictionary) -> void:
 	if protocol_version != PROTOCOL_VERSION:
 		_fail("resume_protocol_version_%d" % protocol_version)
 		return
-	if str(message.get("session_id", "")) != _session_id:
+	var resumed_session_id := str(message.get("session_id", ""))
+	if _auth:
+		if resumed_session_id.is_empty():
+			_fail("resume_session_id")
+			return
+		_session_id = resumed_session_id
+	elif resumed_session_id != _session_id:
 		_fail("resume_session_id")
 		return
-	if str(message.get("session_token", "")) != _session_token:
+	var resumed_token := str(message.get("session_token", ""))
+	if _auth:
+		if resumed_token.is_empty() or resumed_token == _session_token:
+			_fail("resume_token_not_rotated")
+			return
+		_token_rotated = true
+		_session_token = resumed_token
+	elif resumed_token != _session_token:
 		_fail("resume_session_token")
 		return
 	var tick := int(message.get("tick", -1))
@@ -311,6 +390,49 @@ func _on_resume_welcome(message: Dictionary) -> void:
 	_refresh_ui()
 	_phase = Phase.RESUME_SNAPSHOT_WAIT
 	_arm_deadline(_timeout_ms)
+
+func _on_auth_joined(message: Dictionary) -> void:
+	if _phase != Phase.AUTH_JOIN_SENT:
+		_fail("auth_joined_in_%s" % _phase_name())
+		return
+	_account_id = str(message.get("account_id", ""))
+	_player_id = int(message.get("player_id", -1))
+	var token := str(message.get("session_token", ""))
+	var expires_at := int(message.get("expires_at", 0))
+	var now := int(Time.get_unix_time_from_system())
+	if (
+		not _account_id.begins_with("local:")
+		or _player_id < 1
+		or token.is_empty()
+		or expires_at <= now
+	):
+		_fail("auth_joined_fields")
+		return
+	_auth_first_token = token
+	_session_token = token
+	_ok_auth = true
+	_ok_welcome = true
+	_set_status("Authenticated; pinging.")
+	_refresh_ui()
+	if not _send({"type": "ping", "nonce": PING_NONCE}):
+		return
+	_phase = Phase.PING_SENT
+	_arm_deadline(_timeout_ms)
+
+func _parse_auth_flag(value: String) -> bool:
+	if value.is_empty():
+		return true
+	var split := value.split(":", true, 1)
+	if split.size() != 2:
+		_fail("auth_flag_format")
+		return false
+	_auth_account = split[0]
+	_auth_credential = split[1]
+	if _auth_account.strip_edges().is_empty() or _auth_credential.is_empty():
+		_fail("auth_flag_empty")
+		return false
+	_auth = true
+	return true
 
 func _on_pong(message: Dictionary) -> void:
 	if _phase == Phase.RESUME_PING_WAIT:
@@ -516,6 +638,28 @@ func _on_reject(message: Dictionary) -> void:
 	if code == "content_hash.mismatch":
 		_show_content_mismatch(message)
 		return
+	if _phase == Phase.AUTH_HELLO_SENT:
+		if code != "auth.required":
+			_fail("auth_hello_code=%s" % (code if code != "" else "missing"))
+			return
+		_ok_auth_required = true
+		_set_status("Hello rejected as expected; joining with an account.")
+		_refresh_ui()
+		if not _send({
+			"type": "auth_join",
+			"account": _auth_account,
+			"credential": _auth_credential,
+		}):
+			return
+		_phase = Phase.AUTH_JOIN_SENT
+		_arm_deadline(_timeout_ms)
+		return
+	if _phase == Phase.REVOKE_WAIT:
+		if code != "resume.revoked":
+			_fail("revoke_code=%s" % (code if code != "" else "missing"))
+			return
+		_finish_auth_ok()
+		return
 	if _phase != Phase.TAX_REJECT_WAIT:
 		_fail("reject_%s_code=%s" % [_phase_name(), code if code != "" else "missing"])
 		return
@@ -559,6 +703,10 @@ func _show_content_mismatch(message: Dictionary) -> void:
 
 func _on_goodbye() -> void:
 	if _phase == Phase.RESUME_DISCONNECT_WAIT:
+		if _auth:
+			_finish_reconnect_marker()
+			_start_revoke()
+			return
 		_finish_reconnect_ok()
 		return
 	if _phase != Phase.DISCONNECT_SENT:
@@ -588,7 +736,18 @@ func _start_reconnect() -> void:
 func _finish_reconnect_ok() -> void:
 	if _finished:
 		return
-	if not (
+	if not _reconnect_complete():
+		return
+	_finished = true
+	set_process(false)
+	_set_status("Session resumed and closed.")
+	_refresh_ui()
+	_print_reconnect_marker()
+	if _smoke:
+		get_tree().quit(0)
+
+func _reconnect_complete() -> bool:
+	if (
 		_ok_welcome
 		and _ok_ping
 		and _ok_road
@@ -596,15 +755,22 @@ func _finish_reconnect_ok() -> void:
 		and _ok_resume_snapshot
 		and _ok_resume_ping
 	):
-		_fail("reconnect_incomplete")
+		return true
+	_fail("reconnect_incomplete")
+	return false
+
+func _finish_reconnect_marker() -> void:
+	if _finished:
 		return
-	_finished = true
-	set_process(false)
-	_set_status("Session resumed and closed.")
+	if not _reconnect_complete():
+		return
+	_set_status("Session resumed; checking that the first token is revoked.")
 	_refresh_ui()
-	if _peer != null:
-		_peer.disconnect_from_host()
+	_print_reconnect_marker()
+
+func _print_reconnect_marker() -> void:
 	var frames := _frames_sent + _frames_received
+	var token_text := "redacted" if _auth else _session_token
 	print(
 		(
 			"MP_CLIENT_RECONNECT status=ok resumed=true"
@@ -612,13 +778,53 @@ func _finish_reconnect_ok() -> void:
 			+ " frames_sent=%d frames_received=%d frames=%d"
 		)
 		% [
-			_session_token,
+			token_text,
 			_session_id,
 			_last_tick,
 			_last_checksum,
 			_frames_sent,
 			_frames_received,
 			frames,
+		]
+	)
+
+func _start_revoke() -> void:
+	if _auth_first_token.is_empty():
+		_fail("revoke_token_missing")
+		return
+	if _peer != null:
+		_peer.disconnect_from_host()
+	_peer = StreamPeerTCP.new()
+	_rx = PackedByteArray()
+	var error := _peer.connect_to_host(_host, _port)
+	if error != OK:
+		_fail("revoke_start_%s" % error_string(error))
+		return
+	_phase = Phase.REVOKE_CONNECTING
+	_arm_deadline(CONNECT_TIMEOUT_MS)
+
+func _finish_auth_ok() -> void:
+	if _finished:
+		return
+	_finished = true
+	set_process(false)
+	_set_status("First token rejected as revoked.")
+	_refresh_ui()
+	if _peer != null:
+		_peer.disconnect_from_host()
+	print(
+		(
+			"MP_CLIENT_AUTH status=ok account_id=%s player_id=%d"
+			+ " token_rotated=%s auth_required=%s old_token=revoked"
+			+ " frames_sent=%d frames_received=%d"
+		)
+		% [
+			_account_id,
+			_player_id,
+			str(_token_rotated),
+			str(_ok_auth_required),
+			_frames_sent,
+			_frames_received,
 		]
 	)
 	if _smoke:
@@ -737,6 +943,10 @@ func _phase_name() -> String:
 			return "connecting"
 		Phase.HELLO_SENT:
 			return "hello_sent"
+		Phase.AUTH_HELLO_SENT:
+			return "auth_hello_sent"
+		Phase.AUTH_JOIN_SENT:
+			return "auth_join_sent"
 		Phase.PING_SENT:
 			return "ping_sent"
 		Phase.TAX_SENT:
@@ -761,6 +971,10 @@ func _phase_name() -> String:
 			return "resume_ping_wait"
 		Phase.RESUME_DISCONNECT_WAIT:
 			return "resume_disconnect_wait"
+		Phase.REVOKE_CONNECTING:
+			return "revoke_connecting"
+		Phase.REVOKE_WAIT:
+			return "revoke_wait"
 		_:
 			return "unknown"
 
