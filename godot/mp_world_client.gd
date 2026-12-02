@@ -198,6 +198,17 @@ const MAX_PLACEMENT_REVISION := 4294967295
 # Number of deterministic revision checks: live view, missing, three accepted
 # integers, five rejected values, and the parse accept/propagate pair.
 const INTEREST_REVISION_CHECKS := 12
+# Additive `placement_edits` reply for a placement-backed building. The client
+# asks once per interest view for the retained page after the revision it has
+# applied; malformed replies are rejected with these stable codes instead of
+# being coerced. A transport-only server rejects the request with
+# `blueprint.edit_unavailable`, which the client tolerates.
+const PLACEMENT_DELTA_TYPE := "placement_delta_type"
+const PLACEMENT_DELTA_REVISION := "placement_delta_revision"
+const BLUEPRINT_EDIT_UNAVAILABLE := "blueprint.edit_unavailable"
+# Number of deterministic delta checks: zero baseline, one accepted delta, one
+# malformed reply, and one idempotent duplicate.
+const PLACEMENT_DELTA_CHECKS := 4
 # Screen-reader semantics. `Control.accessibility_live` values (Godot 4.7
 # exposes the property but not named enum constants). The pause state is polite
 # so a transition is announced; the status/error line is assertive on failure.
@@ -407,6 +418,10 @@ var _outside := 0
 var _buildings_inside := 0
 var _buildings_outside := 0
 var _buildings_edited := 0
+var _placement_edit_revision := {}
+var _placement_edit_revision_max := 0
+var _placement_delta_total := 0
+var _last_delta_request := 0
 var _view_tick := -1
 var _view_center := Vector2.ZERO
 var _view_radius_m := 0.0
@@ -1089,6 +1104,9 @@ func _drain() -> void:
 
 func _handle_message(message: Dictionary) -> void:
 	var tag := str(message.get("type", ""))
+	if tag == "placement_edits":
+		_on_placement_edits(message)
+		return
 	match tag:
 		"welcome":
 			_on_welcome(message)
@@ -1389,6 +1407,7 @@ func _on_interest_view(message: Dictionary) -> void:
 
 	if not _build_scene(tick, center, radius_m, roads, truncated, buildings, buildings_truncated):
 		return
+	_request_placement_deltas()
 
 	if _phase == Phase.UI_VIEW_WAIT:
 		if not _assert_ui_view():
@@ -1417,6 +1436,8 @@ func _on_interest_view(message: Dictionary) -> void:
 			return
 		if _smoke:
 			if not _run_interest_revision_checks():
+				return
+			if not _run_placement_delta_checks():
 				return
 			if not _run_pause_checks():
 				return
@@ -1535,6 +1556,13 @@ func _on_place_blueprint_result(message: Dictionary) -> void:
 	_arm_deadline(_timeout_ms)
 
 func _on_reject(message: Dictionary) -> void:
+	if (
+		str(message.get("code", "")) == BLUEPRINT_EDIT_UNAVAILABLE
+		and _last_delta_request > 0
+	):
+		# The delta request is advisory on a transport-only server; the view and
+		# every other marker stay valid.
+		return
 	if _phase == Phase.SETTLEMENT_UPDATE_WAIT:
 		var code := str(message.get("code", "missing"))
 		_settlement_rejected += 1
@@ -3342,6 +3370,172 @@ func _pause_text() -> String:
 ## Deterministic smoke coverage for the additive building revision field. Reads
 ## only local values and never sends a command or mutates `_buildings`, so the
 ## frame counts, markers, and checksums stay pinned.
+## Ask for the newest retained page of voxel edits for the placement-backed
+## building with the highest revision. Synthetic records are always revision 0
+## and never trigger a request, so a legacy view sends nothing. One request per
+## received view, and never for a revision already requested.
+func _request_placement_deltas() -> void:
+	var target: Dictionary = {}
+	var target_revision := 0
+	for building in _buildings:
+		var revision := int(building.get("placement_revision", 0))
+		if revision <= 0:
+			continue
+		if revision > target_revision:
+			target = building
+			target_revision = revision
+	if target.is_empty() or target_revision <= _last_delta_request:
+		return
+	var placement_id := int(target.get("id", 0))
+	_last_delta_request = target_revision
+	_send({
+		"type": "placement_edits",
+		"placement_id": placement_id,
+		"after_revision": int(_placement_edit_revision.get(placement_id, 0)),
+	})
+
+## Validate one `placement_edits` reply without mutating client state. Returns
+## `{ok: true, placement_id, revision, edits}` or `{ok: false, error}`.
+func _validate_placement_edits(message: Dictionary) -> Dictionary:
+	var placement_id := int(message.get("placement_id", -1))
+	if placement_id < 0:
+		return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+	var revision := _read_placement_revision({"placement_revision": message.get("revision", null)})
+	if not bool(revision.get("ok", false)):
+		return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+	var edits_raw: Variant = message.get("edits", null)
+	if typeof(edits_raw) != TYPE_ARRAY:
+		return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+	var edits: Array = []
+	for raw in edits_raw:
+		if typeof(raw) != TYPE_DICTIONARY:
+			return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+		var edit_revision := _read_placement_revision(
+			{"placement_revision": raw.get("revision", null)}
+		)
+		if not bool(edit_revision.get("ok", false)):
+			return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+		var pos_raw: Variant = raw.get("pos", null)
+		var material := int(raw.get("material", -1))
+		if typeof(pos_raw) != TYPE_ARRAY or pos_raw.size() != 3 or material < 0 or material > 65535:
+			return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+		var pos: Array = []
+		for value in pos_raw:
+			if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
+				return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+			var number := float(value)
+			if number < 0.0 or number > 65535.0 or number != floorf(number):
+				return {"ok": false, "error": PLACEMENT_DELTA_TYPE}
+			pos.append(int(number))
+		edits.append({
+			"revision": int(edit_revision.get("value", 0)),
+			"pos": pos,
+			"material": material,
+		})
+	return {
+		"ok": true,
+		"placement_id": placement_id,
+		"revision": int(revision.get("value", 0)),
+		"edits": edits,
+	}
+
+## Apply one validated reply. Older revisions are a stable failure; the same
+## revision is idempotent and returns 0; a newer revision updates the record,
+## the CPU colour of its MultiMesh instance, and the applied-revision table.
+func _apply_placement_delta(placement_id: int, revision: int, edits: Array) -> int:
+	var previous := int(_placement_edit_revision.get(placement_id, 0))
+	if revision < previous:
+		return -1
+	if revision == previous:
+		return 0
+	_placement_edit_revision[placement_id] = revision
+	_placement_edit_revision_max = maxi(_placement_edit_revision_max, revision)
+	for index in _buildings.size():
+		var building: Dictionary = _buildings[index]
+		if int(building.get("id", -1)) != placement_id:
+			continue
+		building["placement_revision"] = revision
+		if _building_multimesh != null and index < _building_multimesh.instance_count:
+			_building_multimesh.set_instance_color(index, _building_color(building))
+		break
+	return edits.size()
+
+func _on_placement_edits(message: Dictionary) -> void:
+	var parsed := _validate_placement_edits(message)
+	if not bool(parsed.get("ok", false)):
+		_fail(str(parsed.get("error", PLACEMENT_DELTA_TYPE)))
+		return
+	var applied := _apply_placement_delta(
+		int(parsed.get("placement_id", 0)),
+		int(parsed.get("revision", 0)),
+		parsed.get("edits", []),
+	)
+	if applied < 0:
+		_fail(PLACEMENT_DELTA_REVISION)
+		return
+	_placement_delta_total += applied
+	_refresh_hud()
+
+func _run_placement_delta_checks() -> bool:
+	var checks := 0
+	if _placement_delta_total != 0 or _placement_edit_revision_max != 0:
+		_fail("delta_check_live_counts")
+		return false
+	if not _hud_label.text.contains("deltas=0 edit_rev=0"):
+		_fail("delta_check_live_hud")
+		return false
+	checks += 1
+
+	if _buildings.is_empty():
+		_fail("delta_check_no_building")
+		return false
+	var building: Dictionary = _buildings[0]
+	var placement_id := int(building.get("id", 0))
+	var previous_revision := int(building.get("placement_revision", 0))
+	building["placement_revision"] = 1
+	var applied := _apply_placement_delta(placement_id, 2, [{"revision": 2, "pos": [1, 2, 3], "material": 1}])
+	if applied != 1 or int(building.get("placement_revision", 0)) != 2:
+		_fail("delta_check_apply")
+		return false
+	checks += 1
+
+	var malformed := _validate_placement_edits({
+		"placement_id": placement_id,
+		"revision": 3,
+		"edits": [{"revision": 3, "pos": [1, 2], "material": 1}],
+	})
+	if bool(malformed.get("ok", true)) or str(malformed.get("error", "")) != PLACEMENT_DELTA_TYPE:
+		_fail("delta_check_malformed")
+		return false
+	checks += 1
+
+	if _apply_placement_delta(placement_id, 2, []) != 0:
+		_fail("delta_check_duplicate")
+		return false
+	checks += 1
+
+	# Restore the live view: the accepted probe must not move the zero-delta
+	# baseline, the rendered checksum, or the pause/a11y checks.
+	building["placement_revision"] = previous_revision
+	_placement_edit_revision.erase(placement_id)
+	_placement_edit_revision_max = 0
+	_placement_delta_total = 0
+	_last_delta_request = 0
+	if _building_multimesh != null:
+		var index := _buildings.find(building)
+		if index >= 0 and index < _building_multimesh.instance_count:
+			_building_multimesh.set_instance_color(index, _building_color(building))
+	_refresh_hud()
+
+	if checks != PLACEMENT_DELTA_CHECKS:
+		_fail("delta_check_count_%d" % checks)
+		return false
+	print(
+		"MP_PLACEMENT_DELTAS status=ok deltas=%d revision=%d"
+		% [_placement_delta_total, _placement_edit_revision_max]
+	)
+	return true
+
 func _run_interest_revision_checks() -> bool:
 	var checks := 0
 
@@ -3835,11 +4029,12 @@ func _refresh_accessibility() -> void:
 	if _a11y_counts != null:
 		_a11y_counts.accessibility_name = "Interest counts"
 		_a11y_counts.accessibility_description = (
-			"%d roads, %d buildings, %d edited; truncated %s, buildings truncated %s."
+			"%d roads, %d buildings, %d edited, %d deltas; truncated %s, buildings truncated %s."
 			% [
 				_roads.size(),
 				_buildings.size(),
 				_buildings_edited,
+				_placement_delta_total,
 				"true" if _truncated else "false",
 				"true" if _buildings_truncated else "false",
 			]
@@ -4847,6 +5042,8 @@ func _refresh_hud() -> void:
 	var roads_text := str(_roads.size()) if _has_view else "-"
 	var buildings_text := str(_buildings.size()) if _has_view else "-"
 	var edited_text := str(_buildings_edited) if _has_view else "-"
+	var deltas_text := str(_placement_delta_total) if _has_view else "-"
+	var edit_rev_text := str(_placement_edit_revision_max) if _has_view else "-"
 	var truncated_text := str(_truncated) if _has_view else "-"
 	var buildings_truncated_text := str(_buildings_truncated) if _has_view else "-"
 	var checksum_text := _last_checksum if not _last_checksum.is_empty() else "-"
@@ -4856,7 +5053,7 @@ func _refresh_hud() -> void:
 		+ "session: %s\n"
 		+ "tick=%s population=%s balance=%s state=%s\n"
 		+ "interest: center=(%.1f, %.1f) radius=%.1f m\n"
-		+ "roads=%s buildings=%s edited=%s truncated=%s buildings_truncated=%s\n"
+		+ "roads=%s buildings=%s edited=%s deltas=%s edit_rev=%s truncated=%s buildings_truncated=%s\n"
 		+ "rendered: roads=%d buildings=%d grid_lines=%d camera=%s\n"
 		+ "checksum=%s\n"
 		+ "road_checksum=%s building_checksum=%s"
@@ -4873,6 +5070,8 @@ func _refresh_hud() -> void:
 		roads_text,
 		buildings_text,
 		edited_text,
+		deltas_text,
+		edit_rev_text,
 		truncated_text,
 		buildings_truncated_text,
 		_road_count(),
