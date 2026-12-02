@@ -50,3 +50,7 @@ path = "src/bin/cohort_1m.rs"
 [[bin]]
 name = "content_registry"
 path = "src/bin/content_registry.rs"
+
+[[bin]]
+name = "voxel_edits"
+path = "src/bin/voxel_edits.rs"
