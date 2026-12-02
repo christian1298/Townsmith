@@ -24,7 +24,7 @@ use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
 use townsmith_server::journal_cli;
-use townsmith_server::listen::{run_listen, run_save_load_smoke, ListenConfig};
+use townsmith_server::listen::{run_listen, run_rollback_smoke, run_save_load_smoke, ListenConfig};
 use townsmith_server::load_smoke;
 use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
@@ -701,7 +701,15 @@ fn print_usage() {
             "  townsmith-server --listen PORT [options]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
+            "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
+            "\n",
+            "Rollback smoke (D-040):\n",
+            "  --rollback-smoke           Serve one Admin session on an ephemeral port\n",
+            "                             with a journal and a one-entry boundary ring;\n",
+            "                             drive preview, wrong-checksum rejection,\n",
+            "                             apply, resync, restore, and audit. Prints one\n",
+            "                             SERVER_ROLLBACK ... status=ok line; no save\n",
             "\n",
             "Concurrent load smoke:\n",
             "  --load-smoke               Serve N loopback clients on an ephemeral port,\n",
@@ -949,6 +957,26 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("SERVER_RESUME status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--rollback-smoke") {
+        match run_rollback_smoke() {
+            Ok(report) => println!(
+                "SERVER_ROLLBACK preview={} checksum={} wrong_checksum={} apply={} restore={} audit={} epoch={} status=ok",
+                u8::from(report.preview),
+                u8::from(report.checksum),
+                u8::from(report.wrong_checksum),
+                u8::from(report.apply),
+                u8::from(report.restore),
+                u8::from(report.audit),
+                report.epoch
+            ),
+            Err(error) => {
+                eprintln!("SERVER_ROLLBACK status=error error={error}");
                 std::process::exit(1);
             }
         }
