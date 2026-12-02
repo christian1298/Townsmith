@@ -2,7 +2,7 @@
 title: Multiplayer
 project: Townsmith
 status: proposed
-updated: 2026-11-30
+updated: 2026-12-02
 tags:
   - townsmith
   - multiplayer
@@ -544,7 +544,7 @@ Open-world multiplayer is mostly a **chunk streaming** problem, not an entity re
 - **Delta compression:** snapshots are diffs against the last acknowledged state.
 
 > [!info] Interest filtering v1
-> `set_interest {center_x, center_z, radius_m}` stores a per-session viewport on `ServerWorld` and answers with a snapshot plus an `interest_view`. `radius_m` must be finite and within **0–2,048 m**; the centre must be finite. Out-of-range values are rejected (`interest.radius_out_of_range`, `interest.invalid_center`), never clamped. `visible_roads` counts every road whose midpoint is inside the circle (inclusive); `interest_view.roads` carries at most **64** of them, ascending by id, with `truncated` when more matched. `interest_view.buildings` carries at most **64** `BuildingView { id, center, radius_m }` records for the same circle, ascending by id, with `buildings_truncated` when more matched; when a non-empty authoritative placement store exists these are placement-backed records (`id`, centre `[x, z]`, radius half the larger footprint) including in-progress construction sites because completion is not modelled in v1, and with no store or an empty one they fall back to deterministic synthetic fixtures derived from the static completed-building count, not authoritative footprints. The command is view-only: it does not advance the tick, does not change the world checksum, and is excluded from `ServerSave`. Viewer may set its own viewport; the transport-only `Session` rejects it with `interest.unavailable`. **Limits:** no entity, agent, terrain, or blueprint streaming yet; no delta snapshots, prioritization, or server-side region activation tied to the viewport.
+> `set_interest {center_x, center_z, radius_m}` stores a per-session viewport on `ServerWorld` and answers with a snapshot plus an `interest_view`. `radius_m` must be finite and within **0–2,048 m**; the centre must be finite. Out-of-range values are rejected (`interest.radius_out_of_range`, `interest.invalid_center`), never clamped. `visible_roads` counts every road whose midpoint is inside the circle (inclusive); `interest_view.roads` carries at most **64** of them, ascending by id, with `truncated` when more matched. `interest_view.buildings` carries at most **64** `BuildingView { id, center, radius_m, placement_revision }` records for the same circle, ascending by id, with `buildings_truncated` when more matched; when a non-empty authoritative placement store exists these are placement-backed records (`id`, centre `[x, z]`, radius half the larger footprint) including in-progress construction sites because completion is not modelled in v1, and with no store or an empty one they fall back to deterministic synthetic fixtures derived from the static completed-building count, not authoritative footprints. The command is view-only: it does not advance the tick, does not change the world checksum, and is excluded from `ServerSave`. Viewer may set its own viewport; the transport-only `Session` rejects it with `interest.unavailable`. **Limits:** no entity, agent, terrain, or blueprint streaming yet; no delta snapshots, prioritization, or server-side region activation tied to the viewport.
 
 ### Bandwidth target
 
@@ -759,7 +759,7 @@ Limits: read-only developer tool. It has no reconnect, write path, or typed per-
 
 ### Interest filtering v1
 
-`set_interest {center_x, center_z, radius_m}` is a per-session viewport. The executor stores `interest_center: [f32; 2]` (default `[0, 0]`) and `interest_radius_m` (default **2,048 m**, the cap). A successful command answers with **two** messages: the current `snapshot`, then an `interest_view`. The snapshot reports `interest_center`, `interest_radius_m`, and `visible_roads`; the view carries `tick`, `center`, `radius_m`, up to **64** `RoadView { id, start, end, width_m }` entries with `truncated`, and up to **64** `BuildingView { id, center, radius_m }` entries with `buildings_truncated`.
+`set_interest {center_x, center_z, radius_m}` is a per-session viewport. The executor stores `interest_center: [f32; 2]` (default `[0, 0]`) and `interest_radius_m` (default **2,048 m**, the cap). A successful command answers with **two** messages: the current `snapshot`, then an `interest_view`. The snapshot reports `interest_center`, `interest_radius_m`, and `visible_roads`; the view carries `tick`, `center`, `radius_m`, up to **64** `RoadView { id, start, end, width_m }` entries with `truncated`, and up to **64** `BuildingView { id, center, radius_m, placement_revision }` entries with `buildings_truncated`.
 
 Roads match when their midpoint is inside the circle, including the exact boundary (`distance <= radius`). The detail list is sorted by ascending id, so the order is stable even if a loaded store is not; `truncated` is true only when more than 64 roads matched, and the cap keeps the lowest ids. `visible_roads` is the full aggregate count and may exceed `roads.len()`. Both fields derive from the same predicate, so the count and the view cannot disagree.
 

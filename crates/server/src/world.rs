@@ -604,6 +604,16 @@ impl PlacementEditLog {
         &self.revisions
     }
 
+    /// Current accepted edit revision.
+    ///
+    /// Starts at `0` (no accepted batch) and advances once per accepted
+    /// `edit_placement_voxels` batch. The interest view copies it per building
+    /// so a client can fetch only the deltas it is missing.
+    #[must_use]
+    pub fn revision(&self) -> u32 {
+        self.log.edit_revision
+    }
+
     /// Rebuild a log from an already validated save record.
     pub(crate) fn from_saved(log: PlacedBlueprintEdit, revisions: Vec<u32>) -> Self {
         Self { log, revisions }
@@ -1754,7 +1764,15 @@ impl ServerWorld {
         }
         let buildings = matches
             .values()
-            .map(|&index| placement_building(&placements[index]))
+            .map(|&index| {
+                let placement = &placements[index];
+                placement_building(
+                    placement,
+                    self.placement_edits
+                        .get(&placement.id)
+                        .map_or(0, PlacementEditLog::revision),
+                )
+            })
             .collect();
         (buildings, truncated)
     }
@@ -4051,6 +4069,7 @@ pub fn synthetic_building(id: u64) -> BuildingView {
             row as f32 * INTEREST_BUILDING_SPACING_M,
         ],
         radius_m: INTEREST_BUILDING_RADIUS_M,
+        placement_revision: 0,
     }
 }
 
@@ -4060,7 +4079,9 @@ pub fn synthetic_building(id: u64) -> BuildingView {
 /// rotated footprint side. A hand-built record with a non-finite or
 /// non-positive footprint falls back to [`INTEREST_BUILDING_RADIUS_M`]; the
 /// value is a render hint and is not revalidated against the blueprint.
-fn placement_building(placement: &Placement) -> BuildingView {
+/// `revision` is the accepted voxel-edit revision for this placement (`0` when
+/// it has no accepted batch).
+fn placement_building(placement: &Placement, revision: u32) -> BuildingView {
     let half = placement.footprint_m[0].max(placement.footprint_m[1]) * 0.5;
     BuildingView {
         id: placement.id,
@@ -4070,6 +4091,7 @@ fn placement_building(placement: &Placement) -> BuildingView {
         } else {
             INTEREST_BUILDING_RADIUS_M
         },
+        placement_revision: revision,
     }
 }
 
@@ -5315,6 +5337,35 @@ mod tests {
     }
 
     #[test]
+    fn interest_buildings_revision_tracks_edits() {
+        let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
+        let mut world = world_with_placements(vec![placement.clone()]);
+        let before = world
+            .placement_building_matches(std::slice::from_ref(&placement))
+            .0;
+        assert_eq!(before[0].placement_revision, 0);
+        assert!(matches!(
+            world.apply(&ClientCommand::BlueprintLock {
+                hash: placement.blueprint_hash.clone(),
+            }),
+            ServerMessage::BlueprintLockResult { .. }
+        ));
+        assert!(matches!(
+            world.apply(&ClientCommand::EditPlacementVoxels {
+                placement_id: 7,
+                expected_revision: 0,
+                edits: vec![PlacementEditOp {
+                    pos: [1, 2, 3],
+                    material: 4
+                }],
+            }),
+            ServerMessage::PlacementEditsApplied { revision: 1, .. }
+        ));
+        let after = world.placement_building_matches(&[placement]).0;
+        assert_eq!(after[0].placement_revision, 1);
+    }
+
+    #[test]
     fn placement_edits_round_trip_through_save() {
         let placement = interest_placement(7, 0.0, 0.0, [8.0, 8.0]);
         let mut world = world_with_placements(vec![placement]);
@@ -5834,16 +5885,19 @@ mod tests {
                     id: 1,
                     center: [0.0, 0.0],
                     radius_m: INTEREST_BUILDING_RADIUS_M,
+                    placement_revision: 0,
                 },
                 BuildingView {
                     id: 2,
                     center: [INTEREST_BUILDING_SPACING_M, 0.0],
                     radius_m: INTEREST_BUILDING_RADIUS_M,
+                    placement_revision: 0,
                 },
                 BuildingView {
                     id: 3,
                     center: [2.0 * INTEREST_BUILDING_SPACING_M, 0.0],
                     radius_m: INTEREST_BUILDING_RADIUS_M,
+                    placement_revision: 0,
                 },
             ]
         );
@@ -5982,6 +6036,7 @@ mod tests {
                 id: 7,
                 center: [12.0, -4.0],
                 radius_m: 8.0,
+                placement_revision: 0,
             }]
         );
         assert_eq!(world.interest_buildings(), buildings);
@@ -6005,6 +6060,7 @@ mod tests {
                 id: 2,
                 center: [10.0, 0.0],
                 radius_m: 2.0,
+                placement_revision: 0,
             }]
         );
 
@@ -6020,11 +6076,13 @@ mod tests {
                     id: 1,
                     center: [100.0, 0.0],
                     radius_m: 10.0,
+                    placement_revision: 0,
                 },
                 BuildingView {
                     id: 2,
                     center: [10.0, 0.0],
                     radius_m: 2.0,
+                    placement_revision: 0,
                 },
             ]
         );
@@ -6073,6 +6131,7 @@ mod tests {
                 id: 3,
                 center: [8.0, 0.0],
                 radius_m: 3.0,
+                placement_revision: 0,
             }],
             "the default viewport already reports the placement"
         );
@@ -6089,6 +6148,7 @@ mod tests {
                         id: 3,
                         center: [8.0, 0.0],
                         radius_m: 3.0,
+                        placement_revision: 0,
                     }]
                 );
             }
@@ -6123,7 +6183,7 @@ mod tests {
     #[test]
     fn placement_building_radius_is_finite_and_positive() {
         let mut placement = interest_placement(1, 0.0, 0.0, [16.0, 9.0]);
-        assert_eq!(placement_building(&placement).radius_m, 8.0);
+        assert_eq!(placement_building(&placement, 0).radius_m, 8.0);
 
         for footprint in [
             [0.0, 0.0],
@@ -6132,7 +6192,7 @@ mod tests {
             [f32::INFINITY, 4.0],
         ] {
             placement.footprint_m = footprint;
-            let radius = placement_building(&placement).radius_m;
+            let radius = placement_building(&placement, 0).radius_m;
             assert!(
                 radius.is_finite() && radius > 0.0,
                 "footprint {footprint:?} produced an invalid radius {radius}"
