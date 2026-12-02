@@ -81,6 +81,8 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 | doctests (`core_city` 7, `core_rooms` 1, `core_structure` 1, `townsmith_server` 3) | 12 |
 | **Total** | **2160** |
 
+CI also runs two headless server smokes as their own `rust` job steps after `cargo test`: `cargo run -p townsmith-server -- --rollback-smoke` (`SERVER_ROLLBACK ... status=ok`, [[82 - Journal and Rollback]]) and `bash scripts/gen_dev_tls.sh --self-test` (`DEV_TLS_SELF_TEST status=ok`, [[88 - Developer TLS Certificates]]). They are not `cargo test` cases and are not counted above; both are debug-only and need no display or extra packages.
+
 Bench bins: `city_loop` 15, `cohort_1m` 9, `cohort_validate` 9, `dormant` 5, `financing` 8, `industrial` 4, `infra_cost` 2, `materialization` 2, `metropolis` 4, `metropolis_balance` 4, `modern` 5, `movement` 6, `placements` 2, `save_1m` 6, `save_stress` 11, `settlements` 0, `streaming_scale` 13, `traffic` 4, `worldgen` 3, bench lib 2; `agents`, `city_layout`, `cohort`, `content_registry`, `jobs`, `players`, `rooms`, `terrain`, and `volume` register none. Those 20 rows sum to the 114 above.
 
 Static gates at the same commit: locale editor **111** / world **665** / content **34**, pseudo-locale `long=11`, content schema **4 files / 32 entries**.
