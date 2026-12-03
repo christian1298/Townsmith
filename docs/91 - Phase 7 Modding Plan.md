@@ -13,7 +13,7 @@ tags:
 # 91 — Phase 7 Modding Plan
 
 > [!abstract] What this note is
-> Phase 7 — Modding and resource packs — is **partial**. The content package, library, registry, and loader foundations exist; merge/conflict application, the validator CLI, the full example mod, resource packs, the mod-manager UI, and the script sandbox do not. This note is the dependency order for closing that gap. It does not replace [[06 - Modding and Resource Packs]], [[08 - Roadmap]] §3, or the ADRs in [[10 - Decisions]].
+> Phase 7 — Modding and resource packs — is **partial**. The content package, library, registry, deterministic loader, validator CLI, Copper Age example pack, core merge/conflict application, resource-pack loader, and content CI gate exist; the mod-manager UI, content-document application to a live world, schema extension, migration fixtures, and the script sandbox do not. This note is the dependency order for closing that gap. It does not replace [[06 - Modding and Resource Packs]], [[08 - Roadmap]] §3, or the ADRs in [[10 - Decisions]].
 
 Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Questions]], [[10 - Decisions]], [[87 - Save Schema Freeze]], [[89 - Phase 6 Exit Summary]].
 
@@ -22,9 +22,9 @@ Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Ques
 | Item | State |
 |---|---|
 | Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, deterministic loader core, core merge/conflict application, resource-pack loader, and validator CLI exist. The merge is not wired into a live world and no UI ships. |
-| Accepted decisions | D-006 (data-first namespaced content, 2026-12-03), D-027 `.tsbp` v1, D-034 content identity, D-042 registry modes, D-043 save freeze. D-035 (missing-pack inspection) and D-036/D-037 (compatibility and content-ID migration) remain **Proposed**. |
+| Accepted decisions | D-006 (data-first namespaced content, 2026-12-03), D-027 `.tsbp` v1, D-034 content identity, D-035 (missing-pack inspection, 2026-12-03), D-042 registry modes, D-043 save freeze. D-036/D-037 (compatibility and content-ID migration) and D-044 (WASM sandbox) remain **Proposed** with explicit gates. |
 | Open questions | Q-033 (Lua vs WASM vs both) has a **proposed** D-044 answer; Q-035 (simulation API surface), Q-036 (auto-download), Q-037 (native mods), and Q-038 (shader support) remain open. |
-| Exit evidence | The four [[08 - Roadmap]] exit criteria are not met yet: Copper Age example, texture/UI pack, missing-mod placeholder, and a server rejecting mismatched content with an explanation. |
+| Exit evidence | Two of four [[08 - Roadmap]] criteria are met: the Copper Age example pack (#645) and a server rejecting mismatched content (D-034/D-035). A texture/UI pack application and the mod-manager surface are still missing. |
 
 The Phase 7 foundation now merges pack registries in core (`merge_packs`), but deliberately does not apply them to a live world. A pack can be discovered, ordered, validated, and merged, while the world still runs on the built-in registry. That boundary keeps the server authoritative and the save schema frozen while the startup wiring and UI are built.
 
@@ -41,6 +41,9 @@ The Phase 7 foundation now merges pack registries in core (`merge_packs`), but d
 | Read-only bridge manifest reader | #405 | Accepted |
 | Deterministic pack discovery + dependency order | `crates/core_city/src/content_loader.rs` (#634) | Merged |
 | Validator CLI `townsmith-content check/list` | `crates/content_cli` | Merged |
+| Core merge/conflict application | `crates/core_city/src/content_merge.rs` (#649) | Merged; not applied to a world |
+| Resource-pack loader (core) | `crates/core_city/src/resource_pack.rs` (#648) | Merged; no Godot application |
+| Content CI gate | `.github/workflows/ci.yml` `Content validation` (#650) | Merged |
 
 The loader core is engine-agnostic: manifest parsing (`mod.json` or one `*.mod.json`), sorted discovery, Kahn ordering with stable ties, `id@version` pins, and `content.*` codes for missing/ambiguous manifests, duplicates, missing or version-mismatched dependencies, and cycles. It does not apply content to a world; `content_merge` merges registries in core only.
 
@@ -50,10 +53,10 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 
 | # | Slice | Depends on | Test level | Exit evidence |
 |---|---|---|---|---|
-| 1 | Validator CLI (`townsmith-content check` / `list`) | loader core | Unit + golden JSON | `CONTENT_CHECK status=ok packs=N order=...` on a fixture tree; deterministic error report on a broken tree |
-| 2 | Copper Age example pack | validator | Golden | A pack that adds a material, prop, recipe, building, and tech node; validated and pinned in a test |
-| 3 | D-036/D-037 review, then compatibility + content-ID migration | ADR review | Unit | Accepted/rejected ADRs recorded; if accepted, manifest compatibility fields and a migration map with a fault corpus |
-| 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | A pack replaces a texture/UI asset without changing gameplay or the world checksum; missing pack yields a readable placeholder |
+| 1 | Validator CLI (`townsmith-content check` / `list`) | loader core | Unit + golden JSON | **Done.** `CONTENT_CHECK status=ok packs=N order=...` on a fixture tree; deterministic error report on a broken tree |
+| 2 | Copper Age example pack | validator | Golden | **Done (scoped).** `content/mods/copper-age` adds 3 materials, 3 props, and 2 rooms; recipes/buildings/tech need the schema extension in slice 3 |
+| 3 | D-036/D-037 review, then compatibility + content-ID migration | ADR review | Unit | **Reviewed, deferred.** Both stay Proposed until a pack is live and migration fixtures exist |
+| 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | **Core done (#648).** A pack replaces a texture/UI asset without changing gameplay or the world checksum; missing pack yields a readable placeholder — Godot application remains |
 | 5 | Mod-manager UI | 1, 4 | Godot smoke + a11y | Pack list with enable/order, readable error per pack, no `!key!` fallback, screen-reader names |
 | 6 | Script sandbox implementation | Q-033 accepted (proposed D-044) | Unit + fault corpus | Untrusted script runs under a fuel budget with no filesystem/network; deterministic host calls; mismatched script hash rejected |
 
