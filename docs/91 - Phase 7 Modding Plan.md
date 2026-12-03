@@ -22,7 +22,7 @@ Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Ques
 | Item | State |
 |---|---|
 | Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, and deterministic loader core exist. No content is merged into the live world and no UI ships. |
-| Accepted decisions | D-027 `.tsbp` v1, D-034 content identity, D-042 registry modes, D-043 save freeze. D-006 (data-first namespaced content) remains **Proposed**. D-035 (missing-pack inspection) and D-036/D-037 (compatibility and content-ID migration) remain **Proposed**. |
+| Accepted decisions | D-006 (data-first namespaced content, 2026-12-03), D-027 `.tsbp` v1, D-034 content identity, D-042 registry modes, D-043 save freeze. D-035 (missing-pack inspection) and D-036/D-037 (compatibility and content-ID migration) remain **Proposed**. |
 | Open questions | Q-033 (Lua vs WASM vs both) has a **proposed** D-044 answer; Q-035 (simulation API surface), Q-036 (auto-download), Q-037 (native mods), and Q-038 (shader support) remain open. |
 | Exit evidence | The four [[08 - Roadmap]] exit criteria are not met yet: Copper Age example, texture/UI pack, missing-mod placeholder, and a server rejecting mismatched content with an explanation. |
 
