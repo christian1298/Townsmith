@@ -1,8 +1,8 @@
 ---
 title: Modding and Resource Packs
 project: Townsmith
-status: proposed
-updated: 2026-11-30
+status: active
+updated: 2026-12-03
 tags:
   - townsmith
   - modding
@@ -11,8 +11,10 @@ tags:
 
 # 06 — Modding and Resource Packs
 
-> [!decision] D-006 — Data-first content, namespaced IDs (proposed)
+> [!decision] D-006 — Data-first content, namespaced IDs (accepted 2026-12-03)
 > All game content is defined in data with namespaced IDs (`base:oak_plank`, `mymod:copper_roof`). Mods add content through a registry, not by editing core files. Resource packs override presentation only.
+>
+> Shipped: namespaced registry lookup with duplicate id/namespace rejection, pack `provides`/`requires`, deterministic `resolve_load_order` with exact version pins, and `townsmith-content check`. Remaining: merge/conflict application, resource-pack assets, schema validation for buildings/recipes/tech, and sandboxed scripts ([[91 - Phase 7 Modding Plan]]).
 
 ## 1. Goals
 
