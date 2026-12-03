@@ -380,6 +380,53 @@ Resource packs change **presentation**, not simulation.
 - A "vanilla" pack is always available as a fallback.
 - Server-enforced resource packs are possible for competitive fairness, but not required for co-op.
 
+### Resource-pack loader v1 (2026-12-03)
+
+`core_city::resource_pack` implements the presentation half of D-006 as a data-only loader: it discovers pack directories, validates each manifest, resolves override files, and computes which pack wins each logical key. It is engine-agnostic and never touches Godot, save files, or the server.
+
+**Manifest.** Each pack directory contains exactly one `resource_pack.json`. Unknown fields are rejected.
+
+```json
+{
+  "format_version": 1,
+  "id": "copper:ui",
+  "version": "0.1.0",
+  "namespace": "copper",
+  "name": "Copper UI",
+  "overrides": {
+    "ui/icon_roof": "textures/roof.png",
+    "audio/click": "audio/click.ogg"
+  }
+}
+```
+
+- `id` uses the existing mod-ID grammar (`mymod` or `mymod:pack`); `namespace` must be the bare namespace before the `:`.
+- `version` is semver-like and compared exactly.
+- `overrides` maps a logical presentation key (`ui/icon_roof`) to a pack-relative asset path. It must be non-empty and at most 2,048 entries.
+- Duplicate JSON object keys are rejected rather than silently collapsed.
+- Keys are not content IDs and cannot add gameplay content.
+
+**Discovery.** `discover_resource_packs(dir)` reads child directories in sorted path order (files and other non-directories are skipped) and requires every child directory to contain `resource_pack.json`. Each override value is resolved relative to the pack root and must name an existing regular file. Absolute paths, `.`/`..`, empty components, and symlinks that canonicalize outside the pack root are rejected. The result is sorted by pack ID.
+
+**Precedence.** `resolve_resource_stack(&[ResourcePack])` sorts packs by ID (input order is irrelevant) and rejects duplicate IDs. When several packs supply the same logical key, the last pack in ID order wins:
+
+- `effective: BTreeMap<String, AssetSource>` — winner per key.
+- `winners: BTreeMap<String, Vec<String>>` — every supplier per key, sorted by pack ID, for conflict display.
+
+**Stable codes.**
+
+| Code | Meaning |
+|---|---|
+| `resource.io` | Filesystem failure, or a root path that is not a directory |
+| `resource.directory_missing` | Packs root does not exist |
+| `resource.manifest_missing` | A pack directory has no `resource_pack.json` |
+| `resource.invalid_manifest` | Malformed JSON, unknown field, bad ID/version/namespace/name, empty or oversized overrides |
+| `resource.duplicate_id` | Two packs share an ID |
+| `resource.asset_missing` | An override names a missing or non-file asset |
+| `resource.asset_unsafe` | An override is absolute, traverses, or escapes the pack root |
+
+**Non-goals.** v1 does not apply overrides at runtime, decode or validate image/audio/font formats, load shaders or localization, use `res://` paths, generate meshes, hash packs, publish a server manifest, or wire into Godot. Runtime application and a mod-manager UI remain follow-up work.
+
 ### 6.1 Language packs
 
 Language packs are a separate, lightweight mod type. They add or override translations without gameplay code.
