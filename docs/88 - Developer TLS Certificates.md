@@ -2,7 +2,7 @@
 title: Developer TLS Certificates
 project: Townsmith
 status: draft
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - server
@@ -77,3 +77,10 @@ DEV_TLS_SELF_TEST status=ok
 ```
 
 The self-test generates into a `mktemp -d` directory, checks the subject and `subjectAltName` with `openssl x509`, compares `openssl x509 -noout -pubkey` against `openssl pkey -pubout`, verifies the overwrite guard and the day clamp, removes the temporary directory, and requires only `openssl`. It writes no files outside the temporary directory and has no wall-clock-dependent output, so it is safe in CI.
+
+
+## 6. Listener TLS matrix (2026-12-03)
+
+`crates/server/tests/tls_listen_matrix.rs` proves the server-side TLS path end to end over one real `run_listen` listener with `ListenConfig.tls` set: a `rcgen` self-signed pair, a pinned-CA rustls client, ALPN `townsmith/1`, plain `hello` rejected with `auth.required`, `auth_join` over TLS, an empty `interest_view`, a `place_blueprint`, and a disconnect-resume that rotates the token before a `ping`/`pong`. A raw plaintext probe against the same port fails the handshake, is counted in `tls_handshake_failures`, and leaves the tick and world checksum unchanged. Two independent runs are compared field by field with tokens and `expires_at` normalised out.
+
+The test also pinned a real defect: the TLS session loop broke on `step.closed` before draining the outbound queue, so a client never received the final `goodbye` (the plaintext path has a separate writer thread that flushes it). `crates/server/src/listen/tls_session.rs` now drains the queue once more before leaving a closed session.
