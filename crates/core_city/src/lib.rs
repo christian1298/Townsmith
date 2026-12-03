@@ -55,6 +55,7 @@ pub mod population;
 pub mod progression;
 pub mod registry;
 pub mod research;
+pub mod resource_pack;
 pub mod road;
 pub mod route_cache;
 pub mod services;
