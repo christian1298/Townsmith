@@ -1996,6 +1996,8 @@ The opt-in is a per-load argument, never a save field, a server default, or a cl
 
 ### Review trigger
 
+**Sequencing (2026-12-03):** reviewed and deliberately left **Proposed**. D-036 is not implemented and is deferred to the Phase 7 loader wave after two prerequisites land: deterministic multi-pack merge/conflict application and the content save-migration fixtures. Accepting it earlier would reserve a bridge form and a server flag with no consumer and no fixture proving an exact prior pair is accepted while a mismatched pair still fails closed. The review trigger is now the first pack update that must keep old saves **after** those prerequisites, not the first request in the abstract.
+
 The first pack update that must keep old saves, the first server/admin request to accept a prior pack, or the first pack that needs more than 16 prior identities. If pack updates become frequent enough that a list is unmaintainable, revisit the identity design before accepting; do not add version ranges as a shortcut.
 
 ---
@@ -2102,6 +2104,8 @@ A failed plan leaves the save and library untouched. Re-running an applied plan 
 - **Store the old definitions in the save:** rejected by D-034 for size, staleness, and licensing.
 
 ### Review trigger
+
+**Sequencing (2026-12-03):** reviewed and deliberately left **Proposed**. D-037 depends on D-036's source-version lookup for pack-bound saves and on base-content version recording in the save schema; neither exists. It is deferred to the Phase 7 loader wave after D-036, with the migration fixtures as the acceptance gate. No ID-remap code is written before then.
 
 The first renamed or removed content ID in a pack or in base content, the first save or `.tsbp` that needs repacking, or the first request to move content between namespaces. If a migration needs more than one step per release or a player-visible repair UI, revisit before accepting; do not add implicit remapping as a shortcut.
 
