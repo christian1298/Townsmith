@@ -21,12 +21,12 @@ Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Ques
 
 | Item | State |
 |---|---|
-| Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, and deterministic loader core exist. No content is merged into the live world and no UI ships. |
+| Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, deterministic loader core, core merge/conflict application, resource-pack loader, and validator CLI exist. The merge is not wired into a live world and no UI ships. |
 | Accepted decisions | D-006 (data-first namespaced content, 2026-12-03), D-027 `.tsbp` v1, D-034 content identity, D-042 registry modes, D-043 save freeze. D-035 (missing-pack inspection) and D-036/D-037 (compatibility and content-ID migration) remain **Proposed**. |
 | Open questions | Q-033 (Lua vs WASM vs both) has a **proposed** D-044 answer; Q-035 (simulation API surface), Q-036 (auto-download), Q-037 (native mods), and Q-038 (shader support) remain open. |
 | Exit evidence | The four [[08 - Roadmap]] exit criteria are not met yet: Copper Age example, texture/UI pack, missing-mod placeholder, and a server rejecting mismatched content with an explanation. |
 
-The Phase 7 foundation deliberately does not merge packs. A pack can be discovered, ordered, and validated, but the world still runs on the built-in registry. That boundary keeps the server authoritative and the save schema frozen while the loader and UI are built.
+The Phase 7 foundation now merges pack registries in core (`merge_packs`), but deliberately does not apply them to a live world. A pack can be discovered, ordered, validated, and merged, while the world still runs on the built-in registry. That boundary keeps the server authoritative and the save schema frozen while the startup wiring and UI are built.
 
 ## 2. Foundation already shipped
 
@@ -42,7 +42,7 @@ The Phase 7 foundation deliberately does not merge packs. A pack can be discover
 | Deterministic pack discovery + dependency order | `crates/core_city/src/content_loader.rs` (#634) | Merged |
 | Validator CLI `townsmith-content check/list` | `crates/content_cli` | Merged |
 
-The loader core is engine-agnostic: manifest parsing (`mod.json` or one `*.mod.json`), sorted discovery, Kahn ordering with stable ties, `id@version` pins, and `content.*` codes for missing/ambiguous manifests, duplicates, missing or version-mismatched dependencies, and cycles. It does not merge content.
+The loader core is engine-agnostic: manifest parsing (`mod.json` or one `*.mod.json`), sorted discovery, Kahn ordering with stable ties, `id@version` pins, and `content.*` codes for missing/ambiguous manifests, duplicates, missing or version-mismatched dependencies, and cycles. It does not apply content to a world; `content_merge` merges registries in core only.
 
 ## 3. Implementation slices
 

@@ -64,6 +64,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +81,12 @@ pub const MAX_CONTENT_REGISTRY_BYTES: usize = 1024 * 1024;
 
 /// Maximum content-ID length in bytes (docs/84 §8).
 pub const MAX_CONTENT_ID_BYTES: usize = 64;
+
+/// Canonical registry manifest file name inside a content-pack directory.
+///
+/// [`ContentRegistryManifest::from_dir`] reads this file. The bridge's explicit
+/// reader still accepts any operator-supplied path.
+pub const CONTENT_REGISTRY_FILE_NAME: &str = "content_registry.json";
 
 /// Base game content ID, always present and never listed in a manifest.
 pub const BASE_CONTENT_ID: &str = "base";
@@ -204,6 +213,38 @@ impl ContentRegistryManifest {
         })?;
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// Read and validate `content_registry.json` inside a pack directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContentRegistryError::RegistryIo`] when the file is missing,
+    /// unreadable, or larger than [`MAX_CONTENT_REGISTRY_BYTES`], and the same
+    /// validation errors as [`Self::parse`].
+    pub fn from_dir(dir: &Path) -> Result<Self, ContentRegistryError> {
+        let path = dir.join(CONTENT_REGISTRY_FILE_NAME);
+        let file = File::open(&path).map_err(|error| ContentRegistryError::RegistryIo {
+            reason: format!("cannot open {}: {error}", path.display()),
+        })?;
+        let mut bytes = Vec::new();
+        file.take(MAX_CONTENT_REGISTRY_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| ContentRegistryError::RegistryIo {
+                reason: format!("cannot read {}: {error}", path.display()),
+            })?;
+        if bytes.len() > MAX_CONTENT_REGISTRY_BYTES {
+            return Err(ContentRegistryError::RegistryIo {
+                reason: format!(
+                    "{} exceeds {MAX_CONTENT_REGISTRY_BYTES} bytes",
+                    path.display()
+                ),
+            });
+        }
+        let json = String::from_utf8(bytes).map_err(|error| ContentRegistryError::RegistryIo {
+            reason: format!("{} is not UTF-8: {error}", path.display()),
+        })?;
+        Self::parse(&json)
     }
 
     /// Validate an already-deserialized manifest.
@@ -521,6 +562,11 @@ pub enum ContentRegistryError {
         /// Requested token.
         id: String,
     },
+    /// The manifest file could not be read from a pack directory.
+    RegistryIo {
+        /// Human-readable detail; the stable code is [`Self::code`].
+        reason: String,
+    },
     /// One ID or namespace was claimed by different kinds, or a selector is
     /// ambiguous across kinds.
     KindMismatch {
@@ -539,6 +585,7 @@ impl ContentRegistryError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::InvalidRegistry { .. } => "content.invalid_registry",
+            Self::RegistryIo { .. } => "content.registry_io",
             Self::UnsupportedVersion { .. } => "content.unsupported_registry_version",
             Self::UnknownId { .. } => "content.unknown_id",
             Self::KindMismatch { .. } => "content.kind_mismatch",
@@ -558,6 +605,7 @@ impl fmt::Display for ContentRegistryError {
             Self::InvalidRegistry { reason } => {
                 write!(formatter, "invalid content registry: {reason}")
             }
+            Self::RegistryIo { reason } => write!(formatter, "content registry I/O: {reason}"),
             Self::UnsupportedVersion { version } => write!(
                 formatter,
                 "unsupported content registry format_version {version}; expected {CONTENT_REGISTRY_FORMAT_VERSION}"

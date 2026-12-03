@@ -314,7 +314,18 @@ See [[10 - Decisions]] D-034 and [[12 - Technical Architecture]] §7; bridge det
 - **Ordering.** `resolve_load_order` runs Kahn's algorithm over `requires`: dependencies first, stable ascending-id tie-break, deterministic regardless of input order. Requirements resolve against pack IDs first, then `provides`; version pins are exact equality (ranges are out of scope for v1).
 - **Codes.** `content.io`, `content.directory_missing`, `content.manifest_missing`, `content.ambiguous_manifest`, `content.not_a_file`, `content.not_utf8`, `content.file_too_large`, `content.invalid_manifest`, `content.duplicate_id`, `content.duplicate_namespace`, `content.dependency_missing`, `content.dependency_version`, `content.dependency_cycle`.
 
-Merge/conflict application, script sandboxing, resource-pack loading, the mod-manager UI, version ranges, and download/Workshop integration remain out of scope for this slice. 26 module tests cover chains, diamonds, cycles, duplicate ids/namespaces, discovery order, malformed manifests, and every error code.
+Merge/conflict application is covered below; script sandboxing, resource-pack loading, the mod-manager UI, version ranges, and download/Workshop integration remain out of scope for this slice. 26 module tests cover chains, diamonds, cycles, duplicate ids/namespaces, discovery order, malformed manifests, and every error code.
+
+### Merge and conflict application (2026-12-03)
+
+`crates/core_city/src/content_merge.rs` merges pack registries in resolved load order without applying them to a live world.
+
+- `ContentRegistryManifest::from_dir(pack.path)` reads `content_registry.json` (bounded to 1 MiB, UTF-8, validated) and reports `content.registry_io` for unreadable or oversized files.
+- `merge_packs(packs)` folds entries keyed by `(kind, id)`. A duplicate is accepted only when the two entries are byte-identical; a different definition fails closed with `content.merge_conflict` naming the kind, the id, and both pack ids. There is no override syntax and no "last wins".
+- The result carries the merged manifest, the resolved pack `order`, and a `sources` map from `"<kind>:<id>"` to the supplying pack id. Order and sources are deterministic and independent of input order.
+- The merged manifest is re-validated before it is returned, so duplicate claims across kinds still fail with the existing `content.*` codes.
+
+The merge is data-structure only: no server or bridge reads it yet, and no pack content reaches the live registry. A later slice wires `merge_packs` into the startup registry path (docs/91).
 
 
 ### Validator CLI (2026-12-03)
