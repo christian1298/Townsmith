@@ -86,11 +86,11 @@ The first data contracts are in `content/`:
 
 - `content/schema/{material,room,prop}.schema.json` — draft 2020-12 schemas with namespaced IDs (`^[a-z0-9_]+:[a-z0-9_./-]+$`), required `format_version: 1`, `name_key`, and draft markers.
 - `content/base/{materials,rooms,props}.json` — 8 materials, 7 room types, and 8 props tagged `draft: true`; prop `allowed_rooms` references room IDs.
-- `scripts/check_content_schema.py` — stdlib validator for structure, duplicate IDs, namespaced IDs, prop -> room cross-references, mod manifests, and example pack content. `--self-test` covers valid, duplicate, bad-reference, bad-density, bad-version, wrong-namespace, duplicate-with-base, missing-pack, and bad-pack-room fixtures.
+- `scripts/check_content_schema.py` — stdlib validator for structure, duplicate IDs, namespaced IDs, prop -> room cross-references, mod manifests, and pack content. `--self-test` covers valid, duplicate, bad-reference, bad-density, bad-version, wrong-namespace, duplicate-with-base, missing-pack, and bad-pack-room fixtures.
 - `scripts/check.sh` runs it after the locale gate.
 - `core_city::registry` loads the same three base documents at compile time (`ContentRegistry::base()`), validates namespaced IDs, duplicate IDs, numbers, tags, and prop → room references, and indexes definitions by ID. Stable base checksum `c2df0f242f5e78d2`; 14 registry tests.
 
-Current output: `CONTENT_SCHEMA files=4 entries=32 errors=0 status=ok`; self-test `cases=13 status=ok`. Entries are 23 base definitions, one manifest, and 8 example-pack definitions.
+Current output: `CONTENT_SCHEMA files=4 entries=41 errors=0 status=ok`; self-test `cases=13 status=ok`. Entries are 23 base definitions, two authoring manifests, and 16 pack definitions (8 example, 8 Copper Age demo).
 
 > [!warning] Contract, not runtime
 > The runtime registry loads and validates the bundled base content. A v0 mod manifest (`core_city::manifest`) parses `content/mods/*.mod.json`, validates namespaced IDs, semver-like versions, safe relative content paths, dependency sets/cycles, and duplicate content IDs across registries; `validate_set`/`merged_content` are in-memory only (checksum `7d907860f7e7d20d` for the example). `validate_set` also caps a set at 10,000 manifests (`TooManyManifests`) and a dependency chain at 512 manifests (`DependencyDepthExceeded`), so oversized or deeply chained graphs fail with a stable error before the recursive cycle walk can exhaust the stack.
@@ -327,6 +327,22 @@ cargo run -p townsmith-content -- list content/mods --json
 ```
 
 `check` discovers packs, resolves the load order, and prints `CONTENT_CHECK status=ok packs=N order=id,id` (or `CONTENT_CHECK status=error code=content.* message=...` with exit code 2). `list` prints one `CONTENT_PACK id=... version=... namespace=... requires=... provides=...` line per pack in load order, then `CONTENT_LIST status=ok packs=N`. Both accept `--json` and emit a single object with `status`, `packs`, `order`, and, for `list`, `records`; errors emit `status: "error"`, `code`, and `message`. Invalid invocations print `CONTENT_CLI status=error code=usage` to stderr and exit 2. Five integration tests cover valid order/list, JSON, missing dependency, duplicate namespace, and usage errors.
+
+### Copper Age demo pack (2026-12-03)
+
+`content/mods/copper-age/` is a self-contained, data-only demo pack. It adds three materials (`copper:copper_ore`, `copper:copper_ingot`, `copper:patinated_copper_roof`), two rooms (`copper:smelter_floor`, `copper:ingot_store`), and three props. The v1 material/room/prop schemas have no material-slot field, so the copper materials are linked to props and rooms only through `name_key` and tags. It does not add a building, recipe, or tech node: those kinds are not in the current schema.
+
+The pack carries two manifests while the authoring and loader schemas remain separate. `content/mods/copper-age.mod.json` (name, description, content paths) is checked by `scripts/check_content_schema.py`; `content/mods/copper-age/mod.json` (id, version, namespace, `provides`) is checked by the loader. The example pack also carries a loader-only `mod.json` so the whole directory resolves.
+
+```bash
+cargo run -q -p townsmith-content -- check content/mods
+cargo run -q -p townsmith-content -- list content/mods
+./scripts/check_content_schema.py
+```
+
+Expected: `CONTENT_CHECK status=ok packs=2 order=copper:age,example:copper_age` and `CONTENT_SCHEMA files=4 entries=41 status=ok`. `check content/mods/copper-age` also exits 0, but it treats the path as a mods root and reports `packs=0`; use `content/mods` to validate the pack.
+
+This is a schema/loader fixture, not the full §12 example. See [[91 - Phase 7 Modding Plan]] slice 2 for the remaining recipe, building, and tech-node work.
 
 ## 6. Resource packs
 

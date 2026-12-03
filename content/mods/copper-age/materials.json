@@ -1,0 +1,61 @@
+{
+  "format_version": 1,
+  "materials": [
+    {
+      "id": "copper:copper_ore",
+      "name_key": "content.material.copper_ore",
+      "category": "other",
+      "density_kg_m3": 2600,
+      "color": [
+        0.45,
+        0.32,
+        0.22
+      ],
+      "cost_per_litre": 0.06,
+      "tags": [
+        "ore",
+        "copper",
+        "raw"
+      ],
+      "draft": true
+    },
+    {
+      "id": "copper:copper_ingot",
+      "name_key": "content.material.copper_ingot",
+      "category": "metal",
+      "density_kg_m3": 8960,
+      "color": [
+        0.72,
+        0.42,
+        0.24
+      ],
+      "cost_per_litre": 0.3,
+      "tags": [
+        "metal",
+        "copper",
+        "ingot",
+        "conductive"
+      ],
+      "draft": true
+    },
+    {
+      "id": "copper:patinated_copper_roof",
+      "name_key": "content.material.patinated_copper_roof",
+      "category": "metal",
+      "density_kg_m3": 8960,
+      "color": [
+        0.45,
+        0.65,
+        0.55
+      ],
+      "cost_per_litre": 0.34,
+      "tags": [
+        "roof",
+        "finish",
+        "metal",
+        "patinated_copper"
+      ],
+      "draft": true
+    }
+  ]
+}

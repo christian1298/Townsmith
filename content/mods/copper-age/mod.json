@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "copper:age",
+  "version": "0.1.0",
+  "namespace": "copper",
+  "provides": [
+    "copper:demo",
+    "copper:metals"
+  ],
+  "requires": []
+}

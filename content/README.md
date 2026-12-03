@@ -18,11 +18,19 @@ content/
     rooms.json             # base: room types
     props.json             # base: props and allowed rooms
   mods/
-    example.mod.json       # example manifest, draft
+    example.mod.json       # example authoring manifest, draft
     example/
+      mod.json             # loader v1 manifest
       materials.json       # example: pack materials (3)
       rooms.json           # example: pack rooms (2)
       props.json           # example: pack props (3)
+    copper-age.mod.json    # Copper Age authoring manifest, draft
+    copper-age/
+      mod.json             # loader v1 manifest
+      materials.json       # copper: pack materials (3)
+      rooms.json           # copper: pack rooms (2)
+      props.json           # copper: pack props (3)
+      README.md
 ```
 
 ## Validate
@@ -34,7 +42,14 @@ content/
 
 The validator checks namespaced IDs, required fields/types, duplicate IDs,
 schema file presence, and prop -> room references. The final line is
-`CONTENT_SCHEMA files=4 entries=32 status=ok`.
+`CONTENT_SCHEMA files=4 entries=41 status=ok`.
+
+The loader checks pack discovery and load order separately:
+
+```bash
+cargo run -q -p townsmith-content -- check content/mods
+cargo run -q -p townsmith-content -- list content/mods
+```
 
 ## Rules
 

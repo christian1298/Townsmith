@@ -1,0 +1,59 @@
+{
+  "format_version": 1,
+  "props": [
+    {
+      "id": "copper:smelting_furnace",
+      "name_key": "content.prop.smelting_furnace",
+      "footprint_m": [
+        2.0,
+        2.0
+      ],
+      "height_m": 2.4,
+      "cost": 800.0,
+      "allowed_rooms": [
+        "copper:smelter_floor"
+      ],
+      "tags": [
+        "craft",
+        "heat",
+        "copper"
+      ],
+      "draft": true
+    },
+    {
+      "id": "copper:casting_bench",
+      "name_key": "content.prop.casting_bench",
+      "footprint_m": [
+        0.8,
+        1.2
+      ],
+      "height_m": 0.9,
+      "cost": 240.0,
+      "allowed_rooms": [
+        "copper:smelter_floor"
+      ],
+      "tags": [
+        "craft",
+        "copper"
+      ],
+      "draft": true
+    },
+    {
+      "id": "copper:patinated_roof_vent",
+      "name_key": "content.prop.patinated_roof_vent",
+      "footprint_m": [
+        0.6,
+        0.6
+      ],
+      "height_m": 0.8,
+      "cost": 90.0,
+      "allowed_rooms": [],
+      "tags": [
+        "roof",
+        "vent",
+        "patinated_copper"
+      ],
+      "draft": true
+    }
+  ]
+}
