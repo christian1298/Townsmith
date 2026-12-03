@@ -141,6 +141,19 @@ pub(super) fn serve(
         }
 
         if step.closed {
+            // Flush the final responses (at least `goodbye`) before leaving.
+            // The plaintext path has a writer thread that drains the queue;
+            // this loop owns the stream, so breaking here would drop them.
+            while let Some(frame) = queue.pop() {
+                if let Err(error) = write_frame(&mut stream, &frame) {
+                    eprintln!(
+                        "SERVER_SESSION status=end reason=write_error code={} message={error}",
+                        codes::FRAME_IO
+                    );
+                    write_failed = true;
+                    break;
+                }
+            }
             break;
         }
 
