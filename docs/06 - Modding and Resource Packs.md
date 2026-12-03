@@ -303,6 +303,17 @@ See [[10 - Decisions]] D-034 and [[12 - Technical Architecture]] §7; bridge det
 - Covered by the 19 `dependencies` module unit tests: the 8 existing cases plus 11 kind-provider cases (match and mismatch in both directions, provider absent, namespace/exact matching, normalized active IDs, provider not adding IDs, and no provider calls for blank or `base` requirements).
 - Covered by 3 `package` integration tests: a provider satisfies a declared mod and a declared resource pack, a mismatched kind rejects with the declaration's reason, and `None` matches `load_tsbp_with_dependencies` (including the fail-closed resource pack).
 
+### Loader v1 (2026-12-03)
+
+`crates/core_city/src/content_loader.rs` implements the deterministic discovery and ordering core; it is engine-agnostic and does not load or merge content yet.
+
+- **Manifest.** Each pack directory contains `mod.json` or exactly one `*.mod.json`, at most 2 MiB, UTF-8, unknown fields rejected: `format_version` (must be 1), `id` (`mymod` or `mymod:pack`), `version` (semver-like, compared exactly), optional `namespace` (must match the id), optional `provides` (extra namespaced IDs), optional `requires` (IDs, optionally pinned `id@version`). A pack always provides its own `id`; a token may be provided by only one pack.
+- **Discovery.** `discover_packs(dir)` walks the directory in sorted order, skips non-directories, and reports the offending pack path on every failure.
+- **Ordering.** `resolve_load_order` runs Kahn's algorithm over `requires`: dependencies first, stable ascending-id tie-break, deterministic regardless of input order. Requirements resolve against pack IDs first, then `provides`; version pins are exact equality (ranges are out of scope for v1).
+- **Codes.** `content.io`, `content.directory_missing`, `content.manifest_missing`, `content.ambiguous_manifest`, `content.not_a_file`, `content.not_utf8`, `content.file_too_large`, `content.invalid_manifest`, `content.duplicate_id`, `content.duplicate_namespace`, `content.dependency_missing`, `content.dependency_version`, `content.dependency_cycle`.
+
+Merge/conflict application, script sandboxing, resource-pack loading, the mod-manager UI, version ranges, and download/Workshop integration remain out of scope for this slice. 26 module tests cover chains, diamonds, cycles, duplicate ids/namespaces, discovery order, malformed manifests, and every error code.
+
 ## 6. Resource packs
 
 Resource packs change **presentation**, not simulation.
