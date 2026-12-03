@@ -20,6 +20,7 @@ use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
     hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
 };
+use townsmith_server::auth::bans::{BanEntry, BanList};
 use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
@@ -587,6 +588,85 @@ fn run_account_add(args: &[String], name: &str) -> ! {
     }
 }
 
+/// `--ban-add ACCOUNT_ID --bans PATH [--ban-reason TEXT]`: add one ban,
+/// print a marker, and exit. A missing file starts empty; a corrupt or
+/// insecure existing file is rejected, never overwritten.
+fn run_ban_add(args: &[String], account: &str) -> ! {
+    let path = match key_value_arg(args, "--bans") {
+        Ok(Some(path)) => PathBuf::from(path),
+        Ok(None) => {
+            eprintln!(
+                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error=--ban-add requires --bans PATH"
+            );
+            std::process::exit(2);
+        }
+        Err(message) => {
+            eprintln!(
+                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    };
+    let reason = match key_value_arg(args, "--ban-reason") {
+        Ok(Some(reason)) => reason,
+        Ok(None) => "operator ban".to_string(),
+        Err(message) => {
+            eprintln!(
+                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    };
+    let Ok(account_id) = AccountId::parse(account) else {
+        eprintln!(
+            "SERVER_BAN_ADD status=error code={} error=invalid account id",
+            townsmith_server::auth::codes::ACCOUNT_ID_INVALID
+        );
+        std::process::exit(2);
+    };
+    let mut list = if path.exists() {
+        match BanList::load(&path) {
+            Ok(list) => list,
+            Err(error) => {
+                eprintln!(
+                    "SERVER_BAN_ADD status=error code={} error={}",
+                    error.code(),
+                    error.message()
+                );
+                std::process::exit(2);
+            }
+        }
+    } else {
+        BanList::parse(r#"{"format_version":1,"bans":[]}"#).expect("empty ban file")
+    };
+    if let Err(error) = list.insert(BanEntry {
+        account_id: account_id.clone(),
+        reason,
+        created_at: clock_secs(),
+    }) {
+        eprintln!(
+            "SERVER_BAN_ADD status=error code={} error={}",
+            error.code(),
+            error.message()
+        );
+        std::process::exit(2);
+    }
+    if let Err(error) = list.save(&path) {
+        eprintln!(
+            "SERVER_BAN_ADD status=error code={} error={}",
+            error.code(),
+            error.message()
+        );
+        std::process::exit(2);
+    }
+    println!(
+        "SERVER_BAN_ADD status=ok account={account_id} bans={} path={}",
+        list.len(),
+        path.display()
+    );
+    std::process::exit(0);
+}
+
 /// `--accounts PATH` without `--listen`: validate the file, print the marker,
 /// and exit 0.
 ///
@@ -768,6 +848,10 @@ fn print_usage() {
             "                             Prints SERVER_ACCOUNTS accounts=N status=ok\n",
             "                             Without --listen: validate and exit 0\n",
             "  --account-add NAME         Provision one local account into --accounts,\n",
+            "  --bans PATH                Operator ban JSON, 0600 on Unix; requires --accounts\n",
+            "                             Prints SERVER_BANS status=ok bans=N\n",
+            "  --ban-add ACCOUNT_ID       Add one ban to --bans and exit; optional\n",
+            "                             --ban-reason TEXT (default \"operator ban\")\n",
             "                             then exit; never serves or prints a hash\n",
             "  --account-password-env VAR Password variable (default\n",
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
@@ -793,6 +877,18 @@ fn main() {
     // other accessor keeps its existing `std::env::args` read.
     let args: Vec<String> = std::env::args().collect();
 
+    // A ban edit is an operator mode too: it writes the ban file and exits
+    // before any smoke, load, or bind runs. It is never a served command.
+    match key_value_arg(&args, "--ban-add") {
+        Ok(Some(account)) => run_ban_add(&args, &account),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!(
+                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    }
     // Provisioning is an operator mode: it writes the account file and exits
     // before any smoke, load, or bind runs. It is never a served command.
     match key_value_arg(&args, "--account-add") {
@@ -1200,6 +1296,24 @@ fn run_listen_mode(port: &str, args: &[String]) {
     if let Some(store) = &accounts {
         print_accounts_marker(store);
     }
+    let bans = match key_value_arg(args, "--bans") {
+        Ok(None) => None,
+        Ok(Some(path)) => match BanList::load(Path::new(&path)) {
+            Ok(list) => Some(list),
+            Err(error) => {
+                eprintln!(
+                    "SERVER_BANS status=error code={} error={}",
+                    error.code(),
+                    error.message()
+                );
+                std::process::exit(2);
+            }
+        },
+        Err(message) => {
+            eprintln!("SERVER_BANS status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}");
+            std::process::exit(2);
+        }
+    };
 
     let world = match &load_path {
         Some(path) => match ServerWorld::load_from(path) {
@@ -1244,6 +1358,19 @@ fn run_listen_mode(port: &str, args: &[String]) {
         let account_count = store.len();
         world.enable_auth(store, clock_secs());
         println!("SERVER_AUTH status=ok accounts={account_count}");
+    }
+    if let Some(list) = bans {
+        if world.auth_mut().is_none() {
+            eprintln!(
+                "SERVER_BANS status=error code=auth.required error=--bans requires --accounts"
+            );
+            std::process::exit(2);
+        }
+        let ban_count = list.len();
+        if let Some(auth) = world.auth_mut() {
+            auth.set_bans(list);
+        }
+        println!("SERVER_BANS status=ok bans={ban_count}");
     }
     // Apply the CLI retention choice after any load so a loaded world follows
     // the process, not the save: the flag is not persisted.

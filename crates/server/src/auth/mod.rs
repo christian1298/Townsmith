@@ -14,6 +14,9 @@
 //!   tokens, BLAKE3 hashes at rest, a 24 h absolute expiry, generation
 //!   rotation, and stale-generation family revocation, driven by an injected
 //!   clock (every call takes `now_secs`; there is no wall clock here).
+//! - [`bans`] — the operator ban file keyed by `account_id`. A ban is checked
+//!   only after a password or token verifies, never before, so an
+//!   unauthenticated caller cannot use `auth.banned` to enumerate accounts.
 //!
 //! # Contract
 //!
@@ -34,16 +37,18 @@
 //! # Not implemented here
 //!
 //! TLS, the listener handshake, `hello`/`auth_*`/`resume` frames, per-IP and
-//! per-account rate limits, bans, audit sinks, and the `ServerSave` account
-//! link are separate milestones. This module only adds the account file and
-//! the token authority; no protocol v1 shape changes.
+//! per-account rate limits, audit sinks, and the `ServerSave` account link are
+//! separate milestones. This module adds the account file, the token authority,
+//! and the operator ban file; no protocol v1 shape changes.
 
 pub mod accounts;
+pub mod bans;
 pub mod token;
 
 use std::fmt;
 
 use accounts::{AccountId, AccountRecord, AccountStore};
+use bans::BanList;
 use token::{IssuedToken, ServerId, SessionToken, SessionTokens};
 
 /// Process-only authentication state attached to one [`crate::world::ServerWorld`].
@@ -62,6 +67,9 @@ use token::{IssuedToken, ServerId, SessionToken, SessionTokens};
 pub struct AuthState {
     accounts: AccountStore,
     tokens: SessionTokens,
+    /// Operator ban file, if one was installed. `None` means no account is
+    /// banned; the check is skipped entirely.
+    bans: Option<BanList>,
     /// Injected server clock, seconds since the Unix epoch. The listener
     /// refreshes it once per decoded frame; tests set it directly.
     now_secs: u64,
@@ -77,6 +85,7 @@ impl AuthState {
         Self {
             accounts,
             tokens: SessionTokens::new(server_id),
+            bans: None,
             now_secs,
         }
     }
@@ -85,6 +94,20 @@ impl AuthState {
     #[must_use]
     pub fn accounts(&self) -> &AccountStore {
         &self.accounts
+    }
+
+    /// The installed ban list, if any.
+    #[must_use]
+    pub fn bans(&self) -> Option<&BanList> {
+        self.bans.as_ref()
+    }
+
+    /// Install the operator ban list.
+    ///
+    /// This is process configuration from `--bans`; it is not save data and
+    /// never takes part in the world checksum.
+    pub fn set_bans(&mut self, bans: BanList) {
+        self.bans = Some(bans);
     }
 
     /// The server-issued token authority.
@@ -133,15 +156,25 @@ impl AuthState {
     /// [`codes::AUTH_INVALID`] error after equivalent Argon2id work. The
     /// caller must never branch on which one failed.
     pub fn verify(&self, account: &str, credential: &str) -> Result<AccountRecord, AuthError> {
-        match self.account_id_for(account) {
-            Some(account_id) => self.accounts.verify(&account_id, credential).cloned(),
+        let record = match self.account_id_for(account) {
+            Some(account_id) => self.accounts.verify(&account_id, credential).cloned()?,
             None => {
                 // Spend the same verification work as a real account so the
                 // unknown-account path is not a timing oracle.
                 let _ = self.accounts.verify(&dummy_account_id(), credential);
-                Err(AuthError::invalid("invalid account or password"))
+                return Err(AuthError::invalid("invalid account or password"));
             }
+        };
+        // Check the ban only after the password verified, so a banned account
+        // is not distinguishable from an unknown one without the credential.
+        if self
+            .bans
+            .as_ref()
+            .is_some_and(|bans| bans.contains(&record.account_id))
+        {
+            return Err(AuthError::banned());
         }
+        Ok(record)
     }
 
     /// The operator record for an authenticated account, if it still exists.
@@ -274,6 +307,12 @@ impl AuthError {
     #[must_use]
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(codes::AUTH_INVALID, message)
+    }
+
+    /// The banned-account failure (`auth.banned`).
+    #[must_use]
+    pub fn banned() -> Self {
+        Self::new(codes::AUTH_BANNED, "this account is banned by the operator")
     }
 
     /// The token expiry failure (`auth.expired`).
