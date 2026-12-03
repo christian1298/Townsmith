@@ -551,7 +551,11 @@ fn detect_cycles(manifests: &BTreeMap<&str, &ModManifest>) -> Result<(), Manifes
 }
 
 /// Whether `id` matches `^[a-z0-9_]+(:[a-z0-9_]+)?$`.
-fn is_valid_mod_id(id: &str) -> bool {
+///
+/// Mod IDs and dependency entries use this grammar. The part before the first
+/// `:` is the content namespace.
+#[must_use]
+pub fn is_valid_mod_id(id: &str) -> bool {
     let mut parts = id.split(':');
     let Some(namespace) = parts.next() else {
         return false;
@@ -570,7 +574,8 @@ fn is_id_byte(byte: u8) -> bool {
 }
 
 /// Whether `version` is `MAJOR.MINOR.PATCH` with an optional `-`/`+` suffix.
-fn is_semver_like(version: &str) -> bool {
+#[must_use]
+pub fn is_semver_like(version: &str) -> bool {
     let (core, suffix) = match version.find(['-', '+']) {
         Some(index) => (&version[..index], Some(&version[index + 1..])),
         None => (version, None),
