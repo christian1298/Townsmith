@@ -33,6 +33,7 @@
 
 pub mod advisor;
 pub mod construction;
+pub mod content_loader;
 pub mod content_registry;
 pub mod district;
 pub mod economy;
