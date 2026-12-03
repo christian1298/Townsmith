@@ -1,0 +1,147 @@
+//! CLI contract for `townsmith-content`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "townsmith-content-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("temp dir");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pack(root: &Path, name: &str, manifest: &str) {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).expect("pack dir");
+    fs::write(dir.join("mod.json"), manifest).expect("manifest");
+}
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_townsmith-content"))
+        .args(args)
+        .output()
+        .expect("run cli");
+    (
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn check_and_list_a_valid_tree() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "core",
+        r#"{"format_version":1,"id":"example:core","version":"1.0.0"}"#,
+    );
+    pack(
+        dir.path(),
+        "pack",
+        r#"{"format_version":1,"id":"sample:pack","version":"1.0.0","requires":["example:core@1.0.0"]}"#,
+    );
+
+    let (code, stdout, _) = run(&["check", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout.trim(),
+        "CONTENT_CHECK status=ok packs=2 order=example:core,sample:pack"
+    );
+
+    let (code, stdout, _) = run(&["list", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("CONTENT_PACK id=example:core version=1.0.0 namespace=example"));
+    assert!(stdout.contains(
+        "CONTENT_PACK id=sample:pack version=1.0.0 namespace=sample requires=example:core@1.0.0"
+    ));
+    assert!(stdout
+        .trim_end()
+        .ends_with("CONTENT_LIST status=ok packs=2"));
+}
+
+#[test]
+fn json_check_is_machine_readable() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "core",
+        r#"{"format_version":1,"id":"example:core","version":"1.0.0"}"#,
+    );
+    let (code, stdout, _) = run(&["check", dir.path().to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 0);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["packs"], 1);
+    assert_eq!(value["order"][0], "example:core");
+}
+
+#[test]
+fn missing_dependency_fails_closed() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "pack",
+        r#"{"format_version":1,"id":"sample:pack","version":"1.0.0","requires":["example:missing"]}"#,
+    );
+    let (code, stdout, _) = run(&["check", dir.path().to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 2);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["code"], "content.dependency_missing");
+}
+
+#[test]
+fn duplicate_namespace_fails_closed() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "one",
+        r#"{"format_version":1,"id":"example:one","version":"1.0.0"}"#,
+    );
+    pack(
+        dir.path(),
+        "two",
+        r#"{"format_version":1,"id":"example:two","version":"1.0.0"}"#,
+    );
+    let (code, stdout, _) = run(&["check", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(
+        stdout.contains("code=content.duplicate_namespace"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn usage_errors_exit_two() {
+    let (code, _, stderr) = run(&["check"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("code=usage"), "{stderr}");
+
+    let dir = TempDir::new();
+    let (code, _, stderr) = run(&["bogus", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("code=usage"), "{stderr}");
+}
