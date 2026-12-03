@@ -2,7 +2,7 @@
 title: Voxel Edit Sync
 project: Townsmith
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - multiplayer
@@ -302,6 +302,11 @@ Success returns `{"ok":true,"placement_id":<id>,"revision":<new>,"checksum":"<16
 Undo is deliberately **add-only** in v1. The panel keeps a bounded history (8 entries) of accepted add batches per placement with each batch's cells and before/after revision. "Undo last add" sends the inverse as a single bounded removal batch (`material: 0`) for the same cells at the current bridge revision, then pops the entry and shows the undone batch revision plus `undone=1` (one batch; the smoke's batch has two cells) and the new log revision. The bridge has no voxel read API, so the material a cell held before the add is not recoverable and a removal cannot be restored; Undo is disabled when no add is recorded, when the last accepted batch was a removal (including the undo removal itself), or when the current revision is not the recorded batch's next revision (an external batch). Rejections use the same verbatim codes (`blueprint.revision_stale`, `blueprint.edit_out_of_bounds`, …), and a rejected undo changes neither the log nor the history. A later accepted add records a fresh undoable entry.
 
 `--smoke` proves the call path deterministically: it rejects a missing placement with `blueprint.edit_unknown`, places a fixture house through `world_place_blueprint`, applies one 1-voxel add (revision 1), applies a second two-cell add (revision 2), verifies the Undo button is enabled, then undoes that add as a two-cell removal batch (bridge log revision 3, `undone=1`), verifies the delta count, and verifies the button is disabled afterwards. It prints exactly `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1`, where `revision=2` is the undone add batch's revision (the removal itself is a new accepted batch, log revision 3). `scripts/smoke_voxel_editor.sh` runs the scene twice headlessly, requires one marker per run, pins that marker, diffs the marker files, and prints `VOXEL_EDITOR_SMOKE status=ok runs=2 revision=2 code=ok undone=1`. The bridge log stays process-local: the panel never saves, renders, or connects to a server.
+
+## Two-client edit-while-place (2026-12-03)
+
+`crates/server/tests/concurrent_edit_place.rs` runs two real loopback clients over `run_listen` and pins the interleaved guarantees. A placement locked by one session rejects the other session's edit with `blueprint.edit_locked` and an unchanged checksum; the lock is keyed by **package hash** (v0, no placement-scoped lease), so two instances of the same package share one lock while each keeps its own edit log and revision. Interleaved edits on two different packages advance independently (`0→2` and `2→4`), and the interest view plus `placement_edits` page expose the same revisions and deltas. A never-placed id returns `blueprint.edit_unknown`, and an `expected_revision` one behind returns `blueprint.revision_stale`; both leave the tick and checksum untouched. There is no server demolish command yet, so removal cannot be exercised over the wire; the unknown-id case covers the same rejection branch. Two identical runs produce the same scenario outcome and final checksum.
+
 
 ### Accessibility
 
