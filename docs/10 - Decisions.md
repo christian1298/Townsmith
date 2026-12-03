@@ -2517,6 +2517,10 @@ This ADR replaces the Lua-first recommendation in [[06 - Modding and Resource Pa
 | Q-035 | How much simulation can mods write? | Open; must be answered before any write capability is exposed |
 | Q-037 | Are native (GDExtension) mods allowed? | Open; v1 ships no native path either way |
 
+### Sequencing (2026-12-03)
+
+Reviewed and deliberately left **Proposed**. The loader, merge/conflict, resource-pack, and validator foundations now exist, but Q-035 (what a script may write) is unanswered and no `script` entry is allowed in a pack yet. The sandbox is deferred until (a) the content-document merge and schema validator cover the pack content a script would query, (b) Q-035 is answered with a concrete staged-write capability, and (c) a wasmtime spike proves the provisional fuel/memory budgets and a determinism golden. No `core_script` crate, wasmtime dependency, or manifest `script` field is added before that gate.
+
 ### Rollout
 
 No Phase 7 v1 implementation in this slice. After the [[06 - Modding and Resource Packs]] §5 loader/validator and the §12 example pack exist, the implementation order is:
