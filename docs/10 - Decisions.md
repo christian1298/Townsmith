@@ -23,7 +23,7 @@ tags:
 | D-003 | Godot 4 shell + Rust core via GDExtension | Accepted | 2026-11-19 | [[04 - Engine and Stack]], [[12 - Technical Architecture]] |
 | D-004 | Authoritative server; single-player runs a local server | Accepted | 2026-11-19 | [[05 - Multiplayer]] |
 | D-005 | Blueprints are the bridge between modes | Accepted | 2026-11-19 | [[02 - Game Design]], [[03 - Voxel and Scale]] |
-| D-006 | Data-first content with namespaced IDs | Proposed | 2026-11-19 | [[06 - Modding and Resource Packs]] |
+| D-006 | Data-first content with namespaced IDs | Accepted | 2026-12-03 | [[06 - Modding and Resource Packs]] |
 | D-007 | Tiered simulation; off-screen citizens aggregate | Proposed | 2026-11-19 | [[07 - Simulation and AI]] |
 | D-008 | No per-voxel physics or destruction in v1 | Accepted | 2026-11-19 | [[03 - Voxel and Scale]], [[07 - Simulation and AI]] |
 | D-009 | This vault is the source of truth; ADR process | Accepted | 2026-11-19 | All docs |
@@ -280,7 +280,7 @@ Phase 1 save/load and Phase 5 multiplayer blueprint sync.
 
 ## D-006 — Data-first content with namespaced IDs
 
-**Status:** Proposed · **Date:** 2026-11-19 · **Affects:** [[06 - Modding and Resource Packs]]
+**Status:** Accepted · **Date:** 2026-11-19 · **Accepted:** 2026-12-03 · **Affects:** [[06 - Modding and Resource Packs]]
 
 ### Context
 
@@ -293,6 +293,10 @@ Full modding is a pillar. Hard-coded content makes mods fragile and incompatible
 - Resource packs override presentation only.
 - Scripting is sandboxed and capability-based; native mods are trusted opt-in only.
 - Content manifests and hashes are used for multiplayer compatibility.
+
+### Implementation (2026-12-03)
+
+Accepted after the Phase 6/7 foundation ships the identity contract this ADR describes: namespaced `namespace:id` lookup with duplicate id and namespace rejection (`ContentRegistryManifest`, `rejects_duplicate_id`/`rejects_duplicate_namespace`), pack manifests with `provides`/`requires`, deterministic topological `resolve_load_order` with exact `id@version` pins (`crates/core_city/src/content_loader.rs`), and the non-binding `townsmith-content check`/`list` CLI. Still outstanding under this ADR: merge/conflict application of pack content into the base registry, resource-pack asset overrides, schema validation for buildings/recipes/tech, and sandboxed behavior scripts (D-044). Those are tracked in [[91 - Phase 7 Modding Plan]].
 
 ### Consequences
 
@@ -1699,7 +1703,7 @@ Loading a save against a different or missing pack therefore fails late or silen
 - **Different pack using the same namespace:** the pack identity is not recorded, so a different pack can publish the same namespaced content ID with different values. The changed definition is accepted without a warning, and the world now uses different material, room, or prop values than it was authored with.
 - **Base-only save loaded with a pack:** today this is harmless because packs cannot override base IDs, but nothing records that the save was intentionally base-only.
 
-This is the next modding step after the #295 runtime registry. It does not implement modding; it defines the identity contract that a save must carry before pack content can be treated as persistent. D-006 remains **Proposed**, and this ADR does not accept it. The staged bridge v1 is implemented; the server continues to carry no content manifest.
+This is the next modding step after the #295 runtime registry. It does not implement modding; it defines the identity contract that a save must carry before pack content can be treated as persistent. D-006 is **Accepted** (2026-12-03); this ADR does not accept it. The staged bridge v1 is implemented; the server continues to carry no content manifest.
 
 ### Decision
 
@@ -1863,7 +1867,7 @@ Until that mode exists, passing the flag must return `content_degraded_unsupport
 
 ### Review trigger
 
-The first implementation that writes or reads `content`, the first outer save-version bump, the first multi-pack loader, or the first pack update that wants to keep old saves. Revisit when Q-116–Q-118 are answered. If base content changes frequently enough that `registry_checksum` blocks ordinary game updates, split base compatibility out of this object before accepting the ADR. If D-006 is accepted, update the status and links; this ADR does not accept it.
+The first implementation that writes or reads `content`, the first outer save-version bump, the first multi-pack loader, or the first pack update that wants to keep old saves. Revisit when Q-116–Q-118 are answered. If base content changes frequently enough that `registry_checksum` blocks ordinary game updates, split base compatibility out of this object before accepting the ADR. D-006 is accepted (2026-12-03); this ADR still does not accept D-035.
 
 ---
 

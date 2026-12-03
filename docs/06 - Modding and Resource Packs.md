@@ -1,8 +1,8 @@
 ---
 title: Modding and Resource Packs
 project: Townsmith
-status: proposed
-updated: 2026-11-30
+status: active
+updated: 2026-12-03
 tags:
   - townsmith
   - modding
@@ -11,8 +11,10 @@ tags:
 
 # 06 — Modding and Resource Packs
 
-> [!decision] D-006 — Data-first content, namespaced IDs (proposed)
+> [!decision] D-006 — Data-first content, namespaced IDs (accepted 2026-12-03)
 > All game content is defined in data with namespaced IDs (`base:oak_plank`, `mymod:copper_roof`). Mods add content through a registry, not by editing core files. Resource packs override presentation only.
+>
+> Shipped: namespaced registry lookup with duplicate id/namespace rejection, pack `provides`/`requires`, deterministic `resolve_load_order` with exact version pins, and `townsmith-content check`. Remaining: merge/conflict application, resource-pack assets, schema validation for buildings/recipes/tech, and sandboxed scripts ([[91 - Phase 7 Modding Plan]]).
 
 ## 1. Goals
 
@@ -95,7 +97,7 @@ Current output: `CONTENT_SCHEMA files=4 entries=32 errors=0 status=ok`; self-tes
 >
 > `core_city::pack::ContentPack` adds the first in-memory pack: `from_json(manifest, materials, rooms, props)` validates the pack registry, requires every content ID to use the manifest's namespace (the part before the first `:`; `base` is reserved), and rejects collisions with base content. `merged_with_base()` returns a merged registry (no overrides, no load-order wins) with pack checksum `ad4c645869a411ed` and merged checksum `330a538d07805b50` for the example (8 pack definitions, 31 merged). Pack content is validated in isolation, so pack props cannot reference base rooms in v0.
 >
-> `ContentPack::from_dir(path)` loads the same pack from a mod directory (`mod.json`, or exactly one `*.mod.json`, plus the manifest content paths). It canonicalizes and confines every path under the mod root (rejecting absolute/`..`/symlink escapes), enforces UTF-8, 2 MiB per file and 8 MiB total, then delegates to `from_json`. `load_dir_with_base(path)` merges after validation. This is local loading only: no discovery, downloads, ZIP/Workshop packaging, scripts, native code, save references, cross-mod references, hot reload, or balance tuning. D-006 remains **Proposed**; these files do not make it accepted. Values in `content/base/` are placeholders, not campaign balance.
+> `ContentPack::from_dir(path)` loads the same pack from a mod directory (`mod.json`, or exactly one `*.mod.json`, plus the manifest content paths). It canonicalizes and confines every path under the mod root (rejecting absolute/`..`/symlink escapes), enforces UTF-8, 2 MiB per file and 8 MiB total, then delegates to `from_json`. `load_dir_with_base(path)` merges after validation. This is local loading only: no downloads, ZIP/Workshop packaging, scripts, native code, save references, cross-mod references, hot reload, or balance tuning. D-006 is **Accepted** (2026-12-03); discovery and deterministic load order ship in `content_loader.rs`, while merge/conflict application and scripts remain out of scope here. Values in `content/base/` are placeholders, not campaign balance.
 
 ## 4. Mod package format
 
@@ -226,7 +228,7 @@ example_copper_age/
 - A failed load returns `{ ok: false, error_code, error }` with a stable code (`content_directory_missing`, `content_not_a_directory`, `content_invalid_manifest`, `content_path_escape`, `content_file_too_large`, `content_not_utf8`, `content_duplicate_id`, …) and leaves the previous registry untouched, including a failed first load.
 - The checksum is the existing `ContentRegistry::checksum()` of the live registry, 16 lowercase hex digits. Base is `c2df0f242f5e78d2`; the example pack merged after base is `330a538d07805b50`; the example pack's own checksum is `ad4c645869a411ed`. The summary also exposes `pack_id`, `namespace`, `pack_checksum`, `registry_checksum` (alias of `checksum`), and `base_checksum`.
 - One local pack is live at a time (`packs` is `0` or `1`); a successful load replaces the previous pack rather than stacking. A later mod-set loader can own multiple packs and load order.
-- Scope: explicit local loading only. No discovery, downloads, ZIP/Workshop packages, scripts, native code, hot reload, cross-mod references, migrations, or dependency/load-order resolution. The save identity is covered in §5.3; it records checksums only, not content. D-006 remains **Proposed**.
+- Scope: explicit local loading only. No discovery, downloads, ZIP/Workshop packages, scripts, native code, hot reload, cross-mod references, migrations, or dependency/load-order resolution. The save identity is covered in §5.3; it records checksums only, not content. D-006 is **Accepted** (2026-12-03); this section keeps its narrower explicit-local-load scope.
 - Covered by the 14 runtime-registry `godot_ext` tests (base counts and checksum, a valid merge, repeated-load determinism, clear, and the missing/non-directory/path/symlink/size/UTF-8/manifest/duplicate failure cases) plus the §5.3 identity tests.
 
 ### 5.2 Local blueprint library
@@ -299,7 +301,7 @@ See [[10 - Decisions]] D-034 and [[12 - Technical Architecture]] §7; bridge det
 - **Without a provider**, required mods need only a matching active ID, and every non-empty resource-pack entry fails closed as `MissingResourcePack`. This is the loader behavior that existed before the provider was added.
 - **With a provider**, it is called as `provider(active_id, required_kind)` for each normalized active ID that matches the requirement. A declared mod is satisfied only when the provider reports `Mod`; a declared resource pack only when it reports `ResourcePack`. A mismatch reports `MissingMod` for a declared mod and `MissingResourcePack` for a declared pack, so the reason still names the declaration that failed. The provider does not add IDs or resolve namespaces, so an ID absent from `active_ids` still fails.
 - Issues keep the deterministic `(id, reason)` order with mods before packs for the same ID, and are deduplicated.
-- Scope: core API only. `package::load_tsbp`, `load_tsbp_with_dependencies`, and the in-memory byte loaders still pass `None` and keep their exact behavior and bytes; only the new `load_tsbp_with_dependency_provider` reaches the kind-aware check, and the bridge and server pass no provider. There is no registry wiring, discovery, download, or save/network change. D-006 remains **Proposed**.
+- Scope: core API only. `package::load_tsbp`, `load_tsbp_with_dependencies`, and the in-memory byte loaders still pass `None` and keep their exact behavior and bytes; only the new `load_tsbp_with_dependency_provider` reaches the kind-aware check, and the bridge and server pass no provider. There is no registry wiring, download, or save/network change here. D-006 is **Accepted** (2026-12-03); pack discovery and load order live in the loader, while registry merge wiring remains Phase 7 work.
 - Covered by the 19 `dependencies` module unit tests: the 8 existing cases plus 11 kind-provider cases (match and mismatch in both directions, provider absent, namespace/exact matching, normalized active IDs, provider not adding IDs, and no provider calls for blank or `base` requirements).
 - Covered by 3 `package` integration tests: a provider satisfies a declared mod and a declared resource pack, a mismatched kind rejects with the declaration's reason, and `None` matches `load_tsbp_with_dependencies` (including the fail-closed resource pack).
 
