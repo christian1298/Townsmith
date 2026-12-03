@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - questions
@@ -202,13 +202,15 @@ These support D-033, whose core data model and first server/bridge slices are im
 
 | ID | Question | Current assumption / recommendation | Priority |
 |---|---|---|---|
-| **Q-033** | Lua, WASM, or both for behavior modding? | Lua first for accessibility; evaluate WASM for performance/security | High |
+| **Q-033** | Lua, WASM, or both for behavior modding? | **Proposed answer: D-044 (WASM-only sandbox), open until accepted.** wasmtime is the only untrusted runtime: no Lua, no WASI, no host filesystem/network, fuel and memory metering, a narrow capability ABI, server-only execution, and no native mods. | High |
 | **Q-034** | Steam Workshop, mod.io, or both? | Steam Workshop if Steam; mod.io as a later cross-platform option | Normal |
 | **Q-035** | How much simulation can mods write? | Read-mostly API; explicit write capabilities; server-authoritative | High |
 | **Q-036** | Auto-download required content mods from servers? | No v1; manifest check + manual install; Workshop later | Low |
 | **Q-037** | Are native (GDExtension) mods allowed? | Trusted opt-in only; never auto-downloaded | High |
 | **Q-038** | Shader support in resource packs? | Yes with compatibility warnings; vanilla must not depend on it | Low |
 | **Q-039** | How are modded blueprints shared? | Bundled with the mod or published separately; hash in the manifest | Normal |
+
+**Q-033 proposed answer:** D-044 (WASM-only sandbox). WASM via `wasmtime` would be the only untrusted behavior runtime for v1 — no Lua, no WASI, no host filesystem/network, fuel and memory metering per tick, deterministic RNG/clock handles, server-only execution, a hashed `script` entry in the pack manifest, and no native mods. The question stays open until the ADR is accepted; Q-035 and Q-037 remain open.
 
 ## Content identity questions
 

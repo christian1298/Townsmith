@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - adr
@@ -61,6 +61,7 @@ tags:
 | D-041 | Remote transport and authentication: TLS, account identity, session tokens, bans | Accepted | 2026-11-30 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[78 - Code Audit Findings]], [[83 - Remote Transport and Authentication]] |
 | D-042 | Server content registry modes: mods, resource packs, kinds, and checksums | Accepted | 2026-11-30 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]], [[84 - Content Registry Modes]] |
 | D-043 | Freeze the Phase 6 server save schema | Accepted | 2026-12-02 | [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], [[87 - Save Schema Freeze]] |
+| D-044 | WASM is the only untrusted behavior sandbox in v1 | Proposed | 2026-12-03 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 
 ---
 
@@ -2411,6 +2412,113 @@ Accept before the first non-loopback listener, account file, token issuer, or ba
 **Open questions.** None. See [[87 - Save Schema Freeze]].
 
 **Review trigger.** Accept before the Phase 6 exit gate. Revisit on the first request to remove or rename a v1 field, to save rollback/journal state, or to accept a future outer version.
+
+---
+
+## D-044 — WASM is the only untrusted behavior sandbox in v1
+
+**Status:** Proposed · **Date:** 2026-12-03 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]]
+
+### Context
+
+Tier 2 of [[06 - Modding and Resource Packs]] §7 is "sandboxed scripting", written as "Lua **or** WASM with a capability API". The vault currently leans Lua: §7 recommends Lua first "for accessibility" and evaluates WASM only for performance-sensitive mods, and [[08 - Roadmap]] Phase 7 lists "Sandboxed scripting v1 (Lua or WASM)". Q-033 has stayed open through Phase 6, so no runtime, ABI, or content-manifest field exists yet and every choice is still cheap.
+
+The constraints that decide it:
+
+- **D-004** makes the server authoritative and runs single-player as a local server. The security boundary is the server process, not the client.
+- **D-006** makes content data-first and namespaced. Scripting is an optional behavior layer on top of validated data, not the way content is defined.
+- **D-020** requires deterministic benchmarks, and [[12 - Technical Architecture]] §1 (principle 5) requires seeded RNG and stable ordering for tests and replays. A script that observes host time, host randomness, or hash-map order can break both.
+- **A-001** is 2–3 full-time generalists. Every additional runtime, ABI, and permission model is owned, versioned, tested, and documented by those same people.
+- [[12 - Technical Architecture]] §9 already says scripts run through a sandbox with a capability API and that simulation-affecting scripts run on the server.
+
+This ADR replaces the Lua-first recommendation in [[06 - Modding and Resource Packs]] §7 for the sandbox tier. This slice does not edit §7; that text should be reconciled when the ADR is accepted or rejected. Nothing here is accepted yet.
+
+### Decision
+
+**WASM (wasmtime) is the only untrusted behavior sandbox in v1. There is no Lua runtime, no second interpreter, and no native mod entry point.**
+
+1. **One runtime, one ABI.** Behavior mods are WebAssembly modules executed by a pinned `wasmtime` inside a new engine-agnostic `core_script` crate. `core_script` owns the engine configuration, module validation, fuel/epoch metering, and the ABI types; it depends on no Godot type and builds under plain `cargo test`. No other crate links a scripting runtime.
+2. **Server-only execution.** Scripts run on the authoritative server. Clients never execute untrusted scripts in v1 — not for behavior, not for UI hooks. Client-side presentation stays data-only (resource packs, [[06 - Modding and Resource Packs]] §6). This is narrower than §7's "client-side scripts are presentation-only" and is the safer default for a 2–3 person team.
+3. **No WASI, no ambient authority.** Modules are linked with no WASI, no filesystem preopens, no sockets, no environment, no host clock, and no host entropy. The only imports are the `townsmith` capability namespace; an import outside it fails validation with `script.unknown_import`. Guests cannot address host memory: arguments and results are copied through bounded buffers.
+4. **Narrow, versioned capability ABI.** `ts_abi_version` is an integer, currently `1`. The guest exports `ts_abi_version()` and the event entry points it uses; the host exports a fixed, documented set of query/command calls (`ctx.tick`, `ctx.rng`, `ctx.query_*`, `ctx.write_*`, `ctx.notify`). Reads are available by default; writes require a declared permission from the pack manifest and are refused at the host call, not by convention. A mismatched `ts_abi_version` fails the pack load with `script.abi_mismatch`; there are no shims in v1.
+5. **Bounded resources, per tick.** Provisional defaults, to be set by benchmark: 8 MiB module, 32 MiB linear memory, 5,000,000 fuel per pack per tick shared across all events, 64 KiB per host call. Fuel exhaustion or a trap disables that pack's scripts for the session, emits a deterministic error event, and lets the simulation continue — it never aborts the tick. The epoch deadline (provisional 50 ms) is a wall-clock hang guard, not a simulation budget: a run that only fails the epoch guard is non-conforming and is reported as a defect, because wall-clock outcomes are not reproducible.
+6. **Staged writes.** Host writes are staged for the tick and committed only if the instance returns normally and inside its fuel budget. A trap or exhaustion discards the staged writes, so a failed script cannot leave a half-applied policy. Guest linear memory is a cache, not durable state: anything that must survive a reload goes through an explicit capability into the save, or is recomputed from the world.
+7. **Deterministic RNG and clock handles only.** `ctx.rng(stream)` derives a stream from the world seed, pack ID, tick, and a stable stream name via BLAKE3; `ctx.tick()` and `ctx.time()` read game time derived from the tick. No host randomness, no wall clock, no thread identity. Host queries return stable, sorted order by ID so iteration cannot depend on hash layout. Authoritative values crossing the ABI are integers; do not carry floating-point simulation state across the boundary.
+8. **The pack declares its script, with a hash.** A pack manifest may add one `script` entry:
+
+   ```json
+   "script": {
+     "abi_version": 1,
+     "module": "scripts/main.wasm",
+     "blake3": "<64 hex>"
+   }
+   ```
+
+   The server reads the module bytes, hashes them with BLAKE3, and refuses the pack on mismatch with `script.hash_mismatch`. The hash is part of the D-034/D-042 content identity, so the existing join-time content gate already rejects a client whose script bytes differ. There is no auto-download in v1 (Q-036 unchanged).
+9. **No native mods.** `.so`/`.dll`/`.dylib`, GDExtension, and any native entry point are rejected by the loader in v1 with `mod.native_unsupported`. This does not answer Q-037; it only means no native path ships in v1.
+10. **Determinism is version-pinned.** The wasmtime version, engine configuration, and fuel semantics are pinned in the workspace and recorded alongside any golden result. Upgrading wasmtime is a deliberate change that reruns the script determinism tests and the benchmark comparison, not a routine dependency bump.
+
+### Consequences
+
+**Positive**
+
+- One runtime, one ABI, one permission model, one test matrix, one document — the only shape a 2–3 person team can maintain.
+- WASM has no ambient authority by construction: no `os`, `io`, `package`, or native C modules to disable and re-audit every release.
+- Fuel and memory metering are engine features, not cooperative guest hooks, and can be enforced per call.
+- Language-agnostic: a modder can use Rust, C, Zig, AssemblyScript, or compile Lua to WASM outside the game; the game does not embed a Lua interpreter.
+- Hashing the module bytes makes the script part of the content identity, so server and client already agree through D-034/D-042.
+- Server-only execution removes untrusted code from the client, which is the largest and least observable attack surface.
+
+**Negative**
+
+- Higher authoring barrier than Lua: a toolchain install and a compile step before a non-programmer sees anything run.
+- `wasmtime` is a large dependency with its own MSRV and supply-chain surface; it must be audited and pinned like the rest of the core.
+- Determinism now depends on an engine version; a wasmtime upgrade can move fuel counts or trap behavior.
+- The ABI is new code to design, version, document, and test, and a read-only v1 will not satisfy every mod idea.
+- Metering and staging add per-call overhead and a commit buffer to size.
+- No client-side script hooks means some presentation mods are impossible until a later ADR.
+- No native mods may disappoint performance-oriented modders; Q-037 remains the place to argue it.
+
+**Neutral**
+
+- Data-first content, resource packs, saves, and protocol v1 are unchanged; the script hash extends the content identity but not `ServerSave`.
+- Base games and packs without a script behave exactly as today.
+- Script performance is bounded by budget rather than tuned; a pack that needs more fuel asks the operator, not the client.
+- Lua remains possible later as a guest language compiled to WASM; it is not a second runtime.
+
+### Alternatives considered
+
+- **Lua only (`mlua`).** Best accessibility and a familiar modding tradition, but `mlua` is an embedding API, not a sandbox. The standard `os`, `io`, and `package` libraries and native C modules are escape surface; disabling them is a configuration allowlist that must be re-verified on every engine and stdlib release, and any future addition reopens it. CPU limits need cooperative hooks or debug interrupts, memory limits are approximate, and the team would own that security boundary. Rejected for untrusted multiplayer content.
+- **Both Lua and WASM.** Two ABIs, two security models, two test and documentation sets, and a permission mapping that must stay equivalent. Mods would fragment by runtime and the validator would need to understand both. Rejected: the cost is a second project for a team of 2–3.
+- **WASM with a Lua guest compiled by us.** Keeps Lua syntax without embedding `mlua`, but still ships and supports a Lua-to-WASM toolchain and its semantics. Deferred; a modder can do this outside the game.
+- **Lua for single-player, WASM for multiplayer.** Two paths in one product, and single-player already runs the authoritative server (D-004). Rejected.
+- **Native mods as the only Tier 2.** Fastest for authors, but no sandbox at all and unacceptable for servers. Rejected; Q-037 stays open for a trusted opt-in.
+- **WASI with a preopened read-only content directory.** Convenient for assets, but a filesystem capability is a new trust boundary and asset access already goes through the content registry. Rejected for v1.
+- **Cooperative instruction counting inside a guest.** Portable but voluntary; a malicious module can ignore it. Rejected in favor of fuel.
+
+### Open questions
+
+| ID | Question | Status |
+|---|---|---|
+| Q-033 | Lua, WASM, or both for behavior modding? | Proposed answer: this ADR (WASM-only sandbox); open until accepted |
+| Q-035 | How much simulation can mods write? | Open; must be answered before any write capability is exposed |
+| Q-037 | Are native (GDExtension) mods allowed? | Open; v1 ships no native path either way |
+
+### Rollout
+
+No Phase 7 v1 implementation in this slice. After the [[06 - Modding and Resource Packs]] §5 loader/validator and the §12 example pack exist, the implementation order is:
+
+1. `core_script` skeleton: ABI v1 types, module validation, fuel/trap tests, no host wiring.
+2. Server host functions for the read-only query/notify surface, plus the staged-write buffer behind a disabled write capability.
+3. One scripted policy in the example pack, loaded through the normal manifest and hash check.
+4. Validator checks for `script` presence, hash, `abi_version`, and unknown imports.
+5. A determinism test and a benchmark comparison for a fixed scripted scene.
+
+The first three steps may land as one PR if they stay under the review budget. No script runs in a shipped build until the ADR is accepted and Q-035 has an answer.
+
+### Review trigger
+
+Accept before the first `script` entry is allowed in a pack, before `core_script` joins the workspace, or before any write capability is exposed to a guest. Revisit if Q-035 needs a write the ABI cannot express, if Q-037 selects a native path, if a second sandbox is proposed, if wasmtime upgrades move a determinism golden, or if the provisional fuel/memory budget cannot fit a real policy mod.
 
 ---
 
