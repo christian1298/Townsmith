@@ -203,6 +203,8 @@ pub mod codes {
     pub const AUTH_RATE_LIMITED: &str = "auth.rate_limited";
     /// An old token generation, a logout/kick, or a revoked family.
     pub const RESUME_REVOKED: &str = "resume.revoked";
+    /// No live connection exists for the requested player identity.
+    pub const PLAYER_UNKNOWN: &str = "auth.player_unknown";
     /// The token was issued by a different server instance.
     pub const SERVER_IDENTITY_MISMATCH: &str = "server.identity_mismatch";
 

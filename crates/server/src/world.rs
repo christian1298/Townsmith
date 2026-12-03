@@ -149,6 +149,10 @@ pub const MAX_BLUEPRINT_LOCK_LEASE_TICKS: u64 = 3_600;
 pub const AUDIT_ACCEPTED: &str = "ok";
 /// Audit code for an accepted authenticated logout (D-041).
 pub const AUDIT_LOGOUT: &str = "auth.logout";
+/// Audit tag recorded on the issuing Admin's ring for a targeted kick (D-041).
+pub const AUDIT_KICK_TAG: &str = "auth_kick";
+/// Audit code for an accepted targeted kick (D-041).
+pub const AUDIT_KICK: &str = "auth.kicked";
 
 /// Audit code for an Admin force-unlock of another player's advisory lock.
 pub const AUDIT_UNLOCK_FORCED: &str = "blueprint.unlock_forced";
@@ -156,7 +160,10 @@ pub const AUDIT_UNLOCK_FORCED: &str = "blueprint.unlock_forced";
 /// Whether an audit code records an accepted command.
 #[must_use]
 pub fn audit_code_accepted(code: &'static str) -> bool {
-    code == AUDIT_ACCEPTED || code == AUDIT_UNLOCK_FORCED || code == AUDIT_LOGOUT
+    code == AUDIT_ACCEPTED
+        || code == AUDIT_UNLOCK_FORCED
+        || code == AUDIT_LOGOUT
+        || code == AUDIT_KICK
 }
 
 /// Sustained command rate, in credits per authoritative second.
@@ -379,7 +386,8 @@ impl ClientRole {
             | "settlement_release"
             | "audit_log"
             | "journal_rollback_preview"
-            | "journal_rollback_apply" => Self::Admin,
+            | "journal_rollback_apply"
+            | "kick" => Self::Admin,
             _ => Self::Admin,
         }
     }
@@ -1232,6 +1240,66 @@ impl ServerWorld {
     pub fn session_role(&mut self, connection_id: u64) -> ClientRole {
         self.activate_session(connection_id);
         self.role
+    }
+
+    /// Whether a connection completed `hello`/`auth_join`/`resume`.
+    pub fn session_hello(&mut self, connection_id: u64) -> bool {
+        self.activate_session(connection_id);
+        self.hello
+    }
+
+    /// Live (hello-complete) connection ids carrying `player_id`, ascending.
+    #[must_use]
+    pub fn connections_for_player(&self, player_id: PlayerId) -> Vec<u64> {
+        let mut ids = Vec::new();
+        if let Some(active) = self.active_connection {
+            if self.hello && self.player_id == Some(player_id) {
+                ids.push(active);
+            }
+        }
+        for (connection_id, state) in &self.sessions {
+            if state.hello && state.player_id == Some(player_id) {
+                ids.push(*connection_id);
+            }
+        }
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Disconnect every live connection for `player_id` and revoke its token
+    /// family (D-041 Admin kick).
+    ///
+    /// Returns the disconnected connection ids. The caller (the listener)
+    /// pushes `kicked` and closes those sockets. This is listener-authorized:
+    /// the caller must have checked the Admin role on `caller`.
+    pub fn kick_player(
+        &mut self,
+        caller: u64,
+        player_id: PlayerId,
+        _reason: &str,
+    ) -> Result<Vec<u64>, &'static str> {
+        let ids = self.connections_for_player(player_id);
+        if ids.is_empty() {
+            return Err(crate::auth::codes::PLAYER_UNKNOWN);
+        }
+        self.activate_session(caller);
+        self.record_audit(AUDIT_KICK_TAG, AUDIT_KICK);
+        for connection_id in &ids {
+            self.activate_session(*connection_id);
+            if let (Some(auth), Some(family)) = (self.auth.as_mut(), self.auth_family) {
+                auth.tokens_mut().revoke_family(family);
+            }
+            if let Some(player) = self.player.take() {
+                self.online.remove(&player);
+            }
+            self.hello = false;
+            self.player_id = None;
+            self.auth_family = None;
+            self.resume_window = None;
+            self.closed = true;
+        }
+        self.activate_session(caller);
+        Ok(ids)
     }
 
     /// Override one connection's dev-session role. Not authentication.
@@ -2355,6 +2423,10 @@ impl ServerWorld {
             | ClientCommand::JournalRollbackApply { .. } => reject_with(
                 crate::protocol::codes::JOURNAL_UNAVAILABLE,
                 "journal rollback requires the listener boundary ring",
+            ),
+            ClientCommand::Kick { .. } => reject_with(
+                codes::FORBIDDEN,
+                "kick requires the shared listener and an authenticated admin",
             ),
             ClientCommand::Logout => {
                 if !self.hello {
