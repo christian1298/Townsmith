@@ -54,3 +54,7 @@ path = "src/bin/content_registry.rs"
 [[bin]]
 name = "voxel_edits"
 path = "src/bin/voxel_edits.rs"
+
+[[bin]]
+name = "content_loader"
+path = "src/bin/content_loader.rs"
