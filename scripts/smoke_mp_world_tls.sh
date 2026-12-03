@@ -265,11 +265,12 @@ run_block() {
 		echo "TLS world client smoke ($name) placement-deltas marker mismatch: $deltas_line" >&2
 		exit 1
 	fi
-	# The TLS close path eats the final `goodbye` behind close_notify (mbedTLS
-	# refuses to hand back the buffered frame), so the exchange is 10 sent / 11
-	# received. Every command response up to the goodbye is still asserted and
-	# the server log below pins the accepted 10-command session.
-	if [[ ! "$done_line" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=6\ frames_sent=10\ frames_received=11$ ]]; then
+	# The final `goodbye` races the server's close_notify: mbedTLS may hand the
+	# buffered frame back (10 sent / 12 received) or lose it behind the close
+	# (10 sent / 11 received). Both teardowns are complete — every command
+	# response up to the goodbye is still asserted, and the server log below
+	# pins the accepted 10-command session.
+	if [[ ! "$done_line" =~ ^MP_WORLD_CLIENT_DONE\ status=ok\ session=session-[0-9a-f]{16}\ tick=6\ frames_sent=10\ frames_received=(11|12)$ ]]; then
 		echo "TLS world client smoke ($name) done marker mismatch: $done_line" >&2
 		exit 1
 	fi
