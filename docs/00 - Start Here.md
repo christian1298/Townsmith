@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - moc
@@ -55,6 +55,9 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 
 > [!note] Wave 46 (2026-12-02)
 > The Phase 6 exit wave merged #607–#630: 3D placement-edit deltas (#608) and the bridge voxel-edit call (#610), the deterministic rollback smoke (#609), the save-schema freeze draft (#611) and D-043 acceptance (#621), chat reconnect catch-up (#612), the voxel-edit batch benchmark (#613), developer TLS certificates (#614) and the pinned-CA TLS probe (#615), four-player settlement ownership (#616), CI rollback/TLS smokes (#617), the deterministic WAN-jitter harness (#618), the Q-127 namespace close-out (#619), the in-engine voxel editor (#620) with add-only undo (#627), the TLS world view (#622), the docs/82 rollback sync (#623), the docs/80 audit (#624), the benchmark-baseline refresh (#625), blueprint-lock renewal on resume (#626), the voxel editor accessibility contract (#628), and the authenticated client over TLS (#629). Phase 6 is implementation-complete; the verification pins, external evidence, and accepted gaps are in [[89 - Phase 6 Exit Summary]] and [[80 - Phase 6 Remaining Work]].
+
+> [!note] Wave 47 (2026-12-03)
+> Phase 7 planning starts while the Phase 6 remainder closes. The deterministic content pack loader core (`core_city::content_loader`, #634) discovers packs, orders dependencies with stable ties, and reports `content.*` codes; the listener-level TLS matrix (#633) proves TLS + auth + interest + placement and fixes a dropped `goodbye` on TLS close; the two-client edit-while-place matrix (#632) covers package-hash lock rejection, independent revisions, unknown ids, and stale revisions. Auth logout, the validator CLI, and the Copper Age example pack are the next slices. This note is the dependency order for Phase 7: [[91 - Phase 7 Modding Plan]].
 
 ## Current capabilities
 
@@ -279,3 +282,4 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[88 - Developer TLS Certificates]] | Local certificate minting, SANs, self-test | You run TLS locally |
 | [[89 - Phase 6 Exit Summary]] | Phase 6 shipped areas, verification pins, external evidence, known gaps | You close or audit Phase 6 |
 | [[90 - Network Jitter Benchmarks]] | Deterministic WAN latency/jitter/loss simulation and results | You tune command timeouts or retries |
+| [[91 - Phase 7 Modding Plan]] | Phase 7 slices, dependencies, exit-criteria evidence, not-v1 list | You plan modding, packs, or the script sandbox |
