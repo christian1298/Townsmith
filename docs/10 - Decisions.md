@@ -52,7 +52,7 @@ tags:
 | D-032 | Server-authoritative blueprint placement | Accepted | 2026-11-23 | [[05 - Multiplayer]], [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]], [[53 - Treasury and Taxes]] |
 | D-033 | Settlement ownership, membership, and permissions | Accepted (core model) | 2026-11-24 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[48 - Settlement Boundaries]], [[57 - Dashboard and Advisor]] |
 | D-034 | Content-pack identity in world saves | Accepted | 2026-11-23 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]] |
-| D-035 | Read-only inspection of content-bound worlds with a missing pack | Proposed (bridge v1 implemented) | 2026-11-24 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]] |
+| D-035 | Read-only inspection of content-bound worlds with a missing pack | Accepted | 2026-12-03 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]] |
 | D-036 | Pack compatibility is explicit, never implicit | Proposed | 2026-11-24 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[42 - World Placement Bridge]] |
 | D-037 | Content-ID migrations are explicit and versioned | Proposed | 2026-11-24 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]] |
 | D-038 | Authoritative placed-blueprint voxel edits are bounded, revisioned, and lock-scoped | Accepted | 2026-11-30 | [[05 - Multiplayer]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[28 - Blueprint Package]], [[35 - Editor Undo Redo]], [[48 - Settlement Boundaries]], [[79 - Voxel Edit Sync]] |
@@ -1873,7 +1873,7 @@ The first implementation that writes or reads `content`, the first outer save-ve
 
 ## D-035 — Read-only inspection of content-bound worlds with a missing pack
 
-**Status:** Proposed (bridge v1 implemented) · **Date:** 2026-11-24 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]]
+**Status:** Accepted · **Date:** 2026-11-24 · **Accepted:** 2026-12-03 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]]
 
 **Context**
 
@@ -1886,6 +1886,10 @@ D-034 makes a content-bound world fail closed when its recorded pack is missing 
 - The recorded identity is retained in memory for display and diagnosis. Unknown content IDs remain opaque data: the loader does not resolve, rewrite, substitute, or drop them.
 - Every save from a read-only world fails with `content_read_only`. A strict load with the exact pack restores normal read-write behavior. `world_clear_placements` also clears the read-only flag.
 - There is no auto-download, install, path rewrite, or fallback content. The server CLI flag, a UI mismatch screen, and any content-dependent simulation freeze remain follow-ups; the bridge guard is the v1 boundary.
+
+**Implementation (2026-12-03)**
+
+The bridge v1 is shipped by #332 (`world_load_content_checked(path, expected_seed, true)`) and the read-only manifest reader in #405. A strict `world_load` still fails closed with the existing `content_*` codes; the opt-in inspector reports `content_identity_status` as `missing` or `mismatch`, keeps unknown IDs opaque, retains the recorded identity in memory, and refuses every save with `content_read_only` until an exact load restores read-write mode. It performs no download, installation, transfer, ID remap, or server manifest publication. The remaining server CLI (`--accept-missing-content`), the player-facing mismatch screen, and the simulation freeze list are tracked as Q-129 rather than open parts of this decision.
 
 **Consequences**
 
@@ -1904,7 +1908,8 @@ D-034 makes a content-bound world fail closed when its recorded pack is missing 
 
 | ID | Question |
 |---|---|
-| Q-117 | Server `--accept-missing-content` CLI, a client mismatch screen, and the exact simulation freeze list remain open. |
+| Q-117 | Answered 2026-12-03 by this ADR: the bridge v1 read-only inspector is the load-mode answer. |
+| Q-129 | Server `--accept-missing-content` CLI, a client mismatch screen, and the exact simulation freeze list remain open. |
 
 **Review trigger**
 
