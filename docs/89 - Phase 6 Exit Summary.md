@@ -2,7 +2,7 @@
 title: Phase 6 Exit Summary
 project: Townsmith
 status: active
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - multiplayer
@@ -73,6 +73,7 @@ Phase 6 is exited on **implementation completeness and automated verification**,
 
 - Voxel-edit batch benchmark #613 and `net_jitter` WAN simulation #618 ([[90 - Network Jitter Benchmarks]]); benchmark-baseline refresh #625 recorded core, voxel-edit, and city-loop numbers at `1a03881` without changing any target.
 - CI runs the rollback smoke and the dev-TLS self-test as explicit steps #617; the four-player auth/settlement scripts run as integration tests.
+- The `Godot network smokes` CI job runs `smoke_mp_auth_client`, `smoke_mp_tls_client`, `smoke_mp_world_tls`, `smoke_mp_auth_tls`, `smoke_voxel_editor`, and `smoke_rollback` with per-step timeouts and an uploaded `godot-network-smoke-log` artifact.
 - The refreshed baselines found no regression against the committed city-loop baseline; the render baseline was not re-run.
 
 ## 3. Verification commands and pins
