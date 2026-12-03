@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "id": "copper:age",
+  "name": "Copper Age demo",
+  "version": "0.1.0",
+  "game_version": ">=0.1.0 <0.2.0",
+  "description": "Self-contained demo pack: copper ore, copper ingot, patinated copper roofing, a smelter floor, and an ingot store. Values are illustrative, not campaign balance.",
+  "content": {
+    "materials": "materials.json",
+    "rooms": "rooms.json",
+    "props": "props.json"
+  },
+  "dependencies": [],
+  "draft": true
+}
