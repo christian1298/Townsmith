@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - multiplayer
@@ -399,3 +399,10 @@ MP_TLS_CLIENT status=ok handshake=ok hello=ok ping=ok closed=1 frames_sent=3 fra
 ```
 
 `--expect-fail handshake` with a different self-signed CA must print `MP_TLS_CLIENT status=ok handshake=fail`, proving the pin is enforced rather than falling back to the platform store. The probe finishes as soon as the pong arrives: mbedTLS can discard the server's `goodbye` behind `close_notify`, so waiting for it would test the TLS close path instead of the handshake. `scripts/smoke_mp_tls_client.sh` generates two ECDSA P-256 dev certificates, starts `townsmith-server --tls-cert ... --tls-key ...`, requires each marker exactly once, repeats the positive case, and prints `MP_TLS_CLIENT_SMOKE status=ok positive=1 negative=1`.
+
+
+## Logout (2026-12-03)
+
+`logout` ends an authenticated session. The server revokes the whole token family (every generation, including the current one), clears hello/player/player id, removes the player from the online roster, records an `auth_logout` audit entry with code `auth.logout`, and replies `goodbye`; the listener then closes the connection. No reconnect window opens, so a later `resume` with any token from that family is rejected with `resume.revoked` rather than restored. A pre-hello `logout` is rejected with `auth.required` and mutates nothing. The command is exempt from the token bucket, like `disconnect`, so a client can always end its session.
+
+The family pointer is per connection and travels with the parked session state, so switching connections cannot revoke another player's family. `crates/server/tests/auth_logout_listen.rs` proves join → logout → goodbye → `resume.revoked` over one listener and repeats the scenario deterministically. Kick and bans remain the D-041 remainder.

@@ -710,6 +710,12 @@ pub enum ClientCommand {
         #[serde(default)]
         confirm: bool,
     },
+    /// End the authenticated session and revoke its token family (D-041).
+    ///
+    /// The listener closes the connection after `goodbye`. Unlike `disconnect`,
+    /// no reconnect window opens: every generation of the session token is
+    /// revoked, so `resume` is rejected with `resume.revoked`.
+    Logout,
     Disconnect,
 }
 
@@ -749,6 +755,7 @@ impl ClientCommand {
             ClientCommand::JournalRollbackPreview { .. } => "journal_rollback_preview",
             ClientCommand::JournalRollbackApply { .. } => "journal_rollback_apply",
             ClientCommand::ServerStatus => "server_status",
+            ClientCommand::Logout => "logout",
             ClientCommand::Disconnect => "disconnect",
         }
     }
@@ -1583,6 +1590,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "journal_rollback_preview",
         "journal_rollback_apply",
         "server_status",
+        "logout",
         "disconnect",
     ];
     if !KNOWN_TAGS.contains(&tag) {
@@ -1978,6 +1986,10 @@ impl Session {
                 codes::RESUME_UNAVAILABLE,
                 "resume is not supported by the transport-only session",
             ),
+            ClientCommand::Logout => reject(
+                crate::auth::codes::AUTH_REQUIRED,
+                "this server has no account store",
+            ),
             ClientCommand::Disconnect => {
                 self.closed = true;
                 vec![ServerMessage::Goodbye]
@@ -2176,7 +2188,7 @@ fn serve_stream(mut stream: TcpStream, seed: u64) -> io::Result<(Session, u64)> 
         let mut closing = false;
         let messages = match decode_client_command(&payload) {
             Ok(command) => {
-                closing = matches!(command, ClientCommand::Disconnect);
+                closing = matches!(command, ClientCommand::Disconnect | ClientCommand::Logout);
                 session.handle(command)
             }
             Err(rejection) => vec![rejection.into_message()],
