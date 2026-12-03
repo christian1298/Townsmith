@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-02
+updated: 2026-12-03
 tags:
   - townsmith
   - performance
@@ -617,6 +617,29 @@ The volume scene meshed 266,432 solid voxels into 293 quads with checksum `6fb7a
 | `voxel_edits --smoke` | 16 batches × 64 = 1,024 edits | 0.0121 ms | 84.7M | `0xa1ed3507a4bd5678` |
 
 Per-batch p50 on the full run was 0.0117 ms; `revision=256`, `len=262144`.
+
+### Content loader
+
+`content_loader` measures the two loader-v1 steps separately: `discover_packs` (walk the mods directory, read and validate each `mod.json`) and `resolve_load_order` (build the stable topological order from `requires`). The fixture writes `N` pack directories under `std::env::temp_dir()/townsmith-content-bench-<pid>`, each with a unique namespace (`ns000000`…), a unique ID (`ns000000:pack_000000`…), and a linear `requires` chain, then deletes the directory. Generation is untimed. The bin reports the median of 3 measured runs (1 run for `--smoke`) and folds the resolved IDs into an FNV-1a `order_checksum`, so two runs at the same `N` must agree on the order; only the timings vary.
+
+This is a data-structure benchmark for loader scaling, not a render gate. It does not merge content, open documents, run scripts, or touch Godot.
+
+```bash
+cargo run --release -p townsmith-bench --bin content_loader -- --smoke
+cargo run --release -p townsmith-bench --bin content_loader -- --packs 1000
+```
+
+| Command | Workload | Discover median | Resolve median | Order checksum |
+|---|---|---:|---:|---|
+| `content_loader --smoke` | 50 packs, 1 run | 9.080 ms | 0.032 ms | `21cf3a5a52fb48a1` |
+| `content_loader --packs 1000` | 1,000 packs, 3 runs | 122.333 ms | 0.890 ms | `c38d72e557fbe175` |
+
+A second 1,000-pack process run reported `discover_ms=107.188 resolve_ms=0.642` with the same checksum; discovery is dominated by per-pack filesystem access and page-cache state, while resolution stays sub-millisecond and scales with the dependency graph rather than the directory. Raw lines:
+
+```text
+CONTENT_LOADER packs=50 discover_ms=9.080 resolve_ms=0.032 order_checksum=21cf3a5a52fb48a1 status=ok
+CONTENT_LOADER packs=1000 discover_ms=122.333 resolve_ms=0.890 order_checksum=c38d72e557fbe175 status=ok
+```
 
 ### City loop
 
