@@ -11,6 +11,7 @@ members = [
     "crates/server",
     "crates/bench",
     "crates/godot_ext",
+    "crates/content_cli",
 ]
 
 [workspace.package]

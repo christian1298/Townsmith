@@ -39,7 +39,8 @@ The Phase 7 foundation deliberately does not merge packs. A pack can be discover
 | Registry parser and namespace/duplicate checks | `crates/core_city/src/content_registry.rs` (#400) | Accepted D-042 |
 | Opt-in server registry modes and kind-aware lookup | `--content-registry`, `--check-content-registry` (#404/#410/#567/#571) | Accepted |
 | Read-only bridge manifest reader | #405 | Accepted |
-| Deterministic pack discovery + dependency order | `crates/core_city/src/content_loader.rs` (#634) | In review |
+| Deterministic pack discovery + dependency order | `crates/core_city/src/content_loader.rs` (#634) | Merged |
+| Validator CLI `townsmith-content check/list` | `crates/content_cli` | Merged |
 
 The loader core is engine-agnostic: manifest parsing (`mod.json` or one `*.mod.json`), sorted discovery, Kahn ordering with stable ties, `id@version` pins, and `content.*` codes for missing/ambiguous manifests, duplicates, missing or version-mismatched dependencies, and cycles. It does not merge content.
 
