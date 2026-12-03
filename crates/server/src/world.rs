@@ -2007,6 +2007,11 @@ impl ServerWorld {
         hash
     }
 
+    /// Mutable access to the authenticated-join state.
+    pub fn auth_mut(&mut self) -> Option<&mut AuthState> {
+        self.auth.as_mut()
+    }
+
     /// Enable the D-041 authenticated-join handshake.
     pub fn enable_auth(&mut self, accounts: crate::auth::accounts::AccountStore, now_secs: u64) {
         let server_id =
@@ -2757,6 +2762,17 @@ impl ServerWorld {
                 )
             }
         };
+        if self
+            .auth
+            .as_ref()
+            .and_then(AuthState::bans)
+            .is_some_and(|bans| bans.contains(&claims.account_id))
+        {
+            return reject_with(
+                crate::auth::codes::AUTH_BANNED,
+                "this account is banned by the operator",
+            );
+        }
         let Some(record) = self
             .auth
             .as_ref()

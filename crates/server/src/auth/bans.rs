@@ -1,0 +1,457 @@
+//! Server-local account ban list (D-041 remainder, `docs/83` §4.6).
+//!
+//! One JSON file holds every ban:
+//!
+//! ```json
+//! {
+//!   "format_version": 1,
+//!   "bans": [
+//!     {
+//!       "account_id": "local:0f8c8f6d1c2b4a1e9d3c5b7a9e0f1234",
+//!       "reason": "operator ban",
+//!       "created_at": 1796000000
+//!     }
+//!   ]
+//! }
+//! ```
+//!
+//! # Rules
+//!
+//! - The file is process configuration, not save data: it is never part of
+//!   [`crate::world::ServerWorld`]'s checksum and never travels in a save.
+//! - `account_id` is the same namespaced identity as the account file
+//!   (`local:<id>` now, `steam:<steamid64>` later). A ban is therefore stable
+//!   across display-name changes and survives account re-provisioning under the
+//!   same id.
+//! - `reason` is operator text: non-empty and at most
+//!   [`MAX_REASON_CHARS`] characters. It is never sent to a client.
+//! - Duplicate account ids are rejected rather than silently merged, so an
+//!   operator editing the file sees the mistake.
+//! - A ban is checked only after a password or token verifies, so an
+//!   unauthenticated caller cannot use `auth.banned` to enumerate accounts.
+//!
+//! # Persistence
+//!
+//! [`BanList::save`] writes a sibling `.tmp` file at mode `0600` (Unix), fsyncs
+//! it, then renames it over the target. A crash leaves either the previous
+//! file or the complete new one, never a truncated file.
+//!
+//! # Not implemented here
+//!
+//! Expiring bans (`expires_at`), `created_by`, per-IP/network entries, and the
+//! Admin `ban`/`unban`/`list_bans` commands. This module is the operator-file
+//! half only; it has no sockets and no protocol shapes.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::auth::accounts::AccountId;
+use crate::auth::{codes, AuthError};
+
+/// Ban file format version understood by this server.
+pub const BAN_FILE_FORMAT_VERSION: u16 = 1;
+
+/// Maximum accepted reason length in Unicode scalar values.
+pub const MAX_REASON_CHARS: usize = 200;
+
+/// One ban record as stored on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BanEntry {
+    /// Namespaced account identity (`local:<id>`).
+    pub account_id: AccountId,
+    /// Operator-facing reason. Never sent to a client.
+    pub reason: String,
+    /// Ban time, seconds since the Unix epoch (server clock).
+    pub created_at: u64,
+}
+
+/// The ban file document, ready to serialize.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct BanFile {
+    format_version: u16,
+    bans: Vec<BanEntry>,
+}
+
+/// Decoded ban file: unknown fields are rejected at both levels.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBanFile {
+    format_version: u16,
+    bans: Vec<RawBanEntry>,
+}
+
+/// One decoded ban record. `account_id` deserializes through
+/// [`AccountId::parse`], so a non-namespaced or malformed id is rejected
+/// before the list is built.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBanEntry {
+    account_id: AccountId,
+    reason: String,
+    created_at: u64,
+}
+
+/// A validated ban list loaded from one file.
+///
+/// The list owns its records. A failed lookup, insert, or save cannot corrupt an
+/// existing entry.
+#[derive(Debug, Clone, Default)]
+pub struct BanList {
+    path: Option<PathBuf>,
+    entries: BTreeMap<AccountId, BanEntry>,
+}
+
+impl BanList {
+    /// Parse and validate a ban file's text.
+    pub fn parse(text: &str) -> Result<Self, AuthError> {
+        let raw: RawBanFile = serde_json::from_str(text).map_err(|error| {
+            AuthError::new(
+                codes::ACCOUNT_FILE_INVALID,
+                format!("ban file is not valid JSON: {error}"),
+            )
+        })?;
+        if raw.format_version != BAN_FILE_FORMAT_VERSION {
+            return Err(AuthError::new(
+                codes::ACCOUNT_FILE_VERSION,
+                format!(
+                    "unsupported ban file format {}; expected {}",
+                    raw.format_version, BAN_FILE_FORMAT_VERSION
+                ),
+            ));
+        }
+        let mut list = Self {
+            path: None,
+            entries: BTreeMap::new(),
+        };
+        for raw_entry in raw.bans {
+            list.insert(BanEntry {
+                account_id: raw_entry.account_id,
+                reason: raw_entry.reason,
+                created_at: raw_entry.created_at,
+            })?;
+        }
+        Ok(list)
+    }
+
+    /// Load and validate a ban file. The recorded path is used by [`Self::save`]
+    /// when the caller does not name one.
+    pub fn load(path: &Path) -> Result<Self, AuthError> {
+        let text = fs::read_to_string(path).map_err(|error| {
+            AuthError::new(
+                codes::ACCOUNT_FILE_UNREADABLE,
+                format!("cannot read ban file: {error}"),
+            )
+        })?;
+        let mut list = Self::parse(&text)?;
+        list.path = Some(path.to_path_buf());
+        Ok(list)
+    }
+
+    /// Insert one ban, rejecting duplicates and invalid reasons.
+    pub fn insert(&mut self, entry: BanEntry) -> Result<(), AuthError> {
+        validate_reason(&entry.reason)?;
+        if self.entries.contains_key(&entry.account_id) {
+            return Err(AuthError::new(
+                codes::ACCOUNT_FILE_INVALID,
+                format!("duplicate ban for account {}", entry.account_id),
+            ));
+        }
+        self.entries.insert(entry.account_id.clone(), entry);
+        Ok(())
+    }
+
+    /// Remove a ban. Returns whether the account was banned.
+    pub fn remove(&mut self, account_id: &AccountId) -> bool {
+        self.entries.remove(account_id).is_some()
+    }
+
+    /// True when `account_id` is banned.
+    #[must_use]
+    pub fn contains(&self, account_id: &AccountId) -> bool {
+        self.entries.contains_key(account_id)
+    }
+
+    /// Number of bans.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when no account is banned.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Bans in stable account-id order.
+    pub fn iter(&self) -> impl Iterator<Item = &BanEntry> {
+        self.entries.values()
+    }
+
+    /// The path this list was loaded from or last saved to, if any.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Serialize the list as a canonical ban file.
+    pub fn to_json(&self) -> Result<String, AuthError> {
+        let file = BanFile {
+            format_version: BAN_FILE_FORMAT_VERSION,
+            bans: self.entries.values().cloned().collect(),
+        };
+        serde_json::to_string_pretty(&file).map_err(|error| {
+            AuthError::new(
+                codes::ACCOUNT_FILE_INVALID,
+                format!("cannot encode ban file: {error}"),
+            )
+        })
+    }
+
+    /// Write the list to `path` with mode `0600`, atomically.
+    ///
+    /// The bytes go to a sibling `.tmp` file first, then a rename replaces the
+    /// target. `path` becomes this list's recorded path.
+    pub fn save(&mut self, path: &Path) -> Result<(), AuthError> {
+        let json = self.to_json()?;
+        let tmp = sibling_tmp(path);
+        if let Err(error) = write_private(&tmp, json.as_bytes()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(write_error(&error));
+        }
+        self.path = Some(path.to_path_buf());
+        Ok(())
+    }
+}
+
+/// Validate an operator reason before it is stored.
+fn validate_reason(reason: &str) -> Result<(), AuthError> {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        return Err(AuthError::new(
+            codes::ACCOUNT_FILE_INVALID,
+            "ban reason must not be empty",
+        ));
+    }
+    if trimmed.chars().count() > MAX_REASON_CHARS {
+        return Err(AuthError::new(
+            codes::ACCOUNT_FILE_INVALID,
+            format!("ban reason is longer than {MAX_REASON_CHARS} characters"),
+        ));
+    }
+    Ok(())
+}
+
+/// The sibling temporary path used for an atomic save.
+fn sibling_tmp(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+fn write_error(error: &io::Error) -> AuthError {
+    AuthError::new(
+        codes::ACCOUNT_FILE_UNREADABLE,
+        format!("cannot write ban file: {error}"),
+    )
+}
+
+/// Create (or truncate) `path` at mode `0600` and write `bytes`.
+#[cfg(unix)]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = options.open(path).map_err(|error| write_error(&error))?;
+    // `mode` only applies on creation; force it for a leftover file too.
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|error| write_error(&error))?;
+    file.write_all(bytes).map_err(|error| write_error(&error))?;
+    file.sync_all().map_err(|error| write_error(&error))?;
+    Ok(())
+}
+
+/// Non-Unix builds have no mode bits to set.
+#[cfg(not(unix))]
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AuthError> {
+    let mut file = fs::File::create(path).map_err(|error| write_error(&error))?;
+    file.write_all(bytes).map_err(|error| write_error(&error))?;
+    file.sync_all().map_err(|error| write_error(&error))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(value: &str) -> AccountId {
+        AccountId::parse(value).expect("valid account id")
+    }
+
+    fn entry(account: &str, reason: &str, created_at: u64) -> BanEntry {
+        BanEntry {
+            account_id: id(account),
+            reason: reason.to_owned(),
+            created_at,
+        }
+    }
+
+    fn list_with(entries: &[BanEntry]) -> BanList {
+        let mut list = BanList::default();
+        for entry in entries {
+            list.insert(entry.clone()).expect("insert");
+        }
+        list
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "townsmith-auth-bans-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn round_trips_through_json_and_the_file() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("bans.json");
+        let mut list = list_with(&[
+            entry("local:aaaa1111", "griefing spawn", 1_796_000_000),
+            entry("steam:76561198000000000", "operator ban", 1_796_000_100),
+        ]);
+
+        let json = list.to_json().expect("encode");
+        let parsed = BanList::parse(&json).expect("parse");
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed.contains(&id("local:aaaa1111")));
+        assert!(!parsed.contains(&id("local:bbbb2222")));
+        assert_eq!(
+            parsed.iter().next().map(|entry| entry.reason.as_str()),
+            Some("griefing spawn"),
+            "stable account-id order"
+        );
+
+        list.save(&path).expect("save");
+        let loaded = BanList::load(&path).expect("load");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.path(), Some(path.as_path()));
+        assert_eq!(loaded.to_json().expect("encode"), json);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Some filesystems (overlay/network mounts) ignore chmod; only
+            // assert the mode when the filesystem actually honors it.
+            let probe = dir.join("probe");
+            fs::write(&probe, b"probe").expect("probe");
+            fs::set_permissions(&probe, fs::Permissions::from_mode(0o644)).expect("probe mode");
+            let honors = fs::metadata(&probe)
+                .expect("stat probe")
+                .permissions()
+                .mode()
+                & 0o777
+                == 0o644;
+            if honors {
+                let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "ban file must be saved 0600");
+            }
+        }
+
+        assert!(!dir.join("bans.json.tmp").exists(), "temp file is renamed");
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn rejects_duplicates_unknown_fields_and_bad_versions() {
+        let duplicate = r#"{"format_version":1,"bans":[
+            {"account_id":"local:aaaa1111","reason":"first","created_at":1},
+            {"account_id":"local:aaaa1111","reason":"second","created_at":2}
+        ]}"#;
+        let error = BanList::parse(duplicate).expect_err("duplicate");
+        assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID);
+
+        let unknown_file_field = r#"{"format_version":1,"bans":[],"expires_at":1}"#;
+        let error = BanList::parse(unknown_file_field).expect_err("unknown file field");
+        assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID);
+
+        let unknown_entry_field = r#"{"format_version":1,"bans":[{"account_id":"local:aaaa1111","reason":"x","created_at":1,"created_by":"admin"}]}"#;
+        let error = BanList::parse(unknown_entry_field).expect_err("unknown entry field");
+        assert_eq!(error.code(), codes::ACCOUNT_FILE_INVALID);
+
+        let bad_version = r#"{"format_version":2,"bans":[]}"#;
+        assert_eq!(
+            BanList::parse(bad_version).expect_err("version").code(),
+            codes::ACCOUNT_FILE_VERSION
+        );
+
+        let bad_id =
+            r#"{"format_version":1,"bans":[{"account_id":"admin","reason":"x","created_at":1}]}"#;
+        assert_eq!(
+            BanList::parse(bad_id).expect_err("id").code(),
+            codes::ACCOUNT_FILE_INVALID,
+            "a non-namespaced id must fail the whole load"
+        );
+
+        let mut list = list_with(&[entry("local:aaaa1111", "first", 1)]);
+        assert_eq!(
+            list.insert(entry("local:aaaa1111", "second", 2))
+                .expect_err("duplicate insert")
+                .code(),
+            codes::ACCOUNT_FILE_INVALID
+        );
+        assert_eq!(list.len(), 1, "a rejected insert leaves the entry alone");
+    }
+
+    #[test]
+    fn rejects_empty_and_oversized_reasons() {
+        for reason in ["", "   ", &"r".repeat(MAX_REASON_CHARS + 1)] {
+            let error = BanList::default()
+                .insert(entry("local:aaaa1111", reason, 1))
+                .expect_err("bad reason");
+            assert_eq!(
+                error.code(),
+                codes::ACCOUNT_FILE_INVALID,
+                "reason {reason:?}"
+            );
+        }
+        let mut list = BanList::default();
+        list.insert(entry("local:aaaa1111", &"r".repeat(MAX_REASON_CHARS), 1))
+            .expect("the limit itself is accepted");
+        assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn remove_reports_whether_the_account_was_banned() {
+        let mut list = list_with(&[entry("local:aaaa1111", "reason", 1)]);
+        assert!(list.remove(&id("local:aaaa1111")));
+        assert!(!list.remove(&id("local:aaaa1111")));
+        assert!(!list.contains(&id("local:aaaa1111")));
+        assert!(list.is_empty());
+
+        let dir = temp_dir("missing");
+        let missing = dir.join("missing.json");
+        assert_eq!(
+            BanList::load(&missing).expect_err("missing").code(),
+            codes::ACCOUNT_FILE_UNREADABLE
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+}
