@@ -69,14 +69,14 @@
 //! )
 //! .expect("valid core pack");
 //! let pack = ContentPack::from_json_str(
-//!     r#"{"format_version":1,"id":"example:pack","version":"1.0.0",
+//!     r#"{"format_version":1,"id":"sample:pack","version":"1.0.0",
 //!         "requires":["example:core@1.0.0"]}"#,
 //!     Path::new("mods/pack"),
 //! )
 //! .expect("valid dependent pack");
 //!
 //! let order = resolve_load_order(&[pack, core]).expect("resolvable");
-//! assert_eq!(order, ["example:core", "example:pack"]);
+//! assert_eq!(order, ["example:core", "sample:pack"]);
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
