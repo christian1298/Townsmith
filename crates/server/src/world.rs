@@ -53,6 +53,7 @@ use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
 use core_voxel::coords::VOXEL_SIZE_M;
 
 use crate::auth::accounts::AccountRole;
+use crate::auth::token::SessionFamily;
 
 use crate::auth::AuthState;
 use crate::protocol::{
@@ -146,6 +147,8 @@ pub const MAX_BLUEPRINT_LOCK_LEASE_TICKS: u64 = 3_600;
 
 /// Audit code recorded for an accepted command.
 pub const AUDIT_ACCEPTED: &str = "ok";
+/// Audit code for an accepted authenticated logout (D-041).
+pub const AUDIT_LOGOUT: &str = "auth.logout";
 
 /// Audit code for an Admin force-unlock of another player's advisory lock.
 pub const AUDIT_UNLOCK_FORCED: &str = "blueprint.unlock_forced";
@@ -153,7 +156,7 @@ pub const AUDIT_UNLOCK_FORCED: &str = "blueprint.unlock_forced";
 /// Whether an audit code records an accepted command.
 #[must_use]
 pub fn audit_code_accepted(code: &'static str) -> bool {
-    code == AUDIT_ACCEPTED || code == AUDIT_UNLOCK_FORCED
+    code == AUDIT_ACCEPTED || code == AUDIT_UNLOCK_FORCED || code == AUDIT_LOGOUT
 }
 
 /// Sustained command rate, in credits per authoritative second.
@@ -349,8 +352,8 @@ impl ClientRole {
     #[must_use]
     pub fn required_role(tag: &str) -> Self {
         match tag {
-            "hello" | "auth_join" | "resume" | "ping" | "chat" | "chat_since" | "disconnect"
-            | "time_vote" | "set_interest" | "settlement_list" | "player_list"
+            "hello" | "auth_join" | "resume" | "ping" | "chat" | "chat_since" | "logout"
+            | "disconnect" | "time_vote" | "set_interest" | "settlement_list" | "player_list"
             | "settlement_at" | "blueprint_locks" | "server_status" | "placement_edits" => {
                 Self::Viewer
             }
@@ -714,6 +717,7 @@ impl ResumeWindow {
 #[derive(Debug, Clone)]
 struct SessionState {
     hello: bool,
+    auth_family: Option<SessionFamily>,
     player: Option<String>,
     player_id: Option<PlayerId>,
     role: ClientRole,
@@ -733,6 +737,7 @@ impl SessionState {
     fn new(session_id: String, role: ClientRole, tick: u64) -> Self {
         Self {
             hello: false,
+            auth_family: None,
             player: None,
             player_id: None,
             role,
@@ -902,6 +907,8 @@ pub struct ServerWorld {
     online: BTreeSet<String>,
     /// Optional authenticated-join state (D-041). Process config, not saved.
     pub auth: Option<AuthState>,
+    /// Token family of the authenticated session, if any (D-041).
+    auth_family: Option<SessionFamily>,
     /// Hello player name for the session.
     player: Option<String>,
     /// Stable player identity for the session, if one has been assigned.
@@ -1005,6 +1012,7 @@ impl ServerWorld {
             chat_seq: 0,
             online: BTreeSet::new(),
             auth: None,
+            auth_family: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1292,6 +1300,7 @@ impl ServerWorld {
             chat_seq: 0,
             online: BTreeSet::new(),
             auth: None,
+            auth_family: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1457,6 +1466,7 @@ impl ServerWorld {
     fn take_session(&mut self) -> SessionState {
         SessionState {
             hello: self.hello,
+            auth_family: self.auth_family,
             player: self.player.take(),
             player_id: self.player_id,
             role: self.role,
@@ -1476,6 +1486,7 @@ impl ServerWorld {
     /// Restore per-session fields from a [`SessionState`].
     fn install_session(&mut self, state: SessionState) {
         self.hello = state.hello;
+        self.auth_family = state.auth_family;
         self.player = state.player;
         self.player_id = state.player_id;
         self.role = state.role;
@@ -2129,7 +2140,12 @@ impl ServerWorld {
     ) -> (Vec<ServerMessage>, CommandDecision) {
         self.commands = self.commands.saturating_add(1);
         let (messages, code) = self.evaluate(command);
-        self.record_audit(command.tag(), code);
+        let audit_tag = if matches!(command, ClientCommand::Logout) {
+            "auth_logout"
+        } else {
+            command.tag()
+        };
+        self.record_audit(audit_tag, code);
         let accepted = audit_code_accepted(code);
         if self.hello && accepted {
             self.last_seen_tick = self.tick;
@@ -2185,7 +2201,7 @@ impl ServerWorld {
                     self.resume_window = None;
                 }
             }
-            ClientCommand::Resume { .. } | ClientCommand::Disconnect => {}
+            ClientCommand::Resume { .. } | ClientCommand::Disconnect | ClientCommand::Logout => {}
             _ if !self.hello => {
                 return reject_with(
                     codes::NOT_HELLO,
@@ -2214,7 +2230,9 @@ impl ServerWorld {
         // Handshake commands are never throttled: a client must always be able
         // to close or reclaim its session.
         let now = self.rate_clock_ms();
-        if !matches!(command, ClientCommand::Disconnect) && !self.rate.try_consume(now) {
+        if !matches!(command, ClientCommand::Disconnect | ClientCommand::Logout)
+            && !self.rate.try_consume(now)
+        {
             return reject_with(
                 codes::RATE_LIMITED,
                 format!(
@@ -2262,6 +2280,7 @@ impl ServerWorld {
                     Ok(issued) => issued,
                     Err(error) => return reject_with(error.code(), error.to_string()),
                 };
+                self.auth_family = Some(issued.claims.session_family);
                 self.hello = true;
                 self.player = Some(record.display_name.clone());
                 self.player_id = Some(player_id);
@@ -2337,6 +2356,26 @@ impl ServerWorld {
                 crate::protocol::codes::JOURNAL_UNAVAILABLE,
                 "journal rollback requires the listener boundary ring",
             ),
+            ClientCommand::Logout => {
+                if !self.hello {
+                    return reject_with(
+                        crate::auth::codes::AUTH_REQUIRED,
+                        "logout requires an authenticated session",
+                    );
+                }
+                if let (Some(auth), Some(family)) = (self.auth.as_mut(), self.auth_family) {
+                    auth.tokens_mut().revoke_family(family);
+                }
+                if let Some(player) = self.player.take() {
+                    self.online.remove(&player);
+                }
+                self.hello = false;
+                self.player_id = None;
+                self.auth_family = None;
+                self.resume_window = None;
+                self.closed = true;
+                (vec![ServerMessage::Goodbye], AUDIT_LOGOUT)
+            }
             ClientCommand::Disconnect => {
                 let was_active = self.hello;
                 self.closed = true;
@@ -2674,6 +2713,7 @@ impl ServerWorld {
             Ok(rotated) => rotated,
             Err(error) => return reject_with(error.code(), error.to_string()),
         };
+        self.auth_family = Some(rotated.claims.session_family);
         self.hello = true;
         self.player = Some(record.display_name.clone());
         self.player_id = Some(player_id);
@@ -5820,6 +5860,48 @@ mod tests {
         assert!(!token.is_empty());
         assert!(world.hello_accepted());
         assert_eq!(world.role, ClientRole::Admin);
+    }
+
+    #[test]
+    fn auth_logout_revokes_the_family_and_blocks_resume() {
+        let mut world = auth_world(1_700_000_000);
+        let token = join_as_alice(&mut world);
+        let checksum = world.checksum();
+
+        // Pre-hello logout is rejected without touching the world.
+        let mut fresh = auth_world(1_700_000_000);
+        let before = fresh.checksum();
+        match fresh.apply(&ClientCommand::Logout) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_REQUIRED);
+            }
+            other => panic!("expected auth.required, got {other:?}"),
+        }
+        assert_eq!(fresh.checksum(), before);
+
+        assert!(matches!(
+            world.apply(&ClientCommand::Logout),
+            ServerMessage::Goodbye
+        ));
+        assert!(!world.hello_accepted());
+        assert!(world.is_closed());
+        assert_eq!(
+            world.checksum(),
+            checksum,
+            "identity state is not checksummed"
+        );
+
+        world.begin_connection();
+        match world.apply(&ClientCommand::Resume {
+            session_id: token,
+            last_tick: world.tick,
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, "resume.revoked");
+            }
+            other => panic!("expected resume.revoked, got {other:?}"),
+        }
+        assert!(!world.hello_accepted());
     }
 
     #[test]
