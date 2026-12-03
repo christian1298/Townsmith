@@ -716,6 +716,16 @@ pub enum ClientCommand {
     /// no reconnect window opens: every generation of the session token is
     /// revoked, so `resume` is rejected with `resume.revoked`.
     Logout,
+    /// Disconnect another player and revoke every generation of their session
+    /// token (Admin only, D-041). The target receives `kicked` and its socket
+    /// is closed; no resume window opens.
+    Kick {
+        /// Stable player identity to disconnect.
+        player_id: u64,
+        /// Optional operator note echoed to the target and the audit ring.
+        #[serde(default)]
+        reason: Option<String>,
+    },
     Disconnect,
 }
 
@@ -756,6 +766,7 @@ impl ClientCommand {
             ClientCommand::JournalRollbackApply { .. } => "journal_rollback_apply",
             ClientCommand::ServerStatus => "server_status",
             ClientCommand::Logout => "logout",
+            ClientCommand::Kick { .. } => "kick",
             ClientCommand::Disconnect => "disconnect",
         }
     }
@@ -1438,6 +1449,21 @@ pub enum ServerMessage {
         clock: u64,
         checksum: String,
     },
+    /// Targeted disconnect sent to a kicked player before the socket closes
+    /// (D-041). The player must authenticate again; no resume window opens.
+    Kicked {
+        /// Operator-supplied or default reason.
+        reason: String,
+    },
+    /// Result reported to the Admin that issued `kick`.
+    KickReport {
+        /// Target player identity.
+        player_id: u64,
+        /// Live connections that were disconnected.
+        disconnected: u32,
+        /// Reason echoed from the command.
+        reason: String,
+    },
     Goodbye,
 }
 
@@ -1591,6 +1617,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "journal_rollback_apply",
         "server_status",
         "logout",
+        "kick",
         "disconnect",
     ];
     if !KNOWN_TAGS.contains(&tag) {
@@ -2085,6 +2112,10 @@ impl Session {
             | ClientCommand::JournalRollbackApply { .. } => reject(
                 codes::JOURNAL_UNAVAILABLE,
                 "journal rollback requires a configured journal boundary ring, not the transport-only session",
+            ),
+            ClientCommand::Kick { .. } => reject(
+                crate::auth::codes::AUTH_REQUIRED,
+                "kick requires the authenticated listener, not the transport-only session",
             ),
             ClientCommand::ServerStatus => reject(
                 codes::STATUS_UNAVAILABLE,

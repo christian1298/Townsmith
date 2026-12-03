@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use core_city::journal::JournalEntry;
+use core_city::player::PlayerId;
 
 use crate::journal::{codes as journal_codes, JournalRuntime, JournalRuntimeError};
 use crate::protocol::{
@@ -393,6 +394,11 @@ impl SharedServer {
             ) => {
                 return self.handle_rollback(connection_id, &command);
             }
+            // D-041 kick is also listener state: it closes sockets and revokes
+            // tokens, so it never reaches the world evaluator or the journal.
+            Ok(command @ ClientCommand::Kick { .. }) => {
+                return self.handle_kick(connection_id, &command);
+            }
             Ok(command) => {
                 let mut world = self.lock_world()?;
                 // D-041: tokens expire against the real clock; tests inject a
@@ -574,6 +580,88 @@ impl SharedServer {
                 discarded_entries,
                 checksum: applied_checksum,
                 epoch,
+            }],
+            closed: false,
+            advanced: false,
+        })
+    }
+
+    /// Disconnect another player and revoke their token family (D-041).
+    ///
+    /// Admin-only listener state: the command is intercepted before the world
+    /// evaluator and never journaled. The target receives `kicked`, its
+    /// outbound queue is closed, and its socket read half is shut down so the
+    /// writer can still flush the frame. No resume window opens.
+    fn handle_kick(&self, connection_id: u64, command: &ClientCommand) -> io::Result<Step> {
+        let (raw_player_id, reason) = match command {
+            ClientCommand::Kick { player_id, reason } => (
+                *player_id,
+                reason
+                    .clone()
+                    .unwrap_or_else(|| "kicked by an operator".to_string()),
+            ),
+            _ => unreachable!("caller only routes kick"),
+        };
+        let Ok(player_id) = PlayerId::new(raw_player_id) else {
+            return Ok(reject_step(
+                crate::auth::codes::PLAYER_UNKNOWN,
+                format!("player id {raw_player_id} is not a valid identity"),
+            ));
+        };
+
+        let mut world = self.lock_world()?;
+        if !world.session_hello(connection_id) {
+            return Ok(reject_step(
+                crate::auth::codes::AUTH_REQUIRED,
+                "kick requires an authenticated session",
+            ));
+        }
+        if world.session_role(connection_id) != ClientRole::Admin {
+            return Ok(reject_step(
+                crate::world::codes::FORBIDDEN,
+                "kick requires the admin role",
+            ));
+        }
+        let kicked = match world.kick_player(connection_id, player_id, &reason) {
+            Ok(kicked) => kicked,
+            Err(code) => return Ok(reject_step(code, "no live session for that player")),
+        };
+        drop(world);
+
+        let frame = match EncodedFrame::encode(&ServerMessage::Kicked {
+            reason: reason.clone(),
+        }) {
+            Ok(frame) => frame,
+            Err(error) => {
+                eprintln!(
+                    "SERVER_KICK status=error action=encode code={}",
+                    error.code()
+                );
+                return Ok(reject_step(
+                    crate::world::codes::FORBIDDEN,
+                    "the kicked frame could not be encoded",
+                ));
+            }
+        };
+        match self.registry.lock() {
+            Ok(mut registry) => {
+                for id in &kicked {
+                    if let Some(entry) = registry.sessions.get(id) {
+                        let _ = entry.queue.push(frame.bytes.clone());
+                        entry.queue.close();
+                        // Read half only: the writer still flushes `kicked`.
+                        let _ = entry.stream.shutdown(Shutdown::Read);
+                    }
+                    registry.remove(*id);
+                }
+            }
+            Err(_) => eprintln!("SERVER_KICK status=drop code=registry.poisoned"),
+        }
+        Ok(Step {
+            responses: vec![ServerMessage::KickReport {
+                player_id: player_id.get(),
+                disconnected: kicked.len() as u32,
+                reason,
             }],
             closed: false,
             advanced: false,
