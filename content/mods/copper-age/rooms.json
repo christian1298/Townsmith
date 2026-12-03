@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "rooms": [
+    {
+      "id": "copper:smelter_floor",
+      "name_key": "content.room.smelter_floor",
+      "category": "work",
+      "min_area_m2": 30.0,
+      "required_tags": [
+        "smelter"
+      ],
+      "draft": true
+    },
+    {
+      "id": "copper:ingot_store",
+      "name_key": "content.room.ingot_store",
+      "category": "storage",
+      "min_area_m2": 8.0,
+      "required_tags": [
+        "shelf"
+      ],
+      "draft": true
+    }
+  ]
+}

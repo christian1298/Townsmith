@@ -1,0 +1,8 @@
+{
+  "format_version": 1,
+  "id": "example:copper_age",
+  "version": "0.1.0",
+  "namespace": "example",
+  "provides": [],
+  "requires": []
+}

@@ -13,7 +13,7 @@ tags:
 # 91 — Phase 7 Modding Plan
 
 > [!abstract] What this note is
-> Phase 7 — Modding and resource packs — is **partial**. The content package, library, registry, and loader foundations exist; merge/conflict application, the validator CLI, the example mod, resource packs, the mod-manager UI, and the script sandbox do not. This note is the dependency order for closing that gap. It does not replace [[06 - Modding and Resource Packs]], [[08 - Roadmap]] §3, or the ADRs in [[10 - Decisions]].
+> Phase 7 — Modding and resource packs — is **partial**. The content package, library, registry, and loader foundations exist; merge/conflict application, the validator CLI, the full example mod, resource packs, the mod-manager UI, and the script sandbox do not. This note is the dependency order for closing that gap. It does not replace [[06 - Modding and Resource Packs]], [[08 - Roadmap]] §3, or the ADRs in [[10 - Decisions]].
 
 Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Questions]], [[10 - Decisions]], [[87 - Save Schema Freeze]], [[89 - Phase 6 Exit Summary]].
 
@@ -56,6 +56,9 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 | 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | A pack replaces a texture/UI asset without changing gameplay or the world checksum; missing pack yields a readable placeholder |
 | 5 | Mod-manager UI | 1, 4 | Godot smoke + a11y | Pack list with enable/order, readable error per pack, no `!key!` fallback, screen-reader names |
 | 6 | Script sandbox implementation | Q-033 accepted (proposed D-044) | Unit + fault corpus | Untrusted script runs under a fuel budget with no filesystem/network; deterministic host calls; mismatched script hash rejected |
+
+> [!note] Slice 2 fixture
+> [[06 - Modding and Resource Packs#Copper Age demo pack|The Copper Age demo pack]] (`content/mods/copper-age/`) is the first slice-2 fixture. It covers the material, room, and prop kinds the v1 schemas validate today. Recipe, building, and tech-node kinds are still unsupported, so slice 2's exit evidence remains open.
 
 ### Slice notes
 
