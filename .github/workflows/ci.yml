@@ -38,6 +38,33 @@ jobs:
   # Windows stays a separate job (not a matrix leg) so the existing required
   # check name "Rust" is unchanged and the Windows leg can be skipped or
   # debugged without renaming the Linux gate.
+  content:
+    name: Content validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check pack manifests and load order
+        run: |
+          set -euo pipefail
+          cargo run -q -p townsmith-content -- check content/mods | tee "$RUNNER_TEMP/content-check.txt"
+          grep -q '^CONTENT_CHECK status=ok' "$RUNNER_TEMP/content-check.txt"
+          cargo run -q -p townsmith-content -- list content/mods
+      - name: Validate content schemas
+        run: |
+          set -euo pipefail
+          python3 scripts/check_content_schema.py
+          python3 scripts/check_content_schema.py --self-test
+      - name: Content loader benchmark smoke
+        run: |
+          set -euo pipefail
+          cargo run -q --release -p townsmith-bench --bin content_loader -- --smoke | tee "$RUNNER_TEMP/content-loader.txt"
+          grep -q 'packs=50' "$RUNNER_TEMP/content-loader.txt"
+          grep -q 'status=ok' "$RUNNER_TEMP/content-loader.txt"
+      - name: Content CLI tests
+        run: cargo test -q -p townsmith-content
+
   windows:
     name: Rust (Windows)
     runs-on: windows-latest
