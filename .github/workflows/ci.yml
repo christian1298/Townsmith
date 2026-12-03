@@ -219,3 +219,95 @@ jobs:
           name: godot-smoke-log
           path: ${{ runner.temp }}/godot-smoke.log
           if-no-files-found: warn
+
+  # Auth/TLS/rollback client smokes run in their own job so a wedged loopback
+  # server or TLS handshake cannot eat the base Godot job's budget or hide its
+  # result. Each script starts (and stops) its own loopback server; the
+  # extension build, Godot install, and runtime libraries match godot-smoke.
+  godot-network-smokes:
+    name: Godot network smokes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2t64 libpulse0 libx11-6 libxcursor1 libxinerama1 \
+            libxrandr2 libxi6 libgl1 libfontconfig1 libfreetype6 libdbus-1-3 \
+            unzip
+      - name: Install Godot 4.7.2
+        run: |
+          GODOT_VERSION="4.7.2"
+          GODOT_ZIP="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          mkdir -p "$RUNNER_TEMP/godot"
+          curl -fsSL -o "$RUNNER_TEMP/$GODOT_ZIP" "$BASE/$GODOT_ZIP"
+          curl -fsSL -o "$RUNNER_TEMP/SHA512-SUMS.txt" "$BASE/SHA512-SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep -E "[ *]${GODOT_ZIP}$" SHA512-SUMS.txt | sha512sum -c -)
+          unzip -q "$RUNNER_TEMP/$GODOT_ZIP" -d "$RUNNER_TEMP/godot"
+          chmod +x "$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Verify Godot
+        run: '"$GODOT" --version'
+      - name: Build GDExtension library
+        # build_godot_ext.sh is the documented build-and-copy path; the
+        # explicit cargo build keeps the compile step named in the log.
+        run: |
+          cargo build -p godot_ext
+          bash ./scripts/build_godot_ext.sh
+      - name: Import Godot project
+        # The first headless import can abort in a clean worktree while it
+        # creates the project cache; retry once, as smoke_godot.sh does.
+        run: |
+          if ! "$GODOT" --headless --path godot --import; then
+            "$GODOT" --headless --path godot --import
+          fi
+      - name: Build server
+        # Every smoke below starts its own loopback server binary.
+        run: cargo build -p townsmith-server
+      - name: Auth client smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_mp_auth_client.sh 2>&1 | tee -a "$RUNNER_TEMP/network-smoke.log"
+      - name: TLS client smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_mp_tls_client.sh 2>&1 | tee -a "$RUNNER_TEMP/network-smoke.log"
+      - name: TLS world client smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_mp_world_tls.sh 2>&1 | tee -a "$RUNNER_TEMP/network-smoke.log"
+      - name: Auth over TLS client smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_mp_auth_tls.sh 2>&1 | tee -a "$RUNNER_TEMP/network-smoke.log"
+      - name: Voxel editor smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_voxel_editor.sh 2>&1 | tee -a "$RUNNER_TEMP/network-smoke.log"
+      - name: Rollback smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_rollback.sh 2>&1 | tee -a "$RUNNER_TEMP/network-smoke.log"
+      - name: Upload network smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-network-smoke-log
+          path: ${{ runner.temp }}/network-smoke.log
+          if-no-files-found: warn
