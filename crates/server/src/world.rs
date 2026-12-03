@@ -149,6 +149,10 @@ pub const MAX_BLUEPRINT_LOCK_LEASE_TICKS: u64 = 3_600;
 pub const AUDIT_ACCEPTED: &str = "ok";
 /// Audit code for an accepted authenticated logout (D-041).
 pub const AUDIT_LOGOUT: &str = "auth.logout";
+/// Audit tag recorded for an accepted authenticated join (D-041).
+pub const AUDIT_JOIN_TAG: &str = "auth_join";
+/// Audit code for an accepted authenticated join (D-041).
+pub const AUDIT_JOIN: &str = "auth.joined";
 /// Audit tag recorded on the issuing Admin's ring for a targeted kick (D-041).
 pub const AUDIT_KICK_TAG: &str = "auth_kick";
 /// Audit code for an accepted targeted kick (D-041).
@@ -164,6 +168,7 @@ pub fn audit_code_accepted(code: &'static str) -> bool {
         || code == AUDIT_UNLOCK_FORCED
         || code == AUDIT_LOGOUT
         || code == AUDIT_KICK
+        || code == AUDIT_JOIN
 }
 
 /// Sustained command rate, in credits per authoritative second.
@@ -2363,6 +2368,7 @@ impl ServerWorld {
                 self.resume_window = None;
                 self.last_seen_tick = self.tick;
                 self.refresh_checksum();
+                self.record_audit(AUDIT_JOIN_TAG, AUDIT_JOIN);
                 accepted(ServerMessage::AuthJoined {
                     account_id: record.account_id.to_string(),
                     player_id: player_id.get(),
@@ -5910,6 +5916,20 @@ mod tests {
         }
         assert_eq!(world.role, ClientRole::Admin);
         assert!(world.hello);
+        match world.apply(&ClientCommand::AuditLog {
+            limit: Some(8),
+            tag: Some(AUDIT_JOIN_TAG.to_string()),
+            accepted: None,
+            role: None,
+        }) {
+            ServerMessage::AuditLog { entries, .. } => {
+                assert!(
+                    entries.iter().any(|entry| entry.code == AUDIT_JOIN),
+                    "expected auth.joined audit entry, got {entries:?}"
+                );
+            }
+            other => panic!("expected audit_log, got {other:?}"),
+        }
 
         let mut world = ServerWorld::new(SEED);
         world.enable_auth(

@@ -329,7 +329,7 @@ Each account file record may carry an optional lowercase `role` of `viewer`, `ma
 
 ### Account verification and join (2026-12-02)
 
-With an account store enabled, `auth_join { account, credential }` verifies Argon2id with uniform `auth.invalid` for unknown accounts and bad passwords, maps the operator role to the client role, resolves or registers the stable player id from the display name, and issues a 24 h token. The reply is `auth_joined { account_id, player_id, session_token, expires_at }`; the client never supplies a role or player id. Without an account store the command remains `auth.required`. Rejections leave hello/player/role/online and the checksum untouched. Hello gating and resume rotation remain the next slice.
+With an account store enabled, `auth_join { account, credential }` verifies Argon2id with uniform `auth.invalid` for unknown accounts and bad passwords, maps the operator role to the client role, resolves or registers the stable player id from the display name, and issues a 24 h token. The reply is `auth_joined { account_id, player_id, session_token, expires_at }`; the client never supplies a role or player id. Without an account store the command remains `auth.required`. Rejections leave hello/player/role/online and the checksum untouched. An accepted join records an `auth_join` audit entry with code `auth.joined` on the session ring, so `audit_log { tag: "auth_join" }` shows successful joins; a failed join has no session audit ring. Ban rejections are operator-file state and are not audited on a client ring.
 
 
 ### Hello gating and token resume (2026-12-02)
