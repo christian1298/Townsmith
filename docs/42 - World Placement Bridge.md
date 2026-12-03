@@ -2,7 +2,7 @@
 title: World Placement Bridge
 project: Townsmith
 status: active
-updated: 2026-11-27
+updated: 2026-12-03
 tags:
   - townsmith
   - phase-2
@@ -435,7 +435,7 @@ The scene is intentionally outside the editor: it tests the open-world path, not
 
 - The **bridge** world save keeps the legacy **absolute `blueprint_path`** and adds an optional content-addressed `blueprint_ref` (`tsbp:blake3:<64hex>`) when saved with a library. Portability is opt-in: `world_save_with_library` copies the packages into a sidecar library and stamps the references; `world_load_with_library` resolves a present reference first (no fallback to the recorded path when it resolves), while a legacy record uses the recorded path, then the library by hash. A world loaded that way renders and selects from `resolved_blueprint_path`, so the world scene no longer needs the original package files until the next plain load. The library root is never saved and is not discovered automatically; a plain `world_load` uses the recorded path, while reference resolution requires `world_load_with_library`. The server uses the same content address in its own placement record (§2.1).
 - Placement creates a phased construction site; the v0 state machine and visuals are in [[45 - Construction Sites]].
-- **Content identity (D-034/D-035):** a pack-bound save is an envelope only. The bridge does not record content definitions, resolve missing IDs, download/install packs, migrate pack versions, or carry the identity into `ServerSave`. It can inspect a missing or mismatched pack read-only (D-035), but that mode keeps IDs opaque and refuses saves. The checksums detect accidental mismatch; they are not signatures.
+- **Content identity (D-034/D-035):** a pack-bound save is an envelope only. The bridge does not record content definitions, resolve missing IDs, download/install packs, migrate pack versions, or carry the identity into `ServerSave`. It can inspect a missing or mismatched pack read-only (D-035, accepted 2026-12-03), but that mode keeps IDs opaque and refuses saves. The checksums detect accidental mismatch; they are not signatures.
 - Terrain edits use the 2B delta fields in the same JSON; see [[43 - Terrain Edits]].
 - `world_load` re-verifies package hashes and metadata (id, name, bounds, capacity, jobs, structure) but does not re-run slope/water sampling. Terrain edits can invalidate an old site; the gameplay layer will revalidate before construction.
 - No collision, road access, utility access, or lot ownership yet.
