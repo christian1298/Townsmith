@@ -314,6 +314,18 @@ See [[10 - Decisions]] D-034 and [[12 - Technical Architecture]] §7; bridge det
 
 Merge/conflict application, script sandboxing, resource-pack loading, the mod-manager UI, version ranges, and download/Workshop integration remain out of scope for this slice. 26 module tests cover chains, diamonds, cycles, duplicate ids/namespaces, discovery order, malformed manifests, and every error code.
 
+
+### Validator CLI (2026-12-03)
+
+`townsmith-content` is a standalone binary over `core_city::content_loader`; it never touches a world, a save, or Godot.
+
+```bash
+cargo run -p townsmith-content -- check content/mods
+cargo run -p townsmith-content -- list content/mods --json
+```
+
+`check` discovers packs, resolves the load order, and prints `CONTENT_CHECK status=ok packs=N order=id,id` (or `CONTENT_CHECK status=error code=content.* message=...` with exit code 2). `list` prints one `CONTENT_PACK id=... version=... namespace=... requires=... provides=...` line per pack in load order, then `CONTENT_LIST status=ok packs=N`. Both accept `--json` and emit a single object with `status`, `packs`, `order`, and, for `list`, `records`; errors emit `status: "error"`, `code`, and `message`. Invalid invocations print `CONTENT_CLI status=error code=usage` to stderr and exit 2. Five integration tests cover valid order/list, JSON, missing dependency, duplicate namespace, and usage errors.
+
 ## 6. Resource packs
 
 Resource packs change **presentation**, not simulation.

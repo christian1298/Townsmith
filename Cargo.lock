@@ -1005,6 +1005,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "townsmith-content"
+version = "0.1.0"
+dependencies = [
+ "core_city",
+ "serde_json",
+]
+
+[[package]]
 name = "townsmith-server"
 version = "0.1.0"
 dependencies = [
