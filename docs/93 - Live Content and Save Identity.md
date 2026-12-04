@@ -137,3 +137,13 @@ townsmith-server --listen 47015 --save world.json \
 - This slice does not yet resolve live definitions inside placement or simulation; it establishes the flag, the checksum, and the save identity boundary. The base layer is empty here because the built-in content is not expressed as documents yet.
 
 Three CLI tests cover the marker and checksum, an unknown pack, and `--live-pack` without `--content-packs`; one unit test covers the four identity comparisons.
+
+
+## Live content in the authoritative world (2026-12-04)
+
+The world can hold the resolved live pack as process-only state (`runtime_content`), installed by the listener after startup. The field is never saved and is excluded from `checksum`.
+
+- `content_definition { kind, id }` is a read-only Viewer command for `materials | props | rooms | recipes | buildings | tech`. It returns `{ kind, id, found, source, name }`, where `source` is `"live"` when the live pack defines the id and `name` is the definition's localization key. An unknown kind is rejected with `content.definition_kind`; the transport-only session rejects the command with `content.definition_unavailable`.
+- The read never advances the tick, mutates a store, or changes the checksum.
+- Blueprint dependency resolution accepts the live pack's manifest id as a `mod` provider in addition to the active content registry, and the live pack id is appended to the active id set for package validation. A package that requires an unknown mod still fails closed with `blueprint.missing_dependency`.
+- Simulation and placement do **not** yet consult live material/prop/room/building definitions for costs, footprints, or production; only the read command and dependency provider use the runtime content.
