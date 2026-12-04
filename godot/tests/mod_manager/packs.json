@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "order": ["copper:age", "example:copper_age"],
+  "packs": [
+    {
+      "id": "copper:age",
+      "version": "0.1.0",
+      "namespace": "copper",
+      "requires": [],
+      "provides": ["copper:demo"],
+      "path": "content/mods/copper-age"
+    },
+    {
+      "id": "example:copper_age",
+      "version": "0.1.0",
+      "namespace": "example",
+      "requires": ["copper:age"],
+      "provides": [],
+      "path": "content/mods/example"
+    }
+  ],
+  "errors": []
+}
