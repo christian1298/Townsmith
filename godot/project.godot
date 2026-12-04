@@ -6,6 +6,10 @@ config/name="Townsmith Phase 0"
 run/main_scene="res://main_menu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
+[autoload]
+
+AppState="*res://app_state.gd"
+
 [display]
 
 window/size/viewport_width=1920
