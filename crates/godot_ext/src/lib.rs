@@ -28,6 +28,9 @@ use core_blueprint::{
     BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, DependencyReason,
     LibraryInsert, LibrarySummary, PropRecord, RoomRecord,
 };
+use core_city::content_loader::{
+    discover_packs, resolve_load_order, ContentPack as LoaderPack, LoadError,
+};
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::{
     advise, compose_tax_multiplier, diff_selection, evaluate_tutorial, first_construction_payment,
@@ -887,6 +890,94 @@ fn content_load_dictionary(
     result
 }
 
+/// One pack record in the read-only bridge pack list.
+#[derive(serde::Serialize)]
+struct ContentPackListEntry {
+    id: String,
+    version: String,
+    namespace: String,
+    requires: Vec<String>,
+    provides: Vec<String>,
+    path: String,
+}
+
+/// Success payload for `content_packs_json`.
+#[derive(serde::Serialize)]
+struct ContentPackList {
+    status: &'static str,
+    format_version: u32,
+    order: Vec<String>,
+    packs: Vec<ContentPackListEntry>,
+    errors: Vec<String>,
+}
+
+/// Failure payload for `content_packs_json`.
+#[derive(serde::Serialize)]
+struct ContentPackListError {
+    status: &'static str,
+    code: &'static str,
+    message: String,
+}
+
+fn content_pack_list_json<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|error| {
+        serde_json::json!({
+            "status": "error",
+            "code": "content.serialize",
+            "message": error.to_string(),
+        })
+        .to_string()
+    })
+}
+
+/// Discover packs under `dir` and report them in resolved load order.
+///
+/// This is read-only: it never merges content, never loads content documents,
+/// and never touches the live registry. `path` keeps the discovered path
+/// string, so a relative input stays relative and an absolute input stays
+/// absolute.
+fn content_packs_json_for_dir(dir: &str) -> String {
+    let discovered = match discover_packs(Path::new(dir)) {
+        Ok(packs) => packs,
+        Err(error) => return content_pack_list_error_json(&error),
+    };
+    let order = match resolve_load_order(&discovered) {
+        Ok(order) => order,
+        Err(error) => return content_pack_list_error_json(&error),
+    };
+    let by_id: BTreeMap<&str, &LoaderPack> = discovered
+        .iter()
+        .map(|pack| (pack.id.as_str(), pack))
+        .collect();
+    let packs: Vec<ContentPackListEntry> = order
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .map(|pack| ContentPackListEntry {
+            id: pack.id.clone(),
+            version: pack.version.clone(),
+            namespace: pack.namespace.clone(),
+            requires: pack.requires.clone(),
+            provides: pack.provides.clone(),
+            path: pack.path.to_string_lossy().into_owned(),
+        })
+        .collect();
+    content_pack_list_json(&ContentPackList {
+        status: "ok",
+        format_version: 1,
+        order,
+        packs,
+        errors: Vec::new(),
+    })
+}
+
+fn content_pack_list_error_json(error: &LoadError) -> String {
+    content_pack_list_json(&ContentPackListError {
+        status: "error",
+        code: error.code(),
+        message: error.to_string(),
+    })
+}
+
 /// Bridge-only content hash → package path map from the last portable load.
 ///
 /// The map is populated only when `world_load_with_library` had to use a
@@ -1082,6 +1173,34 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .clear()
             .is_ok()
+    }
+
+    /// Read-only pack list for the Godot mod manager.
+    ///
+    /// `dir` is a local mods root. The bridge only calls the core loader's
+    /// `discover_packs` and `resolve_load_order`; it does not read content
+    /// documents, merge packs, load, or activate anything. The live registry,
+    /// world identity, placements, and saves are untouched.
+    ///
+    /// On success, returns one JSON object:
+    ///
+    /// ```json
+    /// {"status":"ok","format_version":1,"order":["copper:age"],
+    ///  "packs":[{"id":"copper:age","version":"0.1.0","namespace":"copper",
+    ///            "requires":[],"provides":["copper:demo"],
+    ///            "path":"content/mods/copper-age"}],
+    ///  "errors":[]}
+    /// ```
+    ///
+    /// Packs are listed in resolved load order. `path` is the path string as
+    /// discovered: a relative input stays relative, an absolute input stays
+    /// absolute. On failure, returns
+    /// `{"status":"error","code":"content.*","message":"..."}` using the
+    /// loader's stable code; a missing or blank directory is
+    /// `content.directory_missing`.
+    #[func]
+    fn content_packs_json(&self, dir: String) -> String {
+        content_packs_json_for_dir(&dir)
     }
 
     /// Read-only report of one D-042 content-registry manifest file.
@@ -19741,5 +19860,105 @@ mod tests {
         let snapshot = players_snapshot(&registry);
         assert_eq!(snapshot.count, 1);
         assert_eq!(snapshot.players[0].name, label);
+    }
+
+    fn content_pack_fixture_dir(label: &str) -> PathBuf {
+        static NEXT_PACK_DIR: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT_PACK_DIR.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "townsmith-bridge-packs-{}-{unique}-{label}",
+            std::process::id()
+        ))
+    }
+
+    fn parse_content_pack_json(json: &str) -> serde_json::Value {
+        serde_json::from_str(json).expect("content pack list is valid JSON")
+    }
+
+    fn real_content_mods_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods")
+    }
+
+    #[test]
+    fn content_packs_json_lists_real_mods_in_load_order() {
+        let dir = real_content_mods_dir();
+        let json = TownsmithCore::default().content_packs_json(dir.to_string_lossy().into_owned());
+        let value = parse_content_pack_json(&json);
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["format_version"], 1);
+        assert_eq!(
+            value["order"],
+            serde_json::json!(["copper:age", "example:copper_age"])
+        );
+        assert_eq!(value["errors"], serde_json::json!([]));
+        let packs = value["packs"].as_array().expect("packs array");
+        assert_eq!(packs.len(), 2);
+        assert_eq!(packs[0]["id"], "copper:age");
+        assert_eq!(packs[0]["version"], "0.1.0");
+        assert_eq!(packs[0]["namespace"], "copper");
+        assert_eq!(packs[0]["requires"], serde_json::json!([]));
+        assert_eq!(
+            packs[0]["provides"],
+            serde_json::json!(["copper:demo", "copper:metals"])
+        );
+        assert_eq!(
+            packs[0]["path"],
+            dir.join("copper-age").to_string_lossy().into_owned()
+        );
+        assert_eq!(packs[1]["id"], "example:copper_age");
+        assert_eq!(packs[1]["version"], "0.1.0");
+        assert_eq!(packs[1]["namespace"], "example");
+        assert_eq!(packs[1]["requires"], serde_json::json!([]));
+        assert_eq!(packs[1]["provides"], serde_json::json!([]));
+        assert_eq!(
+            packs[1]["path"],
+            dir.join("example").to_string_lossy().into_owned()
+        );
+    }
+
+    #[test]
+    fn content_packs_json_reports_a_missing_directory() {
+        let dir = content_pack_fixture_dir("missing");
+        let _ = std::fs::remove_dir_all(&dir);
+        let json = TownsmithCore::default().content_packs_json(dir.to_string_lossy().into_owned());
+        let value = parse_content_pack_json(&json);
+        assert_eq!(value["status"], "error");
+        assert_eq!(value["code"], "content.directory_missing");
+        assert!(value["message"]
+            .as_str()
+            .expect("message")
+            .contains("does not exist"));
+        assert!(value.get("packs").is_none());
+    }
+
+    #[test]
+    fn content_packs_json_reports_an_invalid_manifest() {
+        let root = content_pack_fixture_dir("malformed");
+        let pack = root.join("broken");
+        std::fs::create_dir_all(&pack).expect("fixture pack");
+        std::fs::write(pack.join("mod.json"), "{ not json").expect("fixture manifest");
+        let json = TownsmithCore::default().content_packs_json(root.to_string_lossy().into_owned());
+        let value = parse_content_pack_json(&json);
+        assert_eq!(value["status"], "error");
+        assert_eq!(value["code"], "content.invalid_manifest");
+        assert!(value["message"]
+            .as_str()
+            .expect("message")
+            .contains("malformed JSON"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn content_packs_json_is_deterministic() {
+        let dir = real_content_mods_dir();
+        let raw = dir.to_string_lossy().into_owned();
+        let core = TownsmithCore::default();
+        let first = core.content_packs_json(raw.clone());
+        let second = core.content_packs_json(raw);
+        assert_eq!(first, second);
+        assert_eq!(
+            first,
+            TownsmithCore::default().content_packs_json(dir.to_string_lossy().into_owned())
+        );
     }
 }
