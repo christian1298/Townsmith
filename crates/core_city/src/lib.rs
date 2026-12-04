@@ -33,6 +33,7 @@
 
 pub mod advisor;
 pub mod construction;
+pub mod content_docs;
 pub mod content_loader;
 pub mod content_merge;
 pub mod content_registry;
@@ -84,6 +85,10 @@ pub use construction::{
     CAMPAIGN_MAX_SECONDS_PER_GAME_DAY, CAMPAIGN_MIN_BUILD_DAYS, CAMPAIGN_MIN_SECONDS_PER_GAME_DAY,
     CAMPAIGN_SIZE_EXPONENT, CONSTRUCTION_FORMAT_VERSION, MAX_SITES as MAX_CONSTRUCTION_SITES,
     MAX_SITE_COST, MAX_TICK_SECONDS,
+};
+pub use content_docs::{
+    ContentDocuments, DocumentEntry, DocumentError, DocumentKind, MaterialsDocument, PropsDocument,
+    RoomsDocument, CONTENT_DOC_FORMAT_VERSION, MAX_CONTENT_DOC_BYTES, MAX_CONTENT_DOC_ENTRIES,
 };
 pub use content_merge::{merge_packs, ContentConflict, MergeError, MergedContent};
 pub use content_registry::{
