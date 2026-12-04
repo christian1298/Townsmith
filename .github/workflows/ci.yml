@@ -51,6 +51,8 @@ jobs:
           cargo run -q -p townsmith-content -- check content/mods | tee "$RUNNER_TEMP/content-check.txt"
           grep -q '^CONTENT_CHECK status=ok' "$RUNNER_TEMP/content-check.txt"
           cargo run -q -p townsmith-content -- list content/mods
+          cargo run -q -p townsmith-content -- validate content/mods | tee "$RUNNER_TEMP/content-validate.txt"
+          grep -q '^CONTENT_VALIDATE status=ok' "$RUNNER_TEMP/content-validate.txt"
       - name: Validate content schemas
         run: |
           set -euo pipefail
