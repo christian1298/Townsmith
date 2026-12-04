@@ -197,6 +197,7 @@ dependencies = [
 name = "core_city"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "core_structure",
  "serde",
  "serde_json",
