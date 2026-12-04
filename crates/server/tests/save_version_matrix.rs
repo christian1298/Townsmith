@@ -12,14 +12,14 @@
 //! - v1 base-only load/save is byte-identical and leaves no `.tmp`/`.bak`;
 //! - an outer v2 with a plausible bridge `content` block fails closed with
 //!   `save.unsupported_version` before any store validator runs;
-//! - an unknown outer v3 fails closed with the stable code/message, does not
+//! - an unknown outer v99 fails closed with the stable code/message, does not
 //!   fall back to `.bak`, and leaves the primary untouched;
 //! - each optional store is exercised absent, valid, and with a malformed
 //!   `format_version`, reporting its own stable `save.invalid_*` code;
 //! - repeated load/save cycles are byte-stable and do not advance ids,
 //!   membership revisions, or checksums;
-//! - a v1 document with an unknown `content` field strips it and re-saves the
-//!   canonical base-only bytes.
+//! - a v1 document that carries a `content` identity is rejected with
+//!   `save.invalid_content_identity` instead of being silently stripped.
 //!
 //! Every fixture uses [`LOOPBACK_SEED`], a process-unique temporary directory,
 //! and no wall-clock reads.
@@ -237,10 +237,9 @@ fn outer_v2_with_content_identity_fails_closed_before_store_validation() {
     let mut value = parse(&baseline);
     value["format_version"] = 2.into();
     value["content"] = serde_json::json!({
-        "format_version": 1,
         "pack_id": "example:copper_age",
-        "pack_checksum": "ad4c645869a411ed",
-        "registry_checksum": "330a538d07805b50",
+        "pack_version": "0.1.0",
+        "documents_checksum": format!("blake3:{}", "a".repeat(64)),
     });
     // Every store carries an unsupported version as well. A reader that
     // validated stores before the outer version would report a store code.
@@ -282,43 +281,42 @@ fn outer_v2_with_content_identity_fails_closed_before_store_validation() {
 }
 
 #[test]
-fn unknown_outer_v3_fails_closed_without_partial_store_or_mutation() {
+fn unknown_outer_v99_fails_closed_without_partial_store_or_mutation() {
     let world = full_world();
     let baseline = world.to_save_json_pretty().expect("baseline json");
 
     let mut value = parse(&baseline);
-    value["format_version"] = 3.into();
+    value["format_version"] = 99.into();
     // A future save may carry a content identity and newer store versions;
     // none of that may be partially applied by a v1 reader.
     value["content"] = serde_json::json!({
-        "format_version": 1,
         "pack_id": "example:copper_age",
-        "pack_checksum": "ad4c645869a411ed",
-        "registry_checksum": "330a538d07805b50",
+        "pack_version": "0.1.0",
+        "documents_checksum": format!("blake3:{}", "a".repeat(64)),
     });
     value["settlements"]["format_version"] = 99.into();
     let future = render(&value);
 
-    let error = ServerWorld::from_save_json(&future).expect_err("outer v3");
+    let error = ServerWorld::from_save_json(&future).expect_err("outer v99");
     assert_eq!(error.code(), codes::UNSUPPORTED_VERSION);
-    assert!(matches!(error, SaveError::UnsupportedVersion(3)));
+    assert!(matches!(error, SaveError::UnsupportedVersion(99)));
     assert!(
         error
             .to_string()
-            .contains("unsupported server save format version 3"),
+            .contains("unsupported server save format version 99"),
         "{error}"
     );
 
     // A structurally valid v1 backup must not be used: a future save fails
     // closed rather than silently downgrading to stale data.
-    let dir = TempDir::new("v3");
+    let dir = TempDir::new("v99");
     let path = dir.join("world.json");
-    fs::write(&path, &future).expect("write v3 primary");
+    fs::write(&path, &future).expect("write v99 primary");
     fs::write(backup_path(&path), &baseline).expect("write v1 backup");
 
-    let error = ServerWorld::load_from(&path).expect_err("v3 file");
+    let error = ServerWorld::load_from(&path).expect_err("v99 file");
     assert_eq!(error.code(), codes::UNSUPPORTED_VERSION);
-    assert!(matches!(error, SaveError::UnsupportedVersion(3)));
+    assert!(matches!(error, SaveError::UnsupportedVersion(99)));
     assert_eq!(fs::read_to_string(&path).expect("primary"), future);
     assert_eq!(
         fs::read_to_string(backup_path(&path)).expect("backup"),
@@ -440,31 +438,27 @@ fn repeated_load_save_cycles_are_byte_stable_and_do_not_drift() {
 }
 
 #[test]
-fn v1_with_an_unknown_content_field_is_stripped_and_resaves_canonical_bytes() {
+fn v1_with_a_content_identity_is_rejected_as_invalid_identity() {
     let world = played_world();
     let canonical = world.to_save_json_pretty().expect("canonical json");
 
     let mut value = parse(&canonical);
     value["content"] = serde_json::json!({
-        "format_version": 1,
         "pack_id": "example:copper_age",
-        "pack_checksum": "ad4c645869a411ed",
-        "registry_checksum": "330a538d07805b50",
+        "pack_version": "0.1.0",
+        "documents_checksum": format!("blake3:{}", "a".repeat(64)),
     });
-    value["future_layer"] = serde_json::json!({ "format_version": 99, "records": [1, 2, 3] });
 
-    // On a v1 server save `content` is an unknown field, not an identity:
-    // it is ignored on load and stripped on re-save.
-    let loaded = ServerWorld::from_save_json(&render(&value)).expect("v1 unknown content");
-    assert_eq!(loaded.checksum(), world.checksum());
-    let resaved = loaded.to_save_json_pretty().expect("re-save");
+    // v1 is base-only: a content identity is a shape error, not an unknown
+    // field to strip.
+    let error = ServerWorld::from_save_json(&render(&value)).expect_err("v1 content");
+    assert_eq!(error.code(), codes::INVALID_CONTENT_IDENTITY);
+    assert!(error.to_string().contains("format_version 3"), "{error}");
     assert_eq!(
-        resaved, canonical,
-        "base-only v1 must keep its canonical bytes"
+        world.to_save_json_pretty().expect("unchanged"),
+        canonical,
+        "rejected load must not mutate the world"
     );
-    assert!(!resaved.contains("\"content\""), "content survived");
-    assert!(!resaved.contains("future_layer"), "unknown field survived");
-    assert_eq!(parse(&resaved)["format_version"], 1);
 }
 
 #[test]
