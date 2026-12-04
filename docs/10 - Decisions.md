@@ -62,6 +62,7 @@ tags:
 | D-042 | Server content registry modes: mods, resource packs, kinds, and checksums | Accepted | 2026-11-30 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[28 - Blueprint Package]], [[42 - World Placement Bridge]], [[78 - Code Audit Findings]], [[84 - Content Registry Modes]] |
 | D-043 | Freeze the Phase 6 server save schema | Accepted | 2026-12-02 | [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], [[87 - Save Schema Freeze]] |
 | D-044 | WASM is the only untrusted behavior sandbox in v1 | Proposed | 2026-12-03 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
+| D-045 | One opt-in live content pack per server world, saved as outer v3 | Accepted | 2026-12-04 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 
 ---
 
@@ -100,6 +101,10 @@ Minecraft uses 1 m blocks. That is too coarse for detailed interiors, furniture,
 - **1 m voxels:** cheaper, but too coarse for the core fantasy.
 - **25 cm or 50 cm:** a compromise, but loses the clean 1 L unit and still needs LOD.
 - **Signed distance fields / smooth voxels:** wrong aesthetic and harder to author.
+
+### Acceptance note (2026-12-04)
+
+Reviewed against the shipped loader, typed documents, merge, validator, and current save code and **accepted**. v1 is one live pack per world. A live-pack server writes outer save **v3** with `content { pack_id, pack_version, documents_checksum }`; base-only saves stay outer v1 and byte-identical; outer v2 remains the bridge envelope and the server still rejects it. Load fails closed with `save.content_identity_missing`, `save.content_missing`, or `save.content_mismatch`; multi-pack live merge is rejected. Q-130 remains open for adoption/switching/dropping and does not block v1. Implementation order: core runtime resolution, server `--live-pack`, v3 envelope, load matrix, bridge mirror, mod-manager selection.
 
 ### Review trigger
 
@@ -2541,7 +2546,7 @@ Accept before the first `script` entry is allowed in a pack, before `core_script
 
 ## D-045 — One live content pack per server world, with a saved identity
 
-**Status:** Proposed · **Date:** 2026-12-04 · **Affects:** [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[09 - Open Questions]]
+**Status:** Accepted · **Date:** 2026-12-04 · **Affects:** [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[09 - Open Questions]]
 
 ### Context
 
