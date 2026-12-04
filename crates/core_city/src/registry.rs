@@ -850,7 +850,7 @@ fn validate_non_negative(
 }
 
 /// Whether `id` matches `^[a-z0-9_]+:[a-z0-9_./-]+$`.
-fn is_valid_id(id: &str) -> bool {
+pub(crate) fn is_valid_id(id: &str) -> bool {
     let Some((namespace, path)) = id.split_once(':') else {
         return false;
     };

@@ -87,10 +87,17 @@ pub use construction::{
     MAX_SITE_COST, MAX_TICK_SECONDS,
 };
 pub use content_docs::{
-    ContentDocuments, DocumentEntry, DocumentError, DocumentKind, MaterialsDocument, PropsDocument,
-    RoomsDocument, CONTENT_DOC_FORMAT_VERSION, MAX_CONTENT_DOC_BYTES, MAX_CONTENT_DOC_ENTRIES,
+    BuildingDef, BuildingsDocument, ContentDocuments, DocumentEntry, DocumentError, DocumentKind,
+    MaterialQuantity, MaterialsDocument, PropsDocument, RecipeDef, RecipesDocument, RoomsDocument,
+    TechDef, TechDocument, BUILDINGS_FILE_NAME, CONTENT_DOC_FORMAT_VERSION, MATERIALS_FILE_NAME,
+    MAX_BUILDING_FOOTPRINT, MAX_BUILDING_STORIES, MAX_CONTENT_DOC_BYTES, MAX_CONTENT_DOC_ENTRIES,
+    MAX_QUANTITY, MAX_RECIPE_SECONDS, PROPS_FILE_NAME, RECIPES_FILE_NAME, ROOMS_FILE_NAME,
+    TECH_FILE_NAME,
 };
-pub use content_merge::{merge_packs, ContentConflict, MergeError, MergedContent};
+pub use content_merge::{
+    merge_content_documents, merge_packs, ContentConflict, MergeError, MergedContent,
+    MergedDocuments,
+};
 pub use content_registry::{
     is_canonical_content_checksum, is_valid_content_id, parse_content_registry_manifest,
     ContentRegistryEntry, ContentRegistryError, ContentRegistryKind, ContentRegistryManifest,

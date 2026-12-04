@@ -45,7 +45,23 @@ Every document is:
 }
 ```
 
-The element schemas are the existing registry definitions, not copies: `content_docs` calls the same `validate_material` / `validate_prop` / `validate_room` code, so ID grammar, numeric ranges, tag rules, and required fields stay identical to [[84 - Content Registry Modes]].
+### Recipe, building, and tech documents
+
+| File | Collection key | Entry |
+|---|---|---|
+| `recipes.json` | `recipes` | `{id, name_key, inputs, outputs, seconds}` |
+| `buildings.json` | `buildings` | `{id, name_key, footprint, stories, rooms, materials}` |
+| `tech.json` | `tech` | `{id, name_key, cost, requires, unlocks}` |
+
+- `MaterialQuantity` is `{material: <material id>, quantity: 1..=1_000_000}`.
+- Recipes need at least one output; `seconds` is `1..=86_400`.
+- Buildings have `footprint: [width, depth]` each `1..=128`, `stories: 1..=64`, `rooms: [<room id>]`, and bounded material quantities.
+- Tech `cost` is `<= 100_000_000`; `requires` and `unlocks` reject duplicates within the list.
+- `name_key` is non-empty and at most 96 bytes; unknown fields and out-of-range values are `docs.invalid_json`.
+
+`ContentDocuments::validate_references` checks references **inside the supplied document set only** (bundled base content is not consulted): recipe materials, building rooms and materials, tech `unlocks` buildings, tech `requires` techs. Codes are `docs.unknown_material`, `docs.unknown_room`, `docs.unknown_building`, and `docs.unknown_tech`; the first error is deterministic by document kind, entry ID, then field order.
+
+The material, prop, and room element schemas are the existing registry definitions, not copies: `content_docs` calls the same `validate_material` / `validate_prop` / `validate_room` code, so ID grammar, numeric ranges, tag rules, and required fields stay identical to [[84 - Content Registry Modes]].
 
 ## 2. Parsing
 
@@ -88,7 +104,7 @@ The merge is data-structure only. Nothing applies the result to the live registr
 
 `crates/core_city/src/content_docs.rs` covers the real example and Copper Age packs, missing files, partial packs, malformed JSON, unknown fields, negative numbers, non-UTF-8, versions 0 and 2, duplicate IDs, cross-kind IDs, malformed ID forms, the 4 MiB and 4,096-entry bounds, and directory errors.
 
-`crates/core_city/src/content_merge.rs` covers disjoint merges, identical duplicates, conflicting definitions, determinism, document-error propagation, and the real two-pack merge (16 definitions: 6 materials, 6 props, 4 rooms).
+`crates/core_city/src/content_merge.rs` covers disjoint merges, identical duplicates, conflicting definitions (including the new building kind), determinism, document-error propagation, and the real two-pack merge (16 definitions: 6 materials, 6 props, 4 rooms, 0 recipes/buildings/tech).
 
 ## 5. Non-goals
 
