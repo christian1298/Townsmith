@@ -379,6 +379,15 @@ mod tests {
                 DocumentEntry::Room(definition) => {
                     serde_json::json!({"kind": "room", "definition": definition})
                 }
+                DocumentEntry::Recipe(definition) => {
+                    serde_json::json!({"kind": "recipe", "definition": definition})
+                }
+                DocumentEntry::Building(definition) => {
+                    serde_json::json!({"kind": "building", "definition": definition})
+                }
+                DocumentEntry::Tech(definition) => {
+                    serde_json::json!({"kind": "tech", "definition": definition})
+                }
             })
             .collect();
         serde_json::to_string(&values).expect("json")
