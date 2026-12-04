@@ -289,3 +289,5 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[89 - Phase 6 Exit Summary]] | Phase 6 shipped areas, verification pins, external evidence, known gaps | You close or audit Phase 6 |
 | [[90 - Network Jitter Benchmarks]] | Deterministic WAN latency/jitter/loss simulation and results | You tune command timeouts or retries |
 | [[91 - Phase 7 Modding Plan]] | Phase 7 slices, dependencies, exit-criteria evidence, not-v1 list | You plan modding, packs, or the script sandbox |
+| [[92 - Content Documents and Merge]] | Typed content documents, merge rules, validation codes | You add or merge pack content |
+| [[93 - Live Content and Save Identity]] | D-045 (Proposed) live-pack startup, outer v3 save identity, load matrix | You apply a pack to a server world |

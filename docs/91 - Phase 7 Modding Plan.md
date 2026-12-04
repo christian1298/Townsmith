@@ -167,3 +167,7 @@ Merged at `9c85149`. The full gate and measured test total are recorded in [[00 
 Not done, with reasons: mod-manager enable/disable/reorder (needs the bridge feed wired and a server selection contract); live document application (would unfreeze the save schema before migration fixtures); resource overrides in world scenes (preview only); EN/DE mod manager (developer-only surface, reverted); sandbox (D-044 Proposed).
 
 **Later bridge wiring.** `content_packs_json` replaces the JSON file read and keeps the same `format_version`/`order`/`packs`/`errors` contract. Enable/disable and reordering remain out of scope: the server order is the only order a client sees.
+
+## 10. Live content and save identity (proposed, 2026-12-04)
+
+D-045 is **Proposed**. It defines one opt-in live pack per server world, a new outer save version 3 carrying `content { pack_id, pack_version, documents_checksum }`, and a fail-closed load matrix. The implementation contract, matrix, operator flags, and test plan are in [[93 - Live Content and Save Identity]]. Nothing in this section is implemented: the server still runs base content and `--content-packs` remains a non-binding check. Adoption and switching are Q-130.

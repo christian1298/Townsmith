@@ -1,0 +1,112 @@
+---
+title: Live Content and Save Identity
+project: Townsmith
+status: proposed
+updated: 2026-12-04
+tags:
+  - townsmith
+  - modding
+  - content
+  - server
+  - save
+---
+
+# 93 — Live Content and Save Identity
+
+> [!abstract] What this note is
+> The implementation contract behind **D-045 (Proposed)**: how one content pack becomes live in a server world and how that identity travels with the save. It does not accept the ADR, change the current base-only server, or replace [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], or [[91 - Phase 7 Modding Plan]].
+
+## 1. Current state
+
+The server still runs the built-in registry. `--content-packs <dir>` is a **non-binding** startup check: it discovers, orders, merges, and prints `SERVER_CONTENT_PACKS`, but the world never consumes a pack. The core pieces are merged:
+
+- typed documents and reference validation (`content_docs.rs`),
+- deterministic discovery/order (`content_loader.rs`),
+- fail-closed document merge (`content_merge.rs`),
+- `townsmith-content validate`,
+- a bridge pack list (`content_packs_json`),
+- a read-only mod manager and resource-pack preview.
+
+What is missing is the runtime application and the persistence contract.
+
+## 2. Why the save must carry the identity
+
+A world built with a pack contains IDs and placement semantics that the base registry does not define. Loading it without the pack would either drop buildings or reinterpret IDs. The save therefore records the pack identity, and load fails closed instead of guessing. This is the same reasoning as D-034 for the bridge content envelope, but the server cannot reuse outer v2: that version is reserved for the bridge.
+
+## 3. Proposed save shape (outer v3)
+
+```json
+{
+  "format_version": 3,
+  "content": {
+    "pack_id": "copper:age",
+    "pack_version": "0.1.0",
+    "documents_checksum": "blake3:<64 hex>"
+  },
+  "tick": 1234,
+  "...": "unchanged v1 world fields"
+}
+```
+
+Rules:
+
+1. Base-only servers keep writing outer **v1** and remain byte-identical. Outer **v2** stays the bridge envelope and is rejected by the server.
+2. A live-pack server writes **v3** only. The `content` object is required in v3.
+3. `documents_checksum` is BLAKE3 over the merged, canonically ordered document set: `materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`. It is not the world checksum and does not enter it.
+4. Unknown outer versions still fail with `save.unsupported_version`.
+
+## 4. Load matrix
+
+| Save | Server | Result |
+|---|---|---|
+| v1 base-only | base-only | load, byte-identical save |
+| v1 base-only | live pack | `save.content_identity_missing` |
+| v3 pack | same pack id/version/checksum | load |
+| v3 pack | pack id/version/checksum differs | `save.content_mismatch` |
+| v3 pack | base-only | `save.unsupported_version` |
+| v2 | any server | `save.unsupported_version` |
+| future | any server | `save.unsupported_version`, no `.bak` downgrade |
+
+A mismatch never falls back to base and never rotates the backup.
+
+## 5. Runtime resolution
+
+- Lookup order: live pack first, base second. An ID in neither fails with the existing `content.*`/`docs.*` code.
+- Building, recipe, and tech validation runs at startup on the merged documents; a reference failure prevents listen rather than failing per command.
+- Placement, consumption, and production use the resolved building/recipe records; the world checksum algorithm is unchanged.
+- Resource packs remain presentation-only and are not part of the server save identity.
+
+## 6. Operator surface
+
+```bash
+# Check only (today's behavior)
+townsmith-server --content-packs content/mods
+
+# Proposed live mode
+townsmith-server --content-packs content/mods --live-pack copper:age \
+  --listen 47015 --save /srv/townsmith/world.json
+```
+
+Startup prints `SERVER_CONTENT_LIVE pack=<id> version=<v> checksum=<hex> status=ok`. A mismatch at load prints the code and exits without saving.
+
+The bridge mirrors the same opt-in; without it the bridge registry stays base-only.
+
+## 7. Test plan
+
+1. Byte-identical v1 round trip on a base-only server.
+2. v3 round trip with one pack; reopen with the same pack.
+3. Every row of the load matrix, including no `.tmp`/`.bak` residue.
+4. Startup rejection for unknown document references.
+5. Placement of a pack building, save/load, and checksum equality.
+6. Bridge opt-in shows the same pack order and IDs.
+7. Cross-platform canonical document checksum golden.
+
+## 8. Open questions
+
+- **Q-130:** how does an existing world adopt, switch, or drop a live pack without silently reinterpreting IDs?
+- Should a live-pack server refuse to *start* without `--save` (to avoid an unsaved world)? Not decided.
+- Should the bridge refuse pack content when the server is base-only, or warn? Not decided.
+
+## 9. Non-goals
+
+Multi-pack live merge, in-place pack switching, Workshop download, script sandboxing, and client-authoritative content are out of scope for this contract.
