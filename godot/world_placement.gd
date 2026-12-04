@@ -12,6 +12,7 @@ const EditorCamera = preload("res://editor_camera.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
+const CampaignPanel = preload("res://campaign_panel.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 
 const SEED := 2026
@@ -322,6 +323,7 @@ var foundation_material: StandardMaterial3D
 var construction_material: StandardMaterial3D
 
 var hud: Label
+var campaign_panel: PanelContainer
 var status_label: Label
 var modal_label: Label
 var dashboard_panel: PanelContainer
@@ -890,6 +892,16 @@ func _setup_ui() -> void:
 	modal_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
 	modal_label.visible = false
 	box.add_child(modal_label)
+
+	campaign_panel = CampaignPanel.new()
+	campaign_panel.name = "CampaignPanel"
+	campaign_panel.anchor_left = 0.5
+	campaign_panel.anchor_right = 0.5
+	campaign_panel.offset_left = -180.0
+	campaign_panel.offset_right = 180.0
+	campaign_panel.offset_top = 16.0
+	campaign_panel.configure(i18n)
+	layer.add_child(campaign_panel)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -3028,6 +3040,8 @@ func _update_hud() -> void:
 				"total": i18n.format_int(int(tutorial.get("total", 0))),
 				"title": _tutorial_display(str(tutorial.get("current", "")), str(tutorial.get("current_title", "?"))),
 			})
+	if campaign_panel != null:
+		campaign_panel.refresh(tutorial, int(city.get("population", 0)))
 	var economy: Dictionary = core.economy_state()
 	var treasury_text := "—"
 	if bool(economy.get("open", false)):

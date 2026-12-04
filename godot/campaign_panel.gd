@@ -1,0 +1,197 @@
+extends PanelContainer
+
+## First-settlement objective panel (M0.2, docs/94).
+##
+## Presentation only: the checklist is the derived `tutorial_state(seed)` from
+## the Rust core, so a sandbox save and a campaign save share one source of
+## truth. The panel never writes game state; it renders the five tutorial steps
+## and a session finale (population >= 10 after the tutorial completes).
+
+const ContentI18n = preload("res://content_i18n.gd")
+
+const STEPS := ["lumber_camp", "farm", "well", "house", "school"]
+const FOUNDED_POPULATION := 10
+const A11Y_DESCRIPTION_LIMIT := 160
+const PANEL_WIDTH := 360.0
+
+var _i18n
+var _title: Label
+var _rows: Array = []
+var _row_marks: Array = []
+var _footer: Label
+var _population: Label
+var _last_state: Dictionary = {}
+
+func _init() -> void:
+	custom_minimum_size = Vector2(PANEL_WIDTH, 0.0)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.09, 0.12, 0.88)
+	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(6)
+	style.set_content_margin_all(12)
+	add_theme_stylebox_override("panel", style)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	add_child(box)
+
+	_title = Label.new()
+	_title.text = "First Settlement"
+	_title.add_theme_font_size_override("font_size", 18)
+	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	box.add_child(_title)
+
+	for step in STEPS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var mark := Label.new()
+		mark.custom_minimum_size = Vector2(18.0, 0.0)
+		mark.text = "•"
+		row.add_child(mark)
+		var text := Label.new()
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(text)
+		box.add_child(row)
+		_rows.append(text)
+		_row_marks.append(mark)
+
+	_footer = Label.new()
+	_footer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_footer)
+
+	_population = Label.new()
+	_population.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	box.add_child(_population)
+
+	accessibility_name = "First Settlement"
+
+func configure(i18n) -> void:
+	_i18n = i18n
+	_title.text = _t("base.ui.campaign.title", "First Settlement")
+	accessibility_name = _title.text
+	_refresh_labels()
+
+## Render a `core.tutorial_state(seed)` result plus the current population.
+## Returns the derived summary the caller can log or assert on.
+func refresh(tutorial: Dictionary, population: int) -> Dictionary:
+	_title.text = _t("base.ui.campaign.title", "First Settlement")
+	accessibility_name = _title.text
+	var ok := bool(tutorial.get("ok", false))
+	var completed := int(tutorial.get("completed", 0))
+	var total := int(tutorial.get("total", STEPS.size()))
+	var current := str(tutorial.get("current", ""))
+	var complete := bool(tutorial.get("complete", false))
+	var steps: Array = tutorial.get("steps", []) if tutorial.get("steps", []) is Array else []
+	var done_ids := {}
+	for step in steps:
+		if bool(step.get("done", false)):
+			done_ids[str(step.get("id", ""))] = true
+	var current_id := current
+	if current_id == "" and not complete:
+		for step in STEPS:
+			if not done_ids.has(step):
+				current_id = step
+				break
+
+	for index in STEPS.size():
+		var step_id: String = STEPS[index]
+		var done := bool(done_ids.get(step_id, false))
+		var is_current := (not complete) and step_id == current_id
+		var title := _step_title(step_id)
+		_rows[index].text = title
+		_row_marks[index].text = "✓" if done else ("→" if is_current else "•")
+		_rows[index].add_theme_color_override(
+			"font_color",
+			Color(0.6, 0.95, 0.65) if done else (Color(1.0, 0.88, 0.45) if is_current else Color(0.75, 0.8, 0.88))
+		)
+		_rows[index].accessibility_name = ("Done: " if done else ("Next: " if is_current else "Pending: ")) + title
+
+	var founded := complete and population >= FOUNDED_POPULATION
+	if complete:
+		_footer.text = _t("base.ui.campaign.complete", "Settlement founded")
+		_footer.add_theme_color_override("font_color", Color(0.6, 0.95, 0.65))
+	else:
+		var next_title := _step_title(current_id) if current_id != "" else ""
+		_footer.text = _t("base.ui.campaign.next", "Next: {title}", {"title": next_title})
+		_footer.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
+	_population.text = _t("base.ui.campaign.population", "Population {population}", {
+		"population": _i18n.format_int(population) if _i18n != null else str(population),
+	})
+
+	var summary := {
+		"ok": ok,
+		"completed": completed,
+		"total": total,
+		"current": current_id,
+		"complete": complete,
+		"founded": founded,
+		"population": population,
+	}
+	_last_state = summary
+	_update_accessibility(summary)
+	return summary
+
+func last_state() -> Dictionary:
+	return _last_state.duplicate()
+
+func title_text() -> String:
+	return _title.text
+
+func footer_text() -> String:
+	return _footer.text
+
+func population_text() -> String:
+	return _population.text
+
+func row_texts() -> PackedStringArray:
+	var out := PackedStringArray()
+	for row in _rows:
+		out.append(row.text)
+	return out
+
+func row_marks() -> PackedStringArray:
+	var out := PackedStringArray()
+	for mark in _row_marks:
+		out.append(mark.text)
+	return out
+
+func _refresh_labels() -> void:
+	for index in STEPS.size():
+		_rows[index].text = _step_title(STEPS[index])
+	if _i18n != null:
+		_population.text = _t("base.ui.campaign.population", "Population {population}", {"population": "0"})
+
+func _step_title(step_id: String) -> String:
+	var fallback := step_id.replace("_", " ").capitalize()
+	var locale := "en"
+	if _i18n != null:
+		locale = _i18n.locale()
+	return ContentI18n.display("base.content.tutorial.%s" % step_id, locale)
+
+func _update_accessibility(summary: Dictionary) -> void:
+	var complete: bool = bool(summary["complete"])
+	var progress := _t("base.ui.campaign.progress", "{completed}/{total}", {
+		"completed": str(summary["completed"]),
+		"total": str(summary["total"]),
+	})
+	var text := _t("base.ui.campaign.title", "First Settlement") + ": " + progress
+	if complete:
+		text += ". " + _t("base.ui.campaign.complete", "Settlement founded")
+	else:
+		text += ". " + _t("base.ui.campaign.next", "Next: {title}", {"title": _step_title(str(summary["current"]))})
+	text += ". " + _t("base.ui.campaign.population", "Population {population}", {
+		"population": _i18n.format_int(int(summary["population"])) if _i18n != null else str(summary["population"]),
+	})
+	if text.length() > A11Y_DESCRIPTION_LIMIT:
+		text = text.substr(0, A11Y_DESCRIPTION_LIMIT - 1) + "…"
+	accessibility_description = text
+
+func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
+	if _i18n != null:
+		return _i18n.t(key, values)
+	return fallback.format(values)
