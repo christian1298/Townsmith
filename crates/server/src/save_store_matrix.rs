@@ -583,22 +583,25 @@ fn unknown_fields_are_ignored_and_stripped_but_future_versions_fail_closed() {
     let mut future = parse(&baseline);
     future["format_version"] = 2.into();
     future["content"] = serde_json::json!({
-        "pack_id": "base",
-        "pack_checksum": "0123456789abcdef",
-        "registry_checksum": "fedcba9876543210",
-        "content_version": 1,
+        "pack_id": "example:copper_age",
+        "pack_version": "0.1.0",
+        "documents_checksum": format!("blake3:{}", "a".repeat(64)),
     });
     let error = ServerWorld::from_save_json(&render(&future)).expect_err("outer v2");
     assert!(matches!(error, SaveError::UnsupportedVersion(2)));
-    assert!(error.to_string().contains("expected 1"));
+    assert!(error.to_string().contains("expected 1 or 3"));
 
-    // On a v1 document an unknown `content` key is just an unknown field: it
-    // is ignored and stripped, not interpreted as an identity.
+    // A v1 document must not carry an identity: silently stripping it would
+    // drop the pack whose content the world depends on.
     let mut v1_with_content = parse(&baseline);
-    v1_with_content["content"] = serde_json::json!({ "pack_id": "base" });
-    let loaded = ServerWorld::from_save_json(&render(&v1_with_content)).expect("v1 content");
-    assert_eq!(loaded.to_save(), world.to_save());
-    assert_eq!(loaded.to_save_json_pretty().expect("re-save"), baseline);
+    v1_with_content["content"] = serde_json::json!({
+        "pack_id": "example:copper_age",
+        "pack_version": "0.1.0",
+        "documents_checksum": format!("blake3:{}", "a".repeat(64)),
+    });
+    let error = ServerWorld::from_save_json(&render(&v1_with_content)).expect_err("v1 content");
+    assert_eq!(error.code(), codes::INVALID_CONTENT_IDENTITY);
+    assert_eq!(world.to_save_json_pretty().expect("unchanged"), baseline);
 }
 
 #[test]

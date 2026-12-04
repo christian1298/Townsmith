@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use core_city::construction::{ConstructionError, ConstructionStore};
 use core_city::economy::{Economy, EconomyError};
+use core_city::manifest::{is_semver_like, is_valid_mod_id};
 use core_city::placement::{PlacementError, PlacementStore};
 use core_city::player::{PlayerError, PlayerRegistry};
 use core_city::road::{RoadError, RoadStore};
@@ -31,8 +32,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::world::{PlacementEditLog, ServerWorld};
 
-/// Current server save format.
+/// Current server save format for a base-only world.
+///
+/// A world without a live content pack keeps writing outer version 1
+/// byte-identically. A world with a live pack writes
+/// [`SERVER_SAVE_CONTENT_FORMAT_VERSION`] instead (D-045).
 pub const SERVER_SAVE_FORMAT_VERSION: u16 = 1;
+/// Outer server save version used when the world carries a live content
+/// identity (D-045).
+///
+/// Outer version 2 stays the bridge/D-034 envelope and is rejected here.
+pub const SERVER_SAVE_CONTENT_FORMAT_VERSION: u16 = 3;
 /// Version of one persisted placement edit log record.
 pub const PLACEMENT_EDIT_SAVE_VERSION: u16 = 1;
 
@@ -171,10 +181,62 @@ pub mod codes {
     pub const INVALID_PLAYERS: &str = "save.invalid_players";
     /// The settlement store failed validation.
     pub const INVALID_SETTLEMENTS: &str = "save.invalid_settlements";
+    /// The content identity fields are malformed or inconsistent with the
+    /// outer version.
+    pub const INVALID_CONTENT_IDENTITY: &str = "save.invalid_content_identity";
+    /// A live-pack server loaded a save that carries no content identity.
+    pub const CONTENT_IDENTITY_MISSING: &str = "save.content_identity_missing";
+    /// A base-only server loaded a save that requires a live pack.
+    pub const CONTENT_MISSING: &str = "save.content_missing";
+    /// The saved live-pack identity differs from the configured pack.
+    pub const CONTENT_MISMATCH: &str = "save.content_mismatch";
     /// Neither the primary save nor its backup exists.
     pub const NOT_FOUND: &str = "save.not_found";
     /// The primary and its backup are both unusable.
     pub const CORRUPT: &str = "save.corrupt";
+}
+
+/// Saved identity of the single live content pack (D-045, outer v3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentIdentity {
+    /// Namespaced pack id, e.g. `copper:age`.
+    pub pack_id: String,
+    /// Pack version recorded at save time.
+    pub pack_version: String,
+    /// `blake3:<64 lowercase hex>` over the merged, canonically ordered documents.
+    pub documents_checksum: String,
+}
+
+impl ContentIdentity {
+    /// Validate the id, version, and checksum shape.
+    pub fn validate(&self) -> Result<(), SaveError> {
+        if !is_valid_mod_id(&self.pack_id) {
+            return Err(SaveError::InvalidContentIdentity(
+                "pack_id is not a valid namespaced pack id".to_string(),
+            ));
+        }
+        if !is_semver_like(&self.pack_version) {
+            return Err(SaveError::InvalidContentIdentity(
+                "pack_version is not semver-like".to_string(),
+            ));
+        }
+        let Some(hex) = self.documents_checksum.strip_prefix("blake3:") else {
+            return Err(SaveError::InvalidContentIdentity(
+                "documents_checksum must start with blake3:".to_string(),
+            ));
+        };
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err(SaveError::InvalidContentIdentity(
+                "documents_checksum must be 64 lowercase hex characters".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// On-disk server save, format version 1.
@@ -182,10 +244,14 @@ pub mod codes {
 /// The struct is deliberately a plain data record: the economy and road store
 /// keep their own versioned JSON shapes, so this file layer only adds the
 /// session-level fields.
+/// Saved identity of the single live content pack (D-045, outer v3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerSave {
     /// Save format version; currently [`SERVER_SAVE_FORMAT_VERSION`].
     pub format_version: u16,
+    /// Live content identity (D-045). Present only in outer v3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<ContentIdentity>,
     /// World seed.
     pub seed: u64,
     /// Authoritative command/tick counter.
@@ -230,10 +296,53 @@ pub struct ServerSave {
 }
 
 impl ServerSave {
+    /// Saved live content identity, if this is an outer v3 document.
+    #[must_use]
+    pub fn content_identity(&self) -> Option<&ContentIdentity> {
+        self.content.as_ref()
+    }
+
+    /// Check the saved identity against the pack the server expects.
+    ///
+    /// `expected` is `None` on a base-only server. A live-pack server rejects a
+    /// save without an identity, and a base-only server rejects a v3 save,
+    /// because silently dropping pack content would corrupt the world.
+    pub fn validate_content_identity(
+        &self,
+        expected: Option<&ContentIdentity>,
+    ) -> Result<(), SaveError> {
+        match (self.content.as_ref(), expected) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err(SaveError::ContentIdentityMissing),
+            (Some(_), None) => Err(SaveError::ContentMissing),
+            (Some(found), Some(expected)) if found == expected => Ok(()),
+            (Some(found), Some(expected)) => Err(SaveError::ContentMismatch {
+                expected: format!("{}@{}", expected.pack_id, expected.pack_version),
+                found: format!("{}@{}", found.pack_id, found.pack_version),
+            }),
+        }
+    }
+
     /// Validate a decoded save before it is turned back into a world.
     pub fn validate(&self) -> Result<(), SaveError> {
-        if self.format_version != SERVER_SAVE_FORMAT_VERSION {
+        if self.format_version != SERVER_SAVE_FORMAT_VERSION
+            && self.format_version != SERVER_SAVE_CONTENT_FORMAT_VERSION
+        {
             return Err(SaveError::UnsupportedVersion(self.format_version));
+        }
+        match (&self.content, self.format_version) {
+            (Some(identity), version) if version == SERVER_SAVE_CONTENT_FORMAT_VERSION => {
+                identity.validate()?;
+            }
+            (None, version) if version == SERVER_SAVE_CONTENT_FORMAT_VERSION => {
+                return Err(SaveError::ContentIdentityMissing);
+            }
+            (Some(_), _) => {
+                return Err(SaveError::InvalidContentIdentity(
+                    "content identity requires outer format_version 3".to_string(),
+                ));
+            }
+            (None, _) => {}
         }
         if self.roads.seed != self.seed {
             return Err(SaveError::SeedMismatch {
@@ -375,6 +484,14 @@ pub enum SaveError {
     InvalidPlacements(PlacementError),
     /// A persisted placement edit log is malformed.
     InvalidPlacementEdits(String),
+    /// The saved content identity is malformed or inconsistent.
+    InvalidContentIdentity(String),
+    /// A v3 save has no content identity.
+    ContentIdentityMissing,
+    /// The save needs a live pack but the server has none configured.
+    ContentMissing,
+    /// The configured live pack differs from the saved identity.
+    ContentMismatch { expected: String, found: String },
     /// A rollback boundary's content identity differs from the live world.
     RollbackContentMismatch,
     /// A rollback boundary restored to an unexpected checksum.
@@ -410,6 +527,10 @@ impl SaveError {
             Self::InvalidEconomy(_) => codes::INVALID_ECONOMY,
             Self::InvalidPlacements(_) => codes::INVALID_PLACEMENTS,
             Self::InvalidPlacementEdits(_) => codes::INVALID_PLACEMENT_EDITS,
+            Self::InvalidContentIdentity(_) => codes::INVALID_CONTENT_IDENTITY,
+            Self::ContentIdentityMissing => codes::CONTENT_IDENTITY_MISSING,
+            Self::ContentMissing => codes::CONTENT_MISSING,
+            Self::ContentMismatch { .. } => codes::CONTENT_MISMATCH,
             Self::RollbackContentMismatch => codes::JOURNAL_CONTENT_MISMATCH,
             Self::RollbackFailed => codes::JOURNAL_ROLLBACK_FAILED,
             Self::InvalidConstruction(_) => codes::INVALID_CONSTRUCTION,
@@ -432,7 +553,7 @@ impl std::fmt::Display for SaveError {
             Self::InvalidJson(message) => write!(formatter, "invalid save JSON: {message}"),
             Self::UnsupportedVersion(version) => write!(
                 formatter,
-                "unsupported server save format version {version}; expected {SERVER_SAVE_FORMAT_VERSION}"
+                "unsupported server save format version {version}; expected 1 or {SERVER_SAVE_CONTENT_FORMAT_VERSION}"
             ),
             Self::SeedMismatch {
                 field,
@@ -447,6 +568,10 @@ impl std::fmt::Display for SaveError {
             Self::InvalidEconomy(error) => write!(formatter, "invalid saved economy: {error}"),
             Self::InvalidPlacements(error) => write!(formatter, "invalid saved placements: {error}"),
             Self::InvalidPlacementEdits(error) => write!(formatter, "invalid saved placement edits: {error}"),
+            Self::InvalidContentIdentity(reason) => write!(formatter, "invalid saved content identity: {reason}"),
+            Self::ContentIdentityMissing => formatter.write_str("server save v3 has no content identity"),
+            Self::ContentMissing => formatter.write_str("save requires a live content pack but the server has none"),
+            Self::ContentMismatch { expected, found } => write!(formatter, "live content pack {found} does not match saved identity {expected}"),
             Self::RollbackContentMismatch => {
                 formatter.write_str("rollback boundary content identity does not match the live world")
             }
@@ -499,11 +624,30 @@ impl From<serde_json::Error> for SaveError {
 }
 
 impl ServerWorld {
+    /// Saved content identity of the world, if it has a live pack.
+    #[must_use]
+    pub fn content_identity(&self) -> Option<&ContentIdentity> {
+        self.content.as_ref()
+    }
+
+    /// Check this world's identity against the pack the server expects.
+    pub fn validate_content_identity(
+        &self,
+        expected: Option<&ContentIdentity>,
+    ) -> Result<(), SaveError> {
+        self.to_save().validate_content_identity(expected)
+    }
+
     /// Persistable record for the current state.
     #[must_use]
     pub fn to_save(&self) -> ServerSave {
         ServerSave {
-            format_version: SERVER_SAVE_FORMAT_VERSION,
+            format_version: if self.content.is_some() {
+                SERVER_SAVE_CONTENT_FORMAT_VERSION
+            } else {
+                SERVER_SAVE_FORMAT_VERSION
+            },
+            content: self.content.clone(),
             seed: self.seed,
             tick: self.tick,
             population: self.population,
