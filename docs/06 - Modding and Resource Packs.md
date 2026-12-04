@@ -407,6 +407,10 @@ Codes are the `LoadError::code()` values from the loader (`content.io`, `content
 
 Four bridge unit tests cover the real `content/mods` tree (two packs, order `copper:age,example:copper_age`, serialized `requires`/`provides`, relative paths), a missing directory, a malformed manifest, and deterministic repeated output. GDScript is not required for these tests and no live Godot instance is used.
 
+### Mod manager panel (2026-12-04)
+
+`godot/mod_manager.gd` consumes this bridge call by default. Its `--mods-dir <path>` argument selects the directory passed to `content_packs_json` (default `content/mods`); `--mods-json <path>` instead reads a fixture payload, which is also the fallback when the `TownsmithCore` class is not registered (a non-Godot test harness). The panel renders the bridge's resolved `order` and typed `packs` rows through the same path as the fixture, and a `content.*` error envelope is shown as the read-only load error without inventing rows. Each smoke run prints exactly one `MOD_MANAGER_SOURCE source=bridge packs=N` or `MOD_MANAGER_SOURCE source=fixture packs=N` line before `MOD_MANAGER status=...`, and `scripts/smoke_mod_manager.sh` checks the real `content/mods` bridge run against the two-pack fixture.
+
 ## 6. Resource packs
 
 Resource packs change **presentation**, not simulation.
