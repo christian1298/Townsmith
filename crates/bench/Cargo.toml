@@ -62,3 +62,7 @@ path = "src/bin/content_loader.rs"
 [[bin]]
 name = "content_merge"
 path = "src/bin/content_merge.rs"
+
+[[bin]]
+name = "runtime_content"
+path = "src/bin/runtime_content.rs"
