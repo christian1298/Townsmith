@@ -338,7 +338,7 @@ The staged cut is in [[49 - Phase 3 Slice Plan]]: city ledger, households/needs,
 
 ## 4. Vertical slice
 
-The vertical slice is a small, complete version of the game used to validate the fun and the tech. It is **not** a demo of all features.
+The vertical slice is a small, complete version of the game used to validate the fun and the tech. It is **not** a demo of all features. The first assembled slice is specified in [[94 - Vertical Slice M0]].
 
 | Property | Target |
 |---|---|
