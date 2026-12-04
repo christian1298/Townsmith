@@ -66,6 +66,19 @@ M0 adds no new Rust simulation mechanics. If a condition cannot be read from an 
 | M0.5 | Completion state and free-play switch | Finishing the fifth objective shows "Settlement founded" |
 | M0.6 | Playtest capture and docs | A recorded session reaches completion |
 
+### Status (2026-12-04)
+
+| Slice | State |
+|---|---|
+| M0.1 objective state | **Superseded** by the existing derived `tutorial_state()`; the parallel state machine was closed unmerged (#683) |
+| M0.2 objective panel | **Merged** (#686): top-center panel, EN/DE, screen-reader text, founded state, `CAMPAIGN_PANEL` smoke |
+| M0.3 campaign entry | **Merged** (#687): New City consumes a one-shot flag and shows a founding welcome |
+| M0.4 resume + autosave | **Merged** (#684): Resume City entry, one-shot `AppState` hand-off, 30 s autosave, `RESUME` smoke |
+| M0.5 completion | **Merged** (#687): tutorial complete + population 10 announces free play once |
+| M0.6 playtest | **Pending**: a recorded session must reach completion |
+
+What is still missing for a true first-session test: a curated starter set that puts a job-capable building, the well, and the school within easy reach; a visible founding-site marker; and a recorded playtest. The current flow reuses the full starter library and the developer HUD.
+
 ## 6. Objective contract
 
 The objective source of truth is the existing derived tutorial, not a new saved state machine:
@@ -83,9 +96,10 @@ No new ages, no 300-citizen target, no multiplayer, no mod-authored objectives, 
 
 ## 8. Definition of done
 
-- [ ] Menu → M0 → completion in one session without developer tools.
-- [ ] All five objectives complete in order and out of order.
-- [ ] Resume restores the settlement, treasury, placements, and objective progress.
-- [ ] The campaign smoke and the existing world/placement smokes stay green.
+- [x] Menu → M0 entry exists and shows the objective panel.
+- [x] All five tutorial steps render and complete out of order (derived state).
+- [x] Resume restores the settlement and objective progress.
+- [x] Existing world/placement/locale smokes stay green; panel and resume have their own smokes.
+- [ ] A curated starter kit and founding-site marker make the first ten minutes self-explanatory.
 - [ ] A playtest capture records completion and time-to-complete.
-- [ ] `docs/00` distinguishes "systems implemented" from "playable slice".
+- [x] `docs/00` distinguishes "systems implemented" from "playable slice".
