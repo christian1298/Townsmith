@@ -64,6 +64,16 @@ jobs:
           cargo run -q --release -p townsmith-bench --bin content_loader -- --smoke | tee "$RUNNER_TEMP/content-loader.txt"
           grep -q 'packs=50' "$RUNNER_TEMP/content-loader.txt"
           grep -q 'status=ok' "$RUNNER_TEMP/content-loader.txt"
+      - name: Resolve merged packs to a runtime checksum
+        run: |
+          set -euo pipefail
+          cargo run -q -p townsmith-content -- resolve content/mods | tee "$RUNNER_TEMP/content-resolve.txt"
+          grep -q '^CONTENT_RESOLVE status=ok packs=2' "$RUNNER_TEMP/content-resolve.txt"
+      - name: Resolve an opt-in live pack
+        run: |
+          set -euo pipefail
+          cargo run -q -p townsmith-server -- --check-content-packs content/mods --live-pack copper:age | tee "$RUNNER_TEMP/content-live.txt"
+          grep -q '^SERVER_CONTENT_LIVE pack=copper:age' "$RUNNER_TEMP/content-live.txt"
       - name: Content CLI tests
         run: cargo test -q -p townsmith-content
 
