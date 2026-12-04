@@ -171,3 +171,22 @@ Done in wave 50: the Copper Age pack now ships a recipe, building, and tech node
 ## 10. Live content and save identity (proposed, 2026-12-04)
 
 D-045 is **Accepted (2026-12-04)**. It defines one opt-in live pack per server world, a new outer save version 3 carrying `content { pack_id, pack_version, documents_checksum }`, and a fail-closed load matrix. The implementation contract, matrix, operator flags, and test plan are in [[93 - Live Content and Save Identity]]. Implementation order: core runtime resolution, server `--live-pack` startup, v3 envelope and load matrix, bridge mirror, mod-manager selection. Core resolution (#671), the v3 envelope and load matrix (#672), startup resolution (#673), and the CLI resolve (#674) have landed; placement/simulation resolution, the bridge mirror, and mod-manager selection remain. The server still runs base content for placement, and `--content-packs` without `--live-pack` remains a non-binding check. Adoption and switching are Q-130.
+
+## 11. Wave 52 reconciliation (2026-12-04)
+
+**Done this wave.** The live pack is now readable in both runtimes:
+
+- `ServerWorld::content_definition` resolves `materials | props | rooms | recipes | buildings | tech` from the process-only `RuntimeContent`, reports `source: "live"`, returns the localization key as `name`, and never mutates or advances the tick (#678). Unknown kinds are `content.definition_kind`; the transport-only session rejects the command.
+- Blueprint dependency resolution accepts the live pack's manifest id as a `mod` provider and appends it to the active id set for package validation (#678).
+- The bridge mirrors the same read surface with `load_live_content`, `live_content_json`, `clear_live_content`, and `content_definition_json`; the slot is process configuration and survives world load/clear (#680).
+- `crates/bench/src/bin/runtime_content.rs` measures 1,000 packs × 6 definitions: build median 4.6–5.4 ms, 5.1–6.8M lookups/s, canonical checksum pinned (#679).
+
+**Still open.**
+
+1. Simulation and placement do not consult live material/prop/room/building definitions for costs, footprints, or production. That is the next behavioral slice; it needs a decision on which base values a live definition may override.
+2. Live-pack placement save/load roundtrip beyond the existing v3 identity matrix (a placed live building through save → load → placement checksum).
+3. Mod-manager single-live-pack selection UI, its a11y/gamepad path, and EN/DE strings.
+4. CI live-placement smoke.
+5. D-036 compatibility and D-037 migration fixtures stay Proposed; D-044 sandbox stays Proposed.
+
+The live base layer is deliberately empty because built-in content is not expressed as documents; the runtime checksum covers the live pack only.
