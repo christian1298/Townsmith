@@ -3,31 +3,41 @@ extends Control
 ## Standalone read-only mod/pack manager panel.
 ##
 ## This page is deliberately outside the world scene and the in-game dashboard.
-## It consumes the payload that the future bridge `content_packs_json` will
-## supply, read from a JSON file for now:
+## By default it consumes `TownsmithCore.content_packs_json(dir)`:
 ##
-##   {"format_version":1,
+##   {"status":"ok","format_version":1,
 ##    "order":["copper:age","example:copper_age"],
 ##    "packs":[{"id":"copper:age","version":"0.1.0","namespace":"copper",
 ##              "requires":[],"provides":["copper:demo"],
 ##              "path":"content/mods/copper-age"}],
 ##    "errors":[]}
 ##
+## `--mods-dir <path>` selects the directory passed to the bridge (default
+## `content/mods`). `--mods-json <path>` reads a fixture payload instead, which
+## is also the fallback when the bridge class is not registered. A relative
+## `--mods-dir` resolves from the process working directory; the smoke passes
+## an absolute path. The panel prints one source marker per smoke run so a
+## caller can tell which path produced the rows.
+##
 ## `order` is authoritative: the list renders exactly that sequence and never
 ## iterates the `packs` array for display order. A pack may carry `status`
 ## (`ok`/`error`) and `message`; those messages and the top-level `errors`
-## array are shown in the read-only error section.
+## array are shown in the read-only error section. A bridge error envelope
+## (`{"status":"error","code":"content.*","message":"..."}`) is shown as the
+## read-only load error without inventing pack rows.
 ##
 ## The panel is read-only by design. There are no enable/disable toggles, no
 ## reordering controls, and no writes of any kind. The server owns pack order
 ## and pack selection; the footer states this.
 ##
 ## Run:
+##   godot --path godot res://mod_manager.tscn -- --mods-dir content/mods
 ##   godot --path godot res://mod_manager.tscn -- --mods-json /abs/packs.json
 ##   godot --headless --path godot res://mod_manager.tscn -- --smoke \
-##       --mods-json /abs/packs.json
+##       --mods-dir /abs/content/mods
 ##
 ## Headless markers (one each):
+##   MOD_MANAGER_SOURCE source=bridge packs=2
 ##   MOD_MANAGER status=ok packs=2 order=copper:age,example:copper_age errors=0
 ##   MOD_MANAGER_A11Y status=ok checks=<n>
 ##   MOD_MANAGER_EMPTY status=ok
@@ -40,6 +50,8 @@ extends Control
 const WorldI18n = preload("res://world_i18n.gd")
 
 const DEFAULT_PAYLOAD := "res://tests/mod_manager/packs.json"
+const DEFAULT_MODS_DIR := "content/mods"
+const BRIDGE_CLASS := "TownsmithCore"
 const SUPPORTED_FORMAT := 1
 
 const OK_COLOR := Color(0.36, 0.86, 0.55)
@@ -78,6 +90,18 @@ var _i18n
 var _payload_path := DEFAULT_PAYLOAD
 var _resolved_path := ""
 var _load_error := ""
+## Extra human-readable detail for a bridge error envelope. Empty otherwise.
+var _load_detail := ""
+## `bridge` when rows come from `content_packs_json`, `fixture` otherwise.
+var _source := "fixture"
+## True when `--mods-json` was passed explicitly; it outranks the bridge.
+var _payload_explicit := false
+## Raw `--mods-dir` value; blank means `DEFAULT_MODS_DIR`.
+var _mods_dir := ""
+## True when the bridge class is missing and the fixture payload is in use.
+var _bridge_unavailable := false
+## One `TownsmithCore` instance while the bridge source is active.
+var _core = null
 var _format_version := 0
 var _raw_pack_count := 0
 var _order: Array = []
@@ -117,13 +141,21 @@ var _message_label: Label
 
 func _ready() -> void:
 	_parse_args()
+	_choose_source()
 	var locale := "en" if smoke_mode else ""
 	_i18n = WorldI18n.new(locale)
 	_build_ui()
-	_load_from_path()
+	_load_payload()
 	_render()
 	if not _load_error.is_empty():
-		_set_message("Cannot read payload (%s)." % _load_error, true)
+		var detail := _load_error
+		if not _load_detail.is_empty():
+			detail += ": " + _load_detail
+		_set_message("Cannot read payload (%s)." % detail, true)
+	elif _bridge_unavailable:
+		_set_message("Bridge unavailable; using fixture payload.", false)
+	elif _source == "bridge":
+		_set_message("Read-only pack list loaded from the content bridge.", false)
 	elif _raw_pack_count == 0 and _order.is_empty():
 		_set_message("No packs in this payload.", false)
 	else:
@@ -142,7 +174,36 @@ func _parse_args() -> void:
 		elif arg == "--mods-json" and index + 1 < args.size():
 			index += 1
 			_payload_path = args[index]
+			_payload_explicit = true
+		elif arg == "--mods-dir" and index + 1 < args.size():
+			index += 1
+			_mods_dir = args[index]
 		index += 1
+
+
+## Pick the payload source once. An explicit `--mods-json` always wins; without
+## it the bridge is used unless the class is not registered, in which case the
+## fixture payload keeps the panel and its smoke usable.
+func _choose_source() -> void:
+	if _payload_explicit:
+		_source = "fixture"
+		return
+	if not ClassDB.class_exists(BRIDGE_CLASS):
+		_source = "fixture"
+		_payload_path = DEFAULT_PAYLOAD
+		_bridge_unavailable = true
+		return
+	_core = ClassDB.instantiate(BRIDGE_CLASS)
+	if _core == null:
+		_source = "fixture"
+		_payload_path = DEFAULT_PAYLOAD
+		_bridge_unavailable = true
+		return
+	_source = "bridge"
+
+
+func _bridge_dir() -> String:
+	return _mods_dir if not _mods_dir.is_empty() else DEFAULT_MODS_DIR
 
 
 # --- Payload -----------------------------------------------------------------
@@ -156,14 +217,79 @@ func _resolve_path(raw: String) -> String:
 	return ProjectSettings.globalize_path(trimmed)
 
 
-func _load_from_path() -> void:
+func _reset_payload() -> void:
 	_load_error = ""
+	_load_detail = ""
 	_format_version = 0
 	_raw_pack_count = 0
 	_order = []
 	_ordered_packs = []
 	_errors = []
 	_selected_index = 0
+
+
+func _load_payload() -> void:
+	if _source == "bridge" and _core != null:
+		_load_from_bridge()
+		return
+	_source = "fixture"
+	_load_from_path()
+
+
+## Read the read-only pack list straight from the content bridge. The bridge
+## returns the same payload shape the fixture uses, plus a typed error envelope
+## (`status:error` + `code:content.*` + `message`) that is shown as a load
+## error rather than rendered as an empty pack list.
+func _load_from_bridge() -> void:
+	_reset_payload()
+	_resolved_path = _resolve_mods_dir(_bridge_dir())
+	if _resolved_path.is_empty():
+		_load_error = "no_path"
+		return
+	var raw = _core.content_packs_json(_resolved_path)
+	if not (raw is String):
+		_load_error = "bridge_invalid_payload"
+		return
+	var parser := JSON.new()
+	var parse_status := parser.parse(raw)
+	if parse_status != OK:
+		_load_error = "bridge_json_parse_%d" % parse_status
+		return
+	var data = parser.data
+	if not (data is Dictionary):
+		_load_error = "bridge_invalid_payload"
+		return
+	var payload: Dictionary = data
+	if str(payload.get("status", "")).strip_edges() == "error":
+		var code := str(payload.get("code", "")).strip_edges()
+		_load_error = code if not code.is_empty() else "content.unknown"
+		_load_detail = str(payload.get("message", "")).strip_edges()
+		# Show the stable code/message in the read-only error section; never
+		# invent pack rows for a failed discovery.
+		_apply_payload({
+			"format_version": SUPPORTED_FORMAT,
+			"order": [],
+			"packs": [],
+			"errors": [{"code": _load_error, "message": _load_detail}],
+		})
+		return
+	_apply_payload(payload)
+
+
+## A relative directory is passed to the bridge unchanged; the bridge resolves
+## it from the process working directory. `res://`/`user://` paths are made
+## absolute first so the bridge never sees a Godot-only scheme.
+func _resolve_mods_dir(raw: String) -> String:
+	var trimmed := raw.strip_edges()
+	if trimmed.is_empty():
+		return ""
+	if trimmed.begins_with("res://") or trimmed.begins_with("user://"):
+		return ProjectSettings.globalize_path(trimmed)
+	return trimmed
+
+
+func _load_from_path() -> void:
+	_reset_payload()
 	_resolved_path = _resolve_path(_payload_path)
 	if _resolved_path.is_empty():
 		_load_error = "no_path"
@@ -316,8 +442,20 @@ func _render() -> void:
 	_render_selection()
 	_render_errors()
 	_refresh_state_label()
+	_refresh_path_label()
 	_update_focus_label()
 	_refresh_accessibility()
+
+
+func _refresh_path_label() -> void:
+	if _path_label == null:
+		return
+	var path := _resolved_path
+	if path.is_empty():
+		path = _resolve_path(_payload_path)
+	if path.is_empty():
+		path = "—"
+	_path_label.text = "%s  ·  source %s" % [path, _source]
 
 
 func _rebuild_list() -> void:
@@ -467,7 +605,7 @@ func _on_reload_pressed() -> void:
 
 
 func _reload() -> void:
-	_load_from_path()
+	_load_payload()
 	_render()
 	if _load_error.is_empty():
 		_set_message("Reloaded read-only payload.", false)
@@ -735,9 +873,10 @@ func _build_ui() -> void:
 	_subtitle_label = Label.new()
 	_subtitle_label.text = (
 		"Read-only view of the resolved pack load order (docs/91 §8). "
-		+ "The payload is a JSON stand-in for the future bridge "
-		+ "`content_packs_json`; the server owns order and selection. "
-		+ "This panel never enables, disables, reorders, or writes packs."
+		+ "By default the rows come from the bridge `content_packs_json`; "
+		+ "a fixture JSON payload stands in when the bridge is unavailable. "
+		+ "The server owns order and selection. This panel never enables, "
+		+ "disables, reorders, or writes packs."
 	)
 	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_subtitle_label.add_theme_font_size_override("font_size", 14)
@@ -1047,10 +1186,13 @@ func _refresh_accessibility() -> void:
 	if _subtitle_label != null:
 		_set_a11y_text(_subtitle_label, "About this panel", _subtitle_label.text)
 	if _path_label != null:
-		_path_label.accessibility_name = "Payload file"
+		_path_label.accessibility_name = "Payload source"
 		_path_label.accessibility_description = _bounded(
-			"JSON payload path: %s. Read-only; no files are written."
-			% (_resolved_path if not _resolved_path.is_empty() else "none")
+			"Pack source: %s. Path: %s. Read-only; no files are written."
+			% [
+				_source,
+				_resolved_path if not _resolved_path.is_empty() else "none",
+			]
 		)
 	if _focus_label != null:
 		_update_focus_label()
@@ -1166,6 +1308,7 @@ func _a11y_no_leak(snapshot: Dictionary) -> bool:
 # --- Headless smoke ----------------------------------------------------------
 
 func _run_smoke() -> void:
+	print("MOD_MANAGER_SOURCE source=%s packs=%d" % [_source, _ordered_packs.size()])
 	if not _load_error.is_empty():
 		print("MOD_MANAGER status=failed reason=%s" % _load_error)
 		get_tree().quit(1)
