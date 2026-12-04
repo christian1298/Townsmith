@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{discover_packs, resolve_load_order};
 use core_city::content_merge::merge_content_documents;
 use core_city::content_registry::{
     parse_content_registry_manifest, ContentRegistryError, ContentRegistryManifest,
     BASE_CONTENT_ID, MAX_CONTENT_REGISTRY_BYTES,
 };
+use core_city::runtime_content::RuntimeContent;
 use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
     hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
@@ -31,7 +33,7 @@ use townsmith_server::listen::{run_listen, run_rollback_smoke, run_save_load_smo
 use townsmith_server::load_smoke;
 use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
-use townsmith_server::save::LoadedWorld;
+use townsmith_server::save::{ContentIdentity, LoadedWorld};
 use townsmith_server::settlement_smoke::run_settlement_smoke;
 use townsmith_server::tls::{codes as tls_codes, TlsConfig};
 use townsmith_server::vote::run_time_vote_loopback;
@@ -432,6 +434,82 @@ fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStar
     })
 }
 
+/// One opt-in live pack resolved at startup (D-045).
+#[derive(Debug, Clone)]
+struct LivePack {
+    identity: ContentIdentity,
+    definitions: usize,
+}
+
+/// Resolve exactly one pack and build its runtime definition set.
+///
+/// The base layer in this slice is empty: the server's built-in content is not
+/// yet expressed as documents. The live pack is validated and checksummed as a
+/// standalone layer, which is what the save identity records.
+fn plan_live_pack(dir: &Path, pack_id: &str) -> Result<LivePack, ContentPacksStartupError> {
+    let packs = discover_packs(dir)
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    let pack = packs
+        .iter()
+        .find(|pack| pack.id == pack_id)
+        .ok_or_else(|| {
+            ContentPacksStartupError::new(
+                "content.live_pack_missing",
+                format!("no pack with id `{pack_id}` under {}", dir.display()),
+            )
+        })?;
+    let documents = merge_content_documents(std::slice::from_ref(pack))
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    let base = ContentDocuments::empty();
+    let runtime = RuntimeContent::build(&base, Some(&documents.content_documents()))
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    Ok(LivePack {
+        identity: ContentIdentity {
+            pack_id: pack.id.clone(),
+            pack_version: pack.version.clone(),
+            documents_checksum: runtime.documents_checksum(),
+        },
+        definitions: runtime.definition_counts().total(),
+    })
+}
+
+/// Check a loaded save against the configured live pack.
+///
+/// A live server refuses a base-only save, and a base server refuses a live
+/// save; a different pack, version, or checksum is also a mismatch.
+fn check_live_identity(
+    live: Option<&ContentIdentity>,
+    saved: Option<&ContentIdentity>,
+) -> Result<(), (&'static str, String)> {
+    match (live, saved) {
+        (None, None) => Ok(()),
+        (None, Some(saved)) => Err((
+            "save.content_missing",
+            format!(
+                "save requires live pack `{}` version {}, but no --content-packs/--live-pack is configured",
+                saved.pack_id, saved.pack_version
+            ),
+        )),
+        (Some(_), None) => Err((
+            "save.content_identity_missing",
+            "the save has no content identity but this server runs a live pack".to_string(),
+        )),
+        (Some(live), Some(saved)) if live == saved => Ok(()),
+        (Some(live), Some(saved)) => Err((
+            "save.content_mismatch",
+            format!(
+                "save requires `{}` version {} ({}), server runs `{}` version {} ({})",
+                saved.pack_id,
+                saved.pack_version,
+                saved.documents_checksum,
+                live.pack_id,
+                live.pack_version,
+                live.documents_checksum
+            ),
+        )),
+    }
+}
+
 /// Validate pack content documents without starting the server.
 ///
 /// Parses only `--check-content-packs DIR`, prints the same
@@ -460,6 +538,32 @@ fn run_content_packs_check(args: &[String]) -> ! {
     match plan_content_packs(Path::new(&raw_path)) {
         Ok(report) => {
             println!("{}", report.marker());
+            match key_value_arg(args, "--live-pack") {
+                Ok(None) => {}
+                Ok(Some(pack_id)) => match plan_live_pack(Path::new(&raw_path), &pack_id) {
+                    Ok(live) => println!(
+                        "SERVER_CONTENT_LIVE pack={} version={} definitions={} checksum={} status=ok",
+                        live.identity.pack_id,
+                        live.identity.pack_version,
+                        live.definitions,
+                        live.identity.documents_checksum
+                    ),
+                    Err(error) => {
+                        eprintln!(
+                            "SERVER_CONTENT_LIVE status=error code={} message={}",
+                            error.code, error.message
+                        );
+                        std::process::exit(2);
+                    }
+                },
+                Err(message) => {
+                    eprintln!(
+                        "SERVER_CONTENT_LIVE status=error code={CONTENT_PACKS_ARGUMENT_INVALID} \
+                         message={message}"
+                    );
+                    std::process::exit(2);
+                }
+            }
             std::process::exit(0);
         }
         Err(error) => {
@@ -926,6 +1030,8 @@ fn print_usage() {
             "                             Never binds, loads a save, or creates a world;\n",
             "                             ignores --listen, --once, and --save\n",
             "  --check-content-packs DIR  Discover and order every pack under DIR, read\n",
+            "  --live-pack ID             With a packs check or listener, resolve one live pack\n",
+            "                             and record its identity in a v3 save (D-045).\n",
             "                             materials/props/rooms, then print one\n",
             "                             SERVER_CONTENT_PACKS ... status=ok line and\n",
             "                             exit 0. Exit 2 with SERVER_CONTENT_PACKS\n",
@@ -1458,12 +1564,52 @@ fn run_listen_mode(port: &str, args: &[String]) {
     // `--content-packs DIR` validates every pack manifest, dependency order,
     // and content document before any world load or listener bind, so a broken
     // pack fails closed with a stable `content.*`/`docs.*` code and no socket.
-    // v1 is read-only: it prints the same marker as `--check-content-packs` and
-    // does not select a registry, load a save, or change the world.
-    match key_value_arg(args, "--content-packs") {
-        Ok(None) => {}
+    // With `--live-pack ID`, exactly one pack is resolved as the live layer and
+    // recorded in the save identity (D-045); without it the check is read-only.
+    let live_pack = match key_value_arg(args, "--content-packs") {
+        Ok(None) => {
+            if let Ok(Some(_)) = key_value_arg(args, "--live-pack") {
+                eprintln!(
+                    "SERVER_CONTENT_LIVE status=error code={CONTENT_PACKS_REQUIRED} \
+                     message=--live-pack requires --content-packs DIR"
+                );
+                std::process::exit(2);
+            }
+            None
+        }
         Ok(Some(raw_path)) => match plan_content_packs(Path::new(&raw_path)) {
-            Ok(report) => println!("{}", report.marker()),
+            Ok(report) => {
+                println!("{}", report.marker());
+                match key_value_arg(args, "--live-pack") {
+                    Ok(None) => None,
+                    Ok(Some(pack_id)) => match plan_live_pack(Path::new(&raw_path), &pack_id) {
+                        Ok(live) => {
+                            println!(
+                                "SERVER_CONTENT_LIVE pack={} version={} definitions={} checksum={} status=ok",
+                                live.identity.pack_id,
+                                live.identity.pack_version,
+                                live.definitions,
+                                live.identity.documents_checksum
+                            );
+                            Some(live)
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "SERVER_CONTENT_LIVE status=error code={} message={}",
+                                error.code, error.message
+                            );
+                            std::process::exit(2);
+                        }
+                    },
+                    Err(message) => {
+                        eprintln!(
+                            "SERVER_CONTENT_LIVE status=error code={CONTENT_PACKS_ARGUMENT_INVALID} \
+                             message={message}"
+                        );
+                        std::process::exit(2);
+                    }
+                }
+            }
             Err(error) => {
                 eprintln!(
                     "SERVER_CONTENT_PACKS status=error code={} message={}",
@@ -1479,12 +1625,24 @@ fn run_listen_mode(port: &str, args: &[String]) {
             );
             std::process::exit(2);
         }
-    }
+    };
+
+    let check_loaded_content = |world: &ServerWorld| {
+        if let Some(live) = &live_pack {
+            if let Err((code, message)) =
+                check_live_identity(Some(&live.identity), world.content.as_ref())
+            {
+                eprintln!("SERVER_SAVE status=error action=load code={code} error={message}");
+                std::process::exit(1);
+            }
+        }
+    };
 
     let world = match &load_path {
         Some(path) => match ServerWorld::load_from(path) {
             Ok(loaded) => {
                 print_load(path, &loaded);
+                check_loaded_content(&loaded.world);
                 loaded.world
             }
             Err(error) => {
@@ -1500,6 +1658,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
             Some(path) if path.exists() => match ServerWorld::load_from(path) {
                 Ok(loaded) => {
                     print_load(path, &loaded);
+                    check_loaded_content(&loaded.world);
                     loaded.world
                 }
                 Err(error) => {
@@ -1511,7 +1670,13 @@ fn run_listen_mode(port: &str, args: &[String]) {
                     std::process::exit(1);
                 }
             },
-            _ => ServerWorld::new(seed),
+            _ => {
+                let mut world = ServerWorld::new(seed);
+                if let Some(live) = &live_pack {
+                    world.content = Some(live.identity.clone());
+                }
+                world
+            }
         },
     };
 
@@ -2284,5 +2449,35 @@ mod tests {
             ServerWorld::new(LOOPBACK_SEED).active_content_ids,
             vec!["base".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod live_pack_tests {
+    use super::*;
+
+    fn identity(pack: &str, version: &str, checksum: &str) -> ContentIdentity {
+        ContentIdentity {
+            pack_id: pack.to_string(),
+            pack_version: version.to_string(),
+            documents_checksum: checksum.to_string(),
+        }
+    }
+
+    #[test]
+    fn base_and_live_identity_checks() {
+        assert!(check_live_identity(None, None).is_ok());
+        let saved = identity("copper:age", "0.1.0", "blake3:a");
+        let error = check_live_identity(None, Some(&saved)).expect_err("missing live config");
+        assert_eq!(error.0, "save.content_missing");
+
+        let error = check_live_identity(Some(&saved), None).expect_err("missing save identity");
+        assert_eq!(error.0, "save.content_identity_missing");
+
+        let different = identity("copper:age", "0.1.0", "blake3:b");
+        let error = check_live_identity(Some(&saved), Some(&different)).expect_err("mismatch");
+        assert_eq!(error.0, "save.content_mismatch");
+
+        assert!(check_live_identity(Some(&saved), Some(&saved)).is_ok());
     }
 }

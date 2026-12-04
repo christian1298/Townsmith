@@ -110,3 +110,22 @@ The bridge mirrors the same opt-in; without it the bridge registry stays base-on
 ## 9. Non-goals
 
 Multi-pack live merge, in-place pack switching, Workshop download, script sandboxing, and client-authoritative content are out of scope for this contract.
+
+## Startup slice (2026-12-04)
+
+The server now resolves one live pack before it loads a save or binds a socket:
+
+```bash
+townsmith-server --listen 47015 --save world.json \
+  --content-packs content/mods --live-pack copper:age
+```
+
+- `--content-packs DIR` keeps the existing read-only manifest/order/document check and prints `SERVER_CONTENT_PACKS ... status=ok`.
+- `--live-pack ID` additionally resolves exactly that pack, validates its documents and references through `RuntimeContent`, and prints
+  `SERVER_CONTENT_LIVE pack=copper:age version=0.1.0 definitions=11 checksum=blake3:... status=ok`.
+- `--live-pack` without `--content-packs` fails with `content.packs_required`; an unknown id fails with `content.live_pack_missing`; a malformed pack fails with its `content.*`/`docs.*`/`runtime.*` code before any socket.
+- `--check-content-packs DIR --live-pack ID` prints both markers and exits 0 without binding.
+- A new world records the live identity in its save (`format_version: 3`, `content { pack_id, pack_version, documents_checksum }`). On load the server compares the saved identity with the configured one and exits 1 with `save.content_mismatch`, `save.content_identity_missing` (live server, base save), or `save.content_missing` (base server, live save).
+- This slice does not yet resolve live definitions inside placement or simulation; it establishes the flag, the checksum, and the save identity boundary. The base layer is empty here because the built-in content is not expressed as documents yet.
+
+Three CLI tests cover the marker and checksum, an unknown pack, and `--live-pack` without `--content-packs`; one unit test covers the four identity comparisons.
