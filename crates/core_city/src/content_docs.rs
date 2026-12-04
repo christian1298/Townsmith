@@ -1474,7 +1474,10 @@ mod tests {
         assert_eq!(copper.material_count(), 3);
         assert_eq!(copper.prop_count(), 3);
         assert_eq!(copper.room_count(), 2);
-        assert_eq!(copper.len(), 8);
+        assert_eq!(copper.recipe_count(), 1);
+        assert_eq!(copper.building_count(), 1);
+        assert_eq!(copper.tech_count(), 1);
+        assert_eq!(copper.len(), 11);
         assert_eq!(
             copper
                 .material("copper:copper_ore")
@@ -1483,6 +1486,31 @@ mod tests {
             2600.0
         );
         assert!(copper.room("copper:ingot_store").is_some());
+        assert_eq!(
+            copper
+                .recipe("copper:smelt_copper_ingot")
+                .expect("recipe")
+                .outputs,
+            [MaterialQuantity {
+                material: "copper:copper_ingot".to_string(),
+                quantity: 1,
+            }]
+        );
+        assert_eq!(
+            copper
+                .building("copper:smelter_house")
+                .expect("building")
+                .rooms,
+            ["copper:smelter_floor", "copper:ingot_store"]
+        );
+        assert_eq!(
+            copper
+                .technology("copper:copper_smelting")
+                .expect("tech")
+                .unlocks,
+            ["copper:smelter_house"]
+        );
+        copper.validate_references().expect("copper references");
 
         // Every document reports its own version, and kind labels are stable.
         assert_eq!(example.materials.format_version, CONTENT_DOC_FORMAT_VERSION);

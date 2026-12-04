@@ -104,7 +104,7 @@ The merge is data-structure only. Nothing applies the result to the live registr
 
 `crates/core_city/src/content_docs.rs` covers the real example and Copper Age packs, missing files, partial packs, malformed JSON, unknown fields, negative numbers, non-UTF-8, versions 0 and 2, duplicate IDs, cross-kind IDs, malformed ID forms, the 4 MiB and 4,096-entry bounds, and directory errors.
 
-`crates/core_city/src/content_merge.rs` covers disjoint merges, identical duplicates, conflicting definitions (including the new building kind), determinism, document-error propagation, and the real two-pack merge (16 definitions: 6 materials, 6 props, 4 rooms, 0 recipes/buildings/tech).
+`crates/core_city/src/content_merge.rs` covers disjoint merges, identical duplicates, conflicting definitions (including the new building kind), determinism, document-error propagation, and the real two-pack merge (19 definitions: 6 materials, 6 props, 4 rooms, 1 recipe, 1 building, 1 tech node).
 
 ## 5. Non-goals
 

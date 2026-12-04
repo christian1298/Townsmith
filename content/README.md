@@ -30,6 +30,9 @@ content/
       materials.json       # copper: pack materials (3)
       rooms.json           # copper: pack rooms (2)
       props.json           # copper: pack props (3)
+      recipes.json         # copper: pack recipes (1)
+      buildings.json       # copper: pack buildings (1)
+      tech.json            # copper: pack tech nodes (1)
       README.md
 ```
 
@@ -42,7 +45,9 @@ content/
 
 The validator checks namespaced IDs, required fields/types, duplicate IDs,
 schema file presence, and prop -> room references. The final line is
-`CONTENT_SCHEMA files=4 entries=41 status=ok`.
+`CONTENT_SCHEMA files=4 entries=41 status=ok`. It covers the material, room,
+and prop documents; pack recipe, building, and tech documents are validated by
+`townsmith-content validate`.
 
 The loader checks pack discovery and load order separately:
 
