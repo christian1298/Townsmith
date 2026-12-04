@@ -25,7 +25,7 @@ M0 closes that gap. It is deliberately small: one map, one settlement, three bui
 | Start | Empty terrain with a highlighted founding site |
 | Buildings | Lumber camp, farm, house (starter blueprints) + roads |
 | Citizens | 10 visible residents |
-| Objectives | 5, sequential, with HUD progress |
+| Objectives | The 5 existing tutorial steps + a move-in finale, with a prominent HUD panel |
 | Economy | Treasury, construction cost, taxes, upkeep |
 | Modes | Placement sandbox (Mayor view) with Architect entry for the house |
 | Save | One autosaving slot + Resume from the main menu |
@@ -36,13 +36,14 @@ M0 closes that gap. It is deliberately small: one map, one settlement, three bui
 ## 3. The loop
 
 1. **Found.** New City opens the campaign at a marked site with a starter kit and the first objective visible.
-2. **Lumber camp.** Place the lumber camp near the site; construction completes through the existing phased site flow.
-3. **Farm.** Place the farm; food production starts.
-4. **Road.** Connect the three sites; the objective checks road adjacency.
-5. **House.** Enter Architect mode, place the starter house, return to Mayor mode.
-6. **Move in.** Residents arrive; population reaches 10; the campaign completes and switches to free play.
+2. **Lumber camp.** Place a starter building and add a lumberjack site; the existing tutorial marks the step.
+3. **Farm.** Add a farm site.
+4. **Well.** Add a water utility.
+5. **House.** Place the starter home and wait for construction; residents move in.
+6. **School.** Add a school service.
+7. **Move in.** Population reaches 10; the campaign completes and switches to free play.
 
-Out-of-order placement never blocks: objectives complete when their condition is met, and the HUD always shows the next incomplete one.
+Out-of-order placement never blocks: the tutorial marks every satisfied step, and the panel always highlights the first incomplete one.
 
 ## 4. What M0 reuses
 
@@ -67,17 +68,14 @@ M0 adds no new Rust simulation mechanics. If a condition cannot be read from an 
 
 ## 6. Objective contract
 
-Each objective has a stable id, a localization key pair (title, hint), and one predicate over campaign state:
+The objective source of truth is the existing derived tutorial, not a new saved state machine:
 
-| Id | Predicate |
-|---|---|
-| `lumber_camp` | one completed placement tagged `lumber_camp` |
-| `farm` | one completed placement tagged `farm` |
-| `road_link` | a road connects the lumber camp and the farm |
-| `house` | one completed placement tagged `house` |
-| `move_in` | population ≥ 10 |
+- `core_city::tutorial` exposes five steps in fixed order: `lumber_camp`, `farm`, `well`, `house`, `school`.
+- `TownsmithCore.tutorial_state(seed)` returns `{ok, completed, total, current, current_title, complete}` from the current city; it is derived, never saved.
+- The panel renders `current` and `completed/total`, using `ContentI18n.tutorials()` for titles and the step hint keys.
+- `move_in` (population ≥ 10) is a session finale checked by the same HUD read, not a sixth tutorial step.
 
-State is a plain dictionary (`population`, `completed` placement tags, `road_linked`), so the state machine is testable without a scene. Placement tags come from the starter kit and are stored per placed blueprint id.
+This keeps one checklist: a sandbox save can become a campaign save and vice versa, and no objective progress can diverge from the city.
 
 ## 7. Non-goals
 
