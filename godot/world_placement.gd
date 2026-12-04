@@ -19,6 +19,10 @@ const FIXTURE_X := 169.0
 const FIXTURE_Z := 125.0
 const DEFAULT_BLUEPRINT := "acceptance_house.tsbp"
 const DEFAULT_SAVE := "world.json"
+# The campaign autosaves every 30 s once at least one placement exists, so a
+# crash or a quit without F5 keeps the settlement. Smokes and headless runs
+# never touch the developer's save.
+const AUTOSAVE_SECONDS := 30.0
 const STARTING_TREASURY := 100000.0
 const LOAN_AMOUNT := 50000.0
 # Each dashboard rebuild asks the bridge for the advisor plus city, economy,
@@ -377,6 +381,9 @@ var construction_clock_last_error := ""
 
 var blueprint_path := ""
 var save_path := ""
+var _autosave_accum := 0.0
+var _autosave_enabled := false
+var _autosave_warned := false
 var starter_index := -1
 var starter_ids: Array = []
 var blueprint_mesh: ArrayMesh
@@ -417,10 +424,21 @@ func _ready() -> void:
 	_setup_services()
 	_setup_materialization()
 	_setup_heatmap()
+	_autosave_enabled = not OS.get_cmdline_user_args().has("--scene-smoke") \
+		and not OS.get_cmdline_user_args().has("--resume-smoke") \
+		and DisplayServer.get_name() != "headless"
 	if _ensure_blueprint():
 		_refresh_preview(true)
 	else:
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
+	if OS.get_cmdline_user_args().has("--resume-smoke"):
+		_run_resume_smoke()
+		return
+	if AppState.resume_requested \
+		and not OS.get_cmdline_user_args().has("--scene-smoke") \
+		and DisplayServer.get_name() != "headless":
+		AppState.resume_requested = false
+		_load_world()
 	_update_hud()
 	if OS.get_cmdline_user_args().has("--scene-smoke"):
 		_run_scene_smoke()
@@ -432,6 +450,18 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if settlement_screen_visible:
 		return
+	if _autosave_enabled:
+		_autosave_accum += delta
+		if _autosave_accum >= AUTOSAVE_SECONDS:
+			_autosave_accum = 0.0
+			if core.world_placement_count() > 0:
+				var autosaved: Dictionary = core.world_save(save_path)
+				if not bool(autosaved.get("ok", false)):
+					if not _autosave_warned:
+						push_warning("autosave failed: %s" % str(autosaved.get("error_code", autosaved.get("error", ""))))
+						_autosave_warned = true
+				else:
+					_autosave_warned = false
 	if dashboard_visible:
 		dashboard_refresh_accum += delta
 		if dashboard_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
@@ -752,12 +782,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _resolve_paths() -> void:
+	var args := OS.get_cmdline_user_args()
 	var user_dir := OS.get_user_data_dir().path_join("world_placement")
-	if OS.get_cmdline_user_args().has("--scene-smoke"):
+	if args.has("--scene-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_scene_smoke")
+	elif args.has("--resume-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_resume_smoke")
 	DirAccess.make_dir_recursive_absolute(user_dir)
-	if OS.get_cmdline_user_args().has("--scene-smoke"):
-		# Keep the smoke deterministic across local reruns.
+	if args.has("--scene-smoke") or args.has("--resume-smoke"):
+		# Keep the smokes deterministic across local reruns.
 		for name in [DEFAULT_BLUEPRINT, DEFAULT_SAVE]:
 			var stale := user_dir.path_join(name)
 			if FileAccess.file_exists(stale):
@@ -5781,6 +5814,15 @@ func _smoke_policy_preserved(policy: Dictionary, center: Vector2, policy_name: S
 		return false
 	var allowlist = policy.get("blueprint_allowlist", null)
 	return _policy_allowlist_count(allowlist) == 1 and str(allowlist[0]) == "base:workshop"
+
+func _run_resume_smoke() -> void:
+	var placed: Dictionary = core.world_place_blueprint(SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	var saved: Dictionary = core.world_save(save_path)
+	var loaded: Dictionary = core.world_load(save_path, SEED)
+	var ok: bool = bool(placed.get("ok", false)) and bool(saved.get("ok", false)) \
+		and bool(loaded.get("ok", false)) and core.world_placement_count() == 1
+	print("RESUME status=%s placements=%d" % ["ok" if ok else "failed", core.world_placement_count()])
+	get_tree().quit(0 if ok else 1)
 
 func _run_scene_smoke() -> void:
 	var status := "ok"

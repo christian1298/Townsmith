@@ -14,12 +14,19 @@ extends Control
 ## leaves the args untouched, so every existing smoke keeps working.
 ##
 ## Membership:
+##   Resume City     -> world_placement.tscn (only when the campaign save exists)
 ##   New City        -> world_placement.tscn (the existing placement preview)
 ##   Blueprint Editor-> editor.tscn
 ##   Terrain Preview -> main.tscn (Phase 0 terrain demo)
 ##   Multiplayer     -> mp_world_client.tscn (needs a running server)
 ##   Settings        -> master-volume and mute overlay
 ##   Quit            -> closes the game
+##
+## Resume is the only dynamic entry. `ITEMS` is the base list; `_items` is the
+## list the buttons, hints, focus ring, accessibility snapshot, and smoke all
+## read, so a save on disk adds one consistent entry at the top. Activating it
+## sets `AppState.resume_requested` before the scene change: the world scene
+## consumes that flag and loads the save without any change to scene args.
 ##
 ## Controls: Up/Down or D-pad moves focus, Left/Right (or the left stick, or
 ## the mouse) changes the volume, Enter/A activates, Esc/B cancels and closes
@@ -41,6 +48,11 @@ extends Control
 ##   MAIN_MENU status=ok buttons=6 focus=new_city checks=N checksum=<8 hex>
 ##   MAIN_MENU_SETTINGS status=ok volume=55 muted=true checks=N
 ##   MAIN_MENU_A11Y status=ok checks=N
+##   MAIN_MENU_RESUME status=ok present=false save_present=true resume=first buttons=6->7
+##
+## The smoke points the campaign save at an isolated `user://menu_smoke/`
+## fixture, proves both the no-save (6 buttons, pinned checksum) and
+## save-present (7 buttons, Resume first) states, then removes the fixture.
 ##
 ## The settings line is printed against an isolated
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
@@ -54,6 +66,10 @@ const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 
 const MAIN_SCENE := "res://main.tscn"
+const RESUME_SCENE := "res://world_placement.tscn"
+const SAVE_DIR := "world_placement"
+const SAVE_FILE := "world.json"
+const SMOKE_SAVE_DIR := "menu_smoke"
 ## User args that must keep starting the terrain/placement scene directly.
 const FORWARD_FLAGS := ["--smoke", "--volume-smoke", "--world-placement-smoke"]
 
@@ -119,6 +135,8 @@ const SETTINGS_WIDTH := 440.0
 var _i18n
 var _smoke_mode := false
 var _settings_path := MenuSettings.SETTINGS_PATH
+var _save_path := ""
+var _items: Array = []
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
 
@@ -126,6 +144,7 @@ var _title_label: Label
 var _subtitle_label: Label
 var _hint_label: Label
 var _footer_label: Label
+var _buttons_box: VBoxContainer
 var _buttons: Array[Button] = []
 var _ids := PackedStringArray()
 
@@ -149,13 +168,18 @@ var _focus_index := 0
 
 
 func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.has("--menu-smoke"):
+		_remove_smoke_fixture()
+	_save_path = _compute_save_path(args)
+	_items = _menu_items()
+
 	_i18n = WorldI18n.new()
 	_load_settings()
 	_build_ui()
 	_apply_locale(_i18n.locale())
 	resized.connect(_update_focus_ring)
 
-	var args := OS.get_cmdline_user_args()
 	if forward_target(args) != "":
 		# Deferred: Godot forbids replacing the current scene from inside its
 		# own _ready, and the deferred call keeps the existing smokes unchanged.
@@ -186,6 +210,43 @@ func _forward_to_main() -> void:
 	if error != OK:
 		push_error("main_menu: could not open %s (error %d)" % [MAIN_SCENE, error])
 		get_tree().quit(1)
+
+
+## The campaign save the Resume entry reads. The smoke points at an isolated
+## fixture; the real menu reads the same `user://world_placement/world.json`
+## the world scene saves with F5 (and autosave).
+func _compute_save_path(args: PackedStringArray) -> String:
+	if args.has("--menu-smoke"):
+		return "user://%s/%s" % [SMOKE_SAVE_DIR, SAVE_FILE]
+	return OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SAVE_FILE)
+
+
+func _resume_available() -> bool:
+	return not _save_path.is_empty() and FileAccess.file_exists(_save_path)
+
+
+## Base entries plus a leading Resume entry when a campaign save exists.
+## `ITEMS` stays the base list; every runtime read below goes through `_items`.
+func _menu_items() -> Array:
+	var items: Array = []
+	if _resume_available():
+		items.append({
+			"id": "resume",
+			"label": "base.ui.menu.resume",
+			"hint": "base.ui.menu.hint.resume",
+			"scene": RESUME_SCENE,
+		})
+	items.append_array(ITEMS.duplicate(true))
+	return items
+
+
+func _remove_smoke_fixture() -> void:
+	var dir := ProjectSettings.globalize_path("user://" + SMOKE_SAVE_DIR)
+	var file := dir.path_join(SAVE_FILE)
+	if FileAccess.file_exists(file):
+		DirAccess.remove_absolute(file)
+	if DirAccess.dir_exists_absolute(dir):
+		DirAccess.remove_absolute(dir)
 
 
 func _build_ui() -> void:
@@ -239,35 +300,7 @@ func _build_ui() -> void:
 	buttons_box.name = "Buttons"
 	buttons_box.add_theme_constant_override("separation", 8)
 	column.add_child(buttons_box)
-
-	for index in ITEMS.size():
-		var item: Dictionary = ITEMS[index]
-		var button := Button.new()
-		button.name = "Item_" + str(item["id"])
-		button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
-		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
-		button.focus_mode = Control.FOCUS_ALL
-		button.add_theme_font_size_override("font_size", 20)
-		button.add_theme_color_override("font_color", TEXT_COLOR)
-		button.add_theme_color_override("font_hover_color", TITLE_COLOR)
-		button.add_theme_color_override("font_focus_color", TITLE_COLOR)
-		button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("normal", _button_style(Color(0.13, 0.16, 0.21)))
-		button.add_theme_stylebox_override("hover", _button_style(Color(0.18, 0.23, 0.3)))
-		button.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.26, 0.34)))
-		button.set_meta("menu_id", str(item["id"]))
-		button.focus_entered.connect(_on_button_focus.bind(index))
-		button.pressed.connect(_on_button_pressed.bind(str(item["id"])))
-		buttons_box.add_child(button)
-		_buttons.append(button)
-		_ids.append(str(item["id"]))
-
-	# Vertical focus wraps; the engine's ui_up/ui_down navigation uses these.
-	for index in _buttons.size():
-		var previous := _buttons[(index - 1 + _buttons.size()) % _buttons.size()]
-		var next := _buttons[(index + 1) % _buttons.size()]
-		_buttons[index].focus_neighbor_top = previous.get_path()
-		_buttons[index].focus_neighbor_bottom = next.get_path()
+	_buttons_box = buttons_box
 
 	var hint_gap := Control.new()
 	hint_gap.custom_minimum_size = Vector2(0, 12)
@@ -312,6 +345,52 @@ func _build_ui() -> void:
 	ring_style.corner_radius_bottom_right = 8
 	_focus_ring.add_theme_stylebox_override("panel", ring_style)
 	add_child(_focus_ring)
+
+
+## (Re)build every button from `_items`. Called on ready (through the first
+## locale apply) and whenever the locale apply runs, so a dynamic Resume entry
+## always matches the same list the hints, focus ring, accessibility snapshot,
+## and smoke read.
+func _build_menu_buttons() -> void:
+	if _buttons_box == null:
+		return
+	for button in _buttons:
+		if is_instance_valid(button):
+			_buttons_box.remove_child(button)
+			button.queue_free()
+	_buttons.clear()
+	_ids = PackedStringArray()
+
+	for index in _items.size():
+		var item: Dictionary = _items[index]
+		var button := Button.new()
+		button.name = "Item_" + str(item["id"])
+		button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
+		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_font_size_override("font_size", 20)
+		button.add_theme_color_override("font_color", TEXT_COLOR)
+		button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+		button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		button.add_theme_stylebox_override("normal", _button_style(Color(0.13, 0.16, 0.21)))
+		button.add_theme_stylebox_override("hover", _button_style(Color(0.18, 0.23, 0.3)))
+		button.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.26, 0.34)))
+		button.set_meta("menu_id", str(item["id"]))
+		button.focus_entered.connect(_on_button_focus.bind(index))
+		button.pressed.connect(_on_button_pressed.bind(str(item["id"])))
+		_buttons_box.add_child(button)
+		_buttons.append(button)
+		_ids.append(str(item["id"]))
+
+	if _buttons.is_empty():
+		return
+	# Vertical focus wraps; the engine's ui_up/ui_down navigation uses these.
+	for index in _buttons.size():
+		var previous := _buttons[(index - 1 + _buttons.size()) % _buttons.size()]
+		var next := _buttons[(index + 1) % _buttons.size()]
+		_buttons[index].focus_neighbor_top = previous.get_path()
+		_buttons[index].focus_neighbor_bottom = next.get_path()
 
 
 func _build_settings_overlay() -> void:
@@ -493,10 +572,13 @@ func _button_style(color: Color) -> StyleBoxFlat:
 
 func _apply_locale(locale: String) -> String:
 	var resolved: String = _i18n.set_locale(locale)
+	_build_menu_buttons()
+	if _focus_index >= _items.size():
+		_focus_index = 0
 	_title_label.text = _i18n.t("base.ui.menu.title")
 	_subtitle_label.text = _i18n.t("base.ui.menu.subtitle")
 	for index in _buttons.size():
-		_buttons[index].text = _i18n.t(str(ITEMS[index]["label"]))
+		_buttons[index].text = _i18n.t(str(_items[index]["label"]))
 	_settings_title.text = _i18n.t("base.ui.menu.settings.title")
 	_settings_body.text = _i18n.t("base.ui.menu.settings.body")
 	_settings_volume_label.text = _i18n.t("base.ui.menu.settings.volume")
@@ -512,9 +594,9 @@ func _apply_locale(locale: String) -> String:
 
 
 func _refresh_hint() -> void:
-	if _hint_label == null or _focus_index < 0 or _focus_index >= ITEMS.size():
+	if _hint_label == null or _focus_index < 0 or _focus_index >= _items.size():
 		return
-	_hint_label.text = _i18n.t(str(ITEMS[_focus_index]["hint"]))
+	_hint_label.text = _i18n.t(str(_items[_focus_index]["hint"]))
 	_refresh_accessibility()
 
 
@@ -531,7 +613,7 @@ func _refresh_accessibility() -> void:
 		_i18n.t("base.ui.menu.a11y.menu")
 	)
 	for index in _buttons.size():
-		var item: Dictionary = ITEMS[index]
+		var item: Dictionary = _items[index]
 		_a11y_set(
 			_buttons[index],
 			_buttons[index].text,
@@ -733,7 +815,7 @@ func _a11y_descriptions_bounded(value) -> bool:
 
 
 func _target_scene(item_id: String) -> String:
-	for item in ITEMS:
+	for item in _items:
 		if str(item["id"]) == item_id:
 			return str(item["scene"])
 	return ""
@@ -768,6 +850,13 @@ func _on_overlay_focus(control: Control) -> void:
 
 func _on_button_pressed(item_id: String) -> void:
 	if _smoke_mode:
+		return
+	if item_id == "resume":
+		AppState.resume_requested = true
+		var resume_error := get_tree().change_scene_to_file(RESUME_SCENE)
+		if resume_error != OK:
+			AppState.resume_requested = false
+			push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
 		return
 	if item_id == "settings":
 		_open_settings()
@@ -1072,7 +1161,7 @@ func _run_smoke() -> void:
 	a11y_checks += _smoke_check(parts_ok, "a11y.parts", a11y_failures)
 
 	var button_entries: Array = a11y["buttons"]
-	var buttons_ok: bool = button_entries.size() == ITEMS.size()
+	var buttons_ok: bool = button_entries.size() == _items.size()
 	for entry in button_entries:
 		if str(entry["name"]).is_empty() or str(entry["description"]).is_empty():
 			buttons_ok = false
@@ -1186,7 +1275,7 @@ func _run_smoke() -> void:
 	# The marker line is deterministic: English labels, first item focused.
 	_set_focus(0)
 	var parts := PackedStringArray()
-	for index in ITEMS.size():
+	for index in _items.size():
 		parts.append("%s:%s:%s" % [
 			_ids[index],
 			_buttons[index].text,
@@ -1201,9 +1290,60 @@ func _run_smoke() -> void:
 		checks,
 		checksum,
 	])
+
+	# Resume-state proof. Own counter and fixture cleanup, run after the
+	# no-save checksum so `checksum=3d4a58ba` stays pinned.
+	failures.append_array(_run_resume_state_smoke())
+	status = "ok" if failures.is_empty() else "failed"
 	for failure in failures:
 		print("MAIN_MENU_FAIL ", failure)
 	get_tree().quit(0 if status == "ok" else 1)
+
+
+## Proves both menu states in one headless run: the fixture directory is
+## removed before `_ready` reads it (6 buttons, no Resume), then a fixture save
+## is written and the list rebuilt (7 buttons, Resume first), then removed.
+func _run_resume_state_smoke() -> PackedStringArray:
+	var checks := 0
+	var failures := PackedStringArray()
+	checks += _smoke_check(not _resume_available(), "resume.absent", failures)
+
+	var dir := ProjectSettings.globalize_path("user://" + SMOKE_SAVE_DIR)
+	DirAccess.make_dir_recursive_absolute(dir)
+	var file := FileAccess.open(_save_path, FileAccess.WRITE)
+	var write_ok := file != null
+	if write_ok:
+		file.store_string("{}")
+		file.close()
+	checks += _smoke_check(write_ok, "resume.fixture_write", failures)
+	checks += _smoke_check(_resume_available(), "resume.present", failures)
+
+	_items = _menu_items()
+	_apply_locale("en")
+	checks += _smoke_check(_buttons.size() == 7, "resume.buttons", failures)
+	checks += _smoke_check(not _ids.is_empty() and _ids[0] == "resume", "resume.first", failures)
+	checks += _smoke_check(_target_scene("resume") == RESUME_SCENE, "resume.target", failures)
+	var keyed: bool = (
+		_i18n.has_key("base.ui.menu.resume", "en")
+		and _i18n.has_key("base.ui.menu.resume", "de")
+		and _i18n.has_key("base.ui.menu.hint.resume", "en")
+		and _i18n.has_key("base.ui.menu.hint.resume", "de")
+	)
+	checks += _smoke_check(keyed, "resume.i18n_keys", failures)
+	_set_focus(0)
+	checks += _smoke_check(
+		_hint_label.text == _i18n.t("base.ui.menu.hint.resume"),
+		"resume.hint",
+		failures
+	)
+
+	_remove_smoke_fixture()
+	checks += _smoke_check(not _resume_available(), "resume.cleanup", failures)
+
+	print("MAIN_MENU_RESUME status=%s present=false save_present=true resume=first buttons=6->7" % [
+		"ok" if failures.is_empty() else "fail",
+	])
+	return failures
 
 
 func _smoke_check(ok: bool, label: String, failures: PackedStringArray) -> int:
@@ -1237,7 +1377,7 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.a11y.status",
 		"base.ui.menu.a11y.status_idle",
 	])
-	for item in ITEMS:
+	for item in _items:
 		keys.append(str(item["label"]))
 		keys.append(str(item["hint"]))
 	return keys

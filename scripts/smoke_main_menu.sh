@@ -35,6 +35,7 @@ fi
 MENU_CONTRACT='^MAIN_MENU status=ok buttons=6 focus=new_city checks=[0-9]+ checksum=[0-9a-f]{8}$'
 SETTINGS_CONTRACT='^MAIN_MENU_SETTINGS status=ok volume=[0-9]+ muted=(true|false) checks=[0-9]+$'
 A11Y_CONTRACT='^MAIN_MENU_A11Y status=ok checks=[0-9]+$'
+RESUME_CONTRACT='^MAIN_MENU_RESUME status=ok present=(true|false) save_present=(true|false) resume=first buttons=6->7$'
 
 # Run the menu smoke once and echo its markers on stdout. Diagnostics go to
 # stderr so the caller can compare the markers as plain strings.
@@ -84,22 +85,39 @@ run_menu() {
 		echo "Main menu accessibility contract mismatch ($label): $a11y" >&2
 		exit 1
 	fi
-	printf '%s\n%s\n%s\n' "$marker" "$settings" "$a11y"
+	resume="$(grep '^MAIN_MENU_RESUME status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$resume" ]]; then
+		echo "Main menu smoke failed ($label): no MAIN_MENU_RESUME marker" >&2
+		exit 1
+	fi
+	if [[ ! "$resume" =~ $RESUME_CONTRACT ]]; then
+		echo "Main menu resume contract mismatch ($label): $resume" >&2
+		exit 1
+	fi
+	printf '%s\n%s\n%s\n%s\n' "$marker" "$settings" "$a11y" "$resume"
 }
 
 FIRST_ALL="$(run_menu first)"
 FIRST="$(sed -n '1p' <<<"$FIRST_ALL")"
 FIRST_SETTINGS="$(sed -n '2p' <<<"$FIRST_ALL")"
 FIRST_A11Y="$(sed -n '3p' <<<"$FIRST_ALL")"
+FIRST_RESUME="$(sed -n '4p' <<<"$FIRST_ALL")"
 SECOND_ALL="$(run_menu second)"
 SECOND="$(sed -n '1p' <<<"$SECOND_ALL")"
 SECOND_SETTINGS="$(sed -n '2p' <<<"$SECOND_ALL")"
 SECOND_A11Y="$(sed -n '3p' <<<"$SECOND_ALL")"
+SECOND_RESUME="$(sed -n '4p' <<<"$SECOND_ALL")"
 
 if [[ "$FIRST" != "$SECOND" ]]; then
 	echo "Main menu smoke is not deterministic:" >&2
 	echo "  first:  $FIRST" >&2
 	echo "  second: $SECOND" >&2
+	exit 1
+fi
+if [[ "$FIRST_RESUME" != "$SECOND_RESUME" ]]; then
+	echo "Main menu resume state is not deterministic:" >&2
+	echo "  first:  $FIRST_RESUME" >&2
+	echo "  second: $SECOND_RESUME" >&2
 	exit 1
 fi
 if [[ "$FIRST_SETTINGS" != "$SECOND_SETTINGS" ]]; then
@@ -108,6 +126,7 @@ if [[ "$FIRST_SETTINGS" != "$SECOND_SETTINGS" ]]; then
 	echo "  second: $SECOND_SETTINGS" >&2
 	exit 1
 fi
+echo "MAIN_MENU_RESUME_SMOKE runs=2 ${FIRST_RESUME#MAIN_MENU_RESUME }"
 echo "MAIN_MENU_SETTINGS_SMOKE runs=2 ${FIRST_SETTINGS#MAIN_MENU_SETTINGS }"
 echo "MAIN_MENU_SMOKE runs=2 ${FIRST#MAIN_MENU }"
 
