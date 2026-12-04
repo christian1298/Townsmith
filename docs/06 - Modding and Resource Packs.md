@@ -438,6 +438,18 @@ Resource packs change **presentation**, not simulation.
 
 **Non-goals.** v1 does not apply overrides at runtime, decode or validate image/audio/font formats, load shaders or localization, use `res://` paths, generate meshes, hash packs, publish a server manifest, or wire into Godot. Runtime application and a mod-manager UI remain follow-up work.
 
+### 6.0 Godot application (2026-12-04)
+
+`godot/resource_packs.gd` applies the same manifest contract as `core_city::resource_pack` in the shell:
+
+- `load_stack(paths)` reads each `resource_pack.json`, sorts packs by ID, rejects duplicate IDs, and resolves overrides last-in-ID-order. Input order never changes the result.
+- Paths must stay under `res://` and may not contain `:`, `\`, absolute prefixes, or `.`/`..` components.
+- `resolve(key)` loads the winning texture; a declared key whose asset is absent, unloadable, or unknown gets a deterministic generated checker placeholder and reports `missing=true`. Missing assets never abort the stack.
+- Fixtures use `.tres` textures so a clean checkout needs no import cache.
+- `godot/resource_preview.tscn` prints `RESOURCE_APPLY status=ok packs=2 keys=3 effective=2 missing=1`, `RESOURCE_APPLY_KEYS keys=icon:build,icon:road`, and `RESOURCE_APPLY_A11Y status=ok checks=4`; `scripts/smoke_resource_apply.sh` runs it twice, requires each marker once, and diffs the runs (`RESOURCE_APPLY_SMOKE status=ok runs=2 markers=3`).
+
+This is presentation only: it does not add content IDs, change gameplay, or write saves. Shader, audio, font, and scene overrides remain out of scope.
+
 ### 6.1 Language packs
 
 Language packs are a separate, lightweight mod type. They add or override translations without gameplay code.

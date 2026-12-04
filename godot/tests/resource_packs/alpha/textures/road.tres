@@ -1,0 +1,10 @@
+[gd_resource type="GradientTexture2D" format=3]
+
+[sub_resource type="Gradient" id="Gradient_alpha_road"]
+offsets = PackedFloat32Array(0, 1)
+colors = PackedColorArray(0.10, 0.25, 0.75, 1, 0.02, 0.05, 0.32, 1)
+
+[resource]
+gradient = SubResource("Gradient_alpha_road")
+width = 16
+height = 16
