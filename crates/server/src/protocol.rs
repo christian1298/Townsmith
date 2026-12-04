@@ -244,6 +244,10 @@ pub mod codes {
     // session, which keeps no authoritative world to report on.
     /// Server status requires the authoritative executor.
     pub const STATUS_UNAVAILABLE: &str = "status.unavailable";
+    /// Unknown content-definition kind.
+    pub const CONTENT_DEFINITION_KIND: &str = "content.definition_kind";
+    /// Transport-only session or no authoritative executor.
+    pub const CONTENT_DEFINITION_UNAVAILABLE: &str = "content.definition_unavailable";
 
     // Advisory blueprint edit locks (v0). `unavailable` is specific to the
     // transport-only session, which keeps no lock table or player identity.
@@ -516,6 +520,16 @@ pub enum ClientCommand {
         #[serde(default)]
         limit: Option<u32>,
     },
+    /// Read one runtime content definition (D-045).
+    ///
+    /// `kind` is `materials|props|rooms|recipes|buildings|tech`; the lookup is
+    /// read-only and never advances the tick or changes the checksum.
+    ContentDefinition {
+        /// Definition kind.
+        kind: String,
+        /// Namespaced content id.
+        id: String,
+    },
     /// Read-only authoritative status summary (Viewer and above).
     ///
     /// Reports the current tick, treasury, store and roster counts, and the
@@ -764,6 +778,7 @@ impl ClientCommand {
             ClientCommand::AuditLog { .. } => "audit_log",
             ClientCommand::JournalRollbackPreview { .. } => "journal_rollback_preview",
             ClientCommand::JournalRollbackApply { .. } => "journal_rollback_apply",
+            ClientCommand::ContentDefinition { .. } => "content_definition",
             ClientCommand::ServerStatus => "server_status",
             ClientCommand::Logout => "logout",
             ClientCommand::Kick { .. } => "kick",
@@ -1099,6 +1114,19 @@ pub enum ServerMessage {
         /// payloads without the field decode as paused (`false`).
         #[serde(default)]
         paused: bool,
+    },
+    /// One runtime content definition (D-045), read-only.
+    ContentDefinition {
+        /// Requested definition kind.
+        kind: String,
+        /// Requested namespaced id.
+        id: String,
+        /// Whether the live runtime content defines it.
+        found: bool,
+        /// Source label; `"live"` when found.
+        source: Option<String>,
+        /// Definition name key, or `None` when not found.
+        name: Option<String>,
     },
     /// Read-only authoritative server status for connected clients.
     ///
@@ -1615,6 +1643,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "audit_log",
         "journal_rollback_preview",
         "journal_rollback_apply",
+        "content_definition",
         "server_status",
         "logout",
         "kick",
@@ -2116,6 +2145,10 @@ impl Session {
             ClientCommand::Kick { .. } => reject(
                 crate::auth::codes::AUTH_REQUIRED,
                 "kick requires the authenticated listener, not the transport-only session",
+            ),
+            ClientCommand::ContentDefinition { .. } => reject(
+                codes::CONTENT_DEFINITION_UNAVAILABLE,
+                "content definition reads require the authoritative executor, not the transport-only session",
             ),
             ClientCommand::ServerStatus => reject(
                 codes::STATUS_UNAVAILABLE,

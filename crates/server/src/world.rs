@@ -366,9 +366,8 @@ impl ClientRole {
         match tag {
             "hello" | "auth_join" | "resume" | "ping" | "chat" | "chat_since" | "logout"
             | "disconnect" | "time_vote" | "set_interest" | "settlement_list" | "player_list"
-            | "settlement_at" | "blueprint_locks" | "server_status" | "placement_edits" => {
-                Self::Viewer
-            }
+            | "settlement_at" | "blueprint_locks" | "server_status" | "placement_edits"
+            | "content_definition" => Self::Viewer,
             "set_tax"
             | "place_road"
             | "place_blueprint"
@@ -886,6 +885,10 @@ pub struct ServerWorld {
     pub content_hash: Option<String>,
     /// Saved identity of the one live content pack (D-045), if any.
     pub content: Option<crate::save::ContentIdentity>,
+    /// Process-only runtime content resolved from the live pack (D-045).
+    ///
+    /// Not saved and excluded from [`Self::checksum`].
+    pub runtime_content: Option<std::sync::Arc<core_city::runtime_content::RuntimeContent>>,
     /// Active content ids used to validate blueprint dependencies (server
     /// configuration, not save data).
     ///
@@ -1014,6 +1017,7 @@ impl ServerWorld {
             policies: None,
             content_hash: None,
             content: None,
+            runtime_content: None,
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
@@ -1356,6 +1360,7 @@ impl ServerWorld {
             policies: None,
             content_hash: None,
             content: save.content,
+            runtime_content: None,
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
@@ -2044,6 +2049,20 @@ impl ServerWorld {
         self.rollback_epoch
     }
 
+    /// Install or clear the process-only runtime content (D-045).
+    pub fn set_runtime_content(
+        &mut self,
+        runtime: Option<std::sync::Arc<core_city::runtime_content::RuntimeContent>>,
+    ) {
+        self.runtime_content = runtime;
+    }
+
+    /// The process-only runtime content, if any.
+    #[must_use]
+    pub fn runtime_content(&self) -> Option<&core_city::runtime_content::RuntimeContent> {
+        self.runtime_content.as_deref()
+    }
+
     /// Active content identity hash, if the world runs a content pack.
     ///
     /// The listener passes this to [`Self::apply_rollback_save`] so a boundary
@@ -2570,6 +2589,34 @@ impl ServerWorld {
                 accepted,
                 role,
             } => self.apply_audit_log(*limit, tag.as_deref(), *accepted, role.as_deref()),
+            ClientCommand::ContentDefinition { kind, id } => {
+                let name = match kind.as_str() {
+                    "materials" | "props" | "rooms" | "recipes" | "buildings" | "tech" => self
+                        .runtime_content
+                        .as_deref()
+                        .and_then(|runtime| match kind.as_str() {
+                            "materials" => runtime.material(id).map(|def| def.name_key.as_str()),
+                            "props" => runtime.prop(id).map(|def| def.name_key.as_str()),
+                            "rooms" => runtime.room(id).map(|def| def.name_key.as_str()),
+                            "recipes" => runtime.recipe(id).map(|def| def.name_key.as_str()),
+                            "buildings" => runtime.building(id).map(|def| def.name_key.as_str()),
+                            _ => runtime.tech(id).map(|def| def.name_key.as_str()),
+                        }),
+                    _ => {
+                        return reject_with(
+                            crate::protocol::codes::CONTENT_DEFINITION_KIND,
+                            "kind must be materials, props, rooms, recipes, buildings, or tech",
+                        )
+                    }
+                };
+                accepted(ServerMessage::ContentDefinition {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    found: name.is_some(),
+                    source: name.map(|_| "live".to_string()),
+                    name: name.map(str::to_string),
+                })
+            }
             ClientCommand::ServerStatus => self.apply_server_status(),
             ClientCommand::SetInterest {
                 center_x,
@@ -3065,10 +3112,26 @@ impl ServerWorld {
                 )
             }
         };
-        let active_ids: Vec<&str> = self.active_content_ids.iter().map(String::as_str).collect();
-        let loaded = if let Some(registry) = self.active_content_registry.as_ref() {
+        let live_pack_id = self
+            .content
+            .as_ref()
+            .map(|content| content.pack_id.as_str());
+        let mut active_ids: Vec<&str> =
+            self.active_content_ids.iter().map(String::as_str).collect();
+        if let Some(pack_id) = live_pack_id {
+            if !active_ids.contains(&pack_id) {
+                active_ids.push(pack_id);
+            }
+        }
+        let registry = self.active_content_registry.as_ref();
+        let loaded = if registry.is_some() || live_pack_id.is_some() {
             let provider = |id: &str, kind: DependencyKind| {
-                registry.provides_kind(id, content_registry_kind(kind))
+                if let Some(registry) = registry {
+                    if registry.provides_kind(id, content_registry_kind(kind)) {
+                        return true;
+                    }
+                }
+                kind == DependencyKind::Mod && live_pack_id == Some(id)
             };
             load_tsbp_with_dependency_provider_issues(&path, &active_ids, Some(&provider))
         } else {
@@ -9642,6 +9705,122 @@ mod tests {
             "{message}"
         );
         assert_eq!(placement_state(&world), before, "rejection mutates nothing");
+    }
+
+    fn live_runtime_content() -> std::sync::Arc<core_city::runtime_content::RuntimeContent> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
+        let packs = core_city::content_loader::discover_packs(&root).expect("packs");
+        let pack = packs
+            .into_iter()
+            .find(|pack| pack.id == "copper:age")
+            .expect("copper pack");
+        let merged = core_city::content_merge::merge_content_documents(&[pack]).expect("merge");
+        std::sync::Arc::new(
+            core_city::runtime_content::RuntimeContent::build(
+                &core_city::content_docs::ContentDocuments::empty(),
+                Some(&merged.content_documents()),
+            )
+            .expect("runtime content"),
+        )
+    }
+
+    #[test]
+    fn content_definition_reads_live_pack() {
+        let mut world = ServerWorld::new(SEED);
+        assert!(matches!(
+            world.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        let before = world.checksum();
+        let tick = world.tick;
+        world.set_runtime_content(Some(live_runtime_content()));
+        match world.apply(&ClientCommand::ContentDefinition {
+            kind: "buildings".to_string(),
+            id: "copper:smelter_house".to_string(),
+        }) {
+            ServerMessage::ContentDefinition {
+                found,
+                source,
+                name,
+                ..
+            } => {
+                assert!(found);
+                assert_eq!(source.as_deref(), Some("live"));
+                assert_eq!(name.as_deref(), Some("content.building.smelter_house"));
+            }
+            other => panic!("expected content_definition, got {other:?}"),
+        }
+        match world.apply(&ClientCommand::ContentDefinition {
+            kind: "materials".to_string(),
+            id: "copper:absent".to_string(),
+        }) {
+            ServerMessage::ContentDefinition { found, source, .. } => {
+                assert!(!found);
+                assert!(source.is_none());
+            }
+            other => panic!("expected content_definition, got {other:?}"),
+        }
+        match world.apply(&ClientCommand::ContentDefinition {
+            kind: "unknown".to_string(),
+            id: "copper:smelter_house".to_string(),
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::protocol::codes::CONTENT_DEFINITION_KIND);
+            }
+            other => panic!("expected reject, got {other:?}"),
+        }
+        assert_eq!(world.tick, tick);
+        assert_eq!(world.checksum(), before);
+    }
+
+    #[test]
+    fn content_definition_without_live_pack_is_not_found() {
+        let mut world = ServerWorld::new(SEED);
+        assert!(matches!(
+            world.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        match world.apply(&ClientCommand::ContentDefinition {
+            kind: "buildings".to_string(),
+            id: "copper:smelter_house".to_string(),
+        }) {
+            ServerMessage::ContentDefinition {
+                found,
+                source,
+                name,
+                ..
+            } => {
+                assert!(!found);
+                assert!(source.is_none());
+                assert!(name.is_none());
+            }
+            other => panic!("expected content_definition, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn placement_accepts_live_pack_id_as_a_mod_provider() {
+        let dir = PlacementTempDir::new("live-provider");
+        let hash = write_content_package(&dir, "townsmith:liveprovider", &["mymod"], &[]);
+
+        let mut legacy = placement_world(&dir);
+        let legacy_before = placement_state(&legacy);
+        let rejection = placement_rejection(&mut legacy, &hash);
+        assert_eq!(
+            rejection.0,
+            crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY
+        );
+        assert_eq!(placement_state(&legacy), legacy_before);
+
+        let mut live = placement_world(&dir);
+        live.content = Some(crate::save::ContentIdentity {
+            pack_id: "mymod".to_string(),
+            pack_version: "0.1.0".to_string(),
+            documents_checksum: format!("blake3:{}", "0".repeat(64)),
+        });
+        let result = live.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, _tick, _placement_sum, _world_sum) = expect_placement_result(&result);
+        assert!(view.id >= 1);
     }
 
     #[test]
