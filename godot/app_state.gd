@@ -12,3 +12,5 @@ extends Node
 ## `_enter_tree`, `_ready`, or `_process`.
 
 var resume_requested := false
+## Set by the menu when New City starts a fresh campaign.
+var new_city_requested := false

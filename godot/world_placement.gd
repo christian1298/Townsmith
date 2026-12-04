@@ -396,6 +396,7 @@ var placed_nodes: Dictionary = {}
 var construction_nodes: Dictionary = {}
 var construction_tick_accum := 0.0
 var hud_refresh_accum := 0.0
+var _campaign_founded_shown := false
 var hud_dirty := false
 var first_click_guard := true
 
@@ -442,6 +443,11 @@ func _ready() -> void:
 		AppState.resume_requested = false
 		_load_world()
 	_update_hud()
+	if AppState.new_city_requested \
+		and not OS.get_cmdline_user_args().has("--scene-smoke") \
+		and DisplayServer.get_name() != "headless":
+		AppState.new_city_requested = false
+		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
 	if OS.get_cmdline_user_args().has("--scene-smoke"):
 		_run_scene_smoke()
 		return
@@ -3041,7 +3047,10 @@ func _update_hud() -> void:
 				"title": _tutorial_display(str(tutorial.get("current", "")), str(tutorial.get("current_title", "?"))),
 			})
 	if campaign_panel != null:
-		campaign_panel.refresh(tutorial, int(city.get("population", 0)))
+		var campaign_state: Dictionary = campaign_panel.refresh(tutorial, int(city.get("population", 0)))
+		if bool(campaign_state.get("founded", false)) and not _campaign_founded_shown:
+			_campaign_founded_shown = true
+			_set_modal(i18n.t("base.ui.campaign.free_play"), false)
 	var economy: Dictionary = core.economy_state()
 	var treasury_text := "—"
 	if bool(economy.get("open", false)):
