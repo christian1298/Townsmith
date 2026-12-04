@@ -13,7 +13,7 @@ tags:
 # 91 — Phase 7 Modding Plan
 
 > [!abstract] What this note is
-> Phase 7 — Modding and resource packs — is **partial**. The content package, library, registry, deterministic loader, validator CLI, Copper Age example pack, core merge/conflict application, resource-pack loader, and content CI gate exist. A read-only mod-manager panel consumes a JSON payload now; it is not yet fed by the bridge and has no enable/disable or reorder controls. Content-document application to a live world, schema extension, migration fixtures, and the script sandbox do not exist. This note is the dependency order for closing that gap. It does not replace [[06 - Modding and Resource Packs]], [[08 - Roadmap]] §3, or the ADRs in [[10 - Decisions]].
+> Phase 7 — Modding and resource packs — is **partial**. The content package, library, registry, deterministic loader, validator CLI, Copper Age example pack, core merge/conflict application, typed content documents (materials, props, rooms, recipes, buildings, tech), document-level merge and reference validation, resource-pack loader with a Godot texture-override preview, content CI gate, bridge pack list, and read-only mod-manager panel exist. The panel has no enable/disable or reorder controls, the merged documents are not applied to a live world, migration fixtures do not exist, and the script sandbox remains deferred. This note is the dependency order for closing that gap. It does not replace [[06 - Modding and Resource Packs]], [[08 - Roadmap]] §3, or the ADRs in [[10 - Decisions]].
 
 Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Questions]], [[10 - Decisions]], [[87 - Save Schema Freeze]], [[89 - Phase 6 Exit Summary]].
 
@@ -21,7 +21,7 @@ Related: [[06 - Modding and Resource Packs]], [[08 - Roadmap]], [[09 - Open Ques
 
 | Item | State |
 |---|---|
-| Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, deterministic loader core, core merge/conflict application, resource-pack loader, and validator CLI exist. A read-only mod-manager panel renders a JSON payload; the merge is not wired into a live world, the panel is not fed by the bridge, and no enable/disable or reorder UI ships. |
+| Implementation | **Partial.** Package format, content-addressed library, registry parser/modes, dependency provider, deterministic loader core, core merge/conflict application, typed content documents, document merge/reference validation, resource-pack loader plus a Godot texture-override preview, validator CLI, bridge pack list, and read-only mod-manager panel exist. The merged documents are not applied to a live world, the panel has no enable/disable or reorder UI, and migration fixtures and the sandbox remain deferred. |
 | Accepted decisions | D-006 (data-first namespaced content, 2026-12-03), D-027 `.tsbp` v1, D-034 content identity, D-035 (missing-pack inspection, 2026-12-03), D-042 registry modes, D-043 save freeze. D-036/D-037 (compatibility and content-ID migration) and D-044 (WASM sandbox) remain **Proposed** with explicit gates. |
 | Open questions | Q-033 (Lua vs WASM vs both) has a **proposed** D-044 answer; Q-035 (simulation API surface), Q-036 (auto-download), Q-037 (native mods), and Q-038 (shader support) remain open. |
 | Exit evidence | Two of four [[08 - Roadmap]] criteria are met: the Copper Age example pack (#645) and a server rejecting mismatched content (D-034/D-035). A texture/UI pack application and the mod-manager surface are still missing. |
@@ -40,7 +40,13 @@ The Phase 7 foundation now merges pack registries in core (`merge_packs`), but d
 | Opt-in server registry modes and kind-aware lookup | `--content-registry`, `--check-content-registry` (#404/#410/#567/#571) | Accepted |
 | Read-only bridge manifest reader | #405 | Accepted |
 | Deterministic pack discovery + dependency order | `crates/core_city/src/content_loader.rs` (#634) | Merged |
-| Validator CLI `townsmith-content check/list` | `crates/content_cli` | Merged |
+| Typed content documents + reference validation | `crates/core_city/src/content_docs.rs` (#654/#660) | Merged; not applied to a world |
+| Document merge | `content_merge::merge_content_documents` (#654) | Merged |
+| Validator CLI `townsmith-content check/list/validate` | `crates/content_cli` (#639/#661) | Merged |
+| Resource texture-override preview | `godot/resource_packs.gd` (#655) | Merged; developer scene |
+| Bridge content-pack list | `content_packs_json` (#657) | Merged |
+| Server startup content check | `--check-content-packs` (#659) | Merged; non-binding |
+| Read-only mod manager | `godot/mod_manager.gd` (#656) | Merged; English-only developer scene |
 | Core merge/conflict application | `crates/core_city/src/content_merge.rs` (#649) | Merged; not applied to a world |
 | Resource-pack loader (core) | `crates/core_city/src/resource_pack.rs` (#648) | Merged; no Godot application |
 | Content CI gate | `.github/workflows/ci.yml` `Content validation` (#650) | Merged |
@@ -53,11 +59,11 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 
 | # | Slice | Depends on | Test level | Exit evidence |
 |---|---|---|---|---|
-| 1 | Validator CLI (`townsmith-content check` / `list`) | loader core | Unit + golden JSON | **Done.** `CONTENT_CHECK status=ok packs=N order=...` on a fixture tree; deterministic error report on a broken tree |
+| 1 | Validator CLI (`check` / `list` / `validate`) | loader core | Unit + golden JSON | **Done.** `CONTENT_CHECK status=ok packs=N order=...` and `CONTENT_VALIDATE status=ok ... errors=0` on a fixture tree; deterministic error report on a broken tree |
 | 2 | Copper Age example pack | validator | Golden | **Done (scoped).** `content/mods/copper-age` adds 3 materials, 3 props, and 2 rooms; recipes/buildings/tech need the schema extension in slice 3 |
 | 3 | D-036/D-037 review, then compatibility + content-ID migration | ADR review | Unit | **Reviewed, deferred.** Both stay Proposed until a pack is live and migration fixtures exist |
-| 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | **Core done (#648).** A pack replaces a texture/UI asset without changing gameplay or the world checksum; missing pack yields a readable placeholder — Godot application remains |
-| 5 | Mod-manager UI | 1, 4 | Godot smoke + a11y | **Read-only shell done (2026-12-04).** Pack list in resolved order, readable error per pack, no `!key!` fallback, screen-reader names. Enable/disable, reordering, and the bridge feed remain |
+| 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | **Preview done (#648/#655).** Core discovery/order and a Godot texture-override preview with a missing-asset placeholder; world-scene application remains |
+| 5 | Mod-manager UI | 1, 4 | Godot smoke + a11y | **Read-only shell done (2026-12-04).** Pack list in resolved order, readable error per pack, no `!key!` fallback, screen-reader names; the bridge now exposes the same payload. Enable/disable and reordering remain |
 | 6 | Script sandbox implementation | Q-033 accepted (proposed D-044) | Unit + fault corpus | Untrusted script runs under a fuel budget with no filesystem/network; deterministic host calls; mismatched script hash rejected |
 
 > [!note] Slice 2 fixture
@@ -101,10 +107,10 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 
 ## 7. Next actions
 
-1. Land the loader core (#634) and the Phase 7 plan (this note).
-2. Add the validator CLI and a fault corpus.
-3. Build the Copper Age example pack and its golden.
-4. Review D-006, D-035, D-036, and D-037; accept or reject each before implementing fields.
+1. Apply merged content documents to the live server registry (`--content-packs`) while keeping the base-only default and the save schema frozen.
+2. Add build/recipe/tech consumption to the simulation behind a flag, then a migration fixture for D-036/D-037.
+3. Add enable/disable and reordering to the mod manager, fed by `content_packs_json`, with EN/DE once the surface is player-facing.
+4. Apply resource-pack overrides to the world and blueprint scenes, with a missing-asset placeholder on every path.
 5. Resolve Q-033 via D-044, then schedule the sandbox slice.
 
 ## 8. Mod manager panel (read-only, 2026-12-04)
@@ -137,5 +143,27 @@ MOD_MANAGER_EMPTY status=ok
 ```
 
 The error fixture prints `MOD_MANAGER status=ok packs=1 order=example:copper_age errors=1`. The two-pack runs also diff every `MOD_MANAGER*` line, proving the order, counts, focus model, and screen-reader labels are deterministic. No `!key!` fallback is allowed; the panel is English-only developer text until the shared localization slice covers it.
+
+**Feed status (2026-12-04).** The bridge `content_packs_json(dir)` read (#657) returns this payload in load order and is covered by `godot_ext` unit tests. The panel still takes `--mods-json` so its smoke stays hermetic; wiring the bridge call into the scene is the remaining step.
+
+**Localization deferral.** Mod-manager localization was attempted and reverted: the panel is a developer scene, D-022 applies to player-facing UI, and adding 73 unused EN/DE keys ahead of a player surface would leave dead strings. The panel stays English-only until enable/disable makes it player-facing; see [[16 - Localization]].
+
+## 9. Wave 49 reconciliation (2026-12-04)
+
+| PR | Slice |
+|---|---|
+| #654 | Typed content documents + document merge |
+| #655 | Godot resource texture-override preview |
+| #656 | Read-only mod-manager panel |
+| #657 | Bridge `content_packs_json` |
+| #658 | Content-merge benchmark |
+| #659 | Server `--check-content-packs` startup check |
+| #660 | Recipe, building, and tech documents |
+| #661 | `townsmith-content validate` |
+| #662 | Bench fix for the new document kinds |
+
+Merged at `9c85149`. The full gate and measured test total are recorded in [[00 - Start Here]]; benchmark numbers are in [[15 - Benchmarks]].
+
+Not done, with reasons: mod-manager enable/disable/reorder (needs the bridge feed wired and a server selection contract); live document application (would unfreeze the save schema before migration fixtures); resource overrides in world scenes (preview only); EN/DE mod manager (developer-only surface, reverted); sandbox (D-044 Proposed).
 
 **Later bridge wiring.** `content_packs_json` replaces the JSON file read and keeps the same `format_version`/`order`/`packs`/`errors` contract. Enable/disable and reordering remain out of scope: the server order is the only order a client sees.

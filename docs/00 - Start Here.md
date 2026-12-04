@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 tags:
   - townsmith
   - moc
@@ -48,13 +48,16 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 | Destruction | **Accepted:** none in v1; cosmetic damage and repair later. See D-008. |
 | Server placement | **Accepted and implemented (D-032, #306):** server-authoritative `place_blueprint` with a pre-seeded content-addressed `.tsbp` library, hash-only command, JSON policy registry, deterministic placeholder terrain, and optional `ServerSave` placement/construction fields. The server record uses the content-addressed reference `tsbp:blake3:<hex>` and never exposes a filesystem path. The **bridge/world save** keeps the recorded absolute `blueprint_path`; the opt-in `world_save_with_library` (#311) adds an optional `tsbp:blake3:<hex>` `blueprint_ref`, and a default plain `world_save` still writes no reference. Portable load (#302) remains opt-in. Upload/fetch, mod auto-download, rollback, demolition/refunds, per-settlement permissions, ghost preview, and a full Godot placement UI were **not v1**; #309 added a debug client path, and #318 replaces it with a catalog-driven placement UI (ghost, rotation, authoritative results); #331 adds the server `--content-hash` hello pin, which rejects a mismatched client content hash before registering a player or mutating session state. |
 | Biggest open risk | Whether 1M+ at ~30 FPS on RTX 3060-class hardware with real 10 cm building detail is tractable. The box-city MultiMesh path is measured well above target on an RTX 4080; the target 3060-class run and voxel building LOD remain. See [[03 - Voxel and Scale]], [[23 - City Rendering Benchmark]], and [[09 - Open Questions]]. |
-| Next action | **Phase 6 implementation complete; D-041 remainder closed. Phase 7 foundation partial.** Bans, kick, and join audit are merged, so no Phase 6 implementation item remains; external evidence (Q-101, one-hour four-player, real WAN, 1M/RTX 3060) is unchanged. Phase 7 now has the deterministic loader, validator CLI, Copper Age pack, core merge/conflict application, resource-pack loader, and a Content validation CI job. Remaining: live content application, mod-manager UI, schema extension plus migration fixtures, and the D-044 sandbox (Proposed). D-006 and D-035 are accepted alongside D-033/D-034/D-038–D-043; D-036/D-037/D-044 remain Proposed. See [[91 - Phase 7 Modding Plan]]. |
+| Next action | **Phase 6 implementation complete; D-041 remainder closed. Phase 7 foundation partial.** Bans, kick, and join audit are merged, so no Phase 6 implementation item remains; external evidence (Q-101, one-hour four-player, real WAN, 1M/RTX 3060) is unchanged. Phase 7 now has the deterministic loader, typed content documents, document merge and reference validation, `townsmith-content validate`, the Copper Age pack, resource-pack loading plus a Godot texture preview, a bridge pack list, a read-only mod manager, and a Content validation CI job. Remaining: live content application, mod-manager enable/disable/reorder plus EN/DE, schema migration fixtures, world-scene resource overrides, and the D-044 sandbox (Proposed). D-006 and D-035 are accepted alongside D-033/D-034/D-038–D-043; D-036/D-037/D-044 remain Proposed. See [[91 - Phase 7 Modding Plan]]. |
 
 > [!note] Wave 45 (2026-12-02)
 > The Phase 6 remainder closed its implementation gaps: provider loader and registry placement coverage, the crash-safe journal CLI and live append, the settlement-tax treasury consumer (#597), the rustls TLS listener (#596), account roles with `auth_join`, the plain-`hello` gate, and 24 h tokens with rotation/revocation (#600), the authenticated Godot client probe (#605) and four-player account-role harness (#606), the D-038 voxel-edit protocol, in-memory apply, save store, persistence, and save matrix (#587/#598/#602), per-building `placement_revision` in interest views (#599) and the 3D client (#603), and the bounded D-040 Admin rollback with a 32-boundary ring, checksum-matched preview/apply, confirm gate, audit, and client resync (#604). `[[82 - Journal and Rollback]]` §5 and `[[83 - Remote Transport and Authentication]]` describe the shipped behavior; `[[79 - Voxel Edit Sync]]` now lists only the bridge call and editor UI as remaining. The full Rust suite is green, including the new `journal_rollback_listen`, `four_player_auth`, and `placement_edit_matrix` integration tests.
 
 > [!note] Wave 46 (2026-12-02)
 > The Phase 6 exit wave merged #607–#630: 3D placement-edit deltas (#608) and the bridge voxel-edit call (#610), the deterministic rollback smoke (#609), the save-schema freeze draft (#611) and D-043 acceptance (#621), chat reconnect catch-up (#612), the voxel-edit batch benchmark (#613), developer TLS certificates (#614) and the pinned-CA TLS probe (#615), four-player settlement ownership (#616), CI rollback/TLS smokes (#617), the deterministic WAN-jitter harness (#618), the Q-127 namespace close-out (#619), the in-engine voxel editor (#620) with add-only undo (#627), the TLS world view (#622), the docs/82 rollback sync (#623), the docs/80 audit (#624), the benchmark-baseline refresh (#625), blueprint-lock renewal on resume (#626), the voxel editor accessibility contract (#628), and the authenticated client over TLS (#629). Phase 6 is implementation-complete; the verification pins, external evidence, and accepted gaps are in [[89 - Phase 6 Exit Summary]] and [[80 - Phase 6 Remaining Work]].
+
+> [!note] Wave 49 (2026-12-04)
+> Phase 7 content-document wave. Typed materials/props/rooms/recipes/buildings/tech documents and document merge with cross-reference validation (#654/#660), a Godot resource texture-override preview (#655), a read-only mod-manager panel (#656), the bridge `content_packs_json` feed (#657), a 1,000-pack content-merge benchmark (#658), a non-binding server `--check-content-packs` startup check (#659), and `townsmith-content validate` (#661). A bench compile break from the new document kinds was fixed (#662). Mod-manager localization was attempted and reverted (developer-only surface). Wave 49 gate: **2,282 tests** (**2,267 unit/integration + 15 doctests**, 87 binaries) on master `9c85149`, exit 0. See [[91 - Phase 7 Modding Plan]] §9.
 
 > [!note] Wave 48 (2026-12-03)
 > Phase 7 foundation wave while the D-041 remainder closed. The deterministic content loader gained a scale benchmark (#641: 1,000 packs discover in ~110 ms, resolve under 1 ms), the Copper Age demo pack (#645), a core resource-pack loader with path confinement and last-wins precedence (#648), a core merge/conflict application that fails closed on differing definitions (#649), and a `Content validation` CI job covering packs, schema, loader smoke, and CLI tests (#650). Auth closed: admin kick (#643), persistent bans (#646), and accepted-join audit (#652). ADR reviews: D-006 and D-035 accepted (#642/#644), D-036/D-037 deferred (#647), D-044 sandbox deferred behind three gates (#651). Wave 48 gate: **2,242 tests** (**2,228 unit/integration + 14 doctests**, 85 binaries) on master `5a09a48`, exit 0.
@@ -73,7 +76,7 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 
 ## Code inventory
 
-`cargo test --workspace`: **2,242 tests**, all passing (**2,228 unit/integration + 14 doctests**, 85 test binaries, including the `townsmith-bench` bin tests and the `townsmith-content` CLI); `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean. Measured on 2026-12-03 on master `5a09a48` with `TMPDIR=/var/tmp ./scripts/check.sh` (exit 0).
+`cargo test --workspace`: **2,282 tests**, all passing (**2,267 unit/integration + 15 doctests**, 87 test binaries, including the `townsmith-bench` bin tests and the `townsmith-content` CLI); `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean. Measured on 2026-12-04 on master `9c85149` with `TMPDIR=/var/tmp ./scripts/check.sh` (exit 0).
 
 | Area | Tests |
 |---|---:|
@@ -87,10 +90,10 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 | `core_sim` | 53 |
 | `core_structure` | 22 |
 | `core_rooms` | 13 |
-| doctests (`core_city` 7, `core_rooms` 1, `core_structure` 1, `townsmith_server` 3) | 12 |
-| **Total** | **2173** |
+| doctests (7 crates) | 15 |
+| **Total** | **2282** |
 
-The per-crate rows above sum to 2160 because they predate #608–#627; only the total was re-measured at `75c7f44`, so the +13 difference is not distributed across crates.
+The per-crate rows above are last distributed at `75c7f44` (2,160) and were not re-distributed after waves 47–49; only the workspace total is re-measured at `9c85149`.
 
 CI also runs two headless server smokes as their own `rust` job steps after `cargo test`: `cargo run -p townsmith-server -- --rollback-smoke` (`SERVER_ROLLBACK ... status=ok`, [[82 - Journal and Rollback]]) and `bash scripts/gen_dev_tls.sh --self-test` (`DEV_TLS_SELF_TEST status=ok`, [[88 - Developer TLS Certificates]]). They are not `cargo test` cases and are not counted above; both are debug-only and need no display or extra packages.
 

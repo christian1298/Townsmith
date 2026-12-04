@@ -181,6 +181,7 @@ Content data references keys, not display names:
 - A mod can add keys, but cannot silently override base-game keys. Overrides require an explicit `override: true` and are listed in the mod manifest.
 - Missing keys fall back to English; the UI can show a subtle “missing translation” marker in developer mode.
 - Server manifests record language-pack hashes so clients can detect mismatches for modded content.
+- Developer-only scenes (the voxel editor and the read-only mod manager) stay English-only until they become player-facing. Keys are not added ahead of a consuming surface; the 2026-12-04 mod-manager localization attempt was reverted for that reason.
 
 ## 12. Testing and CI
 
