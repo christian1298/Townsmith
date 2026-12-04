@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "alpha:ui",
+  "version": "1.0.0",
+  "namespace": "alpha",
+  "name": "Alpha UI",
+  "overrides": {
+    "icon/build": "textures/build.tres",
+    "icon/road": "textures/road.tres"
+  }
+}
