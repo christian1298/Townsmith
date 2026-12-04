@@ -147,3 +147,14 @@ The world can hold the resolved live pack as process-only state (`runtime_conten
 - The read never advances the tick, mutates a store, or changes the checksum.
 - Blueprint dependency resolution accepts the live pack's manifest id as a `mod` provider in addition to the active content registry, and the live pack id is appended to the active id set for package validation. A package that requires an unknown mod still fails closed with `blueprint.missing_dependency`.
 - Simulation and placement do **not** yet consult live material/prop/room/building definitions for costs, footprints, or production; only the read command and dependency provider use the runtime content.
+
+## Bridge live content (2026-12-04)
+
+The bridge can resolve and hold one live pack beside its older registry wrapper, without applying it to rendering or simulation:
+
+- `load_live_content(dir, pack_id)` discovers the directory, finds exactly that pack, merges its documents, builds a `RuntimeContent` over an empty base, and returns `{"status":"ok","pack_id":...,"pack_version":...,"definitions":N,"checksum":"blake3:<64hex>"}`. An unknown pack is `content.live_pack_missing`; loader/merge errors keep their own `content.*` codes.
+- `live_content_json()` returns the held identity under `"live"`, or `"live":null`.
+- `clear_live_content()` clears the slot and returns `"live":null`.
+- `content_definition_json(kind, id)` reads `materials|props|rooms|recipes|buildings|tech` and returns `{status, kind, id, found, name}` where `name` is the localization key; an unknown kind is `content.definition_kind`.
+
+The slot is process configuration: loading or clearing a world does not clear it, and the bridge does not use these definitions for meshes, costs, placement, or simulation. World-scene resource overrides remain the separate `resource_pack` path.

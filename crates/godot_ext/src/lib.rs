@@ -28,10 +28,13 @@ use core_blueprint::{
     BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, DependencyReason,
     LibraryInsert, LibrarySummary, PropRecord, RoomRecord,
 };
+use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{
     discover_packs, resolve_load_order, ContentPack as LoaderPack, LoadError,
 };
+use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
+use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::{
     advise, compose_tax_multiplier, diff_selection, evaluate_tutorial, first_construction_payment,
     heatmap_grid, normalize_rotation, policy_placement_denial, resolve_settlement_tax,
@@ -575,6 +578,20 @@ struct RuntimeContent {
     base_error: Option<String>,
 }
 
+/// One live pack resolved through the document layer, held beside the
+/// bridge's older single-directory [`RuntimeContent`] slot.
+///
+/// The slot is bridge state only: resolving a pack validates its documents and
+/// cross-references but does not apply the definitions to rendering, the world,
+/// or simulation.
+struct LiveContent {
+    pack_id: String,
+    pack_version: String,
+    definitions: usize,
+    checksum: String,
+    content: CoreRuntimeContent,
+}
+
 /// Identity of the one pack merged over the base content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RuntimePackInfo {
@@ -930,6 +947,36 @@ fn content_pack_list_json<T: serde::Serialize>(value: &T) -> String {
     })
 }
 
+/// Resolve exactly one pack into a validated [`LiveContent`].
+///
+/// The base layer is empty in this slice, matching the server's
+/// `--live-pack` resolution: the pack's documents are merged, validated, and
+/// checksummed as a standalone layer. The returned value owns the runtime
+/// definitions; no bridge state is changed here.
+fn resolve_live_content(dir: &str, pack_id: &str) -> Result<LiveContent, (&'static str, String)> {
+    let packs = discover_packs(Path::new(dir)).map_err(|e| (e.code(), e.to_string()))?;
+    let pack = packs.into_iter().find(|p| p.id == pack_id).ok_or((
+        "content.live_pack_missing",
+        format!("no content pack `{pack_id}` in {dir}"),
+    ))?;
+    let version = pack.version.clone();
+    let merged = merge_content_documents(&[pack]).map_err(|e| (e.code(), e.to_string()))?;
+    let content = CoreRuntimeContent::build(
+        &ContentDocuments::empty(),
+        Some(&merged.content_documents()),
+    )
+    .map_err(|e| (e.code(), e.to_string()))?;
+    let definitions = content.definition_counts().total();
+    let checksum = content.documents_checksum().to_string();
+    Ok(LiveContent {
+        pack_id: pack_id.to_string(),
+        pack_version: version,
+        definitions,
+        checksum,
+        content,
+    })
+}
+
 /// Discover packs under `dir` and report them in resolved load order.
 ///
 /// This is read-only: it never merges content, never loads content documents,
@@ -1023,6 +1070,10 @@ impl ResolvedBlueprintPaths {
 #[class(init, base=RefCounted)]
 struct TownsmithCore {
     content: Mutex<RuntimeContent>,
+    /// One document-layer live pack, resolved explicitly by
+    /// `load_live_content`. Bridge-only: never serialized, and not cleared by
+    /// a world save or load.
+    live_content: Mutex<Option<LiveContent>>,
     /// Verified D-034 identity of the open world. Bridge-only: committed after
     /// a durable content-bound save or a fully successful load, cleared by a
     /// base-only save/load and by `world_clear_placements`.
@@ -1066,6 +1117,7 @@ impl Default for TownsmithCore {
     fn default() -> Self {
         Self {
             content: Mutex::new(RuntimeContent::base()),
+            live_content: Mutex::new(None),
             world_content: Mutex::new(None),
             world_content_read_only: Mutex::new(false),
             terrain: Mutex::new(None),
@@ -1201,6 +1253,89 @@ impl TownsmithCore {
     #[func]
     fn content_packs_json(&self, dir: String) -> String {
         content_packs_json_for_dir(&dir)
+    }
+
+    /// Resolve and hold one D-045 live content pack from a mods directory.
+    #[func]
+    fn load_live_content(&self, dir: String, pack_id: String) -> String {
+        match resolve_live_content(&dir, &pack_id) {
+            Ok(live) => {
+                let json = serde_json::json!({
+                    "status": "ok",
+                    "pack_id": live.pack_id,
+                    "pack_version": live.pack_version,
+                    "definitions": live.definitions,
+                    "checksum": live.checksum,
+                });
+                *self.live_content.lock().expect("live content lock") = Some(live);
+                json.to_string()
+            }
+            Err((code, message)) => serde_json::json!({
+                "status": "error",
+                "code": code,
+                "message": message,
+            })
+            .to_string(),
+        }
+    }
+
+    /// Report the held live content pack, if any.
+    #[func]
+    fn live_content_json(&self) -> String {
+        let guard = self.live_content.lock().expect("live content lock");
+        let live = guard.as_ref().map(|live| {
+            serde_json::json!({
+                "pack_id": live.pack_id,
+                "pack_version": live.pack_version,
+                "definitions": live.definitions,
+                "checksum": live.checksum,
+            })
+        });
+        serde_json::json!({"status": "ok", "live": live}).to_string()
+    }
+
+    /// Clear the held live content pack. World load/clear never does this.
+    #[func]
+    fn clear_live_content(&self) -> String {
+        *self.live_content.lock().expect("live content lock") = None;
+        serde_json::json!({"status": "ok", "live": null}).to_string()
+    }
+
+    /// Read one definition from the held live content pack.
+    #[func]
+    fn content_definition_json(&self, kind: String, id: String) -> String {
+        if !matches!(
+            kind.as_str(),
+            "materials" | "props" | "rooms" | "recipes" | "buildings" | "tech"
+        ) {
+            return serde_json::json!({
+                "status": "error",
+                "code": "content.definition_kind",
+                "message": "kind must be materials, props, rooms, recipes, buildings, or tech",
+            })
+            .to_string();
+        }
+        let guard = self.live_content.lock().expect("live content lock");
+        let name = guard.as_ref().and_then(|live| {
+            let content = &live.content;
+            let def = match kind.as_str() {
+                "materials" => content.material(&id).map(|def| def.name_key.as_str()),
+                "props" => content.prop(&id).map(|def| def.name_key.as_str()),
+                "rooms" => content.room(&id).map(|def| def.name_key.as_str()),
+                "recipes" => content.recipe(&id).map(|def| def.name_key.as_str()),
+                "buildings" => content.building(&id).map(|def| def.name_key.as_str()),
+                _ => content.tech(&id).map(|def| def.name_key.as_str()),
+            };
+            def.map(str::to_string)
+        });
+        serde_json::json!({
+            "status": "ok",
+            "kind": kind,
+            "id": id,
+            "found": name.is_some(),
+            "name": name,
+        })
+        .to_string()
     }
 
     /// Read-only report of one D-042 content-registry manifest file.
@@ -19879,6 +20014,65 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods")
     }
 
+    #[test]
+    fn live_content_loads_and_reads_definitions() {
+        let core = TownsmithCore::default();
+        let dir = real_content_mods_dir();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &core.load_live_content(dir.to_string_lossy().into_owned(), "copper:age".to_string()),
+        )
+        .expect("load json");
+        assert_eq!(loaded["status"], "ok");
+        assert_eq!(loaded["pack_id"], "copper:age");
+        assert_eq!(loaded["definitions"], 11);
+        let checksum = loaded["checksum"].as_str().expect("checksum");
+        assert!(checksum.starts_with("blake3:"), "{checksum}");
+        assert_eq!(checksum.len(), 7 + 64);
+
+        let found: serde_json::Value =
+            serde_json::from_str(&core.content_definition_json(
+                "buildings".to_string(),
+                "copper:smelter_house".to_string(),
+            ))
+            .expect("lookup json");
+        assert_eq!(found["found"], true);
+        assert_eq!(found["name"], "content.building.smelter_house");
+
+        let missing: serde_json::Value = serde_json::from_str(
+            &core.content_definition_json("materials".to_string(), "copper:absent".to_string()),
+        )
+        .expect("missing json");
+        assert_eq!(missing["found"], false);
+        assert!(missing["name"].is_null());
+
+        let bad_kind: serde_json::Value = serde_json::from_str(
+            &core
+                .content_definition_json("unknown".to_string(), "copper:smelter_house".to_string()),
+        )
+        .expect("kind json");
+        assert_eq!(bad_kind["code"], "content.definition_kind");
+
+        let identity: serde_json::Value =
+            serde_json::from_str(&core.live_content_json()).expect("identity json");
+        assert_eq!(identity["live"]["pack_id"], "copper:age");
+
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+    }
+
+    #[test]
+    fn live_content_reports_an_unknown_pack() {
+        let core = TownsmithCore::default();
+        let dir = real_content_mods_dir();
+        let error: serde_json::Value = serde_json::from_str(&core.load_live_content(
+            dir.to_string_lossy().into_owned(),
+            "copper:absent".to_string(),
+        ))
+        .expect("error json");
+        assert_eq!(error["status"], "error");
+        assert_eq!(error["code"], "content.live_pack_missing");
+    }
     #[test]
     fn content_packs_json_lists_real_mods_in_load_order() {
         let dir = real_content_mods_dir();
