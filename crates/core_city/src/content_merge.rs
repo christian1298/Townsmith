@@ -168,6 +168,43 @@ impl MergedDocuments {
             _ => None,
         })
     }
+
+    /// Rebuild one [`ContentDocuments`] from the merged entries.
+    ///
+    /// The result holds exactly the merged definitions, in the same
+    /// deterministic `(kind, id)` order as [`Self::entries`], with every
+    /// document at the current format version. It is the reference universe
+    /// for [`ContentDocuments::validate_references`]: a recipe, building, or
+    /// tech node may point at a definition supplied by any pack in the merge.
+    /// The entries were validated on the way in, so the rebuilt documents are
+    /// not re-validated here.
+    #[must_use]
+    pub fn content_documents(&self) -> ContentDocuments {
+        let mut documents = ContentDocuments::empty();
+        for entry in &self.entries {
+            match entry {
+                DocumentEntry::Material(definition) => {
+                    documents.materials.materials.push(definition.clone());
+                }
+                DocumentEntry::Prop(definition) => {
+                    documents.props.props.push(definition.clone());
+                }
+                DocumentEntry::Room(definition) => {
+                    documents.rooms.rooms.push(definition.clone());
+                }
+                DocumentEntry::Recipe(definition) => {
+                    documents.recipes.recipes.push(definition.clone());
+                }
+                DocumentEntry::Building(definition) => {
+                    documents.buildings.buildings.push(definition.clone());
+                }
+                DocumentEntry::Tech(definition) => {
+                    documents.tech.tech.push(definition.clone());
+                }
+            }
+        }
+        documents
+    }
 }
 
 /// A content ID defined differently by two packs.
@@ -649,6 +686,32 @@ mod tests {
         assert_eq!(merged.materials().count(), 6);
         assert_eq!(merged.props().count(), 6);
         assert_eq!(merged.rooms().count(), 4);
+    }
+
+    #[test]
+    fn merged_entries_rebuild_validated_documents() {
+        let root = TempRoot::new();
+        let a = building_pack(&root.0, "alpha:pack", "alpha", 1);
+        let b = building_pack(&root.0, "beta:pack", "beta", 2);
+        let merged = merge_content_documents(&[a, b]).expect("merge");
+        let documents = merged.content_documents();
+        assert_eq!(documents.len(), merged.len());
+        assert_eq!(documents.building_count(), 2);
+        let ids: Vec<_> = documents.buildings.ids().collect();
+        assert_eq!(ids, vec!["alpha:hall", "beta:hall"]);
+        documents.validate_references().expect("references");
+    }
+
+    #[test]
+    fn rebuilt_documents_validate_cross_pack_references() {
+        let root = TempRoot::new();
+        let material_pack = document_pack(&root.0, "alpha:pack", "alpha", 1.0);
+        let user_pack = building_pack(&root.0, "beta:pack", "beta", 1);
+        let merged = merge_content_documents(&[material_pack, user_pack]).expect("merge");
+        let documents = merged.content_documents();
+        assert_eq!(documents.material_count(), 1);
+        assert_eq!(documents.building_count(), 1);
+        documents.validate_references().expect("references");
     }
 
     fn building_pack(root: &Path, id: &str, namespace: &str, stories: u8) -> ContentPack {

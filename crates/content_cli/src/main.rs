@@ -13,8 +13,9 @@
 use std::process::ExitCode;
 
 use core_city::content_loader::{discover_packs, resolve_load_order, ContentPack};
+use core_city::content_merge::merge_content_documents;
 
-const USAGE: &str = "usage: townsmith-content <check|list> <dir> [--json]";
+const USAGE: &str = "usage: townsmith-content <check|list|validate> <dir> [--json]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -104,6 +105,53 @@ fn run(args: &[String]) -> Result<(), ()> {
             }
             Ok(())
         }
+        "validate" => {
+            let merged = match merge_content_documents(&packs) {
+                Ok(merged) => merged,
+                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+            };
+            let documents = merged.content_documents();
+            if let Err(error) = documents.validate_references() {
+                return fail_code(error.code(), &error.to_string(), json);
+            }
+            let counts = [
+                documents.material_count(),
+                documents.prop_count(),
+                documents.room_count(),
+                documents.recipe_count(),
+                documents.building_count(),
+                documents.tech_count(),
+            ];
+            if json {
+                let value = serde_json::json!({
+                    "status": "ok",
+                    "packs": packs.len(),
+                    "order": order,
+                    "definitions": merged.len(),
+                    "materials": counts[0],
+                    "props": counts[1],
+                    "rooms": counts[2],
+                    "recipes": counts[3],
+                    "buildings": counts[4],
+                    "tech": counts[5],
+                    "errors": 0,
+                });
+                println!("{value}");
+            } else {
+                println!(
+                    "CONTENT_VALIDATE status=ok packs={} definitions={} materials={} props={} rooms={} recipes={} buildings={} tech={} errors=0",
+                    packs.len(),
+                    merged.len(),
+                    counts[0],
+                    counts[1],
+                    counts[2],
+                    counts[3],
+                    counts[4],
+                    counts[5]
+                );
+            }
+            Ok(())
+        }
         other => usage(&format!("unknown command `{other}`")),
     }
 }
@@ -111,6 +159,20 @@ fn run(args: &[String]) -> Result<(), ()> {
 fn usage(message: &str) -> Result<(), ()> {
     eprintln!("CONTENT_CLI status=error code=usage message={message}");
     eprintln!("{USAGE}");
+    Err(())
+}
+
+fn fail_code(code: &str, message: &str, json: bool) -> Result<(), ()> {
+    if json {
+        let value = serde_json::json!({
+            "status": "error",
+            "code": code,
+            "message": message,
+        });
+        println!("{value}");
+    } else {
+        println!("CONTENT_VALIDATE status=error code={code} message={message}");
+    }
     Err(())
 }
 
