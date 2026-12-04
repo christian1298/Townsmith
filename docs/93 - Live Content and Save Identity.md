@@ -16,6 +16,10 @@ tags:
 > [!abstract] What this note is
 > The implementation contract behind **D-045 (Accepted 2026-12-04)**: how one content pack becomes live in a server world and how that identity travels with the save. The contract is fixed; the implementation slices are tracked in [[91 - Phase 7 Modding Plan]]. It does not change the current base-only server until the startup flag lands, and it does not replace [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], or [[91 - Phase 7 Modding Plan]].
 
+### CI gate (2026-12-04)
+
+The `Content validation` CI job resolves the merged pack set (`townsmith-content resolve content/mods`, requiring `CONTENT_RESOLVE status=ok packs=2`) and resolves the opt-in live pack (`townsmith-server --check-content-packs content/mods --live-pack copper:age`, requiring `SERVER_CONTENT_LIVE pack=copper:age`). The two checksums differ by design: `resolve` covers both packs (19 definitions), while `--live-pack` covers only the selected pack (11 definitions).
+
 ## 1. Current state
 
 The server still runs the built-in registry. `--content-packs <dir>` is a **non-binding** startup check: it discovers, orders, merges, and prints `SERVER_CONTENT_PACKS`, but the world never consumes a pack. The core pieces are merged:
