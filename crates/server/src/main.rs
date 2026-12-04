@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use core_city::content_loader::{discover_packs, resolve_load_order};
+use core_city::content_merge::merge_content_documents;
 use core_city::content_registry::{
     parse_content_registry_manifest, ContentRegistryError, ContentRegistryManifest,
     BASE_CONTENT_ID, MAX_CONTENT_REGISTRY_BYTES,
@@ -349,6 +351,118 @@ fn run_content_registry_check(args: &[String]) -> ! {
         }
     }
     std::process::exit(0)
+}
+
+/// Stable CLI code for `--check-content-packs` without a directory.
+const CONTENT_PACKS_REQUIRED: &str = "content.packs_required";
+
+/// Stable CLI code for a malformed pack-check option (`--flag=VALUE`, dangling).
+const CONTENT_PACKS_ARGUMENT_INVALID: &str = "content.packs_argument_invalid";
+
+/// A content-pack startup failure with a stable `content.*`/`docs.*` code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContentPacksStartupError {
+    code: &'static str,
+    message: String,
+}
+
+impl ContentPacksStartupError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// Summary of one successful `--check-content-packs` / `--content-packs` run.
+///
+/// `recipes`, `buildings`, and `tech` are always zero: the v1 content
+/// documents define only materials, props, and rooms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContentPacksReport {
+    packs: usize,
+    materials: usize,
+    props: usize,
+    rooms: usize,
+    order: Vec<String>,
+}
+
+impl ContentPacksReport {
+    /// The exact one-line `SERVER_CONTENT_PACKS ... status=ok` marker.
+    fn marker(&self) -> String {
+        format!(
+            "SERVER_CONTENT_PACKS packs={} materials={} props={} rooms={} recipes=0 buildings=0 tech=0 order={} status=ok",
+            self.packs,
+            self.materials,
+            self.props,
+            self.rooms,
+            self.order.join(",")
+        )
+    }
+}
+
+/// Discover, order, and merge every pack under `dir` without applying it.
+///
+/// This is the same read-only path used by `--check-content-packs` and
+/// `--content-packs`: it validates manifests, dependency order, and the
+/// `materials.json`/`props.json`/`rooms.json` documents. It never selects a
+/// registry, loads a save, or mutates a world. Cross-pack reference validation
+/// is not part of v1 and happens in a later registry-application step.
+fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStartupError> {
+    let packs = discover_packs(dir)
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    let order = resolve_load_order(&packs)
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    let documents = merge_content_documents(&packs)
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    Ok(ContentPacksReport {
+        packs: packs.len(),
+        materials: documents.materials().count(),
+        props: documents.props().count(),
+        rooms: documents.rooms().count(),
+        order,
+    })
+}
+
+/// Validate pack content documents without starting the server.
+///
+/// Parses only `--check-content-packs DIR`, prints the same
+/// `SERVER_CONTENT_PACKS` line as the listen mode, and exits 0. This mode never
+/// binds a socket, loads a save, or creates a world; `--listen`, `--once`, and
+/// `--save` are deliberately ignored so one argument set can be checked in CI
+/// and then reused to start the server.
+fn run_content_packs_check(args: &[String]) -> ! {
+    let raw_path = match key_value_arg(args, "--check-content-packs") {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            eprintln!(
+                "SERVER_CONTENT_PACKS status=error code={CONTENT_PACKS_REQUIRED} \
+                 message=--check-content-packs requires DIR"
+            );
+            std::process::exit(2);
+        }
+        Err(message) => {
+            eprintln!(
+                "SERVER_CONTENT_PACKS status=error code={CONTENT_PACKS_ARGUMENT_INVALID} \
+                 message={message}"
+            );
+            std::process::exit(2);
+        }
+    };
+    match plan_content_packs(Path::new(&raw_path)) {
+        Ok(report) => {
+            println!("{}", report.marker());
+            std::process::exit(0);
+        }
+        Err(error) => {
+            eprintln!(
+                "SERVER_CONTENT_PACKS status=error code={} message={}",
+                error.code, error.message
+            );
+            std::process::exit(2);
+        }
+    }
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -780,6 +894,7 @@ fn print_usage() {
             "Usage:\n",
             "  townsmith-server --listen PORT [options]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
+            "  townsmith-server --check-content-packs DIR\n",
             "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
@@ -803,6 +918,12 @@ fn print_usage() {
             "                             SERVER_CONTENT_REGISTRY and SERVER_CONTENT, exit 0\n",
             "                             Never binds, loads a save, or creates a world;\n",
             "                             ignores --listen, --once, and --save\n",
+            "  --check-content-packs DIR  Discover and order every pack under DIR, read\n",
+            "                             materials/props/rooms, then print one\n",
+            "                             SERVER_CONTENT_PACKS ... status=ok line and\n",
+            "                             exit 0. Exit 2 with SERVER_CONTENT_PACKS\n",
+            "                             status=error code=… message=… on a bad pack;\n",
+            "                             never binds, selects a registry, or loads a save\n",
             "\n",
             "Listen options:\n",
             "  --bind ADDRESS             Bind address (default 127.0.0.1)\n",
@@ -821,6 +942,11 @@ fn print_usage() {
             "                             e.g. --content-ids base,mymod,mymod:pack\n",
             "  --content-registry PATH    Opt-in D-042 manifest catalog for active content\n",
             "                             selects every id; with --content-ids, a subset\n",
+            "  --content-packs DIR        Validate every pack manifest, dependency order,\n",
+            "                             and materials/props/rooms before any world load\n",
+            "                             or bind. Prints the same SERVER_CONTENT_PACKS\n",
+            "                             ... status=ok line and then serves unchanged;\n",
+            "                             exit 2 with status=error and no listener\n",
             "  --blueprint-library DIR    Absolute content-addressed .tsbp library\n",
             "  --policies PATH            District policy registry JSON for this seed\n",
             "  --journal-dir DIR          Opt-in D-040 journal: DIR/world.journal, created\n",
@@ -1130,6 +1256,13 @@ fn main() {
         run_content_registry_check(&args);
     }
 
+    // `--check-content-packs` is a validate-only operator mode, dispatched
+    // before `--listen` so one argument set (`--check-content-packs DIR
+    // --listen PORT`) validates instead of serving.
+    if has_flag("--check-content-packs") {
+        run_content_packs_check(&args);
+    }
+
     // `--journal-check` is a validate-only operator mode, dispatched before
     // `--listen` so one argument set (`--journal-check --journal-dir DIR
     // --listen PORT`) validates instead of serving.
@@ -1314,6 +1447,32 @@ fn run_listen_mode(port: &str, args: &[String]) {
             std::process::exit(2);
         }
     };
+
+    // `--content-packs DIR` validates every pack manifest, dependency order,
+    // and content document before any world load or listener bind, so a broken
+    // pack fails closed with a stable `content.*`/`docs.*` code and no socket.
+    // v1 is read-only: it prints the same marker as `--check-content-packs` and
+    // does not select a registry, load a save, or change the world.
+    match key_value_arg(args, "--content-packs") {
+        Ok(None) => {}
+        Ok(Some(raw_path)) => match plan_content_packs(Path::new(&raw_path)) {
+            Ok(report) => println!("{}", report.marker()),
+            Err(error) => {
+                eprintln!(
+                    "SERVER_CONTENT_PACKS status=error code={} message={}",
+                    error.code, error.message
+                );
+                std::process::exit(2);
+            }
+        },
+        Err(message) => {
+            eprintln!(
+                "SERVER_CONTENT_PACKS status=error code={CONTENT_PACKS_ARGUMENT_INVALID} \
+                 message={message}"
+            );
+            std::process::exit(2);
+        }
+    }
 
     let world = match &load_path {
         Some(path) => match ServerWorld::load_from(path) {
