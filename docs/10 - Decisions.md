@@ -2117,6 +2117,8 @@ A failed plan leaves the save and library untouched. Re-running an applied plan 
 
 **Sequencing (2026-12-03):** reviewed and deliberately left **Proposed**. D-037 depends on D-036's source-version lookup for pack-bound saves and on base-content version recording in the save schema; neither exists. It is deferred to the Phase 7 loader wave after D-036, with the migration fixtures as the acceptance gate. No ID-remap code is written before then.
 
+**Sequencing (2026-12-04):** the save schema now has an outer v3 live-content identity (D-045, `docs/93`), which supplies the stable pack id/version/checksum a migration would bind to. That is necessary but not sufficient: fixtures can only prove remapping once the server consults live-pack definitions during placement and simulation (the open world/placement resolution slice). Until then a migration would rewrite IDs that nothing resolves, so D-037 stays **Proposed** and no fixture set is committed. The acceptance gate remains: v3 identity + source-version lookup + a deterministic fixture matrix for renamed, removed, and moved IDs.
+
 The first renamed or removed content ID in a pack or in base content, the first save or `.tsbp` that needs repacking, or the first request to move content between namespaces. If a migration needs more than one step per release or a player-visible repair UI, revisit before accepting; do not add implicit remapping as a shortcut.
 
 ---
