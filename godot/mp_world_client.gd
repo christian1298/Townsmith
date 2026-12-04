@@ -63,6 +63,17 @@ extends Node3D
 ## nudge 1 m, R rotates 90°, Enter places, Esc cancels. Esc/q cancels. Without
 ## `--place-ui` none of this code runs.
 ##
+## Resource packs are a presentation-only opt-in: `--resource-packs <dir>`
+## discovers pack roots (`resource_pack.json` in the directory itself or its
+## immediate children), loads the stack through `godot/resource_packs.gd`, and
+## applies the `world/road_albedo` and `world/building_albedo` textures to the
+## road and building MultiMeshes. A declared key whose asset is missing uses the
+## loader's generated checker placeholder, tinted magenta. The scene prints
+## exactly one
+## `RESOURCE_WORLD status=ok packs=N keys=N applied=N missing=N` marker; it adds
+## no wire command and changes no checksum, frame count, or gameplay state.
+## Without the flag no pack code runs and the scene output is unchanged.
+##
 ## Chat is a third opt-in path: `--chat [--chat-script "..."]`. After the main
 ## interest view it skips the zero-view probe, sends `chat_since {after: 0}`,
 ## runs `say:<text>` / `poll` actions in order, and disconnects. The developer
@@ -165,6 +176,7 @@ extends Node3D
 const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
 const ChatScene = preload("res://chat_panel.tscn")
+const ResourcePacks = preload("res://resource_packs.gd")
 
 enum Phase {
 	CONNECTING,
@@ -286,6 +298,17 @@ const DEFAULT_RADIUS_M := 96.0
 const ZERO_CENTER := Vector2(32.0, 32.0)
 const ZERO_RADIUS_M := 16.0
 const MAX_RADIUS_M := 2048.0
+
+# Opt-in resource packs (`--resource-packs <dir>`). The scene consumes two
+# logical presentation keys: the road MultiMesh albedo and the building
+# MultiMesh albedo. Packs may declare either or both; undeclared keys leave the
+# existing material untouched. Marker counts are the effective-map totals, so a
+# pack can declare keys this scene does not draw without hiding them.
+const RESOURCE_ROAD_KEY := "world/road_albedo"
+const RESOURCE_BUILDING_KEY := "world/building_albedo"
+# Tint multiplied over the generated checker texture so a missing override is
+# visibly a placeholder rather than a plausible world material.
+const RESOURCE_PLACEHOLDER_TINT := Color(1.0, 0.25, 1.0)
 
 # Optional D-032 placement. The hash must be a canonical `blake3:` + 64
 # lowercase hex, or bare 64 lowercase hex normalized to that form.
@@ -470,6 +493,15 @@ var _grid_lines := 0
 var _main_marker := ""
 var _zero_marker := ""
 
+# Opt-in resource packs. Null without `--resource-packs`, so the legacy scene
+# path (materials, markers, frame counts, checksums) is unchanged.
+var _resource_packs = null
+var _resource_status: Dictionary = {}
+var _resource_marker_printed := false
+var _resource_applied := 0
+var _resource_missing := 0
+var _resource_applied_keys: Dictionary = {}
+
 var _place_hash := ""
 var _place_x := DEFAULT_PLACE_X
 var _place_z := DEFAULT_PLACE_Z
@@ -638,6 +670,7 @@ func _ready() -> void:
 	_place_ui = args.has("--place-ui")
 	_library_root = _arg(args, "--library", "")
 	_place_ui_script = _arg(args, "--place-ui-script", "")
+	var resource_packs_path := _arg(args, "--resource-packs", "")
 
 	_chat_listen = args.has("--chat-listen")
 	_chat_reconnect = args.has("--chat-reconnect")
@@ -661,6 +694,10 @@ func _ready() -> void:
 		_ui_root.name = "WorldClientPlacementUI"
 		add_child(_ui_root)
 	_build_hud()
+
+	if not resource_packs_path.strip_edges().is_empty():
+		if not _prepare_resource_packs(resource_packs_path):
+			return
 
 	if _reuse_world and not _place_ui:
 		_fail("reuse_world_requires_place_ui")
@@ -713,6 +750,115 @@ func _ready() -> void:
 		return
 	_arm_deadline(CONNECT_TIMEOUT_MS)
 	_set_status("Connecting to %s:%d..." % [_host, _port])
+
+## Load the opt-in resource-pack stack for `--resource-packs <dir>`.
+##
+## The directory may be a `res://` path or an absolute/relative filesystem path
+## inside the Godot project; the pack layer itself only accepts `res://` roots,
+## so the path is translated here. A directory with its own
+## `resource_pack.json` is a single pack root; otherwise every immediate child
+## containing a manifest is a pack root, in sorted name order (the stack sorts
+## by pack ID regardless). Nothing is written.
+func _prepare_resource_packs(raw_dir: String) -> bool:
+	var root := _resource_dir_to_res(raw_dir)
+	if root.is_empty():
+		_fail("resource_packs_path")
+		return false
+	var roots := _discover_resource_pack_roots(root)
+	if roots.is_empty():
+		_fail("resource_packs_empty")
+		return false
+	var packs := ResourcePacks.new()
+	var status: Dictionary = packs.load_stack(roots)
+	if not bool(status.get("ok", false)):
+		_fail("resource_pack_%s" % str(status.get("error_code", "invalid")))
+		return false
+	_resource_packs = packs
+	_resource_status = status
+	return true
+
+## Translate an operator-supplied pack directory into a safe `res://` path.
+## Paths outside the project are rejected instead of escaping the resource
+## filesystem; `resource_packs.gd` then applies its own component rules.
+func _resource_dir_to_res(raw_dir: String) -> String:
+	var value := raw_dir.strip_edges().replace("\\", "/")
+	if value.is_empty():
+		return ""
+	if value.begins_with("res://"):
+		var relative := value.substr(6).trim_suffix("/")
+		if relative.is_empty() or relative.begins_with("/"):
+			return ""
+		return "res://" + relative
+	var project := ProjectSettings.globalize_path("res://").replace("\\", "/")
+	if not project.ends_with("/"):
+		project += "/"
+	var absolute := value
+	if not absolute.begins_with("/"):
+		absolute = project + value
+	absolute = absolute.simplify_path()
+	var normalized_project := project.simplify_path()
+	if not normalized_project.ends_with("/"):
+		normalized_project += "/"
+	if not absolute.begins_with(normalized_project):
+		return ""
+	return "res://" + absolute.substr(normalized_project.length())
+
+## Immediate pack roots under `dir`, sorted by directory name. A manifest in
+## `dir` itself makes it a single pack root.
+func _discover_resource_pack_roots(dir: String) -> Array:
+	var roots: Array = []
+	if FileAccess.file_exists(dir.path_join(ResourcePacks.MANIFEST_FILE)):
+		roots.append(dir)
+		return roots
+	var handle := DirAccess.open(dir)
+	if handle == null:
+		return roots
+	var names: Array = []
+	handle.list_dir_begin()
+	var name := handle.get_next()
+	while name != "":
+		if not name.begins_with(".") and handle.current_is_dir():
+			var candidate := dir.path_join(name)
+			if FileAccess.file_exists(candidate.path_join(ResourcePacks.MANIFEST_FILE)):
+				names.append(name)
+		name = handle.get_next()
+	handle.list_dir_end()
+	names.sort()
+	for child in names:
+		roots.append(dir.path_join(String(child)))
+	return roots
+
+## The single opt-in marker. `packs`/`keys` are the pack-loader totals;
+## `applied`/`missing` count the world surfaces this scene actually drew, so a
+## declared key that is not a world surface is never reported as applied.
+func _resource_marker_text() -> String:
+	return "RESOURCE_WORLD status=ok packs=%d keys=%d applied=%d missing=%d" % [
+		int(_resource_status.get("packs", 0)),
+		int(_resource_status.get("keys", 0)),
+		_resource_applied,
+		_resource_missing,
+	]
+
+## Apply one declared logical key to a surface material. Undeclared keys keep
+## the existing material. A declared key whose asset is absent resolves to the
+## pack layer's generated checker and is tinted so the fallback is obvious.
+## Counts are keyed by logical key so a rebuilt scene cannot double-count.
+func _apply_resource_texture(material: StandardMaterial3D, key: String) -> void:
+	if _resource_packs == null:
+		return
+	if not _resource_packs.all_keys().has(key):
+		return
+	material.albedo_texture = _resource_packs.resolve(key)
+	var missing: bool = _resource_packs.is_missing(key)
+	if missing:
+		material.albedo_color = RESOURCE_PLACEHOLDER_TINT
+	if _resource_applied_keys.has(key):
+		return
+	_resource_applied_keys[key] = true
+	if missing:
+		_resource_missing += 1
+	else:
+		_resource_applied += 1
 
 ## Validate the opt-in placement UI arguments before opening the socket. The
 ## script is parsed up front so a typo fails fast with a stable marker.
@@ -1623,6 +1769,9 @@ func _on_interest_view(message: Dictionary) -> void:
 			return
 		_main_marker = _marker_text("MP_WORLD_CLIENT", false)
 		print(_main_marker)
+		if _resource_packs != null and not _resource_marker_printed:
+			_resource_marker_printed = true
+			print(_resource_marker_text())
 		if _tls_smoke and not _print_tls_marker():
 			return
 		if _settlement_ui:
@@ -4523,6 +4672,9 @@ func _build_scene(
 func _clear_scene() -> void:
 	if _container == null:
 		return
+	_resource_applied = 0
+	_resource_missing = 0
+	_resource_applied_keys.clear()
 	for child in _container.get_children():
 		_container.remove_child(child)
 		child.free()
@@ -4761,6 +4913,7 @@ func _add_roads() -> void:
 	var material := StandardMaterial3D.new()
 	material.vertex_color_use_as_albedo = true
 	material.roughness = 0.9
+	_apply_resource_texture(material, RESOURCE_ROAD_KEY)
 	box.material = material
 
 	_road_multimesh = MultiMesh.new()
@@ -4796,6 +4949,7 @@ func _add_buildings() -> void:
 	var material := StandardMaterial3D.new()
 	material.vertex_color_use_as_albedo = true
 	material.roughness = 0.85
+	_apply_resource_texture(material, RESOURCE_BUILDING_KEY)
 	box.material = material
 
 	_building_multimesh = MultiMesh.new()

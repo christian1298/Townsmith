@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "beta:world",
+  "version": "1.0.0",
+  "namespace": "beta",
+  "name": "Beta World Surface",
+  "overrides": {
+    "world/building_albedo": "textures/missing.tres"
+  }
+}
