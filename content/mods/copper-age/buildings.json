@@ -1,0 +1,28 @@
+{
+  "format_version": 1,
+  "buildings": [
+    {
+      "id": "copper:smelter_house",
+      "name_key": "content.building.smelter_house",
+      "footprint": [
+        3,
+        4
+      ],
+      "stories": 1,
+      "rooms": [
+        "copper:smelter_floor",
+        "copper:ingot_store"
+      ],
+      "materials": [
+        {
+          "material": "copper:copper_ingot",
+          "quantity": 40
+        },
+        {
+          "material": "copper:patinated_copper_roof",
+          "quantity": 16
+        }
+      ]
+    }
+  ]
+}

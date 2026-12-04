@@ -678,14 +678,24 @@ mod tests {
     }
 
     #[test]
-    fn real_packs_merge_sixteen_definitions() {
+    fn real_packs_merge_nineteen_definitions() {
         let packs = discover_packs(Path::new("../../content/mods")).expect("discover");
         let merged = merge_content_documents(&packs).expect("merge");
         assert_eq!(merged.order, vec!["copper:age", "example:copper_age"]);
-        assert_eq!(merged.len(), 16);
+        assert_eq!(merged.len(), 19);
         assert_eq!(merged.materials().count(), 6);
         assert_eq!(merged.props().count(), 6);
         assert_eq!(merged.rooms().count(), 4);
+        assert_eq!(merged.recipes().count(), 1);
+        assert_eq!(merged.buildings().count(), 1);
+        assert_eq!(merged.tech().count(), 1);
+        assert_eq!(
+            merged
+                .sources
+                .get("building:copper:smelter_house")
+                .map(String::as_str),
+            Some("copper:age")
+        );
     }
 
     #[test]
