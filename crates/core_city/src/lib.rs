@@ -60,6 +60,7 @@ pub mod research;
 pub mod resource_pack;
 pub mod road;
 pub mod route_cache;
+pub mod runtime_content;
 pub mod services;
 pub mod settlement;
 pub mod settlement_tax;
@@ -201,6 +202,7 @@ pub use road::{
 pub use route_cache::{
     CachedRoute, RouteCache, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_ROUTE_CACHE_CAPACITY,
 };
+pub use runtime_content::{DefinitionCounts, RuntimeContent, RuntimeContentError};
 pub use services::{
     ServiceConsumer, ServiceError, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
     ServiceTier, MAX_SERVICE_CAPACITY, MAX_SERVICE_RADIUS_M, MAX_SERVICE_RESEARCH_PER_DAY,
