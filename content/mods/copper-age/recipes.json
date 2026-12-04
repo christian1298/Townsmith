@@ -1,0 +1,22 @@
+{
+  "format_version": 1,
+  "recipes": [
+    {
+      "id": "copper:smelt_copper_ingot",
+      "name_key": "content.recipe.smelt_copper_ingot",
+      "inputs": [
+        {
+          "material": "copper:copper_ore",
+          "quantity": 4
+        }
+      ],
+      "outputs": [
+        {
+          "material": "copper:copper_ingot",
+          "quantity": 1
+        }
+      ],
+      "seconds": 45
+    }
+  ]
+}

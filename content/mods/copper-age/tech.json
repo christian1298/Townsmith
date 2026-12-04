@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "tech": [
+    {
+      "id": "copper:copper_smelting",
+      "name_key": "content.tech.copper_smelting",
+      "cost": 1200,
+      "requires": [],
+      "unlocks": [
+        "copper:smelter_house"
+      ]
+    }
+  ]
+}

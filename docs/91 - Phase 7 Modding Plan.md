@@ -60,14 +60,14 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 | # | Slice | Depends on | Test level | Exit evidence |
 |---|---|---|---|---|
 | 1 | Validator CLI (`check` / `list` / `validate`) | loader core | Unit + golden JSON | **Done.** `CONTENT_CHECK status=ok packs=N order=...` and `CONTENT_VALIDATE status=ok ... errors=0` on a fixture tree; deterministic error report on a broken tree |
-| 2 | Copper Age example pack | validator | Golden | **Done (scoped).** `content/mods/copper-age` adds 3 materials, 3 props, and 2 rooms; recipes/buildings/tech need the schema extension in slice 3 |
+| 2 | Copper Age example pack | validator | Golden | **Done.** `content/mods/copper-age` adds 3 materials, 3 props, 2 rooms, 1 recipe, 1 building, and 1 tech node; every reference resolves inside the pack and `townsmith-content validate` reports 19 definitions |
 | 3 | D-036/D-037 review, then compatibility + content-ID migration | ADR review | Unit | **Reviewed, deferred.** Both stay Proposed until a pack is live and migration fixtures exist |
 | 4 | Resource-pack loader and load order | 1, 3 | Unit + Godot smoke | **Preview done (#648/#655).** Core discovery/order and a Godot texture-override preview with a missing-asset placeholder; world-scene application remains |
 | 5 | Mod-manager UI | 1, 4 | Godot smoke + a11y | **Read-only shell done (2026-12-04).** Pack list in resolved order, readable error per pack, no `!key!` fallback, screen-reader names; the bridge now exposes the same payload. Enable/disable and reordering remain |
 | 6 | Script sandbox implementation | Q-033 accepted (proposed D-044) | Unit + fault corpus | Untrusted script runs under a fuel budget with no filesystem/network; deterministic host calls; mismatched script hash rejected |
 
 > [!note] Slice 2 fixture
-> [[06 - Modding and Resource Packs#Copper Age demo pack|The Copper Age demo pack]] (`content/mods/copper-age/`) is the first slice-2 fixture. It covers the material, room, and prop kinds the v1 schemas validate today. Recipe, building, and tech-node kinds are still unsupported, so slice 2's exit evidence remains open.
+> [[06 - Modding and Resource Packs#Copper Age demo pack|The Copper Age demo pack]] (`content/mods/copper-age/`) is the slice-2 fixture. It covers all six v1 document kinds (materials, props, rooms, recipes, buildings, tech), and every cross-document reference resolves inside the pack. Applying merged content to a live world remains open.
 
 ### Slice notes
 

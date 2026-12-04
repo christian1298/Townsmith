@@ -153,7 +153,7 @@ fn validate_real_packs_reports_counts() {
     assert_eq!(code, 0);
     assert_eq!(
         stdout.trim(),
-        "CONTENT_VALIDATE status=ok packs=2 definitions=16 materials=6 props=6 rooms=4 recipes=0 buildings=0 tech=0 errors=0"
+        "CONTENT_VALIDATE status=ok packs=2 definitions=19 materials=6 props=6 rooms=4 recipes=1 buildings=1 tech=1 errors=0"
     );
 }
 
@@ -197,7 +197,12 @@ fn validate_json_reports_the_same_counts() {
     assert_eq!(code, 0);
     let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
     assert_eq!(value["status"], "ok");
-    assert_eq!(value["definitions"], 16);
+    assert_eq!(value["definitions"], 19);
     assert_eq!(value["materials"], 6);
+    assert_eq!(value["props"], 6);
+    assert_eq!(value["rooms"], 4);
+    assert_eq!(value["recipes"], 1);
+    assert_eq!(value["buildings"], 1);
+    assert_eq!(value["tech"], 1);
     assert_eq!(value["errors"], 0);
 }

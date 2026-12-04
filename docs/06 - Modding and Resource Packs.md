@@ -90,7 +90,7 @@ The first data contracts are in `content/`:
 - `scripts/check.sh` runs it after the locale gate.
 - `core_city::registry` loads the same three base documents at compile time (`ContentRegistry::base()`), validates namespaced IDs, duplicate IDs, numbers, tags, and prop → room references, and indexes definitions by ID. Stable base checksum `c2df0f242f5e78d2`; 14 registry tests.
 
-Current output: `CONTENT_SCHEMA files=4 entries=41 errors=0 status=ok`; self-test `cases=13 status=ok`. Entries are 23 base definitions, two authoring manifests, and 16 pack definitions (8 example, 8 Copper Age demo).
+Current output: `CONTENT_SCHEMA files=4 entries=41 errors=0 status=ok`; self-test `cases=13 status=ok`. Entries are 23 base definitions, two authoring manifests, and 16 pack material/room/prop definitions (8 example, 8 Copper Age demo); the Copper Age recipe, building, and tech documents are validated by `townsmith-content validate`, not by this material/room/prop gate. The script counts material, room, and prop entries only; the Copper Age pack also ships one recipe, one building, and one tech node, which `townsmith-content validate` checks.
 
 > [!warning] Contract, not runtime
 > The runtime registry loads and validates the bundled base content. A v0 mod manifest (`core_city::manifest`) parses `content/mods/*.mod.json`, validates namespaced IDs, semver-like versions, safe relative content paths, dependency sets/cycles, and duplicate content IDs across registries; `validate_set`/`merged_content` are in-memory only (checksum `7d907860f7e7d20d` for the example). `validate_set` also caps a set at 10,000 manifests (`TooManyManifests`) and a dependency chain at 512 manifests (`DependencyDepthExceeded`), so oversized or deeply chained graphs fail with a stable error before the recursive cycle walk can exhaust the stack.
@@ -351,7 +351,7 @@ cargo run -p townsmith-server -- --listen 47015 --content-packs content/mods
 Both run `discover_packs` → `resolve_load_order` → `merge_content_documents` and print exactly one line:
 
 ```text
-SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=0 buildings=0 tech=0 order=copper:age,example:copper_age status=ok
+SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=1 buildings=1 tech=1 order=copper:age,example:copper_age status=ok
 ```
 
 `--check-content-packs` exits after printing. `--content-packs` runs the same check before loading a world or binding the listener and then continues; a failure aborts startup. Failures print `SERVER_CONTENT_PACKS status=error code=<content.*|docs.*> message=<...>` to stderr and exit 2.
@@ -360,7 +360,9 @@ The check is **base-only**: it does not select a registry, change a save, stamp 
 
 ### Copper Age demo pack (2026-12-03)
 
-`content/mods/copper-age/` is a self-contained, data-only demo pack. It adds three materials (`copper:copper_ore`, `copper:copper_ingot`, `copper:patinated_copper_roof`), two rooms (`copper:smelter_floor`, `copper:ingot_store`), and three props. The v1 material/room/prop schemas have no material-slot field, so the copper materials are linked to props and rooms only through `name_key` and tags. It does not add a building, recipe, or tech node. Those document kinds exist as of #660, but this fixture stays a material/room/prop demo.
+`content/mods/copper-age/` is a self-contained, data-only demo pack that exercises all six v1 content document kinds. It adds three materials (`copper:copper_ore`, `copper:copper_ingot`, `copper:patinated_copper_roof`), two rooms (`copper:smelter_floor`, `copper:ingot_store`), three props, one recipe (`copper:smelt_copper_ingot`: 4 copper ore → 1 copper ingot in 45 s), one building (`copper:smelter_house`: 3 × 4 cells, one story, both rooms, billed in copper ingot and patinated roof), and one tech node (`copper:copper_smelting`, which unlocks the smelter house). Every reference resolves inside the pack, so `validate` needs no base definitions.
+
+The recipe document has no station or room field in v1, so the recipe's room association is by convention: its `name_key` names the smelt, and the smelter house provides `copper:smelter_floor`. The v1 material/room/prop schemas have no material-slot field, so the copper materials are linked to props and rooms only through `name_key` and tags. The pack's authoring manifest (`copper-age.mod.json`) still lists only the three document paths its v0 schema accepts.
 
 The pack carries two manifests while the authoring and loader schemas remain separate. `content/mods/copper-age.mod.json` (name, description, content paths) is checked by `scripts/check_content_schema.py`; `content/mods/copper-age/mod.json` (id, version, namespace, `provides`) is checked by the loader. The example pack also carries a loader-only `mod.json` so the whole directory resolves.
 
@@ -370,9 +372,9 @@ cargo run -q -p townsmith-content -- list content/mods
 ./scripts/check_content_schema.py
 ```
 
-Expected: `CONTENT_CHECK status=ok packs=2 order=copper:age,example:copper_age` and `CONTENT_SCHEMA files=4 entries=41 status=ok`. `check content/mods/copper-age` also exits 0, but it treats the path as a mods root and reports `packs=0`; use `content/mods` to validate the pack.
+Expected: `CONTENT_CHECK status=ok packs=2 order=copper:age,example:copper_age`, `CONTENT_VALIDATE status=ok packs=2 definitions=19 materials=6 props=6 rooms=4 recipes=1 buildings=1 tech=1 errors=0`, and `CONTENT_SCHEMA files=4 entries=41 status=ok`. `check content/mods/copper-age` also exits 0, but it treats the path as a mods root and reports `packs=0`; use `content/mods` to validate the pack.
 
-This is a schema/loader fixture, not the full §12 example. See [[91 - Phase 7 Modding Plan]] slice 2 for the remaining recipe, building, and tech-node work.
+This is a schema/loader fixture, not the full §12 example. It now covers all six document kinds; applying merged content to a live world remains open ([[91 - Phase 7 Modding Plan]] slices 3–6).
 
 ### Bridge pack list (2026-12-04)
 

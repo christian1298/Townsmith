@@ -60,8 +60,8 @@ fn check_content_packs_reports_merged_documents() {
     let output = run(&["--check-content-packs", &dir.to_string_lossy()]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let text = stdout(&output);
-    let line = "SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=0 \
-                buildings=0 tech=0 order=copper:age,example:copper_age status=ok";
+    let line = "SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=1 \
+                buildings=1 tech=1 order=copper:age,example:copper_age status=ok";
     assert_eq!(
         text.lines()
             .filter(|line| line.starts_with("SERVER_CONTENT_PACKS"))

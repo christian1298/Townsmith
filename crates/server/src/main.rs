@@ -376,15 +376,15 @@ impl ContentPacksStartupError {
 }
 
 /// Summary of one successful `--check-content-packs` / `--content-packs` run.
-///
-/// `recipes`, `buildings`, and `tech` are always zero: the v1 content
-/// documents define only materials, props, and rooms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ContentPacksReport {
     packs: usize,
     materials: usize,
     props: usize,
     rooms: usize,
+    recipes: usize,
+    buildings: usize,
+    tech: usize,
     order: Vec<String>,
 }
 
@@ -392,11 +392,14 @@ impl ContentPacksReport {
     /// The exact one-line `SERVER_CONTENT_PACKS ... status=ok` marker.
     fn marker(&self) -> String {
         format!(
-            "SERVER_CONTENT_PACKS packs={} materials={} props={} rooms={} recipes=0 buildings=0 tech=0 order={} status=ok",
+            "SERVER_CONTENT_PACKS packs={} materials={} props={} rooms={} recipes={} buildings={} tech={} order={} status=ok",
             self.packs,
             self.materials,
             self.props,
             self.rooms,
+            self.recipes,
+            self.buildings,
+            self.tech,
             self.order.join(",")
         )
     }
@@ -405,8 +408,9 @@ impl ContentPacksReport {
 /// Discover, order, and merge every pack under `dir` without applying it.
 ///
 /// This is the same read-only path used by `--check-content-packs` and
-/// `--content-packs`: it validates manifests, dependency order, and the
-/// `materials.json`/`props.json`/`rooms.json` documents. It never selects a
+/// `--content-packs`: it validates manifests, dependency order, and the six
+/// content documents (`materials.json`, `props.json`, `rooms.json`,
+/// `recipes.json`, `buildings.json`, `tech.json`). It never selects a
 /// registry, loads a save, or mutates a world. Cross-pack reference validation
 /// is not part of v1 and happens in a later registry-application step.
 fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStartupError> {
@@ -421,6 +425,9 @@ fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStar
         materials: documents.materials().count(),
         props: documents.props().count(),
         rooms: documents.rooms().count(),
+        recipes: documents.recipes().count(),
+        buildings: documents.buildings().count(),
+        tech: documents.tech().count(),
         order,
     })
 }
