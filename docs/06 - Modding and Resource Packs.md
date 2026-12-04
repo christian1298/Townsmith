@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 tags:
   - townsmith
   - modding
@@ -354,6 +354,37 @@ cargo run -q -p townsmith-content -- list content/mods
 Expected: `CONTENT_CHECK status=ok packs=2 order=copper:age,example:copper_age` and `CONTENT_SCHEMA files=4 entries=41 status=ok`. `check content/mods/copper-age` also exits 0, but it treats the path as a mods root and reports `packs=0`; use `content/mods` to validate the pack.
 
 This is a schema/loader fixture, not the full §12 example. See [[91 - Phase 7 Modding Plan]] slice 2 for the remaining recipe, building, and tech-node work.
+
+### Bridge pack list (2026-12-04)
+
+`TownsmithCore.content_packs_json(dir: String) -> String` exposes a read-only pack list to the Godot mod manager. It calls `core_city::content_loader::discover_packs` and `resolve_load_order` and nothing else: no content documents are opened, no merge is applied, no pack is loaded or activated, and the live registry, world identity, placements, and saves are untouched. It never panics and never mutates bridge state.
+
+On success it returns one JSON object, with packs in resolved load order:
+
+```json
+{"status":"ok","format_version":1,
+ "order":["copper:age","example:copper_age"],
+ "packs":[{"id":"copper:age","version":"0.1.0","namespace":"copper",
+           "requires":[],"provides":["copper:demo"],
+           "path":"content/mods/copper-age"}],
+ "errors":[]}
+```
+
+- `order` is the loader's dependency-first order (ascending-ID tie-break), not directory order.
+- `packs` contains one record per ordered pack with `id`, `version`, `namespace`, `requires`, `provides`, and `path`.
+- `path` is the path string as discovered: a relative input stays relative and an absolute input stays absolute; the bridge does not canonicalize it.
+- `errors` is always `[]` in the success envelope; the loader fails closed instead.
+- This reflects loader metadata and ordering only. It is not the merged registry and does not mean the pack content is valid, compatible, or active.
+
+On failure it returns the loader's stable error envelope, for example:
+
+```json
+{"status":"error","code":"content.directory_missing","message":"content directory /missing does not exist"}
+```
+
+Codes are the `LoadError::code()` values from the loader (`content.io`, `content.directory_missing`, `content.not_a_directory`, `content.manifest_missing`, `content.ambiguous_manifest`, `content.not_a_file`, `content.not_utf8`, `content.file_too_large`, `content.invalid_manifest`, `content.duplicate_id`, `content.duplicate_namespace`, `content.dependency_missing`, `content.dependency_version`, `content.dependency_cycle`). A missing or blank `dir` is `content.directory_missing`, matching the core loader.
+
+Four bridge unit tests cover the real `content/mods` tree (two packs, order `copper:age,example:copper_age`, serialized `requires`/`provides`, relative paths), a missing directory, a malformed manifest, and deterministic repeated output. GDScript is not required for these tests and no live Godot instance is used.
 
 ## 6. Resource packs
 
