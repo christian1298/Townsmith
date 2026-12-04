@@ -206,3 +206,34 @@ fn validate_json_reports_the_same_counts() {
     assert_eq!(value["tech"], 1);
     assert_eq!(value["errors"], 0);
 }
+
+#[test]
+fn resolve_prints_the_runtime_checksum() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
+    let (code, stdout, _) = run(&["resolve", dir.to_str().expect("utf8")]);
+    assert_eq!(code, 0);
+    assert!(stdout.starts_with(
+        "CONTENT_RESOLVE status=ok packs=2 definitions=19 materials=6 props=6 rooms=4 recipes=1 buildings=1 tech=1 checksum=blake3:"
+    ));
+    assert!(stdout.contains(
+        "checksum=blake3:e19727bb71e409a2fda51a5392d296c757e6bf8b82aab7bdb01e7e9e707f69d2"
+    ));
+    assert!(stdout.ends_with('\n'));
+}
+
+#[test]
+fn resolve_json_reports_counts_and_checksum() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
+    let (code, stdout, _) = run(&["resolve", dir.to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 0);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["packs"], 2);
+    assert_eq!(value["definitions"], 19);
+    assert_eq!(value["materials"], 6);
+    assert_eq!(value["tech"], 1);
+    assert_eq!(
+        value["checksum"],
+        "blake3:e19727bb71e409a2fda51a5392d296c757e6bf8b82aab7bdb01e7e9e707f69d2"
+    );
+}
