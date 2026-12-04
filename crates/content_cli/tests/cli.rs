@@ -145,3 +145,59 @@ fn usage_errors_exit_two() {
     assert_eq!(code, 2);
     assert!(stderr.contains("code=usage"), "{stderr}");
 }
+
+#[test]
+fn validate_real_packs_reports_counts() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
+    let (code, stdout, _) = run(&["validate", dir.to_str().expect("utf8")]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        stdout.trim(),
+        "CONTENT_VALIDATE status=ok packs=2 definitions=16 materials=6 props=6 rooms=4 recipes=0 buildings=0 tech=0 errors=0"
+    );
+}
+
+#[test]
+fn validate_unknown_material_fails_closed() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "bad",
+        r#"{"format_version":1,"id":"bad:pack","version":"1.0.0"}"#,
+    );
+    let pack_dir = dir.path().join("bad");
+    fs::write(
+        pack_dir.join("recipes.json"),
+        r#"{"format_version":1,"recipes":[{"id":"bad:thing","name_key":"item.bad_thing","inputs":[{"material":"bad:missing","quantity":1}],"outputs":[{"material":"bad:missing","quantity":1}],"seconds":1}]}"#,
+    )
+    .expect("recipes");
+    let (code, stdout, _) = run(&["validate", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(stdout.starts_with("CONTENT_VALIDATE status=error code=docs.unknown_material"));
+}
+
+#[test]
+fn validate_malformed_document_fails_closed() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "bad",
+        r#"{"format_version":1,"id":"bad:pack","version":"1.0.0"}"#,
+    );
+    fs::write(dir.path().join("bad").join("materials.json"), "{bad").expect("materials");
+    let (code, stdout, _) = run(&["validate", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(stdout.starts_with("CONTENT_VALIDATE status=error code=docs.invalid_json"));
+}
+
+#[test]
+fn validate_json_reports_the_same_counts() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
+    let (code, stdout, _) = run(&["validate", dir.to_str().expect("utf8"), "--json"]);
+    assert_eq!(code, 0);
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["definitions"], 16);
+    assert_eq!(value["materials"], 6);
+    assert_eq!(value["errors"], 0);
+}
