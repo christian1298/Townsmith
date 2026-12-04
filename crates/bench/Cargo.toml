@@ -58,3 +58,7 @@ path = "src/bin/voxel_edits.rs"
 [[bin]]
 name = "content_loader"
 path = "src/bin/content_loader.rs"
+
+[[bin]]
+name = "content_merge"
+path = "src/bin/content_merge.rs"

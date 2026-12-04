@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-03
+updated: 2026-12-04
 tags:
   - townsmith
   - performance
@@ -72,6 +72,9 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 
 > [!info] Metropolis gate result assembler
 > `./scripts/assemble_gate_result.sh --cohort ... --save ... --streaming ... --out benchmarks/results/gate/late_metropolis_v1.json` composes recorded 1M harness JSON into the `late_metropolis_v1` schema and prints `GATE_RESULT_ASSEMBLE ... status=insufficient|complete`. Render fields (FPS, frame times, VRAM, draw calls, triangles) come only from `--render`; without one they stay `null` and the status is `insufficient`. `provenance.fields` records the source path for every value, `thresholds` copies docs/68 unchanged, and the JSON/checksum are deterministic. `status=complete` additionally requires the docs/68 §5.5 run shape (`duration_s`, `warmup_s`, `runs`, `headless` on the selected route) and the evaluator scene `late_metropolis_v1` on the documented gate route `late_flyover_v1`. A multi-route summary contributes only that route; wrapper-level metric/result/route/shape keys are discarded, and a dev `late_*` route or a wrapper with no gate route stays `insufficient` with `render.route` in `missing`. Writing a non-complete artifact under `benchmarks/results/gate/` warns because the shell evaluator picks the newest file. Hardware is copied as recorded, never relabelled as the reference rig. `--self-test` covers 18 cases (all-present, missing/partial/multi-route render, bad JSON/schema, wrong scene, no inputs, provenance, round-trip, CLI marker, missing shape fields, no gate route, malformed routes, non-gate late route, and evaluator pass). This is evidence assembly, not a pass; see [[68 - Metropolis Gate]] §8.4.
+
+> [!info] Content-document merge benchmark (`content_merge`) — non-gating
+> `cargo run --release -p townsmith-bench --bin content_merge` generates 1,000 synthetic packs (4 files each: `mod.json`, `materials.json`, `props.json`, `rooms.json`; two unique definitions per kind) under `$TMPDIR`, discovers them, and runs `core_city::content_merge::merge_content_documents` 3 times. It reports the median discovery, merge (document parse and load-order resolution included), and per-run total in ms, plus an FNV-1a checksum over the merged `(kind, id)` order. On a Ryzen 9 7950X two release runs gave discover 102.7–108.3 ms, merge 119.4–122.4 ms, total 221.6–230.7 ms, 6,000 definitions, `checksum=13e558a47a54a68d`. `--smoke` (50 packs / 300 definitions) pins `checksum=721bb1eee52c0b89`; `--packs N` resizes and `--keep` leaves the fixtures. Core data-path benchmark only: no server, network, applied world, scripts, or Godot, and **not** the render gate. See §Measured baselines.
 
 > [!info] Industrial balance probe
 > `cargo run --release -p townsmith-bench --bin industrial` builds a 20,000-resident Industrial city and runs 30 days at two tax policies. Current result: default 8/4 bankrupt in ~2.3 days at −175,385/day; 20/4 ends +2,288,306 at +64,615/day. Notional construction cost is 195M against 600k of available financing. See [[72 - Industrial Balance]].
@@ -639,6 +642,27 @@ A second 1,000-pack process run reported `discover_ms=107.188 resolve_ms=0.642` 
 ```text
 CONTENT_LOADER packs=50 discover_ms=9.080 resolve_ms=0.032 order_checksum=21cf3a5a52fb48a1 status=ok
 CONTENT_LOADER packs=1000 discover_ms=122.333 resolve_ms=0.890 order_checksum=c38d72e557fbe175 status=ok
+```
+
+### Content document merge
+
+`content_merge` generates synthetic packs with `mod.json` plus the three v1 content documents, then times discovery, merge (document parse and load-order resolution included), and the per-run total. Fixtures live under `std::env::temp_dir()/townsmith-content-merge-bench-<pid>-<n>` and are deleted unless `--keep` is set. Generation is untimed; the checksum folds the merged `(kind, id)` order, so timings vary with page-cache state while the checksum does not.
+
+```bash
+cargo run --release -p townsmith-bench --bin content_merge -- --smoke
+cargo run --release -p townsmith-bench --bin content_merge -- --packs 1000
+```
+
+| Command | Workload | Discover median | Merge median | Total median | Checksum |
+|---|---|---:|---:|---:|---|
+| `content_merge --smoke` | 50 packs / 300 definitions | 5.123 ms | 6.915 ms | 12.038 ms | `721bb1eee52c0b89` |
+| `content_merge` | 1,000 packs / 6,000 definitions | 102.739 ms | 119.389 ms | 221.572 ms | `13e558a47a54a68d` |
+
+A second 1,000-pack run reported `discover_ms=108.305 merge_ms=122.440 median_ms=230.746` with the same checksum. Raw lines (Ryzen 9 7950X, 16C/32T):
+
+```text
+CONTENT_MERGE packs=50 definitions=300 discover_ms=5.123 merge_ms=6.915 median_ms=12.038 checksum=721bb1eee52c0b89 status=ok
+CONTENT_MERGE packs=1000 definitions=6000 discover_ms=102.739 merge_ms=119.389 median_ms=221.572 checksum=13e558a47a54a68d status=ok
 ```
 
 ### City loop
