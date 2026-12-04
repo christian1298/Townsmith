@@ -5,8 +5,9 @@
 //! - [`merge_packs`] resolves pack load order, reads each pack's
 //!   `content_registry.json`, and folds the entries into one registry manifest.
 //! - [`merge_content_documents`] reads each pack's `materials.json`,
-//!   `props.json`, and `rooms.json` through [`ContentDocuments`] and folds the
-//!   definitions keyed by `(kind, id)`.
+//!   `props.json`, `rooms.json`, `recipes.json`, `buildings.json`, and
+//!   `tech.json` through [`ContentDocuments`] and folds the definitions keyed by
+//!   `(kind, id)`.
 //!
 //! In both, a duplicate `(kind, id)` is accepted only when the two entries are
 //! identical; any difference fails closed with [`MergeError::Conflict`]. There
@@ -17,7 +18,9 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
-use crate::content_docs::{ContentDocuments, DocumentEntry, DocumentError};
+use crate::content_docs::{
+    BuildingDef, ContentDocuments, DocumentEntry, DocumentError, RecipeDef, TechDef,
+};
 use crate::content_loader::{resolve_load_order, ContentPack, LoadError};
 use crate::content_registry::{
     ContentRegistryEntry, ContentRegistryError, ContentRegistryManifest,
@@ -91,6 +94,33 @@ impl MergedDocuments {
         })
     }
 
+    /// Recipe with `id`, if the merge contains it.
+    #[must_use]
+    pub fn recipe(&self, id: &str) -> Option<&RecipeDef> {
+        self.entries.iter().find_map(|entry| match entry {
+            DocumentEntry::Recipe(definition) if definition.id == id => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Building with `id`, if the merge contains it.
+    #[must_use]
+    pub fn building(&self, id: &str) -> Option<&BuildingDef> {
+        self.entries.iter().find_map(|entry| match entry {
+            DocumentEntry::Building(definition) if definition.id == id => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Technology node with `id`, if the merge contains it.
+    #[must_use]
+    pub fn technology(&self, id: &str) -> Option<&TechDef> {
+        self.entries.iter().find_map(|entry| match entry {
+            DocumentEntry::Tech(definition) if definition.id == id => Some(definition),
+            _ => None,
+        })
+    }
+
     /// Merged materials in ID order.
     pub fn materials(&self) -> impl Iterator<Item = &MaterialDef> {
         self.entries.iter().filter_map(|entry| match entry {
@@ -111,6 +141,30 @@ impl MergedDocuments {
     pub fn rooms(&self) -> impl Iterator<Item = &RoomDef> {
         self.entries.iter().filter_map(|entry| match entry {
             DocumentEntry::Room(definition) => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Merged recipes in ID order.
+    pub fn recipes(&self) -> impl Iterator<Item = &RecipeDef> {
+        self.entries.iter().filter_map(|entry| match entry {
+            DocumentEntry::Recipe(definition) => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Merged buildings in ID order.
+    pub fn buildings(&self) -> impl Iterator<Item = &BuildingDef> {
+        self.entries.iter().filter_map(|entry| match entry {
+            DocumentEntry::Building(definition) => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Merged technology nodes in ID order.
+    pub fn tech(&self) -> impl Iterator<Item = &TechDef> {
+        self.entries.iter().filter_map(|entry| match entry {
+            DocumentEntry::Tech(definition) => Some(definition),
             _ => None,
         })
     }
@@ -319,6 +373,21 @@ fn document_entries(documents: ContentDocuments) -> Vec<DocumentEntry> {
     );
     entries.extend(documents.props.props.into_iter().map(DocumentEntry::Prop));
     entries.extend(documents.rooms.rooms.into_iter().map(DocumentEntry::Room));
+    entries.extend(
+        documents
+            .recipes
+            .recipes
+            .into_iter()
+            .map(DocumentEntry::Recipe),
+    );
+    entries.extend(
+        documents
+            .buildings
+            .buildings
+            .into_iter()
+            .map(DocumentEntry::Building),
+    );
+    entries.extend(documents.tech.tech.into_iter().map(DocumentEntry::Tech));
     entries
 }
 
@@ -580,5 +649,54 @@ mod tests {
         assert_eq!(merged.materials().count(), 6);
         assert_eq!(merged.props().count(), 6);
         assert_eq!(merged.rooms().count(), 4);
+    }
+
+    fn building_pack(root: &Path, id: &str, namespace: &str, stories: u8) -> ContentPack {
+        let dir = root.join(id.replace(':', "_"));
+        fs::create_dir_all(&dir).expect("pack dir");
+        fs::write(
+            dir.join("buildings.json"),
+            format!(
+                r#"{{"format_version":1,"buildings":[{{"id":"{namespace}:hall","name_key":"content.building.hall","footprint":[2,2],"stories":{stories},"rooms":[],"materials":[]}}]}}"#
+            ),
+        )
+        .expect("buildings");
+        fs::write(
+            dir.join("mod.json"),
+            format!(
+                r#"{{"format_version":1,"id":"{id}","version":"0.1.0","namespace":"{namespace}"}}"#
+            ),
+        )
+        .expect("mod");
+        ContentPack {
+            id: id.to_string(),
+            version: "0.1.0".to_string(),
+            namespace: namespace.to_string(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+            path: dir,
+        }
+    }
+
+    #[test]
+    fn new_document_kinds_merge_and_conflict() {
+        let root = TempRoot::new();
+        let a = building_pack(&root.0, "alpha:pack", "alpha", 1);
+        let b = building_pack(&root.0, "beta:pack", "beta", 2);
+        let merged = merge_content_documents(&[a.clone(), b.clone()]).expect("disjoint");
+        assert_eq!(merged.buildings().count(), 2);
+        assert_eq!(merged.building("beta:hall").expect("hall").stories, 2);
+
+        fs::write(
+            b.path.join("buildings.json"),
+            r#"{"format_version":1,"buildings":[{"id":"alpha:hall","name_key":"content.building.hall","footprint":[2,2],"stories":9,"rooms":[],"materials":[]}]}"#,
+        )
+        .expect("overwrite");
+        let error = merge_content_documents(&[a, b]).expect_err("conflict");
+        assert_eq!(error.code(), "content.merge_conflict");
+        match error {
+            MergeError::Conflict(conflict) => assert_eq!(conflict.kind, "building"),
+            other => panic!("expected conflict, got {other}"),
+        }
     }
 }
