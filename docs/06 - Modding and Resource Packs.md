@@ -506,7 +506,11 @@ Resource packs change **presentation**, not simulation.
 
 This is presentation only: it does not add content IDs, change gameplay, or write saves. Shader, audio, font, and scene overrides remain out of scope.
 
-### 6.1 Language packs
+### 6.1 World-scene application (2026-12-04)
+
+The 3D world client (`godot/mp_world_client.tscn`) accepts an opt-in `--resource-packs <dir>` argument (a `res://` path or a filesystem path inside the Godot project). It discovers each immediate child pack directory in sorted order, calls `resource_packs.gd::load_stack`, and applies the effective map to real scene surfaces: `world/road` sets the road `MultiMesh` material albedo and `world/building` sets the building `MultiMesh` material albedo. Undeclared keys leave the existing material untouched; a declared key whose asset is missing gets the loader's deterministic checker texture with a magenta tint, so a broken pack is visibly a placeholder and is counted as `missing`. The scene prints exactly one `RESOURCE_WORLD status=ok packs=N keys=N applied=N missing=N` marker, where the counts come from the effective map. Overrides are presentation-only: they do not change server state, command/frame counts, or the road/building checksums. `scripts/smoke_resource_world.sh` runs the scene twice against a two-pack fixture (one valid road override, one missing building asset), asserts `applied=1 missing=1`, diffs the marker, and pins the unchanged server, road, and building checksums.
+
+### 6.2 Language packs
 
 Language packs are a separate, lightweight mod type. They add or override translations without gameplay code.
 
