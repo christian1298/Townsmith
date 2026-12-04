@@ -683,7 +683,7 @@ fn index_by_id<T>(
     Ok(indexed)
 }
 
-fn validate_material(
+pub(crate) fn validate_material(
     definition: &MaterialDef,
     ids: &mut BTreeSet<String>,
 ) -> Result<(), RegistryError> {
@@ -715,7 +715,10 @@ fn validate_material(
     Ok(())
 }
 
-fn validate_room(definition: &RoomDef, ids: &mut BTreeSet<String>) -> Result<(), RegistryError> {
+pub(crate) fn validate_room(
+    definition: &RoomDef,
+    ids: &mut BTreeSet<String>,
+) -> Result<(), RegistryError> {
     validate_id("room", &definition.id, ids)?;
     validate_name_key("room", &definition.id, &definition.name_key)?;
     validate_tags("room", &definition.id, &definition.required_tags)?;
@@ -727,7 +730,10 @@ fn validate_room(definition: &RoomDef, ids: &mut BTreeSet<String>) -> Result<(),
     )
 }
 
-fn validate_prop(definition: &PropDef, ids: &mut BTreeSet<String>) -> Result<(), RegistryError> {
+pub(crate) fn validate_prop(
+    definition: &PropDef,
+    ids: &mut BTreeSet<String>,
+) -> Result<(), RegistryError> {
     validate_id("prop", &definition.id, ids)?;
     validate_name_key("prop", &definition.id, &definition.name_key)?;
     validate_tags("prop", &definition.id, &definition.tags)?;

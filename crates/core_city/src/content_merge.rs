@@ -1,20 +1,29 @@
 //! Deterministic multi-pack content merge (Phase 7 v1).
 //!
-//! `merge_packs` resolves pack load order, reads each pack's
-//! `content_registry.json`, and folds the entries into one registry. A
-//! duplicate `(kind, id)` is accepted only when the two entries are identical;
-//! any difference fails closed with [`MergeError::Conflict`]. There is no
-//! override syntax and no precedence winner: conflicts are operator errors.
+//! Two merges share the same load order and conflict rule:
+//!
+//! - [`merge_packs`] resolves pack load order, reads each pack's
+//!   `content_registry.json`, and folds the entries into one registry manifest.
+//! - [`merge_content_documents`] reads each pack's `materials.json`,
+//!   `props.json`, and `rooms.json` through [`ContentDocuments`] and folds the
+//!   definitions keyed by `(kind, id)`.
+//!
+//! In both, a duplicate `(kind, id)` is accepted only when the two entries are
+//! identical; any difference fails closed with [`MergeError::Conflict`]. There
+//! is no override syntax and no precedence winner: conflicts are operator
+//! errors. Neither merge applies content to a live world.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
+use crate::content_docs::{ContentDocuments, DocumentEntry, DocumentError};
 use crate::content_loader::{resolve_load_order, ContentPack, LoadError};
 use crate::content_registry::{
     ContentRegistryEntry, ContentRegistryError, ContentRegistryManifest,
     CONTENT_REGISTRY_FORMAT_VERSION,
 };
+use crate::registry::{MaterialDef, PropDef, RoomDef};
 
 /// One merged registry plus provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +36,90 @@ pub struct MergedContent {
     pub sources: BTreeMap<String, String>,
 }
 
+/// Merged pack content documents plus provenance.
+///
+/// `entries` is sorted by `(kind, id)`, so material entries come first, then
+/// props, then rooms, each in ID order. The order is independent of pack input
+/// order and of the definition order inside every document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedDocuments {
+    /// Merged definitions in deterministic `(kind, id)` order.
+    pub entries: Vec<DocumentEntry>,
+    /// Resolved pack ids, base-independent load order.
+    pub order: Vec<String>,
+    /// `"<kind>:<id>"` → pack id that supplied the entry.
+    pub sources: BTreeMap<String, String>,
+}
+
+impl MergedDocuments {
+    /// Total number of merged definitions.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no pack supplied a definition.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Material with `id`, if the merge contains it.
+    #[must_use]
+    pub fn material(&self, id: &str) -> Option<&MaterialDef> {
+        self.entries.iter().find_map(|entry| match entry {
+            DocumentEntry::Material(definition) if definition.id == id => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Prop with `id`, if the merge contains it.
+    #[must_use]
+    pub fn prop(&self, id: &str) -> Option<&PropDef> {
+        self.entries.iter().find_map(|entry| match entry {
+            DocumentEntry::Prop(definition) if definition.id == id => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Room with `id`, if the merge contains it.
+    #[must_use]
+    pub fn room(&self, id: &str) -> Option<&RoomDef> {
+        self.entries.iter().find_map(|entry| match entry {
+            DocumentEntry::Room(definition) if definition.id == id => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Merged materials in ID order.
+    pub fn materials(&self) -> impl Iterator<Item = &MaterialDef> {
+        self.entries.iter().filter_map(|entry| match entry {
+            DocumentEntry::Material(definition) => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Merged props in ID order.
+    pub fn props(&self) -> impl Iterator<Item = &PropDef> {
+        self.entries.iter().filter_map(|entry| match entry {
+            DocumentEntry::Prop(definition) => Some(definition),
+            _ => None,
+        })
+    }
+
+    /// Merged rooms in ID order.
+    pub fn rooms(&self) -> impl Iterator<Item = &RoomDef> {
+        self.entries.iter().filter_map(|entry| match entry {
+            DocumentEntry::Room(definition) => Some(definition),
+            _ => None,
+        })
+    }
+}
+
 /// A content ID defined differently by two packs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentConflict {
-    /// Registry kind label (`mod` / `resource_pack`).
+    /// Kind label (`mod`, `resource_pack`, `material`, `prop`, `room`).
     pub kind: String,
     /// Namespaced content id.
     pub id: String,
@@ -59,6 +148,8 @@ pub enum MergeError {
     Load(LoadError),
     /// A pack's registry manifest could not be read or validated.
     Registry(ContentRegistryError),
+    /// A pack's content documents could not be read or validated.
+    Documents(DocumentError),
     /// Two packs define the same `(kind, id)` differently.
     Conflict(ContentConflict),
 }
@@ -70,6 +161,7 @@ impl MergeError {
         match self {
             Self::Load(error) => error.code(),
             Self::Registry(error) => error.code(),
+            Self::Documents(error) => error.code(),
             Self::Conflict(_) => "content.merge_conflict",
         }
     }
@@ -80,6 +172,7 @@ impl fmt::Display for MergeError {
         match self {
             Self::Load(error) => write!(formatter, "{error}"),
             Self::Registry(error) => write!(formatter, "{error}"),
+            Self::Documents(error) => write!(formatter, "{error}"),
             Self::Conflict(conflict) => write!(formatter, "{conflict}"),
         }
     }
@@ -96,6 +189,12 @@ impl From<LoadError> for MergeError {
 impl From<ContentRegistryError> for MergeError {
     fn from(error: ContentRegistryError) -> Self {
         Self::Registry(error)
+    }
+}
+
+impl From<DocumentError> for MergeError {
+    fn from(error: DocumentError) -> Self {
+        Self::Documents(error)
     }
 }
 
@@ -152,6 +251,77 @@ pub fn merge_packs(packs: &[ContentPack]) -> Result<MergedContent, MergeError> {
     })
 }
 
+/// Merge the content documents of packs in deterministic load order.
+///
+/// Each pack's `materials.json`, `props.json`, and `rooms.json` is read with
+/// [`ContentDocuments::from_pack_dir`], so missing files are empty documents
+/// and every parse or validation failure fails the whole merge. Definitions
+/// are keyed by `(kind, id)`: an identical duplicate is accepted and keeps the
+/// first pack as its source, while any structural difference returns
+/// [`MergeError::Conflict`] naming the kind, the id, and both packs.
+///
+/// # Errors
+///
+/// Returns [`MergeError::Load`] for discovery/order failures,
+/// [`MergeError::Documents`] for an unreadable or invalid document, and
+/// [`MergeError::Conflict`] when two packs disagree about one definition.
+pub fn merge_content_documents(packs: &[ContentPack]) -> Result<MergedDocuments, MergeError> {
+    let order = resolve_load_order(packs)?;
+    let mut merged: BTreeMap<(crate::content_docs::DocumentKind, String), (DocumentEntry, String)> =
+        BTreeMap::new();
+    for pack_id in &order {
+        let pack = packs
+            .iter()
+            .find(|pack| &pack.id == pack_id)
+            .expect("resolve_load_order only returns known pack ids");
+        let documents = ContentDocuments::from_pack_dir(&pack.path)?;
+        for entry in document_entries(documents) {
+            let key = (entry.kind(), entry.id().to_string());
+            match merged.get(&key) {
+                Some((existing, first_pack)) if existing != &entry => {
+                    return Err(MergeError::Conflict(ContentConflict {
+                        kind: key.0.as_str().to_string(),
+                        id: key.1,
+                        first_pack: first_pack.clone(),
+                        second_pack: pack.id.clone(),
+                    }));
+                }
+                Some(_) => {}
+                None => {
+                    merged.insert(key, (entry, pack.id.clone()));
+                }
+            }
+        }
+    }
+
+    let mut sources = BTreeMap::new();
+    let mut entries = Vec::with_capacity(merged.len());
+    for ((kind, id), (entry, pack_id)) in merged {
+        sources.insert(format!("{kind}:{id}"), pack_id);
+        entries.push(entry);
+    }
+    Ok(MergedDocuments {
+        entries,
+        order,
+        sources,
+    })
+}
+
+/// Flatten one pack's documents into entries, consuming the documents.
+fn document_entries(documents: ContentDocuments) -> Vec<DocumentEntry> {
+    let mut entries = Vec::with_capacity(documents.len());
+    entries.extend(
+        documents
+            .materials
+            .materials
+            .into_iter()
+            .map(DocumentEntry::Material),
+    );
+    entries.extend(documents.props.props.into_iter().map(DocumentEntry::Prop));
+    entries.extend(documents.rooms.rooms.into_iter().map(DocumentEntry::Room));
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -159,7 +329,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use crate::content_loader::ContentPack;
+    use crate::content_loader::{discover_packs, ContentPack};
 
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -297,5 +467,118 @@ mod tests {
         assert_eq!(first.order, second.order);
         assert_eq!(first.sources, second.sources);
         assert_eq!(first.registry.ids, second.registry.ids);
+    }
+
+    fn material_json(id: &str, namespace: &str, cost: f64) -> String {
+        format!(
+            r#"{{"format_version":1,"materials":[{{"id":"{id}","name_key":"content.material.item","category":"metal","density_kg_m3":7850,"color":[0.5,0.5,0.5],"cost_per_litre":{cost},"tags":[],"draft":false}}]}}"#
+        )
+        .replace("{namespace}", namespace)
+    }
+
+    fn document_pack(root: &Path, id: &str, namespace: &str, cost: f64) -> ContentPack {
+        let dir = root.join(id.replace(':', "_"));
+        fs::create_dir_all(&dir).expect("pack dir");
+        fs::write(
+            dir.join("materials.json"),
+            material_json(&format!("{namespace}:steel"), namespace, cost),
+        )
+        .expect("materials");
+        ContentPack {
+            id: id.to_string(),
+            version: "0.1.0".to_string(),
+            namespace: namespace.to_string(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+            path: dir,
+        }
+    }
+
+    #[test]
+    fn document_packs_merge_in_order() {
+        let root = TempRoot::new();
+        let a = document_pack(&root.0, "alpha:pack", "alpha", 1.0);
+        let b = document_pack(&root.0, "beta:pack", "beta", 2.0);
+        let merged = merge_content_documents(&[b.clone(), a]).expect("merge");
+        assert_eq!(merged.order, vec!["alpha:pack", "beta:pack"]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.sources["material:alpha:steel"], "alpha:pack");
+        assert_eq!(
+            merged
+                .material("beta:steel")
+                .expect("lookup")
+                .cost_per_litre,
+            2.0
+        );
+    }
+
+    #[test]
+    fn identical_document_duplicate_is_accepted() {
+        let root = TempRoot::new();
+        let a = document_pack(&root.0, "alpha:pack", "alpha", 1.0);
+        let mut b = document_pack(&root.0, "beta:pack", "beta", 2.0);
+        fs::copy(a.path.join("materials.json"), b.path.join("materials.json")).expect("copy");
+        b.id = "beta:pack".to_string();
+        let merged = merge_content_documents(&[a, b]).expect("merge");
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged.sources["material:alpha:steel"], "alpha:pack");
+    }
+
+    #[test]
+    fn conflicting_document_fails_closed() {
+        let root = TempRoot::new();
+        let a = document_pack(&root.0, "alpha:pack", "alpha", 1.0);
+        let b = document_pack(&root.0, "beta:pack", "beta", 2.0);
+        fs::write(
+            b.path.join("materials.json"),
+            material_json("alpha:steel", "alpha", 9.0),
+        )
+        .expect("materials");
+        let error = merge_content_documents(&[a, b]).expect_err("conflict");
+        assert_eq!(error.code(), "content.merge_conflict");
+        match error {
+            MergeError::Conflict(conflict) => {
+                assert_eq!(conflict.kind, "material");
+                assert_eq!(conflict.id, "alpha:steel");
+                assert_eq!(conflict.first_pack, "alpha:pack");
+                assert_eq!(conflict.second_pack, "beta:pack");
+            }
+            other => panic!("expected conflict, got {other}"),
+        }
+    }
+
+    #[test]
+    fn document_merge_is_deterministic() {
+        let root = TempRoot::new();
+        let a = document_pack(&root.0, "alpha:pack", "alpha", 1.0);
+        let b = document_pack(&root.0, "beta:pack", "beta", 2.0);
+        let first = merge_content_documents(&[a.clone(), b.clone()]).expect("first");
+        let second = merge_content_documents(&[b, a]).expect("second");
+        assert_eq!(first.order, second.order);
+        assert_eq!(first.sources, second.sources);
+        let first_ids: Vec<_> = first.materials().map(|entry| entry.id.clone()).collect();
+        let second_ids: Vec<_> = second.materials().map(|entry| entry.id.clone()).collect();
+        assert_eq!(first_ids, second_ids);
+    }
+
+    #[test]
+    fn document_error_propagates_code() {
+        let root = TempRoot::new();
+        let mut pack = document_pack(&root.0, "alpha:pack", "alpha", 1.0);
+        fs::write(pack.path.join("materials.json"), b"{not json").expect("write");
+        pack.id = "alpha:pack".to_string();
+        let error = merge_content_documents(&[pack]).expect_err("docs");
+        assert_eq!(error.code(), "docs.invalid_json");
+    }
+
+    #[test]
+    fn real_packs_merge_sixteen_definitions() {
+        let packs = discover_packs(Path::new("../../content/mods")).expect("discover");
+        let merged = merge_content_documents(&packs).expect("merge");
+        assert_eq!(merged.order, vec!["copper:age", "example:copper_age"]);
+        assert_eq!(merged.len(), 16);
+        assert_eq!(merged.materials().count(), 6);
+        assert_eq!(merged.props().count(), 6);
+        assert_eq!(merged.rooms().count(), 4);
     }
 }

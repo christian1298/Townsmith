@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 tags:
   - townsmith
   - modding
@@ -325,7 +325,7 @@ Merge/conflict application is covered below; script sandboxing, resource-pack lo
 - The result carries the merged manifest, the resolved pack `order`, and a `sources` map from `"<kind>:<id>"` to the supplying pack id. Order and sources are deterministic and independent of input order.
 - The merged manifest is re-validated before it is returned, so duplicate claims across kinds still fail with the existing `content.*` codes.
 
-The merge is data-structure only: no server or bridge reads it yet, and no pack content reaches the live registry. A later slice wires `merge_packs` into the startup registry path (docs/91).
+The registry merge is data-structure only: no server or bridge reads it yet, and no pack content reaches the live registry. Pack content documents (`materials.json`, `props.json`, `rooms.json`) merge separately with `merge_content_documents`; see [[92 - Content Documents and Merge]].
 
 
 ### Validator CLI (2026-12-03)
