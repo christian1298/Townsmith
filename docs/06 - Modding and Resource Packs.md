@@ -339,6 +339,25 @@ cargo run -p townsmith-content -- list content/mods --json
 
 `check` discovers packs, resolves the load order, and prints `CONTENT_CHECK status=ok packs=N order=id,id` (or `CONTENT_CHECK status=error code=content.* message=...` with exit code 2). `list` prints one `CONTENT_PACK id=... version=... namespace=... requires=... provides=...` line per pack in load order, then `CONTENT_LIST status=ok packs=N`. Both accept `--json` and emit a single object with `status`, `packs`, `order`, and, for `list`, `records`; errors emit `status: "error"`, `code`, and `message`. Invalid invocations print `CONTENT_CLI status=error code=usage` to stderr and exit 2. Five integration tests cover valid order/list, JSON, missing dependency, duplicate namespace, and usage errors.
 
+### Server content-pack check (2026-12-04)
+
+The server can inspect pack documents at startup without applying them:
+
+```bash
+cargo run -p townsmith-server -- --check-content-packs content/mods
+cargo run -p townsmith-server -- --listen 47015 --content-packs content/mods
+```
+
+Both run `discover_packs` → `resolve_load_order` → `merge_content_documents` and print exactly one line:
+
+```text
+SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=0 buildings=0 tech=0 order=copper:age,example:copper_age status=ok
+```
+
+`--check-content-packs` exits after printing. `--content-packs` runs the same check before loading a world or binding the listener and then continues; a failure aborts startup. Failures print `SERVER_CONTENT_PACKS status=error code=<content.*|docs.*> message=<...>` to stderr and exit 2.
+
+The check is **base-only**: it does not select a registry, change a save, stamp content identity, or apply documents to the world. Cross-pack reference validation is deferred until registry application; this slice pins discovery, order, document parsing, and merge conflicts.
+
 ### Copper Age demo pack (2026-12-03)
 
 `content/mods/copper-age/` is a self-contained, data-only demo pack. It adds three materials (`copper:copper_ore`, `copper:copper_ingot`, `copper:patinated_copper_roof`), two rooms (`copper:smelter_floor`, `copper:ingot_store`), and three props. The v1 material/room/prop schemas have no material-slot field, so the copper materials are linked to props and rooms only through `name_key` and tags. It does not add a building, recipe, or tech node: those kinds are not in the current schema.
