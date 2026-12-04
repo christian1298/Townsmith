@@ -884,6 +884,8 @@ pub struct ServerWorld {
     /// hex hash or it is rejected with `content_hash.mismatch`, before any
     /// session state is mutated.
     pub content_hash: Option<String>,
+    /// Saved identity of the one live content pack (D-045), if any.
+    pub content: Option<crate::save::ContentIdentity>,
     /// Active content ids used to validate blueprint dependencies (server
     /// configuration, not save data).
     ///
@@ -1011,6 +1013,7 @@ impl ServerWorld {
             blueprint_library: None,
             policies: None,
             content_hash: None,
+            content: None,
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),
@@ -1352,6 +1355,7 @@ impl ServerWorld {
             blueprint_library: None,
             policies: None,
             content_hash: None,
+            content: save.content,
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
             blueprint_locks: BTreeMap::new(),

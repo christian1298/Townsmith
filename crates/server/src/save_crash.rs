@@ -465,13 +465,13 @@ fn a_future_version_primary_fails_closed_instead_of_recovering_the_backup() {
 
     // A structurally valid document from a future server version.
     let mut future = world.to_save();
-    future.format_version = 3;
+    future.format_version = 99;
     let future_json = serde_json::to_string_pretty(&future).expect("future json");
     fs::write(&path, future_json.as_bytes()).expect("future primary");
 
     let error = ServerWorld::load_from(&path).expect_err("future version must fail closed");
     assert_eq!(error.code(), codes::UNSUPPORTED_VERSION);
-    assert!(matches!(error, SaveError::UnsupportedVersion(3)));
+    assert!(matches!(error, SaveError::UnsupportedVersion(99)));
     assert!(
         error.to_string().contains("expected 1"),
         "stable message names the supported version: {error}"
