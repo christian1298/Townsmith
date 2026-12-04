@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 tags:
   - townsmith
   - questions
@@ -202,6 +202,7 @@ These support D-033, whose core data model and first server/bridge slices are im
 
 | ID | Question | Current assumption / recommendation | Priority |
 |---|---|---|---|
+| **Q-130** | How does a world adopt, switch, or drop a live content pack? | **Open.** D-045 v1 refuses to load a base-only save on a live-pack server and refuses a v3 save whose pack identity differs. Adoption/switch needs an explicit migration command, a preview of ID remapping, and a rollback path; until then, start a new world per live pack. | High |
 | **Q-033** | Lua, WASM, or both for behavior modding? | **Proposed answer: D-044 (WASM-only sandbox), open until accepted.** wasmtime is the only untrusted runtime: no Lua, no WASI, no host filesystem/network, fuel and memory metering, a narrow capability ABI, server-only execution, and no native mods. | High |
 | **Q-034** | Steam Workshop, mod.io, or both? | Steam Workshop if Steam; mod.io as a later cross-platform option | Normal |
 | **Q-035** | How much simulation can mods write? | Read-mostly API; explicit write capabilities; server-authoritative | High |

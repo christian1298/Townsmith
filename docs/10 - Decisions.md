@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-03
+updated: 2026-12-04
 tags:
   - townsmith
   - adr
@@ -2536,6 +2536,64 @@ The first three steps may land as one PR if they stay under the review budget. N
 ### Review trigger
 
 Accept before the first `script` entry is allowed in a pack, before `core_script` joins the workspace, or before any write capability is exposed to a guest. Revisit if Q-035 needs a write the ABI cannot express, if Q-037 selects a native path, if a second sandbox is proposed, if wasmtime upgrades move a determinism golden, or if the provisional fuel/memory budget cannot fit a real policy mod.
+
+---
+
+## D-045 — One live content pack per server world, with a saved identity
+
+**Status:** Proposed · **Date:** 2026-12-04 · **Affects:** [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[09 - Open Questions]]
+
+### Context
+
+The loader, typed content documents, document merge, reference validation, and `townsmith-content validate` are merged. The server still runs the built-in registry: `--content-packs` only performs a non-binding startup check (#659). Applying packs needs a persistence and compatibility decision, because it changes what the world can build and therefore what a save means. D-043 froze the server save at outer v1 and keeps it identity-free; the bridge owns outer v2 (D-034). A server world that used a pack cannot be loaded correctly without that pack, so the identity must travel with the save.
+
+### Decision
+
+1. **v1 live content is base + exactly one pack.** `--content-packs DIR --live-pack ID` selects it. Multi-pack live merging is rejected with `content.multi_pack_live_unsupported`; the core merge remains a validator/benchmark feature.
+2. **Opt-in only.** Without both flags the server behaves exactly as today: base registry, outer v1 saves byte-identical, no content identity in the save.
+3. **The live pack is saved with a new outer version `3`.** The document gains a top-level `content` object: `pack_id`, `pack_version`, and `documents_checksum` (BLAKE3 over the merged, canonically ordered document set). Outer v2 stays the bridge/D-034 envelope; the server continues to reject v2.
+4. **Load is fail-closed.** A v3 save loads only when the configured live pack matches all three fields; otherwise `save.content_mismatch` (and `save.content_missing` when no pack is configured). There is no fallback to base and no downgrade to `.bak`. A base-only server rejects v3 with `save.unsupported_version`; a live-pack server rejects v1/v2 with `save.content_identity_missing`, because silently dropping pack content would corrupt the world.
+5. **Base-only saves stay v1.** They keep loading and saving byte-identically on a base server. A live-pack server cannot adopt them in v1; starting a new world is the supported path, and adoption is Q-130.
+6. **Resolution order is live pack, then base.** Building, recipe, and tech lookups consult the live pack first and the base registry second; an ID in neither fails closed with the existing `content.*`/`docs.*` code. The world checksum algorithm is unchanged and remains world-state only; the content identity is a separate save field.
+7. **Bridge mirrors the flag.** The bridge applies the merged documents only when given the same opt-in; the default bridge registry stays base-only.
+8. **Startup is auditable.** The server prints `SERVER_CONTENT_LIVE pack=<id> version=<v> checksum=<hex> status=ok` and a mismatched load prints the failing code.
+
+### Consequences
+
+**Positive**
+
+- The save says exactly which content produced the world, so a mismatch cannot be mistaken for corruption.
+- Base-only worlds and their byte-identical saves are untouched; the expensive path is opt-in.
+- One live pack keeps the compatibility surface small enough for a 2–3 person team and matches D-042 v1.
+- The document checksum reuses the canonical merge/validate pipeline rather than a second identity format.
+
+**Negative**
+
+- A new outer version and a new load matrix row are required, plus fixtures for v3 round-trip and every mismatch case.
+- Players cannot add or swap packs on an existing world in v1; that needs Q-130 and a migration tool.
+- Server and bridge must be started with matching flags, or the bridge silently shows base content while the server runs the pack.
+- The pack's document set becomes part of the compatibility contract; editing a pack invalidates its saves until the checksum is re-stamped.
+
+**Neutral**
+
+- The world checksum, protocol, and journal are unchanged.
+- Rollback boundaries carry the same save documents, so a rollback stays inside one content identity.
+- Resource packs remain presentation-only and are not part of the server save identity.
+
+### Alternatives considered
+
+- **Save content inline in every world save.** Self-contained, but duplicates potentially large documents in every save and every rollback boundary, and invites drift between the copy and the pack.
+- **No saved identity; trust the operator.** Cheap, but a wrong pack silently reinterprets IDs and placements; this is the failure D-034 exists to prevent.
+- **Multi-pack live merge in v1.** More flexible, but precedence, removal, and migration become a second merge engine with no fixtures; the core merge already fails closed for validation, not for runtime overrides.
+- **Reuse outer v2.** Collides with the bridge content envelope and violates D-034/D-043; a distinct version keeps the readers unambiguous.
+
+### Open questions
+
+- **Q-130:** how does an existing base-only world adopt a live pack, and how does a live-pack world switch or drop one, without silently reinterpreting IDs?
+
+### Review trigger
+
+Accept before the server applies any content document to a world, before a save carries a pack identity, or before the bridge applies merged documents. Revisit if Q-130 selects in-place adoption, if a second live pack is requested, or if the document checksum cannot be made canonical across platforms.
 
 ---
 
