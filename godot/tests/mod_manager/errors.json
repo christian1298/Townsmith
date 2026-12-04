@@ -1,0 +1,17 @@
+{
+  "format_version": 1,
+  "order": ["example:copper_age"],
+  "packs": [
+    {
+      "id": "example:copper_age",
+      "version": "0.1.0",
+      "namespace": "example",
+      "requires": ["example:base"],
+      "provides": [],
+      "path": "content/mods/example",
+      "status": "error",
+      "message": "missing requires example:base"
+    }
+  ],
+  "errors": []
+}
