@@ -158,3 +158,9 @@ The bridge can resolve and hold one live pack beside its older registry wrapper,
 - `content_definition_json(kind, id)` reads `materials|props|rooms|recipes|buildings|tech` and returns `{status, kind, id, found, name}` where `name` is the localization key; an unknown kind is `content.definition_kind`.
 
 The slot is process configuration: loading or clearing a world does not clear it, and the bridge does not use these definitions for meshes, costs, placement, or simulation. World-scene resource overrides remain the separate `resource_pack` path.
+
+### Implementation status (2026-12-04)
+
+The read surface is shipped on both sides: the authoritative world exposes `content_definition` and uses the live pack id for dependency resolution (#678), and the bridge exposes `load_live_content` / `live_content_json` / `content_definition_json` / `clear_live_content` (#680). The runtime-content benchmark is pinned in [[15 - Benchmarks]] (#679).
+
+Live definitions are still **not** consumed by placement costs, footprints, production, or simulation. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.
