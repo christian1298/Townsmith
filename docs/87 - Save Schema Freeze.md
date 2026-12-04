@@ -2,7 +2,7 @@
 title: Save Schema Freeze
 project: Townsmith
 status: accepted
-updated: 2026-12-02
+updated: 2026-12-04
 tags:
   - townsmith
   - persistence
@@ -13,6 +13,10 @@ tags:
 # 87 — Save Schema Freeze
 
 > This document freezes the Phase 6 server save schema for the fields shipped by the D-038 voxel-edit, D-040 journal/rollback, and D-033 settlement work. It records what "frozen" means, which fields are covered, and how a change is made. It does not change an accepted ADR; the freeze itself is accepted as D-043 (2026-12-02).
+
+## Outer v3 live-pack envelope (2026-12-04)
+
+D-045 (accepted) reserves outer **v3** for a server world with one live content pack: a top-level `content { pack_id, pack_version, documents_checksum }`. Base-only servers keep writing outer **v1** byte-identically; outer **v2** remains the bridge content envelope and the server still rejects it. v3 loads only when the configured pack matches all three fields (`save.content_missing`, `save.content_mismatch`, `save.content_identity_missing`). The freeze below still applies to v1.
 
 ## 1. Scope and non-goals
 

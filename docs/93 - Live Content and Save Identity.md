@@ -1,7 +1,7 @@
 ---
 title: Live Content and Save Identity
 project: Townsmith
-status: proposed
+status: accepted
 updated: 2026-12-04
 tags:
   - townsmith
@@ -14,7 +14,7 @@ tags:
 # 93 — Live Content and Save Identity
 
 > [!abstract] What this note is
-> The implementation contract behind **D-045 (Proposed)**: how one content pack becomes live in a server world and how that identity travels with the save. It does not accept the ADR, change the current base-only server, or replace [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], or [[91 - Phase 7 Modding Plan]].
+> The implementation contract behind **D-045 (Accepted 2026-12-04)**: how one content pack becomes live in a server world and how that identity travels with the save. The contract is fixed; the implementation slices are tracked in [[91 - Phase 7 Modding Plan]]. It does not change the current base-only server until the startup flag lands, and it does not replace [[06 - Modding and Resource Packs]], [[87 - Save Schema Freeze]], or [[91 - Phase 7 Modding Plan]].
 
 ## 1. Current state
 
