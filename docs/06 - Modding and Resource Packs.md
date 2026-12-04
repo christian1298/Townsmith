@@ -356,11 +356,11 @@ SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=0 buildings=0 t
 
 `--check-content-packs` exits after printing. `--content-packs` runs the same check before loading a world or binding the listener and then continues; a failure aborts startup. Failures print `SERVER_CONTENT_PACKS status=error code=<content.*|docs.*> message=<...>` to stderr and exit 2.
 
-The check is **base-only**: it does not select a registry, change a save, stamp content identity, or apply documents to the world. Cross-pack reference validation is deferred until registry application; this slice pins discovery, order, document parsing, and merge conflicts.
+The check is **base-only**: it does not select a registry, change a save, stamp content identity, or apply documents to the world. It pins discovery, order, document parsing, and merge conflicts; `townsmith-content validate` is the mode that additionally checks cross-document references.
 
 ### Copper Age demo pack (2026-12-03)
 
-`content/mods/copper-age/` is a self-contained, data-only demo pack. It adds three materials (`copper:copper_ore`, `copper:copper_ingot`, `copper:patinated_copper_roof`), two rooms (`copper:smelter_floor`, `copper:ingot_store`), and three props. The v1 material/room/prop schemas have no material-slot field, so the copper materials are linked to props and rooms only through `name_key` and tags. It does not add a building, recipe, or tech node: those kinds are not in the current schema.
+`content/mods/copper-age/` is a self-contained, data-only demo pack. It adds three materials (`copper:copper_ore`, `copper:copper_ingot`, `copper:patinated_copper_roof`), two rooms (`copper:smelter_floor`, `copper:ingot_store`), and three props. The v1 material/room/prop schemas have no material-slot field, so the copper materials are linked to props and rooms only through `name_key` and tags. It does not add a building, recipe, or tech node. Those document kinds exist as of #660, but this fixture stays a material/room/prop demo.
 
 The pack carries two manifests while the authoring and loader schemas remain separate. `content/mods/copper-age.mod.json` (name, description, content paths) is checked by `scripts/check_content_schema.py`; `content/mods/copper-age/mod.json` (id, version, namespace, `provides`) is checked by the loader. The example pack also carries a loader-only `mod.json` so the whole directory resolves.
 
