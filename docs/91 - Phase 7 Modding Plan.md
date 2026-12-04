@@ -164,7 +164,7 @@ The error fixture prints `MOD_MANAGER status=ok packs=1 order=example:copper_age
 
 Merged at `9c85149`. The full gate and measured test total are recorded in [[00 - Start Here]]; benchmark numbers are in [[15 - Benchmarks]].
 
-Not done, with reasons: mod-manager enable/disable/reorder (needs the bridge feed wired and a server selection contract); live document application (would unfreeze the save schema before migration fixtures); resource overrides in world scenes (preview only); EN/DE mod manager (developer-only surface, reverted); sandbox (D-044 Proposed).
+Done in wave 50: the Copper Age pack now ships a recipe, building, and tech node (#665); the mod manager reads the bridge feed by default with a source marker and fixture fallback (#666); and the 3D world scene applies resource overrides to road/building materials with a missing-asset placeholder (#667). Not done, with reasons: mod-manager enable/disable/reorder (needs a server selection contract); live document application (D-045 **Proposed**; would unfreeze the save schema before migration fixtures, see [[93 - Live Content and Save Identity]]); EN/DE mod manager (developer-only surface, reverted); sandbox (D-044 Proposed).
 
 **Later bridge wiring.** `content_packs_json` replaces the JSON file read and keeps the same `format_version`/`order`/`packs`/`errors` contract. Enable/disable and reordering remain out of scope: the server order is the only order a client sees.
 
