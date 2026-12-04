@@ -858,6 +858,8 @@ func _on_button_pressed(item_id: String) -> void:
 			AppState.resume_requested = false
 			push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
 		return
+	if item_id == "new_city":
+		AppState.new_city_requested = true
 	if item_id == "settings":
 		_open_settings()
 		return
