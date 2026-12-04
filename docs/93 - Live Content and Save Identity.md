@@ -20,6 +20,10 @@ tags:
 
 The `Content validation` CI job resolves the merged pack set (`townsmith-content resolve content/mods`, requiring `CONTENT_RESOLVE status=ok packs=2`) and resolves the opt-in live pack (`townsmith-server --check-content-packs content/mods --live-pack copper:age`, requiring `SERVER_CONTENT_LIVE pack=copper:age`). The two checksums differ by design: `resolve` covers both packs (19 definitions), while `--live-pack` covers only the selected pack (11 definitions).
 
+### Implementation status (2026-12-04)
+
+Merged: `RuntimeContent` base+live resolution with `runtime.base_override` / `runtime.duplicate_definition` / `runtime.invalid_documents` and a canonical `blake3` `documents_checksum` (#671); outer save v3 `content` identity with `save.invalid_content_identity`, `save.content_identity_missing`, `save.content_missing`, `save.content_mismatch` (#672); `--content-packs DIR --live-pack ID` startup resolution printing `SERVER_CONTENT_LIVE` and refusing to open a mismatched save (#673); `townsmith-content resolve` for the merged runtime checksum (#674); CI gates for both resolve paths (#675). Still open: placement/simulation lookups from `RuntimeContent`, the bridge live mirror and v3 save header, and mod-manager selection (Q-130 adoption/switching).
+
 ## 1. Current state
 
 The server still runs the built-in registry. `--content-packs <dir>` is a **non-binding** startup check: it discovers, orders, merges, and prints `SERVER_CONTENT_PACKS`, but the world never consumes a pack. The core pieces are merged:
