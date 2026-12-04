@@ -12,10 +12,12 @@
 
 use std::process::ExitCode;
 
+use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{discover_packs, resolve_load_order, ContentPack};
 use core_city::content_merge::merge_content_documents;
+use core_city::runtime_content::RuntimeContent;
 
-const USAGE: &str = "usage: townsmith-content <check|list|validate> <dir> [--json]";
+const USAGE: &str = "usage: townsmith-content <check|list|validate|resolve> <dir> [--json]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -148,6 +150,51 @@ fn run(args: &[String]) -> Result<(), ()> {
                     counts[3],
                     counts[4],
                     counts[5]
+                );
+            }
+            Ok(())
+        }
+        "resolve" => {
+            let merged = match merge_content_documents(&packs) {
+                Ok(merged) => merged,
+                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+            };
+            let runtime = match RuntimeContent::build(
+                &ContentDocuments::empty(),
+                Some(&merged.content_documents()),
+            ) {
+                Ok(runtime) => runtime,
+                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+            };
+            let counts = runtime.definition_counts();
+            let checksum = runtime.documents_checksum();
+            if json {
+                let value = serde_json::json!({
+                    "status": "ok",
+                    "packs": packs.len(),
+                    "order": order,
+                    "definitions": counts.total(),
+                    "materials": counts.materials,
+                    "props": counts.props,
+                    "rooms": counts.rooms,
+                    "recipes": counts.recipes,
+                    "buildings": counts.buildings,
+                    "tech": counts.tech,
+                    "checksum": checksum,
+                });
+                println!("{value}");
+            } else {
+                println!(
+                    "CONTENT_RESOLVE status=ok packs={} definitions={} materials={} props={} rooms={} recipes={} buildings={} tech={} checksum={}",
+                    packs.len(),
+                    counts.total(),
+                    counts.materials,
+                    counts.props,
+                    counts.rooms,
+                    counts.recipes,
+                    counts.buildings,
+                    counts.tech,
+                    checksum
                 );
             }
             Ok(())
