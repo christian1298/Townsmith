@@ -63,7 +63,7 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 | CS-05, CS-06, CS-07, CS-08 | **Fixed** | `cb6a3e4`, `6bf9408`, `b1540b0`, `1c590d2`, `56c6244`; content-CLI guards and parity |
 | AUTH-01, AUTH-04 | **Fixed** | `a23fce8`, `33bec06`; ban revokes token families/evicts live sessions; per-frame token sweep |
 | AUTH-02 | **Fixed** | `a7b8cae`; per-account 5/60 s backoff (30 s→15 min) and 16/IP + 256 global pre-auth caps |
-| AUTH-03 | **Deferred** | Strict TLS-exporter binding rejects every cross-connection `resume` (including the shipped TLS reconnect smoke); tracked as [[09 - Open Questions]] Q-130 with the contract options; not claimed fixed |
+| AUTH-03 | **Deferred** | Strict TLS-exporter binding rejects every cross-connection `resume` (including the shipped TLS reconnect smoke); tracked as [[09 - Open Questions]] Q-131 with the contract options; not claimed fixed |
 | AUTH-05, AUTH-06, AUTH-07 | **Fixed** | `4f00d84`, `c0b2e67`, `a433ddc`; shared 0600 policy for ban/TLS key, resume retained-window enforcement |
 | AUTH-08 | **Fixed** | `f0f83c5`; redacted `auth` counters in `server_status`, `auth_join` failure audit test |
 | SRV-01, SRV-03, SRV-05 | **Fixed** | `75d2386`, `81e8c20`, `e9acfda`, plus roster follow-up `cbf9388`; duplicate guard, single vote drain, logout lock release |
@@ -79,7 +79,7 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 | OPS2-01..OPS2-06 | **Fixed** | `55511f5`, `7067b46`; docs index/map, ADR statuses, docs/78 reconciliation, template |
 | BP-01, LIB-01 | **Fixed** | `eb83b64`, `04e17ae`; namespaced id grammar and `TooLarge` stored-file error |
 
-Deferred findings remain open by design and are not silently marked fixed. AUTH-03 is the only security-relevant deferral; the shipped listener still issues unbound tokens until Q-130 chooses a reconnect-preserving binding or explicitly makes TLS resume re-authenticate.
+Deferred findings remain open by design and are not silently marked fixed. AUTH-03 is the only security-relevant deferral; the shipped listener still issues unbound tokens until Q-131 chooses a reconnect-preserving binding or explicitly makes TLS resume re-authenticate.
 
 Fix-session verification on `fix/audit-2026-12`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` **2345 passed, 0 failed** (2313 at the audited HEAD plus 32 new tests); `scripts/check.sh` green including all Python/shell self-tests and the locale/content schema gates; server `--loopback-smoke`, `--vote-smoke` (checksum unchanged `ec840a35bac5065a`), `--placement-smoke`, `--resume-smoke`, and `--save-load-smoke` all `status=ok`. Godot/GDScript smokes were not run locally because no Godot binary is installed; CI covers them.
 
@@ -521,7 +521,7 @@ The crate exists on disk and ships the `townsmith-content` CLI.
 
 D-031 detail (:1279) precedes D-030 (:1321), D-029 (:1359); the template example at :2610 says "next ID (D-016)" — should point at the next unused ID.
 
-OPS2 clean results: all 694 wikilink targets resolve; D-001–D-045 / Q-001–Q-130 / A-001–A-016 are each defined exactly once and all references resolve; all 95 docs have complete, well-formed frontmatter; every script/crate/res://scene/benchmarks path in AGENTS.md exists (except OPS2-05).
+OPS2 clean results: all 694 wikilink targets resolve; D-001–D-045 / Q-001–Q-132 / A-001–A-016 are each defined exactly once and all references resolve; all 95 docs have complete, well-formed frontmatter; every script/crate/res://scene/benchmarks path in AGENTS.md exists (except OPS2-05).
 OPS2 improvements: a CI docs lint (wikilink resolver + frontmatter/ID validator + index-vs-files check); a standard `status` vocabulary; align docs/53's title with its filename.
 
 ## Core blueprint (BP/LIB) — parent review

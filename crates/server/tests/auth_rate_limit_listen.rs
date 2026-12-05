@@ -49,7 +49,7 @@ impl Client {
             business_rate: 1,
         });
         match self.recv() {
-            ServerMessage::Reject { .. } => {}
+            ServerMessage::Reject { code, .. } => assert_eq!(code, "not_hello"),
             other => panic!("expected a pre-hello rejection, got {other:?}"),
         }
     }
@@ -80,6 +80,13 @@ fn unauthenticated_connections_are_capped_and_auth_releases_a_slot() {
     }
 
     let mut rejected = Client::connect(address);
+    // Send first, as a real client does, so the server's half-close/drain path
+    // is exercised instead of a quiet socket that never wrote anything.
+    rejected.send(&ClientCommand::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        content_hash: CONTENT_HASH.to_string(),
+        player_name: "rejected".to_string(),
+    });
     match rejected.recv() {
         ServerMessage::Reject { code, .. } => assert_eq!(code, "auth.rate_limited"),
         other => panic!("expected auth.rate_limited, got {other:?}"),

@@ -36,10 +36,11 @@
 //!
 //! # Not implemented here
 //!
-//! TLS, the listener handshake, `hello`/`auth_*`/`resume` frames, per-IP and
-//! per-account rate limits, audit sinks, and the `ServerSave` account link are
-//! separate milestones. This module adds the account file, the token authority,
-//! and the operator ban file; no protocol v1 shape changes.
+//! TLS, the listener handshake, `hello`/`auth_*`/`resume` frames, the
+//! per-IP pre-auth connection cap, audit sinks, and the `ServerSave` account
+//! link are separate milestones. This module adds the account file, the token
+//! authority, the operator ban file, and the per-name/per-account failure
+//! cooldown; no protocol v1 shape changes.
 
 pub mod accounts;
 pub mod bans;
@@ -75,6 +76,21 @@ struct FailureState {
     last_failure: u64,
     count: u32,
     blocked_until: u64,
+}
+
+/// Failure-tracker key: a known account id, or a normalized submitted name.
+///
+/// Unknown names must share the cooldown path, otherwise the `auth.rate_limited`
+/// code itself tells an attacker whether a name is registered.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum FailureKey {
+    Account(AccountId),
+    Name(String),
+}
+
+/// Normalize an unknown submitted name for bounded tracking.
+fn failure_name(account: &str) -> String {
+    account.trim().to_lowercase().chars().take(128).collect()
 }
 
 /// Process-local authentication counters.
@@ -128,9 +144,11 @@ pub struct AuthState {
     /// Injected server clock, seconds since the Unix epoch. The listener
     /// refreshes it once per decoded frame; tests set it directly.
     now_secs: u64,
-    /// Per-account failed-login backoff. Bounded by
-    /// [`FAILURE_TRACKER_CAPACITY`] and pruned as entries expire.
-    failures: BTreeMap<AccountId, FailureState>,
+    /// Per-account failed-login backoff. Known accounts are keyed by id and
+    /// unknown names by a normalized submitted name, so the cooldown code is
+    /// uniform. Bounded by [`FAILURE_TRACKER_CAPACITY`] and pruned as entries
+    /// age out.
+    failures: BTreeMap<FailureKey, FailureState>,
     /// Monotonic process counters. Not saved or checksummed.
     counters: AuthCounters,
 }
@@ -238,54 +256,62 @@ impl AuthState {
     /// Verify a password uniformly.
     ///
     /// An unknown account and a wrong password return the same
-    /// [`codes::AUTH_INVALID`] error after equivalent Argon2id work. The
-    /// caller must never branch on which one failed. Known accounts accumulate
-    /// a bounded failed-attempt cooldown; a valid password during that
-    /// cooldown is rejected with [`codes::AUTH_RATE_LIMITED`] before any hash
-    /// work.
+    /// [`codes::AUTH_INVALID`] error after equivalent Argon2id work. Both known
+    /// accounts and unknown submitted names accumulate the same bounded
+    /// failed-attempt cooldown, so a blocked name returns
+    /// [`codes::AUTH_RATE_LIMITED`] without revealing whether it is
+    /// registered. A valid password during a known account's cooldown is
+    /// rejected before any hash work.
     pub fn verify(&mut self, account: &str, credential: &str) -> Result<AccountRecord, AuthError> {
         let now = self.now_secs;
-        let Some(account_id) = self.account_id_for(account) else {
-            // Spend the same verification work as a real account so the
-            // unknown-account path is not a timing oracle. Unknown names are
-            // not tracked: doing so would let an attacker distinguish them by
-            // the rate-limit code and would need its own unbounded key space.
-            let _ = self.accounts.verify(&dummy_account_id(), credential);
-            self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
-            return Err(AuthError::invalid("invalid account or password"));
+        let known = self.account_id_for(account);
+        let key = match &known {
+            Some(account_id) => FailureKey::Account(account_id.clone()),
+            None => FailureKey::Name(failure_name(account)),
         };
         if self
             .failures
-            .get(&account_id)
+            .get(&key)
             .is_some_and(|state| state.blocked_until > now)
         {
             self.counters.rate_limited = self.counters.rate_limited.saturating_add(1);
             return Err(AuthError::rate_limited());
         }
 
-        let result = match self.accounts.verify(&account_id, credential).cloned() {
-            Ok(record) => {
-                self.failures.remove(&account_id);
-                // Check the ban only after the password verified, so a banned
-                // account is not distinguishable from an unknown one without
-                // the credential.
-                if self
-                    .bans
-                    .as_ref()
-                    .is_some_and(|bans| bans.contains(&record.account_id))
-                {
-                    self.counters.banned_attempt = self.counters.banned_attempt.saturating_add(1);
-                    self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
-                    Err(AuthError::banned())
-                } else {
-                    self.counters.auth_ok = self.counters.auth_ok.saturating_add(1);
-                    Ok(record)
+        let result = match &known {
+            Some(account_id) => match self.accounts.verify(account_id, credential).cloned() {
+                Ok(record) => {
+                    self.failures.remove(&key);
+                    // Check the ban only after the password verified, so a
+                    // banned account is not distinguishable from an unknown
+                    // one without the credential.
+                    if self
+                        .bans
+                        .as_ref()
+                        .is_some_and(|bans| bans.contains(&record.account_id))
+                    {
+                        self.counters.banned_attempt =
+                            self.counters.banned_attempt.saturating_add(1);
+                        self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
+                        Err(AuthError::banned())
+                    } else {
+                        self.counters.auth_ok = self.counters.auth_ok.saturating_add(1);
+                        Ok(record)
+                    }
                 }
-            }
-            Err(error) => {
+                Err(error) => {
+                    self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
+                    self.record_failure(&key);
+                    Err(error)
+                }
+            },
+            None => {
+                // Spend the same verification work as a real account so the
+                // unknown-account path is not a timing oracle.
+                let _ = self.accounts.verify(&dummy_account_id(), credential);
                 self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
-                self.record_failure(&account_id);
-                Err(error)
+                self.record_failure(&key);
+                Err(AuthError::invalid("invalid account or password"))
             }
         };
         self.prune_failures(now);
@@ -293,17 +319,21 @@ impl AuthState {
     }
 
     /// Record one failed credential attempt and arm the cooldown.
-    fn record_failure(&mut self, account_id: &AccountId) {
+    fn record_failure(&mut self, key: &FailureKey) {
         let now = self.now_secs;
-        let state = self
-            .failures
-            .entry(account_id.clone())
-            .or_insert(FailureState {
-                window_start: now,
-                last_failure: now,
-                count: 0,
-                blocked_until: 0,
-            });
+        if !self.failures.contains_key(key) && self.failures.len() >= FAILURE_TRACKER_CAPACITY {
+            // Never evict a blocked entry; if every slot is blocked, leave the
+            // new name untracked rather than weaken an active cooldown.
+            if !self.evict_unblocked(now) {
+                return;
+            }
+        }
+        let state = self.failures.entry(key.clone()).or_insert(FailureState {
+            window_start: now,
+            last_failure: now,
+            count: 0,
+            blocked_until: 0,
+        });
         if state.count < FAILURE_THRESHOLD {
             if now.saturating_sub(state.window_start) > FAILURE_WINDOW_SECS {
                 state.window_start = now;
@@ -325,22 +355,31 @@ impl AuthState {
         }
     }
 
-    /// Drop expired failure records and enforce the tracker bound.
+    /// Drop aged-out failure records and enforce the tracker bound.
+    ///
+    /// An unblocked entry is kept for the full backoff ceiling after its last
+    /// failure, so an unrelated login cannot reset an attacker's escalation
+    /// ladder.
     fn prune_failures(&mut self, now: u64) {
         self.failures.retain(|_, state| {
-            state.blocked_until > now
-                || now.saturating_sub(state.window_start) <= FAILURE_WINDOW_SECS
+            state.blocked_until > now || now.saturating_sub(state.last_failure) <= BACKOFF_MAX_SECS
         });
-        while self.failures.len() > FAILURE_TRACKER_CAPACITY {
-            let Some(oldest) = self
-                .failures
-                .iter()
-                .min_by_key(|(_, state)| state.window_start)
-                .map(|(account_id, _)| account_id.clone())
-            else {
-                break;
-            };
-            self.failures.remove(&oldest);
+        while self.failures.len() > FAILURE_TRACKER_CAPACITY && self.evict_unblocked(now) {}
+    }
+
+    /// Remove the oldest unblocked failure record, if any.
+    fn evict_unblocked(&mut self, now: u64) -> bool {
+        let oldest = self
+            .failures
+            .iter()
+            .filter(|(_, state)| state.blocked_until <= now)
+            .min_by_key(|(_, state)| state.last_failure)
+            .map(|(key, _)| key.clone());
+        if let Some(key) = oldest {
+            self.failures.remove(&key);
+            true
+        } else {
+            false
         }
     }
 
@@ -462,7 +501,7 @@ pub mod codes {
     pub const AUTH_EXPIRED: &str = "auth.expired";
     /// The account is banned. Checked before a token is issued.
     pub const AUTH_BANNED: &str = "auth.banned";
-    /// A per-IP or per-account handshake budget is exhausted.
+    /// A per-name cooldown or the pre-auth connection cap is exhausted.
     pub const AUTH_RATE_LIMITED: &str = "auth.rate_limited";
     /// An old token generation, a logout/kick, or a revoked family.
     pub const RESUME_REVOKED: &str = "resume.revoked";
@@ -547,7 +586,7 @@ impl AuthError {
         Self::new(codes::AUTH_BANNED, "this account is banned by the operator")
     }
 
-    /// A per-IP or per-account handshake budget is exhausted
+    /// A per-name cooldown or the pre-auth connection cap is exhausted
     /// (`auth.rate_limited`).
     #[must_use]
     pub fn rate_limited() -> Self {
@@ -740,6 +779,56 @@ mod tests {
         }
         auth.verify("alice", "password123")
             .expect("the success reset the burst, so this is not blocked");
+    }
+
+    #[test]
+    fn known_and_unknown_names_share_the_rate_limit_code() {
+        let mut auth = backoff_auth(1_000);
+        for _ in 0..super::FAILURE_THRESHOLD {
+            assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        }
+        assert_eq!(
+            auth.verify("alice", "password123")
+                .expect_err("known account is cooling down")
+                .code(),
+            codes::AUTH_RATE_LIMITED
+        );
+        for _ in 0..super::FAILURE_THRESHOLD {
+            assert_eq!(
+                auth.verify("nobody", "wrong password")
+                    .expect_err("unknown name fails uniformly")
+                    .code(),
+                codes::AUTH_INVALID
+            );
+        }
+        assert_eq!(
+            auth.verify("nobody", "wrong password")
+                .expect_err("unknown name shares the cooldown code")
+                .code(),
+            codes::AUTH_RATE_LIMITED
+        );
+    }
+
+    #[test]
+    fn an_unrelated_prune_does_not_reset_the_ladder() {
+        let mut auth = backoff_auth(1_000);
+        for _ in 0..super::FAILURE_THRESHOLD {
+            assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        }
+        let key = super::FailureKey::Account(auth.account_id_for("alice").expect("account id"));
+        auth.set_now_secs(1_061);
+        auth.prune_failures(1_061);
+        assert!(
+            auth.failures.contains_key(&key),
+            "the block expired, but the escalation record is retained"
+        );
+        auth.set_now_secs(1_062);
+        assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        let state = auth.failures.get(&key).expect("failure state");
+        assert_eq!(
+            state.blocked_until, 1_122,
+            "the sixth failure arms a 60 s cooldown, not a fresh 30 s one"
+        );
     }
 
     #[test]

@@ -106,7 +106,7 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 - `server_id` is a stable, non-secret instance id persisted with the server configuration/save. It prevents a token from one server being replayed against another; a mismatch is `server.identity_mismatch`.
 - `bound_channel` is a TLS exporter value (RFC 9266) plus the client nonce from the auth transcript. When binding is enabled, a token presented on a different TLS connection fails `auth.invalid`. Binding is disabled only when TLS terminates at a trusted proxy, and that mode is visible in config and audit (Q-126).
   > [!warning] Implementation note (2026-12-05)
-  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `crates/server/tests/tls_listen_matrix.rs`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-130 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test.
+  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `crates/server/tests/tls_listen_matrix.rs`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-131 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test.
 - Absolute expiry is enforced server-side. Client clocks are never authoritative.
 - The token maps to an account; the server resolves the per-save `PlayerId` on every welcome. The token never carries a `PlayerId`, role, or permission bit.
 
@@ -121,25 +121,37 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 
 | Budget | Shipped default | Applies to |
 |---|---|---|
-| Per-account failed logins | 5 failures in 60 s; 30 s cooldown, doubling, 15 min ceiling | `auth_join` for a known account; checked before Argon2 work |
+| Per-name failed logins | 5 failures in 60 s; 30 s cooldown, doubling, 15 min ceiling | `auth_join` for a known account or an unknown submitted name; checked before Argon2 work |
 | Concurrent pre-auth connections | 16 per peer IP, 256 global | Accepted sockets until `hello`/`auth_join`/`resume` succeeds or the socket closes |
-| Handshake deadline | 10 s | TLS + hello + auth |
+| Authentication deadline | 10 s from accept | TLS plus the first successful `hello`/`auth_join`/`resume`; a silent or slowloris socket is closed and releases its slot |
 | Authenticated commands | Existing per-session token bucket | Unchanged |
 | Ban check | Every connect, every resume, and every live-session command | Installing a ban revokes live token families; `kick` closes sockets immediately |
 
 The pre-auth slot is released as soon as authentication succeeds, so a
 long-lived authenticated session does not consume a connection budget. A
-rejected pre-auth socket receives one `auth.rate_limited` `reject` frame on
-plaintext (a TLS socket is closed before the handshake) and never receives a
-connection id or touches the world.
+rejected pre-auth socket receives one best-effort `auth.rate_limited` `reject`
+frame on plaintext (a TLS socket is closed before the handshake) and never
+receives a connection id or touches the world. The listener half-closes and
+drains a small client frame before closing so the rejection is not lost to an
+RST.
 
-Unknown account names are not tracked by the per-account cooldown: they still
-spend the uniform dummy Argon2 verification and are bounded by the pre-auth
-connection cap, which avoids both an unbounded name-keyed table and a
-rate-limit code that would distinguish unknown names from real accounts. The
-per-IP handshake-attempt rate is not yet a separate budget; the concurrent
-pre-auth caps bound that path in v1. These are process constants, not
-operator-configurable values yet.
+Known accounts and unknown submitted names share the same cooldown tracker:
+known names are keyed by `AccountId`, unknown names by a normalized, truncated
+name. Both return `auth.rate_limited` after the threshold, so the code does not
+reveal whether a name is registered. The tracker is bounded at 4,096 entries;
+when full, only unblocked entries are evicted, and a new name may be left
+untracked rather than weakening an active cooldown. A successful login clears
+that key. Entries are retained for the 15 min ceiling after the last failure so
+an unrelated login cannot reset the escalation ladder.
+
+The per-name lockout is also a targeted denial-of-service lever: someone who
+knows a display name can keep that account cooling down with cheap failures.
+The per-IP attempt budget that would mitigate this is tracked as
+[[09 - Open Questions]] Q-132; the concurrent pre-auth cap, 10 s deadline, and
+global 256 limit bound the v1 exposure. Native IPv6 peers are keyed per address;
+a routed `/64`, NAT, or reverse proxy can share or rotate the effective budget,
+so operators should account for that deployment shape. These are process
+constants, not operator-configurable values yet.
 
 ### 4.6 Bans and revocation
 
@@ -205,7 +217,7 @@ Stable, bounded strings; no account detail and no token detail in the text.
 | `auth.invalid` | Unknown account, wrong password/ticket, bad proof, token not bound to this channel | Uniform for unknown account and wrong secret; no enumeration |
 | `auth.expired` | The session token's absolute expiry passed | The client must authenticate again; resume cannot extend expiry |
 | `auth.banned` | The account is on the ban list | Returned at connect and at resume; the connection closes |
-| `auth.rate_limited` | Per-IP/per-account budget exhausted | Includes the retry-after hint; counted, not audited per attempt beyond a sampled entry |
+| `auth.rate_limited` | Per-name cooldown or pre-auth connection cap | The message says to retry later; there is no numeric retry-after field yet. Counted, not audited per attempt beyond a sampled entry |
 | `tls.required` | Plaintext on a non-loopback bind, or a client that skipped TLS | The listener may also close without a frame; the code exists for the loopback/proxy edge |
 | `tls.handshake_failed` | Certificate mismatch, unsupported version, bad SNI/ALPN | Never includes key material or the peer certificate body |
 | `resume.revoked` | Old token generation, logout/kick, ban-revoked family, or server restart | The client must authenticate again; the family is dead |
@@ -276,14 +288,14 @@ Unit and integration tests are deterministic; no test opens a real remote socket
 | Unit — tokens | Claims encode/decode; absolute expiry at the boundary; wrong `server_id`; generation increment; family revocation on reuse; hash-at-rest round trip; no plaintext token in `Debug` output |
 | Unit — accounts | Argon2id verify; unknown account and wrong password return the same `auth.invalid`; disabled account; namespace parsing (`local:`/`steam:`); account-file validation errors |
 | Unit — bans | Active/expired ban; ban on connect; ban on resume; unban; ban revokes live family; IP list is separate from account list |
-| Unit — limits | Per-IP and per-account buckets; handshake deadline; pre-auth cap; retry-after monotonic with an injected clock |
+| Unit — limits | Per-name cooldown and escalation; known/unknown names return the same threshold code; authentication deadline; per-IP/global pre-auth cap and release; canonical IPv4-mapped address |
 | TLS integration | Handshake with a test CA (`rcgen`); wrong hostname; expired certificate; untrusted chain; TLS 1.1 rejected; plaintext off loopback rejected with `tls.required` |
 | Resume | Rotation issues a new token; old token reuse revokes the family (`resume.revoked`); expired token (`auth.expired`); `last_tick` gap forces resync; restart invalidates resume |
-| Replay | Replayed `auth_proof` with a stale nonce fails; captured frame replayed after rotation fails. The token-copied-to-a-second-connection channel-binding case is deferred with AUTH-03/Q-130 and has no listener-level test yet. |
+| Replay | Replayed `auth_proof` with a stale nonce fails; captured frame replayed after rotation fails. The token-copied-to-a-second-connection channel-binding case is deferred with AUTH-03/Q-131 and has no listener-level test yet. |
 | Identity | Same account reconnects to the same `PlayerId`; different account cannot claim the name; name change keeps the id; account link survives save/load; base-only save stays byte-identical |
 | Malformed frames | Oversized length, truncated body, invalid JSON/UTF-8, unknown auth method, auth frame before hello, hello after auth — all close or reject with a bounded code and no panic |
-| Load | 64 concurrent authenticated connections on loopback/TLS with a fixed script: no unbounded memory, handshake p95 within budget, per-session state isolated |
-| Determinism | Fake clock, in-memory account store, and an injected transport for every unit test; no wall-clock sleeps, no real DNS, no network in `cargo test` |
+| Load | 64 concurrent authenticated connections on loopback/TLS with a fixed script: authenticate sockets as they open so only a handful are pre-auth at once (the cap counts unauthenticated sockets), and assert no unbounded memory, handshake p95 within budget, per-session state isolated |
+| Determinism | Fake clock, in-memory account store, and an injected transport for every unit test; no wall-clock sleeps and no external network. Loopback listener tests are allowed and deterministic |
 
 Existing pins must stay green: protocol v1 loopback goldens (`SERVER_PROTOCOL`, `SERVER_AUTHORITY`, `SERVER_ROLES`, `SERVER_RESUME`), the interest/vote/placement smokes, and `ServerWorld.content_hash` behavior. The auth path is exercised by new tests plus one loopback TLS harness, not by changing the old transcripts.
 
