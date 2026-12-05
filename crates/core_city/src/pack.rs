@@ -372,10 +372,22 @@ fn id_namespace(id: &str) -> Option<&str> {
 }
 
 /// Find `mod.json`, or exactly one `*.mod.json`, directly in `root`.
+///
+/// The manifest must resolve to a regular file. Symlinks are followed, so a
+/// link to a file is accepted; a directory or any other non-file is rejected
+/// with [`PackError::NotAFile`].
 fn find_manifest(root: &Path) -> Result<String, PackError> {
     let canonical = root.join(MANIFEST_FILE_NAME);
-    match fs::symlink_metadata(&canonical) {
-        Ok(_) => return Ok(MANIFEST_FILE_NAME.to_owned()),
+    match fs::metadata(&canonical) {
+        Ok(metadata) => {
+            if !metadata.is_file() {
+                return Err(PackError::NotAFile {
+                    field: "manifest",
+                    path: canonical,
+                });
+            }
+            return Ok(MANIFEST_FILE_NAME.to_owned());
+        }
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => {
             return Err(PackError::Io {
@@ -395,19 +407,26 @@ fn find_manifest(root: &Path) -> Result<String, PackError> {
             path: root.to_path_buf(),
             source,
         })?;
-        let file_type = entry.file_type().map_err(|source| PackError::Io {
-            path: entry.path(),
-            source,
-        })?;
-        if !file_type.is_file() && !file_type.is_symlink() {
-            continue;
-        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name.ends_with(NAMED_MANIFEST_SUFFIX) {
-            manifests.push(name.to_owned());
+        if !name.ends_with(NAMED_MANIFEST_SUFFIX) {
+            continue;
+        }
+        let path = entry.path();
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => manifests.push(name.to_owned()),
+            Ok(_) => {
+                return Err(PackError::NotAFile {
+                    field: "manifest",
+                    path,
+                });
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(PackError::Io { path, source });
+            }
         }
     }
     manifests.sort_unstable();
@@ -1241,6 +1260,24 @@ mod tests {
 
         let pack = ContentPack::from_dir(dir.path()).expect("mod.json wins");
         assert_eq!(pack.registry().len(), 8);
+    }
+
+    #[test]
+    fn directory_in_place_of_manifest_is_rejected() {
+        let dir = TempModDir::new("manifest-dir");
+        fs::create_dir(dir.path().join(MANIFEST_FILE_NAME)).expect("create directory");
+
+        let error = ContentPack::from_dir(dir.path()).expect_err("mod.json is a directory");
+        assert!(
+            matches!(
+                error,
+                PackError::NotAFile {
+                    field: "manifest",
+                    ref path
+                } if path.ends_with(MANIFEST_FILE_NAME)
+            ),
+            "{error}"
+        );
     }
 
     #[test]
