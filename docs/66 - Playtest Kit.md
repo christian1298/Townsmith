@@ -2,7 +2,7 @@
 title: Playtest Kit
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-05
 tags:
   - townsmith
   - playtest
@@ -480,3 +480,7 @@ It then runs the scene a second time and compares the two payloads with `capture
 - Architect view is read-only here, so the test does not measure voxel authoring usability.
 - Construction timing in the scene is compressed for play; do not infer the Phase 4 economy balance from it.
 - Observer notes are subjective; the scores are a signal, not a statistical result.
+
+
+> [!note] M0 profile (2026-12-05)
+> `playtest_capture.tscn -- --profile m0` uses the eight-stage M0 First Settlement route from [[94 - Vertical Slice M0]] (40 minutes) and writes `profile`/`route_id` into the report. The default Q-101 route, schema, and marker are unchanged; `scripts/smoke_playtest_m0.sh` covers the M0 form.
