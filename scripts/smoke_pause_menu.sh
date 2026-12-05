@@ -17,7 +17,11 @@ fi
 OUTPUT="$("$GODOT_BIN" --headless --path "$ROOT/godot" res://world_placement.tscn -- --pause-smoke 2>&1)"
 printf '%s\n' "$OUTPUT"
 if ! grep -qE '^PAUSE_MENU status=ok checks=[0-9]+$' <<<"$OUTPUT"; then
-	echo "Pause menu smoke failed: marker mismatch" >&2
+	echo "Pause menu smoke failed: PAUSE_MENU marker mismatch" >&2
+	exit 1
+fi
+if ! grep -qE '^PAUSE_MENU_SETTINGS status=ok checks=[0-9]+$' <<<"$OUTPUT"; then
+	echo "Pause menu smoke failed: PAUSE_MENU_SETTINGS marker mismatch" >&2
 	exit 1
 fi
 echo "PAUSE_MENU_SMOKE status=ok"

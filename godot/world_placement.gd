@@ -12,6 +12,7 @@ const EditorCamera = preload("res://editor_camera.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
+const MenuSettings = preload("res://menu_settings.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
@@ -6176,6 +6177,16 @@ func _pause_smoke_quit() -> void:
 func _run_pause_smoke() -> void:
 	var checks := 0
 	var status := "ok"
+	var settings_checks := 0
+	var settings_status := "ok"
+	# Isolated settings file: the smoke must never write user://settings.cfg.
+	var settings_path := "user://pause_settings_smoke.cfg"
+	var absolute_settings := ProjectSettings.globalize_path(settings_path)
+	if FileAccess.file_exists(settings_path):
+		DirAccess.remove_absolute(absolute_settings)
+	var master_bus := AudioServer.get_bus_index("Master")
+	var original_db := AudioServer.get_bus_volume_db(master_bus) if master_bus >= 0 else 0.0
+	var original_muted := AudioServer.is_bus_mute(master_bus) if master_bus >= 0 else false
 	checks += 1
 	if pause_menu == null:
 		status = "menu"
@@ -6186,6 +6197,7 @@ func _run_pause_smoke() -> void:
 		"res://main_menu.tscn",
 		Callable(self, "_pause_smoke_quit")
 	)
+	pause_menu.set_settings_path(settings_path)
 	checks += 1
 	if not pause_menu.open() or not pause_menu.is_open() or not get_tree().paused:
 		status = "open"
@@ -6246,8 +6258,87 @@ func _run_pause_smoke() -> void:
 	if de_title.is_empty() or de_title == en_title:
 		status = "locale"
 	checks += 1
+
+	# --- audio settings (docs/94 §12) -------------------------------------
+	# The focus ring reaches the volume slider and mute toggle, Left/Right and
+	# Enter drive them, the Master bus follows, and the isolated settings file
+	# records the change. The real user://settings.cfg is never touched and the
+	# original bus state is restored before the marker.
 	if pause_menu.is_open():
 		pause_menu.resume()
+	settings_checks += 1
+	if not pause_menu.open():
+		settings_status = "settings_open"
+	settings_checks += 1
+	if pause_menu.focus_order() != ["resume", "save", "main_menu", "quit", "volume", "mute"]:
+		settings_status = "settings_focus_order"
+	settings_checks += 1
+	for _step in range(BUTTON_COUNT_GUARD):
+		if pause_menu.focused_id() == "volume":
+			break
+		pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "volume":
+		settings_status = "settings_focus_volume"
+	settings_checks += 1
+	var volume_before: int = pause_menu.volume()
+	pause_menu.handle_key(KEY_LEFT)
+	var volume_lower: int = pause_menu.volume()
+	if volume_lower >= volume_before and volume_before > MenuSettings.MIN_VOLUME:
+		settings_status = "settings_volume_left"
+	settings_checks += 1
+	var expected_db := linear_to_db(clampf(float(volume_lower) / 100.0, MenuSettings.MIN_LINEAR, 1.0))
+	if master_bus < 0 or absf(AudioServer.get_bus_volume_db(master_bus) - expected_db) > 0.01:
+		settings_status = "settings_bus_volume"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var volume_raised: int = pause_menu.volume()
+	if volume_raised <= volume_lower:
+		settings_status = "settings_volume_right"
+	settings_checks += 1
+	var persisted_volume: Dictionary = MenuSettings.load_from(settings_path)
+	if not bool(persisted_volume.get("loaded", false)) \
+		or int(persisted_volume.get("volume", -1)) != volume_raised:
+		settings_status = "settings_persist_volume"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "mute":
+		settings_status = "settings_focus_mute"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	var persisted_mute: Dictionary = MenuSettings.load_from(settings_path)
+	if master_bus < 0 or not AudioServer.is_bus_mute(master_bus) or not pause_menu.muted() \
+		or not bool(persisted_mute.get("muted", false)):
+		settings_status = "settings_mute"
+	settings_checks += 1
+	var settings_a11y: Dictionary = pause_menu.accessibility_snapshot().get("settings", {}) as Dictionary
+	var volume_entry: Dictionary = settings_a11y.get("volume", {}) as Dictionary
+	var mute_entry: Dictionary = settings_a11y.get("mute", {}) as Dictionary
+	var volume_desc := str(volume_entry.get("description", ""))
+	var mute_desc := str(mute_entry.get("description", ""))
+	if str(volume_entry.get("name", "")).is_empty() or volume_desc.is_empty() \
+		or not volume_desc.contains(str(pause_menu.volume())) \
+		or str(mute_entry.get("name", "")).is_empty() or mute_desc.is_empty() \
+		or volume_desc.length() > 160 or mute_desc.length() > 160:
+		settings_status = "settings_a11y"
+	settings_checks += 1
+	if pause_menu.settings_save_count() < 3 or pause_menu.settings_failure_count() != 0:
+		settings_status = "settings_saves"
+	settings_checks += 1
+	if pause_menu.is_open():
+		pause_menu.resume()
+	if master_bus >= 0:
+		AudioServer.set_bus_volume_db(master_bus, original_db)
+		AudioServer.set_bus_mute(master_bus, original_muted)
+	if FileAccess.file_exists(settings_path):
+		DirAccess.remove_absolute(absolute_settings)
+	checks += settings_checks
+	if settings_status == "ok":
+		print("PAUSE_MENU_SETTINGS status=ok checks=%d" % settings_checks)
+	elif status == "ok":
+		status = settings_status
+		push_error("Pause menu settings smoke failed: " + settings_status)
+		print("PAUSE_MENU_SETTINGS status=error checks=%d problem=%s" % [settings_checks, settings_status])
+
 	if status == "ok":
 		print("PAUSE_MENU status=ok checks=%d" % checks)
 		get_tree().quit(0)
