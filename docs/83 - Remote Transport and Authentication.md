@@ -117,16 +117,27 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 
 ### 4.5 Rate limits and abuse budgets
 
-| Budget | Suggested default | Applies to |
+| Budget | Shipped default | Applies to |
 |---|---|---|
-| Handshake attempts | 10/min per IP, 5/min per account | `hello`, `auth_*`, `resume` before authentication |
-| Concurrent pre-auth connections | 16 per IP, 256 global | New sockets that have not completed auth |
+| Per-account failed logins | 5 failures in 60 s; 30 s cooldown, doubling, 15 min ceiling | `auth_join` for a known account; checked before Argon2 work |
+| Concurrent pre-auth connections | 16 per peer IP, 256 global | Accepted sockets until `hello`/`auth_join`/`resume` succeeds or the socket closes |
 | Handshake deadline | 10 s | TLS + hello + auth |
 | Authenticated commands | Existing per-session token bucket | Unchanged |
-| Failed logins | Exponential backoff after 5 failures per account; 15 min ceiling | `local` provider |
 | Ban check | Every connect, every resume, and every live-session command | Installing a ban revokes live token families; `kick` closes sockets immediately |
 
-Budgets are configuration, not protocol constants. A rate-limited request returns `auth.rate_limited` (or `tls.required` before TLS) and is counted; it never leaks whether an account exists.
+The pre-auth slot is released as soon as authentication succeeds, so a
+long-lived authenticated session does not consume a connection budget. A
+rejected pre-auth socket receives one `auth.rate_limited` `reject` frame on
+plaintext (a TLS socket is closed before the handshake) and never receives a
+connection id or touches the world.
+
+Unknown account names are not tracked by the per-account cooldown: they still
+spend the uniform dummy Argon2 verification and are bounded by the pre-auth
+connection cap, which avoids both an unbounded name-keyed table and a
+rate-limit code that would distinguish unknown names from real accounts. The
+per-IP handshake-attempt rate is not yet a separate budget; the concurrent
+pre-auth caps bound that path in v1. These are process constants, not
+operator-configurable values yet.
 
 ### 4.6 Bans and revocation
 
