@@ -17,8 +17,8 @@ pub mod streaming;
 pub use biomes::Biome;
 pub use chunk::WorldChunk;
 pub use coords::{
-    TerrainPos, WorldChunkCoord, MAX_HEIGHT_M, WATER_LEVEL_M, WORLD_CHUNK_CELLS,
-    WORLD_CHUNK_METERS, WORLD_CHUNK_SIZE,
+    TerrainPos, WorldChunkCoord, MAX_HEIGHT_M, MAX_WORLD_SAMPLE_M, WATER_LEVEL_M,
+    WORLD_CHUNK_CELLS, WORLD_CHUNK_METERS, WORLD_CHUNK_SIZE,
 };
 pub use delta::{DeltaStore, TerrainEdit};
 pub use error::WorldError;
