@@ -180,10 +180,8 @@ func _step_title(step_id: String) -> String:
 	var locale := "en"
 	if _i18n != null:
 		locale = _i18n.locale()
-	var title := ContentI18n.display("base.content.tutorial.%s" % step_id, locale)
-	if title.strip_edges().is_empty():
-		return fallback
-	return title
+	var text := ContentI18n.display("base.content.tutorial.%s" % step_id, locale)
+	return fallback if text == "base.content.tutorial.%s" % step_id or text.strip_edges().is_empty() else text
 
 
 func _row_state_prefix(done: bool, is_current: bool) -> String:

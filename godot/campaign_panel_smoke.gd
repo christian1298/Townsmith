@@ -6,13 +6,14 @@ extends Node
 const WorldI18n = preload("res://world_i18n.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 
-const EXPECTED_CHECKS := 17
+const EXPECTED_CHECKS := 19
 
 var _checks := 0
 var _failures: PackedStringArray = []
 
 func _ready() -> void:
 	var i18n = WorldI18n.new()
+	i18n.set_locale("en")
 	var panel = CampaignPanel.new()
 	add_child(panel)
 	panel.configure(i18n)
@@ -23,6 +24,7 @@ func _ready() -> void:
 	_check(not bool(initial["founded"]), "initial.not_founded")
 	_check(panel.row_marks()[0] == "→" and panel.row_marks()[1] == "•", "initial.marks")
 	_check(panel.row_texts()[0] == "Lumber Camp", "initial.row_title")
+	_check(panel._step_title("missing_step") == "Missing Step", "title.fallback")
 
 	var mid := panel.refresh(_state(2, "well", false, 4), 4)
 	_check(int(mid["completed"]) == 2 and str(mid["current"]) == "well", "mid.progress")
@@ -73,6 +75,17 @@ func _ready() -> void:
 
 	var en_title := panel.title_text()
 	i18n.set_locale("de")
+	panel.refresh(_state(2, "well", false, 4), 4)
+	var de_mid_rows: PackedStringArray = panel.row_a11y_names()
+	var de_mid_ok := (
+		de_mid_rows.size() == 5
+		and de_mid_rows[2].begins_with("Nächster Schritt: ")
+		and de_mid_rows[3].begins_with("Ausstehend: ")
+	)
+	for entry in de_mid_rows:
+		if entry.begins_with("Done: ") or entry.begins_with("Next: ") or entry.begins_with("Pending: "):
+			de_mid_ok = false
+	_check(de_mid_ok, "de.mid_row_a11y")
 	panel.refresh(_state(5, "", true, 10), 10)
 	_check(panel.title_text() == "Erste Siedlung" and panel.title_text() != en_title, "de.title")
 	_check(not panel.accessibility_description.contains("Settlement founded"), "de.a11y")

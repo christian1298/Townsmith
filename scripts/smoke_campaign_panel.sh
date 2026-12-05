@@ -20,10 +20,10 @@ if [[ $STATUS -ne 0 ]]; then
 	echo "Campaign panel smoke failed: Godot exited with $STATUS" >&2
 	exit 1
 fi
-COUNT="$(grep -c '^CAMPAIGN_PANEL status=ok checks=15 founded=true$' <<<"$OUTPUT" || true)"
+COUNT="$(grep -c '^CAMPAIGN_PANEL status=ok checks=19 founded=true$' <<<"$OUTPUT" || true)"
 if [[ "$COUNT" != "1" ]]; then
 	echo "Campaign panel smoke failed: expected exactly one marker, got $COUNT" >&2
 	exit 1
 fi
 echo "CAMPAIGN_PANEL_A11Y_SMOKE status=ok checks=5"
-echo "CAMPAIGN_PANEL_SMOKE status=ok checks=15"
+echo "CAMPAIGN_PANEL_SMOKE status=ok checks=19"
