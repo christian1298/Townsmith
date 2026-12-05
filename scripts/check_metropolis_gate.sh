@@ -31,13 +31,49 @@ shopt -s nullglob
 ARGS=()
 FOUND=0
 for SCENE in late_metropolis_v1 cohort_1m_v1; do
-	LATEST=""
-	for CANDIDATE in "$GATE_DIR/$SCENE.json" "$GATE_DIR/${SCENE}_"*.json; do
-		[[ -f "$CANDIDATE" ]] || continue
-		if [[ -z "$LATEST" || "$CANDIDATE" -nt "$LATEST" ]]; then
-			LATEST="$CANDIDATE"
+	CANONICAL="$GATE_DIR/$SCENE.json"
+	if [[ -f "$CANONICAL" ]]; then
+		LATEST="$CANONICAL"
+	else
+		LATEST=""
+		SEEN=0
+		REJECTED=()
+		for CANDIDATE in "$GATE_DIR/${SCENE}_"*.json; do
+			[[ -f "$CANDIDATE" ]] || continue
+			SEEN=$((SEEN + 1))
+			STATUS="$(
+				python3 - "$CANDIDATE" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        document = json.load(handle)
+except (OSError, ValueError):
+    print("unreadable")
+else:
+    if not isinstance(document, dict):
+        print("unreadable")
+    else:
+        status = document.get("status")
+        print(status if isinstance(status, str) else "")
+PY
+			)"
+			if [[ "$STATUS" == "insufficient" || "$STATUS" == "unreadable" ]]; then
+				REJECTED+=("$CANDIDATE (status=${STATUS})")
+				continue
+			fi
+			if [[ -z "$LATEST" || "$CANDIDATE" -nt "$LATEST" ]]; then
+				LATEST="$CANDIDATE"
+			fi
+		done
+		if [[ "$SEEN" -gt 0 && -z "$LATEST" ]]; then
+			echo "check_metropolis_gate: no usable $SCENE result in $GATE_DIR" >&2
+			echo "Candidates exist but none is usable (status=insufficient or unreadable):" >&2
+			printf '  %s\n' "${REJECTED[@]}" >&2
+			exit 2
 		fi
-	done
+	fi
 	if [[ -n "$LATEST" ]]; then
 		ARGS+=(--result "$LATEST")
 		FOUND=$((FOUND + 1))
