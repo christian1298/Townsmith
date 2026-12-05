@@ -166,3 +166,20 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 - Main Menu unpauses before changing scenes; Quit uses the same exit path as the window close.
 - The overlay is a modal focus surface with localized names/descriptions (EN/DE) and a bounded screen-reader status.
 - `scripts/smoke_pause_menu.sh` runs headless and pins `PAUSE_MENU status=ok checks=13` plus `PAUSE_MENU_SMOKE status=ok`; it is the sixth smoke in `scripts/smoke_m0.sh`.
+
+## 13. Status (2026-12-05)
+
+**Playable.** The M0 loop is assembled end to end:
+
+| Slice | State |
+|---|---|
+| M0.1 objectives | Superseded by the derived `core.tutorial_state` (#685) |
+| M0.2 panel | Merged; polite live region with founded state (#686/#692) |
+| M0.3 New City entry | Merged; welcome text, curated starter kit, founding marker (#687/#691) |
+| M0.4 resume/autosave | Merged; Resume entry, 30 s autosave, one-shot load (#684) |
+| M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
+| M0.6 playtest | Profile merged (#690); a recorded human session is still open |
+| Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
+| CI | `scripts/smoke_m0.sh` runs six smokes; `Godot M0 smokes` job |
+
+**Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
