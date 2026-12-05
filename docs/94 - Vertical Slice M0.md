@@ -165,7 +165,10 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 - `Save Now` calls the world's existing save path and reports success/failure in the overlay.
 - Main Menu unpauses before changing scenes; Quit uses the same exit path as the window close.
 - The overlay is a modal focus surface with localized names/descriptions (EN/DE) and a bounded screen-reader status.
-- `scripts/smoke_pause_menu.sh` runs headless and pins `PAUSE_MENU status=ok checks=13` plus `PAUSE_MENU_SMOKE status=ok`; it is the sixth smoke in `scripts/smoke_m0.sh`.
+- Below the four buttons sits an audio row: a master-volume slider (0–100, step 1) and a mute toggle. The focus ring continues into both; Left/Right (or `ui_left`/`ui_right`) adjust the focused slider, Enter/A toggles mute, and Esc/B still resumes. The world stays paused throughout.
+- Both controls reuse `MenuSettings` (the shared `user://settings.cfg`, defaults, sanitizing, and save errors) and apply to the `Master` bus immediately. Changes persist once per discrete key press or slider drag end — never per frame — and a successful write is silent, so the status line is reserved for a failed save.
+- The slider and toggle carry localized names and descriptions that include the current volume and mute state (≤160 chars).
+- `scripts/smoke_pause_menu.sh` runs headless against an isolated `user://pause_settings_smoke.cfg` and pins `PAUSE_MENU status=ok checks=25`, `PAUSE_MENU_SETTINGS status=ok checks=12`, and `PAUSE_MENU_SMOKE status=ok`; it is the sixth smoke in `scripts/smoke_m0.sh`.
 
 ## 13. Status (2026-12-05)
 

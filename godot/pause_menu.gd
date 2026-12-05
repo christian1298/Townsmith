@@ -10,13 +10,22 @@ extends CanvasLayer
 ## The menu owns no game state. "Save Now" calls the callback the world scene
 ## supplies, so persistence stays in `world_placement.gd`; "Main Menu" unpauses
 ## before changing scenes; "Quit" closes the game. Focus wraps through the four
-## buttons, and Up/Down, Enter/A, Esc/B work on both keyboard and gamepad.
+## buttons and then the audio settings (master volume and mute), and Up/Down,
+## Left/Right on the volume row, Enter/A, Esc/B work on keyboard and gamepad.
 ##
-## Screen-reader semantics: the title, hint, status line, and every button get a
-## localized `accessibility_name` and a bounded `accessibility_description`.
-## The status line is a polite live region so a save result is announced.
+## Audio settings reuse `MenuSettings`: the same `user://settings.cfg`, defaults,
+## sanitizing, and save error reporting as the front-end shell. Changes apply to
+## the "Master" bus immediately and are persisted at most once per discrete
+## change or slider drag end, never per frame. The status line stays reserved for
+## failures so a working menu does not announce itself on every key press.
+##
+## Screen-reader semantics: the title, hint, status line, every button, the
+## volume slider, and the mute toggle get a localized `accessibility_name` and a
+## bounded `accessibility_description`. The slider and mute descriptions include
+## the current value/state. The status line is a polite live region.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const MenuSettings = preload("res://menu_settings.gd")
 
 const MAIN_MENU_SCENE := "res://main_menu.tscn"
 const BUTTON_WIDTH := 320.0
@@ -28,6 +37,11 @@ const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
 const BUTTON_IDS := ["resume", "save", "main_menu", "quit"]
+## Focus ring order: the four action buttons, then volume, then mute.
+const FOCUS_IDS := ["resume", "save", "main_menu", "quit", "volume", "mute"]
+## One key press moves the master volume by this many whole points.
+const VOLUME_KEY_STEP := 5
+const MASTER_BUS := "Master"
 
 var _i18n
 var _save_callback := Callable()
@@ -44,6 +58,24 @@ var _hint: Label
 var _status: Label
 var _buttons_box: VBoxContainer
 var _buttons: Array[Button] = []
+var _focusables: Array[Control] = []
+
+var _settings_panel: VBoxContainer
+var _settings_label: Label
+var _volume_label: Label
+var _volume_value: Label
+var _volume_slider: HSlider
+var _mute_toggle: CheckButton
+
+## Absolute persistence target; the smoke points this at an isolated file so it
+## never touches the real `user://settings.cfg`.
+var _settings_path: String = MenuSettings.SETTINGS_PATH
+var _volume := MenuSettings.DEFAULT_VOLUME
+var _muted := MenuSettings.DEFAULT_MUTED
+var _settings_dirty := false
+var _settings_saves := 0
+var _settings_save_failures := 0
+var _updating_settings_ui := false
 
 
 func _ready() -> void:
@@ -71,6 +103,12 @@ func configure(
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
+
+
+## Point persistence at another `ConfigFile`. The smoke uses an isolated path;
+## an empty path restores the shared default.
+func set_settings_path(path: String) -> void:
+	_settings_path = path if not path.is_empty() else MenuSettings.SETTINGS_PATH
 
 
 func _build_ui() -> void:
@@ -132,15 +170,11 @@ func _build_ui() -> void:
 		button.focus_mode = Control.FOCUS_ALL
 		button.add_theme_font_size_override("font_size", 19)
 		button.pressed.connect(_on_button_pressed.bind(str(BUTTON_IDS[index])))
-		button.focus_entered.connect(_on_button_focus.bind(index))
+		button.focus_entered.connect(_on_focus_entered.bind(index))
 		_buttons_box.add_child(button)
 		_buttons.append(button)
 
-	for index in _buttons.size():
-		var previous := _buttons[(index - 1 + _buttons.size()) % _buttons.size()]
-		var next := _buttons[(index + 1) % _buttons.size()]
-		_buttons[index].focus_neighbor_top = previous.get_path()
-		_buttons[index].focus_neighbor_bottom = next.get_path()
+	_build_settings_row(column)
 
 	_status = Label.new()
 	_status.name = "Status"
@@ -157,7 +191,79 @@ func _build_ui() -> void:
 	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
 	column.add_child(_hint)
 
+	# The focus ring is the four buttons plus the volume slider and mute toggle.
+	_focusables.clear()
+	for button in _buttons:
+		_focusables.append(button)
+	_focusables.append(_volume_slider)
+	_focusables.append(_mute_toggle)
+	for index in _focusables.size():
+		var previous := _focusables[(index - 1 + _focusables.size()) % _focusables.size()]
+		var next := _focusables[(index + 1) % _focusables.size()]
+		_focusables[index].focus_neighbor_top = previous.get_path()
+		_focusables[index].focus_neighbor_bottom = next.get_path()
+
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
+
+
+func _build_settings_row(column: VBoxContainer) -> void:
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(0.0, 6.0)
+	column.add_child(gap)
+
+	_settings_panel = VBoxContainer.new()
+	_settings_panel.name = "Settings"
+	_settings_panel.add_theme_constant_override("separation", 6)
+	column.add_child(_settings_panel)
+
+	_settings_label = Label.new()
+	_settings_label.name = "SettingsLabel"
+	_settings_label.add_theme_font_size_override("font_size", 15)
+	_settings_label.add_theme_color_override("font_color", Color(0.78, 0.83, 0.9))
+	_settings_panel.add_child(_settings_label)
+
+	var volume_row := HBoxContainer.new()
+	volume_row.name = "VolumeRow"
+	volume_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(volume_row)
+
+	_volume_label = Label.new()
+	_volume_label.name = "VolumeLabel"
+	_volume_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_volume_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_volume_label.add_theme_font_size_override("font_size", 14)
+	volume_row.add_child(_volume_label)
+
+	_volume_slider = HSlider.new()
+	_volume_slider.name = "VolumeSlider"
+	_volume_slider.min_value = float(MenuSettings.MIN_VOLUME)
+	_volume_slider.max_value = float(MenuSettings.MAX_VOLUME)
+	_volume_slider.step = 1.0
+	_volume_slider.value = float(_volume)
+	_volume_slider.custom_minimum_size = Vector2(150.0, 18.0)
+	_volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_volume_slider.focus_mode = Control.FOCUS_ALL
+	_volume_slider.value_changed.connect(_on_volume_changed)
+	_volume_slider.drag_ended.connect(_on_volume_drag_ended)
+	_volume_slider.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size()))
+	volume_row.add_child(_volume_slider)
+
+	_volume_value = Label.new()
+	_volume_value.name = "VolumeValue"
+	_volume_value.custom_minimum_size = Vector2(44.0, 0.0)
+	_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_volume_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_volume_value.add_theme_font_size_override("font_size", 14)
+	_volume_value.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	volume_row.add_child(_volume_value)
+
+	_mute_toggle = CheckButton.new()
+	_mute_toggle.name = "MuteToggle"
+	_mute_toggle.focus_mode = Control.FOCUS_ALL
+	_mute_toggle.add_theme_font_size_override("font_size", 15)
+	_mute_toggle.toggled.connect(_on_mute_toggled)
+	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 1))
+	_settings_panel.add_child(_mute_toggle)
 
 
 func _apply_labels() -> void:
@@ -186,17 +292,42 @@ func _apply_labels() -> void:
 		_buttons[index].accessibility_name = label
 		_buttons[index].accessibility_description = _bounded(str(descriptions[id]))
 
-	_hint.text = _t("base.ui.pause.hint", "Up/Down or D-pad: focus · Enter/A: choose · Esc/B: resume")
+	_settings_label.text = _t("base.ui.pause.settings", "Audio")
+	_volume_label.text = _t("base.ui.pause.volume", "Volume")
+	_mute_toggle.text = _t("base.ui.pause.mute", "Mute")
+	_update_settings_labels()
+
+	_hint.text = _t("base.ui.pause.hint", "Up/Down or D-pad: focus · Left/Right: volume · Enter/A: choose · Esc/B: resume")
 	_hint.accessibility_name = _t("base.ui.pause.a11y.hint", "Pause menu controls")
 	_hint.accessibility_description = _bounded(_hint.text)
 	_status.accessibility_name = _t("base.ui.pause.a11y.status", "Pause menu status")
 	_status.accessibility_description = _bounded(_status.text)
 
 
-func _t(key: String, fallback: String) -> String:
+func _update_settings_labels() -> void:
+	if _volume_value == null:
+		return
+	_volume_value.text = "%d%%" % _volume
+	var state := _t("base.ui.pause.a11y.on", "on") if _muted \
+		else _t("base.ui.pause.a11y.off", "off")
+	_volume_slider.accessibility_name = _t("base.ui.pause.volume", "Volume")
+	_volume_slider.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.volume",
+		"Master volume, {volume} percent",
+		{"volume": str(_volume)}
+	))
+	_mute_toggle.accessibility_name = _t("base.ui.pause.mute", "Mute")
+	_mute_toggle.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.mute",
+		"Mute all game audio ({state})",
+		{"state": state}
+	))
+
+
+func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
 	if _i18n == null:
-		return fallback
-	return str(_i18n.t(key))
+		return fallback.format(values)
+	return str(_i18n.t(key, values))
 
 
 func _bounded(text: String) -> String:
@@ -204,6 +335,90 @@ func _bounded(text: String) -> String:
 	if trimmed.length() > A11Y_DESCRIPTION_MAX:
 		return trimmed.substr(0, A11Y_DESCRIPTION_MAX).strip_edges()
 	return trimmed
+
+
+# --- audio settings --------------------------------------------------------
+
+## Read the shared settings file and push it to the Master bus.
+func _load_settings() -> void:
+	var loaded: Dictionary = MenuSettings.load_from(_settings_path)
+	_volume = clampi(int(loaded.get("volume", MenuSettings.DEFAULT_VOLUME)), MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
+	_muted = bool(loaded.get("muted", MenuSettings.DEFAULT_MUTED))
+	_settings_dirty = false
+	_sync_settings_ui()
+	_apply_audio()
+
+
+## Mirror the model into the controls without re-entering the change handlers.
+func _sync_settings_ui() -> void:
+	_updating_settings_ui = true
+	_volume_slider.value = float(_volume)
+	_mute_toggle.button_pressed = _muted
+	_updating_settings_ui = false
+	_update_settings_labels()
+
+
+## The single AudioServer touch point. The bus index is looked up by name so a
+## stripped bus layout never crashes the overlay.
+func _apply_audio() -> void:
+	var bus := AudioServer.get_bus_index(MASTER_BUS)
+	if bus < 0:
+		return
+	var linear := clampf(float(_volume) / 100.0, MenuSettings.MIN_LINEAR, 1.0)
+	AudioServer.set_bus_volume_db(bus, linear_to_db(linear))
+	AudioServer.set_bus_mute(bus, _muted)
+
+
+## Write the current values at most once per discrete change. A failed write
+## keeps the dirty flag and reports through the status line only; a successful
+## one is silent so the overlay does not spam a live region.
+func _persist_settings() -> void:
+	if not _settings_dirty:
+		return
+	_settings_dirty = false
+	var error := MenuSettings.save_to(_settings_path, _volume, _muted)
+	if error == OK:
+		_settings_saves += 1
+		return
+	_settings_dirty = true
+	_settings_save_failures += 1
+	_status.text = _t("base.ui.pause.settings.failed", "Audio settings could not be saved.")
+	_status.accessibility_description = _bounded(_status.text)
+
+
+func _on_volume_changed(value: float) -> void:
+	if _updating_settings_ui:
+		return
+	_volume = clampi(roundi(value), MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
+	_muted = _mute_toggle.button_pressed
+	_apply_audio()
+	_settings_dirty = true
+	_update_settings_labels()
+
+
+## Dragging fires `value_changed` per integer step; persist once at the end.
+func _on_volume_drag_ended(value_changed: bool) -> void:
+	if value_changed:
+		_persist_settings()
+
+
+func _on_mute_toggled(pressed: bool) -> void:
+	if _updating_settings_ui:
+		return
+	_muted = pressed
+	_apply_audio()
+	_settings_dirty = true
+	_update_settings_labels()
+	_persist_settings()
+
+
+func _adjust_volume(step: int) -> void:
+	var current := roundi(_volume_slider.value)
+	var target := clampi(current + step, MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
+	if target == current:
+		return
+	_volume_slider.value = float(target)
+	_persist_settings()
 
 
 # --- open/close ------------------------------------------------------------
@@ -220,15 +435,18 @@ func open() -> bool:
 	_root.visible = true
 	_status.text = ""
 	_status.accessibility_description = ""
+	_load_settings()
 	get_tree().paused = true
 	_set_focus(0)
 	return true
 
 
-## Hide the overlay and unpause the tree.
+## Hide the overlay and unpause the tree. Flushes a pending slider value that
+## never reached `drag_ended`.
 func resume() -> bool:
 	if not _open:
 		return false
+	_persist_settings()
 	_open = false
 	_root.visible = false
 	get_tree().paused = false
@@ -238,24 +456,31 @@ func resume() -> bool:
 # --- focus and actions -----------------------------------------------------
 
 func _set_focus(index: int) -> void:
-	if _buttons.is_empty():
+	if _focusables.is_empty():
 		return
-	_focus_index = wrapi(index, 0, _buttons.size())
-	_buttons[_focus_index].grab_focus()
+	_focus_index = wrapi(index, 0, _focusables.size())
+	_focusables[_focus_index].grab_focus()
 
 
 func _move_focus(step: int) -> void:
 	_set_focus(_focus_index + step)
 
 
-func _on_button_focus(index: int) -> void:
+func _on_focus_entered(index: int) -> void:
 	_focus_index = index
 
 
 func _activate() -> void:
-	if _buttons.is_empty():
+	if _focusables.is_empty():
 		return
-	_on_button_pressed(str(BUTTON_IDS[_focus_index]))
+	var id := focused_id()
+	match id:
+		"mute":
+			_mute_toggle.button_pressed = not _mute_toggle.button_pressed
+		"volume":
+			pass
+		_:
+			_on_button_pressed(id)
 
 
 func _on_button_pressed(id: String) -> void:
@@ -317,6 +542,14 @@ func handle_key(code: int) -> bool:
 		KEY_DOWN:
 			_move_focus(1)
 			return true
+		KEY_LEFT:
+			if focused_id() == "volume":
+				_adjust_volume(-VOLUME_KEY_STEP)
+				return true
+		KEY_RIGHT:
+			if focused_id() == "volume":
+				_adjust_volume(VOLUME_KEY_STEP)
+				return true
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			_activate()
 			return true
@@ -337,6 +570,14 @@ func handle_joy_button(button: int) -> bool:
 		JOY_BUTTON_DPAD_DOWN:
 			_move_focus(1)
 			return true
+		JOY_BUTTON_DPAD_LEFT:
+			if focused_id() == "volume":
+				_adjust_volume(-VOLUME_KEY_STEP)
+				return true
+		JOY_BUTTON_DPAD_RIGHT:
+			if focused_id() == "volume":
+				_adjust_volume(VOLUME_KEY_STEP)
+				return true
 		JOY_BUTTON_A:
 			_activate()
 			return true
@@ -365,6 +606,14 @@ func _input(event: InputEvent) -> void:
 	elif event.is_action_pressed("ui_down"):
 		_move_focus(1)
 		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_left"):
+		if focused_id() == "volume":
+			_adjust_volume(-VOLUME_KEY_STEP)
+			get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_right"):
+		if focused_id() == "volume":
+			_adjust_volume(VOLUME_KEY_STEP)
+			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
 		_activate()
 		get_viewport().set_input_as_handled()
@@ -376,9 +625,33 @@ func _input(event: InputEvent) -> void:
 # --- smoke interface -------------------------------------------------------
 
 func focused_id() -> String:
-	if _buttons.is_empty():
+	if _focusables.is_empty():
 		return ""
-	return str(BUTTON_IDS[wrapi(_focus_index, 0, BUTTON_IDS.size())])
+	return str(FOCUS_IDS[wrapi(_focus_index, 0, FOCUS_IDS.size())])
+
+
+func focus_order() -> Array:
+	return FOCUS_IDS.duplicate()
+
+
+func volume() -> int:
+	return _volume
+
+
+func muted() -> bool:
+	return _muted
+
+
+func settings_path() -> String:
+	return _settings_path
+
+
+func settings_save_count() -> int:
+	return _settings_saves
+
+
+func settings_failure_count() -> int:
+	return _settings_save_failures
 
 
 func save_call_count() -> int:
@@ -407,6 +680,13 @@ func accessibility_snapshot() -> Dictionary:
 		"locale": _i18n.locale() if _i18n != null else "",
 		"title": _a11y_entry(_title),
 		"buttons": buttons,
+		"settings": {
+			"volume": _a11y_entry(_volume_slider),
+			"mute": _a11y_entry(_mute_toggle),
+			"value": _volume,
+			"muted": _muted,
+			"focus_order": focus_order(),
+		},
 		"hint": _a11y_entry(_hint),
 		"status": _a11y_entry(_status),
 		"main_menu_target": _main_menu_scene,
