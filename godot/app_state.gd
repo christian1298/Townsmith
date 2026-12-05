@@ -14,3 +14,19 @@ extends Node
 var resume_requested := false
 ## Set by the menu when New City starts a fresh campaign.
 var new_city_requested := false
+
+## Save-slot selection (M0 save depth).
+##
+## Slots are 1-based; the menu sets the slot it found before opening the world,
+## and the world scene may also take `--slot N`. Values outside 1..3 clamp.
+const SLOT_COUNT := 3
+var selected_slot := 1
+
+
+static func clamp_slot(slot: int) -> int:
+	return clampi(slot, 1, SLOT_COUNT)
+
+
+func set_slot(slot: int) -> int:
+	selected_slot = clamp_slot(slot)
+	return selected_slot
