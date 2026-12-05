@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use core_voxel::palette::RleRun;
+use core_voxel::palette::{RleRun, MAX_PALETTE_ENTRIES};
 use core_voxel::volume::{ChunkPos, VolumeConfig, VoxelVolume};
 use core_voxel::{MaterialId, VoxelChunk, AIR, CHUNK_SIZE, CHUNK_VOLUME};
 
@@ -158,7 +158,10 @@ pub fn decode_voxels(bytes: &[u8]) -> Result<DecodedVoxels, BlueprintError> {
 
         let palette_len = usize::from(reader.u16()?);
         let run_count = usize::from(reader.u16()?);
-        if palette_len == 0 || palette_len > 65_535 {
+        // Match the decode-side limit before `Vec::with_capacity` allocates:
+        // a hostile stream must not be able to reserve a full u16 palette that
+        // `VoxelChunk::decode` would reject anyway.
+        if palette_len == 0 || palette_len > MAX_PALETTE_ENTRIES {
             return Err(BlueprintError::Format("invalid palette length".to_string()));
         }
         if run_count == 0 || run_count > CHUNK_VOLUME.min(65_535) {
@@ -313,6 +316,42 @@ mod tests {
             }
             other => panic!("expected a solid-voxel rejection, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn oversized_palette_length_is_rejected_before_allocation() {
+        // One past core_voxel's decode cap. The guard runs before
+        // `Vec::with_capacity`, so the palette payload is never read.
+        let mut bytes = header([1, 1, 1], 1, 0);
+        for _ in 0..3 {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(MAX_PALETTE_ENTRIES as u16 + 1).to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        match decode_voxels(&bytes) {
+            Err(BlueprintError::Format(message)) => assert_eq!(message, "invalid palette length"),
+            other => panic!("expected a palette length rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn palette_at_the_decode_limit_still_decodes() {
+        let mut bytes = header([1, 1, 1], 1, CHUNK_VOLUME as u64);
+        for _ in 0..3 {
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(MAX_PALETTE_ENTRIES as u16).to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&AIR.to_le_bytes());
+        for material in 2..=MAX_PALETTE_ENTRIES as u16 {
+            bytes.extend_from_slice(&material.to_le_bytes());
+        }
+        // One run fills the chunk from palette index 1.
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(CHUNK_VOLUME as u16).to_le_bytes());
+
+        let decoded = decode_voxels(&bytes).expect("palette at the cap decodes");
+        assert_eq!(decoded.solid_voxels, CHUNK_VOLUME as u64);
     }
 
     #[test]
