@@ -1,0 +1,70 @@
+---
+title: M0 String Audit
+project: Townsmith
+status: active
+updated: 2026-12-05
+tags: [m0, localization, audit]
+---
+
+# 96 — M0 String Audit
+
+> [!summary]
+> Static audit of the M0 player surface for hardcoded English and EN/DE parity. **No blockers found.** The player-visible M0 flow is fully key-based; the remaining literals are smoke fixtures, fallback arguments, or format assemblies.
+
+## 1. Scope
+
+Player-visible M0 surface only:
+
+- `godot/main_menu.gd` (New City, Resume, Settings, hints)
+- `godot/world_placement.gd` (HUD, modals, campaign toasts, free-play hint, prompts)
+- `godot/campaign_panel.gd` (objective panel, founding state)
+- `godot/pause_menu.gd` (pause overlay, audio settings)
+- `godot/world_i18n.gd` (EN/DE tables)
+
+Developer-only scenes, benchmark harnesses, console markers, and debug prints are out of scope.
+
+## 2. Method
+
+- Regex scan for direct assignments in the four UI scripts: `.text = "…"`, `_set_modal("…")`, `_show_campaign_toast("…")`.
+- Programmatic comparison of the `en` and `de` tables in `world_i18n.gd`: total keys, missing keys per locale, and identical values containing four or more letters (an untranslated-value heuristic).
+- Manual classification of every literal hit by surrounding code.
+
+The comparison is deterministic and was run twice; both runs produced identical counts.
+
+## 3. Hardcoded literals
+
+**12 hits in the M0 scripts. Classification: 0 blocker, 0 minor, 12 acceptable.**
+
+| File | Count | What it is |
+|---|---|---|
+| `world_placement.gd` | 9 | 7 smoke fixtures (`toast-probe`, `Riverside`, `Stale Riverside`, `Settlement status check/error`, empty string), 2 fallback label arguments (`"Settlement"`, `"player"`) used only when a bridge record lacks those fields |
+| `campaign_panel.gd` | 1 | `"First Settlement"` constructor fallback; the localized title replaces it in `configure()`/`refresh()` |
+| `pause_menu.gd` | 1 | `"%d%%"` volume percentage format |
+| `main_menu.gd` | 0 | fully key-based |
+
+The two `%s` multi-line HUD assemblies are format strings over localized fragments, not untranslated sentences.
+
+## 4. EN/DE parity
+
+| Metric | Value |
+|---|---|
+| Total keys | **725 per locale** |
+| Missing in DE | **0** |
+| Missing in EN | **0** |
+| `base.ui.campaign.*` | 21 / 21 |
+| `base.ui.pause.*` | 24 / 24 |
+| `base.ui.menu.*` | 39 / 39 |
+| Identical EN/DE values | 32 |
+
+The 32 identical values are format-only or punctuation strings (`{completed}/{total}`, `OK`, `—`), proper nouns, or shared tokens such as `base.ui.hud.tutorial_line`. No player sentence is untranslated.
+
+## 5. Follow-ups
+
+1. Add a committed `scripts/check_locale.sh` (or a Rust/Godot test) that fails CI when the EN/DE key sets differ; parity is currently proven by this audit, not by a gate.
+2. Extend the identical-value heuristic to a curated allowlist so future untranslated sentences fail, not just report.
+3. When the mod-manager surface becomes player-facing, re-run this audit for its strings (currently developer-only and English).
+4. Keep smoke-fixture literals out of the player path; if a fixture string ever reaches a modal, route it through a test-only key.
+
+## 6. Verdict
+
+M0 is **localization-clean** for player-visible text. The gap is the missing automated parity gate, not missing translations.
