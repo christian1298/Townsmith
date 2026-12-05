@@ -110,11 +110,13 @@ fn run(args: &[String]) -> Result<(), ()> {
         "validate" => {
             let merged = match merge_content_documents(&packs) {
                 Ok(merged) => merged,
-                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+                Err(error) => {
+                    return fail_code("validate", error.code(), &error.to_string(), json);
+                }
             };
             let documents = merged.content_documents();
             if let Err(error) = documents.validate_references() {
-                return fail_code(error.code(), &error.to_string(), json);
+                return fail_code("validate", error.code(), &error.to_string(), json);
             }
             let counts = [
                 documents.material_count(),
@@ -157,14 +159,18 @@ fn run(args: &[String]) -> Result<(), ()> {
         "resolve" => {
             let merged = match merge_content_documents(&packs) {
                 Ok(merged) => merged,
-                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+                Err(error) => {
+                    return fail_code("resolve", error.code(), &error.to_string(), json);
+                }
             };
             let runtime = match RuntimeContent::build(
                 &ContentDocuments::empty(),
                 Some(&merged.content_documents()),
             ) {
                 Ok(runtime) => runtime,
-                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+                Err(error) => {
+                    return fail_code("resolve", error.code(), &error.to_string(), json);
+                }
             };
             let counts = runtime.definition_counts();
             let checksum = runtime.documents_checksum();
@@ -209,7 +215,7 @@ fn usage(message: &str) -> Result<(), ()> {
     Err(())
 }
 
-fn fail_code(code: &str, message: &str, json: bool) -> Result<(), ()> {
+fn fail_code(command: &str, code: &str, message: &str, json: bool) -> Result<(), ()> {
     if json {
         let value = serde_json::json!({
             "status": "error",
@@ -218,7 +224,12 @@ fn fail_code(code: &str, message: &str, json: bool) -> Result<(), ()> {
         });
         println!("{value}");
     } else {
-        println!("CONTENT_VALIDATE status=error code={code} message={message}");
+        let label = match command {
+            "validate" => "CONTENT_VALIDATE",
+            "resolve" => "CONTENT_RESOLVE",
+            _ => "CONTENT_CLI",
+        };
+        println!("{label} status=error code={code} message={message}");
     }
     Err(())
 }
