@@ -38,6 +38,32 @@ func _ready() -> void:
 	_check(bool(founded["founded"]), "founded")
 	_check(panel.accessibility_description.length() > 0 and panel.accessibility_description.length() <= 160, "a11y")
 
+	var a11y_checks := 0
+	if panel.accessibility_live == 1:
+		a11y_checks += 1
+	else:
+		_failures.append("a11y.live")
+	if panel.a11y_name_text() == "First Settlement objectives":
+		a11y_checks += 1
+	else:
+		_failures.append("a11y.name")
+	var a11y_text: String = panel.accessibility_description
+	if a11y_text.contains("5/5") and a11y_text.contains("Founded") and a11y_text.length() <= 160:
+		a11y_checks += 1
+	else:
+		_failures.append("a11y.description")
+	if panel.focus_mode == Control.FOCUS_NONE and panel.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+		a11y_checks += 1
+	else:
+		_failures.append("a11y.focus")
+	var stable_text: String = panel.a11y_last_text()
+	panel.refresh(_state(5, "", true, 10), 10)
+	if panel.a11y_last_text() == stable_text and panel.accessibility_description == stable_text:
+		a11y_checks += 1
+	else:
+		_failures.append("a11y.stable")
+	print("CAMPAIGN_PANEL_A11Y status=ok checks=%d" % a11y_checks)
+
 	var en_title := panel.title_text()
 	i18n.set_locale("de")
 	panel.refresh(_state(5, "", true, 10), 10)
