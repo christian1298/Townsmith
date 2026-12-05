@@ -20,6 +20,8 @@ Townsmith is a city-builder about authorship: design buildings voxel by voxel in
 | **Stack** | Godot 4.7 shell + Rust core (spike in progress) |
 | **Status** | Phase 1 vertical slice — technical acceptance passed; playtest open |
 
+> **Script requirements:** the shell scripts target Linux with GNU coreutils (`timeout`, `sha256sum`, and friends). Windows is supported for the build and product; run the scripts under WSL or Git Bash with GNU tools installed. macOS is not supported.
+
 ## What makes it different
 
 - **Build the buildings yourself.** Voxel-by-voxel rooms, furniture, and structure; save them as blueprints and place them in the city.
@@ -60,7 +62,7 @@ cargo test -p core_voxel                  # fast voxel tests
 cargo test -p core_world                  # worldgen/streaming tests
 cargo test -p core_sim                    # cohort + active-agent tests
 cargo test -p godot_ext                   # terrain worker bridge tests
-./scripts/check.sh                        # fmt + clippy + workspace tests
+./scripts/check.sh                        # locale/schema + self-tests + fmt + clippy + tests
 ./scripts/build_godot_ext.sh              # build the GDExtension library
 GODOT=/path/to/godot ./scripts/run_godot.sh
 GODOT=/path/to/godot ./scripts/smoke_godot.sh
