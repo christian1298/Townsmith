@@ -1677,8 +1677,7 @@ impl ServerWorld {
     /// are rejected by the handshake guards.
     fn remember_disconnect(&mut self) {
         if let Some(player_id) = self.player_id {
-            let another_session =
-                self.other_session_for_player(player_id, self.active_connection);
+            let another_session = self.other_session_for_player(player_id, self.active_connection);
             self.release_locks_on_session_end(player_id, another_session);
         }
         let player = self.player.take();
