@@ -387,6 +387,20 @@ class _Evaluator:
         self.add(name, status, value, threshold, "docs/68:3.1", detail)
 
 
+def gpu_adapter_is_reference(adapter: str) -> bool:
+    """Match only the docs/68 RTX 3060 reference adapter name.
+
+    This is the adapter-name half of ``_gpu_match``: an RTX 3060 matches,
+    while Ti and laptop variants do not. VRAM is checked separately.
+    """
+
+    lowered = str(adapter).lower()
+    is_3060 = re.search(r"\brtx\s*3060\b", lowered) is not None
+    is_ti = re.search(r"\b3060\s*ti\b", lowered) is not None
+    is_laptop = re.search(r"\b3060\b.*\blaptop\b", lowered) is not None
+    return is_3060 and not is_ti and not is_laptop
+
+
 def _gpu_match(hardware: dict[str, Any]) -> tuple[bool, str, str]:
     raw = _get(hardware, ("gpu", "video_adapter", "gpu_model"))
     if raw is MISSING:
@@ -401,10 +415,12 @@ def _gpu_match(hardware: dict[str, Any]) -> tuple[bool, str, str]:
         vram = _number(_get(hardware, ("gpu_vram_gb", "vram_gb")))
     is_3060 = re.search(r"\brtx\s*3060\b", lowered) is not None
     is_ti = re.search(r"\b3060\s*ti\b", lowered) is not None
-    if not is_3060:
-        return False, text, "not an RTX 3060"
-    if is_ti:
-        return False, text, "RTX 3060 Ti is not the 12 GB reference"
+    if not gpu_adapter_is_reference(text):
+        if not is_3060:
+            return False, text, "not an RTX 3060"
+        if is_ti:
+            return False, text, "RTX 3060 Ti is not the 12 GB reference"
+        return False, text, "RTX 3060 Laptop is not the 12 GB reference"
     if vram is MISSING:
         return False, text, "VRAM not recorded (reference is the 12 GB card)"
     if vram < 12:
@@ -1206,11 +1222,11 @@ def _print_check(result: ResultEval, check: Check) -> None:
 
 
 def _aggregate_hardware(results: Sequence[ResultEval]) -> str:
-    values = [result.hardware_match for result in results if result.hardware_match is not None]
-    if not values:
-        return "unknown"
+    values = [result.hardware_match for result in results]
     if any(value is False for value in values):
         return "false"
+    if not values or any(value is None for value in values):
+        return "unknown"
     return "true"
 
 
@@ -1560,6 +1576,30 @@ def run_self_test() -> int:
             "{",
             expect_status="insufficient",
         )
+
+        mixed_hardware = _aggregate_hardware(
+            [
+                ResultEval(path=directory / "hw_true.json", hardware_match=True),
+                ResultEval(path=directory / "hw_unknown.json", hardware_match=None),
+            ]
+        )
+        if mixed_hardware != "unknown":
+            failures.append(
+                "aggregate_hardware: [True, None] expected unknown, "
+                f"got {mixed_hardware}"
+            )
+
+        for adapter, expected in (
+            ("NVIDIA GeForce RTX 3060", True),
+            ("NVIDIA GeForce RTX 3060 Ti", False),
+            ("NVIDIA GeForce RTX 3060 Laptop GPU", False),
+        ):
+            actual = gpu_adapter_is_reference(adapter)
+            if actual is not expected:
+                failures.append(
+                    "gpu_adapter_is_reference: "
+                    f"{adapter!r} expected {expected}, got {actual}"
+                )
 
         missing_file = directory / "does_not_exist.json"
         result = evaluate_file(missing_file)

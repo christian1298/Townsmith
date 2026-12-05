@@ -226,12 +226,15 @@ for run in $(seq 1 "$RUNS"); do
 	echo "METROPOLIS_GATE_STAGE run_done run=$run"
 done
 
-python3 - "$TMP" "$OUTPUT" "$RUNS" "$TMP/setup_a.json" "$GIT_COMMIT" "$GIT_DIRTY" "$DURATION" "$WARMUP" "$BUILDINGS" <<'PY'
+python3 - "$TMP" "$OUTPUT" "$RUNS" "$TMP/setup_a.json" "$GIT_COMMIT" "$GIT_DIRTY" "$DURATION" "$WARMUP" "$BUILDINGS" "$ROOT/scripts" <<'PY'
 import json
 import pathlib
 import statistics
 import sys
 from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[-1])
+from check_metropolis_gate import gpu_adapter_is_reference
 
 tmp = pathlib.Path(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
@@ -270,7 +273,7 @@ all_checks = all(checks.values())
 
 hardware = records[0].get("hardware", {})
 adapter = str(hardware.get("video_adapter", ""))
-reference_rig = "3060" in adapter
+reference_rig = gpu_adapter_is_reference(adapter)
 spread = 0.0
 if runs > 1:
     values = [float(record["results"]["fps_avg"]) for record in records]
