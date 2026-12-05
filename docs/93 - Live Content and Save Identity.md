@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-04
+updated: 2026-12-05
 tags:
   - townsmith
   - modding
@@ -128,7 +128,7 @@ townsmith-server --listen 47015 --save world.json \
   --content-packs content/mods --live-pack copper:age
 ```
 
-- `--content-packs DIR` keeps the existing read-only manifest/order/document check and prints `SERVER_CONTENT_PACKS ... status=ok`.
+- `--content-packs DIR` keeps the existing read-only manifest/order/document check, including cross-document reference validation, and prints `SERVER_CONTENT_PACKS ... status=ok`.
 - `--live-pack ID` additionally resolves exactly that pack, validates its documents and references through `RuntimeContent`, and prints
   `SERVER_CONTENT_LIVE pack=copper:age version=0.1.0 definitions=11 checksum=blake3:... status=ok`.
 - `--live-pack` without `--content-packs` fails with `content.packs_required`; an unknown id fails with `content.live_pack_missing`; a malformed pack fails with its `content.*`/`docs.*`/`runtime.*` code before any socket.

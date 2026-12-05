@@ -52,7 +52,7 @@ use core_city::structure_age_error;
 use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
 use core_voxel::coords::VOXEL_SIZE_M;
 
-use crate::auth::accounts::AccountRole;
+use crate::auth::accounts::{AccountId, AccountRole};
 use crate::auth::token::SessionFamily;
 
 use crate::auth::AuthState;
@@ -730,6 +730,8 @@ impl ResumeWindow {
 struct SessionState {
     hello: bool,
     auth_family: Option<SessionFamily>,
+    /// Authenticated account for this session (D-041), if any.
+    account: Option<AccountId>,
     player: Option<String>,
     player_id: Option<PlayerId>,
     role: ClientRole,
@@ -750,6 +752,7 @@ impl SessionState {
         Self {
             hello: false,
             auth_family: None,
+            account: None,
             player: None,
             player_id: None,
             role,
@@ -927,6 +930,11 @@ pub struct ServerWorld {
     pub auth: Option<AuthState>,
     /// Token family of the authenticated session, if any (D-041).
     auth_family: Option<SessionFamily>,
+    /// Account identity of the authenticated session, if any (D-041).
+    ///
+    /// Session state, not save data: it is set by `auth_join`/`resume` and
+    /// used to evict a live session when its account is banned.
+    account: Option<AccountId>,
     /// Hello player name for the session.
     player: Option<String>,
     /// Stable player identity for the session, if one has been assigned.
@@ -1033,6 +1041,7 @@ impl ServerWorld {
             online: BTreeSet::new(),
             auth: None,
             auth_family: None,
+            account: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1307,6 +1316,7 @@ impl ServerWorld {
             self.hello = false;
             self.player_id = None;
             self.auth_family = None;
+            self.account = None;
             self.resume_window = None;
             self.closed = true;
         }
@@ -1383,6 +1393,7 @@ impl ServerWorld {
             online: BTreeSet::new(),
             auth: None,
             auth_family: None,
+            account: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1526,6 +1537,7 @@ impl ServerWorld {
         if self.active_connection == Some(connection_id) {
             return;
         }
+        self.prune_parked_sessions();
         if let Some(previous) = self.active_connection.take() {
             let state = self.take_session();
             self.sessions.insert(previous, state);
@@ -1541,6 +1553,27 @@ impl ServerWorld {
         self.active_connection = Some(connection_id);
     }
 
+    /// Drop parked sessions that can never be resumed again.
+    ///
+    /// A parked session is useful only while it is live on another connection
+    /// (`hello`) or while its reconnect window is open at the current tick. An
+    /// auth server parks every previous session on each new connection and only
+    /// [`Self::apply_auth_resume`] ever adopted them, so without this sweep the
+    /// table grew for the life of the process and a stale open window could
+    /// keep a player's blueprint locks from being released. The sweep runs on
+    /// the deterministic connection switch, never on a timer. The active slot
+    /// is not in `sessions`, so it can never be pruned here.
+    fn prune_parked_sessions(&mut self) {
+        let tick = self.tick;
+        self.sessions.retain(|_, state| {
+            state.hello
+                || state
+                    .resume_window
+                    .as_ref()
+                    .is_some_and(|window| window.is_open_at(tick))
+        });
+    }
+
     /// Move the active per-session fields into a [`SessionState`].
     ///
     /// Shared fields are left untouched; the per-session fields are reset to
@@ -1549,6 +1582,7 @@ impl ServerWorld {
         SessionState {
             hello: self.hello,
             auth_family: self.auth_family,
+            account: self.account.clone(),
             player: self.player.take(),
             player_id: self.player_id,
             role: self.role,
@@ -1569,6 +1603,7 @@ impl ServerWorld {
     fn install_session(&mut self, state: SessionState) {
         self.hello = state.hello;
         self.auth_family = state.auth_family;
+        self.account = state.account;
         self.player = state.player;
         self.player_id = state.player_id;
         self.role = state.role;
@@ -1635,19 +1670,59 @@ impl ServerWorld {
     /// while a concurrent connection, or a parked session whose reconnect
     /// window is still open, can resume the same player. An expired parked
     /// window does not keep them.
+    ///
+    /// The online roster is keyed by the exact display name, not the stable
+    /// identity. Each ending session removes only its own name; a case/trim
+    /// alias for the same player keeps its own entry. Exact duplicate names
+    /// are rejected by the handshake guards.
     fn remember_disconnect(&mut self) {
         if let Some(player_id) = self.player_id {
             let another_session = self.other_session_for_player(player_id, self.active_connection);
-            if !self.retain_locks_on_disconnect && !another_session {
-                self.release_blueprint_locks(player_id);
-            }
+            self.release_locks_on_session_end(player_id, another_session);
         }
         let player = self.player.take();
         if let Some(name) = &player {
+            // The roster is keyed by the exact display name, while
+            // `another_session` is identity-scoped. A case/trim alias is the
+            // same player but a different roster key, so removing the incoming
+            // session's own name is always correct. Exact duplicate names are
+            // rejected by the handshake guards, so this cannot orphan a
+            // survivor.
             self.online.remove(name);
         }
         self.last_seen_tick = self.tick;
         self.resume_window = Some(ResumeWindow::starting_at(self.tick, player));
+    }
+
+    /// Release a player's advisory locks when this session is the last one.
+    ///
+    /// Callers pass the [`Self::other_session_for_player`] result they already
+    /// computed for their own identity. With
+    /// [`Self::retain_locks_on_disconnect`] set, locks survive every session
+    /// end by operator policy. Roster removal is separate and keyed by the
+    /// exact display name.
+    fn release_locks_on_session_end(&mut self, player_id: PlayerId, another_session: bool) {
+        if !self.retain_locks_on_disconnect && !another_session {
+            self.release_blueprint_locks(player_id);
+        }
+    }
+
+    /// Retire parked sessions for `player_id` that a newer handshake supersedes.
+    ///
+    /// A successful `hello`, `auth_join`, or `resume` for an identity owns the
+    /// identity from then on. Leaving an older disconnected session in the
+    /// table with an open reconnect window would make
+    /// [`Self::other_session_for_player`] report a phantom concurrent session:
+    /// the next disconnect would keep locks after the new session ends, and
+    /// the stale token could later resume into a second live session for one
+    /// identity. Keep the active connection and any session that still holds
+    /// an accepted handshake. This does not touch the exact-name online roster
+    /// or revoke the retired session's token family.
+    fn prune_superseded_sessions(&mut self, player_id: PlayerId) {
+        let active = self.active_connection;
+        self.sessions.retain(|connection_id, state| {
+            Some(*connection_id) == active || state.player_id != Some(player_id) || state.hello
+        });
     }
 
     /// Whether an accepted `hello` has been seen.
@@ -2041,6 +2116,20 @@ impl ServerWorld {
         }
     }
 
+    /// Drop expired session-token records using the injected auth clock.
+    ///
+    /// The listener calls this once per decoded frame, right after refreshing
+    /// the clock with [`Self::set_auth_now`], so a long-lived process does not
+    /// accumulate dead records. Returns the number of token records removed;
+    /// an auth-disabled world sweeps nothing.
+    pub fn sweep_auth_tokens(&mut self) -> usize {
+        let Some(auth) = self.auth.as_mut() else {
+            return 0;
+        };
+        let now = auth.now_secs();
+        auth.tokens_mut().sweep_expired(now)
+    }
+
     /// Current in-memory rollback epoch (D-040).
     ///
     /// Zero on a fresh or loaded world; incremented once per applied boundary.
@@ -2270,6 +2359,30 @@ impl ServerWorld {
             );
         }
 
+        // D-041: a ban installed while this session is live evicts it on its
+        // next non-exit command. `disconnect`/`logout` still run so the
+        // session's locks, roster entry, and resume window are cleaned up.
+        // The rejection is audited like any other command and the listener
+        // closes the socket after writing it.
+        let banned = self.hello
+            && !matches!(command, ClientCommand::Disconnect | ClientCommand::Logout)
+            && self.account.as_ref().is_some_and(|account| {
+                self.auth
+                    .as_ref()
+                    .and_then(AuthState::bans)
+                    .is_some_and(|bans| bans.contains(account))
+            });
+        if banned {
+            self.closed = true;
+            if let Some(auth) = self.auth.as_mut() {
+                auth.note_banned_attempt();
+            }
+            return reject_with(
+                crate::auth::codes::AUTH_BANNED,
+                "this account is banned by the operator",
+            );
+        }
+
         // Handshake sequencing comes before role and rate checks so a
         // duplicate, resumable, or pre-hello command keeps its stable code.
         self.tick_vote();
@@ -2343,7 +2456,6 @@ impl ServerWorld {
             );
         }
 
-        self.tick_vote();
         match command {
             ClientCommand::AuthJoin {
                 account,
@@ -2355,7 +2467,7 @@ impl ServerWorld {
                         "this session is already authenticated",
                     );
                 }
-                let Some(auth) = self.auth.as_ref() else {
+                let Some(auth) = self.auth.as_mut() else {
                     return reject_with(
                         crate::auth::codes::AUTH_REQUIRED,
                         "this server has no account store",
@@ -2365,6 +2477,15 @@ impl ServerWorld {
                     Ok(record) => record,
                     Err(error) => return reject_with(error.code(), error.to_string()),
                 };
+                // The display name is the online-roster key and the vote
+                // identity, so a second live session for one account would
+                // duplicate it. Reject before issuing a token.
+                if self.online.contains(&record.display_name) {
+                    return reject_with(
+                        codes::PLAYER_NAME_DUPLICATE,
+                        "another session is already using that player name",
+                    );
+                }
                 let role = ClientRole::from(record.role);
                 let player_id = match self.resolve_player_id(&record.display_name) {
                     Ok(player_id) => player_id,
@@ -2382,11 +2503,13 @@ impl ServerWorld {
                     Err(error) => return reject_with(error.code(), error.to_string()),
                 };
                 self.auth_family = Some(issued.claims.session_family);
+                self.account = Some(record.account_id.clone());
                 self.hello = true;
                 self.player = Some(record.display_name.clone());
                 self.player_id = Some(player_id);
                 self.role = role;
                 self.online.insert(record.display_name.clone());
+                self.prune_superseded_sessions(player_id);
                 self.closed = false;
                 self.resume_window = None;
                 self.last_seen_tick = self.tick;
@@ -2443,6 +2566,7 @@ impl ServerWorld {
                 self.player = Some(player_name.clone());
                 self.player_id = Some(player_id);
                 self.online.insert(player_name.clone());
+                self.prune_superseded_sessions(player_id);
                 self.closed = false;
                 self.resume_window = None;
                 self.last_seen_tick = self.tick;
@@ -2472,12 +2596,22 @@ impl ServerWorld {
                 if let (Some(auth), Some(family)) = (self.auth.as_mut(), self.auth_family) {
                     auth.tokens_mut().revoke_family(family);
                 }
+                // An explicit logout ends the session without a resume
+                // window, so the identity's locks would otherwise leak until
+                // expiry. Release them under the same last-session policy the
+                // disconnect path uses, before the identity is cleared.
+                if let Some(player_id) = self.player_id {
+                    let another_session =
+                        self.other_session_for_player(player_id, self.active_connection);
+                    self.release_locks_on_session_end(player_id, another_session);
+                }
                 if let Some(player) = self.player.take() {
                     self.online.remove(&player);
                 }
                 self.hello = false;
                 self.player_id = None;
                 self.auth_family = None;
+                self.account = None;
                 self.resume_window = None;
                 self.closed = true;
                 (vec![ServerMessage::Goodbye], AUDIT_LOGOUT)
@@ -2776,6 +2910,7 @@ impl ServerWorld {
         self.closed = false;
         self.last_seen_tick = self.tick;
         if let Some(player_id) = player_id {
+            self.prune_superseded_sessions(player_id);
             self.renew_player_locks(player_id);
         }
         accepted_all(vec![welcome(self, true), self.snapshot()])
@@ -2825,6 +2960,9 @@ impl ServerWorld {
             .and_then(AuthState::bans)
             .is_some_and(|bans| bans.contains(&claims.account_id))
         {
+            if let Some(auth) = self.auth.as_mut() {
+                auth.note_banned_attempt();
+            }
             return reject_with(
                 crate::auth::codes::AUTH_BANNED,
                 "this account is banned by the operator",
@@ -2844,6 +2982,63 @@ impl ServerWorld {
         if record.disabled {
             return reject_with(crate::auth::codes::ACCOUNT_DISABLED, "account is disabled");
         }
+        // Resume already requires `!hello`, so a roster hit here is a
+        // different live session for the same account. A rotating token must
+        // not create two sessions sharing one display name.
+        if self.online.contains(&record.display_name) {
+            return reject_with(
+                codes::PLAYER_NAME_DUPLICATE,
+                "another session is already using that player name",
+            );
+        }
+        // Auth mode keeps the same reconnect window as the dev path. It lives
+        // on the active slot when the connection dropped in place, or on the
+        // parked session that owns this token's family after a connection
+        // switch. A token alone is not enough: without an open retained window
+        // the resume is unknown, and an expired window is closed and rejected.
+        let retained = match self.resume_window.as_ref() {
+            Some(window) => Some((None, window.deadline_tick)),
+            None => self
+                .sessions
+                .iter()
+                .find(|(_, state)| {
+                    state.auth_family == Some(claims.session_family)
+                        && state.resume_window.is_some()
+                })
+                .map(|(connection_id, state)| {
+                    (
+                        Some(*connection_id),
+                        state
+                            .resume_window
+                            .as_ref()
+                            .expect("window checked above")
+                            .deadline_tick,
+                    )
+                }),
+        };
+        let Some((parked_connection, deadline_tick)) = retained else {
+            return reject_with(
+                codes::RESUME_UNKNOWN,
+                "no disconnected session is waiting to resume",
+            );
+        };
+        if self.tick > deadline_tick {
+            match parked_connection {
+                Some(connection_id) => {
+                    if let Some(state) = self.sessions.get_mut(&connection_id) {
+                        state.resume_window = None;
+                    }
+                }
+                None => self.resume_window = None,
+            }
+            return reject_with(
+                codes::RESUME_EXPIRED,
+                format!(
+                    "the reconnect window closed at tick {deadline_tick}; the current tick is {}",
+                    self.tick
+                ),
+            );
+        }
         let role = ClientRole::from(record.role);
         let player_id = match self.resolve_player_id(&record.display_name) {
             Ok(player_id) => player_id,
@@ -2859,12 +3054,17 @@ impl ServerWorld {
             Err(error) => return reject_with(error.code(), error.to_string()),
         };
         self.auth_family = Some(rotated.claims.session_family);
+        self.account = Some(record.account_id.clone());
         self.hello = true;
         self.player = Some(record.display_name.clone());
         self.player_id = Some(player_id);
         self.role = role;
         self.online.insert(record.display_name);
+        self.prune_superseded_sessions(player_id);
         self.closed = false;
+        if let Some(connection_id) = parked_connection {
+            self.sessions.remove(&connection_id);
+        }
         self.resume_window = None;
         self.last_seen_tick = self.tick;
         self.renew_player_locks(player_id);
@@ -2967,6 +3167,7 @@ impl ServerWorld {
         self.closed = false;
         self.last_seen_tick = self.tick;
         if let Some(player_id) = player_id {
+            self.prune_superseded_sessions(player_id);
             self.renew_player_locks(player_id);
         }
         accepted_all(vec![welcome(self, true), self.snapshot()])
@@ -3657,6 +3858,7 @@ impl ServerWorld {
             paused: self.paused,
             lock_lease_ticks: self.lock_lease_ticks,
             retain_locks: self.retain_locks_on_disconnect,
+            auth: self.auth.as_ref().map(AuthState::counters),
             checksum: self.checksum(),
         })
     }
@@ -6014,6 +6216,68 @@ mod tests {
     }
 
     #[test]
+    fn auth_status_exposes_redacted_counters() {
+        let mut world = auth_world(1_700_000_000);
+        assert!(matches!(
+            world.apply(&ClientCommand::AuthJoin {
+                account: "alice".to_string(),
+                credential: "wrong password".to_string(),
+            }),
+            ServerMessage::Reject { .. }
+        ));
+        assert!(
+            world
+                .audit_state()
+                .iter()
+                .any(|entry| entry.tag == "auth_join"
+                    && entry.code == crate::auth::codes::AUTH_INVALID),
+            "a rejected auth_join is audited by code"
+        );
+        join_as_alice(&mut world);
+        match world.apply(&ClientCommand::ServerStatus) {
+            ServerMessage::ServerStatus {
+                auth: Some(counters),
+                ..
+            } => {
+                assert_eq!(counters.auth_ok, 1);
+                assert_eq!(counters.auth_fail, 1);
+                assert_eq!(counters.resume_rotated, 0);
+                assert_eq!(counters.resume_reuse_detected, 0);
+                assert_eq!(counters.banned_attempt, 0);
+                assert_eq!(counters.rate_limited, 0);
+            }
+            other => panic!("expected server_status with auth counters, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn live_ban_eviction_counts_a_banned_attempt() {
+        let mut world = auth_world(1_700_000_000);
+        join_as_alice(&mut world);
+        let mut bans = crate::auth::bans::BanList::parse(r#"{"format_version":1,"bans":[]}"#)
+            .expect("ban list");
+        bans.insert(crate::auth::bans::BanEntry {
+            account_id: crate::auth::accounts::AccountId::parse("local:0f8c8f6d1c2b4a1e")
+                .expect("account id"),
+            reason: "test".to_string(),
+            created_at: 1_700_000_000,
+        })
+        .expect("insert ban");
+        world.auth_mut().expect("auth").set_bans(bans);
+        match world.apply(&ClientCommand::ServerStatus) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_BANNED);
+            }
+            other => panic!("expected auth.banned, got {other:?}"),
+        }
+        assert_eq!(
+            world.auth.as_ref().expect("auth").counters().banned_attempt,
+            1,
+            "the live eviction is counted as a banned attempt"
+        );
+    }
+
+    #[test]
     fn auth_requires_join_before_plain_hello() {
         let mut world = auth_world(1_700_000_000);
         let before = world.checksum();
@@ -6159,6 +6423,135 @@ mod tests {
             }
             other => panic!("expected resume.stale, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn auth_resume_rejects_after_the_retained_window_closes() {
+        let mut world = auth_world(1_700_000_000);
+        let token = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        world.begin_connection();
+        world.tick = world
+            .tick
+            .saturating_add(crate::world::RESUME_GRACE_TICKS + 1);
+
+        match world.apply(&ClientCommand::Resume {
+            session_id: token,
+            last_tick: world.tick,
+        }) {
+            ServerMessage::Reject { code, .. } => assert_eq!(code, codes::RESUME_EXPIRED),
+            other => panic!("expected resume.expired, got {other:?}"),
+        }
+        assert!(!world.is_resumable());
+        assert!(!world.hello_accepted());
+    }
+
+    #[test]
+    fn auth_resume_consumes_the_parked_session_and_window() {
+        let mut world = auth_world(1_700_000_000);
+        let first = world.open_connection();
+        let token = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        let second = world.open_connection();
+        assert!(
+            world
+                .sessions
+                .values()
+                .any(|state| state.auth_family.is_some()),
+            "the disconnected session is parked with its window"
+        );
+
+        let responses = world.apply_session(
+            second,
+            &ClientCommand::Resume {
+                session_id: token,
+                last_tick: world.tick,
+            },
+        );
+        assert_eq!(responses.len(), 2, "welcome plus snapshot");
+        assert!(matches!(
+            &responses[0],
+            ServerMessage::Welcome { resumed: true, .. }
+        ));
+        assert!(world.hello_accepted());
+        assert!(!world.sessions.contains_key(&first));
+        assert!(
+            !world
+                .sessions
+                .values()
+                .any(|state| state.auth_family.is_some()),
+            "resume removes the matching parked record"
+        );
+    }
+
+    #[test]
+    fn parked_auth_sessions_are_pruned_and_release_locks_on_a_later_disconnect() {
+        let mut world = auth_world(1_700_000_000);
+        let first = world.open_connection();
+        join_as_alice(&mut world);
+        let hash = format!("blake3:{}", "c".repeat(64));
+        assert!(matches!(
+            world.apply(&lock_command(&hash)),
+            ServerMessage::BlueprintLockResult { .. }
+        ));
+
+        // Two live sessions for alice: each disconnect sees the other session
+        // and keeps the blueprint lock, leaving two open parked windows.
+        //
+        // SRV-01 now rejects a second live AuthJoin for the same account, so
+        // this test constructs the equivalent pre-guard state directly. The
+        // parked-session sweep must still handle a table left by an older
+        // process (or a race that predates the guard).
+        let second = world.open_connection();
+        world.online.remove("alice");
+        join_as_alice(&mut world);
+        world.apply_session(first, &ClientCommand::Disconnect);
+        world.apply_session(second, &ClientCommand::Disconnect);
+        // Switch once so the second disconnected session is parked too.
+        world.open_connection();
+        assert_eq!(
+            world
+                .sessions
+                .values()
+                .filter(|state| state.auth_family.is_some())
+                .count(),
+            2,
+            "both disconnected auth sessions stay resumable inside the window"
+        );
+        assert!(world.blueprint_locks.contains_key(&hash));
+
+        // A hundred connection switches inside the window keep the two windows
+        // but sweep every hello-less placeholder parked by the churn.
+        for _ in 0..100 {
+            assert!(world.open_connection() > second);
+        }
+        assert!(
+            world.sessions.len() <= 3,
+            "parked table stayed bounded during churn: {}",
+            world.sessions.len()
+        );
+
+        // Once the grace window closes, one activation prunes both expired
+        // sessions and the leftover placeholder.
+        world.tick = world
+            .tick
+            .saturating_add(crate::world::RESUME_GRACE_TICKS + 1);
+        world.open_connection();
+        assert!(
+            world.sessions.len() <= 1,
+            "expired parked sessions are pruned: {}",
+            world.sessions.len()
+        );
+        assert!(!world
+            .sessions
+            .values()
+            .any(|state| state.auth_family.is_some()));
+
+        // A later lone disconnect still releases the lock the two stale
+        // sessions used to keep alive.
+        join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        assert!(world.blueprint_locks.is_empty());
     }
 
     #[test]
@@ -8083,8 +8476,8 @@ mod tests {
         // Assign the weaker role before the connection's first command so its
         // whole audit ring (including `hello`) carries that role.
         world.set_session_role(2, ClientRole::Viewer);
-        first_response(world.apply_session(1, &hello_named("alice")));
         first_response(world.apply_session(2, &hello_named("bob")));
+        first_response(world.apply_session(1, &hello_named("alice")));
         assert_eq!(world.session_role(1), ClientRole::Mayor);
         assert_eq!(world.session_role(2), ClientRole::Viewer);
 
@@ -8617,6 +9010,7 @@ mod tests {
                 paused,
                 lock_lease_ticks,
                 retain_locks,
+                auth,
                 checksum,
             } => {
                 assert_eq!(tick, 0, "status does not advance the tick");
@@ -8632,6 +9026,7 @@ mod tests {
                 assert!(!paused);
                 assert_eq!(lock_lease_ticks, 300, "documented default lease");
                 assert!(!retain_locks, "locks are released on the last disconnect");
+                assert!(auth.is_none(), "a non-auth world has no auth counters");
                 assert_eq!(checksum, expected_checksum);
             }
             other => panic!("expected server status, got {other:?}"),
@@ -9382,8 +9777,11 @@ mod tests {
 
         // The last session for that identity going away releases it because
         // the retention flag is still off. The closed session's parked resume
-        // window still counts as alive, so advance past it first.
+        // window still counts as alive, so advance past it first. Retiring the
+        // injected session directly also retires the roster entry it kept, as
+        // its own disconnect would.
         world.sessions.remove(&99);
+        world.online.remove("alice");
         world.tick = 302;
         let alice_again = world.open_connection();
         assert!(matches!(
@@ -9430,6 +9828,19 @@ mod tests {
 
         world.close_connection(first);
         assert_eq!(
+            world.online_player_count(),
+            1,
+            "the departing exact name is removed; the alias survivor stays"
+        );
+        assert!(
+            !world.online.contains("alice"),
+            "the disconnected session's own roster key is gone"
+        );
+        assert!(
+            world.online.contains("Alice"),
+            "the live case-variant session keeps its roster key"
+        );
+        assert_eq!(
             world.blueprint_locks.len(),
             1,
             "the second live session keeps the lock"
@@ -9452,6 +9863,19 @@ mod tests {
             world.blueprint_locks.is_empty(),
             "the last live session releases when retention is off"
         );
+        assert_eq!(
+            world.online_player_count(),
+            0,
+            "the last session removes its exact roster key"
+        );
+        assert!(world.online.is_empty());
+
+        // The same name can join again once the roster is empty.
+        world.open_connection();
+        assert!(matches!(
+            world.apply(&hello_named("alice")),
+            ServerMessage::Welcome { .. }
+        ));
     }
 
     #[test]
@@ -12266,5 +12690,133 @@ mod tests {
         assert_eq!(ring_after.len(), ring_before.len() + 1);
         assert_eq!(&ring_after[..ring_before.len()], ring_before.as_slice());
         assert_eq!(ring_after.last().map(|entry| entry.tag), Some("audit_log"));
+    }
+
+    #[test]
+    fn auth_join_rejects_a_second_live_session_for_one_account() {
+        let mut world = auth_world(1_700_000_000);
+        let first = world.open_connection();
+        let second = world.open_connection();
+        let join = || ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        };
+
+        assert!(matches!(
+            world.apply_session(first, &join()).as_slice(),
+            [ServerMessage::AuthJoined { .. }]
+        ));
+        assert_eq!(world.online.len(), 1);
+
+        let duplicate = world.apply_session(second, &join());
+        assert_eq!(
+            rejection_code(&duplicate[0]),
+            super::codes::PLAYER_NAME_DUPLICATE
+        );
+        assert!(!world.hello, "the rejected session is not authenticated");
+        assert_eq!(world.online.len(), 1, "the roster keeps one entry");
+        assert_eq!(
+            world.player_id, None,
+            "the rejected session has no identity"
+        );
+    }
+
+    #[test]
+    fn disconnect_keeps_the_roster_and_vote_for_another_live_session() {
+        let mut world = ServerWorld::with_role(SEED, ClientRole::Mayor);
+        let alice = world.open_connection();
+        let bob = world.open_connection();
+        assert!(matches!(
+            world.apply_session(alice, &hello_named("alice")).as_slice(),
+            [ServerMessage::Welcome { .. }]
+        ));
+        let alice_id = world.player_id().expect("alice identity");
+        assert!(matches!(
+            world.apply_session(bob, &hello_named("bob")).as_slice(),
+            [ServerMessage::Welcome { .. }]
+        ));
+        assert!(matches!(
+            world
+                .apply_session(
+                    alice,
+                    &vote(crate::protocol::VoteAction::Call, Some(TimeAction::Pause)),
+                )
+                .as_slice(),
+            [ServerMessage::TimeVoteStatus { .. }]
+        ));
+
+        // A second live session for one display name is rejected by the
+        // handshake guard. The surviving live session can only differ by a
+        // case/trim alias, so seed that alias and its roster entry.
+        let mut parked =
+            SessionState::new("parked-alice".to_string(), ClientRole::Mayor, world.tick);
+        parked.hello = true;
+        parked.player = Some("Alice".to_string());
+        parked.player_id = Some(alice_id);
+        world.sessions.insert(99, parked);
+        world.online.insert("Alice".to_string());
+
+        world.close_connection(alice);
+        assert!(
+            !world.online.contains("alice"),
+            "the departing exact name is removed"
+        );
+        assert!(
+            world.online.contains("Alice"),
+            "the surviving live session keeps its own roster entry"
+        );
+        assert_eq!(world.online.len(), 2);
+
+        // A command from bob drains the vote. With alice still counted online
+        // the vote stays open; a wrongly removed entry would cancel it.
+        let pong = world.apply_session(bob, &ClientCommand::Ping { nonce: 1 });
+        assert!(matches!(pong.as_slice(), [ServerMessage::Pong { .. }]));
+        assert_eq!(world.vote.state(), crate::vote::VoteState::Open);
+        assert_eq!(world.vote.cancelled_count, 0);
+    }
+
+    #[test]
+    fn logout_releases_locks_unless_retention_is_requested() {
+        let dir = PlacementTempDir::new("logout-lock-release");
+        let hash = write_test_package(&dir, "townsmith:logout_lock", 100.0, None);
+        for retain in [false, true] {
+            let mut world = auth_world(1_700_000_000);
+            world.set_blueprint_library(dir.library()).expect("library");
+            world.set_retain_locks_on_disconnect(retain);
+            let conn = world.open_connection();
+            assert!(matches!(
+                world
+                    .apply_session(
+                        conn,
+                        &ClientCommand::AuthJoin {
+                            account: "alice".to_string(),
+                            credential: "password123".to_string(),
+                        },
+                    )
+                    .as_slice(),
+                [ServerMessage::AuthJoined { .. }]
+            ));
+            assert!(matches!(
+                world.apply_session(conn, &lock_command(&hash)).as_slice(),
+                [ServerMessage::BlueprintLockResult { .. }]
+            ));
+            assert_eq!(world.blueprint_locks.len(), 1);
+
+            assert!(matches!(
+                world.apply_session(conn, &ClientCommand::Logout).as_slice(),
+                [ServerMessage::Goodbye]
+            ));
+            assert_eq!(
+                world.blueprint_locks.len(),
+                usize::from(retain),
+                "retain={retain}"
+            );
+            assert!(!world.hello);
+            assert_eq!(world.player_id, None);
+            assert!(
+                world.resume_window.is_none(),
+                "logout opens no resume window"
+            );
+        }
     }
 }

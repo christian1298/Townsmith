@@ -423,13 +423,13 @@ fn resource_packs_fail_closed_with_active_ids() {
     let path = dir.join("pack.tsbp");
     save_tsbp(
         &path,
-        &blueprint_with_dependencies(&["mymod"], &["terrain-pack"]),
+        &blueprint_with_dependencies(&["mymod"], &["terrain_pack"]),
     )
     .expect("save");
 
-    match load_tsbp_with_dependencies(&path, &["mymod", "terrain-pack"]) {
+    match load_tsbp_with_dependencies(&path, &["mymod", "terrain_pack"]) {
         Err(BlueprintError::MissingDependency(message)) => {
-            assert_eq!(message, "resource packs: terrain-pack");
+            assert_eq!(message, "resource packs: terrain_pack");
         }
         other => panic!("expected MissingDependency, got {other:?}"),
     }
@@ -444,7 +444,7 @@ fn dependency_provider_resolves_declared_mod_and_pack_kinds() {
     save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
     save_tsbp(
         &pack_path,
-        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+        &blueprint_with_dependencies(&[], &["terrain_pack"]),
     )
     .expect("save pack");
 
@@ -453,7 +453,7 @@ fn dependency_provider_resolves_declared_mod_and_pack_kinds() {
         .expect("declared mod resolves when the provider reports Mod");
 
     let packs = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
-    load_tsbp_with_dependency_provider(&pack_path, &["terrain-pack"], Some(&packs))
+    load_tsbp_with_dependency_provider(&pack_path, &["terrain_pack"], Some(&packs))
         .expect("declared resource pack resolves when the provider reports ResourcePack");
     fs::remove_dir_all(dir).unwrap();
 }
@@ -466,7 +466,7 @@ fn dependency_provider_rejects_a_mismatched_kind() {
     save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
     save_tsbp(
         &pack_path,
-        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+        &blueprint_with_dependencies(&[], &["terrain_pack"]),
     )
     .expect("save pack");
 
@@ -477,9 +477,9 @@ fn dependency_provider_rejects_a_mismatched_kind() {
     }
 
     let mods = |_: &str, kind: DependencyKind| kind == DependencyKind::Mod;
-    match load_tsbp_with_dependency_provider(&pack_path, &["terrain-pack"], Some(&mods)) {
+    match load_tsbp_with_dependency_provider(&pack_path, &["terrain_pack"], Some(&mods)) {
         Err(BlueprintError::MissingDependency(message)) => {
-            assert_eq!(message, "resource packs: terrain-pack");
+            assert_eq!(message, "resource packs: terrain_pack");
         }
         other => panic!("expected MissingDependency, got {other:?}"),
     }
@@ -494,7 +494,7 @@ fn dependency_provider_none_keeps_the_existing_loader() {
     save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
     save_tsbp(
         &pack_path,
-        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+        &blueprint_with_dependencies(&[], &["terrain_pack"]),
     )
     .expect("save pack");
 
@@ -503,9 +503,9 @@ fn dependency_provider_none_keeps_the_existing_loader() {
         load_tsbp_with_dependency_provider(&mod_path, &["mymod:furniture"], None).expect("match");
     assert_eq!(providerless, existing, "None must match the old loader");
 
-    match load_tsbp_with_dependency_provider(&pack_path, &["terrain-pack"], None) {
+    match load_tsbp_with_dependency_provider(&pack_path, &["terrain_pack"], None) {
         Err(BlueprintError::MissingDependency(message)) => {
-            assert_eq!(message, "resource packs: terrain-pack");
+            assert_eq!(message, "resource packs: terrain_pack");
         }
         other => panic!("expected MissingDependency, got {other:?}"),
     }
@@ -520,7 +520,7 @@ fn dependency_provider_issues_accept_a_matching_kind() {
     save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
     save_tsbp(
         &pack_path,
-        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+        &blueprint_with_dependencies(&[], &["terrain_pack"]),
     )
     .expect("save pack");
 
@@ -535,7 +535,7 @@ fn dependency_provider_issues_accept_a_matching_kind() {
     );
 
     let packs = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
-    load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain-pack"], Some(&packs))
+    load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain_pack"], Some(&packs))
         .expect("declared resource pack resolves when the provider reports ResourcePack");
     fs::remove_dir_all(dir).unwrap();
 }
@@ -548,7 +548,7 @@ fn dependency_provider_issues_reject_a_wrong_kind() {
     save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
     save_tsbp(
         &pack_path,
-        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+        &blueprint_with_dependencies(&[], &["terrain_pack"]),
     )
     .expect("save pack");
 
@@ -570,16 +570,16 @@ fn dependency_provider_issues_reject_a_wrong_kind() {
 
     let mods = |_: &str, kind: DependencyKind| kind == DependencyKind::Mod;
     let error =
-        load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain-pack"], Some(&mods))
+        load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain_pack"], Some(&mods))
             .expect_err("a declared resource pack cannot resolve as a mod");
     assert!(matches!(
         error.error,
-        BlueprintError::MissingDependency(ref message) if message == "resource packs: terrain-pack"
+        BlueprintError::MissingDependency(ref message) if message == "resource packs: terrain_pack"
     ));
     assert_eq!(
         error.issues,
         vec![DependencyIssue {
-            id: "terrain-pack".to_string(),
+            id: "terrain_pack".to_string(),
             reason: DependencyReason::MissingResourcePack,
         }],
         "a kind mismatch keeps the declaration's reason"
@@ -593,7 +593,7 @@ fn dependency_provider_issues_report_a_missing_provider_dependency() {
     let path = dir.join("provider-issues-missing.tsbp");
     save_tsbp(
         &path,
-        &blueprint_with_dependencies(&["mymod"], &["terrain-pack"]),
+        &blueprint_with_dependencies(&["mymod"], &["terrain_pack"]),
     )
     .expect("save");
 
@@ -610,7 +610,7 @@ fn dependency_provider_issues_report_a_missing_provider_dependency() {
                 reason: DependencyReason::MissingMod,
             },
             DependencyIssue {
-                id: "terrain-pack".to_string(),
+                id: "terrain_pack".to_string(),
                 reason: DependencyReason::MissingResourcePack,
             },
         ],
@@ -618,7 +618,7 @@ fn dependency_provider_issues_report_a_missing_provider_dependency() {
     );
     match error.error {
         BlueprintError::MissingDependency(message) => {
-            assert_eq!(message, "mods: mymod; resource packs: terrain-pack");
+            assert_eq!(message, "mods: mymod; resource packs: terrain_pack");
         }
         other => panic!("expected MissingDependency, got {other:?}"),
     }
@@ -640,7 +640,7 @@ fn dependency_provider_issues_none_matches_the_plain_loader() {
     save_tsbp(&mod_path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save mod");
     save_tsbp(
         &pack_path,
-        &blueprint_with_dependencies(&[], &["terrain-pack"]),
+        &blueprint_with_dependencies(&[], &["terrain_pack"]),
     )
     .expect("save pack");
     write_zip(&unknown, &[("evil.txt", b"no")]);
@@ -658,9 +658,9 @@ fn dependency_provider_issues_none_matches_the_plain_loader() {
     );
 
     // Without a provider, resource packs still fail closed with the same issue.
-    let error = load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain-pack"], None)
+    let error = load_tsbp_with_dependency_provider_issues(&pack_path, &["terrain_pack"], None)
         .expect_err("resource packs fail closed without a provider");
-    let existing = load_tsbp_with_dependency_issues(&pack_path, &["terrain-pack"])
+    let existing = load_tsbp_with_dependency_issues(&pack_path, &["terrain_pack"])
         .expect_err("the existing structured loader agrees");
     assert_eq!(error.issues, existing.issues);
     match (error.error, existing.error) {

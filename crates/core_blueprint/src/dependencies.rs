@@ -85,6 +85,10 @@ pub struct DependencyIssue {
 /// [`DependencyReason::MissingResourcePack`] because the runtime has no
 /// resource-pack registry yet.
 ///
+/// Malformed ids are rejected before matching and reported as missing for
+/// their declared kind. A namespaced id must match
+/// `^[a-z0-9_]+:[a-z0-9_./-]+$`; a bare id must match `^[a-z0-9_]+$`.
+///
 /// Issues are sorted by `(id, reason)` with mods before resource packs for the
 /// same id. Returns `Ok(())` when the dependency list is satisfied.
 ///
@@ -125,6 +129,10 @@ pub fn validate(
 ///   resource pack, so the issue reason still names the declaration that
 ///   failed.
 ///
+/// Malformed ids are rejected before matching and reported as missing for
+/// their declared kind. A namespaced id must match
+/// `^[a-z0-9_]+:[a-z0-9_./-]+$`; a bare id must match `^[a-z0-9_]+$`.
+///
 /// Issues are sorted by `(id, reason)` with mods before resource packs for the
 /// same id. Returns `Ok(())` when the dependency list is satisfied.
 ///
@@ -145,7 +153,9 @@ pub fn validate_with(
         let Some(required) = normalize(required) else {
             continue;
         };
-        if !satisfied(&active, required, DependencyKind::Mod, provider) {
+        if !is_valid_dependency_id(required)
+            || !satisfied(&active, required, DependencyKind::Mod, provider)
+        {
             issues.push(DependencyIssue {
                 id: required.to_string(),
                 reason: DependencyReason::MissingMod,
@@ -157,7 +167,9 @@ pub fn validate_with(
         let Some(required) = normalize(required) else {
             continue;
         };
-        if !satisfied(&active, required, DependencyKind::ResourcePack, provider) {
+        if !is_valid_dependency_id(required)
+            || !satisfied(&active, required, DependencyKind::ResourcePack, provider)
+        {
             issues.push(DependencyIssue {
                 id: required.to_string(),
                 reason: DependencyReason::MissingResourcePack,
@@ -220,6 +232,34 @@ fn namespace(id: &str) -> &str {
     id.split_once(':').map_or(id, |(namespace, _)| namespace)
 }
 
+/// Whether `id` uses the documented dependency grammar.
+///
+/// Namespaced ids (`namespace:path`) use the content-id grammar
+/// `^[a-z0-9_]+:[a-z0-9_./-]+$`. Bare ids use the mod-id grammar
+/// `^[a-z0-9_]+$` (the namespace part of
+/// `^[a-z0-9_]+(:[a-z0-9_]+)?$`). [`normalize`] has already trimmed the id and
+/// dropped empty entries and `base`.
+fn is_valid_dependency_id(id: &str) -> bool {
+    match id.split_once(':') {
+        Some((namespace, path)) => {
+            !namespace.is_empty()
+                && !path.is_empty()
+                && !path.contains(':')
+                && namespace.bytes().all(is_namespace_byte)
+                && path.bytes().all(is_content_path_byte)
+        }
+        None => !id.is_empty() && id.bytes().all(is_namespace_byte),
+    }
+}
+
+fn is_namespace_byte(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+}
+
+fn is_content_path_byte(byte: u8) -> bool {
+    is_namespace_byte(byte) || matches!(byte, b'.' | b'/' | b'-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::{validate, validate_with, DependencyIssue, DependencyKind, DependencyReason};
@@ -265,6 +305,52 @@ mod tests {
     fn namespaced_requirement_matches_bare_active_id() {
         let deps = dependencies(&["mymod:furniture"], &[]);
         assert_eq!(validate(&deps, &["mymod"]), Ok(()));
+    }
+
+    #[test]
+    fn malformed_mod_ids_are_rejected_before_matching() {
+        for id in [
+            "Foo:bar",
+            "mymod:Path",
+            "mymod:path:extra",
+            "Mymod",
+            "mymod-pack",
+            "mymod path",
+        ] {
+            assert_eq!(
+                validate(&dependencies(&[id], &[]), &[id]),
+                Err(vec![issue(id, DependencyReason::MissingMod)]),
+                "{id:?} must be rejected even when an active id matches it"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_resource_pack_ids_keep_the_declared_reason() {
+        assert_eq!(
+            validate(&dependencies(&[], &["Terrain-pack"]), &["Terrain-pack"]),
+            Err(vec![issue(
+                "Terrain-pack",
+                DependencyReason::MissingResourcePack
+            )])
+        );
+    }
+
+    #[test]
+    fn documented_dependency_id_grammar_is_accepted() {
+        let mods = dependencies(&["mymod", "mod_1:path/to-item.v2"], &[]);
+        assert_eq!(validate(&mods, &["mymod", "mod_1:path/to-item.v2"]), Ok(()));
+
+        let packs = dependencies(&[], &["terrain_pack", "packs:ui/clean-2"]);
+        let provider = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
+        assert_eq!(
+            validate_with(
+                &packs,
+                &["terrain_pack", "packs:ui/clean-2"],
+                Some(&provider)
+            ),
+            Ok(())
+        );
     }
 
     #[test]
@@ -316,11 +402,11 @@ mod tests {
 
     #[test]
     fn resource_packs_fail_closed_even_when_active() {
-        let deps = dependencies(&[], &["terrain-pack"]);
+        let deps = dependencies(&[], &["terrain_pack"]);
         assert_eq!(
-            validate(&deps, &["terrain-pack"]),
+            validate(&deps, &["terrain_pack"]),
             Err(vec![issue(
-                "terrain-pack",
+                "terrain_pack",
                 DependencyReason::MissingResourcePack
             )])
         );
@@ -357,22 +443,22 @@ mod tests {
 
     #[test]
     fn provider_kind_match_satisfies_resource_pack() {
-        let deps = dependencies(&[], &["terrain-pack"]);
+        let deps = dependencies(&[], &["terrain_pack"]);
         let provider = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
         assert_eq!(
-            validate_with(&deps, &["terrain-pack"], Some(&provider)),
+            validate_with(&deps, &["terrain_pack"], Some(&provider)),
             Ok(())
         );
     }
 
     #[test]
     fn provider_resource_pack_declared_as_mod_is_missing() {
-        let deps = dependencies(&[], &["terrain-pack"]);
+        let deps = dependencies(&[], &["terrain_pack"]);
         let provider = |_: &str, kind: DependencyKind| kind == DependencyKind::Mod;
         assert_eq!(
-            validate_with(&deps, &["terrain-pack"], Some(&provider)),
+            validate_with(&deps, &["terrain_pack"], Some(&provider)),
             Err(vec![issue(
-                "terrain-pack",
+                "terrain_pack",
                 DependencyReason::MissingResourcePack
             )])
         );
@@ -395,8 +481,8 @@ mod tests {
 
     #[test]
     fn provider_absent_keeps_existing_behavior() {
-        let deps = dependencies(&["mymod"], &["terrain-pack"]);
-        let active = ["mymod", "terrain-pack"];
+        let deps = dependencies(&["mymod"], &["terrain_pack"]);
+        let active = ["mymod", "terrain_pack"];
         assert_eq!(
             validate(&deps, &active),
             validate_with(&deps, &active, None)
@@ -404,7 +490,7 @@ mod tests {
         assert_eq!(
             validate_with(&deps, &active, None),
             Err(vec![issue(
-                "terrain-pack",
+                "terrain_pack",
                 DependencyReason::MissingResourcePack
             )])
         );
@@ -461,13 +547,13 @@ mod tests {
 
     #[test]
     fn provider_does_not_add_missing_ids() {
-        let deps = dependencies(&["mymod"], &["terrain-pack"]);
+        let deps = dependencies(&["mymod"], &["terrain_pack"]);
         let provider = |_: &str, _: DependencyKind| true;
         assert_eq!(
             validate_with(&deps, &[], Some(&provider)),
             Err(vec![
                 issue("mymod", DependencyReason::MissingMod),
-                issue("terrain-pack", DependencyReason::MissingResourcePack),
+                issue("terrain_pack", DependencyReason::MissingResourcePack),
             ])
         );
     }

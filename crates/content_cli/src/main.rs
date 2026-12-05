@@ -41,11 +41,11 @@ fn run(args: &[String]) -> Result<(), ()> {
 
     let packs = match discover_packs(std::path::Path::new(dir)) {
         Ok(packs) => packs,
-        Err(error) => return fail(&error, json),
+        Err(error) => return fail(command, &error, json),
     };
     let order = match resolve_load_order(&packs) {
         Ok(order) => order,
-        Err(error) => return fail(&error, json),
+        Err(error) => return fail(command, &error, json),
     };
 
     match command {
@@ -110,11 +110,13 @@ fn run(args: &[String]) -> Result<(), ()> {
         "validate" => {
             let merged = match merge_content_documents(&packs) {
                 Ok(merged) => merged,
-                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+                Err(error) => {
+                    return fail_code("validate", error.code(), &error.to_string(), json);
+                }
             };
             let documents = merged.content_documents();
             if let Err(error) = documents.validate_references() {
-                return fail_code(error.code(), &error.to_string(), json);
+                return fail_code("validate", error.code(), &error.to_string(), json);
             }
             let counts = [
                 documents.material_count(),
@@ -157,14 +159,18 @@ fn run(args: &[String]) -> Result<(), ()> {
         "resolve" => {
             let merged = match merge_content_documents(&packs) {
                 Ok(merged) => merged,
-                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+                Err(error) => {
+                    return fail_code("resolve", error.code(), &error.to_string(), json);
+                }
             };
             let runtime = match RuntimeContent::build(
                 &ContentDocuments::empty(),
                 Some(&merged.content_documents()),
             ) {
                 Ok(runtime) => runtime,
-                Err(error) => return fail_code(error.code(), &error.to_string(), json),
+                Err(error) => {
+                    return fail_code("resolve", error.code(), &error.to_string(), json);
+                }
             };
             let counts = runtime.definition_counts();
             let checksum = runtime.documents_checksum();
@@ -209,7 +215,16 @@ fn usage(message: &str) -> Result<(), ()> {
     Err(())
 }
 
-fn fail_code(code: &str, message: &str, json: bool) -> Result<(), ()> {
+fn command_label(command: &str) -> &'static str {
+    match command {
+        "check" => "CONTENT_CHECK",
+        "validate" => "CONTENT_VALIDATE",
+        "resolve" => "CONTENT_RESOLVE",
+        _ => "CONTENT_CLI",
+    }
+}
+
+fn fail_code(command: &str, code: &str, message: &str, json: bool) -> Result<(), ()> {
     if json {
         let value = serde_json::json!({
             "status": "error",
@@ -218,12 +233,13 @@ fn fail_code(code: &str, message: &str, json: bool) -> Result<(), ()> {
         });
         println!("{value}");
     } else {
-        println!("CONTENT_VALIDATE status=error code={code} message={message}");
+        let label = command_label(command);
+        println!("{label} status=error code={code} message={message}");
     }
     Err(())
 }
 
-fn fail(error: &core_city::content_loader::LoadError, json: bool) -> Result<(), ()> {
+fn fail(command: &str, error: &core_city::content_loader::LoadError, json: bool) -> Result<(), ()> {
     if json {
         let value = serde_json::json!({
             "status": "error",
@@ -233,7 +249,8 @@ fn fail(error: &core_city::content_loader::LoadError, json: bool) -> Result<(), 
         println!("{value}");
     } else {
         println!(
-            "CONTENT_CHECK status=error code={} message={}",
+            "{} status=error code={} message={}",
+            command_label(command),
             error.code(),
             error
         );

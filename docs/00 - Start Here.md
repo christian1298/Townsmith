@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 tags:
   - townsmith
   - moc
@@ -278,8 +278,32 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[38 - Editor Localization]] | 111-key EN/DE editor tables, toggle, placeholder checks, layout smoke | You touch editor text or translations |
 | [[39 - Slice House Benchmark]] | 21-house MultiMesh benchmark, post-winding results, limits | You measure the slice render path |
 | [[40 - Slice Acceptance Results]] | Acceptance matrix, commands, cost model, open playtest | You close Phase 1 or plan Phase 2 |
+| [[41 - Phase 2 Slice Plan]] | Phase 2 slices, world placement, terrain edits, acceptance | You start or close Phase 2 |
+| [[42 - World Placement Bridge]] | Bridge placement/preview calls, terrain deltas, smoke coverage | You wire placement from the shell |
+| [[43 - Terrain Edits]] | Chunk-local terrain deltas, border edits, persistence, limits | You edit terrain or chunks |
+| [[44 - Mayor Mode]] | Mayor camera, placement flow, overlays, interaction model | You work on the management view |
+| [[45 - Construction Sites]] | Phased construction sites, trade crews, progress, saves | You work on building construction |
+| [[46 - Road Network]] | Road graph, connectivity, flow fields, costs | You work on roads or routing |
+| [[47 - Lots and Zoning]] | Lot carving, zoning rules, orientation, deterministic seeds | You work on lots or zoning |
+| [[48 - Settlement Boundaries]] | Settlement extents, membership, regions, soft units | You work on settlement extent or ownership |
+| [[49 - Phase 3 Slice Plan]] | Phase 3 slices, dependencies, acceptance | You start or close Phase 3 |
+| [[50 - Households and Needs]] | Household formation, needs, satisfaction, aggregation | You work on population or needs |
+| [[51 - Jobs and Wages]] | Job assignment, wages, workplace links, vacancy rules | You work on employment or wages |
+| [[52 - Headless City Loop]] | 30-day headless construction/move-in/jobs/needs/wages loop | You validate city simulation end to end |
+| [[53 - Treasury and Taxes]] | Treasury, loans, tax income, district weights, construction billing | You work on the economy or taxes |
+| [[54 - Primary Industries]] | Forestry, agriculture, wildlife, seasons | You work on resources or the living world |
+| [[55 - Utilities]] | Water, power, utility networks, coverage, upkeep | You work on utilities or service coverage |
+| [[56 - Traffic]] | Road graph, flow fields, route/movement budgets | You work on traffic or movement |
+| [[57 - Dashboard and Advisor]] | Dashboard sections, advisor, heatmaps, keyboard controls | You work on the management UI |
+| [[58 - Runner Matrix]] | Early/Mid/Late runner matrix and baseline comparison | You tune balance or run the matrix |
+| [[59 - Progression and Ages]] | Age progression, unlocks, tech eras | You work on ages or unlocks |
+| [[60 - Structural Limits]] | Material-based stories/height/span limits and composites | You tune building limits |
+| [[61 - Research]] | Research tree, unlocks, costs | You work on research progression |
+| [[62 - Civic Services]] | School/clinic/fire/police coverage and upkeep | You work on civic services |
+| [[63 - Starter Library]] | Curated starter buildings and blueprints | You seed a new city |
+| [[64 - Construction Trades]] | Builder/engineer/electrician/plumber crews and inspections | You work on construction jobs |
+| [[65 - Tutorial]] | Five-step tutorial, onboarding flow, M0 guidance | You work on first-run teaching |
 | [[66 - Playtest Kit]] | 30-minute route, observer checklist, ratings, Q-101 recording | You run or record the human playtest |
-| [[77 - Infrastructure Costs]] | Utility/civic construction and upkeep tables | You tune infrastructure economics |
 | [[67 - Named Citizens]] | Identity layer, materialization budget, persistence, staged slices | You work on named citizens or agents |
 | [[68 - Metropolis Gate]] | 1M/RTX 3060 scenes, thresholds, protocol, pass/fail | You measure or plan the Phase 5 gate |
 | [[69 - Localization Audit]] | EN/DE coverage, hard-coded strings, phased localization plan | You localize UI or content |
@@ -288,9 +312,13 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[72 - Industrial Balance]] | 20k Industrial operating balance and financing gap | You tune the Industrial economy |
 | [[73 - Materialization Core]] | Active/detailed selection budgets and deterministic nearest rules | You work on named materialization |
 | [[74 - Modern Balance]] | 150k Modern operating balance and financing gap | You tune the Modern economy |
+| [[75 - Save Load Stress]] | 120-placement/60-cycle save/load stress harness and atomic writes | You stress or change save/load |
 | [[76 - Advisor Services]] | School/clinic/fire/police shortage advice | You work on the city advisor |
+| [[77 - Infrastructure Costs]] | Utility/civic construction and upkeep tables | You tune infrastructure economics |
 | [[78 - Code Audit Findings]] | Post-audit status, fixes, and the remaining ledger | You check code health or plan hardening |
 | [[79 - Voxel Edit Sync]] | Accepted (D-038) placed-blueprint edit batches, locks, replication, saves | You work on live voxel editing or blueprint locks |
+| [[80 - Phase 6 Remaining Work]] | Phase 6 dependency order, implementation gaps, exit sequence | You plan or audit Phase 6 |
+| [[81 - Settlement Tax Composition]] | Accepted (D-039) settlement-tax composition, preview, persisted accrual | You work on settlement tax |
 | [[82 - Journal and Rollback]] | Accepted (D-040) authoritative command journal, reconnect replay, Admin rollback | You work on journal, rollback, or reconnect replay |
 | [[83 - Remote Transport and Authentication]] | Accepted (D-041) TLS/account identity, session tokens, bans, and remote exposure | You work on remote servers, auth, or TLS |
 | [[84 - Content Registry Modes]] | Accepted (D-042) server registry kinds, checksums, mods/resource packs, CLI/manifest | You work on server content, mods, or pack dependencies |
@@ -303,3 +331,5 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[91 - Phase 7 Modding Plan]] | Phase 7 slices, dependencies, exit-criteria evidence, not-v1 list | You plan modding, packs, or the script sandbox |
 | [[92 - Content Documents and Merge]] | Typed content documents, merge rules, validation codes | You add or merge pack content |
 | [[93 - Live Content and Save Identity]] | D-045 (Accepted) live-pack startup, outer v3 save identity, load matrix | You apply a pack to a server world |
+| [[94 - Vertical Slice M0]] | First playable slice: New City, starter kit, five-step tutorial, pause/autosave | You work on the first playable campaign flow |
+| [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |
