@@ -2358,6 +2358,9 @@ Adopt the v1 design in [[83 - Remote Transport and Authentication]], without imp
 | Q-125 | Which account provider ships at launch, and is a local account file enough? |
 | Q-126 | What are the token lifetime and renewal rules, and does TLS terminate in the process or at a proxy? |
 
+> [!warning] Implementation note (2026-12-05)
+> Accounts, tokens, rotation, bans, logout/kick, rate limits, and auth counters are implemented. The `bound_channel` claim is still issued as `None`: strict TLS-exporter binding rejects every cross-connection `resume`, including the shipped TLS reconnect smoke, so the contract is unresolved. [[09 - Open Questions]] Q-130 tracks the options; AUTH-03 in [[95 - Code Audit Findings]] is deferred, not fixed.
+
 Ban scope (server vs account-wide) and LAN plaintext are listed in [[83 - Remote Transport and Authentication]] §12 as unfiled items; they take the next Q IDs if still open at review.
 
 ### Review trigger
