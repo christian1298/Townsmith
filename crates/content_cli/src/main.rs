@@ -41,11 +41,11 @@ fn run(args: &[String]) -> Result<(), ()> {
 
     let packs = match discover_packs(std::path::Path::new(dir)) {
         Ok(packs) => packs,
-        Err(error) => return fail(&error, json),
+        Err(error) => return fail(command, &error, json),
     };
     let order = match resolve_load_order(&packs) {
         Ok(order) => order,
-        Err(error) => return fail(&error, json),
+        Err(error) => return fail(command, &error, json),
     };
 
     match command {
@@ -215,6 +215,15 @@ fn usage(message: &str) -> Result<(), ()> {
     Err(())
 }
 
+fn command_label(command: &str) -> &'static str {
+    match command {
+        "check" => "CONTENT_CHECK",
+        "validate" => "CONTENT_VALIDATE",
+        "resolve" => "CONTENT_RESOLVE",
+        _ => "CONTENT_CLI",
+    }
+}
+
 fn fail_code(command: &str, code: &str, message: &str, json: bool) -> Result<(), ()> {
     if json {
         let value = serde_json::json!({
@@ -224,17 +233,13 @@ fn fail_code(command: &str, code: &str, message: &str, json: bool) -> Result<(),
         });
         println!("{value}");
     } else {
-        let label = match command {
-            "validate" => "CONTENT_VALIDATE",
-            "resolve" => "CONTENT_RESOLVE",
-            _ => "CONTENT_CLI",
-        };
+        let label = command_label(command);
         println!("{label} status=error code={code} message={message}");
     }
     Err(())
 }
 
-fn fail(error: &core_city::content_loader::LoadError, json: bool) -> Result<(), ()> {
+fn fail(command: &str, error: &core_city::content_loader::LoadError, json: bool) -> Result<(), ()> {
     if json {
         let value = serde_json::json!({
             "status": "error",
@@ -244,7 +249,8 @@ fn fail(error: &core_city::content_loader::LoadError, json: bool) -> Result<(), 
         println!("{value}");
     } else {
         println!(
-            "CONTENT_CHECK status=error code={} message={}",
+            "{} status=error code={} message={}",
+            command_label(command),
             error.code(),
             error
         );
