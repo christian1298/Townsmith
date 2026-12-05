@@ -105,6 +105,8 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 - Server-side record: `BLAKE3(token)` plus claims `{ account_id, server_id, issued_at, expires_at, generation, session_family, bound_channel }`. The plaintext token is never stored.
 - `server_id` is a stable, non-secret instance id persisted with the server configuration/save. It prevents a token from one server being replayed against another; a mismatch is `server.identity_mismatch`.
 - `bound_channel` is a TLS exporter value (RFC 9266) plus the client nonce from the auth transcript. A token presented on a different TLS connection fails `auth.invalid`. Binding is disabled only when TLS terminates at a trusted proxy, and that mode is visible in config and audit (Q-126).
+  > [!warning] Implementation note (2026-12-05)
+  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `mp_tls_client --reconnect`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-130 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test.
 - Absolute expiry is enforced server-side. Client clocks are never authoritative.
 - The token maps to an account; the server resolves the per-save `PlayerId` on every welcome. The token never carries a `PlayerId`, role, or permission bit.
 
