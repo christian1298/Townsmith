@@ -18,6 +18,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::auth::AuthCounters;
+
 /// Protocol revision carried by `Hello` and `Welcome`.
 pub const PROTOCOL_VERSION: u16 = 1;
 
@@ -1183,6 +1185,10 @@ pub enum ServerMessage {
         /// `false`.
         #[serde(default)]
         retain_locks: bool,
+        /// Process-local auth counters, or `null` when this server has no
+        /// account store. Not save data and excluded from the world checksum.
+        #[serde(default)]
+        auth: Option<AuthCounters>,
         /// World checksum at `tick`.
         checksum: String,
     },

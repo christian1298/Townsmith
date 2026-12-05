@@ -74,6 +74,7 @@ fn status(paused: bool) -> ServerMessage {
         paused,
         lock_lease_ticks: 300,
         retain_locks: false,
+        auth: None,
         checksum: "0123456789abcdef".to_string(),
     }
 }

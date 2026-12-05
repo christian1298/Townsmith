@@ -50,6 +50,8 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use accounts::{AccountId, AccountRecord, AccountStore};
 use bans::BanList;
 use token::{IssuedToken, ServerId, SessionToken, SessionTokens};
@@ -73,6 +75,33 @@ struct FailureState {
     last_failure: u64,
     count: u32,
     blocked_until: u64,
+}
+
+/// Process-local authentication counters.
+///
+/// Exposed through `server_status`; never saved, journaled, or included in the
+/// world checksum. Counters are monotonic for the life of the process and
+/// contain no account ids, names, or addresses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthCounters {
+    /// Successful `auth_join` credential verifications.
+    #[serde(default)]
+    pub auth_ok: u64,
+    /// Failed credential verifications, including banned and disabled paths.
+    #[serde(default)]
+    pub auth_fail: u64,
+    /// Successful token rotations.
+    #[serde(default)]
+    pub resume_rotated: u64,
+    /// Stale-generation reuse detections.
+    #[serde(default)]
+    pub resume_reuse_detected: u64,
+    /// Credential or resume attempts rejected because the account is banned.
+    #[serde(default)]
+    pub banned_attempt: u64,
+    /// Attempts rejected by the per-account cooldown.
+    #[serde(default)]
+    pub rate_limited: u64,
 }
 
 /// Process-only authentication state attached to one [`crate::world::ServerWorld`].
@@ -100,6 +129,8 @@ pub struct AuthState {
     /// Per-account failed-login backoff. Bounded by
     /// [`FAILURE_TRACKER_CAPACITY`] and pruned as entries expire.
     failures: BTreeMap<AccountId, FailureState>,
+    /// Monotonic process counters. Not saved or checksummed.
+    counters: AuthCounters,
 }
 
 impl AuthState {
@@ -115,6 +146,7 @@ impl AuthState {
             bans: None,
             now_secs,
             failures: BTreeMap::new(),
+            counters: AuthCounters::default(),
         }
     }
 
@@ -159,6 +191,12 @@ impl AuthState {
     #[must_use]
     pub fn tokens(&self) -> &SessionTokens {
         &self.tokens
+    }
+
+    /// Process-local authentication counters.
+    #[must_use]
+    pub const fn counters(&self) -> AuthCounters {
+        self.counters
     }
 
     /// Mutable access to the token authority.
@@ -218,6 +256,7 @@ impl AuthState {
             .get(&account_id)
             .is_some_and(|state| state.blocked_until > now)
         {
+            self.counters.rate_limited = self.counters.rate_limited.saturating_add(1);
             return Err(AuthError::rate_limited());
         }
 
@@ -232,12 +271,16 @@ impl AuthState {
                     .as_ref()
                     .is_some_and(|bans| bans.contains(&record.account_id))
                 {
+                    self.counters.banned_attempt = self.counters.banned_attempt.saturating_add(1);
+                    self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
                     Err(AuthError::banned())
                 } else {
+                    self.counters.auth_ok = self.counters.auth_ok.saturating_add(1);
                     Ok(record)
                 }
             }
             Err(error) => {
+                self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
                 self.record_failure(&account_id);
                 Err(error)
             }
@@ -322,13 +365,37 @@ impl AuthState {
     /// authority untouched.
     pub fn rotate(&mut self, token: &SessionToken) -> Result<IssuedToken, AuthError> {
         let now = self.now_secs;
-        self.tokens.rotate(token, None, now)
+        let result = self.tokens.rotate(token, None, now);
+        match &result {
+            Ok(_) => {
+                self.counters.resume_rotated = self.counters.resume_rotated.saturating_add(1);
+            }
+            Err(error) => self.note_token_error(error),
+        }
+        result
     }
 
     /// Validate a presented resume token without rotating it.
     pub fn authenticate(&mut self, token: &SessionToken) -> Result<token::TokenClaims, AuthError> {
         let now = self.now_secs;
-        self.tokens.authenticate(token, None, now)
+        let result = self.tokens.authenticate(token, None, now);
+        if let Err(error) = &result {
+            self.note_token_error(error);
+        }
+        result
+    }
+
+    fn note_token_error(&mut self, error: &AuthError) {
+        match error.code() {
+            codes::RESUME_REVOKED => {
+                self.counters.resume_reuse_detected =
+                    self.counters.resume_reuse_detected.saturating_add(1);
+            }
+            codes::AUTH_BANNED => {
+                self.counters.banned_attempt = self.counters.banned_attempt.saturating_add(1);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -623,6 +690,17 @@ mod tests {
         auth.set_now_secs(1_030);
         auth.verify("alice", "password123")
             .expect("cooldown expired and a valid password clears it");
+        assert_eq!(
+            auth.counters(),
+            super::AuthCounters {
+                auth_ok: 1,
+                auth_fail: 5,
+                resume_rotated: 0,
+                resume_reuse_detected: 0,
+                banned_attempt: 0,
+                rate_limited: 2,
+            }
+        );
     }
 
     #[test]
@@ -659,5 +737,19 @@ mod tests {
         }
         auth.verify("alice", "password123")
             .expect("the success reset the burst, so this is not blocked");
+    }
+
+    #[test]
+    fn token_counters_track_rotation_and_reuse() {
+        let mut auth = backoff_auth(1_000);
+        let account_id = auth.account_id_for("alice").expect("account id");
+        let issued = auth.issue(account_id).expect("issue token");
+        let token = issued.token;
+        auth.rotate(&token).expect("first rotation");
+        let error = auth.rotate(&token).expect_err("stale generation");
+        assert_eq!(error.code(), codes::RESUME_REVOKED);
+        let counters = auth.counters();
+        assert_eq!(counters.resume_rotated, 1);
+        assert_eq!(counters.resume_reuse_detected, 1);
     }
 }
