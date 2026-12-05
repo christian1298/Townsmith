@@ -64,6 +64,7 @@ const CHECKSUM_SEPARATOR: u8 = 0x1f;
 /// Distinguishes concurrent benchmark roots in this process.
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Debug)]
 struct Config {
     packs: usize,
     runs: usize,
@@ -295,20 +296,20 @@ fn entries_checksum(entries: &[DocumentEntry]) -> u64 {
 
 fn parse_config() -> Result<Option<Config>, Failure> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    parse_args(&args)
+}
+
+fn parse_args(args: &[String]) -> Result<Option<Config>, Failure> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print_usage();
         return Ok(None);
     }
-    if let Some(unknown) = args.iter().find(|arg| {
-        arg.starts_with("--") && !matches!(arg.as_str(), "--smoke" | "--packs" | "--keep")
-    }) {
-        return Err(usage(format!("unknown option {unknown}")));
-    }
+    validate_tokens(args)?;
 
     let smoke = args.iter().any(|arg| arg == "--smoke");
     let keep = args.iter().any(|arg| arg == "--keep");
     let default_packs = if smoke { SMOKE_PACKS } else { DEFAULT_PACKS };
-    let packs = option(&args, "--packs")?.unwrap_or(default_packs);
+    let packs = option(args, "--packs")?.unwrap_or(default_packs);
     if packs == 0 {
         return Err(usage("--packs must be at least 1"));
     }
@@ -321,6 +322,22 @@ fn parse_config() -> Result<Option<Config>, Failure> {
         runs: if smoke { SMOKE_RUNS } else { MEASURED_RUNS },
         keep,
     }))
+}
+
+/// Reject tokens that are neither a known flag nor the value of `--packs`.
+fn validate_tokens(args: &[String]) -> Result<(), Failure> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        match arg.as_str() {
+            "--smoke" | "--keep" => index += 1,
+            "--packs" => index += 2,
+            _ if arg.starts_with("--") => {
+                return Err(usage(format!("unknown option {arg}")));
+            }
+            _ => return Err(usage(format!("unexpected argument {arg}"))),
+        }
+    }
+    Ok(())
 }
 
 fn option(args: &[String], name: &str) -> Result<Option<usize>, Failure> {
@@ -358,12 +375,31 @@ fn print_usage() {
 #[cfg(test)]
 mod tests {
     use super::{
-        entries_checksum, median, write_pack, TempPackRoot, DEFAULT_PACKS, ENTRIES_PER_KIND,
-        SMOKE_PACKS, SMOKE_RUNS,
+        entries_checksum, median, parse_args, write_pack, TempPackRoot, DEFAULT_PACKS,
+        ENTRIES_PER_KIND, SMOKE_PACKS, SMOKE_RUNS,
     };
     use core_city::content_docs::DocumentEntry;
     use core_city::content_loader::discover_packs;
     use core_city::content_merge::merge_content_documents;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_args_rejects_stray_positionals() {
+        let failure = parse_args(&args(&["--smoke", "stray"])).expect_err("stray positional");
+        assert_eq!(failure.code, "content_merge.usage");
+        assert!(failure.message.contains("stray"), "{}", failure.message);
+
+        let failure = parse_args(&args(&["--packs", "2", "stray"])).expect_err("stray value");
+        assert_eq!(failure.code, "content_merge.usage");
+
+        let config = parse_args(&args(&["--keep", "--packs", "2"]))
+            .expect("valid args")
+            .expect("run");
+        assert_eq!((config.packs, config.keep), (2, true));
+    }
 
     /// Stable JSON projection of the merged entries for equality checks.
     fn entries_json(entries: &[DocumentEntry]) -> String {

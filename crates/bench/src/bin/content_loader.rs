@@ -6,9 +6,10 @@
 //! requirements into a stable topological order.
 //!
 //! The fixture is `N` synthetic pack directories under
-//! `std::env::temp_dir()/townsmith-content-bench-<pid>`. Each pack has a valid
-//! `mod.json` (`format_version: 1`), a unique ID `ns000000:pack_000000`, a
-//! unique namespace `ns000000`, and a single requirement on the previous pack.
+//! `std::env::temp_dir()/townsmith-content-bench-<pid>-<counter>`. Each pack
+//! has a valid `mod.json` (`format_version: 1`), a unique ID
+//! `ns000000:pack_000000`, a unique namespace `ns000000`, and a single
+//! requirement on the previous pack.
 //! The linear `requires` chain makes `resolve_load_order` walk the dependents
 //! one pack at a time instead of finishing in one ready-set drain.
 //!
@@ -31,6 +32,7 @@
 use std::fs;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use core_city::content_loader::{discover_packs, resolve_load_order, LoadError};
@@ -52,6 +54,10 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 /// Stable FNV-1a 64 prime.
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
+/// Distinguishes concurrent benchmark roots in this process.
+static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
 struct Config {
     packs: usize,
     runs: usize,
@@ -64,8 +70,11 @@ struct TempPackRoot {
 
 impl TempPackRoot {
     fn create() -> Result<Self, Failure> {
-        let path =
-            std::env::temp_dir().join(format!("townsmith-content-bench-{}", std::process::id()));
+        let unique = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "townsmith-content-bench-{}-{unique}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).map_err(|source| Failure {
             code: "content.io",
@@ -215,20 +224,19 @@ fn order_checksum(order: &[String]) -> u64 {
 
 fn parse_config() -> Result<Option<Config>, Failure> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    parse_args(&args)
+}
+
+fn parse_args(args: &[String]) -> Result<Option<Config>, Failure> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print_usage();
         return Ok(None);
     }
-    if let Some(unknown) = args
-        .iter()
-        .find(|arg| arg.starts_with("--") && !matches!(arg.as_str(), "--smoke" | "--packs"))
-    {
-        return Err(usage(format!("unknown option {unknown}")));
-    }
+    validate_tokens(args)?;
 
     let smoke = args.iter().any(|arg| arg == "--smoke");
     let default_packs = if smoke { SMOKE_PACKS } else { DEFAULT_PACKS };
-    let packs = option(&args, "--packs")?.unwrap_or(default_packs);
+    let packs = option(args, "--packs")?.unwrap_or(default_packs);
     if packs == 0 {
         return Err(usage("--packs must be at least 1"));
     }
@@ -240,6 +248,22 @@ fn parse_config() -> Result<Option<Config>, Failure> {
         packs,
         runs: if smoke { SMOKE_RUNS } else { MEASURED_RUNS },
     }))
+}
+
+/// Reject tokens that are neither a known flag nor the value of `--packs`.
+fn validate_tokens(args: &[String]) -> Result<(), Failure> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        match arg.as_str() {
+            "--smoke" => index += 1,
+            "--packs" => index += 2,
+            _ if arg.starts_with("--") => {
+                return Err(usage(format!("unknown option {arg}")));
+            }
+            _ => return Err(usage(format!("unexpected argument {arg}"))),
+        }
+    }
+    Ok(())
 }
 
 fn option(args: &[String], name: &str) -> Result<Option<usize>, Failure> {
@@ -275,9 +299,60 @@ fn print_usage() {
 
 #[cfg(test)]
 mod tests {
-    use super::{order_checksum, write_pack, TempPackRoot, DEFAULT_PACKS, SMOKE_PACKS, SMOKE_RUNS};
+    use super::{
+        order_checksum, parse_args, write_pack, TempPackRoot, DEFAULT_PACKS, MAX_PACKS,
+        SMOKE_PACKS, SMOKE_RUNS,
+    };
     use core_city::content_loader::discover_packs;
     use core_city::content_loader::resolve_load_order;
+    use std::fs;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn concurrent_temp_roots_do_not_share_a_directory() {
+        let first = TempPackRoot::create().expect("first root");
+        let marker = first.path.join("marker");
+        fs::write(&marker, b"alive").expect("marker");
+
+        let second = TempPackRoot::create().expect("second root");
+        assert_ne!(first.path, second.path);
+        assert!(
+            marker.is_file(),
+            "creating a second root removed the first root's files"
+        );
+    }
+
+    #[test]
+    fn parse_args_rejects_stray_positionals() {
+        let failure = parse_args(&args(&["--smoke", "stray"])).expect_err("stray positional");
+        assert_eq!(failure.code, "content.usage");
+        assert!(failure.message.contains("stray"), "{}", failure.message);
+
+        let failure = parse_args(&args(&["--packs", "2", "stray"])).expect_err("stray value");
+        assert_eq!(failure.code, "content.usage");
+
+        let config = parse_args(&args(&["--packs", "2"]))
+            .expect("valid args")
+            .expect("run");
+        assert_eq!(config.packs, 2);
+    }
+
+    #[test]
+    fn max_packs_exactly_fills_the_six_digit_index_space() {
+        let last_index = MAX_PACKS - 1;
+        assert_eq!(
+            format!("ns{last_index:06}:pack_{last_index:06}"),
+            "ns999999:pack_999999"
+        );
+
+        let Err(failure) = parse_args(&args(&["--packs", "1000001"])) else {
+            panic!("packs above the cap must be rejected");
+        };
+        assert_eq!(failure.code, "content.usage");
+    }
 
     #[test]
     fn fixture_manifests_discover_and_resolve_in_chain_order() {

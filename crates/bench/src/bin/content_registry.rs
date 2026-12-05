@@ -85,6 +85,7 @@ fn main() -> ExitCode {
 }
 
 /// One resolved benchmark configuration.
+#[derive(Debug)]
 struct Config {
     smoke: bool,
     iterations: usize,
@@ -129,16 +130,15 @@ fn run() -> Result<(), String> {
 
 fn parse_config() -> Result<Option<Config>, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    parse_args(&args)
+}
+
+fn parse_args(args: &[String]) -> Result<Option<Config>, String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print_usage();
         return Ok(None);
     }
-    for arg in &args {
-        let known = matches!(arg.as_str(), "--smoke" | "--iterations");
-        if arg.starts_with("--") && !known {
-            return Err(format!("unknown option {arg}"));
-        }
-    }
+    validate_tokens(args)?;
 
     let smoke = args.iter().any(|arg| arg == "--smoke");
     let default = if smoke {
@@ -146,7 +146,7 @@ fn parse_config() -> Result<Option<Config>, String> {
     } else {
         DEFAULT_ITERATIONS
     };
-    let iterations = option(&args, "--iterations")?.unwrap_or(default);
+    let iterations = option(args, "--iterations")?.unwrap_or(default);
     if iterations == 0 {
         return Err("--iterations must be positive".to_string());
     }
@@ -155,6 +155,20 @@ fn parse_config() -> Result<Option<Config>, String> {
     }
 
     Ok(Some(Config { smoke, iterations }))
+}
+
+/// Reject tokens that are neither a known flag nor the value of `--iterations`.
+fn validate_tokens(args: &[String]) -> Result<(), String> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        match arg.as_str() {
+            "--smoke" => index += 1,
+            "--iterations" => index += 2,
+            _ if arg.starts_with("--") => return Err(format!("unknown option {arg}")),
+            _ => return Err(format!("unexpected argument {arg}")),
+        }
+    }
+    Ok(())
 }
 
 fn option(args: &[String], name: &str) -> Result<Option<usize>, String> {
@@ -578,5 +592,36 @@ fn check(condition: bool, message: impl FnOnce() -> String) -> Result<(), String
         Ok(())
     } else {
         Err(message())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_args, DEFAULT_ITERATIONS, SMOKE_ITERATIONS};
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_args_rejects_stray_positionals() {
+        let error = parse_args(&args(&["--smoke", "stray"])).expect_err("stray positional");
+        assert!(error.contains("unexpected argument stray"), "{error}");
+
+        let error = parse_args(&args(&["--iterations", "2", "stray"])).expect_err("stray value");
+        assert!(error.contains("unexpected argument stray"), "{error}");
+
+        let config = parse_args(&args(&["--smoke"]))
+            .expect("valid args")
+            .expect("run");
+        assert!(config.smoke);
+        assert_eq!(config.iterations, SMOKE_ITERATIONS);
+
+        let config = parse_args(&args(&["--iterations", "7"]))
+            .expect("valid args")
+            .expect("run");
+        assert!(!config.smoke);
+        assert_eq!(config.iterations, 7);
+        assert_ne!(DEFAULT_ITERATIONS, 0);
     }
 }
