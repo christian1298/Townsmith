@@ -373,9 +373,11 @@ fn id_namespace(id: &str) -> Option<&str> {
 
 /// Find `mod.json`, or exactly one `*.mod.json`, directly in `root`.
 ///
-/// The manifest must resolve to a regular file. Symlinks are followed, so a
-/// link to a file is accepted; a directory or any other non-file is rejected
-/// with [`PackError::NotAFile`].
+/// Canonical `mod.json` must resolve to a regular file. Symlinks are followed,
+/// so a link to a file is accepted; a directory or any other non-file is
+/// rejected with [`PackError::NotAFile`]. Named `*.mod.json` candidates that
+/// are not regular files (including dangling links) are skipped, matching
+/// [`crate::content_loader`].
 fn find_manifest(root: &Path) -> Result<String, PackError> {
     let canonical = root.join(MANIFEST_FILE_NAME);
     match fs::metadata(&canonical) {
@@ -417,12 +419,7 @@ fn find_manifest(root: &Path) -> Result<String, PackError> {
         let path = entry.path();
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => manifests.push(name.to_owned()),
-            Ok(_) => {
-                return Err(PackError::NotAFile {
-                    field: "manifest",
-                    path,
-                });
-            }
+            Ok(_) => {}
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => {
                 return Err(PackError::Io { path, source });
@@ -1278,6 +1275,39 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn named_directory_candidate_is_skipped() {
+        let dir = TempModDir::new("named-manifest-dir");
+        write_example_manifest(
+            dir.path(),
+            "valid.mod.json",
+            ("materials.json", "rooms.json", "props.json"),
+        );
+        copy_example_content(dir.path(), "");
+        fs::create_dir(dir.path().join("b.mod.json")).expect("create directory");
+
+        let pack = ContentPack::from_dir(dir.path()).expect("named manifest still loads");
+        assert_eq!(pack.registry().len(), 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_manifest_symlink_is_accepted() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempModDir::new("named-manifest-link");
+        write_example_manifest(
+            dir.path(),
+            "manifest.txt",
+            ("materials.json", "rooms.json", "props.json"),
+        );
+        copy_example_content(dir.path(), "");
+        symlink("manifest.txt", dir.path().join("linked.mod.json")).expect("create symlink");
+
+        let pack = ContentPack::from_dir(dir.path()).expect("symlinked manifest loads");
+        assert_eq!(pack.registry().len(), 8);
     }
 
     #[test]
