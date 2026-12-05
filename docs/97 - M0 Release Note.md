@@ -55,6 +55,7 @@ Start at **New City**. **Resume City** appears only when a valid save exists.
 | I | Add an industry site to the selected completed job building |
 | U | Add a utility site to the selected completed job building |
 | K | Add a service site to the selected completed job building |
+| ? or F12 | Controls help overlay |
 | F1 | Dashboard |
 | F2 | Citizen panel |
 | F3 | Follow the selected citizen |
@@ -68,11 +69,11 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 
 ## 4. Verification
 
-- Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `69b29bc`.
-- `scripts/smoke_m0.sh`: nine headless smokes, `M0_SMOKE status=ok smokes=9`.
-- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green.
+- Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `125f0c0`. A first local run hit a load-induced `shutdown_load` timeout; the binary alone passed 4/4 and the full rerun was green.
+- `scripts/smoke_m0.sh`: eleven headless smokes, `M0_SMOKE status=ok smokes=11`.
+- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `SAVE_SLOTS checks=9`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
-- CI runs the six-plus Godot M0 smokes and the content validation job.
+- CI runs the eleven Godot M0 smokes and the content validation job.
 
 ## 5. Known gaps
 
@@ -83,7 +84,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder).
 6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
 7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
-8. There is one autosaving save file; named save slots and a slot picker do not exist yet.
+8. Three numbered autosaving slots exist with a legacy `world.json` fallback; a slot picker, named slots, delete/copy, and an in-game Save As do not exist yet.
 
 ## 6. Next
 
