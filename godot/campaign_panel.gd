@@ -29,6 +29,7 @@ const STEP_HINTS := {
 
 var _i18n
 var _title: Label
+var _progress: Label
 var _rows: Array = []
 var _row_marks: Array = []
 var _footer: Label
@@ -61,6 +62,12 @@ func _init() -> void:
 	_title.add_theme_font_size_override("font_size", 18)
 	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
 	box.add_child(_title)
+
+	_progress = Label.new()
+	_progress.add_theme_font_size_override("font_size", 13)
+	_progress.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	_progress.accessibility_name = "Step progress"
+	box.add_child(_progress)
 
 	for step in STEPS:
 		var row := HBoxContainer.new()
@@ -170,6 +177,10 @@ func refresh(tutorial: Dictionary, population: int) -> Dictionary:
 		"population": _i18n.format_int(population) if _i18n != null else str(population),
 	})
 
+	_progress.text = _t("base.ui.campaign.progress", "{completed}/{total}", {
+		"completed": str(completed),
+		"total": str(total),
+	})
 	var summary := {
 		"ok": ok,
 		"completed": completed,
@@ -188,6 +199,10 @@ func last_state() -> Dictionary:
 
 func title_text() -> String:
 	return _title.text
+
+
+func progress_text() -> String:
+	return _progress.text
 
 func footer_text() -> String:
 	return _footer.text

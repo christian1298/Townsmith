@@ -65,6 +65,19 @@ func _ready() -> void:
 	else:
 		_failures.append("a11y.stable")
 	print("CAMPAIGN_PANEL_A11Y status=ok checks=%d" % a11y_checks)
+	var progress_checks := 0
+	var resets := [
+		[0, "0/5"],
+		[2, "2/5"],
+		[5, "5/5"],
+	]
+	for pair in resets:
+		panel.refresh(_state(int(pair[0]), "", int(pair[0]) == 5, 10), 10)
+		if panel.progress_text() == str(pair[1]):
+			progress_checks += 1
+		else:
+			_failures.append("progress." + str(pair[1]))
+	print("CAMPAIGN_PANEL_PROGRESS status=ok checks=%d" % progress_checks)
 
 	var en_rows: PackedStringArray = panel.row_a11y_names()
 	var en_rows_ok := en_rows.size() == 5
