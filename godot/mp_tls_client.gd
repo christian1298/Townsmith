@@ -28,7 +28,10 @@ extends Node
 ## `scripts/smoke_mp_tls_client.sh` mints one self-signed ECDSA P-256
 ## certificate, runs the probe twice with the matching CA, then runs it once
 ## with a second, different self-signed CA and requires
-## `MP_TLS_CLIENT status=ok handshake=fail`.
+## `MP_TLS_CLIENT status=ok handshake=fail reason=certificate_rejected`.
+## A failure that never reached the handshake (closed port, CA load error)
+## prints `status=fail handshake=fail reason=...` instead, so the negative
+## assertion cannot pass for the wrong reason.
 ##
 ## See docs/83 - Remote Transport and Authentication.md §TLS client probe.
 
@@ -137,7 +140,7 @@ func _process(_delta: float) -> void:
 		return
 	if Time.get_ticks_msec() > _deadline_ms:
 		if _phase == Phase.TLS_HANDSHAKE and _expect_fail == "handshake":
-			_finish_refused("handshake_timeout")
+			_finish_refused("handshake_timeout", true)
 			return
 		_fail("timeout_%s" % _phase_name())
 		return
@@ -162,12 +165,12 @@ func _poll_tcp() -> void:
 			# A TLS listener that is absent or refuses the socket is a connect
 			# failure, not a certificate refusal; keep the two distinct.
 			if _expect_fail == "handshake":
-				_finish_refused("tcp_error")
+				_finish_refused("tcp_error", false)
 			else:
 				_fail("connect_failed")
 		StreamPeerTCP.STATUS_NONE:
 			if _expect_fail == "handshake":
-				_finish_refused("tcp_lost")
+				_finish_refused("tcp_lost", false)
 			else:
 				_fail("connect_lost")
 
@@ -183,7 +186,7 @@ func _begin_handshake() -> void:
 		var load_error := certificate.load(_ca_path)
 		if load_error != OK:
 			if _expect_fail == "handshake":
-				_finish_refused("ca_load_%s" % error_string(load_error))
+				_finish_refused("ca_load_%s" % error_string(load_error), false)
 			else:
 				_fail("ca_load_%s" % error_string(load_error))
 			return
@@ -191,7 +194,7 @@ func _begin_handshake() -> void:
 	var error := _tls.connect_to_stream(_tcp, _server_name, options)
 	if error != OK:
 		if _expect_fail == "handshake":
-			_finish_refused("tls_start_%s" % error_string(error))
+			_finish_refused("tls_start_%s" % error_string(error), true)
 		else:
 			_fail("tls_start_%s" % error_string(error))
 		return
@@ -208,12 +211,12 @@ func _poll_handshake() -> void:
 			_send_hello()
 		StreamPeerTLS.STATUS_ERROR:
 			if _expect_fail == "handshake":
-				_finish_refused("certificate_rejected")
+				_finish_refused("certificate_rejected", true)
 			else:
 				_fail("handshake_failed")
 		StreamPeerTLS.STATUS_DISCONNECTED:
 			if _expect_fail == "handshake":
-				_finish_refused("handshake_closed")
+				_finish_refused("handshake_closed", true)
 			else:
 				_fail("handshake_closed")
 
@@ -368,17 +371,25 @@ func _finish_ok() -> void:
 	)
 	get_tree().quit(0)
 
-## Negative marker for `--expect-fail handshake`: the pinned CA refused the
-## server certificate, which is the assertion the smoke is making.
-func _finish_refused(_reason: String) -> void:
+## Negative outcome for `--expect-fail handshake`. A genuine handshake
+## rejection reached the TLS layer and was refused there, which is the
+## assertion the smoke is making. A TCP-level or CA-load failure never reached
+## a handshake, so it must not claim that pass: it prints `status=fail` and
+## exits non-zero, and the reason stays visible in both cases.
+func _finish_refused(reason: String, handshake_seen: bool) -> void:
 	if _finished:
 		return
 	_finished = true
 	set_process(false)
 	if _tls != null:
 		_tls.disconnect_from_stream()
-	print("MP_TLS_CLIENT status=ok handshake=fail")
-	get_tree().quit(0)
+	if handshake_seen:
+		print("MP_TLS_CLIENT status=ok handshake=fail reason=%s" % reason)
+		get_tree().quit(0)
+		return
+	print("MP_TLS_CLIENT status=fail handshake=fail reason=%s" % reason)
+	if _smoke:
+		get_tree().quit(1)
 
 func _fail(reason: String) -> void:
 	if _finished:

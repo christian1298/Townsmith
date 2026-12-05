@@ -111,6 +111,33 @@ sys.exit(1)
 PY
 }
 
+# pick_closed_port: a loopback port with no listener. Bind-then-close an
+# ephemeral port, then confirm a connect is refused before the probe runs so
+# the case cannot silently point at the server.
+pick_closed_port() {
+	python3 - <<'PY'
+import socket
+import sys
+
+for _ in range(20):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    finally:
+        probe.close()
+    check = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        check.settimeout(0.25)
+        if check.connect_ex(("127.0.0.1", port)) != 0:
+            print(port)
+            sys.exit(0)
+    finally:
+        check.close()
+sys.exit(1)
+PY
+}
+
 PORT="$(pick_port)"
 if [[ -n "${MP_TLS_CLIENT_PORT:-}" ]]; then
 	PORT="$MP_TLS_CLIENT_PORT"
@@ -177,12 +204,45 @@ if [[ $STATUS_BAD -ne 0 ]]; then
 	echo "TLS client smoke failed: negative probe exited with status $STATUS_BAD" >&2
 	exit 1
 fi
-if [[ "$(grep -c '^MP_TLS_CLIENT status=ok handshake=fail$' <<<"$OUT_BAD" || true)" != "1" ]]; then
+if [[ "$(grep -c '^MP_TLS_CLIENT status=ok handshake=fail reason=' <<<"$OUT_BAD" || true)" != "1" ]]; then
 	echo "TLS client smoke failed: expected exactly one handshake=fail marker" >&2
+	exit 1
+fi
+# The refusal must come from the TLS layer, not from a TCP-level failure that
+# happens to print the same status.
+if ! grep -Eq '^MP_TLS_CLIENT status=ok handshake=fail reason=(handshake_timeout|certificate_rejected|handshake_closed|tls_start_)' <<<"$OUT_BAD"; then
+	echo "TLS client smoke failed: negative probe did not report a handshake-layer refusal" >&2
 	exit 1
 fi
 if grep -q "^MP_TLS_CLIENT status=fail" <<<"$OUT_BAD"; then
 	echo "TLS client smoke failed: negative probe reported status=fail" >&2
+	exit 1
+fi
+
+# Closed port: `--expect-fail handshake` must NOT report the negative pass.
+# Nothing is listening, so no handshake is attempted; the correct outcome is
+# `status=fail`, which is what stops this case from passing for the wrong
+# reason. The CA is valid, so only the missing listener can explain it.
+CLOSED_PORT="$(pick_closed_port)"
+set +e
+OUT_CLOSED="$(run_client --smoke --expect-fail handshake --port "$CLOSED_PORT" --ca "$SERVER_CERT" --server-name localhost)"
+STATUS_CLOSED=$?
+set -e
+printf '%s\n' "$OUT_CLOSED"
+if [[ $STATUS_CLOSED -eq 0 ]]; then
+	echo "TLS client smoke failed: closed-port probe exited 0 (false negative pass)" >&2
+	exit 1
+fi
+if [[ "$(grep -c '^MP_TLS_CLIENT status=fail ' <<<"$OUT_CLOSED" || true)" != "1" ]]; then
+	echo "TLS client smoke failed: closed-port probe must report exactly one status=fail marker" >&2
+	exit 1
+fi
+if grep -q '^MP_TLS_CLIENT status=ok' <<<"$OUT_CLOSED"; then
+	echo "TLS client smoke failed: closed-port probe claimed a handshake refusal" >&2
+	exit 1
+fi
+if ! grep -Eq 'reason=tcp_(error|lost)|phase=tcp_connecting' <<<"$OUT_CLOSED"; then
+	echo "TLS client smoke failed: closed-port probe did not report a TCP failure" >&2
 	exit 1
 fi
 
