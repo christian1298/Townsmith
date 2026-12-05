@@ -208,9 +208,9 @@ if [[ "$(grep -c '^MP_TLS_CLIENT status=ok handshake=fail reason=' <<<"$OUT_BAD"
 	echo "TLS client smoke failed: expected exactly one handshake=fail marker" >&2
 	exit 1
 fi
-# The refusal must come from the TLS layer, not from a TCP-level failure that
-# happens to print the same status.
-if ! grep -Eq '^MP_TLS_CLIENT status=ok handshake=fail reason=(handshake_timeout|certificate_rejected|handshake_closed|tls_start_)' <<<"$OUT_BAD"; then
+# The refusal must be observed inside the TLS handshake, not a TCP-level
+# failure, local setup error, or timeout that happens to print the same status.
+if ! grep -Eq '^MP_TLS_CLIENT status=ok handshake=fail reason=(certificate_rejected|handshake_closed)$' <<<"$OUT_BAD"; then
 	echo "TLS client smoke failed: negative probe did not report a handshake-layer refusal" >&2
 	exit 1
 fi
