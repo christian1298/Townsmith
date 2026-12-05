@@ -2,7 +2,7 @@
 title: Treasury, Loans, and Construction
 project: Townsmith
 status: active
-updated: 2026-11-25
+updated: 2026-12-05
 tags:
   - townsmith
   - phase-3
@@ -16,8 +16,8 @@ tags:
 > [!info] What this note is
 > Phase 3.6 completes the first economy loop: construction spends real money, loans bridge a cash gap, bankruptcy blocks new spending, and taxes can pull a city back. It is still a city-level ledger, not household finance.
 
-> [!warning] Settlement tax is data-only pending D-039
-> `Settlement.tax_rate` round-trips and has a dashboard control, but no treasury consumer reads it. [[81 - Settlement Tax Composition]] proposes the per-location surcharge rule, cap, rounding, and collection watermark; Q-121/Q-122 remain open. District weights (D-030) and service funding (D-031) are the only active tax levers until D-039 is accepted.
+> [!note] Settlement tax is collected (D-039 accepted)
+> `Settlement.tax_rate` round-trips, has a dashboard control, persists accrual in `Economy` (#575), and is collected by the server (#582) and bridge (#597) economy ticks. [[81 - Settlement Tax Composition]] defines the per-location surcharge rule, cap, rounding, and collection watermark; D-039 is **Accepted** (2026-11-30) and Q-121/Q-122 are answered Option A each. District weights (D-030) and service funding (D-031) remain Proposed.
 
 ## 1. Scope
 
@@ -35,7 +35,7 @@ Out:
 
 - Construction is billed per phase; refunds, cancellation accounting, and asset sales remain out.
 - Bonds, grants, trade, subsidies, or a credit market.
-- Service funding by building type, district budgets, or settlement tax collection (pending D-039).
+- Service funding by building type or district budgets.
 - Household rent, food cost, net income, or private spending.
 - Bankruptcy consequences beyond blocking new placements and loans: no liquidation, takeover, or forced asset sale.
 - Loan defaults, variable rates, or renegotiation.
