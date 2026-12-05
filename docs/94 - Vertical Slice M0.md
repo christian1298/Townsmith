@@ -112,20 +112,20 @@ The M0 contracts run as one headless gate:
 TMPDIR=/path/to/tmp GODOT=/path/to/godot ./scripts/smoke_m0.sh [log-dir]
 ```
 
-`scripts/smoke_m0.sh` runs the five smokes in order — main menu, campaign
-panel, resume, world scene, and playtest capture — writes each one's output
-under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
-line on stdout:
+`scripts/smoke_m0.sh` runs the nine smokes in order — main menu, campaign
+panel, balance table, resume, world scene, pause menu, campaign toast, campaign
+intro, and playtest capture — writes each one's output under `log-dir`
+(default: a fresh `mktemp -d`), and prints exactly one summary line on stdout:
 
 ```text
-M0_SMOKE status=ok smokes=7 log=<dir>
+M0_SMOKE status=ok smokes=9 log=<dir>
 ```
 
 It fails fast on the first non-zero step and prints
 `M0_SMOKE status=error step=<name>`; the per-smoke log holds the diagnostics.
 `GODOT` and `TMPDIR` follow the same conventions as the individual scripts.
 
-CI runs the same five scripts as the **Godot M0 smokes** job
+CI runs the same nine scripts as the **Godot M0 smokes** job
 (`.github/workflows/ci.yml`). Each step has a 20-minute timeout and appends to
 a shared `m0-smoke.log`, uploaded as the `m0-smoke-log` artifact even when a
 step fails. The job performs the standard Godot setup: build `godot_ext`, copy
@@ -183,7 +183,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | `scripts/smoke_m0.sh` runs seven smokes; `Godot M0 smokes` job |
+| CI | `scripts/smoke_m0.sh` runs nine smokes; `Godot M0 smokes` job |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 
@@ -223,4 +223,19 @@ Still open: recorded human playtest (M0.6), balance from that evidence, playtest
 
 - A fresh New City launch gets a one-shot ~2.5 s eased camera move from a wider/higher pose to the normal editor pose. It never runs on resume/load, headless, or the scene smokes; the first movement key or wheel press cancels it and leaves the current pose under player control.
 - After the tutorial completes, the objective panel gains a persistent free-play hint ("place roads, homes, and workplaces; F1 opens the dashboard"), hidden while a modal or the pause overlay is open. It does not duplicate the settlement-founded toast.
-- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is the eighth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=8`).
+- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is the ninth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=9`).
+
+## 20. Balance table (2026-12-05)
+
+M0 tuning lives in one place: `godot/campaign_balance.gd`. `BALANCE` carries the value, inclusive range, and kind for each knob; `validate()` reports missing, non-numeric, out-of-range, or non-integer-count entries. `world_placement.gd` and `campaign_panel.gd` alias the constants, so a tuning change is a data edit with no behavior code churn.
+
+| Knob | Default | Range | Meaning |
+|---|---:|---:|---|
+| `starting_treasury` | 100,000 | 0–10,000,000 | New campaign treasury |
+| `loan_amount` | 50,000 | 0–1,000,000 | Loan action amount |
+| `founded_population` | 10 | 1–1,000,000 | Free-play completion threshold |
+| `toast_seconds` | 3.5 | 0.5–15 | Campaign toast duration |
+| `intro_seconds` | 2.5 | 0–10 | Opening camera move duration |
+| `intro_distance_scale` | 2.6 | 1–6 | Opening camera distance multiplier |
+
+Values are unchanged from the previous literals; this slice is a refactor, not a rebalance. Rebalance only from the recorded M0 playtest evidence. `scripts/smoke_campaign_balance.sh` pins `CAMPAIGN_BALANCE status=ok checks=14 treasury=100000 loan=50000 founded=10`; it is part of the nine-smoke aggregate.
