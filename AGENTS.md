@@ -36,10 +36,10 @@ Read the docs that match your task. The index in `00 - Start Here` has a reading
 - 10 cm voxels = 1 liter (D-001, accepted).
 - Team: 2–3 full-time generalists (A-001); Rust/Godot experience or willingness to learn.
 - Multi-scale world: 1 m terrain + 10 cm buildings + LOD (D-002, accepted).
-- Godot 4 shell + Rust core via GDExtension (D-003, proposed; needs Phase 0 spike). Rust is the primary implementation language from Phase 0; GDScript is shell/UI only; C++ is the fallback (D-011, accepted).
+- Godot 4 shell + Rust core via GDExtension (D-003, accepted 2026-11-19). Rust is the primary implementation language from Phase 0; GDScript is shell/UI only; C++ is the fallback (D-011, accepted).
 - Authoritative server; single-player runs a local server (D-004, accepted).
 - Blueprints are the bridge between Mayor and Architect modes (D-005, accepted).
-- Data-first modding with namespaced IDs (D-006, proposed).
+- Data-first modding with namespaced IDs (D-006, accepted 2026-12-03).
 - Tiered simulation; off-screen citizens aggregate (D-007, proposed).
 - No destruction physics in v1; cosmetic damage and repair later (D-008, accepted).
 - Chunked, procedurally generated, effectively infinite world; build anywhere (D-016, accepted).
@@ -210,7 +210,7 @@ docs(adr): accept deterministic benchmark mode
 
 ## Build commands
 
-Workspace: `crates/core_voxel`, `crates/core_world`, `crates/core_sim`, `crates/core_city`, `crates/core_blueprint`, `crates/core_rooms`, `crates/core_structure`, `crates/godot_ext`, `crates/server`, `crates/bench`. Requires Rust 1.94+ and Godot 4.7+.
+Workspace: `crates/core_voxel`, `crates/core_world`, `crates/core_sim`, `crates/core_city`, `crates/core_blueprint`, `crates/core_rooms`, `crates/core_structure`, `crates/content_cli` (`townsmith-content`), `crates/godot_ext`, `crates/server`, `crates/bench`. Requires Rust 1.94+ and Godot 4.7+.
 
 ```bash
 # Fast inner loop
