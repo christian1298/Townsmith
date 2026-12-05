@@ -15,6 +15,14 @@ pub const WORLD_CHUNK_METERS: i64 = WORLD_CHUNK_SIZE as i64;
 /// Maximum terrain height in meters.
 pub const MAX_HEIGHT_M: u16 = 255;
 
+/// Largest absolute world coordinate in meters that the `f32` terrain sampler
+/// represents at 1 m spacing (`2^24`).
+///
+/// Above this, binary32 spacing is at least 2 m, so adjacent cells quantize to
+/// the same sample. Chunk generation rejects chunks whose cells would fall
+/// outside the bound instead of returning quantized terrain.
+pub const MAX_WORLD_SAMPLE_M: i64 = 1 << 24;
+
 /// Sea level in meters.
 pub const WATER_LEVEL_M: u16 = 24;
 
