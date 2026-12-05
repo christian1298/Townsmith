@@ -2054,6 +2054,20 @@ impl ServerWorld {
         }
     }
 
+    /// Drop expired session-token records using the injected auth clock.
+    ///
+    /// The listener calls this once per decoded frame, right after refreshing
+    /// the clock with [`Self::set_auth_now`], so a long-lived process does not
+    /// accumulate dead records. Returns the number of token records removed;
+    /// an auth-disabled world sweeps nothing.
+    pub fn sweep_auth_tokens(&mut self) -> usize {
+        let Some(auth) = self.auth.as_mut() else {
+            return 0;
+        };
+        let now = auth.now_secs();
+        auth.tokens_mut().sweep_expired(now)
+    }
+
     /// Current in-memory rollback epoch (D-040).
     ///
     /// Zero on a fresh or loaded world; incremented once per applied boundary.
