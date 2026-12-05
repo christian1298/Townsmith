@@ -231,4 +231,5 @@ fn listen_content_packs_missing_dir_aborts_before_bind() {
         text.contains("SERVER_CONTENT_PACKS status=error code=content.directory_missing"),
         "unexpected error: {text}"
     );
+    assert!(stdout(&output).is_empty());
 }

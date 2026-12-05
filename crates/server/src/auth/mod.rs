@@ -93,10 +93,12 @@ pub struct AuthCounters {
     /// Successful token rotations.
     #[serde(default)]
     pub resume_rotated: u64,
-    /// Stale-generation reuse detections.
+    /// Reuse of a revoked or superseded token family, including stale
+    /// generations, logout, kick, and ban revocations.
     #[serde(default)]
     pub resume_reuse_detected: u64,
-    /// Credential or resume attempts rejected because the account is banned.
+    /// Credential, resume, or live-session attempts rejected because the
+    /// account is banned.
     #[serde(default)]
     pub banned_attempt: u64,
     /// Attempts rejected by the per-account cooldown.
@@ -387,16 +389,16 @@ impl AuthState {
     }
 
     fn note_token_error(&mut self, error: &AuthError) {
-        match error.code() {
-            codes::RESUME_REVOKED => {
-                self.counters.resume_reuse_detected =
-                    self.counters.resume_reuse_detected.saturating_add(1);
-            }
-            codes::AUTH_BANNED => {
-                self.counters.banned_attempt = self.counters.banned_attempt.saturating_add(1);
-            }
-            _ => {}
+        if error.code() == codes::RESUME_REVOKED {
+            self.counters.resume_reuse_detected =
+                self.counters.resume_reuse_detected.saturating_add(1);
         }
+    }
+
+    /// Count a ban rejection that happened outside credential verification:
+    /// a resume for a banned account, or eviction of a live banned session.
+    pub fn note_banned_attempt(&mut self) {
+        self.counters.banned_attempt = self.counters.banned_attempt.saturating_add(1);
     }
 }
 

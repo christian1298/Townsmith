@@ -104,9 +104,9 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 - 32 random bytes from the OS CSPRNG, encoded base64url; shown to the client once.
 - Server-side record: `BLAKE3(token)` plus claims `{ account_id, server_id, issued_at, expires_at, generation, session_family, bound_channel }`. The plaintext token is never stored.
 - `server_id` is a stable, non-secret instance id persisted with the server configuration/save. It prevents a token from one server being replayed against another; a mismatch is `server.identity_mismatch`.
-- `bound_channel` is a TLS exporter value (RFC 9266) plus the client nonce from the auth transcript. A token presented on a different TLS connection fails `auth.invalid`. Binding is disabled only when TLS terminates at a trusted proxy, and that mode is visible in config and audit (Q-126).
+- `bound_channel` is a TLS exporter value (RFC 9266) plus the client nonce from the auth transcript. When binding is enabled, a token presented on a different TLS connection fails `auth.invalid`. Binding is disabled only when TLS terminates at a trusted proxy, and that mode is visible in config and audit (Q-126).
   > [!warning] Implementation note (2026-12-05)
-  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `mp_tls_client --reconnect`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-130 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test.
+  > Strict exporter binding is **not enabled** in the shipped listener yet. A TLS exporter is per-connection, so enforcing it would reject every cross-connection `resume`, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `crates/server/tests/tls_listen_matrix.rs`. Tokens currently carry `bound_channel: None`; [[09 - Open Questions]] Q-130 tracks the contract choice. AUTH-03 remains deferred until that choice has a listener-level replay test.
 - Absolute expiry is enforced server-side. Client clocks are never authoritative.
 - The token maps to an account; the server resolves the per-save `PlayerId` on every welcome. The token never carries a `PlayerId`, role, or permission bit.
 
@@ -249,7 +249,8 @@ Existing codes (`hello.*`, `content_hash.*`, `role.forbidden`, `rate_limited`, `
 
 **Metrics**
 
-- Counters: `auth_ok`, `auth_fail{code}`, `tls_fail{reason}`, `resume_rotated`, `resume_reuse_detected`, `banned_attempt`, `rate_limited{scope}`.
+- Counters: `auth_ok`, `auth_fail`, `resume_rotated`, `resume_reuse_detected`, `banned_attempt`, and `rate_limited`. The shipped `server_status` object is unlabeled; per-code (`auth_fail{code}`) and per-scope (`rate_limited{scope}`) labels remain a future metrics-backend refinement, not part of the current wire object.
+- `auth_fail` counts failed credential verifications, including banned passwords; a banned password attempt also increments `banned_attempt`. `resume_reuse_detected` counts any reuse of a revoked or superseded token family (stale generation, logout, kick, or ban), not only stale-generation reuse. `banned_attempt` also counts a banned resume or live-session eviction.
 - The shipped `server_status` carries `auth` (or `null` with no account store) with `auth_ok`, `auth_fail`, `resume_rotated`, `resume_reuse_detected`, `banned_attempt`, and `rate_limited`. The pre-auth connection cap can reject before a world exists, so those rejections are not in this per-world object; `ListenReport.tls_handshake_failures` reports TLS failures.
 - Gauges: active authenticated sessions, pending pre-auth connections, certificate expiry seconds.
 - No account ids, player names, or IP addresses as metric labels (high cardinality and privacy).
@@ -278,7 +279,7 @@ Unit and integration tests are deterministic; no test opens a real remote socket
 | Unit — limits | Per-IP and per-account buckets; handshake deadline; pre-auth cap; retry-after monotonic with an injected clock |
 | TLS integration | Handshake with a test CA (`rcgen`); wrong hostname; expired certificate; untrusted chain; TLS 1.1 rejected; plaintext off loopback rejected with `tls.required` |
 | Resume | Rotation issues a new token; old token reuse revokes the family (`resume.revoked`); expired token (`auth.expired`); `last_tick` gap forces resync; restart invalidates resume |
-| Replay | Replayed `auth_proof` with a stale nonce fails; token copied to a second connection fails channel binding; captured frame replayed after rotation fails |
+| Replay | Replayed `auth_proof` with a stale nonce fails; captured frame replayed after rotation fails. The token-copied-to-a-second-connection channel-binding case is deferred with AUTH-03/Q-130 and has no listener-level test yet. |
 | Identity | Same account reconnects to the same `PlayerId`; different account cannot claim the name; name change keeps the id; account link survives save/load; base-only save stays byte-identical |
 | Malformed frames | Oversized length, truncated body, invalid JSON/UTF-8, unknown auth method, auth frame before hello, hello after auth — all close or reject with a bounded code and no panic |
 | Load | 64 concurrent authenticated connections on loopback/TLS with a fixed script: no unbounded memory, handshake p95 within budget, per-session state isolated |

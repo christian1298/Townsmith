@@ -1839,7 +1839,9 @@ mod tests {
         }
         assert!(!caps.try_acquire(peer), "per-IP cap");
         caps.release(peer);
+        assert_eq!(caps.total, PRE_AUTH_PER_IP - 1, "release drops the total");
         assert!(caps.try_acquire(peer), "a released slot is reusable");
+        assert_eq!(caps.total, PRE_AUTH_PER_IP, "reacquire restores the total");
 
         let mut caps = PreAuthCaps::default();
         for index in 0..PRE_AUTH_GLOBAL / PRE_AUTH_PER_IP {
@@ -1851,6 +1853,12 @@ mod tests {
         assert!(
             !caps.try_acquire(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 0))),
             "global cap"
+        );
+        caps.release(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)));
+        assert_eq!(caps.total, PRE_AUTH_GLOBAL - 1, "global release");
+        assert!(
+            caps.try_acquire(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 0))),
+            "a global slot released by one IP is reusable by another"
         );
     }
 

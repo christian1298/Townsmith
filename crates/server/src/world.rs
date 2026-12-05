@@ -2374,6 +2374,9 @@ impl ServerWorld {
             });
         if banned {
             self.closed = true;
+            if let Some(auth) = self.auth.as_mut() {
+                auth.note_banned_attempt();
+            }
             return reject_with(
                 crate::auth::codes::AUTH_BANNED,
                 "this account is banned by the operator",
@@ -2957,6 +2960,9 @@ impl ServerWorld {
             .and_then(AuthState::bans)
             .is_some_and(|bans| bans.contains(&claims.account_id))
         {
+            if let Some(auth) = self.auth.as_mut() {
+                auth.note_banned_attempt();
+            }
             return reject_with(
                 crate::auth::codes::AUTH_BANNED,
                 "this account is banned by the operator",
@@ -6242,6 +6248,33 @@ mod tests {
             }
             other => panic!("expected server_status with auth counters, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn live_ban_eviction_counts_a_banned_attempt() {
+        let mut world = auth_world(1_700_000_000);
+        join_as_alice(&mut world);
+        let mut bans = crate::auth::bans::BanList::parse(r#"{"format_version":1,"bans":[]}"#)
+            .expect("ban list");
+        bans.insert(crate::auth::bans::BanEntry {
+            account_id: crate::auth::accounts::AccountId::parse("local:0f8c8f6d1c2b4a1e")
+                .expect("account id"),
+            reason: "test".to_string(),
+            created_at: 1_700_000_000,
+        })
+        .expect("insert ban");
+        world.auth_mut().expect("auth").set_bans(bans);
+        match world.apply(&ClientCommand::ServerStatus) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_BANNED);
+            }
+            other => panic!("expected auth.banned, got {other:?}"),
+        }
+        assert_eq!(
+            world.auth.as_ref().expect("auth").counters().banned_attempt,
+            1,
+            "the live eviction is counted as a banned attempt"
+        );
     }
 
     #[test]
