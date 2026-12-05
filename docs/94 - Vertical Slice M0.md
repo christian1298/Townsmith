@@ -239,3 +239,9 @@ M0 tuning lives in one place: `godot/campaign_balance.gd`. `BALANCE` carries the
 | `intro_distance_scale` | 2.6 | 1–6 | Opening camera distance multiplier |
 
 Values are unchanged from the previous literals; this slice is a refactor, not a rebalance. Rebalance only from the recorded M0 playtest evidence. `scripts/smoke_campaign_balance.sh` pins `CAMPAIGN_BALANCE status=ok checks=14 treasury=100000 loan=50000 founded=10`; it is part of the nine-smoke aggregate.
+
+- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is the eighth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=8`).
+
+## 21. M0 string audit (2026-12-05)
+
+The player-visible M0 surface was audited for hardcoded English and EN/DE parity: **0 blockers**, 725 keys in each locale, 0 missing keys, and 12 acceptable literals (smoke fixtures, fallback arguments, a percentage format). See [[96 - M0 String Audit]]. The follow-up is an automated parity gate, not translation work.
