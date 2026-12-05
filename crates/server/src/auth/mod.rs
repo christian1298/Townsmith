@@ -46,6 +46,8 @@ pub mod bans;
 pub mod token;
 
 use std::fmt;
+use std::fs;
+use std::path::Path;
 
 use accounts::{AccountId, AccountRecord, AccountStore};
 use bans::BanList;
@@ -211,6 +213,45 @@ impl AuthState {
     }
 }
 
+/// Require `0600` (no group/other bits) on Unix.
+///
+/// Shared by the account and ban file loaders so both enforce the same
+/// policy. `code` is the file-specific insecure-mode code and `label` names
+/// the file in the diagnostic (`account file`, `ban file`). Non-Unix builds
+/// have no mode bits to check.
+#[cfg(unix)]
+pub(crate) fn ensure_private_mode(
+    path: &Path,
+    metadata: &fs::Metadata,
+    code: &'static str,
+    label: &str,
+) -> Result<(), AuthError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(AuthError::new(
+            code,
+            format!(
+                "{label} {} has mode {mode:04o}; expected 0600 or stricter",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Non-Unix builds have no mode bits to check.
+#[cfg(not(unix))]
+pub(crate) fn ensure_private_mode(
+    _path: &Path,
+    _metadata: &fs::Metadata,
+    _code: &'static str,
+    _label: &str,
+) -> Result<(), AuthError> {
+    Ok(())
+}
+
 /// A syntactically valid account id used only to spend dummy verification work.
 fn dummy_account_id() -> AccountId {
     AccountId::parse("local:00000000000000000000000000000000")
@@ -246,6 +287,8 @@ pub mod codes {
     pub const ACCOUNT_FILE_UNREADABLE: &str = "account.file_unreadable";
     /// The account file grants group/other access; it must be `0600`.
     pub const ACCOUNT_FILE_INSECURE: &str = "account.file_insecure";
+    /// The ban file grants group/other access; it must be `0600`.
+    pub const BAN_FILE_INSECURE: &str = "ban.file_insecure";
     /// The account file is not valid JSON or has the wrong shape.
     pub const ACCOUNT_FILE_INVALID: &str = "account.file_invalid";
     /// The account file uses a format version this server does not read.
@@ -370,6 +413,7 @@ mod tests {
             codes::SERVER_IDENTITY_MISMATCH,
             codes::ACCOUNT_FILE_UNREADABLE,
             codes::ACCOUNT_FILE_INSECURE,
+            codes::BAN_FILE_INSECURE,
             codes::ACCOUNT_FILE_INVALID,
             codes::ACCOUNT_FILE_VERSION,
             codes::ACCOUNT_DUPLICATE,

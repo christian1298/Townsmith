@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::accounts::AccountId;
-use crate::auth::{codes, AuthError};
+use crate::auth::{codes, ensure_private_mode, AuthError};
 
 /// Ban file format version understood by this server.
 pub const BAN_FILE_FORMAT_VERSION: u16 = 1;
@@ -139,7 +139,19 @@ impl BanList {
 
     /// Load and validate a ban file. The recorded path is used by [`Self::save`]
     /// when the caller does not name one.
+    ///
+    /// On Unix the file mode is checked before the contents are read: a file
+    /// with any group/other permission bit is rejected with
+    /// [`codes::BAN_FILE_INSECURE`]. A missing or unreadable file is
+    /// [`codes::ACCOUNT_FILE_UNREADABLE`].
     pub fn load(path: &Path) -> Result<Self, AuthError> {
+        let metadata = fs::metadata(path).map_err(|error| {
+            AuthError::new(
+                codes::ACCOUNT_FILE_UNREADABLE,
+                format!("cannot stat ban file: {error}"),
+            )
+        })?;
+        ensure_private_mode(path, &metadata, codes::BAN_FILE_INSECURE, "ban file")?;
         let text = fs::read_to_string(path).map_err(|error| {
             AuthError::new(
                 codes::ACCOUNT_FILE_UNREADABLE,
@@ -327,6 +339,34 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    #[test]
+    fn load_rejects_group_or_other_access() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = temp_dir("mode");
+            let path = dir.join("bans.json");
+            list_with(&[entry("local:aaaa1111", "griefing spawn", 1_796_000_000)])
+                .save(&path)
+                .expect("save");
+
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("mode");
+            // Some filesystems (overlay/network mounts) ignore chmod; skip
+            // rather than fail falsely when the mode was not applied.
+            let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+            if mode & 0o077 == 0 {
+                return;
+            }
+            let error = BanList::load(&path).expect_err("insecure ban file");
+            assert_eq!(error.code(), codes::BAN_FILE_INSECURE);
+
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+            let loaded = BanList::load(&path).expect("private ban file loads");
+            assert_eq!(loaded.len(), 1);
+        }
     }
 
     #[test]

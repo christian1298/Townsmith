@@ -215,7 +215,7 @@ Existing codes (`hello.*`, `content_hash.*`, `role.forbidden`, `rate_limited`, `
 
 **Secret storage**
 
-- TLS private keys and the local account file are files with mode `0600`, referenced by path, never embedded in the save, a mod, or a blueprint.
+- TLS private keys, the local account file, and the ban file are files with mode `0600`, referenced by path, never embedded in the save, a mod, or a blueprint. On Unix each is stat'ed before it is read and any group/other permission bit is rejected (`tls.key_insecure`, `account.file_insecure`, `ban.file_insecure`); the check is skipped only on platforms without Unix mode bits.
 - The account file stores Argon2id hashes with per-account salts; no plaintext or reversible password material.
 - The server refuses to start with TLS enabled if the certificate, key, or trust configuration is missing or unreadable. It never generates a self-signed certificate silently.
 - Tokens exist in memory as hashes plus claims; only the hash is persisted if resume ever becomes restart-persistent (it is not in v1).
@@ -415,7 +415,7 @@ On success the server revokes every generation of the target's token family, cle
 
 ## Bans (2026-12-03)
 
-An operator ban file (`--bans PATH`) is process configuration keyed by namespaced `account_id`, never by display name. The JSON is `{"format_version":1,"bans":[{"account_id":"local:...","reason":"...","created_at":0}]}`; unknown fields, duplicate ids, non-namespaced ids, and empty or over-200-character reasons are rejected. The file is written atomically (`.tmp` + rename) with mode `0600` on Unix, and `--bans` requires `--accounts`. Startup prints `SERVER_BANS status=ok bans=N`.
+An operator ban file (`--bans PATH`) is process configuration keyed by namespaced `account_id`, never by display name. The JSON is `{"format_version":1,"bans":[{"account_id":"local:...","reason":"...","created_at":0}]}`; unknown fields, duplicate ids, non-namespaced ids, and empty or over-200-character reasons are rejected. The file is written atomically (`.tmp` + rename) with mode `0600` on Unix, and `--bans` requires `--accounts`. On load the server stats the file first and rejects any group/other permission bit with `ban.file_insecure`, the same policy as the account file. Startup prints `SERVER_BANS status=ok bans=N`.
 
 `--ban-add ACCOUNT_ID --bans PATH [--ban-reason TEXT]` inserts one ban and exits without listening, printing `SERVER_BAN_ADD status=ok account=... bans=N`; a missing file starts empty, while a corrupt or insecure existing file is rejected and left untouched. There is no unban CLI in v1; edit the file while the server is stopped.
 
