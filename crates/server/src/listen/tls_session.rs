@@ -15,13 +15,15 @@
 use std::io::{self, Read};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::protocol::{codes, FrameError, MAX_FRAME_LEN};
 use crate::tls::TlsConfig;
 
 use super::outbound::{self, OutboundError, OutboundQueue};
-use super::{autosave_world, deliver, save_world, session_ended, FrameSinkError, SharedServer};
+use super::{
+    autosave_world, deliver, save_world, session_ended, FrameSinkError, PreAuthPermit, SharedServer,
+};
 
 /// Read poll interval. A session wakes at least this often to flush its queue
 /// and observe a closed socket.
@@ -39,6 +41,7 @@ pub(super) fn serve(
     shutdown_stream: TcpStream,
     tls: &TlsConfig,
     shared: &Arc<SharedServer>,
+    mut permit: PreAuthPermit,
 ) -> io::Result<u64> {
     let mut stream = match tls.accept(stream) {
         Ok(stream) => stream,
@@ -82,6 +85,9 @@ pub(super) fn serve(
     let mut fatal: Option<io::Error> = None;
 
     'session: loop {
+        if permit.expired() {
+            break;
+        }
         // Flush everything queued by the previous iteration before waiting for
         // more input. The poll below blocks only when there is nothing to do.
         while let Some(frame) = queue.pop() {
@@ -95,7 +101,7 @@ pub(super) fn serve(
             }
         }
 
-        let payload = match reader.poll(&mut stream) {
+        let payload = match reader.poll(&mut stream, permit.deadline()) {
             Ok(Some(payload)) => payload,
             // A timeout leaves any partial frame buffered; loop to flush.
             Ok(None) => continue,
@@ -121,6 +127,9 @@ pub(super) fn serve(
                 break;
             }
         };
+        if step.authenticated {
+            permit.release();
+        }
 
         if let Err(error) = deliver(shared, connection_id, &step, &queue) {
             outbound = match &error {
@@ -221,8 +230,18 @@ struct FrameReader {
 }
 
 impl FrameReader {
-    fn poll(&mut self, stream: &mut impl Read) -> Result<Option<Vec<u8>>, FrameError> {
+    fn poll(
+        &mut self,
+        stream: &mut impl Read,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<u8>>, FrameError> {
         loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(FrameError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "pre-auth deadline expired",
+                )));
+            }
             if let Some(frame) = self.take_frame()? {
                 return Ok(Some(frame));
             }

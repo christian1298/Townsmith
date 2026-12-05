@@ -5,6 +5,9 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     name: Rust
@@ -17,6 +20,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Shell syntax
         run: bash -n scripts/*.sh
+      - name: Gate tooling self-tests
+        run: |
+          set -euo pipefail
+          bash scripts/check_metropolis_gate.sh --self-test
+          python3 scripts/check_metropolis_gate.py --self-test
+          python3 scripts/assemble_gate_result.py --self-test
+          python3 scripts/metropolis_gate_summary.py --self-test
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -32,6 +42,14 @@ jobs:
         run: cargo run -p townsmith-server -- --rollback-smoke
       - name: Dev TLS certificates
         run: bash scripts/gen_dev_tls.sh --self-test
+      - name: Tool self-tests
+        run: |
+          set -euo pipefail
+          python3 scripts/compare_bench.py --self-test
+          python3 scripts/check_metropolis_gate.py --self-test
+          bash scripts/assemble_gate_result.sh --self-test
+          python3 scripts/summarize_playtest.py --self-test
+          python3 scripts/bench_city_loop_compare.py --self-test
       - name: Build GDExtension
         run: cargo build -p godot_ext
 

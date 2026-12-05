@@ -16,7 +16,10 @@ reference rig (or an approved equivalent), include C1 and C2, and be signed off.
 # Self-test, no result files needed
 ./scripts/check_metropolis_gate.py --self-test
 
-# Evaluate the newest recorded files under benchmarks/results/gate/
+# Result-selection self-test, no result files needed
+./scripts/check_metropolis_gate.sh --self-test
+
+# Evaluate the recorded files under benchmarks/results/gate/
 ./scripts/check_metropolis_gate.sh
 
 # Evaluate explicit files (relative paths from the repo root)
@@ -32,10 +35,16 @@ GATE_REPORT=benchmarks/results/gate/eval_report.json \
   ./scripts/check_metropolis_gate.sh
 ```
 
-The shell wrapper looks for `late_metropolis_v1.json` and `cohort_1m_v1.json`
-(or `<scene>_<timestamp>.json`, newest wins). Pass any evaluator flag to
-forward it unchanged. `check.sh` does **not** run the evaluator: result files
-are local and optional, and a missing run must not fail correctness CI.
+The shell wrapper uses `late_metropolis_v1.json` and `cohort_1m_v1.json` as
+canonical unless the file is `status=insufficient` or unreadable. A canonical
+file without a top-level `status` (the bench runner's output) is still
+evaluated. If a canonical file is `status=insufficient` or unreadable, the
+wrapper prints a warning and falls through to the timestamped
+`<scene>_<timestamp>.json` files, preferring the newest `status=complete`
+result. If no usable timestamped result exists it exits 2 and lists the
+candidates. Pass any evaluator flag to forward it unchanged. `check.sh` runs
+the tooling `--self-test`s but **not** the evaluator: result files are local
+and optional, and a missing run must not fail correctness CI.
 
 ## Expected result schema
 
@@ -196,8 +205,9 @@ record with a missing shape field, a dev `late_*` route, or no gate route stays
 only the selected gate route; wrapper-level metric, `results`, `route`, and
 shape keys are discarded so stale values cannot satisfy the gate fields.
 Writing a non-complete artifact under `benchmarks/results/gate/` prints a
-warning because `check_metropolis_gate.sh` picks the newest file and an
-insufficient artifact can shadow a complete one.
+warning. The shell wrapper ignores a `status=insufficient` canonical file and
+prefers a complete timestamped result, so the warning is advisory: the file
+still fails closed when no complete result exists.
 `check_metropolis_gate.py` still decides pass/fail, and the signed report and
 committed baseline remain authoritative. Self-test:
 `./scripts/assemble_gate_result.py --self-test`.

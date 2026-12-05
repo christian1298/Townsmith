@@ -98,7 +98,8 @@ var _source := "fixture"
 var _payload_explicit := false
 ## Raw `--mods-dir` value; blank means `DEFAULT_MODS_DIR`.
 var _mods_dir := ""
-## True when the bridge class is missing and the fixture payload is in use.
+## True when the bridge class (or its `content_packs_json` method) is missing
+## and the fixture payload is in use.
 var _bridge_unavailable := false
 ## One `TownsmithCore` instance while the bridge source is active.
 var _core = null
@@ -199,6 +200,14 @@ func _choose_source() -> void:
 		_payload_path = DEFAULT_PAYLOAD
 		_bridge_unavailable = true
 		return
+	# A stale extension can register the class without the current bridge API
+	# (GD-02). Probe the optional call once so `_ready` never crashes on it.
+	if not _core.has_method("content_packs_json"):
+		_core = null
+		_source = "fixture"
+		_payload_path = DEFAULT_PAYLOAD
+		_bridge_unavailable = true
+		return
 	_source = "bridge"
 
 
@@ -241,6 +250,16 @@ func _load_payload() -> void:
 ## (`status:error` + `code:content.*` + `message`) that is shown as a load
 ## error rather than rendered as an empty pack list.
 func _load_from_bridge() -> void:
+	# Defensive guard: a stale extension that registers the class without the
+	# bridge method (GD-02) falls back to the fixture payload instead of
+	# raising a missing-method error out of `_ready`.
+	if _core == null or not _core.has_method("content_packs_json"):
+		_core = null
+		_source = "fixture"
+		_bridge_unavailable = true
+		_payload_path = DEFAULT_PAYLOAD
+		_load_from_path()
+		return
 	_reset_payload()
 	_resolved_path = _resolve_mods_dir(_bridge_dir())
 	if _resolved_path.is_empty():
@@ -1348,6 +1367,16 @@ func _run_smoke() -> void:
 	checks += 1
 	if _footer_label == null or not _footer_label.text.contains("server"):
 		status = "footer"
+
+	# GD-02 bridge contract: the bridge source is only reported when the
+	# optional `content_packs_json` call is actually present.
+	checks += 1
+	if _source == "bridge" and (_core == null or not _core.has_method("content_packs_json")):
+		status = "bridge_contract"
+	if _source == "fixture" and _bridge_unavailable:
+		checks += 1
+		if _payload_path != DEFAULT_PAYLOAD:
+			status = "bridge_fallback_payload"
 
 	# Empty payload contract. A payload with packs but no order is not
 	# "empty": it renders the structural errors instead.

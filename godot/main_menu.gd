@@ -859,7 +859,13 @@ func _on_button_pressed(item_id: String) -> void:
 			push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
 		return
 	if item_id == "new_city":
+		var new_city_scene := _target_scene(item_id)
 		AppState.new_city_requested = true
+		var new_city_error := get_tree().change_scene_to_file(new_city_scene)
+		if new_city_error != OK:
+			AppState.new_city_requested = false
+			push_error("main_menu: could not open %s (error %d)" % [new_city_scene, new_city_error])
+		return
 	if item_id == "settings":
 		_open_settings()
 		return

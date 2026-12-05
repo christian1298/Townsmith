@@ -30,14 +30,14 @@
 
 use std::collections::BTreeMap;
 use std::io;
-#[cfg(test)]
 use std::io::Read;
 #[cfg(test)]
 use std::io::Write;
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use core_city::journal::JournalEntry;
 use core_city::player::PlayerId;
@@ -68,6 +68,13 @@ pub use rollback_smoke::{run_rollback_smoke, RollbackSmokeReport};
 use rollback::{BoundaryRing, RollbackBoundary};
 
 use outbound::{drain, OutboundError, OutboundQueue};
+
+/// Concurrent unauthenticated connections allowed from one peer IP.
+const PRE_AUTH_PER_IP: usize = 16;
+/// Concurrent unauthenticated connections allowed across the process.
+const PRE_AUTH_GLOBAL: usize = 256;
+/// Absolute time an accepted connection may remain unauthenticated.
+const PRE_AUTH_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Options for one listen run.
 #[derive(Debug, Clone, Default)]
@@ -170,6 +177,7 @@ pub fn run_listen(
         config,
         boundaries: Mutex::new(boundaries),
         tls_handshake_failures: Mutex::new(0),
+        pre_auth: Arc::new(Mutex::new(PreAuthCaps::default())),
     });
 
     if shared.config.shutdown_save {
@@ -192,6 +200,32 @@ pub fn run_listen(
     }
 }
 
+/// Refuse a connection before it receives a world connection id.
+///
+/// A plaintext peer gets one protocol rejection so a client can report the
+/// cause; a TLS peer is closed without a handshake, because sending plaintext
+/// JSON into a TLS socket would be a protocol error. Either way the pre-auth
+/// slot is released when the local permit drops.
+fn reject_pre_auth(mut stream: TcpStream, tls: bool) {
+    if !tls {
+        let _ = configure_stream(&stream);
+        let rejection = ServerMessage::Reject {
+            code: crate::auth::codes::AUTH_RATE_LIMITED.to_string(),
+            message: "too many unauthenticated connections; retry later".to_string(),
+        };
+        if write_json_frame(&mut stream, &rejection).is_ok() {
+            // Half-close and drain whatever the client already sent so the
+            // close does not turn into an RST that discards the rejection.
+            // Nonblocking: the accept loop must never wait on a rejected peer.
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = stream.set_nonblocking(true);
+            let mut sink = [0_u8; 1024];
+            let _ = stream.read(&mut sink);
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
 /// Accept concurrent sessions until `max_sessions` is reached.
 ///
 /// Split from [`run_listen`] so every early `?` still runs the one journal
@@ -210,7 +244,14 @@ fn accept_sessions(
         if max_sessions.is_some_and(|limit| sessions >= limit) || failure.is_some() {
             break;
         }
-        let (stream, _peer) = listener.accept()?;
+        let (stream, peer) = listener.accept()?;
+        let permit = match shared.acquire_pre_auth(peer.ip()) {
+            Some(permit) => permit,
+            None => {
+                reject_pre_auth(stream, shared.config.tls.is_some());
+                continue;
+            }
+        };
 
         // TLS sessions hand the accepted socket to their own thread and
         // complete the handshake there, so a plaintext peer or a bad
@@ -234,7 +275,7 @@ fn accept_sessions(
             sessions += 1;
             let shared = Arc::clone(shared);
             handles.push(thread::spawn(move || {
-                tls_session::serve(stream, shutdown_stream, &tls, &shared)
+                tls_session::serve(stream, shutdown_stream, &tls, &shared, permit)
             }));
             reap_finished(&mut handles, &mut commands, &mut failure);
             continue;
@@ -285,7 +326,7 @@ fn accept_sessions(
 
         let shared = Arc::clone(shared);
         handles.push(thread::spawn(move || {
-            serve_connection(stream, writer_stream, &shared, connection_id, queue)
+            serve_connection(stream, writer_stream, &shared, connection_id, queue, permit)
         }));
         reap_finished(&mut handles, &mut commands, &mut failure);
     }
@@ -326,6 +367,109 @@ fn accept_sessions(
     })
 }
 
+/// Concurrent unauthenticated connection budgets.
+///
+/// A slot is taken when a TCP connection is accepted and released as soon as
+/// that connection completes `hello`/`auth_join`/`resume` or ends. The cap is
+/// therefore on sockets that have not authenticated, not on total sessions.
+#[derive(Debug, Default)]
+struct PreAuthCaps {
+    total: usize,
+    by_ip: BTreeMap<IpAddr, usize>,
+}
+
+impl PreAuthCaps {
+    fn try_acquire(&mut self, ip: IpAddr) -> bool {
+        let count = self.by_ip.get(&ip).copied().unwrap_or(0);
+        if self.total >= PRE_AUTH_GLOBAL || count >= PRE_AUTH_PER_IP {
+            return false;
+        }
+        self.total = self.total.saturating_add(1);
+        *self.by_ip.entry(ip).or_insert(0) += 1;
+        true
+    }
+
+    fn release(&mut self, ip: IpAddr) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(count) = self.by_ip.get_mut(&ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.by_ip.remove(&ip);
+            }
+        }
+    }
+}
+
+/// One held pre-auth slot. Dropping the permit releases it; authentication
+/// releases it early without ending the session.
+struct PreAuthPermit {
+    caps: Arc<Mutex<PreAuthCaps>>,
+    ip: IpAddr,
+    accepted: Instant,
+    released: bool,
+}
+
+impl PreAuthPermit {
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Ok(mut caps) = self.caps.lock() {
+            caps.release(self.ip);
+        }
+    }
+
+    /// Absolute deadline while the connection is still unauthenticated.
+    fn deadline(&self) -> Option<Instant> {
+        if self.released {
+            None
+        } else {
+            Some(self.accepted + PRE_AUTH_DEADLINE)
+        }
+    }
+
+    /// Whether the connection has used its whole pre-auth window.
+    fn expired(&self) -> bool {
+        self.deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// A permit that is not attached to a listener budget, for tests that
+    /// drive [`serve_connection`] directly.
+    #[cfg(test)]
+    fn detached() -> Self {
+        Self {
+            caps: Arc::new(Mutex::new(PreAuthCaps::default())),
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            accepted: Instant::now(),
+            released: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn aged(seconds: u64) -> Self {
+        let mut permit = Self::detached();
+        permit.accepted = Instant::now() - Duration::from_secs(seconds);
+        permit
+    }
+}
+
+impl Drop for PreAuthPermit {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Fold IPv4-mapped IPv6 addresses back to IPv4 so one peer cannot double its
+/// budget by mixing address families.
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        other => other,
+    }
+}
+
 /// World, session registry, and save bookkeeping shared by every connection.
 struct SharedServer {
     world: Mutex<ServerWorld>,
@@ -339,6 +483,8 @@ struct SharedServer {
     /// Written by the TLS session thread and read once by the accept loop when
     /// it builds [`ListenReport`]; plaintext listeners never touch it.
     tls_handshake_failures: Mutex<u64>,
+    /// Unauthenticated connection budgets shared by every accept path.
+    pre_auth: Arc<Mutex<PreAuthCaps>>,
 }
 
 impl SharedServer {
@@ -361,6 +507,22 @@ impl SharedServer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *failures = failures.saturating_add(1);
         *failures
+    }
+
+    /// Take one pre-auth connection slot, or `None` when a budget is spent.
+    fn acquire_pre_auth(&self, ip: IpAddr) -> Option<PreAuthPermit> {
+        let ip = canonical_ip(ip);
+        let mut caps = self.pre_auth.lock().ok()?;
+        if !caps.try_acquire(ip) {
+            return None;
+        }
+        drop(caps);
+        Some(PreAuthPermit {
+            caps: Arc::clone(&self.pre_auth),
+            ip,
+            accepted: Instant::now(),
+            released: false,
+        })
     }
 
     /// Handshake failures recorded so far.
@@ -404,12 +566,14 @@ impl SharedServer {
                 // D-041: tokens expire against the real clock; tests inject a
                 // fixed `now_secs` through `enable_auth` and never reach here.
                 world.set_auth_now(clock_secs());
+                world.sweep_auth_tokens();
                 let tick_before = world.tick;
                 let (responses, decision) = world.apply_session_decided(connection_id, &command);
                 let step = Step {
                     responses,
                     closed: world.is_closed(),
                     advanced: world.tick > tick_before,
+                    authenticated: world.hello_accepted(),
                 };
                 hello = Some(world.hello_accepted());
                 let checksum_units = world.checksum_units();
@@ -420,6 +584,7 @@ impl SharedServer {
                 responses: vec![rejection.into_message()],
                 closed: false,
                 advanced: false,
+                authenticated: false,
             },
         };
 
@@ -545,6 +710,7 @@ impl SharedServer {
                 }],
                 closed: false,
                 advanced: false,
+                authenticated: false,
             });
         }
 
@@ -583,6 +749,7 @@ impl SharedServer {
             }],
             closed: false,
             advanced: false,
+            authenticated: false,
         })
     }
 
@@ -665,6 +832,7 @@ impl SharedServer {
             }],
             closed: false,
             advanced: false,
+            authenticated: false,
         })
     }
 
@@ -834,6 +1002,9 @@ struct Step {
     closed: bool,
     /// `true` when the command advanced the authoritative tick.
     advanced: bool,
+    /// `true` when this connection has completed `hello`/`auth_join`/`resume`.
+    /// The listener uses it to release the pre-auth connection slot.
+    authenticated: bool,
 }
 
 /// One response encoded to the exact bytes the transport writes.
@@ -906,12 +1077,40 @@ fn deliver(
 ///   silently; frames already accepted are written unless the peer is gone.
 /// - A chat push that cannot be queued for a recipient closes only that
 ///   recipient, never the sender.
+///
+/// A stream reader that shortens each read to the remaining pre-auth budget.
+///
+/// `read_frame` loops on every successful read, so a per-read socket timeout
+/// alone lets a one-byte-per-tick slowloris stay inside one frame forever.
+/// This wrapper checks the absolute deadline before every read and sets the
+/// socket timeout to the remaining time.
+struct DeadlineReader<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "pre-auth deadline expired",
+            ));
+        }
+        self.stream
+            .set_read_timeout(Some(remaining.min(SESSION_IO_TIMEOUT)))?;
+        self.stream.read(buffer)
+    }
+}
+
 fn serve_connection(
     mut reader: TcpStream,
     writer_stream: TcpStream,
     shared: &Arc<SharedServer>,
     connection_id: u64,
     queue: Arc<OutboundQueue>,
+    mut permit: PreAuthPermit,
 ) -> io::Result<u64> {
     let writer_queue = Arc::clone(&queue);
     let writer = thread::spawn(move || {
@@ -931,7 +1130,17 @@ fn serve_connection(
     let mut fatal: Option<io::Error> = None;
 
     loop {
-        let payload = match read_frame(&mut reader) {
+        if permit.expired() {
+            break;
+        }
+        let frame = match permit.deadline() {
+            Some(deadline) => read_frame(&mut DeadlineReader {
+                stream: &mut reader,
+                deadline,
+            }),
+            None => read_frame(&mut reader),
+        };
+        let payload = match frame {
             Ok(payload) => payload,
             // A clean EOF at the frame boundary: the client closed without
             // `disconnect`.
@@ -955,6 +1164,12 @@ fn serve_connection(
                 break;
             }
         };
+        if step.authenticated {
+            permit.release();
+            // DeadlineReader may have shortened the socket timeout; restore
+            // the normal authenticated-session budget.
+            let _ = reader.set_read_timeout(Some(SESSION_IO_TIMEOUT));
+        }
 
         if let Err(error) = deliver(shared, connection_id, &step, &queue) {
             outbound = match &error {
@@ -1303,6 +1518,7 @@ fn reject_step(code: &'static str, message: impl Into<String>) -> Step {
         }],
         closed: false,
         advanced: false,
+        authenticated: false,
     }
 }
 
@@ -1423,6 +1639,7 @@ where
         session_commands += 1;
 
         world.set_auth_now(clock_secs());
+        world.sweep_auth_tokens();
         let tick_before = world.tick;
         let responses = match decode_client_command(&payload) {
             Ok(command) => world.apply_all(&command),
@@ -1688,6 +1905,88 @@ mod tests {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    fn deadline_reader_stops_a_partial_frame() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let address = listener.local_addr().expect("address");
+        let mut client = TcpStream::connect(address).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+        client.write_all(&[0, 0]).expect("partial header");
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut reader = DeadlineReader {
+            stream: &mut server,
+            deadline,
+        };
+        let started = Instant::now();
+        let error = read_frame(&mut reader).expect_err("partial frame must time out");
+        assert!(
+            matches!(
+                error,
+                FrameError::Io(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    )
+            ),
+            "unexpected frame error: {error:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn pre_auth_permit_expires_and_release_is_idempotent() {
+        let permit = PreAuthPermit::aged(11);
+        assert!(permit.expired(), "a silent socket past the deadline is cut");
+        let mut released = PreAuthPermit::detached();
+        assert!(!released.expired());
+        released.release();
+        released.release();
+        assert!(!released.expired(), "an authenticated session is not cut");
+    }
+
+    #[test]
+    fn canonical_ip_folds_ipv4_mapped_ipv6() {
+        let mapped = "::ffff:127.0.0.1".parse().expect("mapped address");
+        assert_eq!(
+            canonical_ip(mapped),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
+        );
+        let native = "2001:db8::1".parse().expect("native address");
+        assert_eq!(canonical_ip(native), native);
+    }
+
+    #[test]
+    fn pre_auth_caps_enforce_per_ip_and_global_limits() {
+        let mut caps = PreAuthCaps::default();
+        let peer = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        for _ in 0..PRE_AUTH_PER_IP {
+            assert!(caps.try_acquire(peer));
+        }
+        assert!(!caps.try_acquire(peer), "per-IP cap");
+        caps.release(peer);
+        assert_eq!(caps.total, PRE_AUTH_PER_IP - 1, "release drops the total");
+        assert!(caps.try_acquire(peer), "a released slot is reusable");
+        assert_eq!(caps.total, PRE_AUTH_PER_IP, "reacquire restores the total");
+
+        let mut caps = PreAuthCaps::default();
+        for index in 0..PRE_AUTH_GLOBAL / PRE_AUTH_PER_IP {
+            let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, u8::try_from(index).expect("octet")));
+            for _ in 0..PRE_AUTH_PER_IP {
+                assert!(caps.try_acquire(ip));
+            }
+        }
+        assert!(
+            !caps.try_acquire(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 0))),
+            "global cap"
+        );
+        caps.release(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)));
+        assert_eq!(caps.total, PRE_AUTH_GLOBAL - 1, "global release");
+        assert!(
+            caps.try_acquire(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 0))),
+            "a global slot released by one IP is reusable by another"
+        );
+    }
+
     fn temp_dir() -> PathBuf {
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path =
@@ -1747,6 +2046,7 @@ mod tests {
             },
             boundaries: Mutex::new(BoundaryRing::new(0)),
             tls_handshake_failures: Mutex::new(0),
+            pre_auth: Arc::new(Mutex::new(PreAuthCaps::default())),
         };
 
         let report = save_on_shutdown(&shared, "shutdown").expect("shutdown save");

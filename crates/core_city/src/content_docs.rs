@@ -58,6 +58,8 @@
 //! | Recipe seconds | `1..=86_400` |
 //! | Building footprint | `1..=128` per axis |
 //! | Building stories | `1..=64` |
+//! | Localization key | Non-blank, at most 96 bytes |
+//! | Tech cost | `0..=100_000_000` |
 //!
 //! | Code | Meaning |
 //! |---|---|
@@ -935,14 +937,14 @@ impl ContentDocuments {
     /// Check every cross-document reference inside this document set.
     ///
     /// Recipes and buildings may only name materials this set defines;
-    /// buildings may only name rooms this set defines; tech nodes may only
-    /// unlock buildings and require tech nodes this set defines. Bundled base
-    /// content is not part of the check.
+    /// props and buildings may only name rooms this set defines; tech nodes may
+    /// only unlock buildings and require tech nodes this set defines. Bundled
+    /// base content is not part of the check.
     ///
-    /// The first error is deterministic: recipes, then buildings, then tech;
-    /// entries in ID order; fields in struct order (`inputs`, `outputs`;
-    /// `rooms`, `materials`; `requires`, `unlocks`), and referenced IDs in
-    /// listed order.
+    /// The first error is deterministic: recipes, then props, then buildings,
+    /// then tech; entries in ID order; fields in struct order (`inputs`,
+    /// `outputs`; `allowed_rooms`; `rooms`, `materials`; `requires`,
+    /// `unlocks`), and referenced IDs in listed order.
     ///
     /// # Errors
     ///
@@ -970,6 +972,18 @@ impl ContentDocuments {
                 &recipe.outputs,
                 &materials,
             )?;
+        }
+
+        for prop in sorted_by_id(&self.props.props) {
+            for room in &prop.allowed_rooms {
+                if !rooms.contains(room.as_str()) {
+                    return Err(DocumentError::UnknownRoom {
+                        document: PROPS_FILE_NAME,
+                        entry: prop.id.clone(),
+                        id: room.clone(),
+                    });
+                }
+            }
         }
 
         for building in sorted_by_id(&self.buildings.buildings) {
@@ -1032,6 +1046,12 @@ trait HasId {
 }
 
 impl HasId for RecipeDef {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+impl HasId for PropDef {
     fn id(&self) -> &str {
         &self.id
     }
@@ -1867,6 +1887,40 @@ mod tests {
                 .code(),
             "docs.unknown_tech"
         );
+    }
+
+    #[test]
+    fn prop_allowed_rooms_are_validated() {
+        let props = props_document(vec![
+            prop("test:zeta_bed", "test:missing_room"),
+            prop("test:alpha_bed", "test:other_missing_room"),
+        ]);
+        let docs = ContentDocuments::from_json_strs(
+            BASE_MATERIALS,
+            &props.to_string(),
+            BASE_ROOMS,
+            &empty_doc("recipes"),
+            &empty_doc("buildings"),
+            &empty_doc("tech"),
+        )
+        .expect("docs");
+
+        let error = docs
+            .validate_references()
+            .expect_err("missing allowed room");
+        assert_eq!(error.code(), "docs.unknown_room");
+        match error {
+            DocumentError::UnknownRoom {
+                document,
+                entry,
+                id,
+            } => {
+                assert_eq!(document, PROPS_FILE_NAME);
+                assert_eq!(entry, "test:alpha_bed");
+                assert_eq!(id, "test:other_missing_room");
+            }
+            other => panic!("expected unknown room, got {other}"),
+        }
     }
 
     #[test]

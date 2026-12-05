@@ -94,6 +94,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::bounded_read::{read_capped, BoundedRead};
 use crate::manifest::{is_semver_like, is_valid_mod_id, MOD_FORMAT_VERSION};
 
 /// Manifest file name inside every resource-pack directory.
@@ -101,6 +102,13 @@ pub const RESOURCE_PACK_MANIFEST_FILE: &str = "resource_pack.json";
 
 /// Maximum override entries accepted in one manifest.
 pub const MAX_RESOURCE_OVERRIDES: usize = 2_048;
+
+/// Maximum bytes accepted for one `resource_pack.json` manifest.
+///
+/// The manifest is read through a size-capped reader, so a broken or hostile
+/// pack cannot force an unbounded allocation before parsing. The limit is
+/// generous for [`MAX_RESOURCE_OVERRIDES`] entries.
+pub const MAX_RESOURCE_PACK_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// One validated resource pack and its resolved presentation overrides.
 ///
@@ -310,6 +318,15 @@ pub enum ResourcePackError {
         /// Pack directory.
         path: PathBuf,
     },
+    /// A manifest exceeds [`MAX_RESOURCE_PACK_MANIFEST_BYTES`].
+    ManifestTooLarge {
+        /// Manifest path.
+        path: PathBuf,
+        /// Bytes observed, capped at the limit plus one.
+        bytes: u64,
+        /// Maximum accepted size.
+        limit: u64,
+    },
     /// A manifest is malformed or fails validation.
     InvalidManifest {
         /// Pack directory the manifest belongs to.
@@ -352,6 +369,7 @@ impl ResourcePackError {
             Self::Io { .. } | Self::NotADirectory { .. } => "resource.io",
             Self::DirectoryMissing { .. } => "resource.directory_missing",
             Self::ManifestMissing { .. } => "resource.manifest_missing",
+            Self::ManifestTooLarge { .. } => "resource.manifest_too_large",
             Self::InvalidManifest { .. } => "resource.invalid_manifest",
             Self::DuplicateId { .. } => "resource.duplicate_id",
             Self::AssetMissing { .. } => "resource.asset_missing",
@@ -367,6 +385,7 @@ impl ResourcePackError {
             | Self::DirectoryMissing { path }
             | Self::NotADirectory { path }
             | Self::ManifestMissing { path }
+            | Self::ManifestTooLarge { path, .. }
             | Self::InvalidManifest { path, .. }
             | Self::AssetMissing { path, .. }
             | Self::AssetUnsafe { path, .. } => Some(path),
@@ -396,6 +415,11 @@ impl fmt::Display for ResourcePackError {
             Self::ManifestMissing { path } => write!(
                 formatter,
                 "no {RESOURCE_PACK_MANIFEST_FILE} in {}",
+                path.display()
+            ),
+            Self::ManifestTooLarge { path, bytes, limit } => write!(
+                formatter,
+                "resource pack manifest {} is {bytes} bytes; the limit is {limit}",
                 path.display()
             ),
             Self::InvalidManifest { path, reason } => write!(
@@ -503,10 +527,22 @@ fn load_pack(dir: &Path) -> Result<ResourcePack, ResourcePackError> {
         });
     }
 
-    let bytes = fs::read(&manifest_path).map_err(|source| ResourcePackError::Io {
-        path: manifest_path.clone(),
-        source,
-    })?;
+    let bytes =
+        match read_capped(&manifest_path, MAX_RESOURCE_PACK_MANIFEST_BYTES).map_err(|source| {
+            ResourcePackError::Io {
+                path: manifest_path.clone(),
+                source,
+            }
+        })? {
+            BoundedRead::Within(bytes) => bytes,
+            BoundedRead::TooLarge { bytes } => {
+                return Err(ResourcePackError::ManifestTooLarge {
+                    path: manifest_path,
+                    bytes,
+                    limit: MAX_RESOURCE_PACK_MANIFEST_BYTES,
+                });
+            }
+        };
     let json = String::from_utf8(bytes).map_err(|_| ResourcePackError::InvalidManifest {
         path: dir.to_path_buf(),
         reason: format!("{RESOURCE_PACK_MANIFEST_FILE} is not UTF-8"),
@@ -1050,6 +1086,29 @@ mod tests {
         fs::write(&file, "x").expect("file");
         let error = discover_resource_packs(&file).expect_err("not a directory");
         assert_eq!(error.code(), "resource.io");
+    }
+
+    #[test]
+    fn oversized_manifest_is_rejected_without_buffering() {
+        let dir = TestDir::new("oversized-manifest");
+        let pack_dir = dir.pack_dir("copper");
+        let manifest_path = pack_dir.join(RESOURCE_PACK_MANIFEST_FILE);
+        let file = fs::File::create(&manifest_path).expect("manifest");
+        file.set_len(MAX_RESOURCE_PACK_MANIFEST_BYTES + 1)
+            .expect("sparse manifest");
+        drop(file);
+
+        let error = discover_resource_packs(dir.path()).expect_err("oversized manifest");
+        assert_eq!(error.code(), "resource.manifest_too_large");
+        assert!(error.to_string().contains("resource_pack.json"));
+        match error {
+            ResourcePackError::ManifestTooLarge { path, bytes, limit } => {
+                assert_eq!(path, manifest_path);
+                assert_eq!(bytes, MAX_RESOURCE_PACK_MANIFEST_BYTES + 1);
+                assert_eq!(limit, MAX_RESOURCE_PACK_MANIFEST_BYTES);
+            }
+            other => panic!("expected manifest too large, got {other}"),
+        }
     }
 
     #[test]

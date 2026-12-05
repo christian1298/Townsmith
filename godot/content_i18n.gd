@@ -5,8 +5,9 @@ extends RefCounted
 ## The HUD, dashboard, and tutorial currently render raw IDs or
 ## `kind.capitalize()` labels. This table gives the next UI slice a single
 ## place to resolve a stable content ID to an English or German display name
-## without touching scene code. It is deliberately data-only: nothing reads
-## it from `world_placement.gd` yet.
+## without touching scene code. It is deliberately data-only.
+## `world_placement.gd` preloads it and resolves placement and service labels
+## through `display()`.
 ##
 ## Key layout:
 ## - `base.content.starter.<slug>` where `<slug>` is the starter ID without
