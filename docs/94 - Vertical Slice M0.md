@@ -118,7 +118,7 @@ under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
 line on stdout:
 
 ```text
-M0_SMOKE status=ok smokes=5 log=<dir>
+M0_SMOKE status=ok smokes=6 log=<dir>
 ```
 
 It fails fast on the first non-zero step and prints
@@ -157,3 +157,12 @@ A fresh **New City** session now starts with a curated kit and a visible site:
 - `scripts/smoke_campaign_starter.sh` prints `CAMPAIGN_STARTER status=ok curated=3 first=base:workshop marker=1`; existing world, panel, menu, and resume smokes keep their pins.
 
 Resume and `--scene-smoke` never enable the campaign kit or marker.
+
+## 12. Pause menu (2026-12-05)
+
+Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-engine pause overlay. It pauses the tree, owns the keyboard/gamepad until Resume or Main Menu, and offers Resume, Save Now, Main Menu, and Quit.
+
+- `Save Now` calls the world's existing save path and reports success/failure in the overlay.
+- Main Menu unpauses before changing scenes; Quit uses the same exit path as the window close.
+- The overlay is a modal focus surface with localized names/descriptions (EN/DE) and a bounded screen-reader status.
+- `scripts/smoke_pause_menu.sh` runs headless and pins `PAUSE_MENU status=ok checks=13` plus `PAUSE_MENU_SMOKE status=ok`; it is the sixth smoke in `scripts/smoke_m0.sh`.
