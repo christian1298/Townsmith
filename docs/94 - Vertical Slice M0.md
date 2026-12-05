@@ -290,3 +290,11 @@ The M0 campaign now uses three numbered save slots instead of one file.
 - `scripts/smoke_save_slots.sh` wraps it; `scripts/smoke_m0.sh` now runs eleven smokes (`M0_SMOKE ... smokes=11`).
 
 A slot picker (choose/copy/delete) and an in-game slot switch remain follow-ups.
+
+## 26. Visible progress badge (2026-12-05)
+
+The objective panel now shows a visible `completed/total` badge under the title (`0/5` … `5/5`), using the same tutorial summary as the screen-reader description. The bridge exposes no per-step count, so the badge is session progress only; the row hint still teaches the current control.
+
+`CAMPAIGN_PANEL_PROGRESS status=ok checks=3` covers `0/5`, `2/5`, and `5/5`; `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_HINT checks=5`, and `CAMPAIGN_PANEL_A11Y checks=5` are unchanged.
+
+The world-side "press I/U/K" toast and automatic cottage selection for the house step were scoped out of this slice; they need the placement-selection hook and are tracked as the next guided-flow task.
