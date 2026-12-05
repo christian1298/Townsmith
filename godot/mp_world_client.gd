@@ -708,6 +708,8 @@ func _ready() -> void:
 
 	if _chat_enabled and not _prepare_chat():
 		return
+	if _smoke and _chat_enabled:
+		_assert_chat_reject_feedback()
 
 	var port_text := _arg(args, "--port", str(DEFAULT_PORT))
 	if not port_text.is_valid_int():
@@ -2380,10 +2382,42 @@ func _on_chat_log(message: Dictionary) -> void:
 ## Forward a panel-issued command while the chat exchange is live. Script and
 ## interactive sends share the same socket path.
 func _on_chat_command(command: Dictionary) -> void:
-	if not _chat_enabled or _phase != Phase.CHAT_ACTIVE:
+	if not _chat_enabled:
+		return
+	if _phase != Phase.CHAT_ACTIVE:
+		_chat_reject_local("chat.not_ready", "Chat is not connected yet.")
 		return
 	if _send(command) and str(command.get("type", "")) == "chat":
 		_set_chat_unread(0)
+
+
+## A command the client drops locally never reaches the server, so the player
+## gets an explicit panel error and HUD status instead of a vanished line.
+func _chat_reject_local(code: String, message: String) -> void:
+	print("MP_CHAT_COMMAND ok=0 code=%s phase=%s" % [code, _phase_name()])
+	if _chat_panel != null:
+		_chat_panel.set_error(code, message)
+		_chat_panel.set_status("Chat message not sent.")
+	_set_status("Chat message not sent: %s" % message)
+
+
+## GD-05 smoke guard: a command submitted before CHAT_ACTIVE must leave the
+## `chat.not_ready` error line and never reach the wire.
+func _assert_chat_reject_feedback() -> void:
+	if _chat_panel == null or _phase == Phase.CHAT_ACTIVE:
+		return
+	_chat_panel.clear_error()
+	_on_chat_command({"type": "chat", "text": "smoke"})
+	var snapshot: Dictionary = _chat_panel.snapshot()
+	var code := str(snapshot.get("error_code", ""))
+	var ok := code == "chat.not_ready"
+	print("MP_CHAT_REJECT code=%s status=%s" % [code, "ok" if ok else "failed"])
+	# Leave the panel clean: the assertion must not preload a stale error line
+	# into the scripted transcript exchange.
+	_chat_panel.clear_error()
+	_chat_panel.set_status("")
+	if not ok:
+		_fail("chat_reject_feedback")
 
 ## Deterministic 16-hex digest over the panel's ascending transcript lines
 ## (`#seq player: text`), which encode exactly seq/player/text.

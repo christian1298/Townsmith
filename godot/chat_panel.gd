@@ -114,6 +114,7 @@ const ERROR_KEYS := {
 	"chat.too_long": "base.ui.chat.error.too_long",
 	"chat.invalid": "base.ui.chat.error.invalid",
 	"chat.identity": "base.ui.chat.error.identity",
+	"chat.not_ready": "base.ui.chat.error.not_ready",
 }
 
 var player_id := 0
