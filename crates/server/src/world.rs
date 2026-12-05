@@ -2378,7 +2378,6 @@ impl ServerWorld {
             );
         }
 
-        self.tick_vote();
         match command {
             ClientCommand::AuthJoin {
                 account,
