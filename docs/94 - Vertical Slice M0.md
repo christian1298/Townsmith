@@ -209,10 +209,18 @@ Merged: M0 plan and status (#682/#688/#694), resume/autosave (#684), derived fiv
 
 Final gate: `TMPDIR=/var/tmp ./scripts/check.sh` exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries, on master `934de36`.
 
-Still open: recorded human playtest (M0.6), balance from that evidence, founding camera fly-in, free-play guidance, playtest-capture friction fields, a campaign-scene performance capture, and a hardcoded-string/EN-DE review.
+Still open: recorded human playtest (M0.6), balance from that evidence, playtest-capture friction fields (now captured), a campaign-scene performance capture (evidence probe added), and a hardcoded-string/EN-DE review.
 
 ## 19. Playtest evidence (2026-12-05)
 
 The M0 capture profile now records per-stage friction (`smooth`/`ok`/`stuck`), a bounded note, time to the first placement, and completion time. The report shape is in [[66 - Playtest Kit]] §Export schema; the smoke pins the fields and two-run determinism.
 
 `scripts/smoke_campaign_perf.sh` provides an evidence-only headless frame-time sample (`CAMPAIGN_PERF frames=240 avg_ms=... p95_ms=... status=ok checks=N`). It is deliberately not part of `smoke_m0.sh` or CI: headless timing is not a render gate and must not be compared across machines.
+
+Still open: recorded human playtest (M0.6), balance from that evidence, playtest-capture friction fields, a campaign-scene performance capture, and a hardcoded-string/EN-DE review.
+
+## 18. Opening and free play (2026-12-05)
+
+- A fresh New City launch gets a one-shot ~2.5 s eased camera move from a wider/higher pose to the normal editor pose. It never runs on resume/load, headless, or the scene smokes; the first movement key or wheel press cancels it and leaves the current pose under player control.
+- After the tutorial completes, the objective panel gains a persistent free-play hint ("place roads, homes, and workplaces; F1 opens the dashboard"), hidden while a modal or the pause overlay is open. It does not duplicate the settlement-founded toast.
+- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is the eighth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=8`).
