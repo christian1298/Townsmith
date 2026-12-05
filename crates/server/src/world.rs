@@ -2517,6 +2517,15 @@ impl ServerWorld {
                 if let (Some(auth), Some(family)) = (self.auth.as_mut(), self.auth_family) {
                     auth.tokens_mut().revoke_family(family);
                 }
+                // An explicit logout ends the session without a resume
+                // window, so the identity's locks would otherwise leak until
+                // expiry. Release them under the same last-session policy the
+                // disconnect path uses, before the identity is cleared.
+                if let Some(player_id) = self.player_id {
+                    let another_session =
+                        self.other_session_for_player(player_id, self.active_connection);
+                    self.release_locks_on_session_end(player_id, another_session);
+                }
                 if let Some(player) = self.player.take() {
                     self.online.remove(&player);
                 }
@@ -12417,4 +12426,36 @@ mod tests {
             assert!(matches!(
                 world
                     .apply_session(
-         
+                        conn,
+                        &ClientCommand::AuthJoin {
+                            account: "alice".to_string(),
+                            credential: "password123".to_string(),
+                        },
+                    )
+                    .as_slice(),
+                [ServerMessage::AuthJoined { .. }]
+            ));
+            assert!(matches!(
+                world.apply_session(conn, &lock_command(&hash)).as_slice(),
+                [ServerMessage::BlueprintLockResult { .. }]
+            ));
+            assert_eq!(world.blueprint_locks.len(), 1);
+
+            assert!(matches!(
+                world.apply_session(conn, &ClientCommand::Logout).as_slice(),
+                [ServerMessage::Goodbye]
+            ));
+            assert_eq!(
+                world.blueprint_locks.len(),
+                usize::from(retain),
+                "retain={retain}"
+            );
+            assert!(!world.hello);
+            assert_eq!(world.player_id, None);
+            assert!(
+                world.resume_window.is_none(),
+                "logout opens no resume window"
+            );
+        }
+    }
+}
