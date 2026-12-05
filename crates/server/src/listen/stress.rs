@@ -40,8 +40,8 @@ use std::time::Duration;
 use super::outbound::{OutboundError, OutboundQueue};
 use super::rollback::BoundaryRing;
 use super::{
-    run_listen, serve_connection, ListenConfig, ListenReport, SaveState, SessionRegistry,
-    SharedServer,
+    run_listen, serve_connection, ListenConfig, ListenReport, PreAuthCaps, PreAuthPermit,
+    SaveState, SessionRegistry, SharedServer,
 };
 use crate::protocol::{
     configure_stream, frame_to_io, read_json_frame, write_json_frame, ChatEntry, ClientCommand,
@@ -431,7 +431,14 @@ fn a_closed_queue_rejects_pushes_and_stops_the_reader() {
         let session_queue = Arc::clone(&queue);
         let session_shared = Arc::clone(&shared);
         let handle = thread::spawn(move || {
-            serve_connection(reader, writer, &session_shared, connection, session_queue)
+            serve_connection(
+                reader,
+                writer,
+                &session_shared,
+                connection,
+                session_queue,
+                PreAuthPermit::detached(),
+            )
         });
 
         assert!(matches!(
@@ -467,7 +474,14 @@ fn a_closed_queue_rejects_pushes_and_stops_the_reader() {
         let session_queue = Arc::clone(&queue);
         let session_shared = Arc::clone(&shared);
         let handle = thread::spawn(move || {
-            serve_connection(reader, writer, &session_shared, connection, session_queue)
+            serve_connection(
+                reader,
+                writer,
+                &session_shared,
+                connection,
+                session_queue,
+                PreAuthPermit::detached(),
+            )
         });
 
         assert!(matches!(
@@ -1125,5 +1139,6 @@ fn test_shared() -> SharedServer {
         config: ListenConfig::default(),
         boundaries: Mutex::new(BoundaryRing::new(0)),
         tls_handshake_failures: Mutex::new(0),
+        pre_auth: Arc::new(Mutex::new(PreAuthCaps::default())),
     }
 }

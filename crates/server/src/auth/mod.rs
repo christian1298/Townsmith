@@ -45,6 +45,7 @@ pub mod accounts;
 pub mod bans;
 pub mod token;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -52,6 +53,27 @@ use std::path::Path;
 use accounts::{AccountId, AccountRecord, AccountStore};
 use bans::BanList;
 use token::{IssuedToken, ServerId, SessionToken, SessionTokens};
+
+/// Failed-credential attempts before a cooldown starts.
+const FAILURE_THRESHOLD: u32 = 5;
+/// Window in which failures count toward one cooldown.
+const FAILURE_WINDOW_SECS: u64 = 60;
+/// First cooldown; doubles per further failure.
+const BACKOFF_BASE_SECS: u64 = 30;
+/// Hard cooldown ceiling.
+const BACKOFF_MAX_SECS: u64 = 15 * 60;
+/// Bound on per-account failure records. Keeps a stream of distinct account
+/// names from growing process memory without bound.
+const FAILURE_TRACKER_CAPACITY: usize = 4_096;
+
+/// One account's recent failed-credential state.
+#[derive(Debug, Clone, Copy)]
+struct FailureState {
+    window_start: u64,
+    last_failure: u64,
+    count: u32,
+    blocked_until: u64,
+}
 
 /// Process-only authentication state attached to one [`crate::world::ServerWorld`].
 ///
@@ -75,6 +97,9 @@ pub struct AuthState {
     /// Injected server clock, seconds since the Unix epoch. The listener
     /// refreshes it once per decoded frame; tests set it directly.
     now_secs: u64,
+    /// Per-account failed-login backoff. Bounded by
+    /// [`FAILURE_TRACKER_CAPACITY`] and pruned as entries expire.
+    failures: BTreeMap<AccountId, FailureState>,
 }
 
 impl AuthState {
@@ -89,6 +114,7 @@ impl AuthState {
             tokens: SessionTokens::new(server_id),
             bans: None,
             now_secs,
+            failures: BTreeMap::new(),
         }
     }
 
@@ -173,27 +199,103 @@ impl AuthState {
     ///
     /// An unknown account and a wrong password return the same
     /// [`codes::AUTH_INVALID`] error after equivalent Argon2id work. The
-    /// caller must never branch on which one failed.
-    pub fn verify(&self, account: &str, credential: &str) -> Result<AccountRecord, AuthError> {
-        let record = match self.account_id_for(account) {
-            Some(account_id) => self.accounts.verify(&account_id, credential).cloned()?,
-            None => {
-                // Spend the same verification work as a real account so the
-                // unknown-account path is not a timing oracle.
-                let _ = self.accounts.verify(&dummy_account_id(), credential);
-                return Err(AuthError::invalid("invalid account or password"));
+    /// caller must never branch on which one failed. Known accounts accumulate
+    /// a bounded failed-attempt cooldown; a valid password during that
+    /// cooldown is rejected with [`codes::AUTH_RATE_LIMITED`] before any hash
+    /// work.
+    pub fn verify(&mut self, account: &str, credential: &str) -> Result<AccountRecord, AuthError> {
+        let now = self.now_secs;
+        let Some(account_id) = self.account_id_for(account) else {
+            // Spend the same verification work as a real account so the
+            // unknown-account path is not a timing oracle. Unknown names are
+            // not tracked: doing so would let an attacker distinguish them by
+            // the rate-limit code and would need its own unbounded key space.
+            let _ = self.accounts.verify(&dummy_account_id(), credential);
+            return Err(AuthError::invalid("invalid account or password"));
+        };
+        if self
+            .failures
+            .get(&account_id)
+            .is_some_and(|state| state.blocked_until > now)
+        {
+            return Err(AuthError::rate_limited());
+        }
+
+        let result = match self.accounts.verify(&account_id, credential).cloned() {
+            Ok(record) => {
+                self.failures.remove(&account_id);
+                // Check the ban only after the password verified, so a banned
+                // account is not distinguishable from an unknown one without
+                // the credential.
+                if self
+                    .bans
+                    .as_ref()
+                    .is_some_and(|bans| bans.contains(&record.account_id))
+                {
+                    Err(AuthError::banned())
+                } else {
+                    Ok(record)
+                }
+            }
+            Err(error) => {
+                self.record_failure(&account_id);
+                Err(error)
             }
         };
-        // Check the ban only after the password verified, so a banned account
-        // is not distinguishable from an unknown one without the credential.
-        if self
-            .bans
-            .as_ref()
-            .is_some_and(|bans| bans.contains(&record.account_id))
-        {
-            return Err(AuthError::banned());
+        self.prune_failures(now);
+        result
+    }
+
+    /// Record one failed credential attempt and arm the cooldown.
+    fn record_failure(&mut self, account_id: &AccountId) {
+        let now = self.now_secs;
+        let state = self
+            .failures
+            .entry(account_id.clone())
+            .or_insert(FailureState {
+                window_start: now,
+                last_failure: now,
+                count: 0,
+                blocked_until: 0,
+            });
+        if state.count < FAILURE_THRESHOLD {
+            if now.saturating_sub(state.window_start) > FAILURE_WINDOW_SECS {
+                state.window_start = now;
+                state.count = 0;
+            }
+        } else if now.saturating_sub(state.last_failure) >= BACKOFF_MAX_SECS {
+            // A full ceiling-length idle period earns a fresh burst.
+            state.window_start = now;
+            state.count = 0;
         }
-        Ok(record)
+        state.count = state.count.saturating_add(1);
+        state.last_failure = now;
+        if state.count >= FAILURE_THRESHOLD {
+            let exponent = (state.count - FAILURE_THRESHOLD).min(5);
+            let cooldown = BACKOFF_BASE_SECS
+                .saturating_mul(1_u64 << exponent)
+                .min(BACKOFF_MAX_SECS);
+            state.blocked_until = now.saturating_add(cooldown);
+        }
+    }
+
+    /// Drop expired failure records and enforce the tracker bound.
+    fn prune_failures(&mut self, now: u64) {
+        self.failures.retain(|_, state| {
+            state.blocked_until > now
+                || now.saturating_sub(state.window_start) <= FAILURE_WINDOW_SECS
+        });
+        while self.failures.len() > FAILURE_TRACKER_CAPACITY {
+            let Some(oldest) = self
+                .failures
+                .iter()
+                .min_by_key(|(_, state)| state.window_start)
+                .map(|(account_id, _)| account_id.clone())
+            else {
+                break;
+            };
+            self.failures.remove(&oldest);
+        }
     }
 
     /// The operator record for an authenticated account, if it still exists.
@@ -375,6 +477,16 @@ impl AuthError {
         Self::new(codes::AUTH_BANNED, "this account is banned by the operator")
     }
 
+    /// A per-IP or per-account handshake budget is exhausted
+    /// (`auth.rate_limited`).
+    #[must_use]
+    pub fn rate_limited() -> Self {
+        Self::new(
+            codes::AUTH_RATE_LIMITED,
+            "too many failed authentication attempts; wait before trying again",
+        )
+    }
+
     /// The token expiry failure (`auth.expired`).
     #[must_use]
     pub fn expired() -> Self {
@@ -462,5 +574,90 @@ mod tests {
             codes::AUTH_EXPIRED,
             "expiry keeps its own code"
         );
+    }
+
+    fn backoff_auth(now: u64) -> super::AuthState {
+        use super::accounts::{AccountRecord, AccountRole, AccountStore};
+        use super::token::ServerId;
+
+        let mut store = AccountStore::parse(r#"{"format_version":1,"accounts":[]}"#)
+            .expect("empty account store");
+        store
+            .insert(
+                AccountRecord::provision_with_role("alice", "password123", AccountRole::Mayor, now)
+                    .expect("provision account"),
+            )
+            .expect("insert account");
+        super::AuthState::new(
+            store,
+            ServerId::parse("test-server").expect("server id"),
+            now,
+        )
+    }
+
+    fn wrong_password(auth: &mut super::AuthState) -> &'static str {
+        auth.verify("alice", "wrong password")
+            .expect_err("wrong password")
+            .code()
+    }
+
+    #[test]
+    fn five_failures_start_and_expire_a_cooldown() {
+        let mut auth = backoff_auth(1_000);
+        for _ in 0..super::FAILURE_THRESHOLD {
+            assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        }
+        assert_eq!(
+            auth.verify("alice", "password123")
+                .expect_err("cooldown blocks even a valid password")
+                .code(),
+            codes::AUTH_RATE_LIMITED
+        );
+        auth.set_now_secs(1_029);
+        assert_eq!(
+            auth.verify("alice", "password123")
+                .expect_err("still cooling down")
+                .code(),
+            codes::AUTH_RATE_LIMITED
+        );
+        auth.set_now_secs(1_030);
+        auth.verify("alice", "password123")
+            .expect("cooldown expired and a valid password clears it");
+    }
+
+    #[test]
+    fn further_failures_escalate_the_cooldown() {
+        let mut auth = backoff_auth(1_000);
+        for _ in 0..super::FAILURE_THRESHOLD {
+            assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        }
+        // The first cooldown is 30 s. The next failure starts a 60 s one.
+        auth.set_now_secs(1_030);
+        assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        auth.set_now_secs(1_089);
+        assert_eq!(
+            auth.verify("alice", "password123")
+                .expect_err("escalated cooldown still active")
+                .code(),
+            codes::AUTH_RATE_LIMITED
+        );
+        auth.set_now_secs(1_090);
+        auth.verify("alice", "password123")
+            .expect("second cooldown expired");
+    }
+
+    #[test]
+    fn a_success_clears_the_failure_burst() {
+        let mut auth = backoff_auth(1_000);
+        for _ in 0..(super::FAILURE_THRESHOLD - 1) {
+            assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        }
+        auth.verify("alice", "password123")
+            .expect("valid password before threshold");
+        for _ in 0..(super::FAILURE_THRESHOLD - 1) {
+            assert_eq!(wrong_password(&mut auth), codes::AUTH_INVALID);
+        }
+        auth.verify("alice", "password123")
+            .expect("the success reset the burst, so this is not blocked");
     }
 }

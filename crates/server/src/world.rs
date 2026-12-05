@@ -1671,10 +1671,10 @@ impl ServerWorld {
     /// window is still open, can resume the same player. An expired parked
     /// window does not keep them.
     ///
-    /// The online roster is scoped the same way: the display name is removed
-    /// only when no other live session for the identity remains, so closing
-    /// one of two sessions for the same player does not orphan the survivor's
-    /// roster entry or shrink the vote denominator underneath it.
+    /// The online roster is keyed by the exact display name, not the stable
+    /// identity. Each ending session removes only its own name; a case/trim
+    /// alias for the same player keeps its own entry. Exact duplicate names
+    /// are rejected by the handshake guards.
     fn remember_disconnect(&mut self) {
         if let Some(player_id) = self.player_id {
             let another_session =
@@ -2465,7 +2465,7 @@ impl ServerWorld {
                         "this session is already authenticated",
                     );
                 }
-                let Some(auth) = self.auth.as_ref() else {
+                let Some(auth) = self.auth.as_mut() else {
                     return reject_with(
                         crate::auth::codes::AUTH_REQUIRED,
                         "this server has no account store",
@@ -12675,19 +12675,25 @@ mod tests {
             [ServerMessage::TimeVoteStatus { .. }]
         ));
 
-        // The duplicate guard makes a second live session for one identity
-        // unreachable through hello, so seed the parked state the shared world
-        // model supports and must keep correct.
+        // A second live session for one display name is rejected by the
+        // handshake guard. The surviving live session can only differ by a
+        // case/trim alias, so seed that alias and its roster entry.
         let mut parked =
             SessionState::new("parked-alice".to_string(), ClientRole::Mayor, world.tick);
         parked.hello = true;
+        parked.player = Some("Alice".to_string());
         parked.player_id = Some(alice_id);
         world.sessions.insert(99, parked);
+        world.online.insert("Alice".to_string());
 
         world.close_connection(alice);
         assert!(
-            world.online.contains("alice"),
-            "the surviving live session keeps its roster entry"
+            !world.online.contains("alice"),
+            "the departing exact name is removed"
+        );
+        assert!(
+            world.online.contains("Alice"),
+            "the surviving live session keeps its own roster entry"
         );
         assert_eq!(world.online.len(), 2);
 

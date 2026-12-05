@@ -34,7 +34,7 @@ use std::io;
 use std::io::Read;
 #[cfg(test)]
 use std::io::Write;
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -68,6 +68,11 @@ pub use rollback_smoke::{run_rollback_smoke, RollbackSmokeReport};
 use rollback::{BoundaryRing, RollbackBoundary};
 
 use outbound::{drain, OutboundError, OutboundQueue};
+
+/// Concurrent unauthenticated connections allowed from one peer IP.
+const PRE_AUTH_PER_IP: usize = 16;
+/// Concurrent unauthenticated connections allowed across the process.
+const PRE_AUTH_GLOBAL: usize = 256;
 
 /// Options for one listen run.
 #[derive(Debug, Clone, Default)]
@@ -170,6 +175,7 @@ pub fn run_listen(
         config,
         boundaries: Mutex::new(boundaries),
         tls_handshake_failures: Mutex::new(0),
+        pre_auth: Arc::new(Mutex::new(PreAuthCaps::default())),
     });
 
     if shared.config.shutdown_save {
@@ -192,6 +198,24 @@ pub fn run_listen(
     }
 }
 
+/// Refuse a connection before it receives a world connection id.
+///
+/// A plaintext peer gets one protocol rejection so a client can report the
+/// cause; a TLS peer is closed without a handshake, because sending plaintext
+/// JSON into a TLS socket would be a protocol error. Either way the pre-auth
+/// slot is released when the local permit drops.
+fn reject_pre_auth(mut stream: TcpStream, tls: bool) {
+    if !tls {
+        let _ = configure_stream(&stream);
+        let rejection = ServerMessage::Reject {
+            code: crate::auth::codes::AUTH_RATE_LIMITED.to_string(),
+            message: "too many unauthenticated connections; retry later".to_string(),
+        };
+        let _ = write_json_frame(&mut stream, &rejection);
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+}
+
 /// Accept concurrent sessions until `max_sessions` is reached.
 ///
 /// Split from [`run_listen`] so every early `?` still runs the one journal
@@ -210,7 +234,14 @@ fn accept_sessions(
         if max_sessions.is_some_and(|limit| sessions >= limit) || failure.is_some() {
             break;
         }
-        let (stream, _peer) = listener.accept()?;
+        let (stream, peer) = listener.accept()?;
+        let permit = match shared.acquire_pre_auth(peer.ip()) {
+            Some(permit) => permit,
+            None => {
+                reject_pre_auth(stream, shared.config.tls.is_some());
+                continue;
+            }
+        };
 
         // TLS sessions hand the accepted socket to their own thread and
         // complete the handshake there, so a plaintext peer or a bad
@@ -234,7 +265,7 @@ fn accept_sessions(
             sessions += 1;
             let shared = Arc::clone(shared);
             handles.push(thread::spawn(move || {
-                tls_session::serve(stream, shutdown_stream, &tls, &shared)
+                tls_session::serve(stream, shutdown_stream, &tls, &shared, permit)
             }));
             reap_finished(&mut handles, &mut commands, &mut failure);
             continue;
@@ -285,7 +316,7 @@ fn accept_sessions(
 
         let shared = Arc::clone(shared);
         handles.push(thread::spawn(move || {
-            serve_connection(stream, writer_stream, &shared, connection_id, queue)
+            serve_connection(stream, writer_stream, &shared, connection_id, queue, permit)
         }));
         reap_finished(&mut handles, &mut commands, &mut failure);
     }
@@ -326,6 +357,85 @@ fn accept_sessions(
     })
 }
 
+/// Concurrent unauthenticated connection budgets.
+///
+/// A slot is taken when a TCP connection is accepted and released as soon as
+/// that connection completes `hello`/`auth_join`/`resume` or ends. The cap is
+/// therefore on sockets that have not authenticated, not on total sessions.
+#[derive(Debug, Default)]
+struct PreAuthCaps {
+    total: usize,
+    by_ip: BTreeMap<IpAddr, usize>,
+}
+
+impl PreAuthCaps {
+    fn try_acquire(&mut self, ip: IpAddr) -> bool {
+        let count = self.by_ip.get(&ip).copied().unwrap_or(0);
+        if self.total >= PRE_AUTH_GLOBAL || count >= PRE_AUTH_PER_IP {
+            return false;
+        }
+        self.total = self.total.saturating_add(1);
+        *self.by_ip.entry(ip).or_insert(0) += 1;
+        true
+    }
+
+    fn release(&mut self, ip: IpAddr) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(count) = self.by_ip.get_mut(&ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.by_ip.remove(&ip);
+            }
+        }
+    }
+}
+
+/// One held pre-auth slot. Dropping the permit releases it; authentication
+/// releases it early without ending the session.
+struct PreAuthPermit {
+    caps: Arc<Mutex<PreAuthCaps>>,
+    ip: IpAddr,
+    released: bool,
+}
+
+impl PreAuthPermit {
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Ok(mut caps) = self.caps.lock() {
+            caps.release(self.ip);
+        }
+    }
+
+    /// A permit that is not attached to a listener budget, for tests that
+    /// drive [`serve_connection`] directly.
+    #[cfg(test)]
+    fn detached() -> Self {
+        Self {
+            caps: Arc::new(Mutex::new(PreAuthCaps::default())),
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            released: false,
+        }
+    }
+}
+
+impl Drop for PreAuthPermit {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Fold IPv4-mapped IPv6 addresses back to IPv4 so one peer cannot double its
+/// budget by mixing address families.
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        other => other,
+    }
+}
+
 /// World, session registry, and save bookkeeping shared by every connection.
 struct SharedServer {
     world: Mutex<ServerWorld>,
@@ -339,6 +449,8 @@ struct SharedServer {
     /// Written by the TLS session thread and read once by the accept loop when
     /// it builds [`ListenReport`]; plaintext listeners never touch it.
     tls_handshake_failures: Mutex<u64>,
+    /// Unauthenticated connection budgets shared by every accept path.
+    pre_auth: Arc<Mutex<PreAuthCaps>>,
 }
 
 impl SharedServer {
@@ -361,6 +473,21 @@ impl SharedServer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *failures = failures.saturating_add(1);
         *failures
+    }
+
+    /// Take one pre-auth connection slot, or `None` when a budget is spent.
+    fn acquire_pre_auth(&self, ip: IpAddr) -> Option<PreAuthPermit> {
+        let ip = canonical_ip(ip);
+        let mut caps = self.pre_auth.lock().ok()?;
+        if !caps.try_acquire(ip) {
+            return None;
+        }
+        drop(caps);
+        Some(PreAuthPermit {
+            caps: Arc::clone(&self.pre_auth),
+            ip,
+            released: false,
+        })
     }
 
     /// Handshake failures recorded so far.
@@ -411,6 +538,7 @@ impl SharedServer {
                     responses,
                     closed: world.is_closed(),
                     advanced: world.tick > tick_before,
+                    authenticated: world.hello_accepted(),
                 };
                 hello = Some(world.hello_accepted());
                 let checksum_units = world.checksum_units();
@@ -421,6 +549,7 @@ impl SharedServer {
                 responses: vec![rejection.into_message()],
                 closed: false,
                 advanced: false,
+                authenticated: false,
             },
         };
 
@@ -546,6 +675,7 @@ impl SharedServer {
                 }],
                 closed: false,
                 advanced: false,
+                authenticated: false,
             });
         }
 
@@ -584,6 +714,7 @@ impl SharedServer {
             }],
             closed: false,
             advanced: false,
+            authenticated: false,
         })
     }
 
@@ -666,6 +797,7 @@ impl SharedServer {
             }],
             closed: false,
             advanced: false,
+            authenticated: false,
         })
     }
 
@@ -835,6 +967,9 @@ struct Step {
     closed: bool,
     /// `true` when the command advanced the authoritative tick.
     advanced: bool,
+    /// `true` when this connection has completed `hello`/`auth_join`/`resume`.
+    /// The listener uses it to release the pre-auth connection slot.
+    authenticated: bool,
 }
 
 /// One response encoded to the exact bytes the transport writes.
@@ -913,6 +1048,7 @@ fn serve_connection(
     shared: &Arc<SharedServer>,
     connection_id: u64,
     queue: Arc<OutboundQueue>,
+    mut permit: PreAuthPermit,
 ) -> io::Result<u64> {
     let writer_queue = Arc::clone(&queue);
     let writer = thread::spawn(move || {
@@ -956,6 +1092,9 @@ fn serve_connection(
                 break;
             }
         };
+        if step.authenticated {
+            permit.release();
+        }
 
         if let Err(error) = deliver(shared, connection_id, &step, &queue) {
             outbound = match &error {
@@ -1304,6 +1443,7 @@ fn reject_step(code: &'static str, message: impl Into<String>) -> Step {
         }],
         closed: false,
         advanced: false,
+        authenticated: false,
     }
 }
 
@@ -1749,6 +1889,7 @@ mod tests {
             },
             boundaries: Mutex::new(BoundaryRing::new(0)),
             tls_handshake_failures: Mutex::new(0),
+            pre_auth: Arc::new(Mutex::new(PreAuthCaps::default())),
         };
 
         let report = save_on_shutdown(&shared, "shutdown").expect("shutdown save");
