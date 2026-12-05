@@ -2866,6 +2866,54 @@ impl ServerWorld {
         if record.disabled {
             return reject_with(crate::auth::codes::ACCOUNT_DISABLED, "account is disabled");
         }
+        // Auth mode keeps the same reconnect window as the dev path. It lives
+        // on the active slot when the connection dropped in place, or on the
+        // parked session that owns this token's family after a connection
+        // switch. A token alone is not enough: without an open retained window
+        // the resume is unknown, and an expired window is closed and rejected.
+        let retained = match self.resume_window.as_ref() {
+            Some(window) => Some((None, window.deadline_tick)),
+            None => self
+                .sessions
+                .iter()
+                .find(|(_, state)| {
+                    state.auth_family == Some(claims.session_family)
+                        && state.resume_window.is_some()
+                })
+                .map(|(connection_id, state)| {
+                    (
+                        Some(*connection_id),
+                        state
+                            .resume_window
+                            .as_ref()
+                            .expect("window checked above")
+                            .deadline_tick,
+                    )
+                }),
+        };
+        let Some((parked_connection, deadline_tick)) = retained else {
+            return reject_with(
+                codes::RESUME_UNKNOWN,
+                "no disconnected session is waiting to resume",
+            );
+        };
+        if self.tick > deadline_tick {
+            match parked_connection {
+                Some(connection_id) => {
+                    if let Some(state) = self.sessions.get_mut(&connection_id) {
+                        state.resume_window = None;
+                    }
+                }
+                None => self.resume_window = None,
+            }
+            return reject_with(
+                codes::RESUME_EXPIRED,
+                format!(
+                    "the reconnect window closed at tick {deadline_tick}; the current tick is {}",
+                    self.tick
+                ),
+            );
+        }
         let role = ClientRole::from(record.role);
         let player_id = match self.resolve_player_id(&record.display_name) {
             Ok(player_id) => player_id,
@@ -2887,6 +2935,9 @@ impl ServerWorld {
         self.role = role;
         self.online.insert(record.display_name);
         self.closed = false;
+        if let Some(connection_id) = parked_connection {
+            self.sessions.remove(&connection_id);
+        }
         self.resume_window = None;
         self.last_seen_tick = self.tick;
         self.renew_player_locks(player_id);
@@ -6181,6 +6232,65 @@ mod tests {
             }
             other => panic!("expected resume.stale, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn auth_resume_rejects_after_the_retained_window_closes() {
+        let mut world = auth_world(1_700_000_000);
+        let token = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        world.begin_connection();
+        world.tick = world
+            .tick
+            .saturating_add(crate::world::RESUME_GRACE_TICKS + 1);
+
+        match world.apply(&ClientCommand::Resume {
+            session_id: token,
+            last_tick: world.tick,
+        }) {
+            ServerMessage::Reject { code, .. } => assert_eq!(code, codes::RESUME_EXPIRED),
+            other => panic!("expected resume.expired, got {other:?}"),
+        }
+        assert!(!world.is_resumable());
+        assert!(!world.hello_accepted());
+    }
+
+    #[test]
+    fn auth_resume_consumes_the_parked_session_and_window() {
+        let mut world = auth_world(1_700_000_000);
+        let first = world.open_connection();
+        let token = join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        let second = world.open_connection();
+        assert!(
+            world
+                .sessions
+                .values()
+                .any(|state| state.auth_family.is_some()),
+            "the disconnected session is parked with its window"
+        );
+
+        let responses = world.apply_session(
+            second,
+            &ClientCommand::Resume {
+                session_id: token,
+                last_tick: world.tick,
+            },
+        );
+        assert_eq!(responses.len(), 2, "welcome plus snapshot");
+        assert!(matches!(
+            &responses[0],
+            ServerMessage::Welcome { resumed: true, .. }
+        ));
+        assert!(world.hello_accepted());
+        assert!(!world.sessions.contains_key(&first));
+        assert!(
+            !world
+                .sessions
+                .values()
+                .any(|state| state.auth_family.is_some()),
+            "resume removes the matching parked record"
+        );
     }
 
     #[test]
