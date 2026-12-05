@@ -210,7 +210,12 @@ impl MergedDocuments {
 /// A content ID defined differently by two packs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentConflict {
-    /// Kind label (`mod`, `resource_pack`, `material`, `prop`, `room`).
+    /// Kind label from the producer's stable `as_str`:
+    /// [`merge_packs`] writes a
+    /// [`crate::content_registry::ContentRegistryKind::as_str`] label (`mod`,
+    /// `resource_pack`); [`merge_content_documents`] writes a
+    /// [`crate::content_docs::DocumentKind::as_str`] label (`material`, `prop`,
+    /// `room`, `recipe`, `building`, `tech`).
     pub kind: String,
     /// Namespaced content id.
     pub id: String,
@@ -646,6 +651,44 @@ mod tests {
             MergeError::Conflict(conflict) => {
                 assert_eq!(conflict.kind, "material");
                 assert_eq!(conflict.id, "alpha:steel");
+                assert_eq!(conflict.first_pack, "alpha:pack");
+                assert_eq!(conflict.second_pack, "beta:pack");
+            }
+            other => panic!("expected conflict, got {other}"),
+        }
+    }
+
+    fn recipe_pack(root: &Path, id: &str, namespace: &str, quantity: u32) -> ContentPack {
+        let dir = root.join(id.replace(':', "_"));
+        fs::create_dir_all(&dir).expect("pack dir");
+        fs::write(
+            dir.join("recipes.json"),
+            format!(
+                r#"{{"format_version":1,"recipes":[{{"id":"alpha:plank","name_key":"content.recipe.plank","inputs":[{{"material":"{namespace}:log","quantity":{quantity}}}],"outputs":[{{"material":"{namespace}:plank","quantity":1}}],"seconds":5}}]}}"#
+            ),
+        )
+        .expect("recipes");
+        ContentPack {
+            id: id.to_string(),
+            version: "0.1.0".to_string(),
+            namespace: namespace.to_string(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+            path: dir,
+        }
+    }
+
+    #[test]
+    fn recipe_conflict_reports_recipe_kind() {
+        let root = TempRoot::new();
+        let a = recipe_pack(&root.0, "alpha:pack", "alpha", 1);
+        let b = recipe_pack(&root.0, "beta:pack", "beta", 2);
+        let error = merge_content_documents(&[a, b]).expect_err("conflict");
+        assert_eq!(error.code(), "content.merge_conflict");
+        match error {
+            MergeError::Conflict(conflict) => {
+                assert_eq!(conflict.kind, "recipe");
+                assert_eq!(conflict.id, "alpha:plank");
                 assert_eq!(conflict.first_pack, "alpha:pack");
                 assert_eq!(conflict.second_pack, "beta:pack");
             }

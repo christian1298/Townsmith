@@ -208,6 +208,36 @@ fn validate_json_reports_the_same_counts() {
 }
 
 #[test]
+fn resolve_failure_is_labeled_by_command() {
+    let dir = TempDir::new();
+    pack(
+        dir.path(),
+        "bad",
+        r#"{"format_version":1,"id":"bad:pack","version":"1.0.0"}"#,
+    );
+    fs::write(dir.path().join("bad").join("materials.json"), "{bad").expect("materials");
+    let (code, stdout, _) = run(&["resolve", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(
+        stdout.starts_with("CONTENT_RESOLVE status=error code=docs.invalid_json"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn resolve_discovery_failure_is_labeled_by_command() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("bad")).expect("pack dir");
+
+    let (code, stdout, _) = run(&["resolve", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(
+        stdout.starts_with("CONTENT_RESOLVE status=error code=content.manifest_missing"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn resolve_prints_the_runtime_checksum() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
     let (code, stdout, _) = run(&["resolve", dir.to_str().expect("utf8")]);
