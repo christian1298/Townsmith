@@ -2459,7 +2459,7 @@ impl ServerWorld {
                         "this session is already authenticated",
                     );
                 }
-                let Some(auth) = self.auth.as_ref() else {
+                let Some(auth) = self.auth.as_mut() else {
                     return reject_with(
                         crate::auth::codes::AUTH_REQUIRED,
                         "this server has no account store",

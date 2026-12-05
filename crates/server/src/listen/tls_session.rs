@@ -21,7 +21,9 @@ use crate::protocol::{codes, FrameError, MAX_FRAME_LEN};
 use crate::tls::TlsConfig;
 
 use super::outbound::{self, OutboundError, OutboundQueue};
-use super::{autosave_world, deliver, save_world, session_ended, FrameSinkError, SharedServer};
+use super::{
+    autosave_world, deliver, save_world, session_ended, FrameSinkError, PreAuthPermit, SharedServer,
+};
 
 /// Read poll interval. A session wakes at least this often to flush its queue
 /// and observe a closed socket.
@@ -39,6 +41,7 @@ pub(super) fn serve(
     shutdown_stream: TcpStream,
     tls: &TlsConfig,
     shared: &Arc<SharedServer>,
+    mut permit: PreAuthPermit,
 ) -> io::Result<u64> {
     let mut stream = match tls.accept(stream) {
         Ok(stream) => stream,
@@ -121,6 +124,9 @@ pub(super) fn serve(
                 break;
             }
         };
+        if step.authenticated {
+            permit.release();
+        }
 
         if let Err(error) = deliver(shared, connection_id, &step, &queue) {
             outbound = match &error {
