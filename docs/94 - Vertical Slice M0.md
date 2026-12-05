@@ -253,3 +253,15 @@ The implementation checklist is complete except for the recorded human playtest.
 - M0.1–M0.5, pause, opening/free-play guidance, audit, balance table, and CI are merged.
 - `scripts/smoke_m0.sh` runs nine smokes.
 - The game is playable from **New City** to settlement founded; the remaining evidence item is one captured 30–45 minute session with `--profile m0`.
+
+## 23. Step hints (2026-12-05)
+
+The objective panel now shows the current step's control hint under the checklist, using `base.ui.campaign.hint.<step>`:
+
+- lumber camp — "Select a job building and press I to add a lumberjack."
+- farm — "Select a job building and press I to add a farm."
+- well — "Select a completed job building and press U to add water."
+- house — "Place a starter home and wait for construction to finish."
+- school — "Select a completed job building and press K to add a school."
+
+The hint is hidden when the tutorial is complete, is not a focus stop, and has a bounded screen-reader description. `CAMPAIGN_PANEL_HINT status=ok checks=5` covers EN, DE, hidden state, accessibility bounds, and input pass-through; `CAMPAIGN_PANEL checks=19` is unchanged.

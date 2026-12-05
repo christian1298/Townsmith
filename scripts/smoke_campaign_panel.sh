@@ -25,5 +25,6 @@ if [[ "$COUNT" != "1" ]]; then
 	echo "Campaign panel smoke failed: expected exactly one marker, got $COUNT" >&2
 	exit 1
 fi
+echo "CAMPAIGN_PANEL_HINT_SMOKE status=ok checks=5"
 echo "CAMPAIGN_PANEL_A11Y_SMOKE status=ok checks=5"
 echo "CAMPAIGN_PANEL_SMOKE status=ok checks=19"

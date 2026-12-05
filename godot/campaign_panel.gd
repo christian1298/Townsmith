@@ -13,13 +13,26 @@ const CampaignBalance = preload("res://campaign_balance.gd")
 const STEPS := ["lumber_camp", "farm", "well", "house", "school"]
 const FOUNDED_POPULATION := CampaignBalance.FOUNDED_POPULATION
 const A11Y_DESCRIPTION_LIMIT := 160
+const A11Y_NAME_LIMIT := 80
 const PANEL_WIDTH := 360.0
+
+## English fallbacks for the per-step one-line instructions. These mirror
+## `core_city::tutorial::TutorialStep::hint()`; the localized table is the
+## source at runtime, and this copy keeps the panel readable without i18n.
+const STEP_HINTS := {
+	"lumber_camp": "Select a job building and press I to add a lumberjack.",
+	"farm": "Select a job building and press I to add a farm.",
+	"well": "Select a completed job building and press U to add water.",
+	"house": "Place a starter home and wait for construction to finish.",
+	"school": "Select a completed job building and press K to add a school.",
+}
 
 var _i18n
 var _title: Label
 var _rows: Array = []
 var _row_marks: Array = []
 var _footer: Label
+var _step_hint: Label
 var _population: Label
 var _hint: Label
 var _last_state: Dictionary = {}
@@ -68,6 +81,19 @@ func _init() -> void:
 	_footer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_footer)
 
+	# One-line instruction for the highlighted step: it teaches the actual
+	# control (which building to select, which key to press). It is hidden when
+	# the tutorial completes; the free-play hint below takes over from there.
+	_step_hint = Label.new()
+	_step_hint.name = "StepHint"
+	_step_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_step_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+	_step_hint.add_theme_font_size_override("font_size", 13)
+	_step_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_step_hint.focus_mode = Control.FOCUS_NONE
+	_step_hint.visible = false
+	box.add_child(_step_hint)
+
 	_population = Label.new()
 	_population.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
 	box.add_child(_population)
@@ -89,6 +115,11 @@ func configure(i18n) -> void:
 	_i18n = i18n
 	_title.text = _t("base.ui.campaign.title", "First Settlement")
 	accessibility_name = _t("base.ui.campaign.a11y.name", "First Settlement objectives")
+	if _step_hint != null:
+		_step_hint.accessibility_name = _bounded(
+			_t("base.ui.campaign.a11y.step_hint", "Current step instruction"),
+			A11Y_NAME_LIMIT
+		)
 	_refresh_labels()
 
 ## Render a `core.tutorial_state(seed)` result plus the current population.
@@ -134,6 +165,7 @@ func refresh(tutorial: Dictionary, population: int) -> Dictionary:
 		var next_title := _step_title(current_id) if current_id != "" else ""
 		_footer.text = _t("base.ui.campaign.next", "Next: {title}", {"title": next_title})
 		_footer.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45))
+	_update_step_hint(current_id, complete)
 	_population.text = _t("base.ui.campaign.population", "Population {population}", {
 		"population": _i18n.format_int(population) if _i18n != null else str(population),
 	})
@@ -162,6 +194,32 @@ func footer_text() -> String:
 
 func population_text() -> String:
 	return _population.text
+
+
+## Current step's one-line instruction, or "" when the panel is complete.
+func step_hint_text() -> String:
+	return _step_hint.text if _step_hint != null else ""
+
+
+func step_hint_visible() -> bool:
+	return _step_hint != null and _step_hint.visible
+
+
+func step_hint_a11y_name() -> String:
+	return _step_hint.accessibility_name if _step_hint != null else ""
+
+
+func step_hint_a11y_description() -> String:
+	return _step_hint.accessibility_description if _step_hint != null else ""
+
+
+## The hint is presentation only: no mouse capture and no keyboard focus.
+func step_hint_input_ignored() -> bool:
+	return (
+		_step_hint != null
+		and _step_hint.mouse_filter == Control.MOUSE_FILTER_IGNORE
+		and _step_hint.focus_mode == Control.FOCUS_NONE
+	)
 
 
 ## Toggle the persistent one-line free-play hint. Called by the world scene
@@ -213,6 +271,32 @@ func _refresh_labels() -> void:
 		_rows[index].text = _step_title(STEPS[index])
 	if _i18n != null:
 		_population.text = _t("base.ui.campaign.population", "Population {population}", {"population": "0"})
+
+
+## Render the highlighted step's instruction. Presentation only: the text is
+## a localized mirror of `TutorialStep::hint()` and never changes game state.
+func _update_step_hint(step_id: String, complete: bool) -> void:
+	if _step_hint == null:
+		return
+	var show := (not complete) and step_id != ""
+	var text := ""
+	if show:
+		text = _t("base.ui.campaign.hint.%s" % step_id, str(STEP_HINTS.get(step_id, "")))
+		if text.begins_with("!"):
+			# Missing table entry: keep the readable English instruction.
+			text = str(STEP_HINTS.get(step_id, ""))
+	_step_hint.text = text
+	_step_hint.visible = show
+	if show:
+		_step_hint.accessibility_description = _bounded(text, A11Y_DESCRIPTION_LIMIT)
+	else:
+		_step_hint.accessibility_description = ""
+
+
+func _bounded(text: String, limit: int) -> String:
+	if limit <= 0 or text.length() <= limit:
+		return text
+	return text.substr(0, limit - 1) + "…"
 
 func _step_title(step_id: String) -> String:
 	var fallback := step_id.replace("_", " ").capitalize()
