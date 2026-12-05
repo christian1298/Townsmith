@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: proposed
-updated: 2026-11-27
+updated: 2026-12-05
 tags:
   - townsmith
   - localization
@@ -214,3 +214,7 @@ Content data references keys, not display names:
 - **Q-082:** Should the server enforce a language for logs/admin messages, or keep English only?
 
 See [[09 - Open Questions]] and [[10 - Decisions]].
+
+### Campaign screen-reader contract (2026-12-05)
+
+The M0 objective panel is a read-only polite live region: it reports progress (`x/5`), the current objective, population, and an explicit founded/not-founded state, clamped to 160 characters. It is not a focus stop (`focus_mode = NONE`, `mouse_filter = IGNORE`) and rewrites its description only when the derived text changes. The panel title uses `base.ui.campaign.a11y.name`; founded state uses `base.ui.campaign.a11y.founded` / `.not_founded`. `CAMPAIGN_PANEL_A11Y status=ok checks=5` covers live mode, stable name, bounded description, focus policy, and no per-frame churn.
