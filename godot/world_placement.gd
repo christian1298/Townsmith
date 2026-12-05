@@ -14,6 +14,8 @@ const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
+const PauseMenuScene = preload("res://pause_menu.tscn")
+const BUTTON_COUNT_GUARD := 8
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -356,6 +358,11 @@ var settlement_rename_title: Label
 var settlement_rename_input: LineEdit
 var settlement_rename_hint: Label
 var ui_layer: CanvasLayer
+## In-game Esc overlay (docs/94). It owns the paused state and the four
+## actions; the world supplies the save hook and remains the persistence owner.
+var pause_menu
+var _pause_smoke_save_calls := 0
+var _pause_smoke_quit_calls := 0
 var dashboard_refresh_accum := 0.0
 ## Upper bound on a proxy description; the visible dashboard keeps the full
 ## text and the semantic copy only announces the start of the block.
@@ -434,6 +441,7 @@ func _ready() -> void:
 	campaign_active = campaign_smoke or (new_city and not AppState.resume_requested)
 	lifecycle_clock_enabled = not user_args.has("--scene-smoke") \
 		and not campaign_smoke \
+		and not user_args.has("--pause-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
 	core = TownsmithCore.new()
@@ -457,12 +465,16 @@ func _ready() -> void:
 	_autosave_enabled = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
 		and not campaign_smoke \
+		and not user_args.has("--pause-smoke") \
 		and not headless
 	if _ensure_blueprint():
 		if not campaign_active or not _select_campaign_starter():
 			_refresh_preview(true)
 	else:
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
+	if user_args.has("--pause-smoke"):
+		_run_pause_smoke()
+		return
 	if user_args.has("--resume-smoke"):
 		_run_resume_smoke()
 		return
@@ -488,6 +500,11 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _process(delta: float) -> void:
+	# The pause overlay sets `get_tree().paused`, which already stops a
+	# pausable node's `_process`. The explicit guard keeps the contract true for
+	# a direct call (the smoke checks construction and autosave do not advance).
+	if get_tree().paused:
+		return
 	if settlement_screen_visible:
 		return
 	if _autosave_enabled:
@@ -602,6 +619,10 @@ func _process(delta: float) -> void:
 	_refresh_preview(false)
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Paused means the overlay owns the keyboard; the engine also skips this
+	# handler while paused, and the guard keeps a direct smoke call consistent.
+	if pause_menu != null and pause_menu.is_open():
+		return
 	# The embedded settlement screen owns the keyboard while visible; F10 or
 	# Esc closes it, every other key is swallowed by the host.
 	if settlement_screen_visible:
@@ -655,9 +676,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				_set_modal("", false)
 				_update_hud()
 			else:
-				_set_modal("", false)
-				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-				_update_hud()
+				# Nothing else consumed Esc: a visible modal still closes
+				# first; with no modal, Esc opens the pause overlay.
+				if modal_label != null and modal_label.visible:
+					_set_modal("", false)
+					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+					_update_hud()
+				else:
+					_open_pause_menu()
 			return
 		if mode == "mayor":
 			match event.physical_keycode:
@@ -1040,6 +1066,11 @@ func _setup_ui() -> void:
 	citizen_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	citizen_text.custom_minimum_size = Vector2(380.0, 280.0)
 	citizen_panel.add_child(citizen_text)
+
+	pause_menu = PauseMenuScene.instantiate()
+	pause_menu.name = "PauseMenu"
+	add_child(pause_menu)
+	pause_menu.configure(i18n, _pause_save_now)
 
 func _setup_ghost() -> void:
 	ghost = Node3D.new()
@@ -5851,6 +5882,22 @@ func _clear_placements() -> void:
 	_refresh_preview(true)
 	_update_hud()
 
+## Esc with no modal, panel, or mode consuming it opens the pause overlay.
+## The overlay pauses the tree and owns the keyboard until Resume/Main Menu.
+func _open_pause_menu() -> bool:
+	if pause_menu == null:
+		return false
+	if not pause_menu.open():
+		return false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	return true
+
+
+## Save hook handed to the pause overlay. The world still owns persistence and
+## the F5 modal; the overlay only reports the boolean result.
+func _pause_save_now() -> bool:
+	return _save_world()
+
 func _save_world() -> bool:
 	var result: Dictionary = core.world_save(save_path)
 	var ok := bool(result.get("ok", false))
@@ -5963,6 +6010,99 @@ func _smoke_policy_preserved(policy: Dictionary, center: Vector2, policy_name: S
 		return false
 	var allowlist = policy.get("blueprint_allowlist", null)
 	return _policy_allowlist_count(allowlist) == 1 and str(allowlist[0]) == "base:workshop"
+
+func _pause_smoke_save() -> bool:
+	_pause_smoke_save_calls += 1
+	return true
+
+
+func _pause_smoke_quit() -> void:
+	_pause_smoke_quit_calls += 1
+
+
+func _run_pause_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	checks += 1
+	if pause_menu == null:
+		status = "menu"
+	checks += 1
+	pause_menu.configure(
+		i18n,
+		Callable(self, "_pause_smoke_save"),
+		"res://main_menu.tscn",
+		Callable(self, "_pause_smoke_quit")
+	)
+	checks += 1
+	if not pause_menu.open() or not pause_menu.is_open() or not get_tree().paused:
+		status = "open"
+	checks += 1
+	var autosave_before := _autosave_accum
+	var tick_before := construction_tick_accum
+	_process(1.0)
+	if _autosave_accum != autosave_before or construction_tick_accum != tick_before:
+		status = "paused_process"
+	checks += 1
+	if not pause_menu.handle_key(KEY_ESCAPE) or pause_menu.is_open() or get_tree().paused:
+		status = "resume"
+	checks += 1
+	if not pause_menu.open():
+		status = "reopen"
+	checks += 1
+	var first_focus: String = pause_menu.focused_id()
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() == first_focus:
+		status = "focus_move"
+	checks += 1
+	for _step in range(BUTTON_COUNT_GUARD):
+		if pause_menu.focused_id() == "save":
+			break
+		pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "save":
+		status = "focus_save"
+	pause_menu.handle_key(KEY_ENTER)
+	if pause_menu.save_call_count() != 1:
+		status = "save_calls"
+	checks += 1
+	if pause_menu.main_menu_target() != "res://main_menu.tscn" or not ResourceLoader.exists("res://main_menu.tscn"):
+		status = "main_menu"
+	checks += 1
+	for _step in range(BUTTON_COUNT_GUARD):
+		if pause_menu.focused_id() == "quit":
+			break
+		pause_menu.handle_key(KEY_DOWN)
+	pause_menu.handle_key(KEY_ENTER)
+	if pause_menu.quit_call_count() != 1:
+		status = "quit_calls"
+	checks += 1
+	var snapshot: Dictionary = pause_menu.accessibility_snapshot()
+	var a11y_ok := not str((snapshot.get("title", {}) as Dictionary).get("name", "")).is_empty()
+	for entry in snapshot.get("buttons", []):
+		var button: Dictionary = entry
+		if str(button.get("name", "")).is_empty() or str(button.get("description", "")).length() > 160:
+			a11y_ok = false
+	if not a11y_ok:
+		status = "a11y"
+	checks += 1
+	var en_title := str((snapshot.get("title", {}) as Dictionary).get("name", ""))
+	i18n.set_locale("de")
+	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"))
+	var de_title := str((pause_menu.accessibility_snapshot().get("title", {}) as Dictionary).get("name", ""))
+	i18n.set_locale("en")
+	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"))
+	if de_title.is_empty() or de_title == en_title:
+		status = "locale"
+	checks += 1
+	if pause_menu.is_open():
+		pause_menu.resume()
+	if status == "ok":
+		print("PAUSE_MENU status=ok checks=%d" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Pause menu smoke failed: " + status)
+		print("PAUSE_MENU status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 
 func _run_resume_smoke() -> void:
 	var placed: Dictionary = core.world_place_blueprint(SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
