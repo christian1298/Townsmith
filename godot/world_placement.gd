@@ -436,6 +436,24 @@ var _campaign_prev_population := -1
 var _campaign_done_ids: Dictionary = {}
 var _campaign_first_resident_toasted := false
 var _campaign_complete_toasted := false
+# Campaign opening fly-in (docs/94 §18). Presentation only: it drives the
+# existing Mayor camera pose from a higher/further orbit to the normal one and
+# never touches simulation state. Smokes drive `_tick_campaign_intro` directly.
+const CAMPAIGN_INTRO_SECONDS := 2.5
+const CAMPAIGN_INTRO_EPS_M := 0.05
+var campaign_intro_active := false
+var _campaign_intro_elapsed := 0.0
+var _campaign_intro_from_distance := 0.0
+var _campaign_intro_from_pitch := 0.0
+var _campaign_intro_from_yaw := 0.0
+var _campaign_intro_to_distance := 0.0
+var _campaign_intro_to_pitch := 0.0
+var _campaign_intro_to_yaw := 0.0
+var _campaign_intro_to_target := Vector3.ZERO
+# Persistent free-play guidance: derived tutorial completion, cached by
+# `_update_hud`. `_free_play_hint_state` de-dupes the per-frame visibility sync.
+var _campaign_tutorial_complete := false
+var _free_play_hint_state := -1
 var hud_dirty := false
 var first_click_guard := true
 
@@ -463,6 +481,7 @@ func _ready() -> void:
 	lifecycle_clock_enabled = not user_args.has("--scene-smoke") \
 		and not campaign_smoke \
 		and not user_args.has("--pause-smoke") \
+		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
 	core = TownsmithCore.new()
@@ -487,6 +506,7 @@ func _ready() -> void:
 		and not user_args.has("--resume-smoke") \
 		and not campaign_smoke \
 		and not user_args.has("--pause-smoke") \
+		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	if _ensure_blueprint():
 		if not campaign_active or not _select_campaign_starter():
@@ -510,6 +530,13 @@ func _ready() -> void:
 		and not headless:
 		AppState.new_city_requested = false
 		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
+	# A fresh New City launch gets the one-shot fly-in. `new_city` already
+	# excludes resume, `--scene-smoke`, and headless; the smoke never reaches it.
+	if new_city and not AppState.resume_requested:
+		_start_campaign_intro()
+	if user_args.has("--campaign-intro-smoke"):
+		_run_campaign_intro_smoke()
+		return
 	if user_args.has("--campaign-perf-smoke"):
 		_run_campaign_perf_smoke()
 		return
@@ -533,6 +560,8 @@ func _process(delta: float) -> void:
 	if get_tree().paused:
 		return
 	_tick_campaign_toast(delta)
+	_tick_campaign_intro(delta)
+	_refresh_free_play_hint()
 	if settlement_screen_visible:
 		return
 	if _autosave_enabled:
@@ -650,6 +679,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	# Paused means the overlay owns the keyboard; the engine also skips this
 	# handler while paused, and the guard keeps a direct smoke call consistent.
 	if pause_menu != null and pause_menu.is_open():
+		return
+	# Any movement input cancels the opening fly-in before the normal binding
+	# runs, so the very first key or wheel press hands control back immediately.
+	if campaign_intro_active and _campaign_intro_event_cancels(event):
+		_cancel_campaign_intro()
 		return
 	# The embedded settlement screen owns the keyboard while visible; F10 or
 	# Esc closes it, every other key is swallowed by the host.
@@ -2475,6 +2509,136 @@ func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary)
 	_campaign_done_ids = done_ids
 
 
+func _start_campaign_intro() -> void:
+	if mayor_camera == null:
+		return
+	campaign_intro_active = true
+	_campaign_intro_elapsed = 0.0
+	_campaign_intro_to_distance = mayor_camera.distance
+	_campaign_intro_to_pitch = mayor_camera.pitch_deg
+	_campaign_intro_to_yaw = mayor_camera.yaw_deg
+	_campaign_intro_to_target = mayor_camera.target
+	_campaign_intro_from_distance = clampf(
+		mayor_camera.distance * 2.6, mayor_camera.min_distance_m, mayor_camera.max_distance_m
+	)
+	_campaign_intro_from_pitch = clampf(
+		mayor_camera.pitch_deg + 17.0, mayor_camera.min_pitch_deg, mayor_camera.max_pitch_deg
+	)
+	_campaign_intro_from_yaw = mayor_camera.yaw_deg - 30.0
+	mayor_camera.distance = _campaign_intro_from_distance
+	mayor_camera.pitch_deg = _campaign_intro_from_pitch
+	mayor_camera.yaw_deg = _campaign_intro_from_yaw
+	mayor_camera.refresh()
+
+
+func _tick_campaign_intro(delta: float) -> void:
+	if not campaign_intro_active or mayor_camera == null:
+		return
+	_campaign_intro_elapsed += delta
+	var t := clampf(_campaign_intro_elapsed / CAMPAIGN_INTRO_SECONDS, 0.0, 1.0)
+	var eased := 1.0 - pow(1.0 - t, 3.0)
+	mayor_camera.distance = lerpf(_campaign_intro_from_distance, _campaign_intro_to_distance, eased)
+	mayor_camera.pitch_deg = lerpf(_campaign_intro_from_pitch, _campaign_intro_to_pitch, eased)
+	mayor_camera.yaw_deg = lerpf(_campaign_intro_from_yaw, _campaign_intro_to_yaw, eased)
+	mayor_camera.target = _campaign_intro_to_target
+	mayor_camera.refresh()
+	if t >= 1.0:
+		campaign_intro_active = false
+
+
+func _cancel_campaign_intro() -> void:
+	campaign_intro_active = false
+
+
+func _campaign_intro_event_cancels(event: InputEvent) -> bool:
+	if event is InputEventKey and event.pressed and not event.echo:
+		return event.physical_keycode in [KEY_W, KEY_A, KEY_S, KEY_D, KEY_Q, KEY_E]
+	if event is InputEventMouseButton and event.pressed:
+		return event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]
+	return false
+
+
+func _free_play_hint_wanted() -> bool:
+	if not campaign_active or not _campaign_tutorial_complete:
+		return false
+	if modal_label != null and modal_label.visible:
+		return false
+	return pause_menu == null or not pause_menu.is_open()
+
+
+func _refresh_free_play_hint() -> void:
+	if campaign_panel == null:
+		return
+	var wanted := _free_play_hint_wanted()
+	var state := 1 if wanted else 0
+	if state == _free_play_hint_state:
+		return
+	_free_play_hint_state = state
+	campaign_panel.set_free_play_hint(wanted)
+
+
+func _run_campaign_intro_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	checks += 1
+	if mayor_camera == null:
+		status = "camera"
+	checks += 1
+	var start_distance: float = mayor_camera.distance
+	_start_campaign_intro()
+	if not campaign_intro_active or is_equal_approx(mayor_camera.distance, _campaign_intro_to_distance):
+		status = "start"
+	checks += 1
+	_tick_campaign_intro(CAMPAIGN_INTRO_SECONDS)
+	if campaign_intro_active:
+		status = "finish"
+	checks += 1
+	if absf(mayor_camera.distance - _campaign_intro_to_distance) > CAMPAIGN_INTRO_EPS_M:
+		status = "distance"
+	checks += 1
+	_start_campaign_intro()
+	_smoke_press_key(KEY_W)
+	var cancelled_at: float = mayor_camera.distance
+	if campaign_intro_active:
+		status = "cancel"
+	checks += 1
+	_tick_campaign_intro(1.0)
+	if absf(mayor_camera.distance - cancelled_at) > CAMPAIGN_INTRO_EPS_M:
+		status = "drift"
+	checks += 1
+	campaign_active = true
+	_campaign_tutorial_complete = true
+	_campaign_founded_shown = true
+	_set_modal("", false)
+	_free_play_hint_state = -1
+	_refresh_free_play_hint()
+	if not campaign_panel.free_play_hint_visible():
+		status = "hint"
+	checks += 1
+	var en_hint: String = campaign_panel.free_play_hint_text()
+	i18n.set_locale("de")
+	campaign_panel.configure(i18n)
+	_free_play_hint_state = -1
+	_refresh_free_play_hint()
+	var de_hint: String = campaign_panel.free_play_hint_text()
+	i18n.set_locale("en")
+	campaign_panel.configure(i18n)
+	_campaign_tutorial_complete = false
+	_refresh_free_play_hint()
+	if de_hint.is_empty() or de_hint == en_hint or campaign_panel.free_play_hint_visible():
+		status = "hint_i18n"
+	checks += 1
+	if campaign_panel.accessibility_description.length() > 160:
+		status = "a11y"
+	checks += 1
+	if status == "ok":
+		print("CAMPAIGN_INTRO status=ok checks=%d" % checks)
+		get_tree().quit(0)
+	else:
+		print("CAMPAIGN_INTRO status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
 func _run_campaign_toast_smoke() -> void:
 	var checks := 0
 	var status := "ok"
@@ -3438,7 +3602,9 @@ func _update_hud() -> void:
 			})
 	if campaign_panel != null:
 		var campaign_state: Dictionary = campaign_panel.refresh(tutorial, int(city.get("population", 0)))
+		_campaign_tutorial_complete = bool(campaign_state.get("complete", false))
 		_update_campaign_feedback(campaign_state, tutorial)
+		_refresh_free_play_hint()
 		if bool(campaign_state.get("founded", false)) and not _campaign_founded_shown:
 			_campaign_founded_shown = true
 			_set_modal(i18n.t("base.ui.campaign.free_play"), false)

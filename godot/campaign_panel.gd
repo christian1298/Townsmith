@@ -20,6 +20,7 @@ var _rows: Array = []
 var _row_marks: Array = []
 var _footer: Label
 var _population: Label
+var _hint: Label
 var _last_state: Dictionary = {}
 var _last_a11y_text := ""
 
@@ -69,6 +70,17 @@ func _init() -> void:
 	_population = Label.new()
 	_population.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
 	box.add_child(_population)
+
+	# Persistent free-play guidance after the tutorial completes. The world
+	# scene owns when it shows (hidden for modals and the pause overlay); the
+	# panel only renders the localized line.
+	_hint = Label.new()
+	_hint.name = "FreePlayHint"
+	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint.add_theme_color_override("font_color", Color(0.7, 0.9, 1.0))
+	_hint.add_theme_font_size_override("font_size", 13)
+	_hint.visible = false
+	box.add_child(_hint)
 
 	accessibility_name = "First Settlement"
 
@@ -149,6 +161,32 @@ func footer_text() -> String:
 
 func population_text() -> String:
 	return _population.text
+
+
+## Toggle the persistent one-line free-play hint. Called by the world scene
+## after the tutorial completes and while no modal or pause overlay is open.
+func set_free_play_hint(show_hint: bool) -> void:
+	if _hint == null:
+		return
+	var text := _t(
+		"base.ui.campaign.free_play_hint",
+		"Free play: place roads, homes, and workplaces. Press F1 for the dashboard."
+	)
+	if _hint.text != text:
+		_hint.text = text
+		var a11y := _t("base.ui.campaign.a11y.free_play_hint", "Free play guidance")
+		if a11y.length() > A11Y_DESCRIPTION_LIMIT:
+			a11y = a11y.substr(0, A11Y_DESCRIPTION_LIMIT - 1) + "…"
+		_hint.accessibility_name = a11y
+	_hint.visible = show_hint
+
+
+func free_play_hint_text() -> String:
+	return _hint.text if _hint != null else ""
+
+
+func free_play_hint_visible() -> bool:
+	return _hint != null and _hint.visible
 
 func row_texts() -> PackedStringArray:
 	var out := PackedStringArray()
