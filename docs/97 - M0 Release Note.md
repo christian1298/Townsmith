@@ -44,12 +44,27 @@ Start at **New City**. **Resume City** appears only when a valid save exists.
 
 | Input | Action |
 |---|---|
-| WASD / arrow keys | Move the camera (cancels the intro fly-in) |
-| Q/E or wheel | Rotate / zoom |
+| W/A/S/D or arrow keys | Pan the camera (cancels the intro fly-in) |
+| Q/E | Rotate the camera |
+| Mouse wheel | Zoom |
+| Shift | Camera pan boost |
 | Enter | Enter Architect placement |
 | Esc | Leave a mode, close a panel, or open the pause menu |
+| R | Rotate the placement 90° |
+| B | Cycle the starter blueprint |
+| I | Add an industry site to the selected completed job building |
+| U | Add a utility site to the selected completed job building |
+| K | Add a service site to the selected completed job building |
+| F1 | Dashboard |
+| F2 | Citizen panel |
+| F3 | Follow the selected citizen |
+| F4 | Materialization view |
+| F6 | District focus |
+| F7 | Heatmap (Shift+F7 cycles metrics) |
 | F5 / F9 | Save / load |
 | F10 | Settlement screen |
+
+The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus master volume and mute.
 
 ## 4. Verification
 
@@ -68,6 +83,7 @@ Start at **New City**. **Resume City** appears only when a valid save exists.
 5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder).
 6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
 7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
+8. There is one autosaving save file; named save slots and a slot picker do not exist yet.
 
 ## 6. Next
 
