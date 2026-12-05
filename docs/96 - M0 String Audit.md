@@ -68,3 +68,31 @@ The 32 identical values are format-only or punctuation strings (`{completed}/{to
 ## 6. Verdict
 
 M0 is **localization-clean** for player-visible text. The gap is the missing automated parity gate, not missing translations.
+
+## 7. 2026-12-05 refresh (guided-flow wave)
+
+Recomputed after the hint, controls-help, toast, and save-slot keys landed. The §4 counts are **superseded** and kept for history.
+
+| Metric | Before | After |
+|---|---|---|
+| EN keys | 725 | **761** |
+| DE keys | 725 | **761** |
+| Missing in either direction | 0 | **0** |
+| `base.ui.campaign.*` | 21 | **27** |
+| `base.ui.menu.*` | 39 | **39** |
+| `base.ui.pause.*` | 24 | **24** |
+| `base.ui.controls.*` | n/a | **30** |
+| Identical EN/DE values | 32 | **36** |
+
+The 36 identical values remain format-only (`{completed}/{total}`, `{code}: {message}`, `{name} #{id}`), shared tokens/cognates (`Audio`, `Simulation`, `System`, `Tutorial`, `Status`, `Name`), or proper nouns (`Townsmith`, `Fixture`). No player sentence is untranslated.
+
+The automated parity gate now exists: `scripts/check_locale.sh` prints `LOCALE_CHECK editor=111 world=761 content=34 status=ok` and `PSEUDO_LOCALE editor=111 world=761 content=34 long=13 status=ok`. Follow-up #1 from §5 is therefore closed; the audit is no longer the only parity evidence.
+
+Hardcoded-literal re-scan of the M0 surface found no new player-facing sentences. The new panel hint, toast, controls-help, and slot strings are all key-based; the remaining literals are separators (`•`, `✓`), printf fragments (`%s\n%s`, `%d%%`), smoke fixtures, and fallback arguments.
+
+### Refresh follow-ups (replaces §5 ordering)
+
+1. Keep the pseudo-locale long-string count under its current bound when the next UI slice lands.
+2. Re-run this audit when the save-slot picker merges (new menu strings).
+3. Add the mod-manager surface when it becomes player-facing.
+4. If a new fallback literal ever appears in a player path, route it through a test-only key rather than adding it to the allowed list.
