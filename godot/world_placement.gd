@@ -19,6 +19,14 @@ const SEED := 2026
 const FIXTURE_X := 169.0
 const FIXTURE_Z := 125.0
 const DEFAULT_BLUEPRINT := "acceptance_house.tsbp"
+# M0 campaign starter kit (docs/94). The order is deliberate: the workshop
+# supplies the lumber camp jobs, the cottage supplies housing, and the school
+# is the fifth tutorial step. Cycling filters this list through the catalog's
+# per-age `available` flag, so age-gated entries appear only when the city
+# reaches their age; the curated count stays three.
+const CAMPAIGN_STARTER_IDS := ["base:workshop", "base:cottage", "base:school"]
+const CAMPAIGN_MARKER_GROUP := "campaign_site_marker"
+const CAMPAIGN_MARKER_Y := 41.5
 const DEFAULT_SAVE := "world.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
@@ -397,6 +405,11 @@ var construction_nodes: Dictionary = {}
 var construction_tick_accum := 0.0
 var hud_refresh_accum := 0.0
 var _campaign_founded_shown := false
+# True only for a fresh New City session (or `--campaign-smoke`). Resume,
+# sandbox, and the ordinary scene smoke stay on the full starter library and
+# never show the founding-site marker.
+var campaign_active := false
+var _campaign_marker_hidden := false
 var hud_dirty := false
 var first_click_guard := true
 
@@ -409,12 +422,26 @@ var preview_valid := false
 var preview_error := ""
 
 func _ready() -> void:
-	lifecycle_clock_enabled = not OS.get_cmdline_user_args().has("--scene-smoke") and DisplayServer.get_name() != "headless"
+	var user_args := OS.get_cmdline_user_args()
+	var headless := DisplayServer.get_name() == "headless"
+	var campaign_smoke := user_args.has("--campaign-smoke")
+	# A New City hand-off is one-shot and only lands on an interactive launch.
+	# Resume wins: loading a save is never a fresh founding, so the curated kit
+	# and marker stay off.
+	var new_city := AppState.new_city_requested \
+		and not user_args.has("--scene-smoke") \
+		and not headless
+	campaign_active = campaign_smoke or (new_city and not AppState.resume_requested)
+	lifecycle_clock_enabled = not user_args.has("--scene-smoke") \
+		and not campaign_smoke \
+		and not headless
 	i18n = WorldI18n.new()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
 	_resolve_paths()
 	_setup_world()
+	if campaign_active:
+		_setup_campaign_marker()
 	_setup_ui()
 	_setup_ghost()
 	_setup_selection()
@@ -427,28 +454,33 @@ func _ready() -> void:
 	_setup_services()
 	_setup_materialization()
 	_setup_heatmap()
-	_autosave_enabled = not OS.get_cmdline_user_args().has("--scene-smoke") \
-		and not OS.get_cmdline_user_args().has("--resume-smoke") \
-		and DisplayServer.get_name() != "headless"
+	_autosave_enabled = not user_args.has("--scene-smoke") \
+		and not user_args.has("--resume-smoke") \
+		and not campaign_smoke \
+		and not headless
 	if _ensure_blueprint():
-		_refresh_preview(true)
+		if not campaign_active or not _select_campaign_starter():
+			_refresh_preview(true)
 	else:
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
-	if OS.get_cmdline_user_args().has("--resume-smoke"):
+	if user_args.has("--resume-smoke"):
 		_run_resume_smoke()
 		return
 	if AppState.resume_requested \
-		and not OS.get_cmdline_user_args().has("--scene-smoke") \
-		and DisplayServer.get_name() != "headless":
+		and not user_args.has("--scene-smoke") \
+		and not headless:
 		AppState.resume_requested = false
 		_load_world()
 	_update_hud()
 	if AppState.new_city_requested \
-		and not OS.get_cmdline_user_args().has("--scene-smoke") \
-		and DisplayServer.get_name() != "headless":
+		and not user_args.has("--scene-smoke") \
+		and not headless:
 		AppState.new_city_requested = false
 		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
-	if OS.get_cmdline_user_args().has("--scene-smoke"):
+	if user_args.has("--campaign-smoke"):
+		_run_campaign_smoke()
+		return
+	if user_args.has("--scene-smoke"):
 		_run_scene_smoke()
 		return
 
@@ -2171,21 +2203,36 @@ func _refresh_industry_visuals() -> void:
 			"worker": worker,
 		})
 
-func _cycle_starter() -> void:
+func _refresh_starter_order() -> bool:
 	var catalog: Dictionary = core.starter_library(SEED)
 	if not bool(catalog.get("ok", false)):
 		_set_modal(i18n.t("base.ui.modal.starter_catalog_failed", {
 			"code": str(catalog.get("error_code", "unknown")),
 		}), true)
-		return
-	starter_ids.clear()
+		return false
+	var available: Dictionary = {}
 	for item in catalog.get("items", []):
 		if bool(item.get("available", false)):
-			starter_ids.append(str(item.get("id", "")))
+			available[str(item.get("id", ""))] = true
+	starter_ids.clear()
+	if campaign_active:
+		for id in CAMPAIGN_STARTER_IDS:
+			if available.has(id):
+				starter_ids.append(id)
+	else:
+		for item in catalog.get("items", []):
+			if bool(item.get("available", false)):
+				starter_ids.append(str(item.get("id", "")))
 	if starter_ids.is_empty():
 		_set_modal(i18n.t("base.ui.modal.starter_none"), true)
-		return
-	starter_index = (starter_index + 1) % starter_ids.size()
+		return false
+	return true
+
+
+func _select_starter(index: int, announce := true) -> bool:
+	if starter_ids.is_empty():
+		return false
+	starter_index = index % starter_ids.size()
 	var selected_id := str(starter_ids[starter_index])
 	var result: Dictionary = core.starter_blueprint(SEED, selected_id)
 	if not bool(result.get("ok", false)):
@@ -2195,25 +2242,102 @@ func _cycle_starter() -> void:
 			}),
 			true
 		)
-		return
+		return false
 	var path := str(result.get("path", ""))
 	if path == "":
 		_set_modal(i18n.t("base.ui.modal.starter_no_path"), true)
-		return
+		return false
 	blueprint_path = path
 	if not _ensure_blueprint():
 		_set_modal(i18n.t("base.ui.modal.starter_package_rejected"), true)
-		return
+		return false
 	_refresh_preview(true)
-	_set_modal(
-		i18n.t("base.ui.modal.starter_selected", {
-			"name": _starter_display(str(result.get("id", selected_id)), str(result.get("name", selected_id))),
-			"index": starter_index + 1,
-			"total": starter_ids.size(),
-		}),
-		false
-	)
-	_update_hud()
+	if announce:
+		_set_modal(
+			i18n.t("base.ui.modal.starter_selected", {
+				"name": _starter_display(str(result.get("id", selected_id)), str(result.get("name", selected_id))),
+				"index": starter_index + 1,
+				"total": starter_ids.size(),
+			}),
+			false
+		)
+	return true
+
+
+func _select_campaign_starter() -> bool:
+	if not _refresh_starter_order():
+		return false
+	return _select_starter(0, false)
+
+
+func _cycle_starter() -> void:
+	if not _refresh_starter_order():
+		return
+	_select_starter(starter_index + 1, true)
+
+
+func _setup_campaign_marker() -> void:
+	var root := Node3D.new()
+	root.name = "CampaignSiteMarker"
+	root.add_to_group(CAMPAIGN_MARKER_GROUP)
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 6.0
+	torus.outer_radius = 7.2
+	ring.mesh = torus
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.98, 0.78, 0.25)
+	material.emission_enabled = true
+	material.emission = Color(0.98, 0.78, 0.25)
+	material.emission_energy_multiplier = 2.0
+	ring.material_override = material
+	ring.position = Vector3(FIXTURE_X, CAMPAIGN_MARKER_Y, FIXTURE_Z)
+	root.add_child(ring)
+	var label := Label3D.new()
+	label.text = i18n.t("base.ui.campaign.site_marker")
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.font_size = 48
+	label.modulate = Color(0.98, 0.78, 0.25)
+	label.position = Vector3(FIXTURE_X, CAMPAIGN_MARKER_Y + 3.0, FIXTURE_Z)
+	root.add_child(label)
+	add_child(root)
+
+
+func _hide_campaign_marker() -> void:
+	if _campaign_marker_hidden:
+		return
+	_campaign_marker_hidden = true
+	for node in get_tree().get_nodes_in_group(CAMPAIGN_MARKER_GROUP):
+		if node is Node3D:
+			(node as Node3D).visible = false
+
+
+func _run_campaign_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	checks += 1
+	if not _refresh_starter_order():
+		status = "starter_order"
+	checks += 1
+	if starter_ids.is_empty() or str(starter_ids[0]) != "base:workshop":
+		status = "first"
+	checks += 1
+	if starter_ids.size() > CAMPAIGN_STARTER_IDS.size():
+		status = "curated_overflow"
+	checks += 1
+	var markers := get_tree().get_nodes_in_group(CAMPAIGN_MARKER_GROUP)
+	if markers.is_empty() or not (markers[0] as Node3D).visible:
+		status = "marker"
+	checks += 1
+	if blueprint_path.is_empty() or blueprint_mesh == null:
+		status = "ghost"
+	if status != "ok":
+		push_error("Campaign starter smoke failed: " + status)
+		print("CAMPAIGN_STARTER status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+		return
+	print("CAMPAIGN_STARTER status=ok curated=3 first=base:workshop marker=1")
+	get_tree().quit(0)
 
 func _cycle_industry() -> void:
 	if selected_id < 0:
@@ -5428,6 +5552,8 @@ func _place_at_target() -> bool:
 		_update_hud()
 		return false
 	_add_placement_visual(result.get("placement", {}))
+	if campaign_active:
+		_hide_campaign_marker()
 	_set_modal(i18n.t("base.ui.modal.construction_site"), false)
 	_refresh_preview(true)
 	return true
