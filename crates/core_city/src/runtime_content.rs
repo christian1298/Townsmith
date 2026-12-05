@@ -754,6 +754,24 @@ mod tests {
     }
 
     #[test]
+    fn prop_reference_failure_is_delegated() {
+        let mut base = ContentDocuments::empty();
+        base.props
+            .props
+            .push(prop("base:ghost_bed", "base:missing_room"));
+
+        let error = RuntimeContent::build(&base, None).expect_err("dangling prop room");
+        assert_eq!(error.code(), "runtime.invalid_documents");
+        match &error {
+            RuntimeContentError::InvalidDocuments(inner) => {
+                assert_eq!(inner.code(), "docs.unknown_room");
+            }
+            other => panic!("expected document error, got {other}"),
+        }
+        assert!(error.to_string().contains("base:missing_room"));
+    }
+
+    #[test]
     fn checksum_is_independent_of_insertion_order() {
         let base = base_documents();
         let mut forward = ContentDocuments::empty();
