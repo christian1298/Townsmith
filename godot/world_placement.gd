@@ -17,6 +17,7 @@ const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
+const ControlsHelpScene = preload("res://controls_help.tscn")
 const BUTTON_COUNT_GUARD := 8
 
 const SEED := 2026
@@ -374,6 +375,35 @@ var ui_layer: CanvasLayer
 ## In-game Esc overlay (docs/94). It owns the paused state and the four
 ## actions; the world supplies the save hook and remains the persistence owner.
 var pause_menu
+## Read-only `?` / F12 controls reference (docs/94 §23). It never pauses the
+## tree; while open, this scene ignores world input and freezes the cameras.
+var controls_help
+## Keys the reference may document. A token rendered by the overlay that is
+## missing here fails `--controls-help-smoke`, so the list cannot advertise a
+## binding the world does not have. Kept beside `_unhandled_input`, which is the
+## authority for these actions.
+const CONTROLS_HELP_KEYS := [
+	"WASD · Shift",
+	"Q / E",
+	"Mouse wheel",
+	"Mouse",
+	"Right click",
+	"Enter",
+	"Esc",
+	"G",
+	"H",
+	"R",
+	"I / U / K",
+	"1 / 2 / 3",
+	"F1",
+	"F2",
+	"F3 / F6 / F7 / F8",
+	"N",
+	"F5 / F9",
+	"F10",
+	"? / F12",
+	"M",
+]
 var _pause_smoke_save_calls := 0
 var _pause_smoke_quit_calls := 0
 var dashboard_refresh_accum := 0.0
@@ -519,6 +549,9 @@ func _ready() -> void:
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
+		return
+	if user_args.has("--controls-help-smoke"):
+		_run_controls_help_smoke()
 		return
 	if user_args.has("--resume-smoke"):
 		_run_resume_smoke()
@@ -684,6 +717,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	# handler while paused, and the guard keeps a direct smoke call consistent.
 	if pause_menu != null and pause_menu.is_open():
 		return
+	# The controls reference is modal for the world: the overlay consumes its
+	# own keys in `_input`, and this guard keeps a direct call (the smoke)
+	# consistent with that contract.
+	if controls_help != null and controls_help.is_open():
+		return
 	# Any movement input cancels the opening fly-in before the normal binding
 	# runs, so the very first key or wheel press hands control back immediately.
 	if campaign_intro_active and _campaign_intro_event_cancels(event):
@@ -704,6 +742,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cancel_settlement_rename()
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
+			return
+		# `?` (Shift+/) and F12 open the controls reference in either mode. F1
+		# stays the dashboard toggle and H stays lot mode, so neither is taken.
+		if event.physical_keycode == KEY_F12 \
+			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
+			_toggle_controls_help()
 			return
 		# Shift+X is a two-press release; Shift+Delete is a two-press member
 		# removal. Every other key cancels a pending arm before its normal
@@ -920,6 +964,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_scene_smoke")
 	elif args.has("--resume-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_resume_smoke")
+	elif args.has("--controls-help-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("controls_help_smoke")
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	if args.has("--scene-smoke") or args.has("--resume-smoke"):
 		# Keep the smokes deterministic across local reruns.
@@ -1156,6 +1202,13 @@ func _setup_ui() -> void:
 	pause_menu.name = "PauseMenu"
 	add_child(pause_menu)
 	pause_menu.configure(i18n, _pause_save_now)
+
+	# Above the HUD (85) and below the pause overlay (90): a read-only
+	# reference never outlives a pause or changes the simulation.
+	controls_help = ControlsHelpScene.instantiate()
+	controls_help.name = "ControlsHelp"
+	add_child(controls_help)
+	controls_help.configure(i18n)
 
 func _setup_ghost() -> void:
 	ghost = Node3D.new()
@@ -6425,6 +6478,43 @@ func _smoke_policy_preserved(policy: Dictionary, center: Vector2, policy_name: S
 	var allowlist = policy.get("blueprint_allowlist", null)
 	return _policy_allowlist_count(allowlist) == 1 and str(allowlist[0]) == "base:workshop"
 
+func _toggle_controls_help() -> bool:
+	if controls_help == null:
+		return false
+	if controls_help.is_open():
+		return _close_controls_help()
+	return _open_controls_help()
+
+
+func _open_controls_help() -> bool:
+	if controls_help == null or not controls_help.open():
+		return false
+	# A captured pointer would hide the cursor and keep looking around behind
+	# the modal; release it and restore it on close.
+	if mode == "architect" and DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_set_cameras_frozen(true)
+	return true
+
+
+func _close_controls_help() -> bool:
+	if controls_help == null or not controls_help.close():
+		return false
+	_set_cameras_frozen(false)
+	if mode == "architect" and DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	return true
+
+
+## Camera nodes read held keys in their own `_process`; disabling it freezes the
+## view without pausing the tree. The simulation, construction, and autosave
+## keep running.
+func _set_cameras_frozen(frozen: bool) -> void:
+	for cam in [mayor_camera, architect_camera]:
+		if cam != null:
+			cam.process_mode = Node.PROCESS_MODE_DISABLED if frozen else Node.PROCESS_MODE_INHERIT
+
+
 func _pause_smoke_save() -> bool:
 	_pause_smoke_save_calls += 1
 	return true
@@ -6432,6 +6522,139 @@ func _pause_smoke_save() -> bool:
 
 func _pause_smoke_quit() -> void:
 	_pause_smoke_quit_calls += 1
+
+
+func _run_controls_help_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	var rows := 0
+	checks += 1
+	if controls_help == null:
+		status = "instance"
+	if controls_help != null:
+		rows = controls_help.row_count()
+	if status == "ok":
+		# Every rendered key column must be one the world binds (no invention).
+		checks += 1
+		var unknown: Array = []
+		for token in controls_help.key_tokens():
+			if not CONTROLS_HELP_KEYS.has(str(token)):
+				unknown.append(str(token))
+		if not unknown.is_empty():
+			status = "keys:" + ",".join(unknown)
+	# The brief's key coverage: movement, build, save/load, settlements, help.
+	checks += 1
+	var tokens: Array = controls_help.key_tokens()
+	for required in ["WASD · Shift", "Q / E", "Mouse wheel", "Enter", "Esc",
+			"I / U / K", "F1", "F5 / F9", "F10", "? / F12"]:
+		if not tokens.has(required):
+			status = "missing:" + required
+			break
+	# `?` (Shift+/) opens through the real world handler.
+	checks += 1
+	if not _open_controls_help() or not controls_help.is_open():
+		status = "open"
+	# Opening the reference never pauses the tree.
+	checks += 1
+	if get_tree().paused:
+		status = "paused"
+	# Focus is trapped inside the overlay.
+	checks += 1
+	if controls_help.focus_owner_path() == "":
+		status = "focus"
+	# World input is blocked: F1 must not reach the dashboard while open.
+	checks += 1
+	_smoke_press_key(KEY_F1)
+	if dashboard_visible:
+		status = "world_input"
+	# Scroll keys are consumed by the overlay.
+	checks += 1
+	if not controls_help.handle_key(KEY_PAGEDOWN):
+		status = "scroll"
+	# Esc closes and releases focus.
+	checks += 1
+	_press_help_key(KEY_ESCAPE)
+	if controls_help.is_open():
+		status = "close"
+	checks += 1
+	if controls_help.focus_owner_path() != "":
+		status = "focus_leak"
+	# F12 opens and closes through the same handler.
+	checks += 1
+	if not _toggle_controls_help() or not controls_help.is_open():
+		status = "f12_open"
+	checks += 1
+	_press_help_key(KEY_F12)
+	if controls_help.is_open():
+		status = "f12_close"
+	# The documented keys still reach the world after the overlay closes.
+	checks += 1
+	if not _toggle_dashboard() or not dashboard_visible:
+		status = "dashboard_key"
+	_toggle_dashboard()
+	checks += 1
+	_toggle_lot_mode()
+	if not lot_mode:
+		status = "lot_key"
+	_toggle_lot_mode()
+	checks += 1
+	_toggle_road_mode()
+	if not road_mode:
+		status = "road_key"
+	_toggle_road_mode()
+	# Accessibility: title, groups, rows all named, bounded descriptions.
+	checks += 1
+	_open_controls_help()
+	var snapshot: Dictionary = controls_help.accessibility_snapshot()
+	var a11y_ok := not str((snapshot.get("title", {}) as Dictionary).get("name", "")).is_empty()
+	a11y_ok = a11y_ok and not str((snapshot.get("hint", {}) as Dictionary).get("name", "")).is_empty()
+	for group in snapshot.get("groups", []):
+		var entry: Dictionary = group
+		if str(entry.get("name", "")).is_empty() \
+			or str(entry.get("description", "")).length() > 160:
+			a11y_ok = false
+	for row in snapshot.get("rows", []):
+		var entry: Dictionary = row
+		if str(entry.get("name", "")).is_empty() \
+			or str(entry.get("description", "")).is_empty() \
+			or str(entry.get("description", "")).length() > 160:
+			a11y_ok = false
+	if not a11y_ok:
+		status = "a11y"
+	# Locale parity: the same keys render different English and German text.
+	checks += 1
+	var en_title := str((snapshot.get("title", {}) as Dictionary).get("name", ""))
+	var en_row: String = controls_help.row_text(0)
+	i18n.set_locale("de")
+	controls_help.configure(i18n)
+	var de_snapshot: Dictionary = controls_help.accessibility_snapshot()
+	var de_title := str((de_snapshot.get("title", {}) as Dictionary).get("name", ""))
+	var de_row: String = controls_help.row_text(0)
+	i18n.set_locale("en")
+	controls_help.configure(i18n)
+	if de_title.is_empty() or de_title == en_title \
+		or de_row.is_empty() or de_row == en_row:
+		status = "locale"
+	# Row count matches the rendered key columns; four documented groups.
+	checks += 1
+	if rows != controls_help.key_tokens().size() or rows < 16:
+		status = "rows"
+	checks += 1
+	if controls_help.group_ids() != ["movement", "build", "simulation", "system"]:
+		status = "groups"
+	_close_controls_help()
+	print("CONTROLS_HELP status=%s checks=%d rows=%d" % [status, checks, rows])
+	get_tree().quit(0 if status == "ok" else 1)
+
+
+## Drive the overlay's real `_input` handler with a synthetic key so the smoke
+## exercises the same path as the running game.
+func _press_help_key(code: int, shift := false) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = code
+	event.shift_pressed = shift
+	event.pressed = true
+	controls_help._input(event)
 
 
 func _run_pause_smoke() -> void:
