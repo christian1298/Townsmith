@@ -404,6 +404,7 @@ impl SharedServer {
                 // D-041: tokens expire against the real clock; tests inject a
                 // fixed `now_secs` through `enable_auth` and never reach here.
                 world.set_auth_now(clock_secs());
+                world.sweep_auth_tokens();
                 let tick_before = world.tick;
                 let (responses, decision) = world.apply_session_decided(connection_id, &command);
                 let step = Step {
@@ -1423,6 +1424,7 @@ where
         session_commands += 1;
 
         world.set_auth_now(clock_secs());
+        world.sweep_auth_tokens();
         let tick_before = world.tick;
         let responses = match decode_client_command(&payload) {
             Ok(command) => world.apply_all(&command),

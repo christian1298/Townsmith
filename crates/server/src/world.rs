@@ -52,7 +52,7 @@ use core_city::structure_age_error;
 use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
 use core_voxel::coords::VOXEL_SIZE_M;
 
-use crate::auth::accounts::AccountRole;
+use crate::auth::accounts::{AccountId, AccountRole};
 use crate::auth::token::SessionFamily;
 
 use crate::auth::AuthState;
@@ -730,6 +730,8 @@ impl ResumeWindow {
 struct SessionState {
     hello: bool,
     auth_family: Option<SessionFamily>,
+    /// Authenticated account for this session (D-041), if any.
+    account: Option<AccountId>,
     player: Option<String>,
     player_id: Option<PlayerId>,
     role: ClientRole,
@@ -750,6 +752,7 @@ impl SessionState {
         Self {
             hello: false,
             auth_family: None,
+            account: None,
             player: None,
             player_id: None,
             role,
@@ -927,6 +930,11 @@ pub struct ServerWorld {
     pub auth: Option<AuthState>,
     /// Token family of the authenticated session, if any (D-041).
     auth_family: Option<SessionFamily>,
+    /// Account identity of the authenticated session, if any (D-041).
+    ///
+    /// Session state, not save data: it is set by `auth_join`/`resume` and
+    /// used to evict a live session when its account is banned.
+    account: Option<AccountId>,
     /// Hello player name for the session.
     player: Option<String>,
     /// Stable player identity for the session, if one has been assigned.
@@ -1033,6 +1041,7 @@ impl ServerWorld {
             online: BTreeSet::new(),
             auth: None,
             auth_family: None,
+            account: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1307,6 +1316,7 @@ impl ServerWorld {
             self.hello = false;
             self.player_id = None;
             self.auth_family = None;
+            self.account = None;
             self.resume_window = None;
             self.closed = true;
         }
@@ -1383,6 +1393,7 @@ impl ServerWorld {
             online: BTreeSet::new(),
             auth: None,
             auth_family: None,
+            account: None,
             player: None,
             player_id: None,
             session_checksum: String::new(),
@@ -1571,6 +1582,7 @@ impl ServerWorld {
         SessionState {
             hello: self.hello,
             auth_family: self.auth_family,
+            account: self.account.clone(),
             player: self.player.take(),
             player_id: self.player_id,
             role: self.role,
@@ -1591,6 +1603,7 @@ impl ServerWorld {
     fn install_session(&mut self, state: SessionState) {
         self.hello = state.hello;
         self.auth_family = state.auth_family;
+        self.account = state.account;
         self.player = state.player;
         self.player_id = state.player_id;
         self.role = state.role;
@@ -2098,6 +2111,20 @@ impl ServerWorld {
         }
     }
 
+    /// Drop expired session-token records using the injected auth clock.
+    ///
+    /// The listener calls this once per decoded frame, right after refreshing
+    /// the clock with [`Self::set_auth_now`], so a long-lived process does not
+    /// accumulate dead records. Returns the number of token records removed;
+    /// an auth-disabled world sweeps nothing.
+    pub fn sweep_auth_tokens(&mut self) -> usize {
+        let Some(auth) = self.auth.as_mut() else {
+            return 0;
+        };
+        let now = auth.now_secs();
+        auth.tokens_mut().sweep_expired(now)
+    }
+
     /// Current in-memory rollback epoch (D-040).
     ///
     /// Zero on a fresh or loaded world; incremented once per applied boundary.
@@ -2327,6 +2354,27 @@ impl ServerWorld {
             );
         }
 
+        // D-041: a ban installed while this session is live evicts it on its
+        // next non-exit command. `disconnect`/`logout` still run so the
+        // session's locks, roster entry, and resume window are cleaned up.
+        // The rejection is audited like any other command and the listener
+        // closes the socket after writing it.
+        let banned = self.hello
+            && !matches!(command, ClientCommand::Disconnect | ClientCommand::Logout)
+            && self.account.as_ref().is_some_and(|account| {
+                self.auth
+                    .as_ref()
+                    .and_then(AuthState::bans)
+                    .is_some_and(|bans| bans.contains(account))
+            });
+        if banned {
+            self.closed = true;
+            return reject_with(
+                crate::auth::codes::AUTH_BANNED,
+                "this account is banned by the operator",
+            );
+        }
+
         // Handshake sequencing comes before role and rate checks so a
         // duplicate, resumable, or pre-hello command keeps its stable code.
         self.tick_vote();
@@ -2447,6 +2495,7 @@ impl ServerWorld {
                     Err(error) => return reject_with(error.code(), error.to_string()),
                 };
                 self.auth_family = Some(issued.claims.session_family);
+                self.account = Some(record.account_id.clone());
                 self.hello = true;
                 self.player = Some(record.display_name.clone());
                 self.player_id = Some(player_id);
@@ -2554,6 +2603,7 @@ impl ServerWorld {
                 self.hello = false;
                 self.player_id = None;
                 self.auth_family = None;
+                self.account = None;
                 self.resume_window = None;
                 self.closed = true;
                 (vec![ServerMessage::Goodbye], AUDIT_LOGOUT)
@@ -2993,6 +3043,7 @@ impl ServerWorld {
             Err(error) => return reject_with(error.code(), error.to_string()),
         };
         self.auth_family = Some(rotated.claims.session_family);
+        self.account = Some(record.account_id.clone());
         self.hello = true;
         self.player = Some(record.display_name.clone());
         self.player_id = Some(player_id);
