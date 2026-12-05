@@ -202,3 +202,11 @@ The world scene shows a transient top-center toast for campaign progress:
 Toasts are non-focus, mouse-ignored, last 3.5 s, and are seeded from the first derived state so loading or resuming a save does not replay old notifications. EN/DE keys live beside the other `base.ui.campaign.*` keys.
 
 `scripts/smoke_campaign_toast.sh` runs headless and pins `CAMPAIGN_TOAST status=ok checks=12`; it is the seventh smoke in `scripts/smoke_m0.sh`.
+
+## 17. Wave status (2026-12-05)
+
+Merged: M0 plan and status (#682/#688/#694), resume/autosave (#684), derived five-step objectives (#685), objective panel and a11y (#686/#692), New City entry and free-play completion (#687), starter kit and founding marker (#691), playtest capture profile (#690), M0 smoke aggregate and CI (#689), pause menu with audio settings (#693/#699), campaign toasts (#698), menu save state and corrupt-save rejection (#697).
+
+Final gate: `TMPDIR=/var/tmp ./scripts/check.sh` exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries, on master `934de36`.
+
+Still open: recorded human playtest (M0.6), balance from that evidence, founding camera fly-in, free-play guidance, playtest-capture friction fields, a campaign-scene performance capture, and a hardcoded-string/EN-DE review.
