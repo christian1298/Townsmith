@@ -42,6 +42,8 @@ const CAMPAIGN_TOAST_SECONDS := CampaignBalance.TOAST_SECONDS
 const CAMPAIGN_PERF_FRAMES := 240
 const CAMPAIGN_PERF_TUTORIAL_FRAMES := 120
 const DEFAULT_SAVE := "world.json"
+const SLOT_DIR := "slots"
+const SLOT_FILE_TEMPLATE := "slot-%d.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
 # never touch the developer's save.
@@ -441,6 +443,10 @@ var construction_clock_last_error := ""
 
 var blueprint_path := ""
 var save_path := ""
+var world_root := ""
+var slot_dir := ""
+var selected_slot := 1
+var explicit_save := false
 var _autosave_accum := 0.0
 var _autosave_enabled := false
 var _autosave_warned := false
@@ -552,6 +558,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--controls-help-smoke"):
 		_run_controls_help_smoke()
+		return
+	if user_args.has("--slot-smoke"):
+		_run_slot_smoke()
 		return
 	if user_args.has("--resume-smoke"):
 		_run_resume_smoke()
@@ -966,16 +975,26 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_resume_smoke")
 	elif args.has("--controls-help-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("controls_help_smoke")
+	elif args.has("--slot-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_slots_smoke")
+	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
-	if args.has("--scene-smoke") or args.has("--resume-smoke"):
+	slot_dir = user_dir.path_join(SLOT_DIR)
+	DirAccess.make_dir_recursive_absolute(slot_dir)
+	if args.has("--scene-smoke") or args.has("--resume-smoke") or args.has("--slot-smoke"):
 		# Keep the smokes deterministic across local reruns.
-		for name in [DEFAULT_BLUEPRINT, DEFAULT_SAVE]:
-			var stale := user_dir.path_join(name)
-			if FileAccess.file_exists(stale):
-				DirAccess.remove_absolute(stale)
+		for name in [DEFAULT_BLUEPRINT, DEFAULT_SAVE, SLOT_FILE_TEMPLATE % 1, SLOT_FILE_TEMPLATE % 2, SLOT_FILE_TEMPLATE % 3]:
+			for stale in [user_dir.path_join(name), slot_dir.path_join(name)]:
+				if FileAccess.file_exists(stale):
+					DirAccess.remove_absolute(stale)
+	var slot_arg := _arg_value("--slot")
+	if slot_arg != "":
+		AppState.set_slot(int(slot_arg))
+	selected_slot = AppState.clamp_slot(AppState.selected_slot)
+	explicit_save = _arg_value("--world-save") != ""
 	save_path = _arg_value("--world-save")
 	if save_path == "":
-		save_path = user_dir.path_join(DEFAULT_SAVE)
+		save_path = slot_path(selected_slot)
 	else:
 		save_path = _absolute_arg(save_path)
 	var save_dir := save_path.get_base_dir()
@@ -986,6 +1005,37 @@ func _resolve_paths() -> void:
 		blueprint_path = user_dir.path_join(DEFAULT_BLUEPRINT)
 	else:
 		blueprint_path = _absolute_arg(blueprint_path)
+
+func slot_path(slot: int) -> String:
+	return slot_dir.path_join(SLOT_FILE_TEMPLATE % AppState.clamp_slot(slot))
+
+
+func _legacy_save_path() -> String:
+	return world_root.path_join(DEFAULT_SAVE)
+
+
+func _select_slot(slot: int) -> void:
+	selected_slot = AppState.set_slot(slot)
+	if not explicit_save:
+		save_path = slot_path(selected_slot)
+
+
+func slot_index() -> int:
+	for index in range(1, AppState.SLOT_COUNT + 1):
+		if save_path == slot_path(index):
+			return index
+	return 0
+
+
+func _load_source_path() -> String:
+	if explicit_save:
+		return save_path
+	if selected_slot == 1 and not FileAccess.file_exists(save_path):
+		var legacy := _legacy_save_path()
+		if FileAccess.file_exists(legacy):
+			return legacy
+	return save_path
+
 
 func _arg_value(name: String) -> String:
 	var args := OS.get_cmdline_user_args()
@@ -6382,7 +6432,8 @@ func _save_world() -> bool:
 	return ok
 
 func _load_world() -> bool:
-	var result: Dictionary = core.world_load(save_path, SEED)
+	var source := _load_source_path()
+	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
 		var error_code := str(result.get("error_code", result.get("error", "")))
 		var message: String = (
@@ -6420,7 +6471,7 @@ func _load_world() -> bool:
 		return false
 	_set_modal(i18n.t("base.ui.modal.loaded", {
 		"placements": core.world_placement_count(),
-		"path": save_path,
+		"path": source,
 	}), false)
 	_refresh_preview(true)
 	return true
@@ -6655,6 +6706,73 @@ func _press_help_key(code: int, shift := false) -> void:
 	event.shift_pressed = shift
 	event.pressed = true
 	controls_help._input(event)
+
+
+func _run_slot_smoke() -> void:
+	var checks := 0
+	var problems: PackedStringArray = []
+	checks += 1
+	if AppState.SLOT_COUNT != 3:
+		problems.append("slot_count")
+	_select_slot(1)
+	checks += 1
+	if selected_slot != 1 or slot_path(1).get_file() != "slot-1.json":
+		problems.append("slot_path")
+	var placed: Dictionary = core.world_place_blueprint(SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	if not bool(placed.get("ok", false)):
+		problems.append("place")
+	if not _save_world():
+		problems.append("save_slot1")
+	checks += 1
+	if not FileAccess.file_exists(slot_path(1)):
+		problems.append("slot1_file")
+	var slot1_text := FileAccess.get_file_as_string(slot_path(1))
+	var legacy := _legacy_save_path()
+	var legacy_file := FileAccess.open(legacy, FileAccess.WRITE)
+	if legacy_file != null:
+		legacy_file.store_string(slot1_text)
+		legacy_file.close()
+	DirAccess.remove_absolute(slot_path(1))
+	checks += 1
+	if _load_source_path() != legacy:
+		problems.append("legacy_fallback")
+	if not _load_world():
+		problems.append("legacy_load")
+	if core.world_placement_count() != 1:
+		problems.append("legacy_count")
+	checks += 1
+	_select_slot(2)
+	if save_path != slot_path(2):
+		problems.append("slot2_path")
+	if not _save_world():
+		problems.append("save_slot2")
+	checks += 1
+	if not FileAccess.file_exists(slot_path(2)) or FileAccess.file_exists(slot_path(1)):
+		problems.append("slot_isolation")
+	checks += 1
+	if AppState.clamp_slot(9) != 3 or AppState.clamp_slot(0) != 1:
+		problems.append("clamp")
+	checks += 1
+	if not _load_world():
+		problems.append("slot2_load")
+	if core.world_placement_count() != 1:
+		problems.append("slot2_count")
+	for slot in range(1, AppState.SLOT_COUNT + 1):
+		if FileAccess.file_exists(slot_path(slot)):
+			DirAccess.remove_absolute(slot_path(slot))
+	if FileAccess.file_exists(legacy):
+		DirAccess.remove_absolute(legacy)
+	_select_slot(1)
+	checks += 1
+	if slot_index() != 1:
+		problems.append("slot_index")
+	if problems.is_empty():
+		print("SAVE_SLOTS status=ok checks=%d slots=3 current=1" % checks)
+		get_tree().quit(0)
+	else:
+		printerr("SAVE_SLOTS_FAIL " + ",".join(problems))
+		print("SAVE_SLOTS status=error checks=%d problems=%s" % [checks, ",".join(problems)])
+		get_tree().quit(1)
 
 
 func _run_pause_smoke() -> void:
