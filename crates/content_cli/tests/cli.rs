@@ -225,6 +225,19 @@ fn resolve_failure_is_labeled_by_command() {
 }
 
 #[test]
+fn resolve_discovery_failure_is_labeled_by_command() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("bad")).expect("pack dir");
+
+    let (code, stdout, _) = run(&["resolve", dir.path().to_str().expect("utf8")]);
+    assert_eq!(code, 2);
+    assert!(
+        stdout.starts_with("CONTENT_RESOLVE status=error code=content.manifest_missing"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn resolve_prints_the_runtime_checksum() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
     let (code, stdout, _) = run(&["resolve", dir.to_str().expect("utf8")]);
