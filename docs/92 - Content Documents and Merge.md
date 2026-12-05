@@ -2,7 +2,7 @@
 title: Content Documents and Merge
 project: Townsmith
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 tags:
   - townsmith
   - modding
@@ -59,7 +59,7 @@ Every document is:
 - Tech `cost` is `<= 100_000_000`; `requires` and `unlocks` reject duplicates within the list.
 - `name_key` is non-empty and at most 96 bytes; unknown fields and out-of-range values are `docs.invalid_json`.
 
-`ContentDocuments::validate_references` checks references **inside the supplied document set only** (bundled base content is not consulted): recipe materials, building rooms and materials, tech `unlocks` buildings, tech `requires` techs. Codes are `docs.unknown_material`, `docs.unknown_room`, `docs.unknown_building`, and `docs.unknown_tech`; the first error is deterministic by document kind, entry ID, then field order.
+`ContentDocuments::validate_references` checks references **inside the supplied document set only** (bundled base content is not consulted): recipe materials, building rooms and materials, prop `allowed_rooms`, tech `unlocks` buildings, and tech `requires` techs. Codes are `docs.unknown_material`, `docs.unknown_room`, `docs.unknown_building`, and `docs.unknown_tech`; the first error is deterministic by document kind, entry ID, then field order. `townsmith-content validate` and the server `--check-content-packs`/`--content-packs` gate call the same pass.
 
 The material, prop, and room element schemas are the existing registry definitions, not copies: `content_docs` calls the same `validate_material` / `validate_prop` / `validate_room` code, so ID grammar, numeric ranges, tag rules, and required fields stay identical to [[84 - Content Registry Modes]].
 
