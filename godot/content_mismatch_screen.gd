@@ -84,6 +84,15 @@ func set_failure(code: String, message: String, client_hash: String) -> void:
 	_refresh()
 
 
+## Configure the owner integration before adding the screen to the tree.
+## `suppress_smoke` keeps a child instance from starting its own nested
+## `--smoke` run when the owner probe is the one under test: it only builds the
+## UI and waits for `set_failure()`. The child's standalone `--smoke` path is
+## unaffected because it runs on the owner instance.
+func configure(suppress_smoke: bool) -> void:
+	_suppress_smoke = suppress_smoke
+
+
 ## Rendered state for headless tests. Intentionally the whole public contract:
 ## the panel text is derived from these values.
 func snapshot() -> Dictionary:
@@ -256,7 +265,7 @@ func _run_smoke() -> void:
 
 	var second = (get_script() as GDScript).new()
 	second.set("_i18n", WorldI18n.new(WorldI18n.DEFAULT_LOCALE))
-	second.set("_suppress_smoke", true)
+	second.configure(true)
 	add_child(second)
 	_run_smoke_pass(second, "second")
 
