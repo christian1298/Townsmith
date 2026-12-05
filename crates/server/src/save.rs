@@ -17,7 +17,7 @@
 //! `docs/12 - Technical Architecture.md` §7.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use core_city::construction::{ConstructionError, ConstructionStore};
@@ -150,6 +150,15 @@ pub const SAVE_BACKUP_SUFFIX: &str = ".bak";
 
 /// Suffix appended to the save path for the in-flight temp file.
 pub const SAVE_TEMP_SUFFIX: &str = ".tmp";
+
+/// Maximum accepted size of one save document, in bytes.
+///
+/// A save is read into memory and parsed as JSON, so an unbounded read lets a
+/// crafted or runaway file exhaust the server. The cap is deliberately far
+/// above real saves: the 1M late-game scene recorded in `docs/68` is about
+/// 174 MB, while this limit is 512 MiB. A larger file is rejected before it is
+/// buffered or parsed.
+pub const MAX_SAVE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Stable save error codes. These are API contracts; do not rename them.
 pub mod codes {
@@ -706,12 +715,28 @@ impl ServerWorld {
         let bytes = json.as_bytes();
 
         let mut backup_rotated = false;
-        if path.is_file() {
-            let existing = fs::read(path)?;
-            if existing != bytes && is_valid_save(&existing) {
-                write_atomic(&backup_path(path), &existing)?;
-                backup_rotated = true;
+        // One open handle is both the regular-file check and the read: a
+        // replace between `is_file()` and `fs::read` cannot swap the bytes
+        // that are validated and rotated. A missing or non-regular path has
+        // no previous save to rotate.
+        match fs::OpenOptions::new().read(true).open(path) {
+            Ok(existing_file) => {
+                if existing_file.metadata()?.is_file() {
+                    let mut existing = Vec::new();
+                    existing_file
+                        .take(MAX_SAVE_BYTES.saturating_add(1))
+                        .read_to_end(&mut existing)?;
+                    if existing.len() as u64 <= MAX_SAVE_BYTES
+                        && existing != bytes
+                        && is_valid_save(&existing)
+                    {
+                        write_atomic(&backup_path(path), &existing)?;
+                        backup_rotated = true;
+                    }
+                }
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(SaveError::Io(error)),
         }
 
         write_atomic(path, bytes)?;
@@ -790,9 +815,20 @@ pub fn temp_path(path: &Path) -> PathBuf {
 }
 
 fn appended(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
+    // Append to the final file name and rebuild the path, so a trailing
+    // separator cannot make the suffix land outside the file's directory.
+    // `with_extension` is not usable here: `world.json` must become
+    // `world.json.bak`, not `world.bak`.
+    let Some(file_name) = path.file_name() else {
+        // `/` and `..` have no final file name; keep the suffix adjacent to
+        // the path itself rather than silently returning it unchanged.
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        return PathBuf::from(name);
+    };
+    let mut name = file_name.to_owned();
     name.push(suffix);
-    PathBuf::from(name)
+    path.with_file_name(name)
 }
 
 fn is_valid_save(bytes: &[u8]) -> bool {
@@ -803,13 +839,31 @@ fn is_valid_save(bytes: &[u8]) -> bool {
 }
 
 fn read_save(path: &Path) -> Result<(ServerWorld, u64), SaveError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(SaveError::NotFound(path.to_path_buf()));
         }
         Err(error) => return Err(SaveError::Io(error)),
     };
+    let metadata = file.metadata()?;
+    if metadata.len() > MAX_SAVE_BYTES {
+        return Err(SaveError::InvalidJson(format!(
+            "save exceeds {} MiB",
+            MAX_SAVE_BYTES / (1024 * 1024)
+        )));
+    }
+    let mut bytes = Vec::new();
+    // `metadata` is only a hint: the file can grow before the read. Bound the
+    // read itself as well so a growing file cannot allocate past the cap.
+    file.take(MAX_SAVE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SAVE_BYTES {
+        return Err(SaveError::InvalidJson(format!(
+            "save exceeds {} MiB",
+            MAX_SAVE_BYTES / (1024 * 1024)
+        )));
+    }
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         SaveError::InvalidJson(format!(
             "not valid UTF-8 at byte {}: {error}",
@@ -1197,6 +1251,74 @@ mod tests {
         let dir = TempDir::new();
         let error = ServerWorld::load_from(dir.join("absent.json")).expect_err("missing");
         assert_eq!(error.code(), codes::NOT_FOUND);
+    }
+
+    #[test]
+    fn oversized_save_is_rejected_before_parsing() {
+        let dir = TempDir::new();
+        let path = dir.join("oversized.json");
+        // Sparse file: only the length is materialized. `read_save` must
+        // reject it from the opened handle's metadata without parsing it.
+        let file = fs::File::create(&path).expect("create sparse save");
+        file.set_len(MAX_SAVE_BYTES + 1).expect("set sparse length");
+        drop(file);
+
+        let error = read_save(&path).expect_err("oversized save");
+        assert_eq!(error.code(), codes::INVALID_JSON);
+        assert!(
+            error.to_string().contains("exceeds"),
+            "the cap is reported: {error}"
+        );
+    }
+
+    #[test]
+    fn vanished_primary_skips_backup_rotation() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        ServerWorld::new(LOOPBACK_SEED)
+            .save_to(&path)
+            .expect("seed save");
+        fs::remove_file(&path).expect("remove primary");
+
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        world.advance_day(DAY_SECONDS);
+        let report = world.save_to(&path).expect("save after removal");
+        assert!(!report.backup_rotated);
+        assert!(!backup_path(&path).exists());
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn directory_at_the_save_path_is_not_rotated() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        fs::create_dir(&path).expect("directory at save path");
+
+        let error = ServerWorld::new(LOOPBACK_SEED)
+            .save_to(&path)
+            .expect_err("a directory is not a save");
+        assert_eq!(error.code(), codes::IO);
+        assert!(!backup_path(&path).exists());
+        assert!(!temp_path(&path).exists());
+    }
+
+    #[test]
+    fn backup_and_temp_paths_append_to_the_file_name() {
+        let path = Path::new("saves/world.json");
+        assert_eq!(backup_path(path), Path::new("saves/world.json.bak"));
+        assert_eq!(temp_path(path), Path::new("saves/world.json.tmp"));
+
+        let extensionless = Path::new("saves/world");
+        assert_eq!(backup_path(extensionless), Path::new("saves/world.bak"));
+    }
+
+    #[test]
+    fn trailing_separator_keeps_the_suffix_in_the_parent_directory() {
+        let path = Path::new("saves/world.json/");
+        let backup = backup_path(path);
+        assert_eq!(backup, Path::new("saves/world.json.bak"));
+        assert_eq!(backup.parent(), Some(Path::new("saves")));
+        assert_eq!(temp_path(path), Path::new("saves/world.json.tmp"));
     }
 
     #[test]
