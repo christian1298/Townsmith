@@ -81,6 +81,8 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 
 Deferred findings remain open by design and are not silently marked fixed. AUTH-03 is the only security-relevant deferral; the shipped listener still issues unbound tokens until Q-130 chooses a reconnect-preserving binding or explicitly makes TLS resume re-authenticate.
 
+Fix-session verification on `fix/audit-2026-12`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` **2345 passed, 0 failed** (2313 at the audited HEAD plus 32 new tests); `scripts/check.sh` green including all Python/shell self-tests and the locale/content schema gates; server `--loopback-smoke`, `--vote-smoke` (checksum unchanged `ec840a35bac5065a`), `--placement-smoke`, `--resume-smoke`, and `--save-load-smoke` all `status=ok`. Godot/GDScript smokes were not run locally because no Godot binary is installed; CI covers them.
+
 ## How to use this document
 
 - Fix in priority order: **P1 first** (CS-01, OPS1-01), then P2 clusters per area; each area's findings are sized for focused PRs.
