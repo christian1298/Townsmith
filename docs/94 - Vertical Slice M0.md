@@ -245,3 +245,11 @@ Values are unchanged from the previous literals; this slice is a refactor, not a
 ## 21. M0 string audit (2026-12-05)
 
 The player-visible M0 surface was audited for hardcoded English and EN/DE parity: **0 blockers**, 725 keys in each locale, 0 missing keys, and 12 acceptable literals (smoke fixtures, fallback arguments, a percentage format). See [[96 - M0 String Audit]]. The follow-up is an automated parity gate, not translation work.
+
+## 22. M0 release status (2026-12-05)
+
+The implementation checklist is complete except for the recorded human playtest. See [[97 - M0 Release Note]] for the run instructions, controls, verification markers, and known gaps.
+
+- M0.1–M0.5, pause, opening/free-play guidance, audit, balance table, and CI are merged.
+- `scripts/smoke_m0.sh` runs nine smokes.
+- The game is playable from **New City** to settlement founded; the remaining evidence item is one captured 30–45 minute session with `--profile m0`.
