@@ -87,6 +87,8 @@ ACCENTS = str.maketrans(
 # new prose does not silently outgrow the HUD/panels.
 LONG_ALLOWLIST: Dict[str, str] = {
     "base.editor.help.tools": "control cheat sheet, one dense line by design",
+    "base.ui.content_mismatch.instruction": "full-width fail-closed instruction paragraph that wraps",
+    "base.ui.content_mismatch.safety": "full-width fail-closed safety paragraph that wraps",
     "base.ui.hud.structure_valid": "composite structure summary with seven parameters",
     "base.ui.hud.selected": "composite selection summary with five parameters",
     "base.ui.hud.placements": "composite counter row with six counters",
