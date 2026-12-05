@@ -11,7 +11,10 @@ use crate::dependencies::{self, DependencyIssue, DependencyKind, DependencyReaso
 use crate::error::BlueprintError;
 use crate::format::{decode_voxels, encode_voxels};
 use crate::hash::compute_hash;
-use crate::limits::{MAX_METADATA_BYTES, MAX_SOLID_VOXELS, MAX_VOXEL_STREAM_BYTES};
+use crate::limits::{
+    MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_SOLID_VOXELS,
+    MAX_VOXEL_STREAM_BYTES,
+};
 use crate::metadata::{BlueprintMetadata, FORMAT_VERSION};
 
 const JSON_ENTRY: &str = "blueprint.json";
@@ -113,13 +116,31 @@ fn write_package(path: &Path, json: &[u8], voxels: &[u8]) -> Result<(), Blueprin
 
 /// Load a `.tsbp` package and verify its hash and metadata.
 ///
-/// Dependencies are deny-all: a package that lists any mod or resource pack is
-/// rejected with [`BlueprintError::MissingDependency`]. Use
+/// A file larger than [`crate::MAX_PACKAGE_BYTES`] is rejected from its stat
+/// before the zip central directory is parsed. Dependencies are deny-all: a
+/// package that lists any mod or resource pack other than the always-present
+/// `base` namespace (or blank entries) is rejected with
+/// [`BlueprintError::MissingDependency`]. Use
 /// [`load_tsbp_with_dependencies`] when the active content ids are known.
 pub fn load_tsbp(path: &Path) -> Result<Blueprint, BlueprintError> {
-    let file = File::open(path)?;
-    let archive = zip::ZipArchive::new(file)?;
+    let archive = open_package_archive(path)?;
     load_archive(archive, None, None, &mut Vec::new())
+}
+
+/// Open and size-check a `.tsbp` file before zip parsing.
+///
+/// The file path loaders bound the whole container, not just its entries; the
+/// in-memory loader leaves the cap to its caller.
+fn open_package_archive(path: &Path) -> Result<zip::ZipArchive<File>, BlueprintError> {
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_PACKAGE_BYTES {
+        return Err(BlueprintError::TooLarge {
+            what: "package",
+            limit: MAX_PACKAGE_BYTES,
+        });
+    }
+    Ok(zip::ZipArchive::new(file)?)
 }
 
 /// Load a `.tsbp` package, resolving mod dependencies against `active_ids`.
@@ -139,7 +160,8 @@ pub fn load_tsbp_with_dependencies(
 ///
 /// This is [`load_tsbp_with_dependencies`] with the missing ids exposed, so a
 /// caller can report every unsatisfied dependency instead of re-parsing the
-/// human-readable error string. `issues` is empty for every other failure.
+/// human-readable error string. `issues` is non-empty for
+/// [`BlueprintError::MissingDependency`] and empty for every other failure.
 #[derive(Debug)]
 pub struct BlueprintDependencyError {
     /// Underlying package error.
@@ -153,7 +175,8 @@ pub struct BlueprintDependencyError {
 ///
 /// The validation, matching, and hash rules are exactly
 /// [`load_tsbp_with_dependencies`]. A caller that must fail closed before a
-/// mutation can inspect [`BlueprintDependencyError::issues`].
+/// mutation can inspect [`BlueprintDependencyError::issues`]; the list is
+/// non-empty whenever `error` is [`BlueprintError::MissingDependency`].
 pub fn load_tsbp_with_dependency_issues(
     path: &Path,
     active_ids: &[&str],
@@ -211,9 +234,11 @@ pub fn load_tsbp_with_dependency_provider(
 /// - `error` is [`BlueprintError::MissingDependency`] carrying the same
 ///   deterministic `mods: a; resource packs: b` text as the other loaders, so
 ///   a caller that only reports the message is unaffected.
-/// - `issues` is empty for every other failure (bad zip, JSON, hash, bounds, or
-///   voxel stream), exactly like [`load_tsbp_with_dependency_issues`]; callers
-///   must branch on `issues.is_empty()` rather than on the error text.
+/// - `issues` is non-empty whenever `error` is
+///   [`BlueprintError::MissingDependency`], including the deny-all path, and
+///   empty for every other failure (bad zip, JSON, hash, bounds, or voxel
+///   stream), exactly like [`load_tsbp_with_dependency_issues`]; callers can
+///   branch on `issues.is_empty()` rather than on the error text.
 ///
 /// A consumer that must fail closed before a mutation (for example a server
 /// mapping a stable missing-dependency code) uses this variant so it can name
@@ -229,9 +254,7 @@ pub fn load_tsbp_with_dependency_provider_issues(
     provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
 ) -> Result<Blueprint, BlueprintDependencyError> {
     let mut issues = Vec::new();
-    let loaded = File::open(path)
-        .map_err(BlueprintError::from)
-        .and_then(|file| zip::ZipArchive::new(file).map_err(BlueprintError::from))
+    let loaded = open_package_archive(path)
         .and_then(|archive| load_archive(archive, Some(active_ids), provider, &mut issues));
     loaded.map_err(|error| BlueprintDependencyError { error, issues })
 }
@@ -266,6 +289,15 @@ fn load_archive<R: Read + Seek>(
     provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
     issues: &mut Vec<DependencyIssue>,
 ) -> Result<Blueprint, BlueprintError> {
+    // The v1 whitelist is exactly `blueprint.json`, `voxels.bin`, and the
+    // optional `thumbnail.png`. Reject a larger central directory before
+    // iterating it so entry parsing work stays constant.
+    if archive.len() > MAX_PACKAGE_ENTRIES {
+        return Err(BlueprintError::TooLarge {
+            what: "package entries",
+            limit: MAX_PACKAGE_ENTRIES as u64,
+        });
+    }
     if archive.has_duplicate_names() {
         return Err(BlueprintError::DuplicateEntry(
             "duplicate package entry".to_string(),
@@ -336,25 +368,16 @@ fn load_archive<R: Read + Seek>(
     }
 
     match active_ids {
-        // The deny-all path is unchanged: no active ids means every declared
-        // dependency is missing and the provider is never consulted.
+        // Deny-all: no active ids means every declared dependency except the
+        // always-present `base` namespace (and blank entries) is missing, and
+        // the provider is never consulted. Delegate the check to `validate` so
+        // this path agrees with the active-id loaders about `base`, and so a
+        // reported failure always carries the non-empty issue list.
         None => {
-            if !metadata.dependencies.mods.is_empty() {
-                *issues = dependencies::validate_with(&metadata.dependencies, &[], None)
-                    .err()
-                    .unwrap_or_default();
-                return Err(BlueprintError::MissingDependency(format!(
-                    "mods: {}",
-                    metadata.dependencies.mods.join(", ")
-                )));
-            }
-            if !metadata.dependencies.resource_packs.is_empty() {
-                *issues = dependencies::validate_with(&metadata.dependencies, &[], None)
-                    .err()
-                    .unwrap_or_default();
-                return Err(BlueprintError::MissingDependency(format!(
-                    "resource packs: {}",
-                    metadata.dependencies.resource_packs.join(", ")
+            if let Err(unsatisfied) = dependencies::validate(&metadata.dependencies, &[]) {
+                *issues = unsatisfied;
+                return Err(BlueprintError::MissingDependency(describe_issues(
+                    issues.as_slice(),
                 )));
             }
         }
@@ -477,4 +500,71 @@ fn temp_path(path: &Path) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
     parent.join(format!(".{name}.{}-{stamp}.tmp", std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write};
+
+    use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume};
+
+    use super::*;
+    use crate::metadata::Dependencies;
+
+    /// A valid v1 package with `mods` set, hashed exactly like `save_tsbp`.
+    fn package_bytes(mods: &[&str]) -> Vec<u8> {
+        let mut volume = VoxelVolume::new(VolumeConfig::new(1, 1, 1).unwrap()).unwrap();
+        volume.set_voxel(VolumePos::new(0, 0, 0), 1).unwrap();
+
+        let mut metadata = BlueprintMetadata::new("local:deps", "Dependencies");
+        metadata.dependencies = Dependencies {
+            mods: mods.iter().map(|id| (*id).to_string()).collect(),
+            ..Dependencies::default()
+        };
+        let mut blueprint = Blueprint::new(metadata, volume);
+        let voxels = encode_voxels(&blueprint.volume).unwrap();
+        blueprint.metadata.content_hash = compute_hash(&blueprint.metadata, &voxels).unwrap();
+        let json = serde_json::to_vec(&blueprint.metadata).unwrap();
+
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(JSON_ENTRY, options).unwrap();
+        zip.write_all(&json).unwrap();
+        zip.start_file(VOXEL_ENTRY, options).unwrap();
+        zip.write_all(&voxels).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn load_deny_all(bytes: &[u8]) -> (Result<Blueprint, BlueprintError>, Vec<DependencyIssue>) {
+        let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_archive(archive, None, None, &mut issues);
+        (loaded, issues)
+    }
+
+    #[test]
+    fn deny_all_accepts_base_only_and_reports_every_missing_dependency() {
+        // `base` is always available and must not fail the deny-all path.
+        let (loaded, issues) = load_deny_all(&package_bytes(&["base"]));
+        assert!(loaded.is_ok(), "base-only must load: {:?}", loaded.err());
+        assert!(issues.is_empty(), "{issues:?}");
+
+        // Every other declared id fails with a populated issue list, so a
+        // caller keying off `issues.is_empty()` cannot misclassify the error.
+        let (loaded, issues) = load_deny_all(&package_bytes(&["mymod"]));
+        match loaded {
+            Err(BlueprintError::MissingDependency(message)) => {
+                assert_eq!(message, "mods: mymod");
+            }
+            other => panic!("expected MissingDependency, got {other:?}"),
+        }
+        assert_eq!(
+            issues,
+            vec![DependencyIssue {
+                id: "mymod".to_string(),
+                reason: DependencyReason::MissingMod,
+            }]
+        );
+    }
 }

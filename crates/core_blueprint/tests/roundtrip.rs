@@ -418,6 +418,43 @@ fn dependency_loaders_resolve_active_mods_but_default_stays_deny_all() {
 }
 
 #[test]
+fn deny_all_load_accepts_base_and_blank_dependencies() {
+    let dir = temp_dir("dependencies-base");
+    let base_path = dir.join("base.tsbp");
+    save_tsbp(&base_path, &blueprint_with_dependencies(&["base"], &[])).expect("save base");
+
+    // `base` is always present, so the deny-all loader must not report it.
+    let loaded = load_tsbp(&base_path).expect("base is always available");
+    assert_eq!(loaded.metadata.dependencies.mods, vec!["base".to_string()]);
+    load_tsbp_with_dependency_issues(&base_path, &[]).expect("base resolves with no active ids");
+
+    // Blank entries are normalized away, not treated as missing content.
+    let blank_path = dir.join("blank.tsbp");
+    save_tsbp(&blank_path, &blueprint_with_dependencies(&["   "], &[])).expect("save blank");
+    load_tsbp(&blank_path).expect("blank entries are not dependencies");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn deny_all_missing_dependency_reports_non_empty_issues() {
+    let dir = temp_dir("dependencies-issues");
+    let path = dir.join("missing.tsbp");
+    save_tsbp(&path, &blueprint_with_dependencies(&["mymod"], &[])).expect("save");
+
+    let error = load_tsbp_with_dependency_issues(&path, &[]).expect_err("missing mod");
+    assert!(matches!(error.error, BlueprintError::MissingDependency(_)));
+    assert_eq!(
+        error.issues,
+        vec![DependencyIssue {
+            id: "mymod".to_string(),
+            reason: DependencyReason::MissingMod,
+        }],
+        "a reported dependency failure must carry its issues"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn resource_packs_fail_closed_with_active_ids() {
     let dir = temp_dir("resource-packs");
     let path = dir.join("pack.tsbp");

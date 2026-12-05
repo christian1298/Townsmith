@@ -83,6 +83,33 @@ Deferred findings remain open by design and are not silently marked fixed. AUTH-
 
 Fix-session verification on `d46d29b`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` **2354 passed, 0 failed** (2313 at the audited HEAD plus 41 new tests, including partial-frame deadline coverage over plaintext and TLS); `scripts/check.sh` green including all Python/shell self-tests and the locale/content schema gates; server `--loopback-smoke`, `--vote-smoke` (checksum unchanged `ec840a35bac5065a`), `--placement-smoke`, `--resume-smoke`, and `--save-load-smoke` all `status=ok`. Godot/GDScript smokes were not run locally because no Godot binary is installed; CI covers them.
 
+## Wave 2 fix session (2026-12-05, second audit batch)
+
+The second audit batch added 85 findings across eight reports (`bench`, `core-voxel`, `core-simcity`, `core-blueprint`, `ext`, `perf2`, `gd3`, `sec2`). All were triaged on `f2372b0`; none was a P0. Several reports were explicitly preliminary or verification notes, so the classification below distinguishes code changes from findings that were already fixed or did not reproduce.
+
+**Outcome: 22 fixed, 4 already fixed, 12 not reproducible/clean, 47 deferred, 0 unexplained.** No finding is marked fixed without a code/test/commit trail.
+
+| Area | Fixed | Already fixed | Not reproducible / clean | Deferred | Evidence |
+|---|---:|---:|---:|---:|---|
+| BENCH-01..07 | 4 | 1 | 1 | 1 | `771292a`, `d0af737`; BENCH-02 already fixed by CS-08; BENCH-06 bounds verified and pinned |
+| CV-01..15 | 5 | 0 | 0 | 10 | `f7ef5ff`; absolute delta caps, height/range guards, non-finite bounds |
+| SC-01..10 | 1 | 1 | 4 | 4 | `175d084`; SC-05 already fixed by `9bfb580` |
+| CB-01..15 | 4 | 1 | 0 | 10 | `75d64b9`; CB-13 already fixed by LIB-01 (`04e17ae`) |
+| EXT-01..07 | 3 | 0 | 1 | 3 | `89e87ca`; EXT-02/05 need FFI error plumbing, EXT-06 is a trust-boundary design item |
+| PF-01..06 | 1 | 0 | 2 | 3 | `3a9093a`; PF-02/03 defer with SRV-04, PF-04 with GD2-06 |
+| GD3-01..10 | 0 | 1 | 2 | 7 | GD3-07 already fixed by `725d076`; GD3-01/02/03 defer with GD2-06 |
+| SEC2-01..15 | 4 | 0 | 2 | 9 | `82bd31d`, `9a39980`; SEC2-09/10 verified safe |
+
+**Fixed:** BENCH-01, 03, 04, 05; CV-01, 02, 03, 04, 05; SC-01; CB-01, 02, 03, 05; EXT-01, 03, 04; PF-01; SEC2-01, 02, 03, 08.
+
+**Already fixed before wave 2:** BENCH-02 (CS-08), SC-05 (`9bfb580`), CB-13 (LIB-01), GD3-07 (`725d076`).
+
+**Not reproducible or clean:** BENCH-06 (index/format bounds already consistent; test pinned), SC-04 (population guard), SC-06 (validated footprint bounds), SC-07 (no population division), SC-10 (edit bounds already tested), GD3-04 (`_prepare_chat` connects once per branch), GD3-06 (all 318 `.get` calls supply defaults), PF-05 (ordered `BTreeMap`/`Vec` outputs), PF-06 (`PolicySpatialIndex` already used), EXT-07 (only the expected `ExtensionLibrary` unsafe impl), SEC2-09 (mismatch echoes already truncated), SEC2-10 (only the environment variable name is printed).
+
+**Deferred:** BENCH-07 (fixture covers 3 of 6 document kinds); CV-06..CV-15 (saturating/overflow/streaming/duplicate-palette/NaN-noise design and 32-bit edge cases); SC-02, SC-03, SC-08, SC-09 (finite-time assumption, debug-only cap, zero-population design, info-only tax helper); CB-04, CB-06..CB-12, CB-14, CB-15 (temp counter, non-regular-file `Collision`, declared-only validation, structure/room/material/run/room-count limits); EXT-02, EXT-05, EXT-06 (multi-line FFI error plumbing, invariant expects, bridge trust boundary); PF-02, PF-03, PF-04 (indexed interest/placement scans and Godot `get_meta`); GD3-01, GD3-02, GD3-03, GD3-05, GD3-08, GD3-09, GD3-10 (Godot runtime, locale/accessibility pass, broad null/signal cleanup); SEC2-04, SEC2-05, SEC2-06, SEC2-07, SEC2-11, SEC2-12, SEC2-13, SEC2-14, SEC2-15 (GDScript containment, manifest case/containment, locale packs, uniform string caps, save recovery, dev-only smokes, sandbox design).
+
+Wave-2 verification at integration code HEAD `d0af737`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` **2391 passed, 0 failed**; `scripts/check.sh` green; server `--loopback-smoke`, `--vote-smoke`, `--placement-smoke`, `--resume-smoke`, and `--save-load-smoke` all `status=ok`. Godot/GDScript smokes remain CI-only.
+
 ## How to use this document
 
 - Fix in priority order: **P1 first** (CS-01, OPS1-01), then P2 clusters per area; each area's findings are sized for focused PRs.
