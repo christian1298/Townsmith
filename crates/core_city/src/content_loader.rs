@@ -88,6 +88,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::bounded_read::{read_capped, BoundedRead};
 use crate::content_registry::is_valid_content_id;
 use crate::manifest::{is_semver_like, is_valid_mod_id, MOD_FORMAT_VERSION};
 use crate::pack::{MANIFEST_FILE_NAME, MAX_PACK_FILE_BYTES};
@@ -175,17 +176,21 @@ impl ContentPack {
         }
 
         let manifest_path = find_manifest(dir)?;
-        let bytes = fs::read(&manifest_path).map_err(|source| LoadError::Io {
-            path: manifest_path.clone(),
-            source,
-        })?;
-        if bytes.len() as u64 > MAX_PACK_FILE_BYTES {
-            return Err(LoadError::FileTooLarge {
-                path: manifest_path,
-                bytes: bytes.len() as u64,
-                limit: MAX_PACK_FILE_BYTES,
-            });
-        }
+        let bytes = match read_capped(&manifest_path, MAX_PACK_FILE_BYTES).map_err(|source| {
+            LoadError::Io {
+                path: manifest_path.clone(),
+                source,
+            }
+        })? {
+            BoundedRead::Within(bytes) => bytes,
+            BoundedRead::TooLarge { bytes } => {
+                return Err(LoadError::FileTooLarge {
+                    path: manifest_path,
+                    bytes,
+                    limit: MAX_PACK_FILE_BYTES,
+                });
+            }
+        };
         let json = String::from_utf8(bytes).map_err(|_| LoadError::NotUtf8 {
             path: manifest_path.clone(),
         })?;
@@ -1233,6 +1238,29 @@ mod tests {
         fs::write(pack_dir.join("mod.json"), [0xff, 0xfe, 0x00]).expect("binary manifest");
         let error = discover_packs(dir.path()).expect_err("non-utf8");
         assert_eq!(error.code(), "content.not_utf8");
+    }
+
+    #[test]
+    fn oversized_manifest_is_rejected_without_buffering() {
+        let dir = TestDir::new("oversized");
+        let pack_dir = dir.path().join("large");
+        fs::create_dir_all(&pack_dir).expect("pack directory");
+        let manifest_path = pack_dir.join("mod.json");
+        let file = fs::File::create(&manifest_path).expect("manifest");
+        file.set_len(MAX_PACK_FILE_BYTES + 1)
+            .expect("sparse manifest");
+        drop(file);
+
+        let error = ContentPack::from_dir(&pack_dir).expect_err("oversized manifest");
+        assert_eq!(error.code(), "content.file_too_large");
+        match error {
+            LoadError::FileTooLarge { path, bytes, limit } => {
+                assert_eq!(path, manifest_path);
+                assert_eq!(bytes, MAX_PACK_FILE_BYTES + 1);
+                assert_eq!(limit, MAX_PACK_FILE_BYTES);
+            }
+            other => panic!("expected file too large, got {other}"),
+        }
     }
 
     #[test]
