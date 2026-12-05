@@ -21,11 +21,13 @@ var _row_marks: Array = []
 var _footer: Label
 var _population: Label
 var _last_state: Dictionary = {}
+var _last_a11y_text := ""
 
 func _init() -> void:
 	custom_minimum_size = Vector2(PANEL_WIDTH, 0.0)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
+	accessibility_live = 1
 
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.07, 0.09, 0.12, 0.88)
@@ -73,14 +75,14 @@ func _init() -> void:
 func configure(i18n) -> void:
 	_i18n = i18n
 	_title.text = _t("base.ui.campaign.title", "First Settlement")
-	accessibility_name = _title.text
+	accessibility_name = _t("base.ui.campaign.a11y.name", "First Settlement objectives")
 	_refresh_labels()
 
 ## Render a `core.tutorial_state(seed)` result plus the current population.
 ## Returns the derived summary the caller can log or assert on.
 func refresh(tutorial: Dictionary, population: int) -> Dictionary:
 	_title.text = _t("base.ui.campaign.title", "First Settlement")
-	accessibility_name = _title.text
+	accessibility_name = _t("base.ui.campaign.a11y.name", "First Settlement objectives")
 	var ok := bool(tutorial.get("ok", false))
 	var completed := int(tutorial.get("completed", 0))
 	var total := int(tutorial.get("total", STEPS.size()))
@@ -187,9 +189,25 @@ func _update_accessibility(summary: Dictionary) -> void:
 	text += ". " + _t("base.ui.campaign.population", "Population {population}", {
 		"population": _i18n.format_int(int(summary["population"])) if _i18n != null else str(summary["population"]),
 	})
+	text += ". " + (
+		_t("base.ui.campaign.a11y.founded", "Founded")
+		if bool(summary["founded"])
+		else _t("base.ui.campaign.a11y.not_founded", "Not founded")
+	)
 	if text.length() > A11Y_DESCRIPTION_LIMIT:
 		text = text.substr(0, A11Y_DESCRIPTION_LIMIT - 1) + "…"
+	if text == _last_a11y_text:
+		return
+	_last_a11y_text = text
 	accessibility_description = text
+
+
+func a11y_name_text() -> String:
+	return accessibility_name
+
+
+func a11y_last_text() -> String:
+	return _last_a11y_text
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
 	if _i18n != null:
