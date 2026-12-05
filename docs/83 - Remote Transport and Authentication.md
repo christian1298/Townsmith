@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-03
+updated: 2026-12-05
 tags:
   - townsmith
   - multiplayer
@@ -112,7 +112,7 @@ One abstraction, `AccountProvider`, resolves an authentication request to an `Ac
 
 - Every successful `resume` issues a new token (generation + 1) and invalidates the previous generation.
 - A presented token older than the current generation is **reuse**: the server revokes the whole `session_family`, audits it, and returns `resume.revoked`. A lost rotation response requires a fresh authentication; there is no silent replay grace.
-- Resume also requires the session to be inside the retained window and the `last_tick` to be at or before the last snapshot tick. A gap forces a full snapshot resync (D-040's rule); the token rotation does not extend the window.
+- Resume also requires the session to be inside the retained window and the `last_tick` to be at or before the last snapshot tick. This holds in auth mode too: a valid, unexpired token is not enough, and the window is the one opened when that session disconnected, whether it is still in the active slot or parked under another connection id. An expired window is cleared and returns `resume.expired`; a missing one returns `resume.unknown`. A gap forces a full snapshot resync (D-040's rule); the token rotation does not extend the window.
 - Disconnect, `logout`, Admin kick, ban, server restart, and token expiry all invalidate resume. Resume state remains process-local in v1, matching today's behavior.
 
 ### 4.5 Rate limits and abuse budgets
