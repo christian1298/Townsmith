@@ -249,6 +249,7 @@ impl AuthState {
             // not tracked: doing so would let an attacker distinguish them by
             // the rate-limit code and would need its own unbounded key space.
             let _ = self.accounts.verify(&dummy_account_id(), credential);
+            self.counters.auth_fail = self.counters.auth_fail.saturating_add(1);
             return Err(AuthError::invalid("invalid account or password"));
         };
         if self
