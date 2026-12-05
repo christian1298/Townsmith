@@ -1119,6 +1119,16 @@ mod tests {
     }
 
     #[test]
+    fn zero_population_tick_has_zero_income() {
+        let mut economy = Economy::new(2026);
+        let tick = economy.tick(DAY_SECONDS, 0, 0, 0);
+        assert_eq!(tick.income, 0.0);
+        assert_eq!(tick.expenses, 0.0);
+        assert!(tick.balance.is_finite());
+        assert!(tick.days_elapsed.is_finite());
+    }
+
+    #[test]
     fn infrastructure_upkeep_changes_the_balance() {
         let mut economy = Economy::new(2026);
         let tick = economy.tick_with_infrastructure(DAY_SECONDS, 100, 80, 20, 10, 5);
