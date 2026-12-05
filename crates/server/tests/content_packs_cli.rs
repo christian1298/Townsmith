@@ -153,15 +153,17 @@ fn check_content_packs_bad_document_fails_closed() {
         text.contains("SERVER_CONTENT_PACKS status=error code=docs.invalid_json"),
         "unexpected error: {text}"
     );
+    assert!(stdout(&output).is_empty());
 }
 
 /// A pack whose recipe names a material the merged set never defines.
 ///
-/// This is the same fixture as
+/// This mirrors
 /// `crates/content_cli/tests/cli.rs::validate_unknown_material_fails_closed`,
 /// which pins `townsmith-content validate` rejecting it with exit code 2 and
-/// `code=docs.unknown_material`.
-fn write_unknown_material_pack(root: &Path) -> PathBuf {
+/// `code=docs.unknown_material` (the fixture manifest is semantically
+/// equivalent, not byte-identical).
+fn write_unknown_material_pack(root: &Path) {
     let pack = root.join("bad");
     create_dir(&pack);
     std::fs::write(
@@ -174,7 +176,6 @@ fn write_unknown_material_pack(root: &Path) -> PathBuf {
         r#"{"format_version":1,"recipes":[{"id":"bad:thing","name_key":"item.bad_thing","inputs":[{"material":"bad:missing","quantity":1}],"outputs":[{"material":"bad:missing","quantity":1}],"seconds":1}]}"#,
     )
     .expect("write recipes.json");
-    pack
 }
 
 #[test]
@@ -210,13 +211,14 @@ fn listen_content_packs_unknown_material_aborts_before_bind() {
         text.contains("SERVER_CONTENT_PACKS status=error code=docs.unknown_material"),
         "unexpected error: {text}"
     );
+    assert!(stdout(&output).is_empty());
 }
 
 #[test]
 fn listen_content_packs_missing_dir_aborts_before_bind() {
     let dir = TempDir::new("listen-missing");
     let missing = dir.path.join("absent");
-    let output = run(&[
+    let output = run_with_timeout(&[
         "--content-packs",
         &missing.to_string_lossy(),
         "--listen",
