@@ -94,6 +94,18 @@ const SEVERITY_OPTIONS := [
 	{"id": "high", "label": "High"},
 ]
 
+## Per-stage friction, one value per route stage and default `ok`. The ids are
+## stable report values (`smooth`, `ok`, `stuck`); only the control labels are
+## localized (EN/DE), so the exported payload never depends on the UI locale.
+const FRICTION_OPTIONS := [
+	{"id": "smooth", "en": "Smooth", "de": "Flüssig"},
+	{"id": "ok", "en": "OK", "de": "OK"},
+	{"id": "stuck", "en": "Stuck", "de": "Festgefahren"},
+]
+const FRICTION_DEFAULT := "ok"
+## A stage note is one line, trimmed, and never longer than this in the report.
+const STAGE_NOTE_MAX := 160
+
 const REQUIRED_EXPORT_FIELDS := [
 	"schema",
 	"suite",
@@ -107,6 +119,9 @@ const REQUIRED_EXPORT_FIELDS := [
 	"stages_completed",
 	"stages_total",
 	"stages",
+	"friction",
+	"time_to_first_placement_s",
+	"completion_s",
 	"issues",
 	"notes",
 	"validation",
@@ -118,6 +133,7 @@ var profile := DEFAULT_PROFILE
 var route_id := ROUTE_ID
 var route_total_minutes := ROUTE_TOTAL_MINUTES
 var _stages: Array = STAGES
+var locale := "en"
 
 var _started := false
 var _running := false
@@ -125,8 +141,12 @@ var _elapsed_s := 0.0
 var _current_stage := 0
 var _stage_complete: Array[bool] = []
 var _stage_completed_at: Array[float] = []
+var _friction_value: Array[String] = []
+var _friction_at: Array[float] = []
 
 var _stage_checks: Array[CheckBox] = []
+var _friction_select: Array[OptionButton] = []
+var _stage_note: Array[LineEdit] = []
 var _issue_area: Array[OptionButton] = []
 var _issue_severity: Array[OptionButton] = []
 var _issue_description: Array[LineEdit] = []
@@ -153,10 +173,13 @@ func _ready() -> void:
 	smoke_mode = args.has("--smoke")
 	output_path = _arg(args, "--output", "")
 	_apply_profile(_arg(args, "--profile", DEFAULT_PROFILE))
+	_apply_locale(_arg(args, "--locale", ""))
 
 	for _spec in _stages:
 		_stage_complete.append(false)
 		_stage_completed_at.append(-1.0)
+		_friction_value.append(FRICTION_DEFAULT)
+		_friction_at.append(-1.0)
 
 	_build_ui()
 	_refresh_timer()
@@ -224,6 +247,31 @@ func _apply_profile(value: String) -> void:
 	route_id = ROUTE_ID
 	route_total_minutes = ROUTE_TOTAL_MINUTES
 	_stages = STAGES
+
+
+## Friction labels are the only localized strings in this standalone form.
+## `--locale de` (or a German OS locale) switches the three labels; the report
+## always stores the stable `smooth`/`ok`/`stuck` ids.
+func _apply_locale(value: String) -> void:
+	var requested := value.strip_edges().to_lower()
+	if requested.is_empty():
+		requested = OS.get_locale_language()
+	locale = "de" if requested.begins_with("de") else "en"
+
+
+func _friction_label(id: String) -> String:
+	for option_value in FRICTION_OPTIONS:
+		var option: Dictionary = option_value
+		if str(option["id"]) == id:
+			return str(option.get(locale, option.get("en", id)))
+	return id
+
+
+func _friction_ids() -> Array[String]:
+	var ids: Array[String] = []
+	for option_value in FRICTION_OPTIONS:
+		ids.append(str((option_value as Dictionary)["id"]))
+	return ids
 
 
 func _route_title() -> String:
@@ -314,6 +362,14 @@ func _completed_count() -> int:
 	return count
 
 
+func _friction_count(id: String) -> int:
+	var count := 0
+	for value in _friction_value:
+		if value == id:
+			count += 1
+	return count
+
+
 func _on_stage_toggled(pressed: bool, index: int) -> void:
 	if index < 0 or index >= _stage_complete.size():
 		return
@@ -321,6 +377,55 @@ func _on_stage_toggled(pressed: bool, index: int) -> void:
 	_stage_completed_at[index] = _elapsed_s if pressed else -1.0
 	_refresh_timer()
 	_refresh_validation()
+
+
+func _on_friction_selected(selected: int, index: int) -> void:
+	if index < 0 or index >= _friction_value.size():
+		return
+	var select: OptionButton = _friction_select[index]
+	if selected < 0 or selected >= select.item_count:
+		return
+	_friction_value[index] = str(select.get_item_metadata(selected))
+	_friction_at[index] = _elapsed_s
+
+
+func _set_friction(index: int, value: String, at_s: float) -> void:
+	if index < 0 or index >= _friction_value.size():
+		return
+	_friction_value[index] = value
+	_friction_at[index] = at_s
+	_select_by_metadata(_friction_select[index], value)
+
+
+func _set_stage_note(index: int, text: String) -> void:
+	if index < 0 or index >= _stage_note.size():
+		return
+	_stage_note[index].text = text.substr(0, STAGE_NOTE_MAX)
+
+
+## Timestamp of the first of `ids` that is complete, or null. Used for the
+## M0 `time_to_first_placement_s` and `completion_s` evidence fields.
+func _completed_at_of(ids: Array) -> Variant:
+	for index in range(_stages.size()):
+		if not ids.has(str((_stages[index] as Dictionary)["id"])):
+			continue
+		if _stage_complete[index]:
+			return snappedf(_stage_completed_at[index], 0.001)
+	return null
+
+
+func _time_to_first_placement() -> Variant:
+	return _completed_at_of(["lumber_camp"])
+
+
+## The free-play stage timestamp when the profile has one and it is complete;
+## otherwise the capture end. A Q-101 session has no free-play stage, so it
+## always records the capture end.
+func _completion_time() -> float:
+	var free_play: Variant = _completed_at_of(["free_play"])
+	if free_play != null:
+		return float(free_play)
+	return snappedf(_elapsed_s, 0.001)
 
 
 func _advance_stage() -> void:
@@ -432,6 +537,17 @@ func _build_payload() -> Dictionary:
 			"complete": _stage_complete[index],
 			"completed_at_s": snappedf(_stage_completed_at[index], 0.001) if _stage_complete[index] else null,
 		})
+	var friction: Array = []
+	for index in range(_stages.size()):
+		var note := ""
+		if index < _stage_note.size():
+			note = _stage_note[index].text.strip_edges().substr(0, STAGE_NOTE_MAX)
+		friction.append({
+			"stage": str((_stages[index] as Dictionary)["id"]),
+			"value": _friction_value[index],
+			"at_s": snappedf(_friction_at[index], 0.001) if _friction_at[index] >= 0.0 else null,
+			"note": note,
+		})
 	return {
 		"schema": SCHEMA_VERSION,
 		"suite": SUITE,
@@ -469,6 +585,9 @@ func _build_payload() -> Dictionary:
 		"stages_completed": completed,
 		"stages_total": _stages.size(),
 		"stages": stages,
+		"friction": friction,
+		"time_to_first_placement_s": _time_to_first_placement(),
+		"completion_s": _completion_time(),
 		"issues": issues,
 		"notes": _notes.text.strip_edges(),
 		"validation": {
@@ -563,6 +682,28 @@ func _validate_export_file(path: String, payload: Dictionary) -> String:
 			return "stage_complete_%d" % index
 	if int(data.get("stages_completed", -1)) != _completed_count():
 		return "stages_completed"
+	var friction_value: Variant = data.get("friction", [])
+	if typeof(friction_value) != TYPE_ARRAY:
+		return "friction_type"
+	var friction: Array = friction_value
+	if friction.size() != _stages.size():
+		return "friction_count"
+	var allowed_friction := _friction_ids()
+	for index in range(_stages.size()):
+		var entry_value: Variant = friction[index]
+		if typeof(entry_value) != TYPE_DICTIONARY:
+			return "friction_type_%d" % index
+		var entry: Dictionary = entry_value
+		if str(entry.get("stage", "")) != str((_stages[index] as Dictionary)["id"]):
+			return "friction_stage_%d" % index
+		if not allowed_friction.has(str(entry.get("value", ""))):
+			return "friction_value_%d" % index
+		if str(entry.get("note", "")).length() > STAGE_NOTE_MAX:
+			return "friction_note_%d" % index
+	if data.get("time_to_first_placement_s") != _time_to_first_placement():
+		return "time_to_first_placement"
+	if absf(float(data.get("completion_s", -1.0)) - _completion_time()) > 0.001:
+		return "completion"
 	var issues_value: Variant = data.get("issues", [])
 	if typeof(issues_value) != TYPE_ARRAY:
 		return "issues_type"
@@ -636,6 +777,19 @@ func _summary_text() -> String:
 		int(payload["stages_completed"]),
 		int(payload["stages_total"]),
 	])
+	lines.append("Friction: %d smooth, %d ok, %d stuck" % [
+		_friction_count("smooth"),
+		_friction_count("ok"),
+		_friction_count("stuck"),
+	])
+	var first_placement_value: Variant = payload.get("time_to_first_placement_s")
+	var first_placement := "not recorded"
+	if first_placement_value != null:
+		first_placement = _format_time(float(first_placement_value))
+	lines.append("First placement: %s  Completion: %s" % [
+		first_placement,
+		_format_time(float(payload.get("completion_s", 0.0))),
+	])
 	lines.append("Issues:")
 	if issues.is_empty():
 		lines.append("  - none recorded")
@@ -690,13 +844,16 @@ func _print_marker(status: String, path: String, payload: Dictionary, problem: S
 	var prefix := "PLAYTEST_CAPTURE "
 	if profile != DEFAULT_PROFILE:
 		prefix += "profile=%s " % profile
-	var line := prefix + "status=%s stages=%d completed=%d issues=%d report=%s export=%s" % [
+	var line := prefix + "status=%s stages=%d completed=%d issues=%d report=%s export=%s friction=%d/%d/%d" % [
 		status,
 		stages_total,
 		completed,
 		issue_count,
 		report,
 		path,
+		_friction_count("smooth"),
+		_friction_count("ok"),
+		_friction_count("stuck"),
 	]
 	if not problem.is_empty():
 		line += " problem=" + problem
@@ -847,7 +1004,10 @@ func _build_route_panel() -> Control:
 	box.add_child(route_title)
 
 	var route_hint := Label.new()
-	route_hint.text = "Tick a segment when the tester finishes it. Ticks record the current elapsed time."
+	route_hint.text = (
+		"Tick a segment when the tester finishes it. Ticks record the current elapsed time. "
+		+ "Set friction (smooth / OK / stuck) and an optional 160-character note per stage."
+	)
 	route_hint.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	route_hint.add_theme_font_size_override("font_size", 13)
 	route_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -855,6 +1015,10 @@ func _build_route_panel() -> Control:
 
 	for index in range(_stages.size()):
 		var spec: Dictionary = _stages[index]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		box.add_child(row)
+
 		var check := CheckBox.new()
 		check.text = "%d. %s  ·  %d–%d min" % [
 			index + 1,
@@ -863,9 +1027,28 @@ func _build_route_panel() -> Control:
 			int(spec["end_min"]),
 		]
 		check.add_theme_font_size_override("font_size", 16)
+		check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		check.toggled.connect(_on_stage_toggled.bind(index))
-		box.add_child(check)
+		row.add_child(check)
 		_stage_checks.append(check)
+
+		var friction := OptionButton.new()
+		friction.custom_minimum_size = Vector2(124.0, 0.0)
+		friction.tooltip_text = _friction_tooltip()
+		friction.accessibility_name = _friction_tooltip()
+		_populate_friction(friction)
+		friction.item_selected.connect(_on_friction_selected.bind(index))
+		row.add_child(friction)
+		_friction_select.append(friction)
+
+		var note := LineEdit.new()
+		note.custom_minimum_size = Vector2(150.0, 0.0)
+		note.max_length = STAGE_NOTE_MAX
+		note.placeholder_text = _stage_note_placeholder()
+		note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		note.text_changed.connect(_on_field_changed)
+		row.add_child(note)
+		_stage_note.append(note)
 
 	var notes_hint := Label.new()
 	notes_hint.text = (
@@ -1044,6 +1227,27 @@ func _populate_options(select: OptionButton, options: Array) -> void:
 	select.select(0)
 
 
+func _populate_friction(select: OptionButton) -> void:
+	select.clear()
+	for option_value in FRICTION_OPTIONS:
+		var option: Dictionary = option_value
+		select.add_item(_friction_label(str(option["id"])))
+		select.set_item_metadata(select.item_count - 1, str(option["id"]))
+	select.select(_friction_ids().find(FRICTION_DEFAULT))
+
+
+func _friction_tooltip() -> String:
+	if locale == "de":
+		return "Reibung dieser Etappe: flüssig, OK oder festgefahren"
+	return "Friction for this stage: smooth, OK, or stuck"
+
+
+func _stage_note_placeholder() -> String:
+	if locale == "de":
+		return "Notiz (optional, 160 Zeichen)"
+	return "Note (optional, 160 chars)"
+
+
 func _panel_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.09, 0.105, 0.125)
@@ -1081,6 +1285,20 @@ func _run_smoke_m0() -> void:
 	checks += 1
 	if _stage_checks.size() != _stages.size():
 		status = "stage_controls"
+
+	checks += 1
+	if _friction_select.size() != _stages.size():
+		status = "friction_controls"
+	for value in _friction_value:
+		if value != FRICTION_DEFAULT:
+			status = "friction_default"
+	checks += 1
+	var friction_en := _friction_label("stuck")
+	locale = "de"
+	var friction_de := _friction_label("stuck")
+	locale = "en"
+	if friction_en != "Stuck" or friction_de != "Festgefahren":
+		status = "friction_locale"
 
 	checks += 1
 	if status == "ok":
@@ -1121,6 +1339,41 @@ func _run_smoke_m0() -> void:
 
 	checks += 1
 	if status == "ok":
+		_set_friction(1, "stuck", 25.0)
+		_set_friction(4, "smooth", 30.0)
+		var payload := _build_payload()
+		var friction: Array = payload.get("friction", [])
+		if friction.size() != 8:
+			status = "friction_count"
+		elif str((friction[1] as Dictionary).get("value", "")) != "stuck":
+			status = "friction_stuck"
+		elif absf(float((friction[1] as Dictionary).get("at_s", -1.0)) - 25.0) > 0.001:
+			status = "friction_at"
+		elif str((friction[4] as Dictionary).get("value", "")) != "smooth":
+			status = "friction_smooth"
+		elif str((friction[0] as Dictionary).get("value", "")) != "ok" \
+				or (friction[0] as Dictionary).get("at_s") != null:
+			status = "friction_default_payload"
+
+	checks += 1
+	if status == "ok":
+		_set_stage_note(1, "x".repeat(200))
+		var payload := _build_payload()
+		var friction: Array = payload.get("friction", [])
+		var note := str((friction[1] as Dictionary).get("note", ""))
+		if note.length() != STAGE_NOTE_MAX:
+			status = "friction_note"
+
+	checks += 1
+	if status == "ok":
+		var payload := _build_payload()
+		if payload.get("time_to_first_placement_s") != 30.0:
+			status = "first_placement"
+		elif absf(float(payload.get("completion_s", -1.0)) - 30.0) > 0.001:
+			status = "completion"
+
+	checks += 1
+	if status == "ok":
 		var payload := _build_payload()
 		if str(payload.get("profile", "")) != "m0":
 			status = "profile"
@@ -1149,7 +1402,13 @@ func _run_smoke_m0() -> void:
 
 	if status != "ok":
 		push_error("M0 playtest capture smoke failed: " + status)
-	print("PLAYTEST_CAPTURE profile=m0 stages=8 checks=%d status=%s" % [checks, status])
+	print("PLAYTEST_CAPTURE profile=m0 stages=8 checks=%d status=%s friction=%d/%d/%d" % [
+		checks,
+		status,
+		_friction_count("smooth"),
+		_friction_count("ok"),
+		_friction_count("stuck"),
+	])
 	get_tree().quit(0 if status == "ok" else 1)
 
 

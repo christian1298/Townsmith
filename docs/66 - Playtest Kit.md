@@ -394,6 +394,9 @@ The form does not start the game. Keep `./scripts/playtest_session.sh` (or `run_
 | `timer` | `started`, `running`, `elapsed_s`, `route_minutes`. |
 | `stages_completed`, `stages_total` | Completion counts. |
 | `stages[]` | One entry per route stage: `index`, `id`, `label`, `target_start_min`, `target_end_min`, `complete`, `completed_at_s` (null when incomplete). |
+| `friction[]` | Per completed stage: `stage`, `value` (`smooth`/`ok`/`stuck`), `at_s`, and a bounded 160-character `note`. Default `ok`. |
+| `time_to_first_placement_s` | Seconds from capture start to the `lumber_camp` stage in the M0 profile (null outside M0). |
+| `completion_s` | Seconds to the `free_play` stage, or the capture end when it was not reached. |
 | `issues[]` | Only rows with a non-empty description: `row` (1–3), `area`, `severity`, `description`, `reproducible`. |
 | `notes` | Free observer notes. |
 | `validation` | `complete` (bool), `warnings[]` (`tester_name_missing`, `no_completed_stage`), and the policy text. |
@@ -455,6 +458,20 @@ Fix or remove the offending file. A valid partial report is not an error: it sti
 
 > [!warning] A summary is not a playtest
 > The summarizer only counts what an observer already recorded. It does not run the route, score R1–R5, or answer Q-101; a human must still run the session in §2 and write the record in §8. Q-101 stays open in [[09 - Open Questions]] until that record exists.
+
+### Capture smoke
+
+The M0 profile smoke prints `PLAYTEST_CAPTURE profile=m0 stages=8 checks=16 status=ok friction=1/6/1` and pins the friction list order/keys/values, note clipping, and both timing fields across two identical runs.
+
+### Campaign performance probe (evidence only)
+
+`scripts/smoke_campaign_perf.sh` runs `world_placement.tscn -- --campaign-perf-smoke` headless, samples `Performance.TIME_PROCESS` over 240 frames after the first tutorial state, and prints one line:
+
+```text
+CAMPAIGN_PERF frames=240 avg_ms=<x.xxx> p95_ms=<x.xxx> status=ok checks=<n>
+```
+
+It is evidence for a playtest report, not a CI gate: headless timing is not a render measurement and varies by machine.
 
 ### Capture smoke
 

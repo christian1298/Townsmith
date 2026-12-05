@@ -33,6 +33,12 @@ const CAMPAIGN_MARKER_Y := 41.5
 # Transient objective feedback. One toast at a time: a newer event replaces the
 # text and restarts the countdown (docs/94 §14).
 const CAMPAIGN_TOAST_SECONDS := 3.5
+# `--campaign-perf-smoke` evidence probe (docs/94 §19). It starts the campaign,
+# waits for the first derived tutorial state, then samples the engine's
+# process-time monitor over a fixed frame count. Frame-time values vary with the
+# machine, so this probe is evidence for a playtest record, not a CI gate.
+const CAMPAIGN_PERF_FRAMES := 240
+const CAMPAIGN_PERF_TUTORIAL_FRAMES := 120
 const DEFAULT_SAVE := "world.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
@@ -445,13 +451,15 @@ func _ready() -> void:
 	var user_args := OS.get_cmdline_user_args()
 	var headless := DisplayServer.get_name() == "headless"
 	var campaign_smoke := user_args.has("--campaign-smoke")
+	var campaign_perf_smoke := user_args.has("--campaign-perf-smoke")
 	# A New City hand-off is one-shot and only lands on an interactive launch.
 	# Resume wins: loading a save is never a fresh founding, so the curated kit
 	# and marker stay off.
 	var new_city := AppState.new_city_requested \
 		and not user_args.has("--scene-smoke") \
 		and not headless
-	campaign_active = campaign_smoke or (new_city and not AppState.resume_requested)
+	campaign_active = campaign_smoke or campaign_perf_smoke \
+		or (new_city and not AppState.resume_requested)
 	lifecycle_clock_enabled = not user_args.has("--scene-smoke") \
 		and not campaign_smoke \
 		and not user_args.has("--pause-smoke") \
@@ -502,6 +510,9 @@ func _ready() -> void:
 		and not headless:
 		AppState.new_city_requested = false
 		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
+	if user_args.has("--campaign-perf-smoke"):
+		_run_campaign_perf_smoke()
+		return
 	if user_args.has("--campaign-toast-smoke"):
 		_run_campaign_toast_smoke()
 		return
@@ -2517,6 +2528,81 @@ func _run_campaign_toast_smoke() -> void:
 		get_tree().quit(1)
 		return
 	print("CAMPAIGN_TOAST status=ok checks=%d" % checks)
+	get_tree().quit(0)
+
+
+## Headless campaign performance evidence (docs/94 §19). The probe starts in
+## campaign mode, waits for the first derived tutorial state, then samples
+## `Performance.TIME_PROCESS` once per frame for a fixed frame count. There are
+## no wall-clock sleeps: the frame count, not elapsed time, bounds the probe.
+## The measured values depend on the machine, so this is not part of
+## `smoke_m0.sh` and never becomes a CI gate; it supports a playtest record.
+func _run_campaign_perf_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	checks += 1
+	if not campaign_active:
+		status = "campaign"
+	checks += 1
+	if not _refresh_starter_order() or starter_ids.is_empty() \
+			or str(starter_ids[0]) != "base:workshop":
+		status = "starter"
+
+	var tutorial: Dictionary = {}
+	var waited := 0
+	while waited < CAMPAIGN_PERF_TUTORIAL_FRAMES:
+		tutorial = core.tutorial_state(SEED)
+		if bool(tutorial.get("ok", false)):
+			break
+		waited += 1
+		await get_tree().process_frame
+	checks += 1
+	if not bool(tutorial.get("ok", false)):
+		status = "tutorial"
+
+	var samples := PackedFloat64Array()
+	while samples.size() < CAMPAIGN_PERF_FRAMES:
+		await get_tree().process_frame
+		samples.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+	checks += 1
+	if samples.size() != CAMPAIGN_PERF_FRAMES:
+		status = "frames"
+
+	var total := 0.0
+	for sample in samples:
+		total += sample
+	var avg := total / float(maxi(samples.size(), 1))
+	var sorted := samples.duplicate()
+	sorted.sort()
+	var p95 := 0.0
+	if not sorted.is_empty():
+		var index := clampi(int(ceil(0.95 * float(sorted.size()))) - 1, 0, sorted.size() - 1)
+		p95 = sorted[index]
+	checks += 1
+	if not is_finite(avg) or avg < 0.0:
+		status = "avg"
+	checks += 1
+	if not is_finite(p95) or p95 < avg - 0.0005:
+		status = "p95"
+
+	if status != "ok":
+		push_error("Campaign perf smoke failed: " + status)
+		print("CAMPAIGN_PERF frames=%d avg_ms=%.3f p95_ms=%.3f status=%s checks=%d problem=%s" % [
+			samples.size(),
+			avg,
+			p95,
+			status,
+			checks,
+			status,
+		])
+		get_tree().quit(1)
+		return
+	print("CAMPAIGN_PERF frames=%d avg_ms=%.3f p95_ms=%.3f status=ok checks=%d" % [
+		CAMPAIGN_PERF_FRAMES,
+		avg,
+		p95,
+		checks,
+	])
 	get_tree().quit(0)
 
 func _cycle_industry() -> void:
