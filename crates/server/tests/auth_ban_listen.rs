@@ -1,8 +1,10 @@
 //! Persistent account bans (D-041).
 //!
 //! A ban is checked at authenticated join (after the password verifies) and on
-//! token resume. A banned account cannot join and cannot rotate a token; the
-//! ban is operator configuration, never client-supplied.
+//! token resume. Installing a ban also revokes every live token family and
+//! evicts a live session on its next non-exit command. A banned account cannot
+//! join and cannot rotate a token; the ban is operator configuration, never
+//! client-supplied.
 
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -153,7 +155,7 @@ fn banned_account_is_rejected_at_join() {
 }
 
 #[test]
-fn ban_blocks_resume_without_rotating_the_token() {
+fn ban_revokes_tokens_and_requires_a_fresh_login() {
     let now = now_secs();
     let (store, mayor_id, _) = account_store(now);
     let mut world = ServerWorld::new(townsmith_server::protocol::LOOPBACK_SEED);
@@ -174,7 +176,8 @@ fn ban_blocks_resume_without_rotating_the_token() {
     world.apply(&ClientCommand::Disconnect);
     world.begin_connection();
 
-    // Ban while disconnected; the resume must fail without rotating.
+    // A ban while disconnected revokes the token family, so the old token is
+    // already dead before the resume reaches the banned-account check.
     let mut bans = empty_bans();
     bans.insert(BanEntry {
         account_id: townsmith_server::auth::accounts::AccountId::parse(&mayor_id)
@@ -188,12 +191,21 @@ fn ban_blocks_resume_without_rotating_the_token() {
         session_id: token.clone(),
         last_tick: 0,
     }) {
-        ServerMessage::Reject { code, .. } => assert_eq!(code, "auth.banned"),
-        other => panic!("expected auth.banned, got {other:?}"),
+        ServerMessage::Reject { code, .. } => assert_eq!(code, "resume.revoked"),
+        other => panic!("expected resume.revoked, got {other:?}"),
     }
     assert!(!world.hello_accepted());
 
-    // Lifting the ban restores the original token (no generation was burned).
+    // A fresh password login is rejected while the ban is installed.
+    match world.apply(&ClientCommand::AuthJoin {
+        account: "bob".to_string(),
+        credential: PASSWORD.to_string(),
+    }) {
+        ServerMessage::Reject { code, .. } => assert_eq!(code, "auth.banned"),
+        other => panic!("expected auth.banned, got {other:?}"),
+    }
+
+    // Lifting the ban does not restore the revoked token; a new login does.
     let mut bans = world
         .auth_mut()
         .expect("auth")
