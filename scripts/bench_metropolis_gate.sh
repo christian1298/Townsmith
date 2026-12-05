@@ -355,4 +355,5 @@ print(
     )
 )
 print(f"METROPOLIS_GATE_RESULT_FILE {out}")
+raise SystemExit(0 if all_checks else 1)
 PY
