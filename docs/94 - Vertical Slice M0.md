@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -103,3 +103,30 @@ No new ages, no 300-citizen target, no multiplayer, no mod-authored objectives, 
 - [ ] A curated starter kit and founding-site marker make the first ten minutes self-explanatory.
 - [ ] A playtest capture records completion and time-to-complete.
 - [x] `docs/00` distinguishes "systems implemented" from "playable slice".
+
+## 9. Verification
+
+The M0 contracts run as one headless gate:
+
+```bash
+TMPDIR=/path/to/tmp GODOT=/path/to/godot ./scripts/smoke_m0.sh [log-dir]
+```
+
+`scripts/smoke_m0.sh` runs the five smokes in order — main menu, campaign
+panel, resume, world scene, and playtest capture — writes each one's output
+under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
+line on stdout:
+
+```text
+M0_SMOKE status=ok smokes=5 log=<dir>
+```
+
+It fails fast on the first non-zero step and prints
+`M0_SMOKE status=error step=<name>`; the per-smoke log holds the diagnostics.
+`GODOT` and `TMPDIR` follow the same conventions as the individual scripts.
+
+CI runs the same five scripts as the **Godot M0 smokes** job
+(`.github/workflows/ci.yml`). Each step has a 20-minute timeout and appends to
+a shared `m0-smoke.log`, uploaded as the `m0-smoke-log` artifact even when a
+step fails. The job performs the standard Godot setup: build `godot_ext`, copy
+the library into `godot/bin/`, and import the project once before the smokes.
