@@ -20,6 +20,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Shell syntax
         run: bash -n scripts/*.sh
+      - name: Gate tooling self-tests
+        run: |
+          set -euo pipefail
+          bash scripts/check_metropolis_gate.sh --self-test
+          python3 scripts/check_metropolis_gate.py --self-test
+          python3 scripts/assemble_gate_result.py --self-test
+          python3 scripts/metropolis_gate_summary.py --self-test
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

@@ -2,7 +2,7 @@
 title: Metropolis Gate
 project: Townsmith
 status: proposed
-updated: 2026-11-23
+updated: 2026-12-05
 tags:
   - townsmith
   - phase-5
@@ -490,7 +490,7 @@ One local developer run (Ryzen 9 7950X, Linux, Godot 4.7.2 headless; timings are
 
 ### 7.6 250k frame-budget route — PR #136
 
-`godot/metropolis_gate.gd` builds a deterministic 250k-box city (500 × 500 at 10 m spacing, 1–15 stories) and runs a fixed 120 s camera route after a 15 s warm-up. `scripts/bench_metropolis_gate.sh` runs headless setup twice, then a display-backed frame capture, and writes `benchmarks/results/metropolis_gate.json`.
+`godot/metropolis_gate.gd` builds a deterministic 250k-box city (500 × 500 at 10 m spacing, 1–15 stories) and runs a fixed 120 s camera route after a 15 s warm-up. `scripts/bench_metropolis_gate.sh` runs headless setup twice, then a display-backed frame capture, and writes `benchmarks/results/metropolis_gate.json`. After a measured route, `scripts/metropolis_gate_summary.py` exits 0 when every docs/68 frame threshold is met and 1 when one is missed; bad run input exits 2. The JSON and `METROPOLIS_GATE` markers are unchanged.
 
 ```bash
 DISPLAY=:0 XAUTHORITY=/run/user/1000/xauth_gVAeqM XDG_RUNTIME_DIR=/run/user/1000 \
@@ -783,13 +783,16 @@ Rules that keep the gate honest:
 
 ### 8.4 Automated evaluator (2026-11-23)
 
-`scripts/check_metropolis_gate.py` checks a **recorded** result JSON for the two 1M scenes (`late_metropolis_v1`, `cohort_1m_v1`) against §5 and §8. It is Python 3 stdlib only, measurement-free, and deliberately **not** wired into `scripts/check.sh`: no result file exists in a clean checkout, and a missing local run must not fail correctness CI.
+`scripts/check_metropolis_gate.py` checks a **recorded** result JSON for the two 1M scenes (`late_metropolis_v1`, `cohort_1m_v1`) against §5 and §8. It is Python 3 stdlib only, measurement-free, and deliberately **not** run against recorded results in `scripts/check.sh`: no result file exists in a clean checkout, and a missing local run must not fail correctness CI. `check.sh` does run the tooling self-tests (evaluator, assembler, summary exit codes, and result selection), which need no recorded result, Godot, or display.
 
 ```bash
 # Evaluator self-test (fixtures in a temp directory)
 ./scripts/check_metropolis_gate.py --self-test
 
-# Newest recorded files under benchmarks/results/gate/
+# Result-selection self-test (canonical/fallback fixtures)
+./scripts/check_metropolis_gate.sh --self-test
+
+# Recorded files under benchmarks/results/gate/
 ./scripts/check_metropolis_gate.sh
 
 # Explicit files
@@ -878,8 +881,8 @@ cargo run --release -p townsmith-bench --bin streaming_scale > /tmp/streaming_sc
 - `--seed` sets the top-level seed (the render seed is the default); `--hardware-note` is provenance text, not a hardware metric.
 - A multi-route summary is accepted only when it contains the documented gate route id `late_flyover_v1`; the selected route is recorded in `provenance.inputs.render.selected_route`. A wrapper with no gate route, or one whose only `late_*` route is a dev route, keeps its recorded evidence but is `insufficient` with `render.route` in `missing` and a warning. Ambiguous summaries with multiple gate/late routes are rejected.
 - For a multi-route summary, wrapper-level metric, `results`, `route`, and run-shape keys are discarded before the selected route is merged. Only the route's own evidence can satisfy the gate fields.
-- `--out` under `benchmarks/results/gate/` with a non-complete status prints a warning: `check_metropolis_gate.sh` picks the newest file, so an insufficient artifact can shadow a complete one.
-- `--self-test` builds temp fixtures only (18 cases: all present, missing/partial/multi-route render, bad JSON/schema, wrong scene, no inputs, provenance, round-trip, CLI marker, missing shape fields, no gate route, malformed routes, non-gate `late_*` route, and one complete fixture that the evaluator accepts) and prints `GATE_RESULT_ASSEMBLE_SELFTEST cases=N status=ok`.
+- `--out` under `benchmarks/results/gate/` with a non-complete status prints a warning. `check_metropolis_gate.sh` treats a canonical file as authoritative unless it is `status=insufficient` or unreadable (a bench-runner file has no top-level `status`); in that case it prefers a complete timestamped result. The warning is advisory and the wrapper still fails closed when no complete result exists.
+- `--self-test` builds temp fixtures only (19 cases: all present, missing/partial/multi-route render, bad JSON/schema, wrong scene, no inputs, provenance, round-trip, CLI marker, missing shape fields, no gate route, malformed routes, non-gate `late_*` route, and one complete fixture that the evaluator accepts) and prints `GATE_RESULT_ASSEMBLE_SELFTEST cases=N status=ok`.
 
 > [!warning] This only assembles evidence; it cannot create a pass
 > The assembler does not render, run C1/C2, verify a hash, or decide pass/fail. It cannot turn a missing render into a pass, and `status=complete` means "the required fields are present for the evaluator to judge", not "M5 is met". A copied RTX 4080 or short phase-0 route is still non-reference/dev evidence; a phase-0 route is not the documented gate route, so the assembler keeps that artifact `insufficient`. The evaluator still reports `insufficient` or fails the thresholds, and the signed report in §10.2 is still required.
