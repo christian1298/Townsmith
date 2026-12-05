@@ -11,6 +11,7 @@ python3 "$ROOT/scripts/compare_bench.py" --self-test
 python3 "$ROOT/scripts/check_metropolis_gate.py" --self-test
 bash "$ROOT/scripts/assemble_gate_result.sh" --self-test
 python3 "$ROOT/scripts/summarize_playtest.py" --self-test
+python3 "$ROOT/scripts/bench_city_loop_compare.py" --self-test
 
 cargo fmt --manifest-path "$ROOT/Cargo.toml" --all --check
 cargo clippy --manifest-path "$ROOT/Cargo.toml" --workspace --all-targets -- -D warnings

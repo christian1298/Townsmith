@@ -62,7 +62,7 @@ cargo test -p core_voxel                  # fast voxel tests
 cargo test -p core_world                  # worldgen/streaming tests
 cargo test -p core_sim                    # cohort + active-agent tests
 cargo test -p godot_ext                   # terrain worker bridge tests
-./scripts/check.sh                        # fmt + clippy + workspace tests
+./scripts/check.sh                        # locale/schema + self-tests + fmt + clippy + tests
 ./scripts/build_godot_ext.sh              # build the GDExtension library
 GODOT=/path/to/godot ./scripts/run_godot.sh
 GODOT=/path/to/godot ./scripts/smoke_godot.sh

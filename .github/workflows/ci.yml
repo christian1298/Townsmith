@@ -42,6 +42,7 @@ jobs:
           python3 scripts/check_metropolis_gate.py --self-test
           bash scripts/assemble_gate_result.sh --self-test
           python3 scripts/summarize_playtest.py --self-test
+          python3 scripts/bench_city_loop_compare.py --self-test
       - name: Build GDExtension
         run: cargo build -p godot_ext
 
