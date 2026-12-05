@@ -10,7 +10,7 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -1267,7 +1267,10 @@ impl TownsmithCore {
                     "definitions": live.definitions,
                     "checksum": live.checksum,
                 });
-                *self.live_content.lock().expect("live content lock") = Some(live);
+                *self
+                    .live_content
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(live);
                 json.to_string()
             }
             Err((code, message)) => serde_json::json!({
@@ -1282,7 +1285,10 @@ impl TownsmithCore {
     /// Report the held live content pack, if any.
     #[func]
     fn live_content_json(&self) -> String {
-        let guard = self.live_content.lock().expect("live content lock");
+        let guard = self
+            .live_content
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let live = guard.as_ref().map(|live| {
             serde_json::json!({
                 "pack_id": live.pack_id,
@@ -1297,7 +1303,10 @@ impl TownsmithCore {
     /// Clear the held live content pack. World load/clear never does this.
     #[func]
     fn clear_live_content(&self) -> String {
-        *self.live_content.lock().expect("live content lock") = None;
+        *self
+            .live_content
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         serde_json::json!({"status": "ok", "live": null}).to_string()
     }
 
@@ -1315,7 +1324,10 @@ impl TownsmithCore {
             })
             .to_string();
         }
-        let guard = self.live_content.lock().expect("live content lock");
+        let guard = self
+            .live_content
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let name = guard.as_ref().and_then(|live| {
             let content = &live.content;
             let def = match kind.as_str() {
@@ -7855,7 +7867,7 @@ impl TownsmithCore {
         }
         if let Some(utilities) = utilities.as_ref() {
             for sites in [&utilities.water_sites, &utilities.power_sites] {
-                for &id in sites.keys() {
+                for (&id, site) in sites {
                     let Some(placement) = store.placements.iter().find(|item| item.id == id) else {
                         return placement_simple_error(
                             "utility_orphan",
@@ -7874,7 +7886,6 @@ impl TownsmithCore {
                             format!("utility site {id} is not complete"),
                         );
                     }
-                    let site = sites.get(&id).expect("site");
                     if (site.center[0] - placement.center[0]).abs() > 0.001
                         || (site.center[1] - placement.center[1]).abs() > 0.001
                         || (site.center[2] - placement.center[2]).abs() > 0.001
@@ -9192,7 +9203,7 @@ fn tax_projection_payload(rate: i64) -> VarDictionary {
 }
 
 /// Largest explicit page the bridge will serialize in one call.
-const BRIDGE_SETTLEMENT_PAGE_LIMIT: u64 = 256;
+const BRIDGE_SETTLEMENT_PAGE_LIMIT: usize = 256;
 
 /// Validated paging arguments: exclusive id cursor and optional page size.
 ///
@@ -9217,9 +9228,12 @@ fn settlement_page_args(
     let limit = if limit == 0 {
         None
     } else {
+        // Oversized requests are clamped to one page; `try_from` can only
+        // fail above `usize::MAX`, which the clamp reduces to the same value.
         Some(
-            usize::try_from(limit.min(BRIDGE_SETTLEMENT_PAGE_LIMIT))
-                .expect("page limit is bounded to 256"),
+            usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .min(BRIDGE_SETTLEMENT_PAGE_LIMIT),
         )
     };
     Ok((after_id, limit))
@@ -15127,6 +15141,22 @@ mod tests {
     }
 
     #[test]
+    fn oversized_settlement_page_is_clamped_to_one_page() {
+        let mut store = SettlementStore::new(2026);
+        for index in 0..=BRIDGE_SETTLEMENT_PAGE_LIMIT {
+            store
+                .found(&bridge_settlement_request(&format!("S{index}")))
+                .expect("found");
+        }
+        let (after_id, limit) = settlement_page_args(0, i64::MAX).expect("oversized page");
+        assert_eq!(limit, Some(BRIDGE_SETTLEMENT_PAGE_LIMIT));
+        let page = settlement_page(store.settlements(), after_id, limit);
+        assert_eq!(page.settlements.len(), BRIDGE_SETTLEMENT_PAGE_LIMIT);
+        assert_eq!(page.matched, BRIDGE_SETTLEMENT_PAGE_LIMIT + 1);
+        assert!(page.has_more);
+    }
+
+    #[test]
     fn settlement_page_on_empty_store_is_empty() {
         let settlements: Vec<Settlement> = Vec::new();
         for (after_id, limit) in [(0, None), (7, Some(2)), (7, Some(256))] {
@@ -20073,6 +20103,29 @@ mod tests {
         assert_eq!(error["status"], "error");
         assert_eq!(error["code"], "content.live_pack_missing");
     }
+
+    #[test]
+    fn live_content_calls_survive_a_poisoned_lock() {
+        let core = TownsmithCore::default();
+        let poisoned = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = core
+                .live_content
+                .lock()
+                .expect("the live content lock starts unpoisoned");
+            panic!("poison the live content lock");
+        }));
+        assert!(poisoned.is_err());
+        assert!(core.live_content.is_poisoned());
+
+        let identity: serde_json::Value =
+            serde_json::from_str(&core.live_content_json()).expect("identity json");
+        assert_eq!(identity["status"], "ok");
+        let cleared: serde_json::Value =
+            serde_json::from_str(&core.clear_live_content()).expect("clear json");
+        assert!(cleared["live"].is_null());
+        assert!(core.live_content.is_poisoned());
+    }
+
     #[test]
     fn content_packs_json_lists_real_mods_in_load_order() {
         let dir = real_content_mods_dir();
