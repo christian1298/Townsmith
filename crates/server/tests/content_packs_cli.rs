@@ -50,6 +50,54 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// Run the server with a wall-clock guard.
+///
+/// The passing path exits immediately, so the deadline is only a safety net: a
+/// regression that binds and waits for a session would otherwise hang CI.
+fn run_with_timeout(args: &[&str]) -> Output {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_townsmith-server"))
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn townsmith-server");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if child.try_wait().expect("poll townsmith-server").is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("townsmith-server did not exit within 10s: {args:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .read_to_string(&mut stdout)
+        .expect("read stdout");
+    child
+        .stderr
+        .take()
+        .expect("piped stderr")
+        .read_to_string(&mut stderr)
+        .expect("read stderr");
+    Output {
+        status: child.wait().expect("wait townsmith-server"),
+        stdout: stdout.into_bytes(),
+        stderr: stderr.into_bytes(),
+    }
+}
+
 fn content_mods() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods")
 }
@@ -103,6 +151,63 @@ fn check_content_packs_bad_document_fails_closed() {
     let text = stderr(&output);
     assert!(
         text.contains("SERVER_CONTENT_PACKS status=error code=docs.invalid_json"),
+        "unexpected error: {text}"
+    );
+}
+
+/// A pack whose recipe names a material the merged set never defines.
+///
+/// This is the same fixture as
+/// `crates/content_cli/tests/cli.rs::validate_unknown_material_fails_closed`,
+/// which pins `townsmith-content validate` rejecting it with exit code 2 and
+/// `code=docs.unknown_material`.
+fn write_unknown_material_pack(root: &Path) -> PathBuf {
+    let pack = root.join("bad");
+    create_dir(&pack);
+    std::fs::write(
+        pack.join("mod.json"),
+        r#"{"format_version":1,"id":"bad:pack","version":"0.1.0","namespace":"bad"}"#,
+    )
+    .expect("write mod.json");
+    std::fs::write(
+        pack.join("recipes.json"),
+        r#"{"format_version":1,"recipes":[{"id":"bad:thing","name_key":"item.bad_thing","inputs":[{"material":"bad:missing","quantity":1}],"outputs":[{"material":"bad:missing","quantity":1}],"seconds":1}]}"#,
+    )
+    .expect("write recipes.json");
+    pack
+}
+
+#[test]
+fn check_content_packs_unknown_material_fails_closed() {
+    let root = TempDir::new("unknown-material");
+    write_unknown_material_pack(&root.path);
+
+    let output = run(&["--check-content-packs", &root.path.to_string_lossy()]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains("SERVER_CONTENT_PACKS status=error code=docs.unknown_material"),
+        "unexpected error: {text}"
+    );
+    assert!(stdout(&output).is_empty());
+}
+
+#[test]
+fn listen_content_packs_unknown_material_aborts_before_bind() {
+    let root = TempDir::new("listen-unknown-material");
+    write_unknown_material_pack(&root.path);
+
+    let output = run_with_timeout(&[
+        "--content-packs",
+        &root.path.to_string_lossy(),
+        "--listen",
+        "0",
+        "--once",
+    ]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let text = stderr(&output);
+    assert!(
+        text.contains("SERVER_CONTENT_PACKS status=error code=docs.unknown_material"),
         "unexpected error: {text}"
     );
 }
