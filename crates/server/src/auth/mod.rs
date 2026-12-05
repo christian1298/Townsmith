@@ -107,8 +107,25 @@ impl AuthState {
     /// Install the operator ban list.
     ///
     /// This is process configuration from `--bans`; it is not save data and
-    /// never takes part in the world checksum.
+    /// never takes part in the world checksum. Every account that is newly
+    /// present in the list has all of its live token families revoked, so a
+    /// ban takes effect for reconnects immediately and the executor evicts a
+    /// live session on its next command. Re-installing an unchanged list is
+    /// idempotent.
     pub fn set_bans(&mut self, bans: BanList) {
+        let newly_banned: Vec<AccountId> = bans
+            .iter()
+            .filter(|entry| {
+                !self
+                    .bans
+                    .as_ref()
+                    .is_some_and(|previous| previous.contains(&entry.account_id))
+            })
+            .map(|entry| entry.account_id.clone())
+            .collect();
+        for account_id in newly_banned {
+            self.tokens.revoke_account(&account_id);
+        }
         self.bans = Some(bans);
     }
 
