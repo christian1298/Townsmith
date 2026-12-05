@@ -31,6 +31,8 @@
 
 #![forbid(unsafe_code)]
 
+mod bounded_read;
+
 pub mod advisor;
 pub mod construction;
 pub mod content_docs;
