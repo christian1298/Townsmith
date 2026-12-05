@@ -51,6 +51,36 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 | Godot headless smokes | not run — no Godot binary in the audit environment (`GODOT` unset); CI godot-smoke job covers these on PRs |
 | Prior snapshot comparison | 2282 passed on the 2026-12-04 tree; growth is tests added by #686–#688 and interim commits, no failures |
 
+## Fix session status (2026-12-05)
+
+> [!success] Fix session complete on branch `fix/audit-2026-12`
+> Every confirmed finding below was re-verified on HEAD, fixed on an isolated branch/worktree, reviewed by a separate agent, and merged into `fix/audit-2026-12` (which also merges `docs/audit-2026-12`). Commits are local; no branch was pushed. Godot is not installed in this environment, so GDScript smokes are CI-only; every Rust gate and Python/shell self-test listed below ran locally.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| CS-01, CS-02, CS-03 | **Fixed** | `3f29c24`, `f425f26`, `8cfe727`; prop→room reference pass, bounded reads, tests |
+| CS-04 | **Fixed** | `7f7c8ed`; `--content-packs` now runs `validate_references` before bind, fail-closed CLI tests |
+| CS-05, CS-06, CS-07, CS-08 | **Fixed** | `cb6a3e4`, `6bf9408`, `b1540b0`, `1c590d2`, `56c6244`; content-CLI guards and parity |
+| AUTH-01, AUTH-04 | **Fixed** | `a23fce8`, `33bec06`; ban revokes token families/evicts live sessions; per-frame token sweep |
+| AUTH-02 | **Fixed** | `a7b8cae`; per-account 5/60 s backoff (30 s→15 min) and 16/IP + 256 global pre-auth caps |
+| AUTH-03 | **Deferred** | Strict TLS-exporter binding rejects every cross-connection `resume` (including the shipped TLS reconnect smoke); tracked as [[09 - Open Questions]] Q-130 with the contract options; not claimed fixed |
+| AUTH-05, AUTH-06, AUTH-07 | **Fixed** | `4f00d84`, `c0b2e67`, `a433ddc`; shared 0600 policy for ban/TLS key, resume retained-window enforcement |
+| AUTH-08 | **Fixed** | `f0f83c5`; redacted `auth` counters in `server_status`, `auth_join` failure audit test |
+| SRV-01, SRV-03, SRV-05 | **Fixed** | `75d2386`, `81e8c20`, `e9acfda`, plus roster follow-up `cbf9388`; duplicate guard, single vote drain, logout lock release |
+| SRV-02 | **Fixed** | `ef0d332`; parked-session prune at connection switch, churn/expiry test |
+| SRV-04 | **Deferred** | 250k placement/road `O(n)` scans need an indexed design and before/after benchmark; correctness unaffected |
+| GD-01, GD-02, GD-03, GD-04, GD-05 | **Fixed** | `3850aa9`, `b9ece97`, `aa0798b`, `84689fc`, `cc1c46a`, `b652401`; locale/state/bridge/chat fixes |
+| GD2-01, GD2-03, GD2-04, GD2-05, GD2-07 | **Fixed** | `e97744e`, `725d076`, `59e3dad`, `cf9e9e4`, `b9ece97`; campaign panel, reasons, smoke checks, encapsulation |
+| GD2-02 | **Fixed** | `b5461e9`, `91f221f`; narrowed `--expect-fail` reasons to certificate/handshake rejection |
+| GD2-06 | **Deferred** | Per-frame `get_meta` caching in `world_placement.gd`; no Godot runtime to verify or benchmark the refactor safely |
+| OPS1-01, OPS1-02 | **Fixed** | `490ce87`, `a776136`, `5c6f09b`, `0bcce14`; exit-code contract, canonical/complete selection, shell/Python self-tests |
+| OPS1-03, OPS1-04, OPS1-05, OPS1-07, OPS1-10 | **Fixed** | `f99df76`, `c7c013f`, `cb6b4dc`, `2226ad3`; CI self-tests, city-loop comparison, README/CI fixes |
+| OPS1-06, OPS1-08, OPS1-09 | **Fixed** | `ff8381d`, `481c562`; shared GPU matcher, canonical artifact selection, exit propagation |
+| OPS2-01..OPS2-06 | **Fixed** | `55511f5`, `7067b46`; docs index/map, ADR statuses, docs/78 reconciliation, template |
+| BP-01, LIB-01 | **Fixed** | `eb83b64`, `04e17ae`; namespaced id grammar and `TooLarge` stored-file error |
+
+Deferred findings remain open by design and are not silently marked fixed. AUTH-03 is the only security-relevant deferral; the shipped listener still issues unbound tokens until Q-130 chooses a reconnect-preserving binding or explicitly makes TLS resume re-authenticate.
+
 ## How to use this document
 
 - Fix in priority order: **P1 first** (CS-01, OPS1-01), then P2 clusters per area; each area's findings are sized for focused PRs.
