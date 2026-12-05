@@ -25,6 +25,9 @@ const SUITE := "q101_playtest_capture"
 const SCHEMA_VERSION := 1
 const ROUTE_ID := "q101"
 const ROUTE_TOTAL_MINUTES := 30
+const DEFAULT_PROFILE := "q101"
+const M0_ROUTE_ID := "m0"
+const M0_ROUTE_TOTAL_MINUTES := 40
 const DEFAULT_OUTPUT_PREFIX := "user://q101_playtest_"
 const ISSUE_ROWS := 3
 
@@ -37,6 +40,19 @@ const STAGES := [
 	{"id": "service", "label": "Service", "start_min": 22, "end_min": 25},
 	{"id": "save_load", "label": "Save/load", "start_min": 25, "end_min": 29},
 	{"id": "ratings", "label": "Ratings", "start_min": 29, "end_min": 30},
+]
+
+## M0 "First Settlement" route from docs/94 - Vertical Slice M0.md §5 (M0.6).
+## It is opt-in with `--profile m0`; the default Q-101 route above is unchanged.
+const M0_STAGES := [
+	{"id": "orient", "label": "Orient", "start_min": 0, "end_min": 3},
+	{"id": "lumber_camp", "label": "Lumber camp", "start_min": 3, "end_min": 8},
+	{"id": "farm", "label": "Farm", "start_min": 8, "end_min": 14},
+	{"id": "road", "label": "Road", "start_min": 14, "end_min": 18},
+	{"id": "house", "label": "House", "start_min": 18, "end_min": 24},
+	{"id": "move_in", "label": "Move in", "start_min": 24, "end_min": 30},
+	{"id": "free_play", "label": "Free play", "start_min": 30, "end_min": 35},
+	{"id": "ratings", "label": "Ratings", "start_min": 35, "end_min": 40},
 ]
 
 const EXPERIENCE_OPTIONS := [
@@ -59,6 +75,19 @@ const AREA_OPTIONS := [
 	{"id": "other", "label": "Other"},
 ]
 
+const M0_AREA_OPTIONS := [
+	{"id": "", "label": "Not recorded"},
+	{"id": "orient", "label": "Orient"},
+	{"id": "lumber_camp", "label": "Lumber camp"},
+	{"id": "farm", "label": "Farm"},
+	{"id": "road", "label": "Road"},
+	{"id": "house", "label": "House"},
+	{"id": "move_in", "label": "Move in"},
+	{"id": "free_play", "label": "Free play"},
+	{"id": "ratings", "label": "Ratings"},
+	{"id": "other", "label": "Other"},
+]
+
 const SEVERITY_OPTIONS := [
 	{"id": "low", "label": "Low"},
 	{"id": "medium", "label": "Medium"},
@@ -68,6 +97,8 @@ const SEVERITY_OPTIONS := [
 const REQUIRED_EXPORT_FIELDS := [
 	"schema",
 	"suite",
+	"profile",
+	"route_id",
 	"status",
 	"captured_at",
 	"route",
@@ -83,6 +114,10 @@ const REQUIRED_EXPORT_FIELDS := [
 
 var smoke_mode := false
 var output_path := ""
+var profile := DEFAULT_PROFILE
+var route_id := ROUTE_ID
+var route_total_minutes := ROUTE_TOTAL_MINUTES
+var _stages: Array = STAGES
 
 var _started := false
 var _running := false
@@ -117,8 +152,9 @@ func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	smoke_mode = args.has("--smoke")
 	output_path = _arg(args, "--output", "")
+	_apply_profile(_arg(args, "--profile", DEFAULT_PROFILE))
 
-	for _spec in STAGES:
+	for _spec in _stages:
 		_stage_complete.append(false)
 		_stage_completed_at.append(-1.0)
 
@@ -128,7 +164,10 @@ func _ready() -> void:
 
 	if smoke_mode:
 		set_process(false)
-		_run_smoke()
+		if profile == "m0":
+			_run_smoke_m0()
+		else:
+			_run_smoke()
 		return
 	set_process(true)
 
@@ -172,6 +211,45 @@ func _arg(args: PackedStringArray, name: String, fallback: String) -> String:
 	return fallback
 
 
+func _apply_profile(value: String) -> void:
+	if value == "m0":
+		profile = "m0"
+		route_id = M0_ROUTE_ID
+		route_total_minutes = M0_ROUTE_TOTAL_MINUTES
+		_stages = M0_STAGES
+		return
+	if value != DEFAULT_PROFILE and not value.is_empty():
+		push_error("Unknown playtest capture profile '%s'; using %s." % [value, DEFAULT_PROFILE])
+	profile = DEFAULT_PROFILE
+	route_id = ROUTE_ID
+	route_total_minutes = ROUTE_TOTAL_MINUTES
+	_stages = STAGES
+
+
+func _route_title() -> String:
+	if profile == "m0":
+		return "M0 First Settlement 40-minute route"
+	return "Q-101 30-minute vertical-slice route"
+
+
+func _route_source() -> String:
+	if profile == "m0":
+		return "docs/94 - Vertical Slice M0.md"
+	return "docs/66 - Playtest Kit.md"
+
+
+func _area_options() -> Array:
+	if profile == "m0":
+		return M0_AREA_OPTIONS
+	return AREA_OPTIONS
+
+
+func _capture_title() -> String:
+	if profile == "m0":
+		return "M0 playtest capture"
+	return "Q-101 playtest capture"
+
+
 func _advance_clock(delta: float) -> void:
 	if _running:
 		_elapsed_s += delta
@@ -202,13 +280,13 @@ func _refresh_timer() -> void:
 		if _running:
 			_timer_state_label.text = "Running · %d/%d stages complete" % [
 				_completed_count(),
-				STAGES.size(),
+				_stages.size(),
 			]
 			_timer_state_label.add_theme_color_override("font_color", Color(0.42, 0.78, 0.96))
 		elif _started:
 			_timer_state_label.text = "Paused · %d/%d stages complete" % [
 				_completed_count(),
-				STAGES.size(),
+				_stages.size(),
 			]
 			_timer_state_label.add_theme_color_override("font_color", Color(0.96, 0.75, 0.30))
 		else:
@@ -246,12 +324,12 @@ func _on_stage_toggled(pressed: bool, index: int) -> void:
 
 
 func _advance_stage() -> void:
-	if _current_stage >= STAGES.size():
+	if _current_stage >= _stages.size():
 		return
 	var check := _stage_checks[_current_stage]
 	if not check.button_pressed:
 		check.button_pressed = true
-	_current_stage = mini(_current_stage + 1, STAGES.size())
+	_current_stage = mini(_current_stage + 1, _stages.size())
 	_refresh_timer()
 	_refresh_validation()
 
@@ -343,8 +421,8 @@ func _build_payload() -> Dictionary:
 	var warnings := _warnings_for(_tester_name.text, completed)
 	var complete := warnings.is_empty()
 	var stages: Array = []
-	for index in range(STAGES.size()):
-		var spec: Dictionary = STAGES[index]
+	for index in range(_stages.size()):
+		var spec: Dictionary = _stages[index]
 		stages.append({
 			"index": index + 1,
 			"id": str(spec["id"]),
@@ -357,6 +435,8 @@ func _build_payload() -> Dictionary:
 	return {
 		"schema": SCHEMA_VERSION,
 		"suite": SUITE,
+		"profile": profile,
+		"route_id": route_id,
 		"generated_by": "playtest_capture",
 		"status": "ok" if complete else "partial",
 		# The only wall-clock value in the payload. The smoke compares two runs
@@ -365,11 +445,11 @@ func _build_payload() -> Dictionary:
 		"smoke": smoke_mode,
 		"engine_version": str(Engine.get_version_info().get("string", "")),
 		"route": {
-			"id": ROUTE_ID,
-			"title": "Q-101 30-minute vertical-slice route",
-			"source": "docs/66 - Playtest Kit.md",
-			"total_minutes": ROUTE_TOTAL_MINUTES,
-			"stages_total": STAGES.size(),
+			"id": route_id,
+			"title": _route_title(),
+			"source": _route_source(),
+			"total_minutes": route_total_minutes,
+			"stages_total": _stages.size(),
 		},
 		"tester": {
 			"name": _tester_name.text.strip_edges(),
@@ -384,10 +464,10 @@ func _build_payload() -> Dictionary:
 			"started": _started,
 			"running": _running,
 			"elapsed_s": snappedf(_elapsed_s, 0.001),
-			"route_minutes": ROUTE_TOTAL_MINUTES,
+			"route_minutes": route_total_minutes,
 		},
 		"stages_completed": completed,
-		"stages_total": STAGES.size(),
+		"stages_total": _stages.size(),
 		"stages": stages,
 		"issues": issues,
 		"notes": _notes.text.strip_edges(),
@@ -396,8 +476,14 @@ func _build_payload() -> Dictionary:
 			"warnings": warnings,
 			"policy": "partial reports are written; an empty tester name or zero completed stages warns only",
 		},
-		"limits": "Observer tool only. It times and records the Q-101 route; it does not automate play, score usability, or replace human findings.",
+		"limits": "Observer tool only. It times and records the %s route; it does not automate play, score usability, or replace human findings." % _route_display_name(),
 	}
+
+
+func _route_display_name() -> String:
+	if profile == "m0":
+		return "M0"
+	return "Q-101"
 
 
 func _utc_now() -> String:
@@ -452,22 +538,26 @@ func _validate_export_file(path: String, payload: Dictionary) -> String:
 		return "suite"
 	if int(data.get("schema", -1)) != SCHEMA_VERSION:
 		return "schema"
+	if str(data.get("profile", "")) != profile:
+		return "profile"
+	if str(data.get("route_id", "")) != route_id:
+		return "route_id"
 	if str(data.get("status", "")) != str(payload.get("status", "")):
 		return "status"
-	if int(data.get("stages_total", -1)) != STAGES.size():
+	if int(data.get("stages_total", -1)) != _stages.size():
 		return "stages_total"
 	var stages_value: Variant = data.get("stages", [])
 	if typeof(stages_value) != TYPE_ARRAY:
 		return "stages_type"
 	var stages: Array = stages_value
-	if stages.size() != STAGES.size():
+	if stages.size() != _stages.size():
 		return "stages_count"
-	for index in range(STAGES.size()):
+	for index in range(_stages.size()):
 		var stage_value: Variant = stages[index]
 		if typeof(stage_value) != TYPE_DICTIONARY:
 			return "stage_type_%d" % index
 		var stage: Dictionary = stage_value
-		if str(stage.get("id", "")) != str((STAGES[index] as Dictionary)["id"]):
+		if str(stage.get("id", "")) != str((_stages[index] as Dictionary)["id"]):
 			return "stage_id_%d" % index
 		if bool(stage.get("complete", false)) != _stage_complete[index]:
 			return "stage_complete_%d" % index
@@ -535,7 +625,7 @@ func _summary_text() -> String:
 	if name.is_empty():
 		name = "not recorded"
 	var lines: Array[String] = []
-	lines.append("Q-101 playtest capture")
+	lines.append(_capture_title())
 	lines.append("Tester: %s (%s)" % [name, str(tester.get("experience", ""))])
 	lines.append("Build: %s  Seed: %s" % [
 		str(tester.get("build", "")),
@@ -592,12 +682,15 @@ func _on_copy_pressed() -> void:
 
 
 func _print_marker(status: String, path: String, payload: Dictionary, problem: String = "") -> void:
-	var stages_total := int(payload.get("stages_total", STAGES.size()))
+	var stages_total := int(payload.get("stages_total", _stages.size()))
 	var completed := int(payload.get("stages_completed", _completed_count()))
 	var issues_value: Variant = payload.get("issues", [])
 	var issue_count := (issues_value as Array).size() if typeof(issues_value) == TYPE_ARRAY else 0
 	var report := str(payload.get("status", "unknown"))
-	var line := "PLAYTEST_CAPTURE status=%s stages=%d completed=%d issues=%d report=%s export=%s" % [
+	var prefix := "PLAYTEST_CAPTURE "
+	if profile != DEFAULT_PROFILE:
+		prefix += "profile=%s " % profile
+	var line := prefix + "status=%s stages=%d completed=%d issues=%d report=%s export=%s" % [
 		status,
 		stages_total,
 		completed,
@@ -634,16 +727,23 @@ func _build_ui() -> void:
 	margin.add_child(root)
 
 	var title := Label.new()
-	title.text = "Q-101 playtest capture"
+	title.text = _capture_title()
 	title.add_theme_font_size_override("font_size", 32)
 	root.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = (
-		"Observer tool for the 30-minute route in docs/66 §2. "
-		+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary. "
-		+ "This form does not play the game or score the tester."
-	)
+	if profile == "m0":
+		subtitle.text = (
+			"Observer tool for the 40-minute M0 First Settlement route in docs/94 §5. "
+			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary. "
+			+ "This form does not play the game or score the tester."
+		)
+	else:
+		subtitle.text = (
+			"Observer tool for the 30-minute route in docs/66 §2. "
+			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary. "
+			+ "This form does not play the game or score the tester."
+		)
 	subtitle.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	subtitle.add_theme_font_size_override("font_size", 15)
 	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -710,7 +810,7 @@ func _build_route_panel() -> Control:
 	timer_row.add_child(timer_detail)
 
 	var timer_caption := Label.new()
-	timer_caption.text = "Elapsed route time (target 30:00)"
+	timer_caption.text = "Elapsed route time (target %02d:00)" % route_total_minutes
 	timer_caption.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
 	timer_caption.add_theme_font_size_override("font_size", 13)
 	timer_detail.add_child(timer_caption)
@@ -753,8 +853,8 @@ func _build_route_panel() -> Control:
 	route_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(route_hint)
 
-	for index in range(STAGES.size()):
-		var spec: Dictionary = STAGES[index]
+	for index in range(_stages.size()):
+		var spec: Dictionary = _stages[index]
 		var check := CheckBox.new()
 		check.text = "%d. %s  ·  %d–%d min" % [
 			index + 1,
@@ -889,7 +989,7 @@ func _build_issue_row(row: int) -> PanelContainer:
 	top.add_child(rank)
 
 	var area := OptionButton.new()
-	_populate_options(area, AREA_OPTIONS)
+	_populate_options(area, _area_options())
 	area.item_selected.connect(_on_option_changed)
 	area.custom_minimum_size = Vector2(150.0, 0.0)
 	top.add_child(area)
@@ -958,6 +1058,100 @@ func _panel_style() -> StyleBoxFlat:
 
 
 # --- Headless smoke -------------------------------------------------------
+
+func _run_smoke_m0() -> void:
+	var checks := 0
+	var status := "ok"
+	var stage_ids: Array[String] = []
+	for spec_value in _stages:
+		stage_ids.append(str((spec_value as Dictionary)["id"]))
+
+	checks += 1
+	if _stages.size() != 8 or stage_ids != [
+		"orient",
+		"lumber_camp",
+		"farm",
+		"road",
+		"house",
+		"move_in",
+		"free_play",
+		"ratings",
+	]:
+		status = "stage_ids"
+	checks += 1
+	if _stage_checks.size() != _stages.size():
+		status = "stage_controls"
+
+	checks += 1
+	if status == "ok":
+		_on_start_pause()
+		if not _running:
+			status = "timer_start"
+	checks += 1
+	if status == "ok":
+		_advance_clock(30.0)
+		if absf(_elapsed_s - 30.0) > 0.001:
+			status = "timer_advance"
+	checks += 1
+	if status == "ok":
+		_on_start_pause()
+		if _running:
+			status = "timer_pause"
+
+	checks += 1
+	if status == "ok":
+		_on_start_pause()
+		for _step in range(3):
+			_advance_stage()
+		if not (_stage_complete[0] and _stage_complete[1] and _stage_complete[2]):
+			status = "stage_advance"
+	checks += 1
+	if status == "ok":
+		for index in range(3, _stages.size()):
+			_set_stage_complete(index, true)
+		if _completed_count() != _stages.size():
+			status = "stage_complete"
+
+	checks += 1
+	if status == "ok":
+		_set_issue(0, "lumber_camp", "high", "M0 smoke issue.", true)
+		var issues := _collect_issues()
+		if issues.size() != 1 or str((issues[0] as Dictionary).get("area", "")) != "lumber_camp":
+			status = "issue"
+
+	checks += 1
+	if status == "ok":
+		var payload := _build_payload()
+		if str(payload.get("profile", "")) != "m0":
+			status = "profile"
+		elif str(payload.get("route_id", "")) != "m0":
+			status = "route_id"
+		elif int((payload.get("route", {}) as Dictionary).get("total_minutes", 0)) != 40:
+			status = "route_minutes"
+
+	checks += 1
+	var result := _export_to(output_path)
+	var exported_payload: Dictionary = {}
+	if status == "ok":
+		if not bool(result["ok"]):
+			status = "export_" + str(result["problem"])
+		else:
+			exported_payload = result["payload"] as Dictionary
+			if int(exported_payload.get("stages_total", 0)) != 8:
+				status = "export_stages"
+			elif int(exported_payload.get("stages_completed", 0)) != 8:
+				status = "export_completed"
+
+	checks += 1
+	if status == "ok":
+		if JSON.stringify(_core_payload(exported_payload)) != JSON.stringify(_core_payload(_build_payload())):
+			status = "determinism"
+
+	if status != "ok":
+		push_error("M0 playtest capture smoke failed: " + status)
+	print("PLAYTEST_CAPTURE profile=m0 stages=8 checks=%d status=%s" % [checks, status])
+	get_tree().quit(0 if status == "ok" else 1)
+
 
 func _run_smoke() -> void:
 	var status := "ok"
