@@ -830,7 +830,7 @@ fn existing_entry(
             path: target.to_path_buf(),
         });
     }
-    let existing = read_stored_file(target, hash)?;
+    let existing = read_stored_file(target)?;
     if existing == bytes {
         return Ok(LibraryInsert {
             hash: hash.to_string(),
@@ -844,7 +844,7 @@ fn existing_entry(
     })
 }
 
-fn read_stored_file(path: &Path, hash: &str) -> Result<Vec<u8>, BlueprintLibraryError> {
+fn read_stored_file(path: &Path) -> Result<Vec<u8>, BlueprintLibraryError> {
     let file = File::open(path).map_err(|source| BlueprintLibraryError::Io {
         path: path.to_path_buf(),
         source,
@@ -857,9 +857,10 @@ fn read_stored_file(path: &Path, hash: &str) -> Result<Vec<u8>, BlueprintLibrary
             source,
         })?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PACKAGE_BYTES {
-        return Err(BlueprintLibraryError::Collision {
-            hash: hash.to_string(),
+        return Err(BlueprintLibraryError::TooLarge {
             path: path.to_path_buf(),
+            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            limit: MAX_PACKAGE_BYTES,
         });
     }
     Ok(bytes)
