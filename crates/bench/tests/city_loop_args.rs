@@ -27,4 +27,23 @@ fn malformed_numeric_arguments_exit_two_with_usage() {
         assert_eq!(code, 2, "{args:?}");
         assert!(stderr.contains("usage: city_loop"), "{args:?}: {stderr}");
     }
+
+    for value in ["abc", "5", "4000"] {
+        let (code, stderr) = run(&["--campaign-days", "--seconds-per-day", value]);
+        assert_eq!(code, 2, "--seconds-per-day {value}");
+        assert!(
+            stderr.contains("--seconds-per-day"),
+            "unexpected error: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn unknown_flags_and_trailing_positionals_are_rejected() {
+    let cases: &[&[&str]] = &[&["--bogus"], &["--days", "1", "stray"]];
+    for args in cases {
+        let (code, stderr) = run(args);
+        assert_eq!(code, 2, "{args:?}");
+        assert!(stderr.contains("usage: city_loop"), "{args:?}: {stderr}");
+    }
 }

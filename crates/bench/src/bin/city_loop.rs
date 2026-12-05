@@ -136,6 +136,7 @@ impl Degraded {
 }
 
 fn main() {
+    validate_tokens();
     let days = arg_or_exit_u64("--days", DEFAULT_DAYS);
     let step = arg_or_exit_f64("--step", DEFAULT_STEP_SECONDS);
     let matrix = std::env::args().any(|arg| arg == "--matrix");
@@ -149,10 +150,16 @@ fn main() {
         std::process::exit(2);
     }
     let campaign = if campaign_days {
-        let seconds_per_day = seconds_per_day_arg
-            .as_deref()
-            .and_then(|value| value.parse::<f64>().ok())
-            .unwrap_or(DEFAULT_SECONDS_PER_GAME_DAY);
+        let seconds_per_day = match seconds_per_day_arg.as_deref() {
+            Some(value) => match value.parse::<f64>() {
+                Ok(value) => value,
+                Err(_) => {
+                    eprintln!("city_loop: --seconds-per-day must be a number");
+                    std::process::exit(2);
+                }
+            },
+            None => DEFAULT_SECONDS_PER_GAME_DAY,
+        };
         if !seconds_per_day.is_finite() || !(10.0..=3600.0).contains(&seconds_per_day) {
             eprintln!("city_loop: --seconds-per-day must be finite and within 10..=3600");
             std::process::exit(2);
@@ -919,6 +926,55 @@ fn usage_exit() -> ! {
         "usage: city_loop [--scenario early|mid|late] [--days N] [--houses N] [--workplaces N] [--step SECONDS] [--campaign-days [--seconds-per-day 60]] [--settlement-tax PERCENT] [--matrix] [--balance] [--degraded no_water|no_power|no_industry|no_roads|no_utilities] [--degraded-matrix]"
     );
     std::process::exit(2);
+}
+
+/// Reject unknown flags and stray positionals before any numeric parsing.
+///
+/// Values passed as a separate token are consumed here, so `--days --matrix`
+/// reaches the numeric parser as a malformed value rather than being silently
+/// treated as a boolean flag.
+fn validate_tokens() {
+    const VALUE_FLAGS: &[&str] = &[
+        "--scenario",
+        "--days",
+        "--houses",
+        "--workplaces",
+        "--step",
+        "--seconds-per-day",
+        "--settlement-tax",
+        "--degraded",
+    ];
+    const BOOL_FLAGS: &[&str] = &[
+        "--campaign-days",
+        "--matrix",
+        "--balance",
+        "--degraded-matrix",
+    ];
+    let args: Vec<String> = std::env::args().collect();
+    let mut index = 1;
+    while index < args.len() {
+        let argument = &args[index];
+        if BOOL_FLAGS.contains(&argument.as_str()) {
+            index += 1;
+            continue;
+        }
+        if let Some((name, _value)) = argument.split_once('=') {
+            if VALUE_FLAGS.contains(&name) {
+                index += 1;
+                continue;
+            }
+        }
+        if VALUE_FLAGS.contains(&argument.as_str()) {
+            if index + 1 >= args.len() {
+                eprintln!("city_loop: {argument} requires a value");
+                usage_exit();
+            }
+            index += 2;
+            continue;
+        }
+        eprintln!("city_loop: unknown argument '{argument}'");
+        usage_exit();
+    }
 }
 
 fn arg_value(name: &str) -> Option<String> {
