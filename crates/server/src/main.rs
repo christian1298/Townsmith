@@ -412,15 +412,20 @@ impl ContentPacksReport {
 /// This is the same read-only path used by `--check-content-packs` and
 /// `--content-packs`: it validates manifests, dependency order, and the six
 /// content documents (`materials.json`, `props.json`, `rooms.json`,
-/// `recipes.json`, `buildings.json`, `tech.json`). It never selects a
-/// registry, loads a save, or mutates a world. Cross-pack reference validation
-/// is not part of v1 and happens in a later registry-application step.
+/// `recipes.json`, `buildings.json`, `tech.json`), and the merged cross-pack
+/// references, matching `townsmith-content validate`. It never selects a
+/// registry, loads a save, or mutates a world, so a broken pack fails closed
+/// before the listen mode binds a socket.
 fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStartupError> {
     let packs = discover_packs(dir)
         .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
     let order = resolve_load_order(&packs)
         .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
     let documents = merge_content_documents(&packs)
+        .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
+    documents
+        .content_documents()
+        .validate_references()
         .map_err(|error| ContentPacksStartupError::new(error.code(), error.to_string()))?;
     Ok(ContentPacksReport {
         packs: packs.len(),
