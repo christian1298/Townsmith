@@ -1,0 +1,74 @@
+---
+title: M0 Release Note
+project: Townsmith
+status: active
+updated: 2026-12-05
+tags: [release, m0, vertical-slice]
+---
+
+# 97 — M0 Release Note
+
+> [!summary]
+> M0 is the first playable Townsmith session: **First Settlement**. It runs from the main menu, guides five objectives over a curated starter kit, and ends with ten residents and free-play unlocked. This note records what is in it, how to run it, and what is deliberately missing.
+
+## 1. Run it
+
+```bash
+cd /media/Y/repos/Townsmith
+TMPDIR=/media/Y/tmp GODOT=/path/to/godot ./scripts/run_godot.sh
+```
+
+On this workstation the display needs the session's Wayland socket:
+
+```bash
+XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 \
+  /home/chris/.local/bin/godot --path godot
+```
+
+Start at **New City**. **Resume City** appears only when a valid save exists.
+
+## 2. What M0 contains
+
+- A fixed-seed 1 km region with streamed terrain and a founding-site marker.
+- A curated starter kit: workshop, cottage, school (availability by age), with the workshop selected.
+- Five derived tutorial objectives: lumber camp, farm, well, house, school.
+- Building placement, phased construction, roads, treasury/loans, population, jobs, and needs from the existing core.
+- An objective panel with a polite screen-reader live region and founded state.
+- Toasts for objective completion, first residents, and settlement founded.
+- A one-shot opening camera fly-in on a fresh city; free-play hint after completion.
+- Esc pause menu: Resume, Save Now, Main Menu, Quit, master volume, mute.
+- One autosaving slot, Resume with save timestamp, corrupt-save fail-closed handling.
+- EN/DE for all player-facing M0 strings; a string audit with zero blockers.
+
+## 3. Controls
+
+| Input | Action |
+|---|---|
+| WASD / arrow keys | Move the camera (cancels the intro fly-in) |
+| Q/E or wheel | Rotate / zoom |
+| Enter | Enter Architect placement |
+| Esc | Leave a mode, close a panel, or open the pause menu |
+| F5 / F9 | Save / load |
+| F10 | Settlement screen |
+
+## 4. Verification
+
+- Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `69b29bc`.
+- `scripts/smoke_m0.sh`: nine headless smokes, `M0_SMOKE status=ok smokes=9`.
+- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green.
+- Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
+- CI runs the six-plus Godot M0 smokes and the content validation job.
+
+## 5. Known gaps
+
+1. **No recorded human playtest yet.** The 30–45 minute completion claim is a design target, not measured evidence. M0.6 stays open until a full session is captured with `--profile m0`.
+2. Balance values are provisional (`docs/94 §20`); tune from the playtest, not from guesses.
+3. Free-play after completion is a message and continued sandbox, not a second objective chain.
+4. Population, industry, and needs are simplified cohorts behind the dashboard; M0 does not add new simulation depth.
+5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder).
+6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
+7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
+
+## 6. Next
+
+Run one recorded New City session to completion, then tune balance and close M0.6. After that, decide between Phase 7 live-content behavior and Phase 8 polish.
