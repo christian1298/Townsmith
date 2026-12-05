@@ -91,7 +91,7 @@ def summarize(
     }
     all_checks = all(checks.values())
 
-    hardware = records[0].get("hardware", {})
+    hardware = records[0].get("hardware") or {}
     adapter = str(hardware.get("video_adapter", ""))
     reference_rig = gpu_adapter_is_reference(adapter)
     spread = 0.0
@@ -240,6 +240,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         setup = json.loads(Path(args.setup).read_text(encoding="utf-8"))
+        # Validate the marker input before writing any result artifact.
+        setup["city"]["checksum"]
         result, all_checks, adapter, reference_rig, metrics = summarize(
             Path(args.tmp),
             args.runs,
@@ -250,7 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.warmup,
             args.buildings,
         )
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"metropolis_gate_summary: {error}", file=sys.stderr)
         return 2
 
@@ -348,6 +350,48 @@ def _invoke_case(
     )
 
 
+def _invoke_bad_setup(
+    directory: Path, setup: dict[str, Any], records: Sequence[dict[str, Any]]
+) -> tuple[int, bool]:
+    tmp = directory / "run"
+    tmp.mkdir(parents=True)
+    setup_path = tmp.parent / "setup.json"
+    setup_path.write_text(json.dumps(setup), encoding="utf-8")
+    for index, record in enumerate(records, start=1):
+        (tmp / f"run_{index}.json").write_text(
+            json.dumps(record), encoding="utf-8"
+        )
+    out = directory / "metropolis_gate.json"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--tmp",
+            str(tmp),
+            "--output",
+            str(out),
+            "--runs",
+            str(len(records)),
+            "--setup",
+            str(setup_path),
+            "--git-commit",
+            "0" * 40,
+            "--git-dirty",
+            "false",
+            "--duration",
+            "120",
+            "--warmup",
+            "15",
+            "--buildings",
+            "250000",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed.returncode, out.exists()
+
+
 def run_self_test() -> int:
     failures: list[str] = []
     cases = 0
@@ -401,6 +445,25 @@ def run_self_test() -> int:
             _run_record(fps_avg=40.0),
         ]
         case("median_below_threshold", slow, 1, "not_met")
+
+        def error_case(
+            name: str, setup: dict[str, Any], records: Sequence[dict[str, Any]]
+        ) -> None:
+            nonlocal cases
+            cases += 1
+            try:
+                code, out_exists = _invoke_bad_setup(
+                    directory / name, setup, records
+                )
+            except Exception as error:  # noqa: BLE001 - report fixture failures
+                failures.append(f"{name}: {type(error).__name__}: {error}")
+                return
+            if code != 2:
+                failures.append(f"{name}: expected exit 2, got {code}")
+            if out_exists:
+                failures.append(f"{name}: wrote a result artifact on bad input")
+
+        error_case("missing_city_checksum", {}, [_run_record()])
 
     if failures:
         for failure in failures:

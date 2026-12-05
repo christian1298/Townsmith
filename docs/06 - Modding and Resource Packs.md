@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-04
+updated: 2026-12-05
 tags:
   - townsmith
   - modding
@@ -356,7 +356,7 @@ SERVER_CONTENT_PACKS packs=2 materials=6 props=6 rooms=4 recipes=1 buildings=1 t
 
 `--check-content-packs` exits after printing. `--content-packs` runs the same check before loading a world or binding the listener and then continues; a failure aborts startup. Failures print `SERVER_CONTENT_PACKS status=error code=<content.*|docs.*> message=<...>` to stderr and exit 2.
 
-The check is **base-only**: it does not select a registry, change a save, stamp content identity, or apply documents to the world. It pins discovery, order, document parsing, and merge conflicts; `townsmith-content validate` is the mode that additionally checks cross-document references.
+The check is **read-only**: it does not select a registry, change a save, stamp content identity, or apply documents to the world. It pins discovery, order, document parsing, merge conflicts, and the same cross-document reference validation as `townsmith-content validate`; an unresolved reference fails startup before the listener binds.
 
 ### Copper Age demo pack (2026-12-03)
 
