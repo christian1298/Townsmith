@@ -62,6 +62,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -587,6 +588,16 @@ def _strip_wrapper_evidence(document: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def _route_tokens(value: str | None) -> set[str]:
+    """Split a route key/id into lowercase alphanumeric tokens."""
+
+    return {
+        token
+        for token in re.split(r"[^a-z0-9]+", (value or "").lower())
+        if token
+    }
+
+
 def _select_render_route(
     document: dict[str, Any], path: Path
 ) -> dict[str, Any]:
@@ -612,7 +623,7 @@ def _select_render_route(
         route_id = _render_route_id(value)
         if route_id == GATE_RENDER_ROUTE:
             gate_candidates.append((key, value))
-        elif "late" in key.lower() or "late" in (route_id or "").lower():
+        elif "late" in _route_tokens(key) or "late" in _route_tokens(route_id):
             late_candidates.append((key, value))
 
     if len(gate_candidates) > 1:
@@ -1506,6 +1517,23 @@ def run_self_test() -> int:
                 raise AssertionError("ambiguous multi-route render was accepted")
 
         case("multiple_late_routes", multiple_late_routes)
+
+        def platform_route_not_late() -> None:
+            payload = {
+                "routes": {
+                    "platform_city": {
+                        "route": "translate_city",
+                        "fps_avg": 30.0,
+                    },
+                }
+            }
+            path = _file_fixture(directory, "platform_route.json", payload)
+            document = _select_render_route(payload, path)
+            assert "_assembly_render_route_error" in document, document
+            assert "late" not in _route_tokens("translate_city")
+            assert "late" not in _route_tokens("platform_city")
+
+        case("platform_route_not_late", platform_route_not_late)
 
         def no_inputs() -> None:
             document, missing, fields = assemble_from_paths(
