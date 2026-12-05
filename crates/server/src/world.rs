@@ -1677,8 +1677,7 @@ impl ServerWorld {
     /// roster entry or shrink the vote denominator underneath it.
     fn remember_disconnect(&mut self) {
         if let Some(player_id) = self.player_id {
-            let another_session =
-                self.other_session_for_player(player_id, self.active_connection);
+            let another_session = self.other_session_for_player(player_id, self.active_connection);
             self.release_locks_on_session_end(player_id, another_session);
         }
         let player = self.player.take();
@@ -12675,19 +12674,25 @@ mod tests {
             [ServerMessage::TimeVoteStatus { .. }]
         ));
 
-        // The duplicate guard makes a second live session for one identity
-        // unreachable through hello, so seed the parked state the shared world
-        // model supports and must keep correct.
+        // A second live session for one display name is rejected by the
+        // handshake guard. The surviving live session can only differ by a
+        // case/trim alias, so seed that alias and its roster entry.
         let mut parked =
             SessionState::new("parked-alice".to_string(), ClientRole::Mayor, world.tick);
         parked.hello = true;
+        parked.player = Some("Alice".to_string());
         parked.player_id = Some(alice_id);
         world.sessions.insert(99, parked);
+        world.online.insert("Alice".to_string());
 
         world.close_connection(alice);
         assert!(
-            world.online.contains("alice"),
-            "the surviving live session keeps its roster entry"
+            !world.online.contains("alice"),
+            "the departing exact name is removed"
+        );
+        assert!(
+            world.online.contains("Alice"),
+            "the surviving live session keeps its own roster entry"
         );
         assert_eq!(world.online.len(), 2);
 
