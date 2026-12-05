@@ -130,3 +130,19 @@ CI runs the same five scripts as the **Godot M0 smokes** job
 a shared `m0-smoke.log`, uploaded as the `m0-smoke-log` artifact even when a
 step fails. The job performs the standard Godot setup: build `godot_ext`, copy
 the library into `godot/bin/`, and import the project once before the smokes.
+
+## 10. M0 playtest capture (2026-12-05)
+
+The standalone Q-101 form now has an M0 profile; the default Q-101 route and marker are unchanged.
+
+```bash
+GODOT=/home/chris/.local/bin/godot ./scripts/smoke_playtest_m0.sh
+godot --path godot res://playtest_capture.tscn -- --profile m0
+```
+
+- Stages: `orient` 0–3, `lumber_camp` 3–8, `farm` 8–14, `road` 14–18, `house` 18–24, `move_in` 24–30, `free_play` 30–35, `ratings` 35–40.
+- The report adds top-level `profile` and `route_id` (`m0`), and `route.id/title/source/total_minutes` reflect the 40-minute M0 route.
+- `--smoke --profile m0` prints `PLAYTEST_CAPTURE profile=m0 stages=8 checks=11 status=ok`; `scripts/smoke_playtest_m0.sh` runs it twice, validates the identity and all eight stages, and diffs the payloads without `captured_at`.
+- Marking a stage complete and the free-play transition still require a human session; the smoke validates the form, not the game.
+
+M0.6 remains open until a recorded session reaches the `free_play` stage with the M0 build.
