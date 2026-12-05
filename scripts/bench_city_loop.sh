@@ -35,21 +35,29 @@ close = (
 
 failed = False
 for name in sorted(expected):
+    scenario_failed = False
     want = expected[name]
     got = received[name]
     for key in exact:
         if got.get(key) != want.get(key):
             print(f"{name}: {key} expected {want.get(key)!r}, got {got.get(key)!r}")
-            failed = True
+            scenario_failed = True
     for key in close:
-        if abs(float(got.get(key, 0.0)) - float(want.get(key, 0.0))) > 0.01:
-            print(f"{name}: {key} expected {want.get(key)!r}, got {got.get(key)!r}")
-            failed = True
+        if key not in got or key not in want:
+            print(f"{name}: {key} missing (baseline={key in want}, candidate={key in got})")
+            scenario_failed = True
+            continue
+        if abs(float(got[key]) - float(want[key])) > 0.01:
+            print(f"{name}: {key} expected {want[key]!r}, got {got[key]!r}")
+            scenario_failed = True
     print(
-        f"CITY_LOOP {name} checksum={got['checksum']} "
-        f"population={got['population']} jobs={got['jobs']} "
-        f"balance={got['balance']:.2f} status={'failed' if failed else 'ok'}"
+        f"CITY_LOOP {name} checksum={got.get('checksum')} "
+        f"population={got.get('population')} jobs={got.get('jobs')} "
+        f"balance={got.get('balance', 0.0):.2f} "
+        f"status={'failed' if scenario_failed else 'ok'}"
     )
+    if scenario_failed:
+        failed = True
 
 if failed:
     raise SystemExit(1)
