@@ -323,8 +323,19 @@ impl ActiveAgentSim {
     }
 
     /// Advance the simulation by the fixed [`TICK_DT`].
+    ///
+    /// Non-finite state is repaired before it can reach the spatial hash or the
+    /// steering math: a NaN or infinite position is clamped to the world, a
+    /// non-finite velocity becomes zero, a non-finite target becomes the
+    /// current position, and an invalid speed falls back to `1.0`. Barring
+    /// externally injected state this repair is a no-op, so finite simulations
+    /// remain bit-for-bit deterministic.
     pub fn tick(&mut self) {
         self.tick_count = self.tick_count.saturating_add(1);
+
+        for agent in &mut self.agents {
+            repair_agent(agent, self.world_size);
+        }
 
         self.grid.clear();
         for (index, agent) in self.agents.iter().enumerate() {
@@ -341,10 +352,16 @@ impl ActiveAgentSim {
 
         let response = (STEERING_RESPONSE * TICK_DT).min(1.0);
         for (agent, desired) in self.agents.iter_mut().zip(&self.steering) {
-            agent.velocity[0] += (desired[0] - agent.velocity[0]) * response;
-            agent.velocity[1] += (desired[1] - agent.velocity[1]) * response;
-            agent.position[0] += agent.velocity[0] * TICK_DT;
-            agent.position[1] += agent.velocity[1] * TICK_DT;
+            agent.velocity[0] = finite_or(
+                agent.velocity[0] + (desired[0] - agent.velocity[0]) * response,
+                0.0,
+            );
+            agent.velocity[1] = finite_or(
+                agent.velocity[1] + (desired[1] - agent.velocity[1]) * response,
+                0.0,
+            );
+            agent.position[0] = finite_or(agent.position[0] + agent.velocity[0] * TICK_DT, 0.0);
+            agent.position[1] = finite_or(agent.position[1] + agent.velocity[1] * TICK_DT, 0.0);
             clamp_to_world(agent, self.world_size);
         }
     }
@@ -526,7 +543,48 @@ fn desired_velocity(
         desired[0] *= scale;
         desired[1] *= scale;
     }
+    // Guard against overflow in the separation sum or in the speed clamp:
+    // `inf * 0` is NaN, so a non-finite component would poison the velocity.
+    desired[0] = finite_or(desired[0], 0.0);
+    desired[1] = finite_or(desired[1], 0.0);
     (desired, considered)
+}
+
+/// Replace a non-finite component with `fallback`.
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+/// Repair externally injected non-finite agent state before a tick.
+///
+/// Positions follow [`SpatialHash`]'s non-finite convention: `+∞` maps to the
+/// far edge, `-∞` and NaN map to the near edge. A non-finite velocity or speed
+/// becomes zero or the default walking speed, and a non-finite target becomes
+/// the repaired position, so the agent stops instead of chasing NaN forever.
+fn repair_agent(agent: &mut ActiveAgent, world_size: f32) {
+    for axis in 0..2 {
+        agent.position[axis] = sanitize_position(agent.position[axis], world_size);
+        agent.velocity[axis] = finite_or(agent.velocity[axis], 0.0);
+        agent.target[axis] = finite_or(agent.target[axis], agent.position[axis]);
+    }
+    if !agent.speed.is_finite() || agent.speed <= 0.0 {
+        agent.speed = 1.0;
+    }
+}
+
+/// Sanitize one position component into `0.0..=world_size`.
+fn sanitize_position(value: f32, world_size: f32) -> f32 {
+    if value.is_nan() || value == f32::NEG_INFINITY {
+        0.0
+    } else if value == f32::INFINITY {
+        world_size
+    } else {
+        value.clamp(0.0, world_size)
+    }
 }
 
 fn clamp_to_world(agent: &mut ActiveAgent, world_size: f32) {
@@ -617,6 +675,55 @@ mod tests {
         assert!(after < before, "expected {after} < {before}");
         assert!(sim.agents()[0].velocity[0].is_finite());
         assert!(sim.agents()[0].velocity[1].is_finite());
+    }
+
+    #[test]
+    fn non_finite_agent_state_is_repaired_before_the_tick() {
+        let mut sim = ActiveAgentSim::new(4, 11);
+        sim.agents[0].position = [f32::NAN, f32::INFINITY];
+        sim.agents[0].velocity = [f32::NAN, f32::NEG_INFINITY];
+        sim.agents[0].target = [f32::NAN, f32::INFINITY];
+        sim.agents[0].speed = f32::NAN;
+        sim.agents[1].position = [f32::NEG_INFINITY, f32::NAN];
+        sim.agents[1].velocity = [f32::INFINITY, 0.0];
+        sim.agents[1].target = [f32::INFINITY, f32::NEG_INFINITY];
+        sim.agents[1].speed = 0.0;
+        sim.agents[2].position = [-10.0, 1.0e9];
+        sim.agents[2].target = [-10.0, 1.0e9];
+        sim.agents[2].speed = f32::MAX;
+
+        for _ in 0..5 {
+            sim.tick();
+        }
+
+        let world = sim.world_size();
+        for agent in sim.agents() {
+            assert!(agent.position[0].is_finite());
+            assert!(agent.position[1].is_finite());
+            assert!(agent.velocity[0].is_finite());
+            assert!(agent.velocity[1].is_finite());
+            assert!(agent.target[0].is_finite());
+            assert!(agent.target[1].is_finite());
+            assert!(agent.speed.is_finite() && agent.speed > 0.0);
+            assert!((0.0..=world).contains(&agent.position[0]));
+            assert!((0.0..=world).contains(&agent.position[1]));
+        }
+    }
+
+    #[test]
+    fn extreme_speed_separation_does_not_produce_nan() {
+        let agents = vec![
+            stationary_agent(0, [5.0, 5.0], f32::MAX),
+            stationary_agent(1, [5.0, 5.0], f32::MAX),
+        ];
+        let mut grid = SpatialHash::new(4.0, 16.0, 16.0);
+        for (index, agent) in agents.iter().enumerate() {
+            grid.insert(u32::try_from(index).unwrap(), agent.position);
+        }
+        let mut scratch = Vec::new();
+        let (desired, _) = desired_velocity(0, &agents[0], &agents, &grid, &mut scratch);
+        assert!(desired[0].is_finite());
+        assert!(desired[1].is_finite());
     }
 
     #[test]

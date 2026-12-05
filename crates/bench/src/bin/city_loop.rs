@@ -136,12 +136,9 @@ impl Degraded {
 }
 
 fn main() {
-    let days = arg_value("--days")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_DAYS);
-    let step = arg_value("--step")
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(DEFAULT_STEP_SECONDS);
+    validate_tokens();
+    let days = arg_or_exit_u64("--days", DEFAULT_DAYS);
+    let step = arg_or_exit_f64("--step", DEFAULT_STEP_SECONDS);
     let matrix = std::env::args().any(|arg| arg == "--matrix");
     let balance = std::env::args().any(|arg| arg == "--balance");
     let degraded_matrix = std::env::args().any(|arg| arg == "--degraded-matrix");
@@ -153,10 +150,16 @@ fn main() {
         std::process::exit(2);
     }
     let campaign = if campaign_days {
-        let seconds_per_day = seconds_per_day_arg
-            .as_deref()
-            .and_then(|value| value.parse::<f64>().ok())
-            .unwrap_or(DEFAULT_SECONDS_PER_GAME_DAY);
+        let seconds_per_day = match seconds_per_day_arg.as_deref() {
+            Some(value) => match value.parse::<f64>() {
+                Ok(value) => value,
+                Err(_) => {
+                    eprintln!("city_loop: --seconds-per-day must be a number");
+                    std::process::exit(2);
+                }
+            },
+            None => DEFAULT_SECONDS_PER_GAME_DAY,
+        };
         if !seconds_per_day.is_finite() || !(10.0..=3600.0).contains(&seconds_per_day) {
             eprintln!("city_loop: --seconds-per-day must be finite and within 10..=3600");
             std::process::exit(2);
@@ -166,10 +169,7 @@ fn main() {
         None
     };
     if days == 0 || !step_is_valid(step) {
-        eprintln!(
-            "usage: city_loop [--scenario early|mid|late] [--days N] [--houses N] [--workplaces N] [--step SECONDS] [--campaign-days [--seconds-per-day 60]] [--settlement-tax PERCENT] [--matrix] [--balance] [--degraded no_water|no_power|no_industry|no_roads|no_utilities] [--degraded-matrix]"
-        );
-        std::process::exit(2);
+        usage_exit();
     }
     let settlement_tax = match settlement_tax_arg() {
         Ok(rate) => rate,
@@ -268,13 +268,8 @@ fn main() {
         },
         None => SCENARIOS[1],
     };
-    if let Some(houses) = arg_value("--houses").and_then(|value| value.parse::<u64>().ok()) {
-        scenario.houses = houses;
-    }
-    if let Some(workplaces) = arg_value("--workplaces").and_then(|value| value.parse::<u64>().ok())
-    {
-        scenario.workplaces = workplaces;
-    }
+    scenario.houses = arg_or_exit_u64("--houses", scenario.houses);
+    scenario.workplaces = arg_or_exit_u64("--workplaces", scenario.workplaces);
     if scenario.houses == 0 || scenario.workplaces == 0 {
         eprintln!("city_loop: houses and workplaces must be greater than zero");
         std::process::exit(2);
@@ -884,6 +879,104 @@ fn step_is_valid(step: f64) -> bool {
     step.is_finite() && step > 0.0 && step <= core_city::MAX_POPULATION_TICK_SECONDS
 }
 
+/// Parse an optional non-negative integer argument, keeping `default` when the
+/// flag is absent.
+fn parse_u64_arg(name: &str, raw: Option<String>, default: u64) -> Result<u64, String> {
+    match raw {
+        None => Ok(default),
+        Some(value) => value
+            .parse::<u64>()
+            .map_err(|_| format!("{name} value '{value}' is not a non-negative integer")),
+    }
+}
+
+/// Parse an optional floating-point argument, keeping `default` when the flag
+/// is absent. Finiteness and range are validated by the caller.
+fn parse_f64_arg(name: &str, raw: Option<String>, default: f64) -> Result<f64, String> {
+    match raw {
+        None => Ok(default),
+        Some(value) => value
+            .parse::<f64>()
+            .map_err(|_| format!("{name} value '{value}' is not a number")),
+    }
+}
+
+fn arg_or_exit_u64(name: &str, default: u64) -> u64 {
+    match parse_u64_arg(name, arg_value(name), default) {
+        Ok(value) => value,
+        Err(message) => {
+            eprintln!("city_loop: {message}");
+            usage_exit();
+        }
+    }
+}
+
+fn arg_or_exit_f64(name: &str, default: f64) -> f64 {
+    match parse_f64_arg(name, arg_value(name), default) {
+        Ok(value) => value,
+        Err(message) => {
+            eprintln!("city_loop: {message}");
+            usage_exit();
+        }
+    }
+}
+
+fn usage_exit() -> ! {
+    eprintln!(
+        "usage: city_loop [--scenario early|mid|late] [--days N] [--houses N] [--workplaces N] [--step SECONDS] [--campaign-days [--seconds-per-day 60]] [--settlement-tax PERCENT] [--matrix] [--balance] [--degraded no_water|no_power|no_industry|no_roads|no_utilities] [--degraded-matrix]"
+    );
+    std::process::exit(2);
+}
+
+/// Reject unknown flags and stray positionals before any numeric parsing.
+///
+/// Values passed as a separate token are consumed here, so `--days --matrix`
+/// reaches the numeric parser as a malformed value rather than being silently
+/// treated as a boolean flag.
+fn validate_tokens() {
+    const VALUE_FLAGS: &[&str] = &[
+        "--scenario",
+        "--days",
+        "--houses",
+        "--workplaces",
+        "--step",
+        "--seconds-per-day",
+        "--settlement-tax",
+        "--degraded",
+    ];
+    const BOOL_FLAGS: &[&str] = &[
+        "--campaign-days",
+        "--matrix",
+        "--balance",
+        "--degraded-matrix",
+    ];
+    let args: Vec<String> = std::env::args().collect();
+    let mut index = 1;
+    while index < args.len() {
+        let argument = &args[index];
+        if BOOL_FLAGS.contains(&argument.as_str()) {
+            index += 1;
+            continue;
+        }
+        if let Some((name, _value)) = argument.split_once('=') {
+            if VALUE_FLAGS.contains(&name) {
+                index += 1;
+                continue;
+            }
+        }
+        if VALUE_FLAGS.contains(&argument.as_str()) {
+            if index + 1 >= args.len() {
+                eprintln!("city_loop: {argument} requires a value");
+                usage_exit();
+            }
+            index += 2;
+            continue;
+        }
+        eprintln!("city_loop: unknown argument '{argument}'");
+        usage_exit();
+    }
+}
+
 fn arg_value(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     for index in 0..args.len() {
@@ -1000,6 +1093,31 @@ mod tests {
         assert_eq!(campaign["campaign_seconds_per_day"], 60.0);
         assert!(campaign["construction_days"].as_f64().unwrap() > 0.0);
         assert_ne!(developer["checksum"], campaign["checksum"]);
+    }
+
+    #[test]
+    fn numeric_arguments_reject_unparseable_values_but_default_when_absent() {
+        assert_eq!(
+            parse_u64_arg("--days", None, DEFAULT_DAYS),
+            Ok(DEFAULT_DAYS)
+        );
+        assert_eq!(
+            parse_u64_arg("--days", Some("7".to_string()), DEFAULT_DAYS),
+            Ok(7)
+        );
+        assert!(parse_u64_arg("--days", Some("abc".to_string()), DEFAULT_DAYS).is_err());
+        assert!(parse_u64_arg("--days", Some("-1".to_string()), DEFAULT_DAYS).is_err());
+        assert!(parse_u64_arg("--houses", Some("1.5".to_string()), 10).is_err());
+
+        assert_eq!(
+            parse_f64_arg("--step", None, DEFAULT_STEP_SECONDS),
+            Ok(DEFAULT_STEP_SECONDS)
+        );
+        assert_eq!(
+            parse_f64_arg("--step", Some("60".to_string()), DEFAULT_STEP_SECONDS),
+            Ok(60.0)
+        );
+        assert!(parse_f64_arg("--step", Some("abc".to_string()), DEFAULT_STEP_SECONDS).is_err());
     }
 
     #[test]

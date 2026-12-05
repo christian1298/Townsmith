@@ -32,8 +32,8 @@ pub use library::{
     BlueprintLibrary, BlueprintLibraryError, LibraryEntry, LibraryInsert, LibrarySummary,
 };
 pub use limits::{
-    MAX_CHUNKS, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_SOLID_VOXELS, MAX_VOLUME_VOXELS,
-    MAX_VOXEL_STREAM_BYTES,
+    MAX_CHUNKS, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_SOLID_VOXELS,
+    MAX_VOLUME_VOXELS, MAX_VOXEL_STREAM_BYTES,
 };
 pub use metadata::{
     BlueprintMetadata, BlueprintStats, Dependencies, PropRecord, RoomRecord, FORMAT_VERSION,

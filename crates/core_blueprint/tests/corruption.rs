@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use core_blueprint::{
-    load_tsbp, load_tsbp_with_dependencies, save_tsbp_with_hash, Blueprint, BlueprintError,
-    BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, MAX_CHUNKS, MAX_METADATA_BYTES,
-    MAX_SOLID_VOXELS, MAX_VOLUME_VOXELS,
+    load_tsbp, load_tsbp_with_dependencies, load_tsbp_with_dependency_issues, save_tsbp_with_hash,
+    Blueprint, BlueprintError, BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata,
+    MAX_CHUNKS, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_SOLID_VOXELS,
+    MAX_VOLUME_VOXELS,
 };
 use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume};
 use core_voxel::{VoxelError, AIR, CHUNK_SIZE, CHUNK_VOLUME};
@@ -575,6 +576,81 @@ fn rejects_oversized_stream_headers_before_allocation() {
         }
         other => panic!("expected a solid-count rejection, got {other:?}"),
     }
+}
+
+#[test]
+fn rejects_a_package_over_the_total_size_cap_before_zip_parsing() {
+    let dir = TempDir::new("package-size-cap");
+
+    // A sparse file is enough: the stat check runs before any read.
+    let oversized = dir.join("oversized.tsbp");
+    let file = fs::File::create(&oversized).expect("create oversized file");
+    file.set_len(MAX_PACKAGE_BYTES + 1).expect("set length");
+    drop(file);
+
+    match load_error(&oversized) {
+        BlueprintError::TooLarge { what, limit } => {
+            assert_eq!(what, "package");
+            assert_eq!(limit, MAX_PACKAGE_BYTES);
+        }
+        other => panic!("expected a package-size rejection, got {other:?}"),
+    }
+
+    // The structured loader reports the same failure and keeps issues empty.
+    let error = load_tsbp_with_dependency_issues(&oversized, &[])
+        .expect_err("an oversized package cannot load");
+    assert!(matches!(
+        error.error,
+        BlueprintError::TooLarge {
+            what: "package",
+            limit: MAX_PACKAGE_BYTES
+        }
+    ));
+    assert!(error.issues.is_empty(), "{:?}", error.issues);
+
+    // A file at the cap is not rejected by this check; it proceeds to zip
+    // parsing and fails as an invalid archive.
+    let at_cap = dir.join("at-cap.tsbp");
+    let file = fs::File::create(&at_cap).expect("create cap file");
+    file.set_len(MAX_PACKAGE_BYTES).expect("set length");
+    drop(file);
+    assert!(matches!(load_error(&at_cap), BlueprintError::Zip(_)));
+}
+
+#[test]
+fn rejects_archives_with_more_entries_than_the_whitelist() {
+    let fixture = Fixture::new("entry-count");
+
+    let four = fixture.dir.join("four-entries.tsbp");
+    write_zip(
+        &four,
+        &[
+            ("blueprint.json", &fixture.json),
+            ("voxels.bin", &fixture.voxels),
+            ("thumbnail.png", b"thumb"),
+            ("extra.bin", b"extra"),
+        ],
+    );
+    match load_error(&four) {
+        BlueprintError::TooLarge { what, limit } => {
+            assert_eq!(what, "package entries");
+            assert_eq!(limit, MAX_PACKAGE_ENTRIES as u64);
+        }
+        other => panic!("expected a package-entry cap rejection, got {other:?}"),
+    }
+
+    // The full three-entry whitelist, including an optional thumbnail, loads.
+    let three = fixture.dir.join("three-entries.tsbp");
+    write_zip(
+        &three,
+        &[
+            ("blueprint.json", &fixture.json),
+            ("voxels.bin", &fixture.voxels),
+            ("thumbnail.png", b"thumb"),
+        ],
+    );
+    let loaded = load_tsbp(&three).expect("the three-entry whitelist loads");
+    assert_eq!(loaded.metadata.content_hash, GOLDEN_HASH);
 }
 
 #[test]

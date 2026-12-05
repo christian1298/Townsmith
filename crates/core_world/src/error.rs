@@ -20,6 +20,14 @@ pub enum WorldError {
     InvalidBiome { value: u8 },
     /// A terrain height exceeded the 0..=255 range.
     InvalidHeight { height: u16 },
+    /// A delta blob declared more edited chunks than the decoder accepts.
+    TooManyDeltaChunks { count: usize, max: usize },
+    /// A delta blob declared more edits than the decoder accepts.
+    TooManyDeltaEdits { count: usize, max: usize },
+    /// A delta chunk record declared more edits than it has cells.
+    DeltaChunkTooLarge { count: usize, max: usize },
+    /// A chunk lies outside the supported `f32` terrain-sampling range.
+    ChunkOutsideSampleRange { x: i64, z: i64 },
     /// Bytes remained after the last delta record.
     TrailingDeltaBytes { remaining: usize },
     /// Two delta records addressed the same chunk.
@@ -50,6 +58,22 @@ impl fmt::Display for WorldError {
             Self::InvalidBiome { value } => write!(f, "unknown biome byte {value}"),
             Self::InvalidHeight { height } => {
                 write!(f, "terrain height {height} exceeds the 255 m limit")
+            }
+            Self::TooManyDeltaChunks { count, max } => {
+                write!(f, "delta stream declares {count} chunks, maximum is {max}")
+            }
+            Self::TooManyDeltaEdits { count, max } => {
+                write!(f, "delta stream declares {count} edits, maximum is {max}")
+            }
+            Self::DeltaChunkTooLarge { count, max } => {
+                write!(f, "delta chunk declares {count} edits, maximum is {max}")
+            }
+            Self::ChunkOutsideSampleRange { x, z } => {
+                let limit = crate::coords::MAX_WORLD_SAMPLE_M;
+                write!(
+                    f,
+                    "world chunk ({x}, {z}) is outside the ±{limit} m sampling range"
+                )
             }
             Self::TrailingDeltaBytes { remaining } => {
                 write!(f, "delta stream has {remaining} trailing bytes")

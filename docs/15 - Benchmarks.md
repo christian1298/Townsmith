@@ -626,7 +626,7 @@ Per-batch p50 on the full run was 0.0117 ms; `revision=256`, `len=262144`.
 
 ### Content loader
 
-`content_loader` measures the two loader-v1 steps separately: `discover_packs` (walk the mods directory, read and validate each `mod.json`) and `resolve_load_order` (build the stable topological order from `requires`). The fixture writes `N` pack directories under `std::env::temp_dir()/townsmith-content-bench-<pid>`, each with a unique namespace (`ns000000`…), a unique ID (`ns000000:pack_000000`…), and a linear `requires` chain, then deletes the directory. Generation is untimed. The bin reports the median of 3 measured runs (1 run for `--smoke`) and folds the resolved IDs into an FNV-1a `order_checksum`, so two runs at the same `N` must agree on the order; only the timings vary.
+`content_loader` measures the two loader-v1 steps separately: `discover_packs` (walk the mods directory, read and validate each `mod.json`) and `resolve_load_order` (build the stable topological order from `requires`). The fixture writes `N` pack directories under `std::env::temp_dir()/townsmith-content-bench-<pid>-<n>`, each with a unique namespace (`ns000000`…), a unique ID (`ns000000:pack_000000`…), and a linear `requires` chain, then deletes the directory. Generation is untimed. The bin reports the median of 3 measured runs (1 run for `--smoke`) and folds the resolved IDs into an FNV-1a `order_checksum`, so two runs at the same `N` must agree on the order; only the timings vary.
 
 This is a data-structure benchmark for loader scaling, not a render gate. It does not merge content, open documents, run scripts, or touch Godot.
 
