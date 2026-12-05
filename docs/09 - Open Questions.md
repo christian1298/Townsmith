@@ -359,7 +359,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 
 **Question:** How should a session token be bound to its TLS channel when `resume` is allowed on a new connection?
 
-**Why it matters:** D-041 and docs/83 §4.3 require `bound_channel` to be a TLS exporter value, and §4.4 requires a successful `resume` on a new connection to rotate the token. A TLS exporter is unique to one TLS connection, so strict equality rejects every resume after a disconnect — including the shipped `mp_tls_client --reconnect` path and `tls_listen_matrix`. The code currently issues every token with `bound_channel: None`, so a leaked token remains replayable within its 24 h TTL. AUTH-03 is deferred until this contract is decided; it is not a mechanical plumbing fix.
+**Why it matters:** D-041 and docs/83 §4.3 require `bound_channel` to be a TLS exporter value, and §4.4 requires a successful `resume` on a new connection to rotate the token. A TLS exporter is unique to one TLS connection, so strict equality rejects every resume after a disconnect — including the shipped `godot/mp_client.gd --reconnect --tls` path and the new-connection resume in `crates/server/tests/tls_listen_matrix.rs`. The code currently issues every token with `bound_channel: None`, so a leaked token remains replayable within its 24 h TTL. AUTH-03 is deferred until this contract is decided; it is not a mechanical plumbing fix.
 
 **Options**
 - **Strict exporter binding:** reject a token on any other TLS connection. Strongest replay protection, but TLS reconnects must re-authenticate with a password; `resume` becomes a same-connection-only operation.
