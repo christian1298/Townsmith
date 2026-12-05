@@ -782,6 +782,16 @@ const TABLES := {
 		"base.ui.menu.a11y.cancel_hint": "Discards changes and closes settings",
 		"base.ui.menu.a11y.status": "Settings status",
 		"base.ui.menu.a11y.status_idle": "No error",
+		# Fail-closed content-mismatch overlay (docs/05 §Content-mismatch client screen).
+		"base.ui.content_mismatch.title": "Content mismatch",
+		"base.ui.content_mismatch.code": "Server code: {value}",
+		"base.ui.content_mismatch.message": "Server message: {value}",
+		"base.ui.content_mismatch.client_hash": "Client content hash: {value}",
+		"base.ui.content_mismatch.none": "(none)",
+		"base.ui.content_mismatch.instruction": "Install the server's exact content pack (the pack whose content hash matches the server's pin), then reconnect.",
+		"base.ui.content_mismatch.safety": "This screen does not download, substitute, or save content. The server refused hello, so no session or world state was loaded.",
+		"base.ui.content_mismatch.retry": "Retry",
+		"base.ui.content_mismatch.quit": "Quit",
 	},
 	"de": {
 		# Bürgerpanel.
@@ -1534,6 +1544,16 @@ const TABLES := {
 		"base.ui.menu.a11y.cancel_hint": "Verwirft Änderungen und schließt die Einstellungen",
 		"base.ui.menu.a11y.status": "Einstellungsstatus",
 		"base.ui.menu.a11y.status_idle": "Kein Fehler",
+		# Overlay bei Inhaltskonflikt (docs/05 §Content-mismatch client screen).
+		"base.ui.content_mismatch.title": "Inhalt stimmt nicht überein",
+		"base.ui.content_mismatch.code": "Servercode: {value}",
+		"base.ui.content_mismatch.message": "Servernachricht: {value}",
+		"base.ui.content_mismatch.client_hash": "Client-Content-Hash: {value}",
+		"base.ui.content_mismatch.none": "(keine)",
+		"base.ui.content_mismatch.instruction": "Installiere das exakte Inhalts-Paket des Servers (das Paket, dessen Content-Hash zur Server-Vorgabe passt), und verbinde dich dann erneut.",
+		"base.ui.content_mismatch.safety": "Dieser Bildschirm lädt, ersetzt oder speichert keine Inhalte. Der Server hat hello abgelehnt, daher wurde kein Sitzungs- oder Weltzustand geladen.",
+		"base.ui.content_mismatch.retry": "Erneut versuchen",
+		"base.ui.content_mismatch.quit": "Beenden",
 	},
 }
 

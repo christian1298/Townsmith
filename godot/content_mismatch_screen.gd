@@ -22,21 +22,14 @@ extends Control
 signal retry_requested
 signal quit_requested
 
-const TITLE := "Content mismatch"
-const INSTRUCTION_TEXT := (
-	"Install the server's exact content pack (the pack whose content hash matches "
-	+ "the server's pin), then reconnect."
-)
-const SAFETY_TEXT := (
-	"This screen does not download, substitute, or save content. The server "
-	+ "refused hello, so no session or world state was loaded."
-)
+const WorldI18n = preload("res://world_i18n.gd")
 const DEMO_HASH := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 var _has_failure := false
 var _code := ""
 var _message := ""
 var _client_hash := ""
+var _i18n = WorldI18n.new()
 
 var _panel: PanelContainer
 var _title_label: Label
@@ -178,8 +171,12 @@ func _build_ui() -> void:
 	buttons.add_theme_constant_override("separation", 12)
 	box.add_child(buttons)
 
-	_retry_button = _add_button(buttons, "Retry", func() -> void: press_retry())
-	_quit_button = _add_button(buttons, "Quit", func() -> void: press_quit())
+	_retry_button = _add_button(
+		buttons, _t("base.ui.content_mismatch.retry", ""), func() -> void: press_retry()
+	)
+	_quit_button = _add_button(
+		buttons, _t("base.ui.content_mismatch.quit", ""), func() -> void: press_quit()
+	)
 
 	_refresh()
 
@@ -203,16 +200,28 @@ func _add_button(parent: HBoxContainer, text: String, callback: Callable) -> But
 func _refresh() -> void:
 	if _panel == null:
 		return
-	_title_label.text = TITLE
-	_code_label.text = "Server code: %s" % _display(_code)
-	_message_label.text = "Server message: %s" % _display(_message)
-	_hash_label.text = "Client content hash: %s" % _display(_client_hash)
-	_instruction_label.text = INSTRUCTION_TEXT
-	_safety_label.text = SAFETY_TEXT
+	_title_label.text = _t("base.ui.content_mismatch.title", "")
+	_code_label.text = _t(
+		"base.ui.content_mismatch.code", "", {"value": _display(_code)}
+	)
+	_message_label.text = _t(
+		"base.ui.content_mismatch.message", "", {"value": _display(_message)}
+	)
+	_hash_label.text = _t(
+		"base.ui.content_mismatch.client_hash", "", {"value": _display(_client_hash)}
+	)
+	_instruction_label.text = _t("base.ui.content_mismatch.instruction", "")
+	_safety_label.text = _t("base.ui.content_mismatch.safety", "")
+
+
+func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
+	if _i18n == null:
+		return fallback
+	return str(_i18n.t(key, values))
 
 
 func _display(value: String) -> String:
-	return value if value != "" else "(none)"
+	return value if value != "" else _t("base.ui.content_mismatch.none", "")
 
 
 func _render_checksum(target) -> String:
@@ -240,9 +249,13 @@ func _stage(target, name: String) -> void:
 
 
 func _run_smoke() -> void:
+	# The synthetic checks pin English copy; force EN regardless of OS locale.
+	_i18n = WorldI18n.new(WorldI18n.DEFAULT_LOCALE)
+	_refresh()
 	_run_smoke_pass(self, "first")
 
-	var second: Node = (get_script() as GDScript).new()
+	var second = (get_script() as GDScript).new()
+	second.set("_i18n", WorldI18n.new(WorldI18n.DEFAULT_LOCALE))
 	second.set("_suppress_smoke", true)
 	add_child(second)
 	_run_smoke_pass(second, "second")
@@ -285,7 +298,11 @@ func _run_smoke_pass(target, pass_name: String) -> void:
 	_check(str(snap["message"]) == message, "failure.message", str(snap["message"]))
 	_check(str(snap["client_hash"]) == DEMO_HASH, "failure.hash", str(snap["client_hash"]))
 	_check(_is_hex64(str(snap["client_hash"])), "failure.hash_shape", str(snap["client_hash"]))
-	_check(str(target._title_label.text) == TITLE, "failure.title", str(target._title_label.text))
+	_check(
+		str(target._title_label.text) == _t("base.ui.content_mismatch.title", ""),
+		"failure.title",
+		str(target._title_label.text)
+	)
 	_check(
 		str(target._code_label.text).contains("content_hash.mismatch"),
 		"failure.code_line",
