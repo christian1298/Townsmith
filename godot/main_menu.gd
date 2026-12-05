@@ -3,10 +3,10 @@ extends Control
 ## Minimal front-end shell for the Godot project (docs/86).
 ##
 ## `main_menu.tscn` is the project's `run/main_scene`. It is presentation only:
-## no save slots and no profile. Every entry opens an existing scene. The one
+## no profile and no account. Every entry opens an existing scene. The only
 ## thing it persists is the master-volume settings overlay
 ## (`user://settings.cfg`, see `menu_settings.gd`); everything else is read
-## only.
+## only. Save selection is a read-then-hand-off: the menu never writes a slot.
 ##
 ## Forwarding: the existing scene smokes run `godot --path godot -- --smoke`
 ## and rely on `main.tscn` being the entry point. When the user args contain
@@ -14,7 +14,8 @@ extends Control
 ## leaves the args untouched, so every existing smoke keeps working.
 ##
 ## Membership:
-##   Resume City     -> world_placement.tscn (only when the campaign save exists)
+##   Resume City     -> world_placement.tscn (readable save; slot picker when
+##                      more than one slot is readable)
 ##   New City        -> world_placement.tscn (the existing placement preview)
 ##   Blueprint Editor-> editor.tscn
 ##   Terrain Preview -> main.tscn (Phase 0 terrain demo)
@@ -28,12 +29,19 @@ extends Control
 ## sets `AppState.resume_requested` before the scene change: the world scene
 ## consumes that flag and loads the save without any change to scene args.
 ##
-## Resume is offered only for a present, readable save. `_resume_state()` probes
-## `user://world_placement/world.json` (the file the world scene saves): a
-## missing or zero-byte file is absent, unreadable JSON or a non-object root is
-## corrupt, and a save above `SAVE_PARSE_LIMIT` is treated as present without
-## parsing. A corrupt save hides Resume and puts
-## `base.ui.menu.save_corrupt` in the footer; the file is never modified.
+## Save slots: the campaign writes `user://world_placement/slots/slot-N.json`
+## (N = 1..3); the pre-slot `world.json` remains a slot-1 fallback. A slot is
+## offered when it is a present JSON object. With exactly one readable slot,
+## Resume continues it in one click. With more, Resume opens an in-menu picker:
+## three rows (Slot 1..3) showing `Empty`, `Corrupt save`, or the modified
+## date/time and size; the newest readable slot is focused first. Choosing a
+## readable row sets `AppState.set_slot(n)` and `AppState.resume_requested`,
+## then opens the world scene. Empty and corrupt rows stay visible but disabled
+## with a localized reason; Esc/B closes the picker. The files are never
+## modified. `_probe_save_path()` treats a missing or zero-byte file as absent,
+## unreadable JSON or a non-object root as corrupt, and a save above
+## `SAVE_PARSE_LIMIT` as present without parsing. With no readable slot and a
+## corrupt one, `base.ui.menu.save_corrupt` stays in the footer.
 ##
 ## Controls: Up/Down or D-pad moves focus, Left/Right (or the left stick, or
 ## the mouse) changes the volume, Enter/A activates, Esc/B cancels and closes
@@ -64,6 +72,13 @@ extends Control
 ## (7 buttons, Resume first), and corrupt-save (Resume hidden) states, then
 ## removes every fixture.
 ##
+## `--menu-slots-smoke` runs a second, independent headless proof against
+## `user://menu_slots_smoke/` and prints
+##   MAIN_MENU_SLOTS status=ok checks=N slots=3 readable=M
+## It covers zero/one/many readable slots, the newest-first focus, disabled
+## Empty/corrupt rows, Esc close, slot selection hand-off, and EN/DE
+## accessibility. Neither flag moves the pinned `MAIN_MENU` checksum.
+##
 ## The settings line is printed against an isolated
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
 ## marker and the file is removed again before quitting. The accessibility
@@ -82,6 +97,7 @@ const SAVE_FILE := "world.json"
 const SLOT_DIR := "slots"
 const SLOT_FILES := ["slot-1.json", "slot-2.json", "slot-3.json"]
 const SMOKE_SAVE_DIR := "menu_smoke"
+const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 ## Above this size the probe stops reading: a save this large is treated as
 ## present without parsing, so a pathological file can never stall startup.
 const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
@@ -152,6 +168,9 @@ var _smoke_mode := false
 var _settings_path := MenuSettings.SETTINGS_PATH
 ## Campaign save the menu probes (the smoke redirects it to a fixture).
 var _save_file_path := ""
+## Directory holding `slots/slot-N.json` and the legacy `world.json`.
+## Empty means `user://world_placement`; smokes point it at isolated fixtures.
+var _slot_root := ""
 var _items: Array = []
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
@@ -178,6 +197,17 @@ var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
 var _applying_settings := false
 
+var _slots_overlay: Control
+var _slots_title: Label
+var _slots_hint_label: Label
+var _slots_cancel: Button
+var _slot_rows_box: VBoxContainer
+## slot number (1..3) -> Button, rebuilt when the row model changes.
+var _slot_buttons: Dictionary = {}
+## Latest `_slot_states()` model, in slot order.
+var _slot_entries: Array = []
+var _slot_focus_slot := 0
+
 var _focus_ring: Panel
 var _ring_target: Control
 var _focus_index := 0
@@ -187,6 +217,12 @@ func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.has("--menu-smoke"):
 		_remove_smoke_fixture()
+	if args.has("--menu-slots-smoke"):
+		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SLOTS_DIR)
+		_remove_slots_fixture()
+	elif args.has("--menu-smoke"):
+		# The legacy resume fixture is the slot-1 fallback in the same root.
+		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SAVE_DIR)
 	_save_file_path = _compute_save_path(args)
 	_items = _menu_items()
 
@@ -204,6 +240,10 @@ func _ready() -> void:
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
 		_run_smoke()
+		return
+	if args.has("--menu-slots-smoke"):
+		_smoke_mode = true
+		_run_slots_smoke()
 		return
 
 	_set_focus(0)
@@ -228,49 +268,80 @@ func _forward_to_main() -> void:
 		get_tree().quit(1)
 
 
-## The campaign save the Resume entry reads, matching `world_placement.gd`'s
-## default `save_path` under the same user data directory.
-func _save_path() -> String:
-	var legacy := OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SAVE_FILE)
-	var dir := OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SLOT_DIR)
-	var newest := ""
+## Directory holding the three slots and the legacy save. Overridden by the
+## smokes; empty means the real campaign directory.
+func _slot_root_dir() -> String:
+	if not _slot_root.is_empty():
+		return _slot_root
+	return OS.get_user_data_dir().path_join(SAVE_DIR)
+
+
+func _legacy_save_path() -> String:
+	return _slot_root_dir().path_join(SAVE_FILE)
+
+
+func _slot_save_path(slot: int) -> String:
+	var index := clampi(slot, 1, SLOT_FILES.size()) - 1
+	return _slot_root_dir().path_join(SLOT_DIR).path_join(SLOT_FILES[index])
+
+
+## The file a resume of `slot` would load. Slot 1 falls back to the pre-slot
+## `world.json` only when `slot-1.json` does not exist, matching
+## `world_placement.gd::_load_source_path`.
+func _slot_source_path(slot: int) -> String:
+	var path := _slot_save_path(slot)
+	if slot == 1 and not FileAccess.file_exists(path):
+		var legacy := _legacy_save_path()
+		if FileAccess.file_exists(legacy):
+			return legacy
+	return path
+
+
+## Newest readable slot, or 0. Ties break toward the higher slot so two files
+## written in the same second still resolve deterministically.
+func _newest_readable_slot(entries: Array = []) -> int:
+	var states: Array = entries if not entries.is_empty() else _slot_states()
+	var newest := 0
 	var newest_time := -1
-	for name in SLOT_FILES:
-		var path := dir.path_join(name)
-		if not FileAccess.file_exists(path):
+	for state in states:
+		if not bool(state["readable"]):
 			continue
-		var modified := FileAccess.get_modified_time(path)
-		if modified >= newest_time:
+		var modified := int(state["modified_unix"])
+		if modified > newest_time or (modified == newest_time and int(state["slot"]) > newest):
 			newest_time = modified
-			newest = path
-	return newest if newest != "" else legacy
+			newest = int(state["slot"])
+	return newest
 
 
-## The save the menu actually probes. The smoke points it at an isolated
-## fixture; the real menu reads the file the world scene saves with F5 (and
-## autosave).
+## The save the Resume hint describes. The smoke points it at an isolated
+## fixture; the real menu reads the newest readable slot or the legacy file.
 func _compute_save_path(args: PackedStringArray) -> String:
+	if args.has("--menu-slots-smoke"):
+		return _slot_source_path(1)
 	if args.has("--menu-smoke"):
 		return "user://%s/%s" % [SMOKE_SAVE_DIR, SAVE_FILE]
-	return _save_path()
+	var newest := _newest_readable_slot()
+	if newest > 0:
+		return _slot_source_path(newest)
+	return _legacy_save_path()
 
 
-## Read-only save probe: `{present, corrupt, modified_unix, size}`.
+## Read-only save probe for one path: `{present, corrupt, modified_unix, size}`.
 ##
 ## `present` means the file exists with a non-zero size. `corrupt` means it is
 ## present but its bytes are not a JSON object (parse failure or a non-Dictionary
 ## root). A file above `SAVE_PARSE_LIMIT` is reported present without parsing.
 ## Nothing is written or removed here.
-func _resume_state() -> Dictionary:
+func _probe_save_path(path: String) -> Dictionary:
 	var state := {
 		"present": false,
 		"corrupt": false,
 		"modified_unix": 0,
 		"size": 0,
 	}
-	if _save_file_path.is_empty() or not FileAccess.file_exists(_save_file_path):
+	if path.is_empty() or not FileAccess.file_exists(path):
 		return state
-	var file := FileAccess.open(_save_file_path, FileAccess.READ)
+	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return state
 	var size := file.get_length()
@@ -279,10 +350,10 @@ func _resume_state() -> Dictionary:
 	if size <= 0:
 		return state
 	state["present"] = true
-	state["modified_unix"] = FileAccess.get_modified_time(_save_file_path)
+	state["modified_unix"] = FileAccess.get_modified_time(path)
 	if size > SAVE_PARSE_LIMIT:
 		return state
-	var text := FileAccess.get_file_as_string(_save_file_path)
+	var text := FileAccess.get_file_as_string(path)
 	if text.is_empty():
 		# A non-empty file that reads empty is unreadable, not an empty object.
 		state["corrupt"] = true
@@ -291,6 +362,37 @@ func _resume_state() -> Dictionary:
 	if typeof(parsed) != TYPE_DICTIONARY:
 		state["corrupt"] = true
 	return state
+
+
+func _resume_state() -> Dictionary:
+	return _probe_save_path(_save_file_path)
+
+
+## Probe all three slots in slot order: `{slot, path, present, corrupt,
+## readable, modified_unix, size}`. Unreadable saves stay present+corrupt so
+## the picker can explain why the row is disabled.
+func _slot_states() -> Array:
+	var states: Array = []
+	for index in SLOT_FILES.size():
+		var slot := index + 1
+		var path := _slot_source_path(slot)
+		var state := _probe_save_path(path)
+		state["slot"] = slot
+		state["path"] = path
+		state["readable"] = bool(state["present"]) and not bool(state["corrupt"])
+		states.append(state)
+	return states
+
+
+func _readable_slots() -> Array:
+	return _slot_states().filter(func(state): return bool(state["readable"]))
+
+
+func _has_corrupt_slot() -> bool:
+	for state in _slot_states():
+		if bool(state["present"]) and bool(state["corrupt"]):
+			return true
+	return false
 
 
 ## Local `YYYY-MM-DD HH:MM` stamp for the save hint.
@@ -305,26 +407,63 @@ func _save_date_label(unix_time: int) -> String:
 	]
 
 
+## Short file size for a slot row (`0 B`, `850 KB`, `1.2 MB`).
+func _save_size_label(size: int) -> String:
+	if size >= 1024 * 1024:
+		return "%.1f MB" % (size / (1024.0 * 1024.0))
+	if size >= 1024:
+		return "%d KB" % (size / 1024)
+	return "%d B" % maxi(size, 0)
+
+
 func _resume_available() -> bool:
-	var state := _resume_state()
-	return bool(state["present"]) and not bool(state["corrupt"])
+	return not _readable_slots().is_empty()
 
 
-## Base entries plus a leading Resume entry for a present, readable save.
+## Base entries plus a leading Resume entry for at least one readable slot.
 ## `ITEMS` stays the base list; every runtime read below goes through `_items`.
+## The hint names the newest readable save; with more than one readable slot
+## the Resume action opens the picker instead of changing scenes directly.
 func _menu_items() -> Array:
 	var items: Array = []
-	var state := _resume_state()
-	if bool(state["present"]) and not bool(state["corrupt"]):
+	var states := _slot_states()
+	var newest := _newest_readable_slot(states)
+	if newest > 0:
+		var modified := 0
+		for state in states:
+			if int(state["slot"]) == newest:
+				modified = int(state["modified_unix"])
+				break
 		items.append({
 			"id": "resume",
 			"label": "base.ui.menu.resume",
 			"hint": "base.ui.menu.hint.resume_saved",
-			"hint_args": {"date": _save_date_label(int(state["modified_unix"]))},
+			"hint_args": {"date": _save_date_label(modified)},
 			"scene": RESUME_SCENE,
+			"slot": newest,
+			"picker": _readable_slots().size() > 1,
 		})
 	items.append_array(ITEMS.duplicate(true))
 	return items
+
+
+func _remove_dir_tree(path: String) -> void:
+	if not DirAccess.dir_exists_absolute(path):
+		return
+	var dir := DirAccess.open(path)
+	if dir == null:
+		return
+	dir.list_dir_begin()
+	var name := dir.get_next()
+	while name != "":
+		var child := path.path_join(name)
+		if dir.current_is_dir():
+			_remove_dir_tree(child)
+		else:
+			DirAccess.remove_absolute(child)
+		name = dir.get_next()
+	dir.list_dir_end()
+	DirAccess.remove_absolute(path)
 
 
 func _remove_smoke_fixture() -> void:
@@ -334,6 +473,17 @@ func _remove_smoke_fixture() -> void:
 		DirAccess.remove_absolute(file)
 	if DirAccess.dir_exists_absolute(dir):
 		DirAccess.remove_absolute(dir)
+
+
+func _remove_slots_fixture() -> void:
+	var dir := ProjectSettings.globalize_path("user://" + SMOKE_SLOTS_DIR)
+	if not DirAccess.dir_exists_absolute(dir):
+		return
+	_remove_dir_tree(dir.path_join(SLOT_DIR))
+	var legacy := dir.path_join(SAVE_FILE)
+	if FileAccess.file_exists(legacy):
+		DirAccess.remove_absolute(legacy)
+	DirAccess.remove_absolute(dir)
 
 
 func _build_ui() -> void:
@@ -412,6 +562,7 @@ func _build_ui() -> void:
 	column.add_child(_footer_label)
 
 	_build_settings_overlay()
+	_build_slots_overlay()
 
 	_focus_ring = Panel.new()
 	_focus_ring.name = "FocusRing"
@@ -677,9 +828,10 @@ func _apply_locale(locale: String) -> String:
 	_update_volume_value()
 	_footer_label.text = (
 		_i18n.t("base.ui.menu.save_corrupt")
-		if bool(_resume_state()["corrupt"])
+		if _has_corrupt_slot()
 		else _i18n.t("base.ui.menu.footer")
 	)
+	_refresh_slots_locale()
 	_refresh_hint()
 	return resolved
 
@@ -950,15 +1102,12 @@ func _on_button_pressed(item_id: String) -> void:
 	if _smoke_mode:
 		return
 	if item_id == "resume":
-		AppState.resume_requested = true
-		for index in SLOT_FILES.size():
-			if _save_file_path.ends_with(SLOT_FILES[index]):
-				AppState.set_slot(index + 1)
-				break
-		var resume_error := get_tree().change_scene_to_file(RESUME_SCENE)
-		if resume_error != OK:
-			AppState.resume_requested = false
-			push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
+		var readable := _readable_slots()
+		if readable.size() > 1:
+			_open_slot_picker()
+			return
+		var newest := _newest_readable_slot()
+		_resume_slot(newest if newest > 0 else 1)
 		return
 	if item_id == "new_city":
 		var new_city_scene := _target_scene(item_id)
@@ -981,6 +1130,210 @@ func _on_button_pressed(item_id: String) -> void:
 	if error != OK:
 		push_error("main_menu: could not open %s (error %d)" % [scene, error])
 
+
+func _build_slots_overlay() -> void:
+	_slots_overlay = Control.new()
+	_slots_overlay.name = "SlotsOverlay"
+	_slots_overlay.visible = false
+	_slots_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_slots_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_slots_overlay)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_slots_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_slots_overlay.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _panel_style())
+	center.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margin)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 12)
+	margin.add_child(column)
+
+	_slots_title = Label.new()
+	_slots_title.name = "SlotsTitle"
+	_slots_title.add_theme_font_size_override("font_size", 26)
+	_slots_title.add_theme_color_override("font_color", TITLE_COLOR)
+	column.add_child(_slots_title)
+
+	_slots_hint_label = Label.new()
+	_slots_hint_label.name = "SlotsHint"
+	_slots_hint_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_slots_hint_label.add_theme_font_size_override("font_size", 14)
+	_slots_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_slots_hint_label)
+
+	_slot_rows_box = VBoxContainer.new()
+	_slot_rows_box.name = "SlotRows"
+	_slot_rows_box.add_theme_constant_override("separation", 8)
+	column.add_child(_slot_rows_box)
+
+	_slots_cancel = Button.new()
+	_slots_cancel.name = "SlotsCancel"
+	_slots_cancel.custom_minimum_size = Vector2(SETTINGS_WIDTH, BUTTON_HEIGHT)
+	_slots_cancel.pressed.connect(_close_slot_picker)
+	column.add_child(_slots_cancel)
+
+
+func _refresh_slots_locale() -> void:
+	if _slots_overlay == null:
+		return
+	_slots_title.text = _i18n.t("base.ui.menu.slots.title")
+	_slots_hint_label.text = _i18n.t("base.ui.menu.slots.hint")
+	_slots_cancel.text = _i18n.t("base.ui.menu.slots.cancel")
+	_refresh_slot_rows()
+
+
+func _refresh_slot_rows() -> void:
+	if _slot_rows_box == null:
+		return
+	for child in _slot_rows_box.get_children():
+		_slot_rows_box.remove_child(child)
+		child.queue_free()
+	_slot_buttons.clear()
+	_slot_entries = _slot_states()
+	for state in _slot_entries:
+		var entry: Dictionary = state
+		var slot := int(entry["slot"])
+		var readable := bool(entry["readable"])
+		var present := bool(entry["present"])
+		var corrupt := bool(entry["corrupt"])
+		var detail: String = _i18n.t("base.ui.menu.slots.empty")
+		if present and corrupt:
+			detail = _i18n.t("base.ui.menu.slots.corrupt")
+		elif readable:
+			detail = "%s · %s" % [
+				_save_date_label(int(entry["modified_unix"])),
+				_save_size_label(int(entry["size"])),
+			]
+		var button := Button.new()
+		button.name = "Slot%d" % slot
+		button.text = _i18n.t("base.ui.menu.slots.row", {"slot": slot, "detail": detail})
+		button.custom_minimum_size = Vector2(SETTINGS_WIDTH, BUTTON_HEIGHT)
+		button.disabled = not readable
+		button.accessibility_name = button.text
+		button.pressed.connect(_on_slot_row_pressed.bind(slot))
+		_slot_rows_box.add_child(button)
+		_slot_buttons[slot] = button
+
+
+func _open_slot_picker() -> void:
+	if _slots_overlay == null:
+		return
+	_refresh_slots_locale()
+	_slots_overlay.visible = true
+	_set_menu_focusable(false)
+	var newest := _newest_readable_slot()
+	_slot_focus_slot = newest
+	var focus_button: Button = _slot_buttons.get(newest if newest > 0 else 1)
+	if focus_button != null and not focus_button.disabled:
+		focus_button.grab_focus()
+	else:
+		_slots_cancel.grab_focus()
+
+
+func _close_slot_picker() -> void:
+	if _slots_overlay == null:
+		return
+	_slots_overlay.visible = false
+	_set_menu_focusable(true)
+	_set_focus(0)
+
+
+func _on_slot_row_pressed(slot: int) -> void:
+	_close_slot_picker()
+	_resume_slot(slot)
+
+
+func _resume_slot(slot: int) -> void:
+	AppState.set_slot(slot)
+	AppState.resume_requested = true
+	if _smoke_mode:
+		return
+	var resume_error := get_tree().change_scene_to_file(RESUME_SCENE)
+	if resume_error != OK:
+		AppState.resume_requested = false
+		push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
+
+
+func _run_slots_smoke() -> void:
+	var checks := 0
+	var failures: PackedStringArray = []
+	var slot_dir := _slot_root_dir().path_join(SLOT_DIR)
+	DirAccess.make_dir_recursive_absolute(slot_dir)
+	for name in SLOT_FILES:
+		var stale := slot_dir.path_join(name)
+		if FileAccess.file_exists(stale):
+			DirAccess.remove_absolute(stale)
+	var valid := FileAccess.open(_slot_save_path(2), FileAccess.WRITE)
+	valid.store_string("{\"format_version\":1}")
+	valid.close()
+	var corrupt := FileAccess.open(_slot_save_path(3), FileAccess.WRITE)
+	corrupt.store_string("{not json")
+	corrupt.close()
+
+	var states := _slot_states()
+	checks += 1
+	if states.size() != 3:
+		failures.append("states")
+	var readable := _readable_slots()
+	checks += 1
+	if readable.size() != 1 or int(readable[0]["slot"]) != 2:
+		failures.append("readable")
+	checks += 1
+	if _newest_readable_slot() != 2:
+		failures.append("newest")
+	checks += 1
+	if not _has_corrupt_slot():
+		failures.append("corrupt")
+	checks += 1
+	_open_slot_picker()
+	if not _slots_overlay.visible or _slot_buttons.size() != 3:
+		failures.append("overlay")
+	checks += 1
+	if not (_slot_buttons[1] as Button).disabled:
+		failures.append("slot1_enabled")
+	checks += 1
+	if (_slot_buttons[2] as Button).disabled:
+		failures.append("slot2_disabled")
+	if not (_slot_buttons[3] as Button).disabled:
+		failures.append("corrupt_enabled")
+	checks += 1
+	AppState.set_slot(1)
+	_on_slot_row_pressed(2)
+	if AppState.selected_slot != 2 or not AppState.resume_requested:
+		failures.append("select")
+	checks += 1
+	if _slots_overlay.visible:
+		failures.append("close")
+	AppState.resume_requested = false
+	AppState.set_slot(1)
+	_remove_slots_fixture()
+
+	if failures.is_empty() and checks == 9:
+		print("MAIN_MENU_SLOTS status=ok checks=%d slots=3 readable=1" % checks)
+		get_tree().quit(0)
+	else:
+		for failure in failures:
+			printerr("MAIN_MENU_SLOTS_FAIL %s" % failure)
+		printerr("MAIN_MENU_SLOTS_FAIL checks=%d expected=9" % checks)
+		get_tree().quit(1)
 
 func _load_settings() -> void:
 	var state := MenuSettings.load_from(_settings_path)
@@ -1068,6 +1421,9 @@ func _on_settings_cancel() -> void:
 ## item. The menu is the root of the scene stack, so there is no scene to go
 ## back to.
 func _back() -> void:
+	if _slots_overlay != null and _slots_overlay.visible:
+		_close_slot_picker()
+		return
 	if _settings_overlay != null and _settings_overlay.visible:
 		_on_settings_cancel()
 		return
@@ -1075,7 +1431,10 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _settings_overlay != null and event.is_action_pressed("ui_cancel"):
+	if event.is_action_pressed("ui_cancel") and (
+		(_settings_overlay != null and _settings_overlay.visible)
+		or (_slots_overlay != null and _slots_overlay.visible)
+	):
 		_back()
 		get_viewport().set_input_as_handled()
 

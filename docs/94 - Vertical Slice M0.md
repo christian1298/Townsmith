@@ -298,3 +298,9 @@ The objective panel now shows a visible `completed/total` badge under the title 
 `CAMPAIGN_PANEL_PROGRESS status=ok checks=3` covers `0/5`, `2/5`, and `5/5`; `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_HINT checks=5`, and `CAMPAIGN_PANEL_A11Y checks=5` are unchanged.
 
 The world-side "press I/U/K" toast and automatic cottage selection for the house step were scoped out of this slice; they need the placement-selection hook and are tracked as the next guided-flow task.
+
+## 27. Save slot picker (2026-12-05)
+
+The three autosaving slots now have a chooser. When more than one readable slot exists, the main menu opens a modal picker with `Empty` / `Corrupt save` / `date · size` rows; the newest readable slot is focused, empty and corrupt rows are disabled, and choosing a slot hands its number to the world scene through `AppState`. One readable slot keeps the one-click Resume path, and slot 1 still falls back to the legacy `world.json`.
+
+Marker: `MAIN_MENU_SLOTS status=ok checks=9 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker. The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
