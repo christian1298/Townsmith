@@ -59,7 +59,7 @@ use rand::rngs::OsRng;
 use rand::TryRngCore;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{codes, AuthError};
+use crate::auth::{codes, ensure_private_mode, AuthError};
 use crate::protocol::MAX_PLAYER_NAME_CHARS;
 
 /// Account file format version understood by this server.
@@ -499,7 +499,12 @@ impl AccountStore {
                 format!("cannot stat account file: {error}"),
             )
         })?;
-        ensure_private_mode(path, &metadata)?;
+        ensure_private_mode(
+            path,
+            &metadata,
+            codes::ACCOUNT_FILE_INSECURE,
+            "account file",
+        )?;
         let text = fs::read_to_string(path).map_err(|error| {
             AuthError::new(
                 codes::ACCOUNT_FILE_UNREADABLE,
@@ -863,30 +868,6 @@ fn write_error(error: io::Error) -> AuthError {
         codes::ACCOUNT_FILE_UNREADABLE,
         format!("cannot write account file: {error}"),
     )
-}
-
-/// Require `0600` (no group/other bits) on Unix.
-#[cfg(unix)]
-fn ensure_private_mode(path: &Path, metadata: &fs::Metadata) -> Result<(), AuthError> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mode = metadata.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(AuthError::new(
-            codes::ACCOUNT_FILE_INSECURE,
-            format!(
-                "account file {} has mode {mode:04o}; expected 0600 or stricter",
-                path.display()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Non-Unix builds have no mode bits to check.
-#[cfg(not(unix))]
-fn ensure_private_mode(_path: &Path, _metadata: &fs::Metadata) -> Result<(), AuthError> {
-    Ok(())
 }
 
 #[cfg(test)]
