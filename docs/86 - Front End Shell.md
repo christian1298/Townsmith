@@ -62,7 +62,18 @@ MAIN_MENU_FORWARD --smoke chunks=9 status=ok
 
 The forward probe runs the legacy `-- --smoke` path and asserts the terrain streaming marker, proving the menu does not hide the Phase 0 gate.
 
-## 4. Limits
+## 4. Save state and corrupt-save handling
+
+The menu probes `user://world_placement/world.json` read-only before it builds the item list:
+
+- `present` = the file exists with a non-zero size; `corrupt` = present but not a JSON object (parse failure, non-dictionary root, or unreadable non-empty file). Files above 4 MiB count as present without parsing.
+- Resume appears only for a present, readable save. Its hint is `Continue from {date}` using the file's modified time, formatted `YYYY-MM-DD HH:MM` (local).
+- A corrupt save hides Resume, keeps the file untouched, and shows `The save could not be read. Start a new city or repair the save file.` in the footer.
+- The world scene maps `corrupt_save` / `invalid_json` load failures to `This save is corrupt and cannot be loaded.` instead of the generic load-failure modal.
+
+The menu smoke prints `MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true` and `... corrupt=true resume=false` for isolated fixtures; `MAIN_MENU` stays `buttons=6 checksum=3d4a58ba` without a save.
+
+## 5. Limits
 
 - No save-slot picker, continue screen, profile, graphics/input settings, or cloud sync.
 - Multiplayer opens the debug world client; it does not discover or start a server.

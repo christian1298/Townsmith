@@ -28,6 +28,13 @@ extends Control
 ## sets `AppState.resume_requested` before the scene change: the world scene
 ## consumes that flag and loads the save without any change to scene args.
 ##
+## Resume is offered only for a present, readable save. `_resume_state()` probes
+## `user://world_placement/world.json` (the file the world scene saves): a
+## missing or zero-byte file is absent, unreadable JSON or a non-object root is
+## corrupt, and a save above `SAVE_PARSE_LIMIT` is treated as present without
+## parsing. A corrupt save hides Resume and puts
+## `base.ui.menu.save_corrupt` in the footer; the file is never modified.
+##
 ## Controls: Up/Down or D-pad moves focus, Left/Right (or the left stick, or
 ## the mouse) changes the volume, Enter/A activates, Esc/B cancels and closes
 ## the settings overlay or returns focus to the first item. A visible ring
@@ -49,10 +56,13 @@ extends Control
 ##   MAIN_MENU_SETTINGS status=ok volume=55 muted=true checks=N
 ##   MAIN_MENU_A11Y status=ok checks=N
 ##   MAIN_MENU_RESUME status=ok present=false save_present=true resume=first buttons=6->7
+##   MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true
+##   MAIN_MENU_SAVE status=ok present=true corrupt=true resume=false
 ##
 ## The smoke points the campaign save at an isolated `user://menu_smoke/`
-## fixture, proves both the no-save (6 buttons, pinned checksum) and
-## save-present (7 buttons, Resume first) states, then removes the fixture.
+## fixture, proves the no-save (6 buttons, pinned checksum), save-present
+## (7 buttons, Resume first), and corrupt-save (Resume hidden) states, then
+## removes every fixture.
 ##
 ## The settings line is printed against an isolated
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
@@ -70,6 +80,9 @@ const RESUME_SCENE := "res://world_placement.tscn"
 const SAVE_DIR := "world_placement"
 const SAVE_FILE := "world.json"
 const SMOKE_SAVE_DIR := "menu_smoke"
+## Above this size the probe stops reading: a save this large is treated as
+## present without parsing, so a pathological file can never stall startup.
+const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
 ## User args that must keep starting the terrain/placement scene directly.
 const FORWARD_FLAGS := ["--smoke", "--volume-smoke", "--world-placement-smoke"]
 
@@ -135,7 +148,8 @@ const SETTINGS_WIDTH := 440.0
 var _i18n
 var _smoke_mode := false
 var _settings_path := MenuSettings.SETTINGS_PATH
-var _save_path := ""
+## Campaign save the menu probes (the smoke redirects it to a fixture).
+var _save_file_path := ""
 var _items: Array = []
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
@@ -171,7 +185,7 @@ func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	if args.has("--menu-smoke"):
 		_remove_smoke_fixture()
-	_save_path = _compute_save_path(args)
+	_save_file_path = _compute_save_path(args)
 	_items = _menu_items()
 
 	_i18n = WorldI18n.new()
@@ -212,28 +226,87 @@ func _forward_to_main() -> void:
 		get_tree().quit(1)
 
 
-## The campaign save the Resume entry reads. The smoke points at an isolated
-## fixture; the real menu reads the same `user://world_placement/world.json`
-## the world scene saves with F5 (and autosave).
-func _compute_save_path(args: PackedStringArray) -> String:
-	if args.has("--menu-smoke"):
-		return "user://%s/%s" % [SMOKE_SAVE_DIR, SAVE_FILE]
+## The campaign save the Resume entry reads, matching `world_placement.gd`'s
+## default `save_path` under the same user data directory.
+func _save_path() -> String:
 	return OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SAVE_FILE)
 
 
+## The save the menu actually probes. The smoke points it at an isolated
+## fixture; the real menu reads the file the world scene saves with F5 (and
+## autosave).
+func _compute_save_path(args: PackedStringArray) -> String:
+	if args.has("--menu-smoke"):
+		return "user://%s/%s" % [SMOKE_SAVE_DIR, SAVE_FILE]
+	return _save_path()
+
+
+## Read-only save probe: `{present, corrupt, modified_unix, size}`.
+##
+## `present` means the file exists with a non-zero size. `corrupt` means it is
+## present but its bytes are not a JSON object (parse failure or a non-Dictionary
+## root). A file above `SAVE_PARSE_LIMIT` is reported present without parsing.
+## Nothing is written or removed here.
+func _resume_state() -> Dictionary:
+	var state := {
+		"present": false,
+		"corrupt": false,
+		"modified_unix": 0,
+		"size": 0,
+	}
+	if _save_file_path.is_empty() or not FileAccess.file_exists(_save_file_path):
+		return state
+	var file := FileAccess.open(_save_file_path, FileAccess.READ)
+	if file == null:
+		return state
+	var size := file.get_length()
+	file.close()
+	state["size"] = size
+	if size <= 0:
+		return state
+	state["present"] = true
+	state["modified_unix"] = FileAccess.get_modified_time(_save_file_path)
+	if size > SAVE_PARSE_LIMIT:
+		return state
+	var text := FileAccess.get_file_as_string(_save_file_path)
+	if text.is_empty():
+		# A non-empty file that reads empty is unreadable, not an empty object.
+		state["corrupt"] = true
+		return state
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		state["corrupt"] = true
+	return state
+
+
+## Local `YYYY-MM-DD HH:MM` stamp for the save hint.
+func _save_date_label(unix_time: int) -> String:
+	var stamp := Time.get_datetime_dict_from_unix_time(maxi(unix_time, 0))
+	return "%04d-%02d-%02d %02d:%02d" % [
+		int(stamp.get("year", 1970)),
+		int(stamp.get("month", 1)),
+		int(stamp.get("day", 1)),
+		int(stamp.get("hour", 0)),
+		int(stamp.get("minute", 0)),
+	]
+
+
 func _resume_available() -> bool:
-	return not _save_path.is_empty() and FileAccess.file_exists(_save_path)
+	var state := _resume_state()
+	return bool(state["present"]) and not bool(state["corrupt"])
 
 
-## Base entries plus a leading Resume entry when a campaign save exists.
+## Base entries plus a leading Resume entry for a present, readable save.
 ## `ITEMS` stays the base list; every runtime read below goes through `_items`.
 func _menu_items() -> Array:
 	var items: Array = []
-	if _resume_available():
+	var state := _resume_state()
+	if bool(state["present"]) and not bool(state["corrupt"]):
 		items.append({
 			"id": "resume",
 			"label": "base.ui.menu.resume",
-			"hint": "base.ui.menu.hint.resume",
+			"hint": "base.ui.menu.hint.resume_saved",
+			"hint_args": {"date": _save_date_label(int(state["modified_unix"]))},
 			"scene": RESUME_SCENE,
 		})
 	items.append_array(ITEMS.duplicate(true))
@@ -588,15 +661,26 @@ func _apply_locale(locale: String) -> String:
 	if not _settings_status.text.is_empty():
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 	_update_volume_value()
-	_footer_label.text = _i18n.t("base.ui.menu.footer")
+	_footer_label.text = (
+		_i18n.t("base.ui.menu.save_corrupt")
+		if bool(_resume_state()["corrupt"])
+		else _i18n.t("base.ui.menu.footer")
+	)
 	_refresh_hint()
 	return resolved
+
+
+## Localized hint for one menu entry. Hints may carry placeholders (the
+## Resume hint names the save date), so everything goes through the i18n
+## formatter rather than a bare key lookup.
+func _item_hint(item: Dictionary) -> String:
+	return _i18n.t(str(item["hint"]), item.get("hint_args", {}))
 
 
 func _refresh_hint() -> void:
 	if _hint_label == null or _focus_index < 0 or _focus_index >= _items.size():
 		return
-	_hint_label.text = _i18n.t(str(_items[_focus_index]["hint"]))
+	_hint_label.text = _item_hint(_items[_focus_index])
 	_refresh_accessibility()
 
 
@@ -617,7 +701,7 @@ func _refresh_accessibility() -> void:
 		_a11y_set(
 			_buttons[index],
 			_buttons[index].text,
-			_i18n.t(str(item["hint"]))
+			_item_hint(item)
 		)
 	_a11y_set(
 		_hint_label,
@@ -1318,7 +1402,7 @@ func _run_resume_state_smoke() -> PackedStringArray:
 
 	var dir := ProjectSettings.globalize_path("user://" + SMOKE_SAVE_DIR)
 	DirAccess.make_dir_recursive_absolute(dir)
-	var file := FileAccess.open(_save_path, FileAccess.WRITE)
+	var file := FileAccess.open(_save_file_path, FileAccess.WRITE)
 	var write_ok := file != null
 	if write_ok:
 		file.store_string("{}")
@@ -1340,10 +1424,32 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	checks += _smoke_check(keyed, "resume.i18n_keys", failures)
 	_set_focus(0)
 	checks += _smoke_check(
-		_hint_label.text == _i18n.t("base.ui.menu.hint.resume"),
+		_hint_label.text == _i18n.t("base.ui.menu.hint.resume_saved", {
+			"date": _save_date_label(int(_resume_state()["modified_unix"])),
+		}),
 		"resume.hint",
 		failures
 	)
+	print("MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true")
+
+	var corrupt_file := FileAccess.open(_save_file_path, FileAccess.WRITE)
+	var corrupt_write := corrupt_file != null
+	if corrupt_write:
+		corrupt_file.store_string("{not json")
+		corrupt_file.close()
+	checks += _smoke_check(corrupt_write, "corrupt.fixture_write", failures)
+	var corrupt_state := _resume_state()
+	checks += _smoke_check(bool(corrupt_state["present"]) and bool(corrupt_state["corrupt"]), "corrupt.state", failures)
+	checks += _smoke_check(not _resume_available(), "corrupt.hidden", failures)
+	_items = _menu_items()
+	_apply_locale("en")
+	checks += _smoke_check(_buttons.size() == 6, "corrupt.buttons", failures)
+	checks += _smoke_check(
+		_footer_label.text == _i18n.t("base.ui.menu.save_corrupt"),
+		"corrupt.footer",
+		failures
+	)
+	print("MAIN_MENU_SAVE status=ok present=true corrupt=true resume=false")
 
 	_remove_smoke_fixture()
 	checks += _smoke_check(not _resume_available(), "resume.cleanup", failures)
@@ -1372,6 +1478,8 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.save",
 		"base.ui.menu.settings.cancel",
 		"base.ui.menu.footer",
+		"base.ui.menu.save_corrupt",
+		"base.ui.menu.hint.resume_saved",
 		"base.ui.menu.settings.save_failed",
 		"base.ui.menu.a11y.menu",
 		"base.ui.menu.a11y.hint",

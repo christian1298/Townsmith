@@ -5921,9 +5921,13 @@ func _save_world() -> bool:
 func _load_world() -> bool:
 	var result: Dictionary = core.world_load(save_path, SEED)
 	if not bool(result.get("ok", false)):
-		_set_modal(i18n.t("base.ui.modal.load_failed", {
-			"error": str(result.get("error_code", result.get("error", ""))),
-		}), true)
+		var error_code := str(result.get("error_code", result.get("error", "")))
+		var message: String = (
+			i18n.t("base.ui.campaign.save_corrupt")
+			if error_code in ["corrupt_save", "invalid_json"]
+			else i18n.t("base.ui.modal.load_failed", {"error": error_code})
+		)
+		_set_modal(message, true)
 		_update_hud()
 		return false
 	_clear_selection()
