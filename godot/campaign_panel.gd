@@ -111,7 +111,7 @@ func refresh(tutorial: Dictionary, population: int) -> Dictionary:
 			"font_color",
 			Color(0.6, 0.95, 0.65) if done else (Color(1.0, 0.88, 0.45) if is_current else Color(0.75, 0.8, 0.88))
 		)
-		_rows[index].accessibility_name = ("Done: " if done else ("Next: " if is_current else "Pending: ")) + title
+		_rows[index].accessibility_name = _row_state_prefix(done, is_current) + title
 
 	var founded := complete and population >= FOUNDED_POPULATION
 	if complete:
@@ -162,6 +162,13 @@ func row_marks() -> PackedStringArray:
 		out.append(mark.text)
 	return out
 
+
+func row_a11y_names() -> PackedStringArray:
+	var out := PackedStringArray()
+	for row in _rows:
+		out.append(row.accessibility_name)
+	return out
+
 func _refresh_labels() -> void:
 	for index in STEPS.size():
 		_rows[index].text = _step_title(STEPS[index])
@@ -173,7 +180,18 @@ func _step_title(step_id: String) -> String:
 	var locale := "en"
 	if _i18n != null:
 		locale = _i18n.locale()
-	return ContentI18n.display("base.content.tutorial.%s" % step_id, locale)
+	var title := ContentI18n.display("base.content.tutorial.%s" % step_id, locale)
+	if title.strip_edges().is_empty():
+		return fallback
+	return title
+
+
+func _row_state_prefix(done: bool, is_current: bool) -> String:
+	if done:
+		return _t("base.ui.campaign.a11y.done", "Done: ")
+	if is_current:
+		return _t("base.ui.campaign.a11y.next", "Next: ")
+	return _t("base.ui.campaign.a11y.pending", "Pending: ")
 
 func _update_accessibility(summary: Dictionary) -> void:
 	var complete: bool = bool(summary["complete"])
