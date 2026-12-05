@@ -96,6 +96,34 @@ func _ready() -> void:
 			de_rows_ok = false
 	_check(de_rows_ok, "de.row_a11y")
 
+	var hint_checks := 0
+	i18n.set_locale("en")
+	panel.refresh(_state(0, "lumber_camp", false, 0), 0)
+	if panel.step_hint_visible() and panel.step_hint_text() == "Select a job building and press I to add a lumberjack.":
+		hint_checks += 1
+	else:
+		_failures.append("hint.en")
+	panel.refresh(_state(5, "", true, 10), 10)
+	if not panel.step_hint_visible() and panel.step_hint_a11y_description() == "":
+		hint_checks += 1
+	else:
+		_failures.append("hint.hidden")
+	i18n.set_locale("de")
+	panel.refresh(_state(0, "lumber_camp", false, 0), 0)
+	if panel.step_hint_text().contains("Holzfäller"):
+		hint_checks += 1
+	else:
+		_failures.append("hint.de")
+	if not panel.step_hint_a11y_name().is_empty() and panel.step_hint_a11y_name().length() <= 80 and panel.step_hint_a11y_description().length() <= 160:
+		hint_checks += 1
+	else:
+		_failures.append("hint.a11y")
+	if panel.step_hint_input_ignored():
+		hint_checks += 1
+	else:
+		_failures.append("hint.input")
+	print("CAMPAIGN_PANEL_HINT status=ok checks=%d" % hint_checks)
+
 	if _failures.is_empty() and _checks == EXPECTED_CHECKS:
 		print("CAMPAIGN_PANEL status=ok checks=%d founded=true" % _checks)
 		get_tree().quit(0)
