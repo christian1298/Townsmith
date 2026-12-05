@@ -31,6 +31,8 @@ pub const MAX_FRAME_LEN: usize = 1024 * 1024;
 
 /// Maximum player name length in Unicode scalar values.
 pub const MAX_PLAYER_NAME_CHARS: usize = 32;
+/// Longest operator-supplied kick reason, matching the ban-reason bound.
+pub const MAX_KICK_REASON_CHARS: usize = 200;
 
 /// Maximum account name length in Unicode scalar values.
 pub const MAX_AUTH_ACCOUNT_CHARS: usize = 71;
@@ -1665,6 +1667,9 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
     if tag == "auth_join" {
         validate_auth_join_fields(&value)?;
     }
+    if tag == "kick" {
+        validate_kick_fields(&value)?;
+    }
 
     serde_json::from_value(value)
         .map_err(|error| Rejection::new(codes::COMMAND_INVALID_FIELDS, error.to_string()))
@@ -1706,6 +1711,29 @@ fn validate_auth_join_fields(value: &serde_json::Value) -> Result<(), Rejection>
         return Err(Rejection::new(
             codes::AUTH_INVALID,
             "credential is empty, too long, or contains control characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Bound the optional operator-supplied kick reason before it is echoed,
+/// audited, and broadcast to the target.
+fn validate_kick_fields(value: &serde_json::Value) -> Result<(), Rejection> {
+    let Some(object) = value.as_object() else {
+        return Err(Rejection::new(
+            codes::COMMAND_INVALID_FIELDS,
+            "kick must be an object",
+        ));
+    };
+    let Some(reason) = object.get("reason").and_then(serde_json::Value::as_str) else {
+        return Ok(());
+    };
+    if reason.chars().count() > MAX_KICK_REASON_CHARS || reason.chars().any(char::is_control) {
+        return Err(Rejection::new(
+            codes::COMMAND_INVALID_FIELDS,
+            format!(
+                "kick reason must be at most {MAX_KICK_REASON_CHARS} characters and contain no control characters"
+            ),
         ));
     }
     Ok(())
@@ -4122,6 +4150,29 @@ mod tests {
             }
             other => panic!("expected chat, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn kick_reason_is_bounded_and_control_free() {
+        let valid = format!(
+            r#"{{"type":"kick","player_id":7,"reason":"{}"}}"#,
+            "x".repeat(MAX_KICK_REASON_CHARS)
+        );
+        assert!(matches!(
+            decode_client_command(valid.as_bytes()).expect("bounded reason"),
+            ClientCommand::Kick { player_id: 7, .. }
+        ));
+
+        let too_long = format!(
+            r#"{{"type":"kick","player_id":7,"reason":"{}"}}"#,
+            "x".repeat(MAX_KICK_REASON_CHARS + 1)
+        );
+        let error = decode_client_command(too_long.as_bytes()).expect_err("too long");
+        assert_eq!(error.code, codes::COMMAND_INVALID_FIELDS);
+
+        let control = br#"{"type":"kick","player_id":7,"reason":"line\nbreak"}"#;
+        let error = decode_client_command(control).expect_err("control character");
+        assert_eq!(error.code, codes::COMMAND_INVALID_FIELDS);
     }
 
     #[test]
