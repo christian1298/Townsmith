@@ -183,3 +183,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | CI | `scripts/smoke_m0.sh` runs six smokes; `Godot M0 smokes` job |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
+
+## 15. Save state in the front end (2026-12-05)
+
+The main menu now shows when the save was written (`Continue from {date}`) and refuses to offer Resume for a save that is not a readable JSON object. A corrupt save is left in place with an explanatory footer; the world scene maps `corrupt_save` / `invalid_json` to `This save is corrupt and cannot be loaded.` The isolated smoke pins both the valid and corrupt states as `MAIN_MENU_SAVE`.
