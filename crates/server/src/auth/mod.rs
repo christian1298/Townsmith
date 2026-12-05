@@ -65,11 +65,11 @@ const FAILURE_WINDOW_SECS: u64 = 60;
 const BACKOFF_BASE_SECS: u64 = 30;
 /// Hard cooldown ceiling.
 const BACKOFF_MAX_SECS: u64 = 15 * 60;
-/// Bound on per-account failure records. Keeps a stream of distinct account
-/// names from growing process memory without bound.
+/// Bound on per-account/per-name failure records. Keeps a stream of distinct
+/// submitted names from growing process memory without bound.
 const FAILURE_TRACKER_CAPACITY: usize = 4_096;
 
-/// One account's recent failed-credential state.
+/// One account's or submitted name's recent failed-credential state.
 #[derive(Debug, Clone, Copy)]
 struct FailureState {
     window_start: u64,

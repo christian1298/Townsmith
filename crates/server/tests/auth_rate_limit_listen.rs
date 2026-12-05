@@ -5,8 +5,10 @@
 //! merely when it sends a command, so a legitimate long-lived session does not
 //! consume a pre-auth budget forever.
 
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
+use std::time::Duration;
 
 use townsmith_server::listen::{run_listen, ListenConfig};
 use townsmith_server::protocol::{
@@ -118,4 +120,45 @@ fn unauthenticated_connections_are_capped_and_auth_releases_a_slot() {
         .expect("server thread")
         .expect("listener result");
     assert_eq!(report.sessions, 17, "the rejected socket is not a session");
+}
+
+#[test]
+fn a_partial_frame_is_closed_at_the_authentication_deadline() {
+    let world = ServerWorld::with_role(LOOPBACK_SEED, ClientRole::Mayor);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let address = listener.local_addr().expect("address");
+    let config = ListenConfig {
+        save_path: None,
+        autosave_ticks: 0,
+        shutdown_save: false,
+        journal: None,
+        tls: None,
+        journal_boundary_entries: 0,
+    };
+    let server = thread::spawn(move || run_listen(listener, world, config, Some(1)));
+
+    let mut client = Client::connect(address);
+    // A complete length header plus one payload byte: a partial frame with no
+    // completed command. Without an absolute deadline this socket could hold
+    // a pre-auth slot forever by trickling one byte at a time.
+    client
+        .stream
+        .write_all(&[0, 0, 0, 10, b'{'])
+        .expect("write partial frame");
+    client
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .expect("read timeout");
+    let mut byte = [0_u8; 1];
+    let count = client
+        .stream
+        .read(&mut byte)
+        .expect("server closes the deadline socket");
+    assert_eq!(count, 0, "the server closed without a frame");
+
+    let report = server
+        .join()
+        .expect("server thread")
+        .expect("listener result");
+    assert_eq!(report.sessions, 1);
 }
