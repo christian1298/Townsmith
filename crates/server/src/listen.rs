@@ -1830,6 +1830,30 @@ mod tests {
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    #[test]
+    fn pre_auth_caps_enforce_per_ip_and_global_limits() {
+        let mut caps = PreAuthCaps::default();
+        let peer = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        for _ in 0..PRE_AUTH_PER_IP {
+            assert!(caps.try_acquire(peer));
+        }
+        assert!(!caps.try_acquire(peer), "per-IP cap");
+        caps.release(peer);
+        assert!(caps.try_acquire(peer), "a released slot is reusable");
+
+        let mut caps = PreAuthCaps::default();
+        for index in 0..PRE_AUTH_GLOBAL / PRE_AUTH_PER_IP {
+            let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, u8::try_from(index).expect("octet")));
+            for _ in 0..PRE_AUTH_PER_IP {
+                assert!(caps.try_acquire(ip));
+            }
+        }
+        assert!(
+            !caps.try_acquire(IpAddr::V4(Ipv4Addr::new(10, 0, 1, 0))),
+            "global cap"
+        );
+    }
+
     fn temp_dir() -> PathBuf {
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path =
