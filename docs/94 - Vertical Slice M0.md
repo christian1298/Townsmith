@@ -146,3 +146,14 @@ godot --path godot res://playtest_capture.tscn -- --profile m0
 - Marking a stage complete and the free-play transition still require a human session; the smoke validates the form, not the game.
 
 M0.6 remains open until a recorded session reaches the `free_play` stage with the M0 build.
+
+## 11. Campaign starter kit and founding marker (2026-12-05)
+
+A fresh **New City** session now starts with a curated kit and a visible site:
+
+- Curated order is `base:workshop`, `base:cottage`, `base:school`. Only ids the starter catalog reports `available` are cycled, so a Wood-age start cycles workshop then cottage; the school joins once Masonry unlocks it. `curated=3` reports the configured kit size, not the currently available count.
+- The first curated id (workshop) is selected automatically at campaign start; the sandbox still cycles the full starter library.
+- A torus ring and a `Label3D` (`base.ui.campaign.site_marker`, EN "Founding site" / DE "Gründungsort") sit at `(169, 41.5, 125)` in the `campaign_site_marker` group. The marker hides after the first successful campaign placement.
+- `scripts/smoke_campaign_starter.sh` prints `CAMPAIGN_STARTER status=ok curated=3 first=base:workshop marker=1`; existing world, panel, menu, and resume smokes keep their pins.
+
+Resume and `--scene-smoke` never enable the campaign kit or marker.
