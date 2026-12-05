@@ -13,7 +13,9 @@
 
 use crate::biomes::Biome;
 use crate::chunk::WorldChunk;
-use crate::coords::{TerrainPos, WorldChunkCoord, MAX_HEIGHT_M, WATER_LEVEL_M, WORLD_CHUNK_SIZE};
+use crate::coords::{
+    TerrainPos, WorldChunkCoord, MAX_HEIGHT_M, MAX_WORLD_SAMPLE_M, WATER_LEVEL_M, WORLD_CHUNK_SIZE,
+};
 use crate::error::WorldError;
 use crate::noise::fbm2d;
 
@@ -46,8 +48,28 @@ impl WorldGenerator {
     }
 
     /// Generate one 256 x 256 terrain chunk.
+    ///
+    /// Chunks whose cells would sample outside `|x|, |z| <= `[`MAX_WORLD_SAMPLE_M`]
+    /// are rejected instead of quantizing distant terrain or overflowing the
+    /// integer origin.
     pub fn generate(&self, coord: WorldChunkCoord) -> Result<WorldChunk, WorldError> {
-        let origin = coord.origin_m();
+        let origin = coord
+            .checked_origin_m()
+            .ok_or(WorldError::ChunkOutsideSampleRange {
+                x: coord.x,
+                z: coord.z,
+            })?;
+        let last_local = WORLD_CHUNK_SIZE as i64 - 1;
+        if origin.x < -MAX_WORLD_SAMPLE_M
+            || origin.x > MAX_WORLD_SAMPLE_M - last_local
+            || origin.z < -MAX_WORLD_SAMPLE_M
+            || origin.z > MAX_WORLD_SAMPLE_M - last_local
+        {
+            return Err(WorldError::ChunkOutsideSampleRange {
+                x: coord.x,
+                z: coord.z,
+            });
+        }
         let mut heights = Vec::with_capacity(crate::coords::WORLD_CHUNK_CELLS);
         let mut biomes = Vec::with_capacity(crate::coords::WORLD_CHUNK_CELLS);
 
@@ -203,6 +225,45 @@ mod tests {
             assert_eq!(left.height(255, z), Some(generator.height_at(left_pos)));
             assert_eq!(right.height(0, z), Some(generator.height_at(right_pos)));
         }
+    }
+
+    #[test]
+    fn rejects_chunks_outside_the_f32_sampling_range() {
+        let generator = WorldGenerator::new(1);
+        let chunk_m = WORLD_CHUNK_SIZE as i64;
+        // The first chunk whose cells exceed 2^24: its origin is exactly the limit.
+        let outside = WorldChunkCoord::new(MAX_WORLD_SAMPLE_M / chunk_m, 0);
+        assert_eq!(
+            generator.generate(outside),
+            Err(WorldError::ChunkOutsideSampleRange { x: outside.x, z: 0 })
+        );
+
+        let extreme = WorldChunkCoord::new(i64::MAX, i64::MIN);
+        assert_eq!(
+            generator.generate(extreme),
+            Err(WorldError::ChunkOutsideSampleRange {
+                x: i64::MAX,
+                z: i64::MIN,
+            })
+        );
+    }
+
+    #[test]
+    fn accepts_the_last_chunk_inside_the_sampling_range() {
+        let generator = WorldGenerator::new(1);
+        let chunk_m = WORLD_CHUNK_SIZE as i64;
+        let last_inside = WorldChunkCoord::new(
+            MAX_WORLD_SAMPLE_M / chunk_m - 1,
+            -(MAX_WORLD_SAMPLE_M / chunk_m),
+        );
+        let chunk = generator
+            .generate(last_inside)
+            .expect("chunk cells stay inside the bound");
+        assert_eq!(chunk.heights().len(), WORLD_CHUNK_CELLS);
+        assert!(chunk
+            .heights()
+            .iter()
+            .all(|&height| (1..=MAX_HEIGHT_M).contains(&height)));
     }
 
     #[test]

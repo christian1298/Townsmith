@@ -31,18 +31,30 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Largest finite input magnitude the lattice arithmetic accepts.
+///
+/// `floor() as i64` saturates at the `i64` limits beyond this, and the
+/// fractional part of a larger value overflows `fade`. Clamping here keeps
+/// finite inputs finite without changing the supported 2^24 m sampling range.
+const MAX_NOISE_INPUT: f32 = (1u64 << 62) as f32;
+
 /// 2D value noise in roughly `[-1, 1]`.
+///
+/// Finite inputs are clamped to `±2^62` so the lattice neighbours cannot
+/// overflow. `NaN` still propagates.
 #[must_use]
 pub fn value_noise2d(x: f32, z: f32, seed: u64) -> f32 {
+    let x = x.clamp(-MAX_NOISE_INPUT, MAX_NOISE_INPUT);
+    let z = z.clamp(-MAX_NOISE_INPUT, MAX_NOISE_INPUT);
     let x0 = x.floor() as i64;
     let z0 = z.floor() as i64;
     let fx = fade(x - x0 as f32);
     let fz = fade(z - z0 as f32);
 
     let n00 = lattice(x0, z0, seed);
-    let n10 = lattice(x0 + 1, z0, seed);
-    let n01 = lattice(x0, z0 + 1, seed);
-    let n11 = lattice(x0 + 1, z0 + 1, seed);
+    let n10 = lattice(x0.saturating_add(1), z0, seed);
+    let n01 = lattice(x0, z0.saturating_add(1), seed);
+    let n11 = lattice(x0.saturating_add(1), z0.saturating_add(1), seed);
 
     let nx0 = lerp(n00, n10, fx);
     let nx1 = lerp(n01, n11, fx);
@@ -109,5 +121,16 @@ mod tests {
     fn negative_coordinates_are_supported() {
         let value = value_noise2d(-12.3, -4.5, 3);
         assert!(value.is_finite());
+    }
+
+    #[test]
+    fn extreme_finite_coordinates_stay_finite() {
+        // `2^63` is where `floor() as i64` starts saturating and the old
+        // neighbour `x0 + 1` overflowed.
+        let boundary = 9_223_372_036_854_775_808.0_f32;
+        assert!(value_noise2d(boundary, boundary, 5).is_finite());
+        assert!(value_noise2d(-boundary, -boundary, 5).is_finite());
+        assert!(value_noise2d(f32::MAX, f32::MIN, 5).is_finite());
+        assert!(fbm2d(f32::MAX, f32::MIN, 5, 4, 2.0, 0.5).is_finite());
     }
 }

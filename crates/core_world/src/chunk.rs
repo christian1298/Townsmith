@@ -1,12 +1,15 @@
 //! A 256 x 256 terrain chunk at 1 m resolution.
 
 use crate::biomes::Biome;
-use crate::coords::{TerrainPos, WorldChunkCoord, WORLD_CHUNK_CELLS, WORLD_CHUNK_SIZE};
+use crate::coords::{
+    TerrainPos, WorldChunkCoord, MAX_HEIGHT_M, WORLD_CHUNK_CELLS, WORLD_CHUNK_SIZE,
+};
 use crate::error::WorldError;
 
 /// A dense 256 x 256 terrain chunk.
 ///
-/// Heights are stored in meters. Biomes are stored as one byte per cell.
+/// Heights are stored in meters, `0..=`[`MAX_HEIGHT_M`]. Biomes are stored as
+/// one byte per cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldChunk {
     coord: WorldChunkCoord,
@@ -32,6 +35,9 @@ impl WorldChunk {
                 expected: WORLD_CHUNK_CELLS,
                 actual: biomes.len(),
             });
+        }
+        if let Some(&height) = heights.iter().find(|&&height| height > MAX_HEIGHT_M) {
+            return Err(WorldError::InvalidHeight { height });
         }
         Ok(Self {
             coord,
@@ -64,6 +70,9 @@ impl WorldChunk {
     /// Write a height by local cell coordinate.
     pub fn set_height(&mut self, x: usize, z: usize, height: u16) -> Result<(), WorldError> {
         let index = Self::index(x, z)?;
+        if height > MAX_HEIGHT_M {
+            return Err(WorldError::InvalidHeight { height });
+        }
         self.heights[index] = height;
         Ok(())
     }
@@ -152,6 +161,30 @@ mod tests {
         assert_eq!(chunk.biome(4, 5), Some(Biome::Hills));
         assert_eq!(chunk.min_height(), 24);
         assert_eq!(chunk.max_height(), 80);
+    }
+
+    #[test]
+    fn rejects_heights_above_the_limit() {
+        let mut chunk = flat_chunk();
+        assert_eq!(
+            chunk.set_height(0, 0, MAX_HEIGHT_M + 1),
+            Err(WorldError::InvalidHeight { height: 256 })
+        );
+        assert_eq!(
+            chunk.height(0, 0),
+            Some(24),
+            "a rejected height leaves the cell unchanged"
+        );
+        chunk
+            .set_height(0, 0, MAX_HEIGHT_M)
+            .expect("255 m is accepted");
+
+        let bad = WorldChunk::from_parts(
+            WorldChunkCoord::new(0, 0),
+            vec![MAX_HEIGHT_M + 1; WORLD_CHUNK_CELLS],
+            vec![Biome::Plains; WORLD_CHUNK_CELLS],
+        );
+        assert_eq!(bad, Err(WorldError::InvalidHeight { height: 256 }));
     }
 
     #[test]

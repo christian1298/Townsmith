@@ -319,9 +319,13 @@ impl VoxelVolume {
             for chunk_y in start.y..=last.y {
                 for chunk_x in start.x..=last.x {
                     let chunk_pos = ChunkPos::new(chunk_x, chunk_y, chunk_z);
-                    let index = self
-                        .chunk_index(chunk_pos)
-                        .expect("validated box maps to allocated chunk slots");
+                    // `validate_box` proves every chunk in this range is inside
+                    // the configured grid; return a typed out-of-bounds error
+                    // instead of panicking if the slot table ever disagrees.
+                    let index = self.chunk_index(chunk_pos).ok_or_else(|| {
+                        let origin = chunk_pos.origin_voxels();
+                        oob(VolumePos::new(origin[0], origin[1], origin[2]))
+                    })?;
 
                     if material == AIR && self.chunks[index].is_none() {
                         continue;
@@ -613,6 +617,30 @@ mod tests {
         assert_eq!(volume.get_voxel(VolumePos::new(33, 1, 1)), Ok(9));
         assert_eq!(volume.get_voxel(VolumePos::new(34, 1, 1)), Ok(AIR));
         assert_eq!(volume.chunks_allocated(), 2);
+    }
+
+    #[test]
+    fn fill_box_spans_every_chunk_on_a_non_default_config() {
+        let mut volume = volume(3, 2, 4);
+        let dims = volume.config().voxels();
+        let max = VolumePos::new(
+            u32::try_from(dims[0]).expect("dims fit u32"),
+            u32::try_from(dims[1]).expect("dims fit u32"),
+            u32::try_from(dims[2]).expect("dims fit u32"),
+        );
+
+        volume
+            .fill_box(VolumePos::new(0, 0, 0), max, 5)
+            .expect("box spans every intermediate chunk");
+
+        assert_eq!(volume.chunks_allocated(), 3 * 2 * 4);
+        let expected = 3 * CHUNK_SIZE * 2 * CHUNK_SIZE * 4 * CHUNK_SIZE;
+        assert_eq!(volume.solid_count() as usize, expected);
+        assert_eq!(volume.get_voxel(VolumePos::new(0, 0, 0)), Ok(5));
+        assert_eq!(
+            volume.get_voxel(VolumePos::new(max.x - 1, max.y - 1, max.z - 1)),
+            Ok(5)
+        );
     }
 
     #[test]
