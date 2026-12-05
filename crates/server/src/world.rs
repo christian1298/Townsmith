@@ -3852,6 +3852,7 @@ impl ServerWorld {
             paused: self.paused,
             lock_lease_ticks: self.lock_lease_ticks,
             retain_locks: self.retain_locks_on_disconnect,
+            auth: self.auth.as_ref().map(AuthState::counters),
             checksum: self.checksum(),
         })
     }
@@ -6206,6 +6207,41 @@ mod tests {
             ServerMessage::Reject { .. }
         ));
         assert!(!world.hello);
+    }
+
+    #[test]
+    fn auth_status_exposes_redacted_counters() {
+        let mut world = auth_world(1_700_000_000);
+        assert!(matches!(
+            world.apply(&ClientCommand::AuthJoin {
+                account: "alice".to_string(),
+                credential: "wrong password".to_string(),
+            }),
+            ServerMessage::Reject { .. }
+        ));
+        assert!(
+            world
+                .audit_state()
+                .iter()
+                .any(|entry| entry.tag == "auth_join"
+                    && entry.code == crate::auth::codes::AUTH_INVALID),
+            "a rejected auth_join is audited by code"
+        );
+        join_as_alice(&mut world);
+        match world.apply(&ClientCommand::ServerStatus) {
+            ServerMessage::ServerStatus {
+                auth: Some(counters),
+                ..
+            } => {
+                assert_eq!(counters.auth_ok, 1);
+                assert_eq!(counters.auth_fail, 1);
+                assert_eq!(counters.resume_rotated, 0);
+                assert_eq!(counters.resume_reuse_detected, 0);
+                assert_eq!(counters.banned_attempt, 0);
+                assert_eq!(counters.rate_limited, 0);
+            }
+            other => panic!("expected server_status with auth counters, got {other:?}"),
+        }
     }
 
     #[test]
@@ -8941,6 +8977,7 @@ mod tests {
                 paused,
                 lock_lease_ticks,
                 retain_locks,
+                auth,
                 checksum,
             } => {
                 assert_eq!(tick, 0, "status does not advance the tick");
@@ -8956,6 +8993,7 @@ mod tests {
                 assert!(!paused);
                 assert_eq!(lock_lease_ticks, 300, "documented default lease");
                 assert!(!retain_locks, "locks are released on the last disconnect");
+                assert!(auth.is_none(), "a non-auth world has no auth counters");
                 assert_eq!(checksum, expected_checksum);
             }
             other => panic!("expected server status, got {other:?}"),

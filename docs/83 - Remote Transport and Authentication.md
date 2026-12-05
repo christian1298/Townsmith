@@ -248,6 +248,7 @@ Existing codes (`hello.*`, `content_hash.*`, `role.forbidden`, `rate_limited`, `
 **Metrics**
 
 - Counters: `auth_ok`, `auth_fail{code}`, `tls_fail{reason}`, `resume_rotated`, `resume_reuse_detected`, `banned_attempt`, `rate_limited{scope}`.
+- The shipped `server_status` carries `auth` (or `null` with no account store) with `auth_ok`, `auth_fail`, `resume_rotated`, `resume_reuse_detected`, `banned_attempt`, and `rate_limited`. The pre-auth connection cap can reject before a world exists, so those rejections are not in this per-world object; `ListenReport.tls_handshake_failures` reports TLS failures.
 - Gauges: active authenticated sessions, pending pre-auth connections, certificate expiry seconds.
 - No account ids, player names, or IP addresses as metric labels (high cardinality and privacy).
 
