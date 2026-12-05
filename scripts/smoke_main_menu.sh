@@ -36,6 +36,7 @@ MENU_CONTRACT='^MAIN_MENU status=ok buttons=6 focus=new_city checks=[0-9]+ check
 SETTINGS_CONTRACT='^MAIN_MENU_SETTINGS status=ok volume=[0-9]+ muted=(true|false) checks=[0-9]+$'
 A11Y_CONTRACT='^MAIN_MENU_A11Y status=ok checks=[0-9]+$'
 RESUME_CONTRACT='^MAIN_MENU_RESUME status=ok present=(true|false) save_present=(true|false) resume=first buttons=6->7$'
+SAVE_CONTRACT='^MAIN_MENU_SAVE status=ok present=true corrupt=(true|false) resume=(true|false)$'
 
 # Run the menu smoke once and echo its markers on stdout. Diagnostics go to
 # stderr so the caller can compare the markers as plain strings.
@@ -94,7 +95,20 @@ run_menu() {
 		echo "Main menu resume contract mismatch ($label): $resume" >&2
 		exit 1
 	fi
-	printf '%s\n%s\n%s\n%s\n' "$marker" "$settings" "$a11y" "$resume"
+	local save_lines save_count
+	save_lines="$(grep '^MAIN_MENU_SAVE status=' <<<"$output" || true)"
+	save_count="$(grep -c '^MAIN_MENU_SAVE status=' <<<"$output" || true)"
+	if [[ "$save_count" -ne 2 ]]; then
+		echo "Main menu smoke failed ($label): expected two MAIN_MENU_SAVE markers, got $save_count" >&2
+		exit 1
+	fi
+	while IFS= read -r line; do
+		if [[ ! "$line" =~ $SAVE_CONTRACT ]]; then
+			echo "Main menu save contract mismatch ($label): $line" >&2
+			exit 1
+		fi
+	done <<<"$save_lines"
+	printf '%s\n%s\n%s\n%s\n%s\n' "$marker" "$settings" "$a11y" "$resume" "$save_lines"
 }
 
 FIRST_ALL="$(run_menu first)"
@@ -102,11 +116,13 @@ FIRST="$(sed -n '1p' <<<"$FIRST_ALL")"
 FIRST_SETTINGS="$(sed -n '2p' <<<"$FIRST_ALL")"
 FIRST_A11Y="$(sed -n '3p' <<<"$FIRST_ALL")"
 FIRST_RESUME="$(sed -n '4p' <<<"$FIRST_ALL")"
+FIRST_SAVE="$(sed -n '5,6p' <<<"$FIRST_ALL")"
 SECOND_ALL="$(run_menu second)"
 SECOND="$(sed -n '1p' <<<"$SECOND_ALL")"
 SECOND_SETTINGS="$(sed -n '2p' <<<"$SECOND_ALL")"
 SECOND_A11Y="$(sed -n '3p' <<<"$SECOND_ALL")"
 SECOND_RESUME="$(sed -n '4p' <<<"$SECOND_ALL")"
+SECOND_SAVE="$(sed -n '5,6p' <<<"$SECOND_ALL")"
 
 if [[ "$FIRST" != "$SECOND" ]]; then
 	echo "Main menu smoke is not deterministic:" >&2
@@ -120,12 +136,19 @@ if [[ "$FIRST_RESUME" != "$SECOND_RESUME" ]]; then
 	echo "  second: $SECOND_RESUME" >&2
 	exit 1
 fi
+if [[ "$FIRST_SAVE" != "$SECOND_SAVE" ]]; then
+	echo "Main menu save state is not deterministic:" >&2
+	echo "  first:  $FIRST_SAVE" >&2
+	echo "  second: $SECOND_SAVE" >&2
+	exit 1
+fi
 if [[ "$FIRST_SETTINGS" != "$SECOND_SETTINGS" ]]; then
 	echo "Main menu settings are not deterministic:" >&2
 	echo "  first:  $FIRST_SETTINGS" >&2
 	echo "  second: $SECOND_SETTINGS" >&2
 	exit 1
 fi
+echo "MAIN_MENU_SAVE_SMOKE runs=2 ok"
 echo "MAIN_MENU_RESUME_SMOKE runs=2 ${FIRST_RESUME#MAIN_MENU_RESUME }"
 echo "MAIN_MENU_SETTINGS_SMOKE runs=2 ${FIRST_SETTINGS#MAIN_MENU_SETTINGS }"
 echo "MAIN_MENU_SMOKE runs=2 ${FIRST#MAIN_MENU }"
