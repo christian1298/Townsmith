@@ -79,6 +79,8 @@ const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
 const SAVE_DIR := "world_placement"
 const SAVE_FILE := "world.json"
+const SLOT_DIR := "slots"
+const SLOT_FILES := ["slot-1.json", "slot-2.json", "slot-3.json"]
 const SMOKE_SAVE_DIR := "menu_smoke"
 ## Above this size the probe stops reading: a save this large is treated as
 ## present without parsing, so a pathological file can never stall startup.
@@ -229,7 +231,19 @@ func _forward_to_main() -> void:
 ## The campaign save the Resume entry reads, matching `world_placement.gd`'s
 ## default `save_path` under the same user data directory.
 func _save_path() -> String:
-	return OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SAVE_FILE)
+	var legacy := OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SAVE_FILE)
+	var dir := OS.get_user_data_dir().path_join(SAVE_DIR).path_join(SLOT_DIR)
+	var newest := ""
+	var newest_time := -1
+	for name in SLOT_FILES:
+		var path := dir.path_join(name)
+		if not FileAccess.file_exists(path):
+			continue
+		var modified := FileAccess.get_modified_time(path)
+		if modified >= newest_time:
+			newest_time = modified
+			newest = path
+	return newest if newest != "" else legacy
 
 
 ## The save the menu actually probes. The smoke points it at an isolated
@@ -937,6 +951,10 @@ func _on_button_pressed(item_id: String) -> void:
 		return
 	if item_id == "resume":
 		AppState.resume_requested = true
+		for index in SLOT_FILES.size():
+			if _save_file_path.ends_with(SLOT_FILES[index]):
+				AppState.set_slot(index + 1)
+				break
 		var resume_error := get_tree().change_scene_to_file(RESUME_SCENE)
 		if resume_error != OK:
 			AppState.resume_requested = false

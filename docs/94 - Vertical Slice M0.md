@@ -278,3 +278,15 @@ The hint is hidden when the tutorial is complete, is not a focus stop, and has a
 | System | F5 save, F9 load, F10 settlements, `?`/F12 controls |
 
 `CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is the tenth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=10`).
+
+## 25. Save slots (2026-12-05)
+
+The M0 campaign now uses three numbered save slots instead of one file.
+
+- Layout: `user://world_placement/slots/slot-1.json` … `slot-3.json`; the pre-slot `world.json` stays readable as a slot-1 fallback and is never rewritten.
+- `--slot N` selects the starting slot (clamped to 1–3); `AppState.selected_slot` carries the menu's choice across the scene change; `--world-save PATH` remains a full override.
+- The menu probes all three slots plus the legacy file and resumes the newest readable one, setting the slot before the scene opens.
+- `--slot-smoke` writes slot 1, falls back to a copied legacy file, switches to slot 2, reloads, and checks bound clamping; it prints `SAVE_SLOTS status=ok checks=9 slots=3 current=1`.
+- `scripts/smoke_save_slots.sh` wraps it; `scripts/smoke_m0.sh` now runs eleven smokes (`M0_SMOKE ... smokes=11`).
+
+A slot picker (choose/copy/delete) and an in-game slot switch remain follow-ups.
