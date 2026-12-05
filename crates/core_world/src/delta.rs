@@ -7,12 +7,32 @@
 use std::collections::BTreeMap;
 
 use crate::chunk::WorldChunk;
-use crate::coords::{TerrainPos, WorldChunkCoord, MAX_HEIGHT_M};
+use crate::coords::{TerrainPos, WorldChunkCoord, MAX_HEIGHT_M, WORLD_CHUNK_CELLS};
 use crate::error::WorldError;
 use crate::generator::WorldGenerator;
 
 const DELTA_MAGIC: [u8; 4] = *b"TSDL";
 const DELTA_VERSION: u16 = 1;
+
+/// Maximum number of edited chunks accepted from one delta blob.
+///
+/// The encoder can represent more (`u32` chunk count), but decoding rejects
+/// blobs above this ceiling so an untrusted file cannot drive unbounded work
+/// or allocation. A streaming view holds at most 625 chunks, and even a large
+/// world save stays far below the cap.
+pub const MAX_DELTA_CHUNKS: usize = 1 << 20;
+
+/// Maximum total edits accepted from one delta blob.
+///
+/// At four bytes per edit this caps the decoded edit records at 64 MiB. The
+/// save harnesses top out at 100,000 edits.
+pub const MAX_DELTA_EDITS: usize = 1 << 24;
+
+/// Maximum edits in one chunk record: one per cell.
+///
+/// A chunk has 256 x 256 cells and duplicate cells are rejected, so a valid
+/// record can never exceed this.
+pub const MAX_DELTA_EDITS_PER_CHUNK: usize = WORLD_CHUNK_CELLS;
 
 /// One terrain height edit within a chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +237,9 @@ impl DeltaStore {
     ///
     /// Duplicate chunk coordinates and duplicate `(x, z)` cells within a chunk
     /// are rejected. The encoder never produces them, so a valid blob
-    /// re-encodes byte-identically.
+    /// re-encodes byte-identically. Blobs above [`MAX_DELTA_CHUNKS`],
+    /// [`MAX_DELTA_EDITS`], or [`MAX_DELTA_EDITS_PER_CHUNK`] are rejected
+    /// before allocating their records.
     pub fn decode(bytes: &[u8]) -> Result<Self, WorldError> {
         let mut cursor = Cursor::new(bytes);
         if cursor.take::<4>()? != DELTA_MAGIC {
@@ -228,6 +250,14 @@ impl DeltaStore {
             return Err(WorldError::UnsupportedDeltaVersion { version });
         }
         let chunk_count = u32::from_le_bytes(cursor.take()?) as usize;
+        // Hard ceiling first, before the length-derived bound: a tiny malformed
+        // file cannot request a huge loop or allocation at all.
+        if chunk_count > MAX_DELTA_CHUNKS {
+            return Err(WorldError::TooManyDeltaChunks {
+                count: chunk_count,
+                max: MAX_DELTA_CHUNKS,
+            });
+        }
         // Each chunk needs at least its 20-byte header. Bound the count before
         // allocating or iterating so a tiny malformed file cannot request a
         // huge allocation or a multi-billion-iteration loop.
@@ -235,6 +265,7 @@ impl DeltaStore {
             return Err(WorldError::TruncatedDelta);
         }
         let mut chunks = BTreeMap::new();
+        let mut total_edits = 0usize;
 
         for _ in 0..chunk_count {
             let x = i64::from_le_bytes(cursor.take()?);
@@ -244,6 +275,15 @@ impl DeltaStore {
                 return Err(WorldError::DuplicateDeltaChunk { x, z });
             }
             let edit_count = u32::from_le_bytes(cursor.take()?) as usize;
+            // Absolute caps before the remaining-byte bound so an oversized
+            // declaration is named precisely and allocates nothing.
+            if edit_count > MAX_DELTA_EDITS_PER_CHUNK {
+                return Err(WorldError::DeltaChunkTooLarge {
+                    count: edit_count,
+                    max: MAX_DELTA_EDITS_PER_CHUNK,
+                });
+            }
+            total_edits = accumulate_edits(total_edits, edit_count)?;
             if edit_count > cursor.remaining() / 4 {
                 return Err(WorldError::TruncatedDelta);
             }
@@ -274,6 +314,22 @@ impl DeltaStore {
             });
         }
         Ok(Self { chunks })
+    }
+}
+
+/// Add one chunk's declared edit count to the running blob total.
+///
+/// Split out so the hard-cap boundary is unit-testable without building a
+/// multi-megabyte blob.
+fn accumulate_edits(total: usize, chunk_edits: usize) -> Result<usize, WorldError> {
+    let total = total.saturating_add(chunk_edits);
+    if total > MAX_DELTA_EDITS {
+        Err(WorldError::TooManyDeltaEdits {
+            count: total,
+            max: MAX_DELTA_EDITS,
+        })
+    } else {
+        Ok(total)
     }
 }
 
@@ -431,7 +487,83 @@ mod tests {
         bytes.extend_from_slice(&0i64.to_le_bytes());
         bytes.extend_from_slice(&0i64.to_le_bytes());
         bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(
+            DeltaStore::decode(&bytes),
+            Err(WorldError::DeltaChunkTooLarge {
+                count: u32::MAX as usize,
+                max: MAX_DELTA_EDITS_PER_CHUNK,
+            })
+        );
+    }
+
+    fn delta_header(chunk_count: u32) -> Vec<u8> {
+        let mut bytes = Vec::from(*b"TSDL");
+        bytes.extend_from_slice(&DELTA_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&chunk_count.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn decode_rejects_chunk_counts_above_the_hard_cap() {
+        let declared = u32::try_from(MAX_DELTA_CHUNKS + 1).expect("cap + 1 fits u32");
+        assert_eq!(
+            DeltaStore::decode(&delta_header(declared)),
+            Err(WorldError::TooManyDeltaChunks {
+                count: MAX_DELTA_CHUNKS + 1,
+                max: MAX_DELTA_CHUNKS,
+            })
+        );
+    }
+
+    #[test]
+    fn decode_rejects_chunk_records_above_the_cell_cap() {
+        let declared = u32::try_from(MAX_DELTA_EDITS_PER_CHUNK + 1).expect("cell cap + 1 fits u32");
+        let mut bytes = delta_header(1);
+        bytes.extend_from_slice(&3i64.to_le_bytes());
+        bytes.extend_from_slice(&(-4i64).to_le_bytes());
+        bytes.extend_from_slice(&declared.to_le_bytes());
+        assert_eq!(
+            DeltaStore::decode(&bytes),
+            Err(WorldError::DeltaChunkTooLarge {
+                count: MAX_DELTA_EDITS_PER_CHUNK + 1,
+                max: MAX_DELTA_EDITS_PER_CHUNK,
+            })
+        );
+    }
+
+    #[test]
+    fn decode_accepts_a_record_at_the_cell_cap_before_length_checks() {
+        let at_cap = u32::try_from(MAX_DELTA_EDITS_PER_CHUNK).expect("cell cap fits u32");
+        let mut bytes = delta_header(1);
+        bytes.extend_from_slice(&0i64.to_le_bytes());
+        bytes.extend_from_slice(&0i64.to_le_bytes());
+        bytes.extend_from_slice(&at_cap.to_le_bytes());
+        // Exactly the cap is structurally valid, so the payload-length check
+        // is the one that rejects the missing edits.
         assert_eq!(DeltaStore::decode(&bytes), Err(WorldError::TruncatedDelta));
+    }
+
+    #[test]
+    fn edit_budget_stops_at_the_blob_cap() {
+        assert_eq!(accumulate_edits(0, 1), Ok(1));
+        assert_eq!(
+            accumulate_edits(MAX_DELTA_EDITS - 1, 1),
+            Ok(MAX_DELTA_EDITS)
+        );
+        assert_eq!(
+            accumulate_edits(MAX_DELTA_EDITS, 1),
+            Err(WorldError::TooManyDeltaEdits {
+                count: MAX_DELTA_EDITS + 1,
+                max: MAX_DELTA_EDITS,
+            })
+        );
+        assert_eq!(
+            accumulate_edits(MAX_DELTA_EDITS, usize::MAX),
+            Err(WorldError::TooManyDeltaEdits {
+                count: usize::MAX,
+                max: MAX_DELTA_EDITS,
+            })
+        );
     }
 
     #[test]
@@ -553,6 +685,11 @@ mod tests {
         }
         assert_eq!(store.edit_count(), WORLD_CHUNK_CELLS);
         assert_eq!(store.chunk_count(), 1);
+        let encoded = store.encode();
+        assert_eq!(
+            DeltaStore::decode(&encoded).expect("a full chunk is at the record cap"),
+            store
+        );
 
         let origin = coord.origin_m();
         for z in 0..=u8::MAX {
