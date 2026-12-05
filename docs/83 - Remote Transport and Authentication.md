@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-03
+updated: 2026-12-05
 tags:
   - townsmith
   - multiplayer
@@ -398,7 +398,7 @@ The TLS frame count is one lower than plain (9/8 versus 9/10) because mbedTLS co
 MP_TLS_CLIENT status=ok handshake=ok hello=ok ping=ok closed=1 frames_sent=3 frames_received=2 server_name=localhost
 ```
 
-`--expect-fail handshake` with a different self-signed CA must print `MP_TLS_CLIENT status=ok handshake=fail`, proving the pin is enforced rather than falling back to the platform store. The probe finishes as soon as the pong arrives: mbedTLS can discard the server's `goodbye` behind `close_notify`, so waiting for it would test the TLS close path instead of the handshake. `scripts/smoke_mp_tls_client.sh` generates two ECDSA P-256 dev certificates, starts `townsmith-server --tls-cert ... --tls-key ...`, requires each marker exactly once, repeats the positive case, and prints `MP_TLS_CLIENT_SMOKE status=ok positive=1 negative=1`.
+`--expect-fail handshake` with a different self-signed CA must print `MP_TLS_CLIENT status=ok handshake=fail reason=certificate_rejected` (or `reason=handshake_closed`), proving the pin is enforced rather than falling back to the platform store. Any failure before the handshake completes (`tcp_error`, `tcp_lost`, `ca_load_*`, `tls_start_*`) or a `handshake_timeout` prints `status=fail handshake=fail reason=...` and exits non-zero, because it proves neither a certificate refusal nor that pinning was exercised. The probe finishes as soon as the pong arrives: mbedTLS can discard the server's `goodbye` behind `close_notify`, so waiting for it would test the TLS close path instead of the handshake. `scripts/smoke_mp_tls_client.sh` generates two ECDSA P-256 dev certificates, starts `townsmith-server --tls-cert ... --tls-key ...`, requires each marker exactly once, repeats the positive case, rejects a closed port, and prints `MP_TLS_CLIENT_SMOKE status=ok positive=1 negative=1`.
 
 
 ## Logout (2026-12-03)

@@ -25,13 +25,15 @@ extends Node
 ##   godot --headless --path godot res://mp_tls_client.tscn -- \
 ##     --smoke --expect-fail handshake --port 47015 --ca /path/other.pem
 ##
-## `scripts/smoke_mp_tls_client.sh` mints one self-signed ECDSA P-256
-## certificate, runs the probe twice with the matching CA, then runs it once
-## with a second, different self-signed CA and requires
-## `MP_TLS_CLIENT status=ok handshake=fail reason=certificate_rejected`.
-## A failure that never reached the handshake (closed port, CA load error)
-## prints `status=fail handshake=fail reason=...` instead, so the negative
-## assertion cannot pass for the wrong reason.
+## `scripts/smoke_mp_tls_client.sh` mints two self-signed ECDSA P-256
+## certificates, runs the probe twice with the matching CA, then runs it once
+## with a second, different self-signed CA and once against a closed port.
+## The wrong-CA run must print `MP_TLS_CLIENT status=ok handshake=fail
+## reason=certificate_rejected` (or `reason=handshake_closed`): only a refusal
+## observed inside the TLS handshake counts as the negative pass. A failure
+## before that point (`tcp_error`, `tcp_lost`, `ca_load_*`, `tls_start_*`,
+## `handshake_timeout`) prints `status=fail handshake=fail reason=...` and
+## exits non-zero, so the assertion cannot pass for the wrong reason.
 ##
 ## See docs/83 - Remote Transport and Authentication.md §TLS client probe.
 
@@ -140,7 +142,7 @@ func _process(_delta: float) -> void:
 		return
 	if Time.get_ticks_msec() > _deadline_ms:
 		if _phase == Phase.TLS_HANDSHAKE and _expect_fail == "handshake":
-			_finish_refused("handshake_timeout", true)
+			_finish_refused("handshake_timeout", false)
 			return
 		_fail("timeout_%s" % _phase_name())
 		return
@@ -194,7 +196,7 @@ func _begin_handshake() -> void:
 	var error := _tls.connect_to_stream(_tcp, _server_name, options)
 	if error != OK:
 		if _expect_fail == "handshake":
-			_finish_refused("tls_start_%s" % error_string(error), true)
+			_finish_refused("tls_start_%s" % error_string(error), false)
 		else:
 			_fail("tls_start_%s" % error_string(error))
 		return
@@ -371,11 +373,11 @@ func _finish_ok() -> void:
 	)
 	get_tree().quit(0)
 
-## Negative outcome for `--expect-fail handshake`. A genuine handshake
-## rejection reached the TLS layer and was refused there, which is the
-## assertion the smoke is making. A TCP-level or CA-load failure never reached
-## a handshake, so it must not claim that pass: it prints `status=fail` and
-## exits non-zero, and the reason stays visible in both cases.
+## Negative outcome for `--expect-fail handshake`. Only a refusal observed
+## inside the TLS handshake counts as the negative pass. A failure before that
+## point (TCP, CA load, local TLS start) or a handshake timeout proves neither
+## a refusal nor that the pin was exercised, so it prints `status=fail` and
+## exits non-zero. The reason stays visible in both cases.
 func _finish_refused(reason: String, handshake_seen: bool) -> void:
 	if _finished:
 		return
