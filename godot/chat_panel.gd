@@ -114,6 +114,7 @@ const ERROR_KEYS := {
 	"chat.too_long": "base.ui.chat.error.too_long",
 	"chat.invalid": "base.ui.chat.error.invalid",
 	"chat.identity": "base.ui.chat.error.identity",
+	"chat.not_ready": "base.ui.chat.error.not_ready",
 }
 
 var player_id := 0
@@ -232,6 +233,12 @@ func append_entry(entry: Dictionary) -> bool:
 func set_status(text: String) -> void:
 	_status_text = text
 	_refresh()
+
+
+## Resolve a `base.ui.chat.*` status key through the panel locale and show it,
+## so callers never hard-code an English status line.
+func set_status_key(key: String) -> void:
+	set_status(_i18n.t(key))
 
 
 ## Set the header unread badge. Negative values clamp to 0 (hidden), 1-99 show
