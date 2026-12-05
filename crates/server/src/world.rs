@@ -1526,6 +1526,7 @@ impl ServerWorld {
         if self.active_connection == Some(connection_id) {
             return;
         }
+        self.prune_parked_sessions();
         if let Some(previous) = self.active_connection.take() {
             let state = self.take_session();
             self.sessions.insert(previous, state);
@@ -1539,6 +1540,27 @@ impl ServerWorld {
         });
         self.install_session(state);
         self.active_connection = Some(connection_id);
+    }
+
+    /// Drop parked sessions that can never be resumed again.
+    ///
+    /// A parked session is useful only while it is live on another connection
+    /// (`hello`) or while its reconnect window is open at the current tick. An
+    /// auth server parks every previous session on each new connection and only
+    /// [`Self::apply_auth_resume`] ever adopted them, so without this sweep the
+    /// table grew for the life of the process and a stale open window could
+    /// keep a player's blueprint locks from being released. The sweep runs on
+    /// the deterministic connection switch, never on a timer. The active slot
+    /// is not in `sessions`, so it can never be pruned here.
+    fn prune_parked_sessions(&mut self) {
+        let tick = self.tick;
+        self.sessions.retain(|_, state| {
+            state.hello
+                || state
+                    .resume_window
+                    .as_ref()
+                    .is_some_and(|window| window.is_open_at(tick))
+        });
     }
 
     /// Move the active per-session fields into a [`SessionState`].
@@ -6162,6 +6184,70 @@ mod tests {
     }
 
     #[test]
+    fn parked_auth_sessions_are_pruned_and_release_locks_on_a_later_disconnect() {
+        let mut world = auth_world(1_700_000_000);
+        let first = world.open_connection();
+        join_as_alice(&mut world);
+        let hash = format!("blake3:{}", "c".repeat(64));
+        assert!(matches!(
+            world.apply(&lock_command(&hash)),
+            ServerMessage::BlueprintLockResult { .. }
+        ));
+
+        // Two live sessions for alice: each disconnect sees the other session
+        // and keeps the blueprint lock, leaving two open parked windows.
+        let second = world.open_connection();
+        join_as_alice(&mut world);
+        world.apply_session(first, &ClientCommand::Disconnect);
+        world.apply_session(second, &ClientCommand::Disconnect);
+        // Switch once so the second disconnected session is parked too.
+        world.open_connection();
+        assert_eq!(
+            world
+                .sessions
+                .values()
+                .filter(|state| state.auth_family.is_some())
+                .count(),
+            2,
+            "both disconnected auth sessions stay resumable inside the window"
+        );
+        assert!(world.blueprint_locks.contains_key(&hash));
+
+        // A hundred connection switches inside the window keep the two windows
+        // but sweep every hello-less placeholder parked by the churn.
+        for _ in 0..100 {
+            assert!(world.open_connection() > second);
+        }
+        assert!(
+            world.sessions.len() <= 3,
+            "parked table stayed bounded during churn: {}",
+            world.sessions.len()
+        );
+
+        // Once the grace window closes, one activation prunes both expired
+        // sessions and the leftover placeholder.
+        world.tick = world
+            .tick
+            .saturating_add(crate::world::RESUME_GRACE_TICKS + 1);
+        world.open_connection();
+        assert!(
+            world.sessions.len() <= 1,
+            "expired parked sessions are pruned: {}",
+            world.sessions.len()
+        );
+        assert!(!world
+            .sessions
+            .values()
+            .any(|state| state.auth_family.is_some()));
+
+        // A later lone disconnect still releases the lock the two stale
+        // sessions used to keep alive.
+        join_as_alice(&mut world);
+        world.apply(&ClientCommand::Disconnect);
+        assert!(world.blueprint_locks.is_empty());
+    }
+
+    #[test]
     fn rollback_preview_is_read_only_and_stable() {
         let mut world = world_with_hello();
         world.apply(&ClientCommand::SetTax {
@@ -8083,8 +8169,8 @@ mod tests {
         // Assign the weaker role before the connection's first command so its
         // whole audit ring (including `hello`) carries that role.
         world.set_session_role(2, ClientRole::Viewer);
-        first_response(world.apply_session(1, &hello_named("alice")));
         first_response(world.apply_session(2, &hello_named("bob")));
+        first_response(world.apply_session(1, &hello_named("alice")));
         assert_eq!(world.session_role(1), ClientRole::Mayor);
         assert_eq!(world.session_role(2), ClientRole::Viewer);
 
