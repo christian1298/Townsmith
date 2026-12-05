@@ -54,7 +54,7 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 ## Fix session status (2026-12-05)
 
 > [!success] Fix session complete on branch `fix/audit-2026-12`
-> Every confirmed finding below was re-verified on HEAD, fixed on an isolated branch/worktree, reviewed by a separate agent, and merged into `fix/audit-2026-12` (which also merges `docs/audit-2026-12`). Commits are local; no branch was pushed. Godot is not installed in this environment, so GDScript smokes are CI-only; every Rust gate and Python/shell self-test listed below ran locally.
+> Every confirmed finding below was re-verified on HEAD; each is either fixed on an isolated branch/worktree, reviewed by a separate agent, and merged into `fix/audit-2026-12`, or explicitly deferred in the table. The branch (which also merges `docs/audit-2026-12`) is a local-only integration branch; no branch was pushed. Godot is not installed in this environment, so GDScript smokes are CI-only; every Rust gate and Python/shell self-test listed below ran locally.
 
 | Finding | Status | Evidence |
 |---|---|---|
@@ -62,10 +62,10 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 | CS-04 | **Fixed** | `7f7c8ed`; `--content-packs` now runs `validate_references` before bind, fail-closed CLI tests |
 | CS-05, CS-06, CS-07, CS-08 | **Fixed** | `cb6a3e4`, `6bf9408`, `b1540b0`, `1c590d2`, `56c6244`; content-CLI guards and parity |
 | AUTH-01, AUTH-04 | **Fixed** | `a23fce8`, `33bec06`; ban revokes token families/evicts live sessions; per-frame token sweep |
-| AUTH-02 | **Fixed** | `a7b8cae`; per-account 5/60 s backoff (30 s→15 min) and 16/IP + 256 global pre-auth caps |
-| AUTH-03 | **Deferred** | Strict TLS-exporter binding rejects every cross-connection `resume` (including the shipped TLS reconnect smoke); tracked as [[09 - Open Questions]] Q-131 with the contract options; not claimed fixed |
+| AUTH-02 | **Fixed** | `a7b8cae`, `bff19dd`; per-name 5/60 s backoff (30 s→15 min) shared by known and unknown names, 16/IP + 256 global pre-auth caps, 10 s authentication deadline; per-IP attempt bucket tracked as Q-132 |
+| AUTH-03 | **Deferred** | Strict TLS-exporter binding rejects every cross-connection `resume` (including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `tls_listen_matrix`); tracked as [[09 - Open Questions]] Q-131 with the contract options; not claimed fixed |
 | AUTH-05, AUTH-06, AUTH-07 | **Fixed** | `4f00d84`, `c0b2e67`, `a433ddc`; shared 0600 policy for ban/TLS key, resume retained-window enforcement |
-| AUTH-08 | **Fixed** | `f0f83c5`; redacted `auth` counters in `server_status`, `auth_join` failure audit test |
+| AUTH-08 | **Fixed** | `f0f83c5`, `615e46d`, `70f7b18`, `bff19dd`; redacted `auth` counters in `server_status`, unknown-account and banned live/resume increments, additive wire compatibility, `auth_join` failure audit test |
 | SRV-01, SRV-03, SRV-05 | **Fixed** | `75d2386`, `81e8c20`, `e9acfda`, plus roster follow-up `cbf9388`; duplicate guard, single vote drain, logout lock release |
 | SRV-02 | **Fixed** | `ef0d332`; parked-session prune at connection switch, churn/expiry test |
 | SRV-04 | **Deferred** | 250k placement/road `O(n)` scans need an indexed design and before/after benchmark; correctness unaffected |
@@ -81,7 +81,7 @@ No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RC
 
 Deferred findings remain open by design and are not silently marked fixed. AUTH-03 is the only security-relevant deferral; the shipped listener still issues unbound tokens until Q-131 chooses a reconnect-preserving binding or explicitly makes TLS resume re-authenticate.
 
-Fix-session verification on `fix/audit-2026-12`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` **2345 passed, 0 failed** (2313 at the audited HEAD plus 32 new tests); `scripts/check.sh` green including all Python/shell self-tests and the locale/content schema gates; server `--loopback-smoke`, `--vote-smoke` (checksum unchanged `ec840a35bac5065a`), `--placement-smoke`, `--resume-smoke`, and `--save-load-smoke` all `status=ok`. Godot/GDScript smokes were not run locally because no Godot binary is installed; CI covers them.
+Fix-session verification on `bff19dd`: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` **2351 passed, 0 failed** (2313 at the audited HEAD plus 38 new tests); `scripts/check.sh` green including all Python/shell self-tests and the locale/content schema gates; server `--loopback-smoke`, `--vote-smoke` (checksum unchanged `ec840a35bac5065a`), `--placement-smoke`, `--resume-smoke`, and `--save-load-smoke` all `status=ok`. Godot/GDScript smokes were not run locally because no Godot binary is installed; CI covers them.
 
 ## How to use this document
 
