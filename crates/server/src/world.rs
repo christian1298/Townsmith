@@ -1676,16 +1676,20 @@ impl ServerWorld {
     /// one of two sessions for the same player does not orphan the survivor's
     /// roster entry or shrink the vote denominator underneath it.
     fn remember_disconnect(&mut self) {
-        let mut another_session = false;
         if let Some(player_id) = self.player_id {
-            another_session = self.other_session_for_player(player_id, self.active_connection);
+            let another_session =
+                self.other_session_for_player(player_id, self.active_connection);
             self.release_locks_on_session_end(player_id, another_session);
         }
         let player = self.player.take();
         if let Some(name) = &player {
-            if !another_session {
-                self.online.remove(name);
-            }
+            // The roster is keyed by the exact display name, while
+            // `another_session` is identity-scoped. A case/trim alias is the
+            // same player but a different roster key, so removing the incoming
+            // session's own name is always correct. Exact duplicate names are
+            // rejected by the handshake guards, so this cannot orphan a
+            // survivor.
+            self.online.remove(name);
         }
         self.last_seen_tick = self.tick;
         self.resume_window = Some(ResumeWindow::starting_at(self.tick, player));
@@ -1694,9 +1698,10 @@ impl ServerWorld {
     /// Release a player's advisory locks when this session is the last one.
     ///
     /// Callers pass the [`Self::other_session_for_player`] result they already
-    /// computed for their own identity so both the lock and roster decisions
-    /// see the same snapshot. With [`Self::retain_locks_on_disconnect`] set,
-    /// locks survive every session end by operator policy.
+    /// computed for their own identity. With
+    /// [`Self::retain_locks_on_disconnect`] set, locks survive every session
+    /// end by operator policy. Roster removal is separate and keyed by the
+    /// exact display name.
     fn release_locks_on_session_end(&mut self, player_id: PlayerId, another_session: bool) {
         if !self.retain_locks_on_disconnect && !another_session {
             self.release_blueprint_locks(player_id);
@@ -1705,14 +1710,15 @@ impl ServerWorld {
 
     /// Retire parked sessions for `player_id` that a newer handshake supersedes.
     ///
-    /// A successful `hello`, `auth_join`, or `resume` for an identity owns its
-    /// display name from then on. Leaving an older disconnected session in the
+    /// A successful `hello`, `auth_join`, or `resume` for an identity owns the
+    /// identity from then on. Leaving an older disconnected session in the
     /// table with an open reconnect window would make
     /// [`Self::other_session_for_player`] report a phantom concurrent session:
-    /// the next disconnect would keep the roster entry (and locks) after the
-    /// new session ends, and the stale token could later resume into a second
-    /// live session for one identity. Keep the active connection and any
-    /// session that still holds an accepted handshake.
+    /// the next disconnect would keep locks after the new session ends, and
+    /// the stale token could later resume into a second live session for one
+    /// identity. Keep the active connection and any session that still holds
+    /// an accepted handshake. This does not touch the exact-name online roster
+    /// or revoke the retired session's token family.
     fn prune_superseded_sessions(&mut self, player_id: PlayerId) {
         let active = self.active_connection;
         self.sessions.retain(|connection_id, state| {
@@ -6423,7 +6429,13 @@ mod tests {
 
         // Two live sessions for alice: each disconnect sees the other session
         // and keeps the blueprint lock, leaving two open parked windows.
+        //
+        // SRV-01 now rejects a second live AuthJoin for the same account, so
+        // this test constructs the equivalent pre-guard state directly. The
+        // parked-session sweep must still handle a table left by an older
+        // process (or a race that predates the guard).
         let second = world.open_connection();
+        world.online.remove("alice");
         join_as_alice(&mut world);
         world.apply_session(first, &ClientCommand::Disconnect);
         world.apply_session(second, &ClientCommand::Disconnect);
@@ -9746,6 +9758,19 @@ mod tests {
 
         world.close_connection(first);
         assert_eq!(
+            world.online_player_count(),
+            1,
+            "the departing exact name is removed; the alias survivor stays"
+        );
+        assert!(
+            !world.online.contains("alice"),
+            "the disconnected session's own roster key is gone"
+        );
+        assert!(
+            world.online.contains("Alice"),
+            "the live case-variant session keeps its roster key"
+        );
+        assert_eq!(
             world.blueprint_locks.len(),
             1,
             "the second live session keeps the lock"
@@ -9768,6 +9793,19 @@ mod tests {
             world.blueprint_locks.is_empty(),
             "the last live session releases when retention is off"
         );
+        assert_eq!(
+            world.online_player_count(),
+            0,
+            "the last session removes its exact roster key"
+        );
+        assert!(world.online.is_empty());
+
+        // The same name can join again once the roster is empty.
+        world.open_connection();
+        assert!(matches!(
+            world.apply(&hello_named("alice")),
+            ServerMessage::Welcome { .. }
+        ));
     }
 
     #[test]
