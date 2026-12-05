@@ -8,9 +8,10 @@ extends PanelContainer
 ## and a session finale (population >= 10 after the tutorial completes).
 
 const ContentI18n = preload("res://content_i18n.gd")
+const CampaignBalance = preload("res://campaign_balance.gd")
 
 const STEPS := ["lumber_camp", "farm", "well", "house", "school"]
-const FOUNDED_POPULATION := 10
+const FOUNDED_POPULATION := CampaignBalance.FOUNDED_POPULATION
 const A11Y_DESCRIPTION_LIMIT := 160
 const PANEL_WIDTH := 360.0
 

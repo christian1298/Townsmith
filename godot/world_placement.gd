@@ -14,6 +14,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
+const CampaignBalance = preload("res://campaign_balance.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const BUTTON_COUNT_GUARD := 8
@@ -32,7 +33,7 @@ const CAMPAIGN_MARKER_GROUP := "campaign_site_marker"
 const CAMPAIGN_MARKER_Y := 41.5
 # Transient objective feedback. One toast at a time: a newer event replaces the
 # text and restarts the countdown (docs/94 §14).
-const CAMPAIGN_TOAST_SECONDS := 3.5
+const CAMPAIGN_TOAST_SECONDS := CampaignBalance.TOAST_SECONDS
 # `--campaign-perf-smoke` evidence probe (docs/94 §19). It starts the campaign,
 # waits for the first derived tutorial state, then samples the engine's
 # process-time monitor over a fixed frame count. Frame-time values vary with the
@@ -44,8 +45,10 @@ const DEFAULT_SAVE := "world.json"
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
 # never touch the developer's save.
 const AUTOSAVE_SECONDS := 30.0
-const STARTING_TREASURY := 100000.0
-const LOAN_AMOUNT := 50000.0
+# Balance-table aliases (docs/94 §20). The names stay so existing call sites do
+# not churn; the values come from `campaign_balance.gd`.
+const STARTING_TREASURY := CampaignBalance.STARTING_TREASURY
+const LOAN_AMOUNT := CampaignBalance.LOAN_AMOUNT
 # Each dashboard rebuild asks the bridge for the advisor plus city, economy,
 # industry, utilities, services, construction, traffic, progression, and
 # research summaries; traffic_state rebuilds the road graph. That is too much
@@ -439,7 +442,8 @@ var _campaign_complete_toasted := false
 # Campaign opening fly-in (docs/94 §18). Presentation only: it drives the
 # existing Mayor camera pose from a higher/further orbit to the normal one and
 # never touches simulation state. Smokes drive `_tick_campaign_intro` directly.
-const CAMPAIGN_INTRO_SECONDS := 2.5
+const CAMPAIGN_INTRO_SECONDS := CampaignBalance.INTRO_SECONDS
+const CAMPAIGN_INTRO_DISTANCE_SCALE := CampaignBalance.INTRO_DISTANCE_SCALE
 const CAMPAIGN_INTRO_EPS_M := 0.05
 var campaign_intro_active := false
 var _campaign_intro_elapsed := 0.0
@@ -2519,7 +2523,9 @@ func _start_campaign_intro() -> void:
 	_campaign_intro_to_yaw = mayor_camera.yaw_deg
 	_campaign_intro_to_target = mayor_camera.target
 	_campaign_intro_from_distance = clampf(
-		mayor_camera.distance * 2.6, mayor_camera.min_distance_m, mayor_camera.max_distance_m
+		mayor_camera.distance * CAMPAIGN_INTRO_DISTANCE_SCALE,
+		mayor_camera.min_distance_m,
+		mayor_camera.max_distance_m
 	)
 	_campaign_intro_from_pitch = clampf(
 		mayor_camera.pitch_deg + 17.0, mayor_camera.min_pitch_deg, mayor_camera.max_pitch_deg
@@ -3605,7 +3611,9 @@ func _update_hud() -> void:
 		_campaign_tutorial_complete = bool(campaign_state.get("complete", false))
 		_update_campaign_feedback(campaign_state, tutorial)
 		_refresh_free_play_hint()
-		if bool(campaign_state.get("founded", false)) and not _campaign_founded_shown:
+		if bool(campaign_state.get("founded", false)) \
+				and int(campaign_state.get("population", 0)) >= CampaignBalance.founded_population() \
+				and not _campaign_founded_shown:
 			_campaign_founded_shown = true
 			_set_modal(i18n.t("base.ui.campaign.free_play"), false)
 	var economy: Dictionary = core.economy_state()
