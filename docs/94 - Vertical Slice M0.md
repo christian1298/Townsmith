@@ -210,3 +210,9 @@ Merged: M0 plan and status (#682/#688/#694), resume/autosave (#684), derived fiv
 Final gate: `TMPDIR=/var/tmp ./scripts/check.sh` exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries, on master `934de36`.
 
 Still open: recorded human playtest (M0.6), balance from that evidence, founding camera fly-in, free-play guidance, playtest-capture friction fields, a campaign-scene performance capture, and a hardcoded-string/EN-DE review.
+
+## 19. Playtest evidence (2026-12-05)
+
+The M0 capture profile now records per-stage friction (`smooth`/`ok`/`stuck`), a bounded note, time to the first placement, and completion time. The report shape is in [[66 - Playtest Kit]] §Export schema; the smoke pins the fields and two-run determinism.
+
+`scripts/smoke_campaign_perf.sh` provides an evidence-only headless frame-time sample (`CAMPAIGN_PERF frames=240 avg_ms=... p95_ms=... status=ok checks=N`). It is deliberately not part of `smoke_m0.sh` or CI: headless timing is not a render gate and must not be compared across machines.
