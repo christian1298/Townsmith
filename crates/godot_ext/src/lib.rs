@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use core_city::player::{Player, PlayerError, PlayerId, PlayerRegistry};
+use core_city::traffic::FlowFieldCache;
 use godot::builtin::{
     PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedVector2Array, PackedVector3Array,
     VarArray, Variant,
@@ -1065,6 +1066,23 @@ impl ResolvedBlueprintPaths {
     }
 }
 
+/// Workplace flow fields cached across population ticks for one city seed.
+#[derive(Default)]
+struct PopulationFlowFields {
+    seed: Option<u64>,
+    cache: FlowFieldCache,
+}
+
+impl PopulationFlowFields {
+    fn for_seed(&mut self, seed: u64) -> &mut FlowFieldCache {
+        if self.seed != Some(seed) {
+            self.seed = Some(seed);
+            self.cache = FlowFieldCache::default();
+        }
+        &mut self.cache
+    }
+}
+
 /// Coarse bridge object used by the Godot shell.
 #[derive(GodotClass)]
 #[class(init, base=RefCounted)]
@@ -1099,6 +1117,7 @@ struct TownsmithCore {
     players: Mutex<LocalPlayers>,
     policies: Mutex<Option<DistrictPolicyStore>>,
     population: Mutex<Option<CityRuntime>>,
+    population_flows: Mutex<PopulationFlowFields>,
     named: Mutex<Option<NamedCitizens>>,
     materialization: Mutex<Option<MaterializationSelection>>,
     economy: Mutex<Option<Economy>>,
@@ -1132,6 +1151,7 @@ impl Default for TownsmithCore {
             players: Mutex::new(LocalPlayers::default()),
             policies: Mutex::new(None),
             population: Mutex::new(None),
+            population_flows: Mutex::new(PopulationFlowFields::default()),
             named: Mutex::new(None),
             materialization: Mutex::new(None),
             economy: Mutex::new(None),
@@ -3824,7 +3844,11 @@ impl TownsmithCore {
                 .filter(|industry| industry.seed == seed)
                 .map_or(0.0, |industry| industry.food_supply)
         };
-        let report = runtime.tick_with_supplies_and_roads(
+        let mut population_flows = self
+            .population_flows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let report = runtime.tick_with_supplies_and_roads_cached(
             seconds,
             &homes,
             &workplaces,
@@ -3832,6 +3856,7 @@ impl TownsmithCore {
             water_supply as f32,
             power_supply as f32,
             traffic.as_ref(),
+            population_flows.for_seed(seed),
         );
         let mut result = VarDictionary::new();
         result.set("ok", true);
@@ -13752,6 +13777,18 @@ mod tests {
                 PollOutcome::Disconnected => panic!("terrain workers disconnected"),
             }
         }
+    }
+
+    #[test]
+    fn population_flow_cache_is_scoped_to_one_seed() {
+        let mut fields = PopulationFlowFields::default();
+        assert_eq!(fields.seed, None);
+        fields.for_seed(7);
+        assert_eq!(fields.seed, Some(7));
+        fields.for_seed(7);
+        assert_eq!(fields.seed, Some(7));
+        fields.for_seed(8);
+        assert_eq!(fields.seed, Some(8));
     }
 
     #[test]
