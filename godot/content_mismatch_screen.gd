@@ -51,12 +51,17 @@ var _smoke_stages: Array = []
 
 
 func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	var smoke := args.has("--smoke") and not _suppress_smoke
+	if smoke:
+		# Pin EN before the UI is built so the button copy and the synthetic
+		# checks do not depend on the host locale.
+		_i18n = WorldI18n.new(WorldI18n.DEFAULT_LOCALE)
 	_build_ui()
 	if _suppress_smoke:
 		visible = false
 		return
-	var args := OS.get_cmdline_user_args()
-	if args.has("--smoke"):
+	if smoke:
 		if not _has_failure:
 			visible = false
 		_run_smoke()
@@ -88,9 +93,14 @@ func set_failure(code: String, message: String, client_hash: String) -> void:
 ## `suppress_smoke` keeps a child instance from starting its own nested
 ## `--smoke` run when the owner probe is the one under test: it only builds the
 ## UI and waits for `set_failure()`. The child's standalone `--smoke` path is
-## unaffected because it runs on the owner instance.
-func configure(suppress_smoke: bool) -> void:
+## unaffected because it runs on the owner instance. A non-empty `locale`
+## selects the display locale; empty keeps the process locale.
+func configure(suppress_smoke: bool, locale: String = "") -> void:
 	_suppress_smoke = suppress_smoke
+	if locale != "":
+		_i18n = WorldI18n.new(locale)
+		if _panel != null:
+			_refresh()
 
 
 ## Rendered state for headless tests. Intentionally the whole public contract:
@@ -258,14 +268,10 @@ func _stage(target, name: String) -> void:
 
 
 func _run_smoke() -> void:
-	# The synthetic checks pin English copy; force EN regardless of OS locale.
-	_i18n = WorldI18n.new(WorldI18n.DEFAULT_LOCALE)
-	_refresh()
 	_run_smoke_pass(self, "first")
 
 	var second = (get_script() as GDScript).new()
-	second.set("_i18n", WorldI18n.new(WorldI18n.DEFAULT_LOCALE))
-	second.configure(true)
+	second.configure(true, WorldI18n.DEFAULT_LOCALE)
 	add_child(second)
 	_run_smoke_pass(second, "second")
 
