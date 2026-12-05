@@ -2081,6 +2081,7 @@ func _chat_begin() -> void:
 		return
 	_chat_awaiting = "log"
 	_phase = Phase.CHAT_ACTIVE
+	_chat_panel.set_status("")
 	_set_chat_unread(0)
 	_arm_deadline(_timeout_ms)
 	_set_status("Chat connected; polling the transcript.")
@@ -2259,6 +2260,7 @@ func _chat_advance() -> void:
 		var text := str(action.get("text", ""))
 		if not _send({"type": "chat", "text": text}):
 			return
+		_chat_panel.set_status("")
 		_chat_awaiting = "sent"
 		_set_chat_unread(0)
 		_set_status("Chat: sent \"%s\"." % text)
@@ -2387,7 +2389,13 @@ func _on_chat_command(command: Dictionary) -> void:
 	if _phase != Phase.CHAT_ACTIVE:
 		_chat_reject_local("chat.not_ready", "Chat is not connected yet.")
 		return
-	if _send(command) and str(command.get("type", "")) == "chat":
+	if not _send(command):
+		return
+	if _chat_panel != null:
+		# A successful send clears the local rejection status; the server error
+		# path still owns `set_error`.
+		_chat_panel.set_status("")
+	if str(command.get("type", "")) == "chat":
 		_set_chat_unread(0)
 
 
@@ -2397,7 +2405,7 @@ func _chat_reject_local(code: String, message: String) -> void:
 	print("MP_CHAT_COMMAND ok=0 code=%s phase=%s" % [code, _phase_name()])
 	if _chat_panel != null:
 		_chat_panel.set_error(code, message)
-		_chat_panel.set_status("Chat message not sent.")
+		_chat_panel.set_status_key("base.ui.chat.status.not_sent")
 	_set_status("Chat message not sent: %s" % message)
 
 
