@@ -43,6 +43,8 @@ pub mod codes {
     pub const CERT_INVALID: &str = "tls.cert_invalid";
     /// The private-key PEM is malformed or contains no supported key.
     pub const KEY_INVALID: &str = "tls.key_invalid";
+    /// The private-key file grants group/other access; it must be `0600`.
+    pub const KEY_INSECURE: &str = "tls.key_insecure";
     /// The private key does not match the leaf certificate.
     pub const KEY_MISMATCH: &str = "tls.key_mismatch";
     /// The TLS handshake failed or exceeded [`super::HANDSHAKE_TIMEOUT`].
@@ -58,6 +60,7 @@ pub enum TlsError {
     KeyMissing { path: String, source: io::Error },
     CertInvalid { message: String },
     KeyInvalid { message: String },
+    KeyInsecure { path: String, mode: u32 },
     KeyMismatch { message: String },
     HandshakeFailed { message: String },
     Required,
@@ -71,6 +74,7 @@ impl TlsError {
             TlsError::KeyMissing { .. } => codes::KEY_MISSING,
             TlsError::CertInvalid { .. } => codes::CERT_INVALID,
             TlsError::KeyInvalid { .. } => codes::KEY_INVALID,
+            TlsError::KeyInsecure { .. } => codes::KEY_INSECURE,
             TlsError::KeyMismatch { .. } => codes::KEY_MISMATCH,
             TlsError::HandshakeFailed { .. } => codes::HANDSHAKE_FAILED,
             TlsError::Required => codes::REQUIRED,
@@ -90,6 +94,9 @@ impl TlsError {
             | TlsError::KeyInvalid { message }
             | TlsError::KeyMismatch { message }
             | TlsError::HandshakeFailed { message } => message.clone(),
+            TlsError::KeyInsecure { path, mode } => {
+                format!("TLS private key at {path} has mode {mode:04o}; expected 0600 or stricter")
+            }
             TlsError::Required => "plaintext connection rejected: TLS is required".to_string(),
         }
     }
@@ -131,6 +138,30 @@ pub fn require_tls(is_tls: bool) -> Result<(), TlsError> {
     }
 }
 
+/// Require `0600` (no group/other bits) on the private key on Unix.
+///
+/// The key is the credential: a group/other-readable key lets any local user
+/// impersonate the server, so it is rejected before the contents are read.
+#[cfg(unix)]
+fn ensure_key_private(path: &Path, metadata: &fs::Metadata) -> Result<(), TlsError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(TlsError::KeyInsecure {
+            path: path.display().to_string(),
+            mode,
+        });
+    }
+    Ok(())
+}
+
+/// Non-Unix builds have no mode bits to check.
+#[cfg(not(unix))]
+fn ensure_key_private(_path: &Path, _metadata: &fs::Metadata) -> Result<(), TlsError> {
+    Ok(())
+}
+
 /// Loaded server certificate, key, and ALPN configuration.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
@@ -142,7 +173,9 @@ impl TlsConfig {
     ///
     /// Any read failure (missing file, permissions, a directory path) is
     /// reported as [`codes::CERT_MISSING`] or [`codes::KEY_MISSING`]; parse
-    /// failures use the `*_invalid` codes.
+    /// failures use the `*_invalid` codes. On Unix the private key must be
+    /// `0600` (or stricter); a group/other-accessible key is rejected with
+    /// [`codes::KEY_INSECURE`] before it is read.
     pub fn from_paths(
         cert_path: impl AsRef<Path>,
         key_path: impl AsRef<Path>,
@@ -153,6 +186,11 @@ impl TlsConfig {
             path: cert_path.display().to_string(),
             source,
         })?;
+        let key_metadata = fs::metadata(key_path).map_err(|source| TlsError::KeyMissing {
+            path: key_path.display().to_string(),
+            source,
+        })?;
+        ensure_key_private(key_path, &key_metadata)?;
         let key_pem = fs::read(key_path).map_err(|source| TlsError::KeyMissing {
             path: key_path.display().to_string(),
             source,
@@ -395,6 +433,36 @@ mod tests {
         let _ = fs::remove_file(&cert_path);
         let error = result.expect_err("missing key");
         assert_eq!(error.code(), codes::KEY_MISSING);
+    }
+
+    #[test]
+    fn from_paths_rejects_insecure_key_mode() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let (cert_pem, key_pem) = self_signed(LOCALHOST);
+            let dir =
+                std::env::temp_dir().join(format!("townsmith-tls-key-mode-{}", std::process::id()));
+            fs::create_dir_all(&dir).expect("temp dir");
+            let cert_path = dir.join("cert.pem");
+            let key_path = dir.join("key.pem");
+            fs::write(&cert_path, cert_pem).expect("write cert");
+            fs::write(&key_path, key_pem).expect("write key");
+
+            fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).expect("mode");
+            let mode = fs::metadata(&key_path).expect("stat").permissions().mode() & 0o777;
+            // Some filesystems ignore chmod; skip rather than fail falsely.
+            if mode & 0o077 != 0 {
+                let error = TlsConfig::from_paths(&cert_path, &key_path).expect_err("insecure key");
+                assert_eq!(error.code(), codes::KEY_INSECURE);
+
+                fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).expect("mode");
+                TlsConfig::from_paths(&cert_path, &key_path).expect("private key loads");
+            }
+
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
