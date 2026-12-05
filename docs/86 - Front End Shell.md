@@ -13,7 +13,7 @@ tags:
 # 86 — Front End Shell
 
 > [!abstract] What this is
-> The first player-facing entry scene. It replaces the old “boot straight into the Phase 0 terrain demo” behavior with a small keyboard/gamepad navigable launcher over the existing previews. It is not a campaign menu: there are no save slots or accounts. Settings persist only master volume and mute in `user://settings.cfg`.
+> The first player-facing entry scene. It replaces the old “boot straight into the Phase 0 terrain demo” behavior with a small keyboard/gamepad navigable launcher over the existing previews. It is not an account menu: saves are three local slots (see §4.1), and there are no accounts. Settings persist only master volume and mute in `user://settings.cfg`.
 
 Related: [[00 - Start Here]], [[02 - Game Design]], [[30 - Editor Shell]], [[44 - Mayor Mode]], [[57 - Dashboard and Advisor]], [[85 - Connected Settlement Surface]].
 
@@ -73,9 +73,20 @@ The menu probes `user://world_placement/world.json` read-only before it builds t
 
 The menu smoke prints `MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true` and `... corrupt=true resume=false` for isolated fixtures; `MAIN_MENU` stays `buttons=6 checksum=3d4a58ba` without a save.
 
+## 4.1 Save slot picker (2026-12-05)
+
+When more than one readable slot exists, Resume opens a modal picker instead of loading immediately:
+
+- Three rows (`Slot 1..3`) show `Empty`, `Corrupt save`, or the modified date and size; corrupt and empty rows are disabled.
+- The newest readable slot is focused first; keyboard/gamepad/mouse select, Esc/B cancels.
+- Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
+- One readable slot keeps the one-click Resume path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
+- `--menu-slots-smoke` uses an isolated directory and prints `MAIN_MENU_SLOTS status=ok checks=9 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and requires identical markers.
+- `MAIN_MENU checksum=3d4a58ba` and `buttons=6` without a save are unchanged.
+
 ## 5. Limits
 
-- No save-slot picker, continue screen, profile, graphics/input settings, or cloud sync.
+- No continue screen beyond the slot picker, profile, graphics/input settings, or cloud sync.
 - Multiplayer opens the debug world client; it does not discover or start a server.
 - The menu is a launcher, not an onboarding flow; tutorial copy and first-run guidance remain Phase 8 work.
 - No mouse-only affordance beyond the buttons themselves; focus is keyboard/gamepad first.
