@@ -30,7 +30,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-#[cfg(test)]
 use std::io::Read;
 #[cfg(test)]
 use std::io::Write;
@@ -38,6 +37,7 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use core_city::journal::JournalEntry;
 use core_city::player::PlayerId;
@@ -73,6 +73,8 @@ use outbound::{drain, OutboundError, OutboundQueue};
 const PRE_AUTH_PER_IP: usize = 16;
 /// Concurrent unauthenticated connections allowed across the process.
 const PRE_AUTH_GLOBAL: usize = 256;
+/// Absolute time an accepted connection may remain unauthenticated.
+const PRE_AUTH_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Options for one listen run.
 #[derive(Debug, Clone, Default)]
@@ -211,7 +213,14 @@ fn reject_pre_auth(mut stream: TcpStream, tls: bool) {
             code: crate::auth::codes::AUTH_RATE_LIMITED.to_string(),
             message: "too many unauthenticated connections; retry later".to_string(),
         };
-        let _ = write_json_frame(&mut stream, &rejection);
+        if write_json_frame(&mut stream, &rejection).is_ok() {
+            // Half-close and drain a small client frame so the close does not
+            // turn into an RST that discards the queued rejection.
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+            let mut sink = [0_u8; 1024];
+            let _ = stream.read(&mut sink);
+        }
     }
     let _ = stream.shutdown(Shutdown::Both);
 }
@@ -395,6 +404,7 @@ impl PreAuthCaps {
 struct PreAuthPermit {
     caps: Arc<Mutex<PreAuthCaps>>,
     ip: IpAddr,
+    accepted: Instant,
     released: bool,
 }
 
@@ -409,6 +419,11 @@ impl PreAuthPermit {
         }
     }
 
+    /// Whether the connection has used its whole pre-auth window.
+    fn expired(&self) -> bool {
+        !self.released && self.accepted.elapsed() >= PRE_AUTH_DEADLINE
+    }
+
     /// A permit that is not attached to a listener budget, for tests that
     /// drive [`serve_connection`] directly.
     #[cfg(test)]
@@ -416,8 +431,16 @@ impl PreAuthPermit {
         Self {
             caps: Arc::new(Mutex::new(PreAuthCaps::default())),
             ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            accepted: Instant::now(),
             released: false,
         }
+    }
+
+    #[cfg(test)]
+    fn aged(seconds: u64) -> Self {
+        let mut permit = Self::detached();
+        permit.accepted = Instant::now() - Duration::from_secs(seconds);
+        permit
     }
 }
 
@@ -486,6 +509,7 @@ impl SharedServer {
         Some(PreAuthPermit {
             caps: Arc::clone(&self.pre_auth),
             ip,
+            accepted: Instant::now(),
             released: false,
         })
     }
@@ -1068,6 +1092,9 @@ fn serve_connection(
     let mut fatal: Option<io::Error> = None;
 
     loop {
+        if permit.expired() {
+            break;
+        }
         let payload = match read_frame(&mut reader) {
             Ok(payload) => payload,
             // A clean EOF at the frame boundary: the client closed without
@@ -1829,6 +1856,28 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn pre_auth_permit_expires_and_release_is_idempotent() {
+        let permit = PreAuthPermit::aged(11);
+        assert!(permit.expired(), "a silent socket past the deadline is cut");
+        let mut released = PreAuthPermit::detached();
+        assert!(!released.expired());
+        released.release();
+        released.release();
+        assert!(!released.expired(), "an authenticated session is not cut");
+    }
+
+    #[test]
+    fn canonical_ip_folds_ipv4_mapped_ipv6() {
+        let mapped = "::ffff:127.0.0.1".parse().expect("mapped address");
+        assert_eq!(
+            canonical_ip(mapped),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
+        );
+        let native = "2001:db8::1".parse().expect("native address");
+        assert_eq!(canonical_ip(native), native);
+    }
 
     #[test]
     fn pre_auth_caps_enforce_per_ip_and_global_limits() {

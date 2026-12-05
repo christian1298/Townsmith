@@ -85,6 +85,9 @@ pub(super) fn serve(
     let mut fatal: Option<io::Error> = None;
 
     'session: loop {
+        if permit.expired() {
+            break;
+        }
         // Flush everything queued by the previous iteration before waiting for
         // more input. The poll below blocks only when there is nothing to do.
         while let Some(frame) = queue.pop() {

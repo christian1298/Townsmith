@@ -2359,7 +2359,7 @@ Adopt the v1 design in [[83 - Remote Transport and Authentication]], without imp
 | Q-126 | What are the token lifetime and renewal rules, and does TLS terminate in the process or at a proxy? |
 
 > [!warning] Implementation note (2026-12-05)
-> Accounts, tokens, rotation, bans, logout/kick, rate limits, and auth counters are implemented. The `bound_channel` claim is still issued as `None`: strict TLS-exporter binding rejects every cross-connection `resume`, including the shipped TLS reconnect smoke, so the contract is unresolved. [[09 - Open Questions]] Q-130 tracks the options; AUTH-03 in [[95 - Code Audit Findings]] is deferred, not fixed.
+> Accounts, tokens, rotation, bans, logout/kick, rate limits, and auth counters are implemented. The `bound_channel` claim is still issued as `None`: strict TLS-exporter binding rejects every cross-connection `resume`, including `godot/mp_client.gd --reconnect --tls` and the new-connection resume in `tls_listen_matrix`, so the contract is unresolved. [[09 - Open Questions]] Q-131 tracks the options; AUTH-03 in [[95 - Code Audit Findings]] is deferred, not fixed. AUTH-02 shipped the per-name cooldown, 16/IP + 256-global concurrent pre-auth cap, and 10 s authentication deadline; the per-IP handshake-attempt bucket in decision point 7 is deferred to Q-132, not claimed implemented.
 
 Ban scope (server vs account-wide) and LAN plaintext are listed in [[83 - Remote Transport and Authentication]] §12 as unfiled items; they take the next Q IDs if still open at review.
 

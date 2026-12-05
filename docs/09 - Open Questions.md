@@ -353,7 +353,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 **Recommendation:** start local and exact; add signatures only when public servers or third-party registries exist. Never let a client supply the registry.
 **Status:** Answered (2026-11-30) — Option A.
 
-### Q-130 — TLS channel binding versus cross-connection resume
+### Q-131 — TLS channel binding versus cross-connection resume
 
 **Priority:** High · **Affects:** D-041, [[83 - Remote Transport and Authentication]], [[95 - Code Audit Findings]] AUTH-03
 
@@ -370,6 +370,18 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 **Current assumption:** no channel binding is enforced; tokens are unbound on both plaintext and TLS until the reconnect contract is settled.
 **Recommendation:** prefer the client-held proof if reconnect must stay seamless; otherwise make TLS resume explicitly re-authenticate and document that `resume` is a plaintext/loopback path. Decide before any non-loopback public listener. Do not claim AUTH-03 fixed until the chosen mode has a listener-level replay test.
 **Status:** Open (2026-12-05) — AUTH-03 deferred from the audit fix session.
+
+### Q-132 — Per-IP handshake-attempt budget
+
+**Priority:** Medium · **Affects:** D-041, [[83 - Remote Transport and Authentication]], [[95 - Code Audit Findings]] AUTH-02
+
+**Question:** Should a per-IP failed-handshake or failed-auth attempt budget be added on top of the shipped concurrent pre-auth caps?
+
+**Why it matters:** D-041 calls for per-IP and per-account handshake budgets. AUTH-02 shipped a per-account (and per-name) five-failure cooldown, a 16-per-IP / 256-global concurrent pre-auth cap, and a 10 s authentication deadline. Those bound sockets and sequential failures from one name, but not a peer that opens one connection at a time and makes a few cheap failed attempts per connection. The concurrent cap is the v1 mitigation; a token bucket per peer IP remains open.
+
+**Current assumption:** the concurrent cap plus per-account cooldown and deadline are sufficient for v1; no separate per-IP attempt bucket ships yet.
+**Recommendation:** decide before exposing a public listener at scale; if added, reuse the pre-auth permit's canonical IP and the injected clock, and keep the rejection code `auth.rate_limited`.
+**Status:** Open (2026-12-05) — deferred from the AUTH-02 audit fix.
 
 ## Construction questions
 
@@ -536,4 +548,6 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-125–Q-126 | Remote transport and authentication (D-041 accepted; answered Option A) |
 | Q-127–Q-128 | Content registry modes and trust (D-042 accepted; answered Option A) |
 | Q-129 | Missing-content server CLI, mismatch screen, and simulation freeze list (follow-up to accepted D-035) |
-| Q-130 | TLS channel binding versus cross-connection resume (AUTH-03 deferred) |
+| Q-130 | Live content pack adoption, switching, and dropping (D-045) |
+| Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred) |
+| Q-132 | Per-IP handshake-attempt budget (D-041 follow-up) |
