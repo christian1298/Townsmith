@@ -5,6 +5,9 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     name: Rust
@@ -32,6 +35,14 @@ jobs:
         run: cargo run -p townsmith-server -- --rollback-smoke
       - name: Dev TLS certificates
         run: bash scripts/gen_dev_tls.sh --self-test
+      - name: Tool self-tests
+        run: |
+          set -euo pipefail
+          python3 scripts/compare_bench.py --self-test
+          python3 scripts/check_metropolis_gate.py --self-test
+          bash scripts/assemble_gate_result.sh --self-test
+          python3 scripts/summarize_playtest.py --self-test
+          python3 scripts/bench_city_loop_compare.py --self-test
       - name: Build GDExtension
         run: cargo build -p godot_ext
 

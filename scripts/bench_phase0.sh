@@ -69,7 +69,7 @@ def read(name):
     except json.JSONDecodeError as error:
         raise SystemExit(f"invalid benchmark section {path}: {error}") from error
 
-def command(*args):
+def command_status(*args):
     env = {"LC_ALL": "C", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
     try:
         return subprocess.run(
@@ -79,9 +79,12 @@ def command(*args):
             text=True,
             timeout=5,
             env=env,
-        ).stdout.strip()
+        ).stdout.strip(), True
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return ""
+        return "", False
+
+def command(*args):
+    return command_status(*args)[0]
 
 cpu = command("lscpu")
 gpu = command(
@@ -92,7 +95,8 @@ gpu = command(
     "--format=csv,noheader",
 )
 git_rev = command("git", "-C", str(root), "rev-parse", "HEAD")
-git_dirty = bool(command("git", "-C", str(root), "status", "--porcelain"))
+dirty_output, dirty_ok = command_status("git", "-C", str(root), "status", "--porcelain")
+git_dirty = bool(dirty_output) if dirty_ok else None
 sections = {
     "core": read("phase0_core_summary.json"),
     "terrain_streaming": read("godot_phase0_streaming_flyover_summary.json"),

@@ -437,6 +437,8 @@ GODOT=/path/to/godot ./scripts/bench_phase0.sh
 
 Godot is not on `PATH` on every machine; `GODOT` selects the binary. The extension is copied to `godot/bin/libtownsmith_core.so` and is gitignored.
 
+The workspace shell scripts require Linux with GNU coreutils (`timeout`, `sha256sum`); Windows runs them under WSL or Git Bash. macOS is not supported. See `README.md`.
+
 ## Security and data rules
 
 - The server is authoritative; never trust client state.
