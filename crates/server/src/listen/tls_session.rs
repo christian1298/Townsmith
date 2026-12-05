@@ -15,7 +15,7 @@
 use std::io::{self, Read};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::protocol::{codes, FrameError, MAX_FRAME_LEN};
 use crate::tls::TlsConfig;
@@ -101,7 +101,7 @@ pub(super) fn serve(
             }
         }
 
-        let payload = match reader.poll(&mut stream) {
+        let payload = match reader.poll(&mut stream, permit.deadline()) {
             Ok(Some(payload)) => payload,
             // A timeout leaves any partial frame buffered; loop to flush.
             Ok(None) => continue,
@@ -230,8 +230,18 @@ struct FrameReader {
 }
 
 impl FrameReader {
-    fn poll(&mut self, stream: &mut impl Read) -> Result<Option<Vec<u8>>, FrameError> {
+    fn poll(
+        &mut self,
+        stream: &mut impl Read,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<u8>>, FrameError> {
         loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(FrameError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "pre-auth deadline expired",
+                )));
+            }
             if let Some(frame) = self.take_frame()? {
                 return Ok(Some(frame));
             }

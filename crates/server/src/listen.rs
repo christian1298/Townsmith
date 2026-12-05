@@ -214,10 +214,11 @@ fn reject_pre_auth(mut stream: TcpStream, tls: bool) {
             message: "too many unauthenticated connections; retry later".to_string(),
         };
         if write_json_frame(&mut stream, &rejection).is_ok() {
-            // Half-close and drain a small client frame so the close does not
-            // turn into an RST that discards the queued rejection.
+            // Half-close and drain whatever the client already sent so the
+            // close does not turn into an RST that discards the rejection.
+            // Nonblocking: the accept loop must never wait on a rejected peer.
             let _ = stream.shutdown(Shutdown::Write);
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+            let _ = stream.set_nonblocking(true);
             let mut sink = [0_u8; 1024];
             let _ = stream.read(&mut sink);
         }
@@ -419,9 +420,19 @@ impl PreAuthPermit {
         }
     }
 
+    /// Absolute deadline while the connection is still unauthenticated.
+    fn deadline(&self) -> Option<Instant> {
+        if self.released {
+            None
+        } else {
+            Some(self.accepted + PRE_AUTH_DEADLINE)
+        }
+    }
+
     /// Whether the connection has used its whole pre-auth window.
     fn expired(&self) -> bool {
-        !self.released && self.accepted.elapsed() >= PRE_AUTH_DEADLINE
+        self.deadline()
+            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// A permit that is not attached to a listener budget, for tests that
@@ -1066,6 +1077,33 @@ fn deliver(
 ///   silently; frames already accepted are written unless the peer is gone.
 /// - A chat push that cannot be queued for a recipient closes only that
 ///   recipient, never the sender.
+///
+/// A stream reader that shortens each read to the remaining pre-auth budget.
+///
+/// `read_frame` loops on every successful read, so a per-read socket timeout
+/// alone lets a one-byte-per-tick slowloris stay inside one frame forever.
+/// This wrapper checks the absolute deadline before every read and sets the
+/// socket timeout to the remaining time.
+struct DeadlineReader<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "pre-auth deadline expired",
+            ));
+        }
+        self.stream
+            .set_read_timeout(Some(remaining.min(SESSION_IO_TIMEOUT)))?;
+        self.stream.read(buffer)
+    }
+}
+
 fn serve_connection(
     mut reader: TcpStream,
     writer_stream: TcpStream,
@@ -1095,7 +1133,14 @@ fn serve_connection(
         if permit.expired() {
             break;
         }
-        let payload = match read_frame(&mut reader) {
+        let frame = match permit.deadline() {
+            Some(deadline) => read_frame(&mut DeadlineReader {
+                stream: &mut reader,
+                deadline,
+            }),
+            None => read_frame(&mut reader),
+        };
+        let payload = match frame {
             Ok(payload) => payload,
             // A clean EOF at the frame boundary: the client closed without
             // `disconnect`.
@@ -1121,6 +1166,9 @@ fn serve_connection(
         };
         if step.authenticated {
             permit.release();
+            // DeadlineReader may have shortened the socket timeout; restore
+            // the normal authenticated-session budget.
+            let _ = reader.set_read_timeout(Some(SESSION_IO_TIMEOUT));
         }
 
         if let Err(error) = deliver(shared, connection_id, &step, &queue) {
@@ -1856,6 +1904,34 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn deadline_reader_stops_a_partial_frame() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let address = listener.local_addr().expect("address");
+        let mut client = TcpStream::connect(address).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+        client.write_all(&[0, 0]).expect("partial header");
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut reader = DeadlineReader {
+            stream: &mut server,
+            deadline,
+        };
+        let started = Instant::now();
+        let error = read_frame(&mut reader).expect_err("partial frame must time out");
+        assert!(
+            matches!(
+                error,
+                FrameError::Io(ref error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    )
+            ),
+            "unexpected frame error: {error:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn pre_auth_permit_expires_and_release_is_idempotent() {

@@ -214,7 +214,7 @@ Stable, bounded strings; no account detail and no token detail in the text.
 | Code | When | Notes |
 |---|---|---|
 | `auth.required` | A valid hello on an auth-enabled server, or a command before auth | Not an error for a well-behaved client; it is the transition to `auth_begin` |
-| `auth.invalid` | Unknown account, wrong password/ticket, bad proof, token not bound to this channel | Uniform for unknown account and wrong secret; no enumeration |
+| `auth.invalid` | Unknown account, wrong password/ticket, bad proof | Uniform for unknown account and wrong secret; no enumeration. Channel-binding mismatch is reserved for when AUTH-03/Q-131 enables binding |
 | `auth.expired` | The session token's absolute expiry passed | The client must authenticate again; resume cannot extend expiry |
 | `auth.banned` | The account is on the ban list | Returned at connect and at resume; the connection closes |
 | `auth.rate_limited` | Per-name cooldown or pre-auth connection cap | The message says to retry later; there is no numeric retry-after field yet. Counted, not audited per attempt beyond a sampled entry |

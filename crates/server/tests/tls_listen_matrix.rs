@@ -12,13 +12,13 @@
 //! check normalised them out.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use townsmith_server::auth::accounts::{AccountRecord, AccountRole, AccountStore};
 use townsmith_server::auth::codes as auth_codes;
@@ -358,4 +358,55 @@ fn tls_listener_carries_auth_interest_placement_and_resume() {
     assert!(first.token_rotated);
     assert_eq!(first.placement_tick, first.report_tick);
     assert_eq!(first.world_checksum, first.report_checksum);
+}
+
+#[test]
+fn tls_partial_frame_is_closed_at_the_authentication_deadline() {
+    let _dir = TempDir::new("deadline");
+    let world = ServerWorld::with_role(
+        townsmith_server::protocol::LOOPBACK_SEED,
+        ClientRole::Viewer,
+    );
+    let certified =
+        rcgen::generate_simple_self_signed(vec![SERVER_NAME.to_string()]).expect("rcgen");
+    let cert_pem = certified.cert.pem();
+    let key_pem = certified.signing_key.serialize_pem();
+    let tls = TlsConfig::from_pem(cert_pem.as_bytes(), key_pem.as_bytes()).expect("tls config");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let address = listener.local_addr().expect("address");
+    let config = ListenConfig {
+        save_path: None,
+        autosave_ticks: 0,
+        shutdown_save: false,
+        journal: None,
+        tls: Some(tls),
+        journal_boundary_entries: 0,
+    };
+    let server = thread::spawn(move || run_listen(listener, world, config, Some(1)));
+
+    let mut client = TlsClient::connect(&cert_pem, address);
+    // A complete header plus one payload byte; the TLS reader must not let a
+    // trickle keep the pre-auth slot past the absolute deadline.
+    client
+        .stream
+        .write_all(&[0, 0, 0, 10, b'{'])
+        .expect("write partial frame");
+    client
+        .stream
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .expect("read timeout");
+    let mut byte = [0_u8; 1];
+    match client.stream.read(&mut byte) {
+        Ok(0) => {}
+        // rustls reports a bare socket close without close_notify this way.
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+        other => panic!("expected the deadline close, got {other:?}"),
+    }
+
+    let report = server
+        .join()
+        .expect("server thread")
+        .expect("listener result");
+    assert_eq!(report.sessions, 1);
 }
