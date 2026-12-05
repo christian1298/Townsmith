@@ -322,6 +322,33 @@ fn oversized_package_is_rejected_before_reading() {
 }
 
 #[test]
+fn oversized_stored_library_entry_is_reported_as_too_large() {
+    let dir = TempDir::new("stored-oversized");
+    let library_root = dir.join("library");
+    fs::create_dir(&library_root).expect("library root");
+    let (package, _) = save_package(dir.path(), "house.tsbp", "local:house");
+    let library = BlueprintLibrary::new(&library_root).expect("library");
+    let inserted = library.insert_file(&package).expect("insert");
+    let stored_path = inserted.path.clone();
+
+    let file = fs::File::create(&stored_path).expect("open stored entry");
+    file.set_len(MAX_PACKAGE_BYTES + 1).expect("set length");
+    drop(file);
+
+    let error = library
+        .insert_file(&package)
+        .expect_err("stored entry is too large");
+    match error {
+        BlueprintLibraryError::TooLarge { path, bytes, limit } => {
+            assert_eq!(path, stored_path);
+            assert_eq!(bytes, MAX_PACKAGE_BYTES + 1);
+            assert_eq!(limit, MAX_PACKAGE_BYTES);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+}
+
+#[test]
 fn non_tsbp_source_is_rejected() {
     let dir = TempDir::new("extension");
     let library_root = dir.join("library");
