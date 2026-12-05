@@ -303,4 +303,4 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[91 - Phase 7 Modding Plan]] | Phase 7 slices, dependencies, exit-criteria evidence, not-v1 list | You plan modding, packs, or the script sandbox |
 | [[92 - Content Documents and Merge]] | Typed content documents, merge rules, validation codes | You add or merge pack content |
 | [[93 - Live Content and Save Identity]] | D-045 (Accepted) live-pack startup, outer v3 save identity, load matrix | You apply a pack to a server world |
-| [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 44 confirmed findings with fixes + regression tests; five areas in progress | You check code health or plan the fix session |
+| [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |

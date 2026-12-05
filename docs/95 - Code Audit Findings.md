@@ -12,7 +12,7 @@ tags:
 # 95 — Code Audit Findings (2026-12-05)
 
 > [!info] What this note is
-> The second full-codebase defect audit (2026-12-04 → 2026-12-05), performed for a **fix session**. Every finding has a stable area ID, severity (P0–P3), `file:line`, problem statement, evidence, suggested fix, and a regression-test suggestion. This is a working report, not a design doc; resolve it by fixing and striking findings, then retire the doc. It supersedes the open-ledger workflow of [[78 - Code Audit Findings]] — all 84 F-xxx findings there were fixed (PRs #235–#287 + follow-ups), and reviewers who re-checked prior-audit fixes this round found no regressions. Verbatim agent reports with full coverage notes live in the audit workspace (`townsmith-audit-reports/2026-12-05-{cs,auth,srv,ops1}.md`, sibling of the repo, not committed); this doc carries the complete finding text.
+> The second full-codebase defect audit (2026-12-04 → 2026-12-05), performed for a **fix session**. Every finding has a stable area ID, severity (P0–P3), `file:line`, problem statement, evidence, suggested fix, and a regression-test suggestion. This is a working report, not a design doc; resolve it by fixing and striking findings, then retire the doc. It supersedes the open-ledger workflow of [[78 - Code Audit Findings]] — all 84 F-xxx findings there were fixed (PRs #235–#287 + follow-ups), and reviewers who re-checked prior-audit fixes this round found no regressions. Verbatim agent reports with full coverage notes live in the audit workspace (`townsmith-audit-reports/2026-12-05-{cs,auth,srv,ops1,gd2}.md`, sibling of the repo, not committed); this doc carries the complete finding text.
 
 ## Findings summary
 
@@ -24,12 +24,13 @@ tags:
 | Server persistence (PERS) | — | — | — | — | — | in progress |
 | City simulation (CITY) | — | — | — | — | — | in progress |
 | Godot bridge (BRIDGE) | — | — | — | — | — | in progress |
-| GDScript client (GD) | GD-01..GD-05 (partial) | 0 | 0 | 3 | 2 | remainder in progress |
+| GDScript client (GD) | GD-01..GD-05 (partial) | 0 | 0 | 3 | 2 | complete |
+| GDScript remainder (GD2) | GD2-01..GD2-07 | 0 | 0 | 3 | 4 | complete |
 | Bench harness (OPS3) | — | — | — | — | — | in progress |
 | Scripts + CI (OPS1) | OPS1-01..OPS1-10 | 0 | 1 | 3 | 6 | complete |
 | Docs integrity (OPS2) | OPS2-01..OPS2-06 | 0 | 0 | 3 | 3 | complete |
 | Core blueprint (BP/LIB) | BP-01, LIB-01 | 0 | 0 | 0 | 2 | complete |
-| **Total (confirmed)** | **44** | **0** | **2** | **16** | **26** | |
+| **Total (confirmed)** | **51** | **0** | **2** | **19** | **30** | |
 
 No P0 findings: nothing found allows data loss, corruption, or an auth bypass/RCE on the current surface. The two P1s are a fail-open content-validation gap (CS-01) and a benchmark gate that cannot fail (OPS1-01).
 
@@ -267,7 +268,7 @@ SRV improvements: drain vote outcomes on the server tick loop, not only on comma
 
 ## GDScript client (GD) — partial coverage
 
-Scope reviewed: mod_manager.gd, resource_packs.gd, resource_preview.gd, content_i18n.gd, content_mismatch_screen.gd + 7 scenes; mp_world_client.gd PARTIAL (lines 1218–2407, 3175–3534, 3675–4134). Remainder (world_placement.gd main play path, settlement screens, chat panel, main menu, panels, campaign panel, mp clients) is in progress (GD2).
+Scope reviewed: mod_manager.gd, resource_packs.gd, resource_preview.gd, content_i18n.gd, content_mismatch_screen.gd + 7 scenes; mp_world_client.gd PARTIAL (lines 1218–2407, 3175–3534, 3675–4134). Remainder (world_placement.gd main play path, settlement screens, chat panel, main menu, panels, campaign panel, mp clients) is covered by the GD2 pass below.
 
 ### GD-01 — content-mismatch screen is English-only (P2)
 
@@ -310,6 +311,75 @@ Fix: update the comment.
 Fix: local rejection marker mirroring `_settlement_reject_local`.
 
 GD improvements: all audited .tscn are script-only Control roots (no node-path drift possible); `mp_world_client._handle_message` fails closed on unknown messages — extend that "never silently drop" property to chat; extend the locale gate to every new player-facing panel; mod_manager smoke is a good template; reconnect/catch-up flow is well-reasoned.
+
+## GDScript remainder (GD2) — campaign panel, mp clients, menu, world placement (partial coverage)
+
+Scope reviewed fully: campaign_panel.gd, campaign_panel_smoke.gd, mp_client.gd, mp_tls_client.gd, server_status_panel.gd, time_vote_panel.gd, menu_settings.gd, app_state.gd; partial: main_menu.gd (lines 830–944 + pattern greps) and world_placement.gd (lines 1–474, 2609–3808 spot reads, 5225–5319, get_meta/connect greps); fragments/greps only: settlement_screen.gd, chat_panel.gd, district_panel.gd. Prior-audit fixes F-035, F-038, and F-070 re-verified as fixed in current code; no regressions found in the audited regions. Every cited line below was independently re-verified by the parent session by direct read.
+
+### GD2-01 — campaign panel row a11y names hardcode English prefixes (P2)
+
+`godot/campaign_panel.gd:112`
+
+Row accessibility names prefix the localized step title with hardcoded `"Done: "`/`"Next: "`/`"Pending: "` strings while every other player-facing string in the panel resolves through key-based `_t()` — a D-022 violation.
+
+Fix: add `base.ui.campaign.a11y.done/next/pending` keys (EN+DE) to `world_i18n.gd` and compose the prefix via `_t()`.
+Test: in `campaign_panel_smoke.gd`, after `set_locale("de")`, assert no row `accessibility_name` starts with an English prefix (requires the GD2-05 check fix).
+
+### GD2-02 — TLS negative probe passes for TCP-level failures (P2)
+
+`godot/mp_tls_client.gd:164-165,169-170,185-188,373-381`
+
+Under `--expect-fail handshake`, TCP-level failures (connect refused/lost, CA load error) call `_finish_refused()`, which prints the same passing marker `MP_TLS_CLIENT status=ok handshake=fail` and discards its `_reason` — so the negative TLS assertion passes even when no server is listening at all, contradicting the in-code comment "keep the two distinct" (lines 162–163).
+
+Fix: reserve the passing marker for genuine handshake rejections (fail on TCP-level errors even under `--expect-fail`), or include `reason=<...>` in the refused marker and assert on it in the smoke.
+Test: extend `scripts/smoke_mp_tls_client.sh` with a `--expect-fail handshake` run against a closed port and require `status=fail` (or a distinguishing reason field).
+
+### GD2-03 — `new_city_requested` not rolled back on failed scene change (P2)
+
+`godot/main_menu.gd:861-874` vs `:854-859`, consumed at `godot/world_placement.gd:446-450`
+
+`AppState.new_city_requested = true` is never rolled back when the following `change_scene_to_file` fails (only `push_error`), unlike the adjacent resume path which clears its flag on failure; a stale flag leaks into the next world load and wrongly shows the new-city campaign welcome modal (e.g. on a later Resume session).
+
+Fix: mirror the resume rollback — on `change_scene_to_file` failure for the new_city branch, reset `AppState.new_city_requested = false` (or set the flag only after a successful scene change).
+Test: menu-level smoke with a stubbed failing scene change asserts the flag is false afterwards; integration check that a subsequent resume load does not trigger the welcome modal.
+
+### GD2-04 — `_step_title` computes an unused fallback (P3)
+
+`godot/campaign_panel.gd:170-174`
+
+`_step_title` computes a human-readable `fallback` from the step id but never uses it, so a missing or empty `base.content.tutorial.*` content entry degrades silently to whatever `ContentI18n.display` returns.
+
+Fix: `var text := ContentI18n.display(key, locale); return text if not text.strip_edges().is_empty() else fallback`.
+Test: smoke with a content locale missing a tutorial key asserts every row text stays non-empty and human-readable.
+
+### GD2-05 — DE a11y smoke check is self-defeating (P3)
+
+`godot/campaign_panel_smoke.gd:45`
+
+The DE a11y check's `or i18n.locale() == "en"` clause passes even if the locale silently stays English, and it greps only the panel-level description for one phrase, so it cannot catch the hardcoded English row prefixes at campaign_panel.gd:112.
+
+Fix: assert `i18n.locale() == "de"` as its own required check (no escape clause), and extend the content assertion to row `accessibility_name`s for English prefixes.
+Test: temporarily break the DE table entry and confirm the smoke now fails instead of passing via the locale fallback.
+
+### GD2-06 — per-frame `get_meta` churn remains in two hot paths (P3)
+
+`godot/world_placement.gd:543,548` and `:1134-1159`
+
+The per-frame `get_meta` churn F-070 eliminated for the industry spinner and heatmap ground remains: utility/service nodes re-read `base_y` via `get_meta` every frame, and each traffic car performs ~7 `get_meta` calls per frame in `_place_car`/`_update_traffic` (plus a `set_meta("t")` per car per frame).
+
+Fix: snapshot per-node and per-car metadata into pooled typed arrays at spawn time (the `industry_animated` pattern) and read from the arrays in `_process`.
+Test: `townsmith-bench --bin traffic` (or a meta-call counter assertion) with a timing/call-count gate on the 2,000-car scene.
+
+### GD2-07 — probe reaches into a child scene's private member (P3)
+
+`godot/mp_client.gd:1332`
+
+The probe sets `_content_mismatch_screen._suppress_smoke = true` — an unchecked cross-scene contract that becomes a runtime invalid-index error if `content_mismatch_screen.gd` renames or removes the flag.
+
+Fix: replace with a public API on the child scene (constructor argument or `configure(suppress_smoke)` method) so the coupling is explicit and rename-safe.
+Test: content-mismatch smoke that instantiates the screen as a child and asserts the child does not run its own `--smoke` exit path.
+
+GD2 improvements: `mp_client.gd`, `mp_tls_client.gd`, and `server_status_panel.gd` each reimplement the same length-prefixed JSON framing, deadline, and u32 helpers — a shared protocol helper would remove three copies of this bug surface; standardize a reason field on all `--expect-fail` markers (GD2-02 pattern) so future negative-assertion harnesses cannot pass for the wrong reason; move the punctuation separators at campaign_panel.gd:182-189 into locale keys for full DE conformance; `settlement_screen.gd` (5,126 lines), `chat_panel.gd` (2,112), and `district_panel.gd` (1,951) exceed a single audit pass — schedule a dedicated follow-up (mutation re-read flow; `_cursor_stack` bounds at settlement_screen.gd:1017-1031 look sound but were only fragment-reviewed).
 
 ## Scripts + CI (OPS1)
 
@@ -452,7 +522,6 @@ Blueprint library otherwise verified solid: content-addressed layout, atomic har
 - **City simulation (CITY)** — construction, economy, population, services, settlement+tax, tax_composition, industry, trades, traffic, utilities, district, road, route_cache, named, movement, metrics, policy+effect, progression, research, advisor, tutorial, lot, placement+rule, voxel_edit. D-007/017/018/023/024/028/029/030/031/038/039. (Content files excluded — CS owns them.)
 - **Godot bridge (BRIDGE)** — godot_ext lib.rs, content_identity.rs, content_registry_ui.rs, fault/matrix/compat modules; FFI panic risk, D-034 save-identity ordering (verify before stores/.tsbp), byte-identical plain-save guarantee, rollback/refund correctness.
 - **Bench harness (OPS3)** — recently changed bins (#679 content build, #658/#662 merge, #641 loader scale, #618 WAN jitter, #613 voxel edit batch, #588 settlement tax matrix) plus gate-critical bins (city_loop, cohort_1m, metropolis, save_1m, streaming_scale, placements): determinism, gate correctness, resource realism, measurement validity, CLI hygiene.
-- **GDScript remainder (GD2)** — world_placement.gd (main play path; prior-audit fixes F-035/F-038/F-070 not re-verified), mp_client.gd, mp_tls_client.gd, settlement screens, chat_panel, server_status_panel, district_panel, time_vote_panel, main_menu, menu_settings, campaign_panel.gd + campaign_panel_smoke.gd (#686/#687), editor, voxel_editor, bench screens, terrain_streamer, city_renderer, world_i18n tables, interest_preview, playtest files.
 
 ## Cross-cutting improvements
 
@@ -464,7 +533,7 @@ Blueprint library otherwise verified solid: content-addressed layout, atomic har
 6. **Scale readiness**: index placements and roads for sublinear idempotency/conflict/interest queries at the 250k-placement target (SRV-04), with a before/after bench per AGENTS.md rules.
 7. **File-mode policy**: centralize 0600 checks (accounts, bans, TLS key) behind one shared helper (AUTH-05, AUTH-06).
 8. **Docs automation**: CI docs lint (wikilinks, frontmatter, ID uniqueness, index-vs-files) would have caught OPS2-01..06 mechanically; reconcile docs/83's internal contradictions or file them as Q-items (AUTH-01/03/05/08).
-9. **Client bridge guards**: repo-wide `has_method` convention for optional bridge methods (GD-02); extend the locale gate to every player-facing panel (GD-01, GD-03); "never silently drop user input" for chat (GD-05).
+9. **Client bridge guards**: repo-wide `has_method` convention for optional bridge methods (GD-02); extend the locale gate to every player-facing panel (GD-01, GD-03, GD2-01); "never silently drop user input" for chat (GD-05); one shared length-prefixed-JSON framing helper for mp_client/mp_tls_client/server_status_panel (GD2); a mandatory reason field on all `--expect-fail` markers (GD2-02).
 
 ## Verified clean (checked, no finding)
 
@@ -477,7 +546,7 @@ Blueprint library otherwise verified solid: content-addressed layout, atomic har
 ## Coverage notes and deferred
 
 - Godot headless smokes were not run (no Godot binary in the audit environment); CI's godot-smoke job covers them on PRs.
-- GDScript coverage is partial as listed in the GD section; the GD2 pass covers the remainder.
+- GDScript coverage: the GD pass covered mod_manager/resource_packs/resource_preview/content_i18n/content_mismatch_screen + 7 scenes and mp_world_client partially; the GD2 pass covered campaign_panel(+smoke), mp_client, mp_tls_client, server_status_panel, time_vote_panel, menu_settings, app_state fully, main_menu and world_placement partially, settlement_screen/chat_panel/district_panel fragments only. Still uncovered: blueprint editor, voxel_editor, bench screens, terrain_streamer, city_renderer, interest_preview, playtest files, world_i18n tables.
 - Server files not re-audited this round: listen.rs accept loop/stress modules, placement.rs, main.rs (beyond auth wiring + content-pack planning), protocol_command_faults.rs, world.rs test module (5691+). save.rs/journal.rs/vote.rs fault corpora are in the PERS pass.
 - AUTH exclusions: whether a real `server_id` is provisioned per deployment vs a placeholder; the audit-entry half of token-reuse detection; auth test-file contents beyond docs/83 descriptions; smoke scripts read at doc level only.
 - OPS3 (bench) and CITY/BRIDGE/PERS passes may add findings; this doc is finalized when they land.
