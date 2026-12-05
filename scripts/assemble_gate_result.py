@@ -22,8 +22,10 @@ decides pass/fail, and the signed report is still required.
 A multi-route summary contributes only the selected route's metrics; wrapper
 level metric/result/route/shape keys are discarded so they cannot stand in for
 route evidence. Writing a non-complete artifact under
-``benchmarks/results/gate/`` prints a warning because the shell evaluator picks
-the newest file.
+``benchmarks/results/gate/`` prints a warning. The shell evaluator treats a
+canonical file as authoritative unless it is ``status=insufficient`` or
+unreadable, then prefers a complete timestamped result, and fails closed when
+none exists.
 
 The flat fields are the assembled evidence. ``results`` mirrors them under the
 canonical docs/68 §6.3 evaluator names so ``check_metropolis_gate.py`` can read
@@ -1953,8 +1955,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             "assemble_gate_result: warning: wrote "
             f"status={document['status']} under benchmarks/results/gate/; "
-            "check_metropolis_gate.sh selects the newest file, so this "
-            "artifact can shadow a complete result",
+            "check_metropolis_gate.sh ignores an insufficient canonical file "
+            "and prefers a complete timestamped result, failing closed when "
+            "none exists",
             file=sys.stderr,
         )
     print(_marker(document, missing, field_count, out))
