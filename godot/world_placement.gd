@@ -29,6 +29,9 @@ const DEFAULT_BLUEPRINT := "acceptance_house.tsbp"
 const CAMPAIGN_STARTER_IDS := ["base:workshop", "base:cottage", "base:school"]
 const CAMPAIGN_MARKER_GROUP := "campaign_site_marker"
 const CAMPAIGN_MARKER_Y := 41.5
+# Transient objective feedback. One toast at a time: a newer event replaces the
+# text and restarts the countdown (docs/94 §14).
+const CAMPAIGN_TOAST_SECONDS := 3.5
 const DEFAULT_SAVE := "world.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
@@ -417,6 +420,15 @@ var _campaign_founded_shown := false
 # never show the founding-site marker.
 var campaign_active := false
 var _campaign_marker_hidden := false
+# Campaign toast presentation. The baseline fields start at -1 and are seeded
+# from the first derived state read, so loading a save never replays a toast.
+var campaign_toast: Label
+var campaign_toast_remaining := 0.0
+var _campaign_prev_completed := -1
+var _campaign_prev_population := -1
+var _campaign_done_ids: Dictionary = {}
+var _campaign_first_resident_toasted := false
+var _campaign_complete_toasted := false
 var hud_dirty := false
 var first_click_guard := true
 
@@ -489,6 +501,9 @@ func _ready() -> void:
 		and not headless:
 		AppState.new_city_requested = false
 		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
+	if user_args.has("--campaign-toast-smoke"):
+		_run_campaign_toast_smoke()
+		return
 	if user_args.has("--campaign-smoke"):
 		_run_campaign_smoke()
 		return
@@ -505,6 +520,7 @@ func _process(delta: float) -> void:
 	# a direct call (the smoke checks construction and autosave do not advance).
 	if get_tree().paused:
 		return
+	_tick_campaign_toast(delta)
 	if settlement_screen_visible:
 		return
 	if _autosave_enabled:
@@ -966,6 +982,25 @@ func _setup_ui() -> void:
 	campaign_panel.offset_top = 16.0
 	campaign_panel.configure(i18n)
 	layer.add_child(campaign_panel)
+
+	# Transient objective feedback sits directly under the panel. It never
+	# receives input or focus: it is a passive status line, not a control.
+	campaign_toast = Label.new()
+	campaign_toast.name = "CampaignToast"
+	campaign_toast.anchor_left = 0.5
+	campaign_toast.anchor_right = 0.5
+	campaign_toast.offset_left = -240.0
+	campaign_toast.offset_right = 240.0
+	campaign_toast.offset_top = 260.0
+	campaign_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	campaign_toast.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	campaign_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	campaign_toast.focus_mode = Control.FOCUS_NONE
+	campaign_toast.visible = false
+	campaign_toast.add_theme_color_override("font_color", Color(0.98, 0.88, 0.55))
+	campaign_toast.add_theme_constant_override("outline_size", 4)
+	campaign_toast.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.1, 0.9))
+	layer.add_child(campaign_toast)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -2370,6 +2405,119 @@ func _run_campaign_smoke() -> void:
 	print("CAMPAIGN_STARTER status=ok curated=3 first=base:workshop marker=1")
 	get_tree().quit(0)
 
+
+func _show_campaign_toast(text: String, seconds := CAMPAIGN_TOAST_SECONDS) -> void:
+	if campaign_toast == null:
+		return
+	campaign_toast.text = text
+	campaign_toast.visible = true
+	campaign_toast_remaining = maxf(0.0, seconds)
+
+
+func _tick_campaign_toast(delta: float) -> void:
+	if campaign_toast == null or not campaign_toast.visible:
+		return
+	campaign_toast_remaining = maxf(0.0, campaign_toast_remaining - maxf(0.0, delta))
+	if campaign_toast_remaining <= 0.0:
+		campaign_toast.visible = false
+
+
+## Turns the derived tutorial/population deltas into one transient line. The
+## first read seeds the baseline (load and resume stay quiet) and campaign mode
+## is the only caller. Newer events replace the current toast.
+func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary) -> void:
+	if not campaign_active:
+		return
+	var completed := int(campaign_state.get("completed", 0))
+	var population := int(campaign_state.get("population", 0))
+	var steps: Array = tutorial.get("steps", []) if tutorial.get("steps", []) is Array else []
+	var done_ids := {}
+	for step in steps:
+		if step is Dictionary and bool(step.get("done", false)):
+			done_ids[str(step.get("id", ""))] = true
+	if _campaign_prev_completed < 0:
+		_campaign_prev_completed = completed
+		_campaign_prev_population = population
+		_campaign_done_ids = done_ids
+		_campaign_first_resident_toasted = population >= 1
+		_campaign_complete_toasted = bool(campaign_state.get("complete", false))
+		return
+	if completed > _campaign_prev_completed:
+		var title := ""
+		for step in steps:
+			if not (step is Dictionary):
+				continue
+			var id := str(step.get("id", ""))
+			if bool(step.get("done", false)) and not _campaign_done_ids.has(id):
+				title = _tutorial_display(id, str(step.get("title", id)))
+		if not title.is_empty():
+			_show_campaign_toast(i18n.t("base.ui.campaign.toast.complete", {"title": title}))
+	if population >= 1 and _campaign_prev_population < 1 and not _campaign_first_resident_toasted:
+		_campaign_first_resident_toasted = true
+		_show_campaign_toast(i18n.t("base.ui.campaign.toast.first_resident"))
+	if bool(campaign_state.get("complete", false)) and not _campaign_complete_toasted:
+		_campaign_complete_toasted = true
+		_show_campaign_toast(i18n.t("base.ui.campaign.toast.all_complete"))
+	_campaign_prev_completed = completed
+	_campaign_prev_population = population
+	_campaign_done_ids = done_ids
+
+
+func _run_campaign_toast_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	_show_campaign_toast("toast-probe", CAMPAIGN_TOAST_SECONDS)
+	checks += 1
+	if campaign_toast == null or not campaign_toast.visible:
+		status = "show"
+	checks += 1
+	if campaign_toast == null or campaign_toast.text != "toast-probe":
+		status = "text"
+	checks += 1
+	if campaign_toast == null or campaign_toast.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+		status = "mouse"
+	checks += 1
+	if campaign_toast == null or campaign_toast.focus_mode != Control.FOCUS_NONE:
+		status = "focus"
+	_tick_campaign_toast(CAMPAIGN_TOAST_SECONDS - 0.1)
+	checks += 1
+	if campaign_toast == null or not campaign_toast.visible:
+		status = "early_hide"
+	_tick_campaign_toast(0.2)
+	checks += 1
+	if campaign_toast == null or campaign_toast.visible:
+		status = "late_hide"
+
+	i18n.set_locale("en")
+	checks += 1
+	if i18n.t("base.ui.campaign.toast.first_resident") != "The first residents have moved in.":
+		status = "en_first"
+	checks += 1
+	if i18n.t("base.ui.campaign.toast.complete", {"title": "Test"}) != "Objective complete: Test":
+		status = "en_complete"
+	checks += 1
+	if i18n.t("base.ui.campaign.toast.all_complete") != "Settlement founded — free play unlocked.":
+		status = "en_all"
+
+	i18n.set_locale("de")
+	checks += 1
+	if i18n.t("base.ui.campaign.toast.first_resident") != "Die ersten Bewohner sind eingezogen.":
+		status = "de_first"
+	checks += 1
+	if i18n.t("base.ui.campaign.toast.complete", {"title": "Test"}) != "Ziel erfüllt: Test":
+		status = "de_complete"
+	checks += 1
+	if i18n.t("base.ui.campaign.toast.all_complete") != "Siedlung gegründet — freies Spiel freigeschaltet.":
+		status = "de_all"
+
+	if status != "ok":
+		push_error("Campaign toast smoke failed: " + status)
+		print("CAMPAIGN_TOAST status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+		return
+	print("CAMPAIGN_TOAST status=ok checks=%d" % checks)
+	get_tree().quit(0)
+
 func _cycle_industry() -> void:
 	if selected_id < 0:
 		_set_modal(i18n.t("base.ui.modal.select_building"), true)
@@ -3203,6 +3351,7 @@ func _update_hud() -> void:
 			})
 	if campaign_panel != null:
 		var campaign_state: Dictionary = campaign_panel.refresh(tutorial, int(city.get("population", 0)))
+		_update_campaign_feedback(campaign_state, tutorial)
 		if bool(campaign_state.get("founded", false)) and not _campaign_founded_shown:
 			_campaign_founded_shown = true
 			_set_modal(i18n.t("base.ui.campaign.free_play"), false)

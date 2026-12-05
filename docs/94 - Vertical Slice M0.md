@@ -118,7 +118,7 @@ under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
 line on stdout:
 
 ```text
-M0_SMOKE status=ok smokes=6 log=<dir>
+M0_SMOKE status=ok smokes=7 log=<dir>
 ```
 
 It fails fast on the first non-zero step and prints
@@ -180,10 +180,22 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | `scripts/smoke_m0.sh` runs six smokes; `Godot M0 smokes` job |
+| CI | `scripts/smoke_m0.sh` runs seven smokes; `Godot M0 smokes` job |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 
 ## 15. Save state in the front end (2026-12-05)
 
 The main menu now shows when the save was written (`Continue from {date}`) and refuses to offer Resume for a save that is not a readable JSON object. A corrupt save is left in place with an explanatory footer; the world scene maps `corrupt_save` / `invalid_json` to `This save is corrupt and cannot be loaded.` The isolated smoke pins both the valid and corrupt states as `MAIN_MENU_SAVE`.
+
+## 16. Campaign feedback (2026-12-05)
+
+The world scene shows a transient top-center toast for campaign progress:
+
+- `Objective complete: {title}` when the derived tutorial's completed count increases.
+- `The first residents have moved in.` on the first transition to population ≥ 1.
+- `Settlement founded — free play unlocked.` when the tutorial completes.
+
+Toasts are non-focus, mouse-ignored, last 3.5 s, and are seeded from the first derived state so loading or resuming a save does not replay old notifications. EN/DE keys live beside the other `base.ui.campaign.*` keys.
+
+`scripts/smoke_campaign_toast.sh` runs headless and pins `CAMPAIGN_TOAST status=ok checks=12`; it is the seventh smoke in `scripts/smoke_m0.sh`.
