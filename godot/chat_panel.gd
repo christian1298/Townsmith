@@ -235,6 +235,12 @@ func set_status(text: String) -> void:
 	_refresh()
 
 
+## Resolve a `base.ui.chat.*` status key through the panel locale and show it,
+## so callers never hard-code an English status line.
+func set_status_key(key: String) -> void:
+	set_status(_i18n.t(key))
+
+
 ## Set the header unread badge. Negative values clamp to 0 (hidden), 1-99 show
 ## the number, and anything above shows "99+". Only the badge changes: the
 ## transcript, `last_seq`, status, error, and existing snapshot fields are
