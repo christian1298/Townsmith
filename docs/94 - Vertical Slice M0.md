@@ -265,3 +265,16 @@ The objective panel now shows the current step's control hint under the checklis
 - school — "Select a completed job building and press K to add a school."
 
 The hint is hidden when the tutorial is complete, is not a focus stop, and has a bounded screen-reader description. `CAMPAIGN_PANEL_HINT status=ok checks=5` covers EN, DE, hidden state, accessibility bounds, and input pass-through; `CAMPAIGN_PANEL checks=19` is unchanged.
+
+## 24. Controls help (2026-12-05)
+
+`?` (Shift+/) or F12 opens an in-game controls reference grouped as Movement, Build, Simulation, and System. It does not pause the tree; it traps focus and ignores world input until Esc/B closes it. `F1` remains the dashboard and `H` remains lot mode.
+
+| Group | Keys |
+|---|---|
+| Movement | WASD, Shift, Q/E, wheel, right-drag look |
+| Build | Enter (Architect), Esc (Mayor/back), G road, R rotate, I/U/K trades, 1/2/3 zones |
+| Simulation | F2 citizens, F3/F6/F7/F8 views, N found, M Mayor |
+| System | F5 save, F9 load, F10 settlements, `?`/F12 controls |
+
+`CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is the tenth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=10`).
