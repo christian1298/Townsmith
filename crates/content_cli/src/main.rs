@@ -89,11 +89,11 @@ fn run(args: &[String]) -> Result<(), ()> {
                 });
                 println!("{value}");
             } else {
-                for id in &order {
-                    let pack: &ContentPack = packs
-                        .iter()
-                        .find(|pack| &pack.id == id)
-                        .expect("order only contains discovered packs");
+                let ordered = match ordered_packs(&packs, &order) {
+                    Ok(ordered) => ordered,
+                    Err((code, message)) => return fail_code("list", code, &message, false),
+                };
+                for pack in ordered {
                     println!(
                         "CONTENT_PACK id={} version={} namespace={} requires={} provides={}",
                         pack.id,
@@ -209,6 +209,28 @@ fn run(args: &[String]) -> Result<(), ()> {
     }
 }
 
+/// Resolve the display order against the discovered packs.
+///
+/// `resolve_load_order` only returns discovered IDs, but the CLI boundary does
+/// not rely on that invariant: a mismatch becomes a diagnostic instead of a
+/// panic.
+fn ordered_packs<'a>(
+    packs: &'a [ContentPack],
+    order: &[String],
+) -> Result<Vec<&'a ContentPack>, (&'static str, String)> {
+    order
+        .iter()
+        .map(|id| {
+            packs.iter().find(|pack| &pack.id == id).ok_or_else(|| {
+                (
+                    "content.order_mismatch",
+                    format!("load order lists unknown pack id {id}"),
+                )
+            })
+        })
+        .collect()
+}
+
 fn usage(message: &str) -> Result<(), ()> {
     eprintln!("CONTENT_CLI status=error code=usage message={message}");
     eprintln!("{USAGE}");
@@ -256,4 +278,37 @@ fn fail(command: &str, error: &core_city::content_loader::LoadError, json: bool)
         );
     }
     Err(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordered_packs;
+    use core_city::content_loader::ContentPack;
+    use std::path::PathBuf;
+
+    fn pack(id: &str) -> ContentPack {
+        ContentPack {
+            id: id.to_string(),
+            version: "1.0.0".to_string(),
+            namespace: id.split(':').next().unwrap_or(id).to_string(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+            path: PathBuf::from("fixture"),
+        }
+    }
+
+    #[test]
+    fn ordered_packs_maps_known_ids_and_reports_unknowns() {
+        let packs = [pack("example:core"), pack("sample:pack")];
+        let order = vec!["example:core".to_string(), "sample:pack".to_string()];
+        let ordered = ordered_packs(&packs, &order).expect("known ids map cleanly");
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].id, "example:core");
+        assert_eq!(ordered[1].id, "sample:pack");
+
+        let unknown = vec!["example:core".to_string(), "ghost:pack".to_string()];
+        let (code, message) = ordered_packs(&packs, &unknown).expect_err("unknown id");
+        assert_eq!(code, "content.order_mismatch");
+        assert!(message.contains("ghost:pack"), "{message}");
+    }
 }
