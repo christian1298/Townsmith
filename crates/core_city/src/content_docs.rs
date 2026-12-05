@@ -58,6 +58,8 @@
 //! | Recipe seconds | `1..=86_400` |
 //! | Building footprint | `1..=128` per axis |
 //! | Building stories | `1..=64` |
+//! | Localization key | Non-empty, at most 96 bytes |
+//! | Tech cost | `0..=100_000_000` |
 //!
 //! | Code | Meaning |
 //! |---|---|
