@@ -13,6 +13,10 @@ run() {
 FIRST="$(run)"
 SECOND="$(run)"
 printf '%s\n' "$FIRST"
+if ! grep -qE '^MAIN_MENU_SUMMARY status=ok checks=[0-9]+ named=1 multi=1$' <<<"$FIRST"; then
+	echo "Main-menu slot summary contract mismatch" >&2
+	exit 1
+fi
 if ! grep -qE '^MAIN_MENU_SLOTS status=ok checks=[0-9]+ slots=3 readable=1$' <<<"$FIRST"; then
 	echo "Main-menu slot picker contract mismatch" >&2
 	exit 1
