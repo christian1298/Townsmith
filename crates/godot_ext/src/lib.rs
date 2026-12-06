@@ -8568,7 +8568,10 @@ impl TownsmithCore {
     /// **Main thread only.**
     #[func]
     fn editor_door_at(&self, x: i64, y: i64, z: i64) -> VarDictionary {
-        let guard = self.editor.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let Some(state) = guard.as_ref() else {
             return placement_simple_error("editor.unavailable", "no editor volume is open");
         };
@@ -8582,10 +8585,31 @@ impl TownsmithCore {
         };
         let mut result = VarDictionary::new();
         result.set("found", true);
-        result.set("origin", Vector3i::new(spec.origin[0] as i32, spec.origin[1] as i32, spec.origin[2] as i32));
+        result.set(
+            "origin",
+            Vector3i::new(
+                spec.origin[0] as i32,
+                spec.origin[1] as i32,
+                spec.origin[2] as i32,
+            ),
+        );
         result.set("axis", if spec.axis == DoorAxis::X { "x" } else { "z" });
-        result.set("hinge", if spec.hinge == DoorHinge::Left { "left" } else { "right" });
-        result.set("state", if spec.state == DoorState::Closed { "closed" } else { "open" });
+        result.set(
+            "hinge",
+            if spec.hinge == DoorHinge::Left {
+                "left"
+            } else {
+                "right"
+            },
+        );
+        result.set(
+            "state",
+            if spec.state == DoorState::Closed {
+                "closed"
+            } else {
+                "open"
+            },
+        );
         let cells = door_cells_array(&match spec.state {
             DoorState::Closed => spec.cells(),
             DoorState::Open => spec.swing(),
@@ -8649,7 +8673,14 @@ impl TownsmithCore {
         state.mark_dirty();
         let mut result = VarDictionary::new();
         result.set("ok", true);
-        result.set("state", if spec.state == DoorState::Closed { "closed" } else { "open" });
+        result.set(
+            "state",
+            if spec.state == DoorState::Closed {
+                "closed"
+            } else {
+                "open"
+            },
+        );
         let cells = door_cells_array(&match spec.state {
             DoorState::Closed => spec.cells(),
             DoorState::Open => spec.swing(),
