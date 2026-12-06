@@ -2,7 +2,7 @@
 title: Save Schema Freeze
 project: Townsmith
 status: accepted
-updated: 2026-12-04
+updated: 2026-12-06
 tags:
   - townsmith
   - persistence
@@ -93,3 +93,8 @@ A future server schema bump requires:
 5. Update this document and the affected ADRs in the same change.
 
 See [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], and [[10 - Decisions]].
+
+
+### Write-size cap (2026-12-06)
+
+The server write path rejects a serialized document above 256 MiB with `save.too_large` before touching the primary, `.bak`, or `.tmp`; the read path still accepts up to 512 MiB for older saves. The bridge has its own 64 MiB read/write cap and reports the same code. A ten-run `AUTOSAVE_HITCH` probe records median/max save time as evidence only.
