@@ -30,6 +30,8 @@ pub enum BlueprintError {
     HashMismatch { expected: String, actual: String },
     /// A declared dependency is not available.
     MissingDependency(String),
+    /// The optional package metadata object is invalid.
+    MetadataInvalid(String),
     /// A size limit was exceeded.
     TooLarge { what: &'static str, limit: u64 },
 }
@@ -55,9 +57,38 @@ impl fmt::Display for BlueprintError {
             Self::MissingDependency(dependency) => {
                 write!(f, "blueprint requires missing dependency {dependency}")
             }
+            Self::MetadataInvalid(message) => {
+                write!(f, "invalid blueprint metadata: {message}")
+            }
             Self::TooLarge { what, limit } => {
                 write!(f, "blueprint {what} exceeds the limit of {limit}")
             }
+        }
+    }
+}
+
+impl BlueprintError {
+    /// Stable code for logs, bridge results, and tests.
+    ///
+    /// These names reuse the existing bridge package codes where one exists;
+    /// optional metadata has its own `blueprint.metadata_invalid` code.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Io(error) if error.kind() == io::ErrorKind::NotFound => "missing_blueprint",
+            Self::Io(_) => "blueprint_io_error",
+            Self::Zip(_)
+            | Self::Json(_)
+            | Self::Voxel(_)
+            | Self::Format(_)
+            | Self::MissingEntry(_)
+            | Self::DuplicateEntry(_)
+            | Self::UnknownEntry(_)
+            | Self::TooLarge { .. } => "invalid_blueprint",
+            Self::UnsupportedVersion(_) => "unsupported_blueprint_version",
+            Self::HashMismatch { .. } => "blueprint_hash_mismatch",
+            Self::MissingDependency(_) => "missing_blueprint_dependency",
+            Self::MetadataInvalid(_) => "blueprint.metadata_invalid",
         }
     }
 }

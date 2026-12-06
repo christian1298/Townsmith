@@ -42,3 +42,15 @@ pub const MAX_PACKAGE_ENTRIES: usize = 3;
 
 /// Maximum functional props in one package.
 pub const MAX_PROPS: usize = 10_000;
+
+/// Maximum characters in optional package metadata `name`.
+pub const MAX_METADATA_NAME_CHARS: usize = 64;
+
+/// Maximum characters in optional package metadata `author`.
+pub const MAX_METADATA_AUTHOR_CHARS: usize = 64;
+
+/// Maximum entries in optional package metadata `tags`.
+pub const MAX_METADATA_TAGS: usize = 8;
+
+/// Maximum characters in one optional package metadata tag.
+pub const MAX_METADATA_TAG_CHARS: usize = 24;

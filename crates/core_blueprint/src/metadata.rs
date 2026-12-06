@@ -1,12 +1,198 @@
 //! `blueprint.json` metadata.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use core_structure::StructureSpec;
 use serde::{Deserialize, Serialize};
 
+use crate::error::BlueprintError;
+use crate::limits::{
+    MAX_METADATA_AUTHOR_CHARS, MAX_METADATA_NAME_CHARS, MAX_METADATA_TAGS, MAX_METADATA_TAG_CHARS,
+};
+
 /// Current `.tsbp` metadata/package format.
 pub const FORMAT_VERSION: u16 = 1;
+
+/// Optional curated blueprint metadata for an editor/display form.
+///
+/// This object is separate from the legacy top-level `name`, `author`, and
+/// `tags` fields so a package written before the object existed stays
+/// byte-identical (the whole object is omitted when absent or empty). It is
+/// part of the canonical metadata JSON, so setting it changes the content
+/// hash.
+///
+/// When saved, values are normalized: surrounding whitespace is trimmed, tags
+/// are lowercased, empty objects are dropped, and the limits in
+/// [`crate::limits`] are enforced. A loaded value must already be canonical;
+/// non-canonical metadata is rejected with [`BlueprintError::MetadataInvalid`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageMetadata {
+    /// Human-readable display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Author display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Lowercase search tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+impl PackageMetadata {
+    /// `true` when no field carries a value.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.author.is_none() && self.tags.is_empty()
+    }
+
+    /// Set the display name.
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Set the author display name.
+    #[must_use]
+    pub fn with_author(mut self, author: impl Into<String>) -> Self {
+        self.author = Some(author.into());
+        self
+    }
+
+    /// Replace the tags.
+    #[must_use]
+    pub fn with_tags<I, S>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.tags = tags.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Trim and lowercase values in place, then enforce every metadata limit.
+    ///
+    /// Empty text fields become `None`, tags become trimmed lowercase, and an
+    /// object with no remaining values stays empty (the manifest serializer
+    /// omits it). Duplicate tags after normalization are rejected.
+    pub fn normalize(&mut self) -> Result<(), BlueprintError> {
+        self.name = normalize_text_field("name", self.name.take(), MAX_METADATA_NAME_CHARS)?;
+        self.author =
+            normalize_text_field("author", self.author.take(), MAX_METADATA_AUTHOR_CHARS)?;
+
+        if self.tags.len() > MAX_METADATA_TAGS {
+            return Err(metadata_limit_error("tags", MAX_METADATA_TAGS as u64));
+        }
+        let mut normalized = Vec::with_capacity(self.tags.len());
+        let mut seen = HashSet::with_capacity(self.tags.len());
+        for raw in std::mem::take(&mut self.tags) {
+            let tag = raw.trim().to_lowercase();
+            validate_text("tag", &tag, MAX_METADATA_TAG_CHARS)?;
+            if !seen.insert(tag.clone()) {
+                return Err(BlueprintError::MetadataInvalid(format!(
+                    "duplicate tag {tag:?}"
+                )));
+            }
+            normalized.push(tag);
+        }
+        self.tags = normalized;
+        Ok(())
+    }
+
+    /// Validate an already normalized value without changing it.
+    ///
+    /// Loading uses this so the bytes hashed by the package loader are exactly
+    /// the bytes a canonical writer produced. A non-canonical tag (uppercase,
+    /// padded, or duplicated) is rejected instead of silently rewritten.
+    pub fn validate_normalized(&self) -> Result<(), BlueprintError> {
+        if let Some(name) = &self.name {
+            validate_normalized_text("name", name, MAX_METADATA_NAME_CHARS)?;
+        }
+        if let Some(author) = &self.author {
+            validate_normalized_text("author", author, MAX_METADATA_AUTHOR_CHARS)?;
+        }
+        if self.tags.len() > MAX_METADATA_TAGS {
+            return Err(metadata_limit_error("tags", MAX_METADATA_TAGS as u64));
+        }
+        let mut seen = HashSet::with_capacity(self.tags.len());
+        for tag in &self.tags {
+            validate_text("tag", tag, MAX_METADATA_TAG_CHARS)?;
+            if tag.trim() != tag.as_str() {
+                return Err(BlueprintError::MetadataInvalid(format!(
+                    "tag {tag:?} must be trimmed"
+                )));
+            }
+            if tag.to_lowercase() != *tag {
+                return Err(BlueprintError::MetadataInvalid(format!(
+                    "tag {tag:?} must be lowercase"
+                )));
+            }
+            if !seen.insert(tag) {
+                return Err(BlueprintError::MetadataInvalid(format!(
+                    "duplicate tag {tag:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Serde predicate: omit `metadata` when absent or empty.
+pub(crate) fn is_empty_metadata(metadata: &Option<PackageMetadata>) -> bool {
+    metadata.as_ref().is_none_or(PackageMetadata::is_empty)
+}
+
+fn normalize_text_field(
+    field: &str,
+    value: Option<String>,
+    limit: usize,
+) -> Result<Option<String>, BlueprintError> {
+    value
+        .map(|value| {
+            let value = value.trim().to_string();
+            if value.is_empty() {
+                Ok(None)
+            } else {
+                validate_text(field, &value, limit)?;
+                Ok(Some(value))
+            }
+        })
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn validate_normalized_text(field: &str, value: &str, limit: usize) -> Result<(), BlueprintError> {
+    validate_text(field, value, limit)?;
+    if value.trim() != value {
+        return Err(BlueprintError::MetadataInvalid(format!(
+            "{field} must be trimmed"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_text(field: &str, value: &str, limit: usize) -> Result<(), BlueprintError> {
+    let chars = value.chars().count();
+    if chars == 0 {
+        return Err(BlueprintError::MetadataInvalid(format!(
+            "{field} must not be empty"
+        )));
+    }
+    if chars > limit {
+        return Err(metadata_limit_error(field, limit as u64));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(BlueprintError::MetadataInvalid(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn metadata_limit_error(field: &str, limit: u64) -> BlueprintError {
+    BlueprintError::MetadataInvalid(format!("{field} exceeds the limit of {limit}"))
+}
 
 /// One detected room in a blueprint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,6 +324,13 @@ pub struct BlueprintMetadata {
     pub structure: Option<StructureSpec>,
     /// Content dependencies.
     pub dependencies: Dependencies,
+    /// Optional curated metadata for an editor/display form.
+    ///
+    /// Omitted from the canonical JSON when absent or empty, so packages
+    /// written before this field existed keep their bytes and content hash.
+    /// When present it is inside the hashed manifest JSON.
+    #[serde(default, skip_serializing_if = "is_empty_metadata")]
+    pub metadata: Option<PackageMetadata>,
     /// Canonical content hash, `blake3:<hex>`.
     #[serde(default)]
     pub content_hash: String,
@@ -161,7 +354,140 @@ impl BlueprintMetadata {
             stats: BlueprintStats::default(),
             structure: None,
             dependencies: Dependencies::default(),
+            metadata: None,
             content_hash: String::new(),
         }
+    }
+
+    /// Optional curated metadata, when the package carries it.
+    #[must_use]
+    pub fn package_metadata(&self) -> Option<&PackageMetadata> {
+        self.metadata.as_ref()
+    }
+
+    /// Replace the optional curated metadata.
+    pub fn set_package_metadata(&mut self, metadata: Option<PackageMetadata>) {
+        self.metadata = metadata;
+    }
+
+    /// Normalize the optional metadata for a canonical write.
+    ///
+    /// An empty object is stored as `None` so it is omitted from the JSON.
+    pub(crate) fn normalize_package_metadata(&mut self) -> Result<(), BlueprintError> {
+        if let Some(metadata) = self.metadata.as_mut() {
+            metadata.normalize()?;
+            if metadata.is_empty() {
+                self.metadata = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate optional metadata that is already in canonical form.
+    pub(crate) fn validate_package_metadata(&self) -> Result<(), BlueprintError> {
+        if let Some(metadata) = self.metadata.as_ref() {
+            metadata.validate_normalized()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_metadata_serializes_empty_and_roundtrips() {
+        let metadata = PackageMetadata::default();
+        assert!(metadata.is_empty());
+        let json = serde_json::to_string(&metadata).expect("serialize");
+        assert_eq!(json, "{}");
+        let parsed: PackageMetadata = serde_json::from_str(&json).expect("parse");
+        assert_eq!(parsed, metadata);
+    }
+
+    #[test]
+    fn normalize_trims_and_lowercases_tags() {
+        let mut metadata = PackageMetadata::default()
+            .with_name("  Timber Hall  ")
+            .with_author(" Ada ")
+            .with_tags([" Wood ", "Stone"]);
+        metadata.normalize().expect("normalize");
+        assert_eq!(metadata.name.as_deref(), Some("Timber Hall"));
+        assert_eq!(metadata.author.as_deref(), Some("Ada"));
+        assert_eq!(metadata.tags, vec!["wood", "stone"]);
+        metadata.validate_normalized().expect("canonical");
+    }
+
+    #[test]
+    fn blank_fields_are_dropped() {
+        let mut metadata = PackageMetadata::default()
+            .with_name("   ")
+            .with_author("")
+            .with_tags(Vec::<String>::new());
+        metadata.normalize().expect("normalize");
+        assert!(metadata.is_empty());
+    }
+
+    #[test]
+    fn duplicate_tags_are_rejected_after_normalization() {
+        let mut metadata = PackageMetadata::default().with_tags(["Wood", " wood "]);
+        let error = metadata.normalize().expect_err("duplicate");
+        assert_eq!(error.code(), "blueprint.metadata_invalid");
+    }
+
+    #[test]
+    fn overlong_name_is_rejected() {
+        let mut metadata = PackageMetadata::default().with_name("a".repeat(65));
+        let error = metadata.normalize().expect_err("too long");
+        assert_eq!(error.code(), "blueprint.metadata_invalid");
+    }
+
+    #[test]
+    fn too_many_tags_are_rejected() {
+        let tags: Vec<String> = (0..9).map(|index| format!("tag{index}")).collect();
+        let mut metadata = PackageMetadata::default().with_tags(tags);
+        let error = metadata.normalize().expect_err("too many");
+        assert_eq!(error.code(), "blueprint.metadata_invalid");
+    }
+
+    #[test]
+    fn overlong_tag_is_rejected() {
+        let mut metadata = PackageMetadata::default().with_tags(["a".repeat(25)]);
+        let error = metadata.normalize().expect_err("too long tag");
+        assert_eq!(error.code(), "blueprint.metadata_invalid");
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        let mut metadata = PackageMetadata::default().with_name("bad\nname");
+        let error = metadata.normalize().expect_err("control");
+        assert_eq!(error.code(), "blueprint.metadata_invalid");
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let result = serde_json::from_str::<PackageMetadata>(r#"{"name":"x","bogus":1}"#);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn noncanonical_loaded_metadata_is_rejected() {
+        let parsed: PackageMetadata = serde_json::from_str(r#"{"tags":["Wood"]}"#).expect("parse");
+        let error = parsed.validate_normalized().expect_err("not canonical");
+        assert_eq!(error.code(), "blueprint.metadata_invalid");
+    }
+
+    #[test]
+    fn full_metadata_roundtrips() {
+        let metadata = PackageMetadata::default()
+            .with_name("Timber Hall")
+            .with_author("Ada")
+            .with_tags(["wood", "timber"]);
+        let json = serde_json::to_string(&metadata).expect("serialize");
+        let parsed: PackageMetadata = serde_json::from_str(&json).expect("parse");
+        assert_eq!(parsed, metadata);
+        assert!(json.contains("\"name\":\"Timber Hall\""));
+        assert!(json.contains("\"tags\":[\"wood\",\"timber\"]"));
     }
 }
