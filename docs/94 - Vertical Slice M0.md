@@ -336,6 +336,7 @@ The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 c
 - `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
 
 EAD
+EAD
 ## 31. Door model foundation (2026-12-06)
 
 `core_voxel::door` now describes a 1×2×1 door as data, independent of the editor and the save format. It is the foundation for a future door entity, not a wired feature.
@@ -359,3 +360,14 @@ Saving now reports itself:
 - The indicator lives bottom-right, mouse-ignored and non-focus, with EN/DE keys under `base.ui.save.*`.
 
 `--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `smoke_m0.sh` now runs thirteen smokes.
+
+## 33. Voxel surface detail (2026-12-06)
+
+The blueprint editor volume now uses `godot/voxel_surface.gdshader` instead of a flat StandardMaterial3D:
+
+- `COLOR` vertex colour remains the material albedo, so timber/stone/roof/glass/door stay distinct.
+- Three triplanar procedural taps add grain and mortar seams from world position and normal; no textures, no UVs, no loops.
+- Uniforms: `tint` (neutral by default, reserved for selection), `detail_scale`, `grain_strength`, `mortar_strength`.
+- `world_placement` was deliberately not switched: its pins assert a `StandardMaterial3D` override and `vertex_color_use_as_albedo`, so moving it needs a separate pin review.
+
+`EDITOR_SURFACE status=ok checks=8 shader=ok` checks the shader loads, the volume material is a `ShaderMaterial`, five palette materials are distinct, and the mesh surface is readable. This is procedural detail, not authored textures; a real texture atlas is still a later rendering slice.

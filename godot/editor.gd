@@ -14,12 +14,17 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --blueprint-smoke
 ##   godot --headless --path godot res://editor.tscn -- --locale-smoke
 ##   godot --headless --path godot res://editor.tscn -- --a11y-smoke
+##   godot --headless --path godot res://editor.tscn -- --surface-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
 
 const EditorCamera = preload("res://editor_camera.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
+## Procedural world-space detail for the voxel volume (docs/94 §31). One
+## shader is shared by every chunk; each chunk gets its own material so a
+## future hover/selection tint stays scoped to one chunk.
+const VoxelSurfaceShader = preload("res://voxel_surface.gdshader")
 
 const VOXEL_SIZE_M := 0.1
 const VOLUME_CHUNKS := Vector3i(5, 3, 5)
@@ -237,6 +242,9 @@ func _ready() -> void:
 	_build_shell()
 	if _is_chunk_mesh_smoke():
 		_run_chunk_mesh_smoke()
+		return
+	if _is_surface_smoke():
+		_run_surface_smoke()
 		return
 	_build_ui()
 	_refresh_prop_nodes()
@@ -1306,15 +1314,14 @@ func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 	parent.add_child(label)
 	return label
 
-## The volume mesh carries one vertex colour per material; the override must
-## read those colours instead of tinting the whole volume with one albedo.
-func _vertex_color_material() -> StandardMaterial3D:
-	var material := StandardMaterial3D.new()
-	material.albedo_color = Color.WHITE
-	material.vertex_color_use_as_albedo = true
-	material.roughness = 1.0
-	material.metallic = 0.0
-	material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+## The volume mesh carries one vertex colour per material. The surface shader
+## reads `COLOR` as albedo and adds world-space procedural grain/mortar on top,
+## so timber, stone, roof, glass, and door stay distinct without a texture
+## atlas. `tint` stays neutral here; a future hover/selection highlight can set
+## it per chunk without rebuilding colours.
+func _vertex_color_material() -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = VoxelSurfaceShader
 	return material
 
 
@@ -2518,6 +2525,70 @@ func _run_chunk_mesh_smoke() -> void:
 		get_tree().quit(0)
 	else:
 		print("EDITOR_CHUNK_MESH status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+func _is_surface_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--surface-smoke")
+
+## Headless contract check for the procedural voxel surface (docs/94 §31).
+##
+## Places one voxel of each palette material, remeshes their chunk, and asserts
+## the chunk override is a `ShaderMaterial` with a loaded shader. Also reads the
+## mesh's vertex colours back and requires five distinct palette colours, so a
+## future shader change cannot quietly collapse materials into one tone.
+func _run_surface_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	var shader_status := "missing"
+	checks += 1
+	if _volume_root == null:
+		status = "no_root"
+	var placed := true
+	for id in range(1, MATERIALS.size() + 1):
+		if not _core.editor_set_voxel(id - 1, 1, 0, id):
+			placed = false
+	checks += 1
+	if not placed:
+		status = "set_failed"
+	_assign_chunk_mesh(Vector3i(0, 0, 0))
+	var node: MeshInstance3D = _chunk_meshes.get(Vector3i(0, 0, 0))
+	checks += 1
+	if node == null:
+		status = "no_chunk_node"
+	checks += 1
+	if status == "ok" and not (node.material_override is ShaderMaterial):
+		status = "not_shader_material"
+	var surface: ShaderMaterial = null
+	if node != null:
+		surface = node.material_override as ShaderMaterial
+	checks += 1
+	if status == "ok" and (surface == null or surface.shader == null):
+		status = "no_shader"
+	checks += 1
+	if status == "ok":
+		var shader: Shader = surface.shader
+		if shader.get_code().is_empty() or not shader.get_rid().is_valid():
+			status = "shader_not_loaded"
+		else:
+			shader_status = "ok"
+	checks += 1
+	var colors := PackedColorArray()
+	if status == "ok" and node.mesh != null and node.mesh.get_surface_count() > 0:
+		var arrays: Array = node.mesh.surface_get_arrays(0)
+		colors = arrays[Mesh.ARRAY_COLOR]
+	checks += 1
+	if status == "ok":
+		var distinct := {}
+		for color in colors:
+			distinct["%.4f_%.4f_%.4f" % [color.r, color.g, color.b]] = true
+		if distinct.size() != MATERIALS.size():
+			status = "palette_colours"
+	if status == "ok":
+		print("EDITOR_SURFACE status=ok checks=%d shader=ok" % checks)
+		get_tree().quit(0)
+	else:
+		print("EDITOR_SURFACE status=error checks=%d problem=%s shader=%s" % [
+			checks, status, shader_status])
 		get_tree().quit(1)
 
 func _is_editor_smoke() -> bool:
