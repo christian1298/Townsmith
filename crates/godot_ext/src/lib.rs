@@ -66,7 +66,9 @@ use core_structure::{StructuralSystem, StructureSpec};
 use core_voxel::coords::{MaterialId, AIR, CHUNK_SIZE, VOXEL_SIZE_M};
 use core_voxel::demo;
 use core_voxel::mesh::{greedy_mesh, MeshBuffers};
-use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume, MAX_CHUNKS, MAX_CHUNKS_PER_AXIS};
+use core_voxel::volume::{
+    ChunkPos, VolumeConfig, VolumePos, VoxelVolume, MAX_CHUNKS, MAX_CHUNKS_PER_AXIS,
+};
 use core_world::{
     terrain_mesh_lod_with_sampler_and_skirt, DeltaStore, TerrainMesh, TerrainPos, WorldChunkCoord,
     WorldGenerator, DEFAULT_SKIRT_DEPTH_M, MAX_HEIGHT_M, WORLD_CHUNK_CELLS, WORLD_CHUNK_METERS,
@@ -8636,6 +8638,44 @@ impl TownsmithCore {
         state.last_mesh_vertices = buffers.vertices.len();
         state.last_mesh_indices = buffers.indices.len();
         state.mesh_ms = elapsed_ms;
+        mesh
+    }
+
+    /// Mesh one editor chunk, for the editor's partial-remesh path.
+    ///
+    /// Out-of-range or negative chunk coordinates return an empty mesh; the
+    /// caller decides whether to hide the node. Positions are volume-relative,
+    /// so the chunk nodes share the volume root transform.
+    #[func]
+    fn build_editor_chunk_mesh(&self, chunk_x: i64, chunk_y: i64, chunk_z: i64) -> Gd<ArrayMesh> {
+        let mut guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return ArrayMesh::new_gd();
+        };
+        let (Ok(x), Ok(y), Ok(z)) = (
+            u32::try_from(chunk_x),
+            u32::try_from(chunk_y),
+            u32::try_from(chunk_z),
+        ) else {
+            return ArrayMesh::new_gd();
+        };
+        let started = Instant::now();
+        let buffers = state.volume.mesh_chunk(ChunkPos::new(x, y, z));
+        let mesh = match voxel_mesh_to_godot(&buffers) {
+            Ok(mesh) => mesh,
+            Err(message) => {
+                eprintln!("Townsmith: {message}");
+                return ArrayMesh::new_gd();
+            }
+        };
+        state.mesh_builds = state.mesh_builds.saturating_add(1);
+        state.last_mesh_quads = buffers.quad_count();
+        state.last_mesh_vertices = buffers.vertices.len();
+        state.last_mesh_indices = buffers.indices.len();
+        state.mesh_ms = started.elapsed().as_secs_f64() * 1000.0;
         mesh
     }
 
