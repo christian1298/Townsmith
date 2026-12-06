@@ -160,12 +160,20 @@ pub const SAVE_TEMP_SUFFIX: &str = ".tmp";
 /// buffered or parsed.
 pub const MAX_SAVE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Maximum serialized size the server will write.
+///
+/// Reads accept up to [`MAX_SAVE_BYTES`] so a pre-existing larger document
+/// still loads; new writes fail closed before touching the primary or backup.
+pub const MAX_SAVE_WRITE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Stable save error codes. These are API contracts; do not rename them.
 pub mod codes {
     /// A filesystem operation failed.
     pub const IO: &str = "save.io";
     /// The document is not UTF-8 or not valid JSON/schema.
     pub const INVALID_JSON: &str = "save.invalid_json";
+    /// The serialized document exceeds the write cap.
+    pub const TOO_LARGE: &str = "save.too_large";
     /// The save format version is not supported.
     pub const UNSUPPORTED_VERSION: &str = "save.unsupported_version";
     /// The economy or road store seed does not match the world seed.
@@ -511,6 +519,13 @@ pub enum SaveError {
     InvalidPlayers(PlayerError),
     /// The settlement store failed validation.
     InvalidSettlements(SettlementError),
+    /// The serialized document exceeds the write cap.
+    TooLarge {
+        /// Serialized byte length.
+        bytes: u64,
+        /// Configured write cap.
+        limit: u64,
+    },
     /// Neither the primary nor the backup exists.
     NotFound(PathBuf),
     /// The primary and its backup are both unusable.
@@ -545,6 +560,7 @@ impl SaveError {
             Self::InvalidConstruction(_) => codes::INVALID_CONSTRUCTION,
             Self::InvalidPlayers(_) => codes::INVALID_PLAYERS,
             Self::InvalidSettlements(_) => codes::INVALID_SETTLEMENTS,
+            Self::TooLarge { .. } => codes::TOO_LARGE,
             Self::NotFound(_) => codes::NOT_FOUND,
             Self::Corrupt { .. } => codes::CORRUPT,
         }
@@ -591,6 +607,9 @@ impl std::fmt::Display for SaveError {
             Self::InvalidPlayers(error) => write!(formatter, "invalid saved players: {error}"),
             Self::InvalidSettlements(error) => {
                 write!(formatter, "invalid saved settlements: {error}")
+            }
+            Self::TooLarge { bytes, limit } => {
+                write!(formatter, "save is {bytes} bytes, above the {limit}-byte write cap")
             }
             Self::NotFound(path) => {
                 write!(formatter, "no save or backup at {}", path.display())
@@ -710,9 +729,23 @@ impl ServerWorld {
     /// The new document is written to `<path>.tmp`, synced, and renamed. A
     /// corrupt existing primary is not copied over a good backup.
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<SaveReport, SaveError> {
+        self.save_to_with_limit(path, MAX_SAVE_WRITE_BYTES)
+    }
+
+    fn save_to_with_limit(
+        &self,
+        path: impl AsRef<Path>,
+        limit: u64,
+    ) -> Result<SaveReport, SaveError> {
         let path = path.as_ref();
         let json = self.to_save_json_pretty()?;
         let bytes = json.as_bytes();
+        if bytes.len() as u64 > limit {
+            return Err(SaveError::TooLarge {
+                bytes: bytes.len() as u64,
+                limit,
+            });
+        }
 
         let mut backup_rotated = false;
         // One open handle is both the regular-file check and the read: a
@@ -1349,6 +1382,25 @@ mod tests {
             ServerWorld::load_from(&path).expect("primary").world.tick,
             2
         );
+    }
+
+    #[test]
+    fn write_cap_fails_before_touching_primary_or_backup() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        let world = played_world();
+        world.save_to(&path).expect("save");
+        let primary = fs::read(&path).expect("primary");
+        let backup = backup_path(&path);
+        assert!(!backup.exists());
+
+        let error = world.save_to_with_limit(&path, 8).expect_err("cap");
+        assert_eq!(error.code(), codes::TOO_LARGE);
+        assert_eq!(fs::read(&path).expect("primary after"), primary);
+        assert!(!backup.exists());
+        assert!(!dir.join("world.json.tmp").exists());
+
+        world.save_to(&path).expect("normal save still works");
     }
 
     #[test]
