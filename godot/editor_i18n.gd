@@ -73,6 +73,12 @@ const TABLES := {
 		"base.editor.status.saved": "Saved {0}  hash={1}",
 		"base.editor.status.load_failed": "Load failed: {0}",
 		"base.editor.status.loaded": "Loaded {0}  hash={1}",
+		"base.editor.status.grid_on": "Build grid on: 1 m lines, 8 m majors, ruler 0-160 m  (G hides)",
+		"base.editor.status.grid_off": "Build grid off",
+
+		# Build grid and dimension ruler.
+		"base.editor.grid.readout": "x {0}  y {1}  z {2}  ·  {3} m",
+		"base.editor.grid.readout_none": "no cell in reach",
 
 		# Selection.
 		"base.editor.status.selection_on": "Selection mode: right click corner A, then B  (V exits)",
@@ -277,6 +283,12 @@ const TABLES := {
 		"base.editor.status.saved": "Gespeichert: {0}  Hash={1}",
 		"base.editor.status.load_failed": "Laden fehlgeschlagen: {0}",
 		"base.editor.status.loaded": "Geladen: {0}  Hash={1}",
+		"base.editor.status.grid_on": "Bauraster an: 1-m-Linien, 8-m-Hauptlinien, Lineal 0-160 m  (G blendet aus)",
+		"base.editor.status.grid_off": "Bauraster aus",
+
+		# Bauraster und Maßlineal.
+		"base.editor.grid.readout": "x {0}  y {1}  z {2}  ·  {3} m",
+		"base.editor.grid.readout_none": "keine Zelle in Reichweite",
 
 		# Auswahl.
 		"base.editor.status.selection_on": "Auswahlmodus: Rechtsklick Ecke A, dann B  (V beendet)",

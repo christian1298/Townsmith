@@ -17,6 +17,7 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --surface-smoke
 ##   godot --headless --path godot res://editor.tscn -- --editor-help-smoke
 ##   godot --headless --path godot res://editor.tscn -- --selection-smoke
+##   godot --headless --path godot res://editor.tscn -- --grid-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
@@ -25,6 +26,7 @@ extends Node3D
 const EditorCamera = preload("res://editor_camera.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
 const EditorHelpScene = preload("res://editor_help.tscn")
+const EditorGrid = preload("res://editor_grid.gd")
 ## Procedural world-space detail for the voxel volume (docs/94 §31). One
 ## shader is shared by every chunk; each chunk gets its own material so a
 ## future hover/selection tint stays scoped to one chunk.
@@ -106,6 +108,13 @@ const LINE_CAP := 128
 ## A box is at most 32 cells per axis, matching one chunk and `SELECTION_CAP`.
 const BOX_CAP := 32
 const SHAPE_GHOST_COLOR := Color(0.35, 0.9, 1.0)
+
+## Build grid (`G`). The sheet is visual only: a sibling of the volume root,
+## never part of the voxel mesh, selection box, or room overlay, and it never
+## calls the bridge so it cannot add an undo batch. The height readout is
+## re-aimed at most ten times a second and only redraws when the aimed cell
+## changes, so the grid costs nothing per frame.
+const GRID_READOUT_MS := 100
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). Failures are assertive so a rejection interrupts;
@@ -249,6 +258,15 @@ var _help
 ## it instead of forcing capture on a player who had released the pointer.
 var _help_restore_capture := false
 
+## Build grid and dimension ruler (`G`). Hidden until the player asks for it;
+## the geometry and ruler labels are built on first show.
+var _grid
+var _grid_on := false
+## Crosshair cell readout: the last aimed cell and its redraw deadline.
+var _cell_readout: Label
+var _readout_cell := Vector3i(-1, -1, -1)
+var _readout_due_msec := 0
+
 func _ready() -> void:
 	_i18n = EditorI18n.new()
 	if _is_locale_smoke():
@@ -318,6 +336,13 @@ func _ready() -> void:
 		call_deferred("_run_help_smoke")
 		return
 
+	if _is_grid_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		_run_grid_smoke()
+		return
+
 	_build_shell()
 	if _is_selection_smoke():
 		_run_selection_smoke()
@@ -346,6 +371,11 @@ func _process(_delta: float) -> void:
 	# never touches the volume or the remesh state.
 	if _shape_has_a:
 		_update_shape_ghost()
+	# The grid readout re-aims at most ten times a second and only rewrites the
+	# label when the aimed cell changed.
+	if _grid_on and Time.get_ticks_msec() >= _readout_due_msec:
+		_readout_due_msec = Time.get_ticks_msec() + GRID_READOUT_MS
+		_refresh_cell_readout()
 	if not _remesh_pending:
 		return
 	if Time.get_ticks_msec() < _remesh_due_msec:
@@ -546,6 +576,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if key == KEY_R:
 			_toggle_room_overlay()
+			return
+		# G is a free key in the editor (the camera uses WASD, Space, Ctrl,
+		# Shift; the help overlay owns ?/F12). It toggles the build grid.
+		if key == KEY_G and not event.ctrl_pressed and not event.alt_pressed:
+			_toggle_grid()
 			return
 		if key == KEY_H:
 			_cycle_structure()
@@ -2010,6 +2045,13 @@ func _build_shell() -> void:
 	_volume_root.position = _volume_origin
 	add_child(_volume_root)
 
+	# The drafting sheet is a sibling of the volume root, so a chunk rebuild,
+	# room overlay, or selection box can never swallow it. It is hidden and
+	# unbuilt until the first `G`.
+	_grid = EditorGrid.new()
+	_grid.configure(_volume_origin, _volume_bounds)
+	add_child(_grid)
+
 	_prop_root = Node3D.new()
 	_prop_root.name = "EditorProps"
 	add_child(_prop_root)
@@ -2045,6 +2087,16 @@ func _build_ui() -> void:
 	_add_bar(crosshair, Vector2(-2.0, -10.0), Vector2(4.0, 20.0), Color(0.0, 0.0, 0.0, 0.5))
 	_add_bar(crosshair, Vector2(-9.0, -1.0), Vector2(18.0, 2.0), Color(1.0, 1.0, 1.0, 0.9))
 	_add_bar(crosshair, Vector2(-1.0, -9.0), Vector2(2.0, 18.0), Color(1.0, 1.0, 1.0, 0.9))
+
+	# Height readout just below the crosshair, shown with the grid (`G`).
+	_cell_readout = _add_label(ui, Control.PRESET_CENTER)
+	_cell_readout.offset_left = -190.0
+	_cell_readout.offset_right = 190.0
+	_cell_readout.offset_top = 16.0
+	_cell_readout.offset_bottom = 64.0
+	_cell_readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_cell_readout.add_theme_font_size_override("font_size", 13)
+	_cell_readout.visible = false
 
 	_palette_label = _add_label(ui, Control.PRESET_TOP_LEFT)
 	_palette_label.offset_left = 16.0
@@ -2390,6 +2442,9 @@ func _refresh_accessibility() -> void:
 	if _help_label != null:
 		_help_label.accessibility_name = "Controls"
 		_help_label.accessibility_description = _bounded(_help_label.text)
+	if _cell_readout != null:
+		_cell_readout.accessibility_name = "Crosshair cell"
+		_cell_readout.accessibility_description = _bounded(_cell_readout.text)
 	if _blueprint_name != null:
 		_blueprint_name.accessibility_name = "Blueprint name"
 		_blueprint_name.accessibility_description = _field_description(
@@ -2476,6 +2531,8 @@ func _apply_locale(update_status: bool = true) -> void:
 			_i18n.t("base.editor.blueprint.filter", [BLUEPRINT_EXT])])
 	_update_palette_label()
 	_refresh_stats_label()
+	if _grid_on:
+		_refresh_cell_readout(true)
 	if _room_overlay_on:
 		_rebuild_room_overlay()
 	elif _room_panel != null and _room_panel.visible:
@@ -2522,6 +2579,52 @@ func _cell_in_bounds(cell: Vector3i) -> bool:
 
 func _event_key(event: InputEventKey) -> int:
 	return event.physical_keycode if event.physical_keycode != KEY_NONE else event.keycode
+
+# --- Build grid and dimension ruler ----------------------------------------
+#
+# `G` toggles a 160 x 160 m drafting sheet and the ruler. Everything here is
+# visual: the grid node is a sibling of the volume root, no bridge call is
+# made, and `_history`/`_redo` are never touched. The analytic voxel raycast
+# ignores 3D nodes, so an open grid cannot block a place or remove.
+
+func _toggle_grid() -> void:
+	_set_grid(not _grid_on)
+
+
+func _set_grid(on: bool) -> void:
+	if _grid == null:
+		return
+	_grid_on = on
+	_grid.set_grid_visible(on)
+	if _cell_readout != null:
+		_cell_readout.visible = on
+	if on:
+		_refresh_cell_readout(true)
+		_status("base.editor.status.grid_on")
+	else:
+		_readout_cell = Vector3i(-1, -1, -1)
+		_status("base.editor.status.grid_off")
+
+## Aimed cell under the crosshair, in the same 0-based `(x, y, z)` the status
+## line prints for placements. `force` redraws even when the cell is unchanged
+## (locale switch, first show). The label text is only rebuilt on a change.
+func _refresh_cell_readout(force: bool = false) -> void:
+	if _cell_readout == null or _camera == null:
+		return
+	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
+	var cell := Vector3i(-1, -1, -1)
+	if bool(hit.get("hit", false)):
+		cell = hit["cell"]
+	if not force and cell == _readout_cell:
+		return
+	_readout_cell = cell
+	if cell.x < 0:
+		_cell_readout.text = _i18n.t("base.editor.grid.readout_none")
+	else:
+		_cell_readout.text = _i18n.t("base.editor.grid.readout", [
+			cell.x, cell.y, cell.z, _num(float(cell.y) * _voxel_size_m)])
+	_refresh_accessibility()
+
 
 func _open_save_dialog() -> void:
 	if _save_dialog == null:
@@ -3814,6 +3917,118 @@ func _run_surface_smoke() -> void:
 		print("EDITOR_SURFACE status=error checks=%d problem=%s shader=%s" % [
 			checks, status, shader_status])
 		get_tree().quit(1)
+
+## Headless contract for the build grid (`G`) and its dimension ruler.
+##
+## Covers: hidden and unbuilt by default; one line-primitive `ImmediateMesh`
+## on first show; 42 ruler labels (the cap); the sheet is a sibling of the
+## volume root, room overlay, and selection box; toggling and re-aiming add no
+## undo/redo entry; the analytic voxel raycast is identical on and off; the
+## crosshair readout matches a known aimed cell; hiding hides both.
+func _run_grid_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	if _grid == null:
+		print("EDITOR_GRID status=no_grid checks=0 visible=0 lines=0 labels=0")
+		get_tree().quit(1)
+		return
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+
+	# Deterministic aim: one voxel under a straight-down camera at the same
+	# local point the editor smoke uses.
+	_core.editor_set_voxel(SMOKE_RAY_CELL.x, SMOKE_RAY_CELL.y, SMOKE_RAY_CELL.z, 1)
+	_camera.global_position = _volume_origin + SMOKE_RAY_LOCAL
+	_camera.rotation = Vector3(-PI * 0.5, 0.0, 0.0)
+	_camera.sync_look_from_rotation()
+	var forward: Vector3 = -_camera.global_transform.basis.z
+	var hit_before := _raycast(_camera.global_position, forward)
+
+	checks += 1
+	if _grid.is_grid_visible():
+		status = "default_visible"
+	checks += 1
+	if _grid.line_count() != 0 or _grid.label_count() != 0:
+		status = "built_early"
+
+	# G on: one line mesh, 42 ruler labels, still no volume or history change.
+	_set_grid(true)
+	checks += 1
+	if not _grid.is_grid_visible() or not _cell_readout.visible:
+		status = "show"
+	checks += 1
+	if _grid.mesh_surface_count() != 1 or not _grid.uses_line_primitives() \
+			or _grid.line_count() < 160:
+		status = "lines"
+	checks += 1
+	if _grid.label_count() != 42:
+		status = "labels"
+	checks += 1
+	if _grid.get_parent() != self or _grid.is_ancestor_of(_volume_root) \
+			or _volume_root.is_ancestor_of(_grid) \
+			or _volume_root.get_child_count() != 0:
+		status = "parent"
+	checks += 1
+	if not _history.is_empty() or not _redo.is_empty():
+		status = "history"
+
+	# The grid is a 3D node; the voxel raycast is analytic and must not move.
+	checks += 1
+	var hit_after := _raycast(_camera.global_position, forward)
+	if not bool(hit_after.get("hit", false)) \
+			or hit_after.get("cell") != hit_before.get("cell") \
+			or hit_after.get("place") != hit_before.get("place"):
+		status = "raycast"
+
+	# The readout names the aimed cell with the status line's 0-based
+	# `(x, y, z)` and the cell's base height in metres.
+	_refresh_cell_readout(true)
+	checks += 1
+	if _readout_cell != SMOKE_RAY_CELL:
+		status = "readout_cell"
+	checks += 1
+	var expected: String = _i18n.t("base.editor.grid.readout", [
+		SMOKE_RAY_CELL.x, SMOKE_RAY_CELL.y, SMOKE_RAY_CELL.z,
+		_num(float(SMOKE_RAY_CELL.y) * _voxel_size_m)])
+	if _cell_readout.text != expected:
+		status = "readout_text"
+
+	# Re-aiming and toggling reuse the same built geometry; nothing rebuilds.
+	var mesh_ref = _grid.grid_mesh()
+	_refresh_cell_readout(true)
+	_set_grid(false)
+	_set_grid(true)
+	checks += 1
+	if _grid.grid_mesh() != mesh_ref or _grid.label_count() != 42:
+		status = "rebuild"
+	checks += 1
+	if not _history.is_empty() or not _redo.is_empty():
+		status = "history_toggle"
+
+	# G off hides the sheet and the readout and leaves aiming alone.
+	_set_grid(false)
+	checks += 1
+	if _grid.is_grid_visible() or _cell_readout.visible:
+		status = "hide"
+	checks += 1
+	var hit_hidden := _raycast(_camera.global_position, forward)
+	if hit_hidden.get("cell") != hit_before.get("cell"):
+		status = "raycast_hidden"
+
+	# Leave the sheet on so the marker reports the shown state.
+	_set_grid(true)
+	checks += 1
+	if not _grid.is_grid_visible():
+		status = "reshow"
+
+	print("EDITOR_GRID status=%s checks=%d visible=%d lines=%d labels=%d" % [
+		status, checks, 1 if _grid.is_grid_visible() else 0,
+		_grid.line_count(), _grid.label_count()])
+	get_tree().quit(0 if status == "ok" else 1)
+
+func _is_grid_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--grid-smoke")
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")
