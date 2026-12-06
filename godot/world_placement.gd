@@ -567,6 +567,8 @@ func _ready() -> void:
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
 	if user_args.has("--autosave-ui-smoke"):
 		_run_autosave_ui_smoke()
+	if user_args.has("--autosave-hitch-smoke"):
+		_run_autosave_hitch_smoke()
 		return
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
@@ -1001,6 +1003,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_slots_smoke")
 	elif args.has("--autosave-ui-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_autosave_ui_smoke")
+	elif args.has("--autosave-hitch-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_autosave_hitch_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -6594,6 +6598,33 @@ func _tick_save_indicator(delta: float) -> void:
 	_save_indicator_remaining -= delta
 	if _save_indicator_remaining <= 0.0:
 		_save_status_label.visible = false
+
+
+func _run_autosave_hitch_smoke() -> void:
+	i18n.set_locale("en")
+	if not _ensure_blueprint():
+		print("AUTOSAVE_HITCH status=error reason=blueprint")
+		get_tree().quit(1)
+		return
+	var placed: Dictionary = core.world_place_blueprint(SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	if not bool(placed.get("ok", false)):
+		print("AUTOSAVE_HITCH status=error reason=place")
+		get_tree().quit(1)
+		return
+	var times := PackedFloat64Array()
+	for _run in range(10):
+		var started := Time.get_ticks_usec()
+		var ok := _save_world(false)
+		var elapsed := float(Time.get_ticks_usec() - started) / 1000.0
+		if not ok:
+			print("AUTOSAVE_HITCH status=error reason=save")
+			get_tree().quit(1)
+			return
+		times.append(elapsed)
+	times.sort()
+	var median := (times[4] + times[5]) / 2.0
+	print("AUTOSAVE_HITCH status=ok runs=%d median_ms=%.2f max_ms=%.2f" % [times.size(), median, times[times.size() - 1]])
+	get_tree().quit(0)
 
 
 func _run_autosave_ui_smoke() -> void:

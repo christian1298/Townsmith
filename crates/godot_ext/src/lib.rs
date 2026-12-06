@@ -7345,7 +7345,7 @@ impl TownsmithCore {
         let json = content_stamp.json;
         if json.len() > MAX_WORLD_SAVE_BYTES as usize {
             return placement_simple_error(
-                "save_too_large",
+                "save.too_large",
                 format!(
                     "world save is {} bytes; the limit is {MAX_WORLD_SAVE_BYTES}",
                     json.len()

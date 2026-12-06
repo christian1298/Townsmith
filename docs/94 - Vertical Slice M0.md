@@ -388,3 +388,9 @@ The 1×2×1 brush with the door material now creates a real door entity instead 
 The blueprint editor opens a modal controls overlay with `?` (Shift+/) or `F12`; `Esc` closes it. It lists the verified 18 key rows in Move / Build / Selection / System groups, blocks editor input while open, freezes the camera without pausing the tree, and is localized EN/DE with bounded screen-reader text.
 
 `EDITOR_HELP status=ok checks=8 rows=18` is pinned by `scripts/smoke_editor_help.sh`; `EDITOR_SMOKE` and `BLUEPRINT_EDITOR_A11Y` are unchanged.
+
+## 36. Save write cap and autosave hitch (2026-12-06)
+
+The server refuses to write a serialized save larger than **256 MiB** (`save.too_large`) before rotating the backup or creating `.tmp`; reads still accept up to 512 MiB so an older larger document loads. The bridge keeps its own 64 MiB read/write cap and now reports the same `save.too_large` code.
+
+`scripts/smoke_autosave_hitch.sh` is evidence-only (not in `smoke_m0.sh` or CI): it places one blueprint, runs ten `world_save` calls, and prints `AUTOSAVE_HITCH status=ok runs=10 median_ms=… max_ms=…`. No threshold is asserted.
