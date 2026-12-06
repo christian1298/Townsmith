@@ -96,3 +96,37 @@ Hardcoded-literal re-scan of the M0 surface found no new player-facing sentences
 2. Re-run this audit when the save-slot picker merges (new menu strings).
 3. Add the mod-manager surface when it becomes player-facing.
 4. If a new fallback literal ever appears in a player path, route it through a test-only key rather than adding it to the allowed list.
+
+
+## 8. 2026-12-06 editor-wave refresh
+
+Re-run after the editor authoring wave (#729 metadata, #730 help, #731 selection, #733 slot rename/delete, #734 line/box/mirror).
+
+### Counts (authoritative, from `scripts/check_locale.sh`)
+
+| Table | EN | DE | Missing |
+|---|---:|---:|---:|
+| `world_i18n.gd` | 786 | 786 | 0 |
+| `editor_i18n.gd` | 177 | 177 | 0 |
+| `content_i18n.gd` | 34 | 34 | 0 |
+
+`LOCALE_CHECK editor=177 world=786 content=34 status=ok`; `PSEUDO_LOCALE editor=177 world=786 content=34 long=13 status=ok`.
+
+The §4 counts (725/locale), the §7 gate line (`editor=111 world=773`), and the older "editor keys are 115" figure are **superseded** by this table. The §7 narrative already reported 786; only its gate line lagged.
+
+### Literal scan
+
+Fifteen `.text =` assignments in the M0/editor surface are format joins, empty resets, or smoke fixtures: `editor.gd` palette/help joins (2), `main_menu.gd` empty settings status (1), `world_placement.gd` HUD/citizen joins and `Riverside` fixtures (12). **0 blockers, 0 new player-facing sentences.**
+
+### Findings
+
+1. **Minor:** `world_i18n.gd` DE `base.ui.settlement_editor.help` keeps `claim`, `name`, and `move` in English inside an otherwise German line. Developer scene, not the player path; fix in an i18n slice.
+2. **Minor:** `scripts/check_locale.sh` header examples still show `keys=111 / 265`; they are floors, not counts, but the comment is stale.
+
+### Refresh follow-ups
+
+1. Translate the DE settlement-editor help tokens.
+2. Update the `check_locale.sh` header examples to the current floor/keys.
+3. Re-run this audit when the metadata form, palette chips, or library UI add player-visible editor strings.
+4. Keep the pseudo-locale long-string bound in the same PR as any new long sentence.
+5. Add the editor's new tool names (grid, palette, metadata, thumbnail, library) to the literal scan when they land.
