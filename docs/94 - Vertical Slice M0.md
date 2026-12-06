@@ -304,3 +304,13 @@ The world-side "press I/U/K" toast and automatic cottage selection for the house
 The three autosaving slots now have a chooser. When more than one readable slot exists, the main menu opens a modal picker with `Empty` / `Corrupt save` / `date · size` rows; the newest readable slot is focused, empty and corrupt rows are disabled, and choosing a slot hands its number to the world scene through `AppState`. One readable slot keeps the one-click Resume path, and slot 1 still falls back to the legacy `world.json`.
 
 Marker: `MAIN_MENU_SLOTS status=ok checks=9 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker. The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
+
+## 28. Guided trade actions (2026-12-06)
+
+The campaign watches the current tutorial step and teaches the matching action without adding simulation:
+
+- Selecting a **completed job building** during `lumber_camp` or `farm` shows `Press I to add: <step>` once per step; `well` shows `Press U`, `school` shows `Press K`. Re-selecting in the same step does not repeat the toast.
+- When the `house` step becomes current, the starter cycle selects `base:cottage` once. An explicit `B` cycle in that step wins and is not overridden.
+- Step transitions reset the per-step toast/selection flags; resume does not replay them because the guided step starts empty.
+
+Markers: `CAMPAIGN_TRADE status=ok checks=5`; `scripts/smoke_campaign_trade.sh` echoes `CAMPAIGN_TRADE_SMOKE status=ok`; `scripts/smoke_m0.sh` now runs twelve smokes and prints `M0_SMOKE status=ok smokes=12`.
