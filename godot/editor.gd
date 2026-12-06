@@ -57,6 +57,11 @@ const MATERIALS := [
 	{"id": 4, "name": "glass"},
 	{"id": 5, "name": "door"},
 ]
+const BRUSHES := [
+	{"id": 0, "name": "1x1x1", "size": Vector3i(1, 1, 1)},
+	{"id": 1, "name": "1x2x1 (door)", "size": Vector3i(1, 2, 1)},
+	{"id": 2, "name": "2x1x1", "size": Vector3i(2, 1, 1)},
+]
 const PROPS := [
 	{"kind": 0, "name": "bed"},
 	{"kind": 1, "name": "stove"},
@@ -133,6 +138,7 @@ var _help_label: Label
 var _save_button: Button
 var _load_button: Button
 var _active_material := 1
+var _active_brush := 0
 var _remesh_pending := false
 var _remesh_due_msec := 0
 var _blueprint_name: LineEdit
@@ -514,7 +520,11 @@ func _remove_under_crosshair() -> void:
 		_status_error("base.editor.status.pad_not_editable")
 		return
 	var cell: Vector3i = hit["cell"]
-	if not _set_voxel_with_history(cell, 0):
+	var cells: Array = []
+	for brush_cell in _brush_cells(cell):
+		if _cell_in_bounds(brush_cell) and int(_core.editor_get_voxel(brush_cell.x, brush_cell.y, brush_cell.z)) != 0:
+			cells.append(brush_cell)
+	if cells.is_empty() or not _apply_brush(cells, 0):
 		_status_error("base.editor.status.remove_rejected", [cell])
 		return
 	_on_edit_applied(_i18n.t("base.editor.status.removed", [
@@ -534,10 +544,12 @@ func _place_under_crosshair() -> void:
 	if not _cell_in_bounds(cell):
 		_status_error("base.editor.status.outside_volume")
 		return
-	if int(_core.editor_get_voxel(cell.x, cell.y, cell.z)) != 0:
-		_status_error("base.editor.status.cell_occupied")
-		return
-	if not _set_voxel_with_history(cell, _active_material):
+	var cells := _brush_cells(cell)
+	for brush_cell in cells:
+		if not _cell_in_bounds(brush_cell) or int(_core.editor_get_voxel(brush_cell.x, brush_cell.y, brush_cell.z)) != 0:
+			_status_error("base.editor.status.cell_occupied")
+			return
+	if not _apply_brush(cells, _active_material):
 		_status_error("base.editor.status.place_rejected", [cell])
 		return
 	_on_edit_applied(_i18n.t("base.editor.status.placed", [
@@ -649,6 +661,46 @@ func _prop_color(kind: int) -> Color:
 ## Repeated edits inside the 250 ms window keep sliding the deadline, so a
 ## short burst of clicks results in one remesh instead of one per click.
 ## Apply one voxel edit and record it for undo/redo.
+## Cells covered by the active brush, anchored at the hit cell and growing
+## toward +X/+Y/+Z. A door is the 1x2x1 brush; the material stays player-chosen.
+func _brush_cells(origin: Vector3i) -> Array:
+	var size: Vector3i = BRUSHES[_active_brush]["size"]
+	var cells: Array = []
+	for dy in size.y:
+		for dz in size.z:
+			for dx in size.x:
+				cells.append(origin + Vector3i(dx, dy, dz))
+	return cells
+
+func _cycle_brush() -> void:
+	_active_brush = (_active_brush + 1) % BRUSHES.size()
+	_status("base.editor.status.brush_selected", [str(BRUSHES[_active_brush]["name"])])
+	_update_palette_label()
+
+## Apply one brush as a single undo/redo batch; roll back on a mid-batch failure.
+func _apply_brush(cells: Array, material: int) -> bool:
+	var batch: Array = []
+	for cell in cells:
+		var old := int(_core.editor_get_voxel(cell.x, cell.y, cell.z))
+		if old == material:
+			continue
+		if old < 0 or not _core.editor_set_voxel(cell.x, cell.y, cell.z, material):
+			for change in batch:
+				_core.editor_set_voxel(change["x"], change["y"], change["z"], change["old"])
+			return false
+		batch.append({"x": cell.x, "y": cell.y, "z": cell.z, "old": old, "new": material})
+	if not batch.is_empty():
+		_push_batch(batch)
+	return true
+
+func _push_batch(batch: Array) -> void:
+	if batch.is_empty():
+		return
+	_history.append(batch)
+	_redo.clear()
+	if _history.size() > MAX_HISTORY:
+		_history.pop_front()
+
 func _set_voxel_with_history(cell: Vector3i, material: int) -> bool:
 	var old := int(_core.editor_get_voxel(cell.x, cell.y, cell.z))
 	if old < 0:
