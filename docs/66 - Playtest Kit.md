@@ -2,7 +2,7 @@
 title: Playtest Kit
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 tags:
   - townsmith
   - playtest
@@ -395,6 +395,8 @@ The form does not start the game. Keep `./scripts/playtest_session.sh` (or `run_
 | `stages_completed`, `stages_total` | Completion counts. |
 | `stages[]` | One entry per route stage: `index`, `id`, `label`, `target_start_min`, `target_end_min`, `complete`, `completed_at_s` (null when incomplete). |
 | `friction[]` | Per completed stage: `stage`, `value` (`smooth`/`ok`/`stuck`), `at_s`, and a bounded 160-character `note`. Default `ok`. |
+| `friction_marks[]` | Live `F11` presses: `stage`, `value="stuck"`, `at_s`, `note="live marker"`. Append-only; does not break the one-entry-per-stage `friction[]` contract. |
+| `help_use` | Observed help counters: `hints_shown`, `help_opened`, `slot_switches`, each with a `*_first_at_s` timestamp or null. |
 | `time_to_first_placement_s` | Seconds from capture start to the `lumber_camp` stage in the M0 profile (null outside M0). |
 | `completion_s` | Seconds to the `free_play` stage, or the capture end when it was not reached. |
 | `issues[]` | Only rows with a non-empty description: `row` (1–3), `area`, `severity`, `description`, `reproducible`. |
@@ -461,7 +463,9 @@ Fix or remove the offending file. A valid partial report is not an error: it sti
 
 ### Capture smoke
 
-The M0 profile smoke prints `PLAYTEST_CAPTURE profile=m0 stages=8 checks=16 status=ok friction=1/6/1` and pins the friction list order/keys/values, note clipping, and both timing fields across two identical runs.
+The M0 profile smoke prints `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1` and pins the friction list order/keys/values, live marks, help counters, note clipping, and both timing fields across two identical runs.
+
+`F11` (not `F8`, which is the construction clock) records a live friction mark for the stage being timed and sets that stage's friction to `stuck`. The capture form exposes +/− counters for hints shown, help opened, and slot switches so an observer can log help use without editing JSON.
 
 ### Campaign performance probe (evidence only)
 

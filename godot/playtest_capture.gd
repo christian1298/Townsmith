@@ -15,7 +15,12 @@ extends Control
 ##   godot --headless --path godot res://playtest_capture.tscn -- --smoke \
 ##       --output /tmp/q101_capture.json
 ##
-## Keyboard: F5 start/pause, F6 next stage, F7 export, F8 copy summary.
+## Keyboard: F5 start/pause, F6 next stage, F7 export, F8 copy summary,
+## F11 mark the current stage stuck and focus its note.
+##
+## F11 is used for the live friction marker because F8 is not free in the world
+## scene (`world_placement.gd` binds F8 to the construction clock) and is the
+## copy-summary key here; F11 is unbound in both scenes.
 ##
 ## Export policy: a partial report is always writable. An empty tester name or
 ## zero completed stages adds a validation warning and sets `status` to
@@ -106,6 +111,18 @@ const FRICTION_DEFAULT := "ok"
 ## A stage note is one line, trimmed, and never longer than this in the report.
 const STAGE_NOTE_MAX := 160
 
+## Observer-tallied help use for the help the tester actually needed. The form
+## reads no game state, so the observer presses +1 when the tester is shown a
+## hint, opens the controls overlay (`?` / F12), or switches save slot. Each
+## counter keeps the capture clock time of its first occurrence.
+const HELP_COUNTERS := [
+	{"id": "hints_shown", "en": "Hints shown", "de": "Hinweise gezeigt"},
+	{"id": "help_opened", "en": "Help opened", "de": "Hilfe geöffnet"},
+	{"id": "slot_switches", "en": "Slot switches", "de": "Spielstandwechsel"},
+]
+## The live marker note is a stable report value, not a localized label.
+const LIVE_MARKER_NOTE := "live marker"
+
 const REQUIRED_EXPORT_FIELDS := [
 	"schema",
 	"suite",
@@ -120,6 +137,8 @@ const REQUIRED_EXPORT_FIELDS := [
 	"stages_total",
 	"stages",
 	"friction",
+	"friction_marks",
+	"help_use",
 	"time_to_first_placement_s",
 	"completion_s",
 	"issues",
@@ -143,10 +162,17 @@ var _stage_complete: Array[bool] = []
 var _stage_completed_at: Array[float] = []
 var _friction_value: Array[String] = []
 var _friction_at: Array[float] = []
+## Append-only live markers: one entry per `F11` / **Mark friction** press, each
+## with the same `stage,value,at_s,note` keys as the per-stage `friction` list.
+var _friction_marks: Array = []
+var _help_count := {}
+var _help_first_at := {}
 
 var _stage_checks: Array[CheckBox] = []
 var _friction_select: Array[OptionButton] = []
 var _stage_note: Array[LineEdit] = []
+var _help_labels: Array[Label] = []
+var _mark_count_label: Label
 var _issue_area: Array[OptionButton] = []
 var _issue_severity: Array[OptionButton] = []
 var _issue_description: Array[LineEdit] = []
@@ -180,6 +206,10 @@ func _ready() -> void:
 		_stage_completed_at.append(-1.0)
 		_friction_value.append(FRICTION_DEFAULT)
 		_friction_at.append(-1.0)
+	for counter_value in HELP_COUNTERS:
+		var help_id := str((counter_value as Dictionary)["id"])
+		_help_count[help_id] = 0
+		_help_first_at[help_id] = -1.0
 
 	_build_ui()
 	_refresh_timer()
@@ -222,6 +252,8 @@ func _input(event: InputEvent) -> void:
 			_on_export_pressed()
 		KEY_F8:
 			_on_copy_pressed()
+		KEY_F11:
+			_mark_friction_live()
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -370,6 +402,25 @@ func _friction_count(id: String) -> int:
 	return count
 
 
+func _stage_ids() -> Array[String]:
+	var ids: Array[String] = []
+	for spec_value in _stages:
+		ids.append(str((spec_value as Dictionary)["id"]))
+	return ids
+
+
+## `hints_shown`, `help_opened`, and `slot_switches` with the capture clock time
+## of each counter's first use (null when it never happened).
+func _help_payload() -> Dictionary:
+	var data := {}
+	for counter_value in HELP_COUNTERS:
+		var id := str((counter_value as Dictionary)["id"])
+		data[id] = int(_help_count.get(id, 0))
+		var first := float(_help_first_at.get(id, -1.0))
+		data[id + "_first_at_s"] = snappedf(first, 0.001) if first >= 0.0 else null
+	return data
+
+
 func _on_stage_toggled(pressed: bool, index: int) -> void:
 	if index < 0 or index >= _stage_complete.size():
 		return
@@ -401,6 +452,79 @@ func _set_stage_note(index: int, text: String) -> void:
 	if index < 0 or index >= _stage_note.size():
 		return
 	_stage_note[index].text = text.substr(0, STAGE_NOTE_MAX)
+
+
+## Observer tally for the help the tester needed. `delta` is +1 for a use and
+## -1 to correct a misclick; the first-use timestamp is cleared when a counter
+## returns to zero so a corrected tally never keeps a stale time.
+func _bump_help(id: String, delta: int) -> void:
+	if not _help_count.has(id):
+		return
+	var next := maxi(int(_help_count[id]) + delta, 0)
+	_help_count[id] = next
+	if next == 0:
+		_help_first_at[id] = -1.0
+	elif float(_help_first_at[id]) < 0.0:
+		_help_first_at[id] = snappedf(_elapsed_s, 0.001)
+	_refresh_help_label(id)
+
+
+func _refresh_help_label(id: String) -> void:
+	var label := _help_label_for(id)
+	if label == null:
+		return
+	var first := "not yet"
+	if float(_help_first_at.get(id, -1.0)) >= 0.0:
+		first = "first %s" % _format_time(float(_help_first_at[id]))
+	label.text = "%d · %s" % [int(_help_count.get(id, 0)), first]
+	label.add_theme_color_override(
+		"font_color",
+		Color(0.42, 0.78, 0.96) if int(_help_count.get(id, 0)) > 0 else Color(0.55, 0.60, 0.68)
+	)
+
+
+func _help_label_for(id: String) -> Label:
+	for index in range(HELP_COUNTERS.size()):
+		if str((HELP_COUNTERS[index] as Dictionary)["id"]) != id:
+			continue
+		if index < _help_labels.size():
+			return _help_labels[index]
+	return null
+
+
+func _refresh_mark_label() -> void:
+	if _mark_count_label == null:
+		return
+	var count := _friction_marks.size()
+	_mark_count_label.text = "live marks: %d" % count
+	_mark_count_label.add_theme_color_override(
+		"font_color",
+		Color(0.96, 0.75, 0.30) if count > 0 else Color(0.55, 0.60, 0.68)
+	)
+
+
+## `F11` / **Mark friction**: append one stuck entry for the stage being timed
+## and set that stage's `friction` value too, so the per-stage summary shows the
+## same moment without a second edit. The note field, when it is still empty,
+## takes focus so the observer can type one line; the entry keeps the stable
+## `live marker` note. Timestamps come from the capture clock, never wall time.
+func _mark_friction_live() -> void:
+	if _stages.is_empty():
+		return
+	var index := clampi(_current_stage, 0, _stages.size() - 1)
+	var at := snappedf(_elapsed_s, 0.001)
+	var stage := str((_stages[index] as Dictionary)["id"])
+	_friction_marks.append({
+		"stage": stage,
+		"value": "stuck",
+		"at_s": at,
+		"note": LIVE_MARKER_NOTE,
+	})
+	_set_friction(index, "stuck", at)
+	if index < _stage_note.size() and _stage_note[index].text.strip_edges().is_empty():
+		if DisplayServer.get_name() != "headless":
+			_stage_note[index].grab_focus()
+	_refresh_mark_label()
 
 
 ## Timestamp of the first of `ids` that is complete, or null. Used for the
@@ -586,6 +710,8 @@ func _build_payload() -> Dictionary:
 		"stages_total": _stages.size(),
 		"stages": stages,
 		"friction": friction,
+		"friction_marks": _friction_marks.duplicate(true),
+		"help_use": _help_payload(),
 		"time_to_first_placement_s": _time_to_first_placement(),
 		"completion_s": _completion_time(),
 		"issues": issues,
@@ -700,6 +826,41 @@ func _validate_export_file(path: String, payload: Dictionary) -> String:
 			return "friction_value_%d" % index
 		if str(entry.get("note", "")).length() > STAGE_NOTE_MAX:
 			return "friction_note_%d" % index
+	var marks_value: Variant = data.get("friction_marks", [])
+	if typeof(marks_value) != TYPE_ARRAY:
+		return "friction_marks_type"
+	var marks: Array = marks_value
+	if marks.size() != _friction_marks.size():
+		return "friction_marks_count"
+	var stage_ids := _stage_ids()
+	for index in range(marks.size()):
+		var mark_value: Variant = marks[index]
+		if typeof(mark_value) != TYPE_DICTIONARY:
+			return "friction_mark_type_%d" % index
+		var mark: Dictionary = mark_value
+		if not stage_ids.has(str(mark.get("stage", ""))):
+			return "friction_mark_stage_%d" % index
+		if not allowed_friction.has(str(mark.get("value", ""))):
+			return "friction_mark_value_%d" % index
+		if str(mark.get("note", "")).length() > STAGE_NOTE_MAX:
+			return "friction_mark_note_%d" % index
+	var help_value: Variant = data.get("help_use", {})
+	if typeof(help_value) != TYPE_DICTIONARY:
+		return "help_use_type"
+	var help: Dictionary = help_value
+	for counter_value in HELP_COUNTERS:
+		var help_id := str((counter_value as Dictionary)["id"])
+		if int(help.get(help_id, -1)) != int(_help_count.get(help_id, 0)):
+			return "help_" + help_id
+		var expected_first: Variant = null
+		if float(_help_first_at.get(help_id, -1.0)) >= 0.0:
+			expected_first = snappedf(float(_help_first_at[help_id]), 0.001)
+		var actual_first: Variant = help.get(help_id + "_first_at_s")
+		if expected_first == null:
+			if actual_first != null:
+				return "help_first_" + help_id
+		elif absf(float(actual_first) - float(expected_first)) > 0.001:
+			return "help_first_" + help_id
 	if data.get("time_to_first_placement_s") != _time_to_first_placement():
 		return "time_to_first_placement"
 	if absf(float(data.get("completion_s", -1.0)) - _completion_time()) > 0.001:
@@ -782,6 +943,12 @@ func _summary_text() -> String:
 		_friction_count("ok"),
 		_friction_count("stuck"),
 	])
+	lines.append("Help use: hints_shown=%d help_opened=%d slot_switches=%d; live marks: %d" % [
+		int(_help_count.get("hints_shown", 0)),
+		int(_help_count.get("help_opened", 0)),
+		int(_help_count.get("slot_switches", 0)),
+		_friction_marks.size(),
+	])
 	var first_placement_value: Variant = payload.get("time_to_first_placement_s")
 	var first_placement := "not recorded"
 	if first_placement_value != null:
@@ -844,7 +1011,7 @@ func _print_marker(status: String, path: String, payload: Dictionary, problem: S
 	var prefix := "PLAYTEST_CAPTURE "
 	if profile != DEFAULT_PROFILE:
 		prefix += "profile=%s " % profile
-	var line := prefix + "status=%s stages=%d completed=%d issues=%d report=%s export=%s friction=%d/%d/%d" % [
+	var line := prefix + "status=%s stages=%d completed=%d issues=%d report=%s export=%s friction=%d/%d/%d marks=%d help=%d/%d/%d" % [
 		status,
 		stages_total,
 		completed,
@@ -854,6 +1021,10 @@ func _print_marker(status: String, path: String, payload: Dictionary, problem: S
 		_friction_count("smooth"),
 		_friction_count("ok"),
 		_friction_count("stuck"),
+		_friction_marks.size(),
+		int(_help_count.get("hints_shown", 0)),
+		int(_help_count.get("help_opened", 0)),
+		int(_help_count.get("slot_switches", 0)),
 	]
 	if not problem.is_empty():
 		line += " problem=" + problem
@@ -892,13 +1063,13 @@ func _build_ui() -> void:
 	if profile == "m0":
 		subtitle.text = (
 			"Observer tool for the 40-minute M0 First Settlement route in docs/94 §5. "
-			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary. "
+			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary · F11 mark friction. "
 			+ "This form does not play the game or score the tester."
 		)
 	else:
 		subtitle.text = (
 			"Observer tool for the 30-minute route in docs/66 §2. "
-			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary. "
+			+ "F5 start/pause · F6 next stage · F7 export · F8 copy summary · F11 mark friction. "
 			+ "This form does not play the game or score the tester."
 		)
 	subtitle.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
@@ -1059,7 +1230,91 @@ func _build_route_panel() -> Control:
 	notes_hint.add_theme_font_size_override("font_size", 12)
 	notes_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(notes_hint)
+
+	var help_separator := HSeparator.new()
+	box.add_child(help_separator)
+
+	var help_title := Label.new()
+	help_title.text = "Help use (observed)"
+	help_title.add_theme_font_size_override("font_size", 20)
+	box.add_child(help_title)
+
+	var help_hint := Label.new()
+	help_hint.text = (
+		"Press +1 when the tester is shown a hint, opens controls help (? or F12), "
+		+ "or switches save slot. −1 corrects a misclick; the first use records the capture clock."
+	)
+	help_hint.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
+	help_hint.add_theme_font_size_override("font_size", 13)
+	help_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(help_hint)
+
+	for counter_value in HELP_COUNTERS:
+		box.add_child(_build_help_row(str((counter_value as Dictionary)["id"])))
+
+	var mark_row := HBoxContainer.new()
+	mark_row.add_theme_constant_override("separation", 8)
+	box.add_child(mark_row)
+
+	var mark_button := Button.new()
+	mark_button.text = "Mark friction (F11)"
+	mark_button.tooltip_text = _mark_tooltip()
+	mark_button.accessibility_name = _mark_tooltip()
+	mark_button.pressed.connect(_mark_friction_live)
+	mark_row.add_child(mark_button)
+
+	_mark_count_label = Label.new()
+	_mark_count_label.add_theme_font_size_override("font_size", 13)
+	mark_row.add_child(_mark_count_label)
+	_refresh_mark_label()
 	return scroll
+
+
+## One observed help counter: a label, the count with its first-use time, and
+## +1/−1 buttons. The ids stay machine-readable in the report.
+func _build_help_row(id: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+
+	var name_label := Label.new()
+	name_label.text = _help_counter_label(id)
+	name_label.add_theme_font_size_override("font_size", 15)
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(name_label)
+
+	var value_label := Label.new()
+	value_label.custom_minimum_size = Vector2(160.0, 0.0)
+	value_label.add_theme_font_size_override("font_size", 14)
+	row.add_child(value_label)
+	_help_labels.append(value_label)
+
+	var plus := Button.new()
+	plus.text = "+1"
+	plus.tooltip_text = name_label.text
+	plus.pressed.connect(_bump_help.bind(id, 1))
+	row.add_child(plus)
+
+	var minus := Button.new()
+	minus.text = "−1"
+	minus.pressed.connect(_bump_help.bind(id, -1))
+	row.add_child(minus)
+
+	_refresh_help_label(id)
+	return row
+
+
+func _help_counter_label(id: String) -> String:
+	for counter_value in HELP_COUNTERS:
+		var option: Dictionary = counter_value
+		if str(option["id"]) == id:
+			return str(option.get(locale, option.get("en", id)))
+	return id
+
+
+func _mark_tooltip() -> String:
+	if locale == "de":
+		return "Diese Etappe als festgefahren markieren; das Notizfeld erhält den Fokus."
+	return "Mark this stage stuck at the current capture time; focuses its note field."
 
 
 func _build_capture_panel() -> Control:
@@ -1366,6 +1621,32 @@ func _run_smoke_m0() -> void:
 
 	checks += 1
 	if status == "ok":
+		_bump_help("hints_shown", 1)
+		_bump_help("help_opened", 2)
+		_bump_help("slot_switches", 1)
+		var payload := _build_payload()
+		var help: Dictionary = payload.get("help_use", {})
+		if int(help.get("hints_shown", 0)) != 1 \
+				or int(help.get("help_opened", 0)) != 2 \
+				or int(help.get("slot_switches", 0)) != 1:
+			status = "help_counts"
+		elif absf(float(help.get("help_opened_first_at_s", -1.0)) - 30.0) > 0.001:
+			status = "help_first_at"
+
+	checks += 1
+	if status == "ok":
+		_mark_friction_live()
+		_mark_friction_live()
+		var payload := _build_payload()
+		var marks: Array = payload.get("friction_marks", [])
+		if marks.size() != 2:
+			status = "marks_count"
+		elif str((marks[0] as Dictionary).get("stage", "")) == "" \
+				or str((marks[1] as Dictionary).get("note", "")) != "live marker":
+			status = "marks_shape"
+
+	checks += 1
+	if status == "ok":
 		var payload := _build_payload()
 		if payload.get("time_to_first_placement_s") != 30.0:
 			status = "first_placement"
@@ -1402,12 +1683,16 @@ func _run_smoke_m0() -> void:
 
 	if status != "ok":
 		push_error("M0 playtest capture smoke failed: " + status)
-	print("PLAYTEST_CAPTURE profile=m0 stages=8 checks=%d status=%s friction=%d/%d/%d" % [
+	print("PLAYTEST_CAPTURE profile=m0 stages=8 checks=%d status=%s friction=%d/%d/%d marks=%d help=%d/%d/%d" % [
 		checks,
 		status,
 		_friction_count("smooth"),
 		_friction_count("ok"),
 		_friction_count("stuck"),
+		_friction_marks.size(),
+		int(_help_count.get("hints_shown", 0)),
+		int(_help_count.get("help_opened", 0)),
+		int(_help_count.get("slot_switches", 0)),
 	])
 	get_tree().quit(0 if status == "ok" else 1)
 

@@ -52,7 +52,7 @@ run_capture() {
 		echo "M0 playtest smoke failed: no PLAYTEST_CAPTURE marker" >&2
 		exit 1
 	fi
-	if ! grep -qE '^PLAYTEST_CAPTURE profile=m0 stages=8 checks=16 status=ok friction=1/6/1$' <<<"$marker"; then
+	if ! grep -qE '^PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1$' <<<"$marker"; then
 		echo "M0 playtest smoke contract mismatch: $marker" >&2
 		exit 1
 	fi

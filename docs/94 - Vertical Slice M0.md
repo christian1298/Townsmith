@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -314,3 +314,13 @@ The campaign watches the current tutorial step and teaches the matching action w
 - Step transitions reset the per-step toast/selection flags; resume does not replay them because the guided step starts empty.
 
 Markers: `CAMPAIGN_TRADE status=ok checks=5`; `scripts/smoke_campaign_trade.sh` echoes `CAMPAIGN_TRADE_SMOKE status=ok`; `scripts/smoke_m0.sh` now runs twelve smokes and prints `M0_SMOKE status=ok smokes=12`.
+
+## 29. Playtest help evidence (2026-12-06)
+
+The standalone capture form now records how much help the session needed and lets the observer mark friction live:
+
+- `F11` appends a `friction_marks` entry (`stage`, `value="stuck"`, `at_s`, `note="live marker"`) and sets that stage's `friction` to `stuck`. `F8` remains the construction clock.
+- `help_use` counts `hints_shown`, `help_opened`, and `slot_switches`, with first-use timestamps.
+- Both fields are additive to schema v1; `friction[]` stays one entry per stage.
+
+Smoke pins: `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`, `M0_PLAYTEST_SMOKE status=ok runs=2 stages=8`, and the generic `PLAYTEST_CAPTURE_SMOKE OK stages=8`. Schema details are in [[66 - Playtest Kit]] §9.
