@@ -65,6 +65,7 @@ use core_rooms::{
 use core_structure::{StructuralSystem, StructureSpec};
 use core_voxel::coords::{MaterialId, AIR, CHUNK_SIZE, VOXEL_SIZE_M};
 use core_voxel::demo;
+use core_voxel::door::{DoorAxis, DoorHinge, DoorSpec, DoorState};
 use core_voxel::mesh::{greedy_mesh, MeshBuffers};
 use core_voxel::volume::{
     ChunkPos, VolumeConfig, VolumePos, VoxelVolume, MAX_CHUNKS, MAX_CHUNKS_PER_AXIS,
@@ -517,6 +518,11 @@ struct EditorProp {
 struct EditorState {
     volume: VoxelVolume,
     props: Vec<EditorProp>,
+    /// Live door entities keyed by the lower origin cell.
+    ///
+    /// The volume still stores plain door voxels; this map records which pairs
+    /// form a 1 x 2 x 1 door so the editor can toggle the leaf.
+    doors: BTreeMap<[u32; 3], DoorSpec>,
     structure: StructuralSystem,
     ground_system: Option<StructuralSystem>,
     structure_span_m: f32,
@@ -534,6 +540,7 @@ impl EditorState {
         Self {
             volume,
             props: Vec::new(),
+            doors: BTreeMap::new(),
             structure: StructuralSystem::TimberFrame,
             ground_system: None,
             structure_span_m: 0.0,
@@ -556,6 +563,35 @@ impl EditorState {
         self.last_mesh_vertices = 0;
         self.last_mesh_indices = 0;
         self.mesh_ms = 0.0;
+    }
+
+    /// Door entity whose closed footprint contains `cell`, if any.
+    fn door_for_cell(&self, cell: [u32; 3]) -> Option<DoorSpec> {
+        self.doors.values().copied().find(|spec| {
+            spec.cells().contains(&cell)
+                || (spec.state == DoorState::Open && spec.swing().contains(&cell))
+        })
+    }
+
+    /// Drop doors whose voxels no longer match their state.
+    ///
+    /// A closed door keeps [`EDITOR_DOOR`] in both closed cells; an open door
+    /// keeps it in both swing cells. Every plain voxel edit (including undo and
+    /// redo) prunes, so a stale door entity can never outlive the voxels that
+    /// represent it. A door toggle swaps the cells itself and does not prune.
+    fn prune_doors(&mut self) {
+        let volume = &self.volume;
+        self.doors.retain(|_, spec| {
+            let cells = match spec.state {
+                DoorState::Closed => spec.cells(),
+                DoorState::Open => spec.swing(),
+            };
+            cells.iter().all(|cell| {
+                volume
+                    .get_voxel(VolumePos::new(cell[0], cell[1], cell[2]))
+                    .is_ok_and(|material| material == EDITOR_DOOR)
+            })
+        });
     }
 }
 
@@ -8464,6 +8500,164 @@ impl TownsmithCore {
     /// return `false` without changing anything. A successful write marks the
     /// current mesh stats stale until [`Self::build_editor_volume_mesh`] runs.
     ///
+    /// Place a closed 1 x 2 x 1 door entity and write its voxels.
+    ///
+    /// `axis` is `"x"` or `"z"`; `hinge` is `"left"` or `"right"`.
+    /// **Main thread only.**
+    #[func]
+    fn editor_place_door(
+        &self,
+        x: i64,
+        y: i64,
+        z: i64,
+        axis: String,
+        hinge: String,
+    ) -> VarDictionary {
+        let mut guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return placement_simple_error("editor.unavailable", "no editor volume is open");
+        };
+        let Some(origin) = volume_cell_from_args(x, y, z) else {
+            return placement_simple_error("door.out_of_bounds", "door origin is invalid");
+        };
+        let axis = match axis.as_str() {
+            "x" => DoorAxis::X,
+            "z" => DoorAxis::Z,
+            _ => return placement_simple_error("door.invalid_axis", "axis must be x or z"),
+        };
+        let hinge = match hinge.as_str() {
+            "left" => DoorHinge::Left,
+            "right" => DoorHinge::Right,
+            _ => return placement_simple_error("door.invalid_axis", "hinge must be left or right"),
+        };
+        let spec = DoorSpec {
+            origin,
+            axis,
+            hinge,
+            state: DoorState::Closed,
+        };
+        let config = state.volume.config();
+        let bounds = [
+            config.chunks_x * CHUNK_SIZE as u32,
+            config.chunks_y * CHUNK_SIZE as u32,
+            config.chunks_z * CHUNK_SIZE as u32,
+        ];
+        if let Err(error) = spec.validate(bounds) {
+            return placement_simple_error(error.code(), error.to_string());
+        }
+        for cell in spec.cells() {
+            let pos = VolumePos::new(cell[0], cell[1], cell[2]);
+            if state.volume.set_voxel(pos, EDITOR_DOOR).is_err() {
+                return placement_simple_error("door.out_of_bounds", "door cell is invalid");
+            }
+        }
+        state.doors.insert(spec.origin, spec);
+        state.mark_dirty();
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("state", "closed");
+        let cells = door_cells_array(&spec.cells());
+        result.set("cells", &cells);
+        result
+    }
+
+    /// Door entity whose closed footprint contains the cell, if any.
+    /// **Main thread only.**
+    #[func]
+    fn editor_door_at(&self, x: i64, y: i64, z: i64) -> VarDictionary {
+        let guard = self.editor.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_ref() else {
+            return placement_simple_error("editor.unavailable", "no editor volume is open");
+        };
+        let Some(cell) = volume_cell_from_args(x, y, z) else {
+            return placement_simple_error("door.out_of_bounds", "cell is invalid");
+        };
+        let Some(spec) = state.door_for_cell(cell) else {
+            let mut result = VarDictionary::new();
+            result.set("found", false);
+            return result;
+        };
+        let mut result = VarDictionary::new();
+        result.set("found", true);
+        result.set("origin", Vector3i::new(spec.origin[0] as i32, spec.origin[1] as i32, spec.origin[2] as i32));
+        result.set("axis", if spec.axis == DoorAxis::X { "x" } else { "z" });
+        result.set("hinge", if spec.hinge == DoorHinge::Left { "left" } else { "right" });
+        result.set("state", if spec.state == DoorState::Closed { "closed" } else { "open" });
+        let cells = door_cells_array(&match spec.state {
+            DoorState::Closed => spec.cells(),
+            DoorState::Open => spec.swing(),
+        });
+        result.set("cells", &cells);
+        result
+    }
+
+    /// Toggle the door at a cell, moving the leaf between closed and open.
+    ///
+    /// A toggle is atomic: when the swing cells are not empty the door stays
+    /// closed and `door.blocked` is returned.
+    /// **Main thread only.**
+    #[func]
+    fn editor_toggle_door(&self, x: i64, y: i64, z: i64) -> VarDictionary {
+        let mut guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return placement_simple_error("editor.unavailable", "no editor volume is open");
+        };
+        let Some(cell) = volume_cell_from_args(x, y, z) else {
+            return placement_simple_error("door.out_of_bounds", "cell is invalid");
+        };
+        let Some(mut spec) = state.door_for_cell(cell) else {
+            return placement_simple_error("door.not_found", "no door contains that cell");
+        };
+        let (from, to) = match spec.state {
+            DoorState::Closed => (spec.cells(), spec.swing()),
+            DoorState::Open => (spec.swing(), spec.cells()),
+        };
+        let config = state.volume.config();
+        let bounds = [
+            config.chunks_x * CHUNK_SIZE as u32,
+            config.chunks_y * CHUNK_SIZE as u32,
+            config.chunks_z * CHUNK_SIZE as u32,
+        ];
+        if let Err(error) = spec.validate(bounds) {
+            return placement_simple_error(error.code(), error.to_string());
+        }
+        for cell in to {
+            let pos = VolumePos::new(cell[0], cell[1], cell[2]);
+            if !matches!(state.volume.get_voxel(pos), Ok(AIR)) {
+                return placement_simple_error("door.blocked", "the swing is blocked");
+            }
+        }
+        for cell in from {
+            let pos = VolumePos::new(cell[0], cell[1], cell[2]);
+            let _ = state.volume.set_voxel(pos, AIR);
+        }
+        for cell in to {
+            let pos = VolumePos::new(cell[0], cell[1], cell[2]);
+            let _ = state.volume.set_voxel(pos, EDITOR_DOOR);
+        }
+        spec.state = match spec.state {
+            DoorState::Closed => DoorState::Open,
+            DoorState::Open => DoorState::Closed,
+        };
+        state.doors.insert(spec.origin, spec);
+        state.mark_dirty();
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("state", if spec.state == DoorState::Closed { "closed" } else { "open" });
+        let cells = door_cells_array(&match spec.state {
+            DoorState::Closed => spec.cells(),
+            DoorState::Open => spec.swing(),
+        });
+        result.set("cells", &cells);
+        result
+    }
+
     /// **Main thread only.**
     #[func]
     fn editor_set_voxel(&self, x: i64, y: i64, z: i64, material: i64) -> bool {
@@ -8484,6 +8678,7 @@ impl TownsmithCore {
         if state.volume.set_voxel(pos, material).is_err() {
             return false;
         }
+        state.prune_doors();
         state.mark_dirty();
         true
     }
@@ -8573,6 +8768,7 @@ impl TownsmithCore {
         };
         state.volume.clear();
         state.props.clear();
+        state.doors.clear();
         state.mark_dirty();
         true
     }
@@ -13544,6 +13740,27 @@ fn editor_config_from_args(
 }
 
 /// Convert GDScript integer coordinates to a volume position without wrapping.
+fn volume_cell_from_args(x: i64, y: i64, z: i64) -> Option<[u32; 3]> {
+    Some([
+        u32::try_from(x).ok()?,
+        u32::try_from(y).ok()?,
+        u32::try_from(z).ok()?,
+    ])
+}
+
+/// Convert a pair of door cells to a GODOT array.
+fn door_cells_array(cells: &[[u32; 3]; 2]) -> Variant {
+    let mut out: Array<Vector3i> = Array::new();
+    for cell in cells {
+        out.push(Vector3i::new(
+            cell[0] as i32,
+            cell[1] as i32,
+            cell[2] as i32,
+        ));
+    }
+    out.to_variant()
+}
+
 fn volume_pos_from_args(x: i64, y: i64, z: i64) -> Option<VolumePos> {
     Some(VolumePos::new(
         u32::try_from(x).ok()?,

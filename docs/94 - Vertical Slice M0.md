@@ -371,3 +371,14 @@ The blueprint editor volume now uses `godot/voxel_surface.gdshader` instead of a
 - `world_placement` was deliberately not switched: its pins assert a `StandardMaterial3D` override and `vertex_color_use_as_albedo`, so moving it needs a separate pin review.
 
 `EDITOR_SURFACE status=ok checks=8 shader=ok` checks the shader loads, the volume material is a `ShaderMaterial`, five palette materials are distinct, and the mesh surface is readable. This is procedural detail, not authored textures; a real texture atlas is still a later rendering slice.
+
+## 34. Doors in the editor (2026-12-06)
+
+The 1×2×1 brush with the door material now creates a real door entity instead of two loose voxels.
+
+- The bridge records a `DoorSpec` keyed by the lower origin cell; the volume still stores plain door voxels, so meshing, save, and undo are unchanged.
+- Placement derives the axis from the camera's horizontal facing (`x` when looking mostly along X, otherwise `z`) and uses a left hinge. `editor_place_door` validates the origin, upper cell, and both swing cells against the volume bounds.
+- `E` toggles the door under the crosshair. Opening moves the leaf into the swing cells; closing moves it back. A toggle is atomic: if either swing cell is occupied the door stays closed and reports `door.blocked`.
+- Every plain voxel edit (including undo and redo) prunes doors whose voxels no longer match, so a stale entity cannot outlive its voxels. Undoing a door placement removes the entity; redoing it restores the two voxels but not the entity, because history stores voxels, not door records.
+- `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` covers place, cell ownership, open/close, blocked swing, and state lookup; `scripts/smoke_editor_doors.sh` wraps it.
+- The axis is camera-derived rather than a dedicated rotate key; a door rotate control is a follow-up.
