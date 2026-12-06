@@ -8689,6 +8689,96 @@ impl TownsmithCore {
         result
     }
 
+    /// Restore a door entity from undo/redo history without rewriting voxels.
+    ///
+    /// The editor's history replays ordinary voxel changes through
+    /// [`Self::editor_set_voxel`], which prunes entities that no longer match
+    /// the volume. A redo therefore has to put the recorded [`DoorSpec`] back
+    /// after the voxels are written; this method does exactly that and also
+    /// squares an undone toggle back up with the restored leaf state.
+    ///
+    /// `axis` is `"x"` or `"z"`, `hinge` is `"left"` or `"right"`, and `state`
+    /// is `"closed"` or `"open"`. The spec is validated against the current
+    /// volume bounds. Returns `false` without changing anything when no volume
+    /// is open, a tag is unknown, or the door would fall outside the volume.
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn editor_restore_door(
+        &self,
+        x: i64,
+        y: i64,
+        z: i64,
+        axis: String,
+        hinge: String,
+        door_state: String,
+    ) -> bool {
+        let Some(origin) = volume_cell_from_args(x, y, z) else {
+            return false;
+        };
+        let Ok(axis) = DoorAxis::from_tag(axis.as_str()) else {
+            return false;
+        };
+        let hinge = match hinge.as_str() {
+            "left" => DoorHinge::Left,
+            "right" => DoorHinge::Right,
+            _ => return false,
+        };
+        let state = match door_state.as_str() {
+            "closed" => DoorState::Closed,
+            "open" => DoorState::Open,
+            _ => return false,
+        };
+        let mut guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state_ref) = guard.as_mut() else {
+            return false;
+        };
+        let spec = DoorSpec {
+            origin,
+            axis,
+            hinge,
+            state,
+        };
+        let config = state_ref.volume.config();
+        let bounds = [
+            config.chunks_x * CHUNK_SIZE as u32,
+            config.chunks_y * CHUNK_SIZE as u32,
+            config.chunks_z * CHUNK_SIZE as u32,
+        ];
+        if spec.validate(bounds).is_err() {
+            return false;
+        }
+        state_ref.doors.insert(spec.origin, spec);
+        true
+    }
+
+    /// Forget the door entity whose lower origin is `(x, y, z)`.
+    ///
+    /// Undoing a placement removes the entity after its voxels are cleared.
+    /// The call is idempotent: forgetting an origin that has no live door
+    /// still returns `true` as long as an editor volume is open, because the
+    /// voxel replay may already have pruned it.
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn editor_forget_door(&self, x: i64, y: i64, z: i64) -> bool {
+        let Some(origin) = volume_cell_from_args(x, y, z) else {
+            return false;
+        };
+        let mut guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
+        state.doors.remove(&origin);
+        true
+    }
+
     /// **Main thread only.**
     #[func]
     fn editor_set_voxel(&self, x: i64, y: i64, z: i64, material: i64) -> bool {

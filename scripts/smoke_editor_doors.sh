@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chunked editor remesh smoke (docs/94 §30).
+# Door place/toggle and door undo/redo smoke (docs/94 §34).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -14,6 +14,10 @@ OUTPUT="$("$GODOT_BIN" --headless --path "$ROOT/godot" res://editor.tscn -- --do
 printf '%s\n' "$OUTPUT"
 if ! grep -qE '^EDITOR_DOOR status=ok checks=[0-9]+ open=1 closed=1 blocked=1$' <<<"$OUTPUT"; then
 	echo "Door smoke failed: marker mismatch" >&2
+	exit 1
+fi
+if ! grep -qE '^EDITOR_DOOR_REDO status=ok checks=[0-9]+ undo=1 redo=1$' <<<"$OUTPUT"; then
+	echo "Door redo smoke failed: marker mismatch" >&2
 	exit 1
 fi
 echo "EDITOR_DOOR_SMOKE status=ok"
