@@ -100,4 +100,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - Authoring: optional package metadata (`name`/`author`/`tags`, #729), an in-editor controls overlay on `?`/F12 (`EDITOR_HELP checks=8 rows=18`, #730), rectangular selection copy/cut/paste on `V` (`EDITOR_SELECTION checks=13 copy=1 cut=1 paste=1`, #731), and line/box/mirror tools (`EDITOR_SHAPES checks=16`, #734).
 - Saves: `Saved HH:MM` HUD indicator, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=6 retry=ok`; M0 has thirteen smokes.
 - Saves: named slots with `slots/slot-N.meta.json`, rename and confirmed delete in the picker (`MAIN_MENU_SLOTS checks=35 slots=3 readable=1`, #733), plus `Saved HH:MM` and sticky retry (`AUTOSAVE_UI checks=6`). The save JSON is never rewritten by rename/delete.
-- Known gaps: authored textures (the shader detail is procedural), grid/ruler, named palette chips, metadata form, thumbnail, save-to-library, undo history, in-game Save As, human playtest.
+- Grid and ruler: `G` toggles a 160×160 m drafting sheet (1 m cells, 8 m majors, 42 labels) with a 10 Hz cell/height readout. Marker: `EDITOR_GRID status=ok checks=15 lines=644 labels=42` (#738).
+- Editor metadata: optional `name` / `author` / `tags` in the package manifest (`blueprint.metadata_invalid` on bad input); no editor form yet (#729).
+- Menu Continue summary: named/unnamed/multi hints plus a bounded `Slots: n/3 · newest …` line. Marker: `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` (#737).
+- Known gaps: authored textures (the shader detail is procedural), named palette chips, metadata form, thumbnail, save-to-library, undo history, in-game Save As, human playtest.

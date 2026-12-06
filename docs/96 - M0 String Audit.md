@@ -130,3 +130,7 @@ Fifteen `.text =` assignments in the M0/editor surface are format joins, empty r
 3. Re-run this audit when the metadata form, palette chips, or library UI add player-visible editor strings.
 4. Keep the pseudo-locale long-string bound in the same PR as any new long sentence.
 5. Add the editor's new tool names (grid, palette, metadata, thumbnail, library) to the literal scan when they land.
+
+### Wave 62 supersession (2026-12-06)
+
+The totals above describe `76e39b9`. After the grid/ruler and Continue-summary slices the authoritative counts are `LOCALE_CHECK editor=181 world=791 content=34 status=ok` (0 missing). The §8 figures remain valid for their commit; use the gate line here for current work.
