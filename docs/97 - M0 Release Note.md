@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 tags: [release, m0, vertical-slice]
 ---
 
@@ -70,8 +70,8 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 ## 4. Verification
 
 - Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `9ad5364` (re-measured on `f648221` after Godot-only merges; Rust unchanged). A first local run hit a load-induced `shutdown_load` timeout; the binary alone passed 4/4 and the full rerun was green.
-- `scripts/smoke_m0.sh`: eleven headless smokes, `M0_SMOKE status=ok smokes=11`.
-- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=9 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green.
+- `scripts/smoke_m0.sh`: twelve headless smokes, `M0_SMOKE status=ok smokes=12`.
+- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=9 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
 - CI runs the eleven Godot M0 smokes and the content validation job.
 
@@ -85,7 +85,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
 7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
 8. Three numbered autosaving slots exist with a legacy `world.json` fallback and a picker when more than one is readable; named slots, delete/copy, and an in-game Save As do not exist yet.
-9. The current objective shows a hint line, but the world-side “press I/U/K” toast and cottage auto-select are deferred; the panel progress badge is shipped.
+9. The objective panel shows a hint line and a progress badge; the world-side “press I/U/K” toast and house-step cottage auto-select are shipped. Slot rename/delete, an autosave indicator, a save-failure retry, and in-game Save As remain deferred.
 
 ## 6. Next
 

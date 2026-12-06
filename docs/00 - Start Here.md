@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 tags:
   - townsmith
   - moc
@@ -62,6 +62,9 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 
 > [!note] Wave 53 (2026-12-05)
 > M0 playable-slice wave plus the post-Phase-6 audit fixes. The first assembled loop ships: New City entry, founding-site marker, curated starter kit, five-step objective panel with screen-reader live region, campaign toasts, pause menu with audio settings, autosave/resume, corrupt-save rejection, and free-play completion (#682–#699). The security/performance audit branch merged as #695/#696 across 51 Rust files (protocol bounds, save-read caps, flow caching, benchmark argument validation). Wave 53 gate: **2,391 tests** (**2,375 unit/integration + 16 doctests**, 92 binaries) on master `934de36`, exit 0. Still open: recorded human playtest, balance from it, founding camera/free-play polish, playtest capture friction fields, performance evidence, and live-content definitions in simulation (Phase 7).
+
+> [!note] Wave 57 (2026-12-06)
+> Guided play and playtest evidence. The campaign now teaches the next trade action (select a completed job building and press I/U/K) once per step, and auto-selects the cottage on the house step unless the player cycles starters (#715). The playtest capture records `help_use` counters (hints, controls help, slot switches) and F11 live friction marks without breaking the per-stage friction schema (#716). `M0_SMOKE` now runs twelve headless smokes. The Rust gate remains **2,391 tests** on `9ad5364`; Rust is unchanged through `098c6f0`, and every change since is Godot/docs only. Remaining: recorded human playtest, slot rename/delete, autosave indicator/retry, in-game Save As, and first-run onboarding.
 
 > [!note] Wave 56 (2026-12-05)
 > M0 guided-flow and save-depth wave: objective hints (`base.ui.campaign.hint.*`) and an in-game controls overlay (`?`/F12) teach the loop; the panel shows a `completed/total` badge; three autosaving slots gain a menu picker with timestamps and corrupt-slot handling. The EN/DE audit refresh measures 768 keys per locale, 0 missing, and the `check_locale.sh` gate is green. Gate: **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `9ad5364`, exit 0. Remaining M0 acceptance evidence is the recorded 30–45 minute human playtest; deferred polish: world-side trade toast/cottage auto-select, autosave indicator, save retry, Save As, playtest hint/help counters.
