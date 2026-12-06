@@ -1050,7 +1050,7 @@ func _build_shell() -> void:
 	_volume_mesh = MeshInstance3D.new()
 	_volume_mesh.name = "EditorVolume"
 	_volume_mesh.position = _volume_origin
-	_volume_mesh.material_override = _flat_material(VOXEL_COLOR)
+	_volume_mesh.material_override = _vertex_color_material()
 	add_child(_volume_mesh)
 
 	_prop_root = Node3D.new()
@@ -1187,6 +1187,18 @@ func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 	label.add_theme_constant_override("shadow_offset_y", 1)
 	parent.add_child(label)
 	return label
+
+## The volume mesh carries one vertex colour per material; the override must
+## read those colours instead of tinting the whole volume with one albedo.
+func _vertex_color_material() -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color.WHITE
+	material.vertex_color_use_as_albedo = true
+	material.roughness = 1.0
+	material.metallic = 0.0
+	material.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+	return material
+
 
 func _flat_material(color: Color) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
