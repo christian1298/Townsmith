@@ -334,3 +334,16 @@ The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 c
 - The editor keeps one `MeshInstance3D` per chunk under an `EditorVolume` root. A dirty set is filled from the edited cell; an edit on a chunk border also dirties the neighbour on that axis. The existing debounce flushes only the dirty set. Load, undo/redo, and acceptance still rebuild everything.
 - Greedy quads cannot merge across chunk boundaries, so a chunked mesh can contain a few more quads than the whole-volume mesh. The visual result is the same.
 - `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
+
+## 31. Door model foundation (2026-12-06)
+
+`core_voxel::door` now describes a 1×2×1 door as data, independent of the editor and the save format. It is the foundation for a future door entity, not a wired feature.
+
+- A `DoorSpec` stores the lower cell `origin`, a horizontal `axis` (`X` or `Z`), a `hinge` (`Left`/`Right`), and a `state` (`Closed`/`Open`).
+- `cells()` returns the closed footprint, lower then upper: `[x, y, z]` and `[x, y + 1, z]`.
+- `swing()` returns the open footprint: the same two-cell band rotated 90° about the hinge column into the neighbouring cell across the door's thickness. `axis: X` makes the door thin along Z, so `Left` is `z - 1` and `Right` is `z + 1`; `axis: Z` makes it thin along X, so `Left` is `x - 1` and `Right` is `x + 1`. `Left`/`Right` name the negative/positive side of the axis perpendicular to `axis`, not a view-relative handedness.
+- `validate(bounds)` requires the origin, the upper cell, and both swing cells inside the half-open `bounds` extent; a one-voxel-high bound is therefore rejected as `door.out_of_bounds`. Doors need at least two voxels of height.
+- Errors use stable codes `door.out_of_bounds` and `door.invalid_axis`; the latter is returned by the data-first tag decoder (`DoorAxis::from_tag`, tags `x`/`z`) so future save and network decoding can reject bad input without a panic.
+- Nothing calls this yet. The 1×2×1 editor brush still writes plain voxels: wiring the door would require runtime entity state, an editor toggle, mesh/visibility handling for the open leaf, and a save schema change, none of which belong in a pure model PR.
+
+Tests: 13 in `core_voxel::door` cover cell order, all four axis/hinge swing combinations, state independence, origin/upper/swing bounds failures, the one-voxel height case, validation success, and code stability.
