@@ -132,6 +132,8 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
 - No blueprint metadata form, thumbnail, or save-to-library browser from inside the editor; save/load uses the dialogs.
 - Undo history is a stack (max 500 batches), not a visible timeline panel.
+- **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
+- **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
 
 ## 9. Troubleshooting
 
@@ -145,6 +147,8 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 | A line will not draw | The span is over 128 cells; click an end closer to the start, or press `Esc` to cancel. |
 | A box is smaller than expected | The box is capped at 32 cells per axis; move corner B closer or draw several boxes. |
 | Edits feel heavy on load | Load/undo/redo rebuild all chunks; ordinary edits only rebuild the touched chunk. |
+| Saving fails with `save.too_large` | The serialized world save exceeded 256 MiB on the server (or 64 MiB through the bridge). The write fails closed before `.tmp`/`.bak` rotate; shrink the build, or raise the limit deliberately. |
+| The game hitches for a frame on autosave | Autosave is synchronous; `AUTOSAVE_HITCH` measures a ~20 ms median. Not a build bug; async save is a later slice. |
 
 ## 10. Blueprint metadata (2026-12-06)
 

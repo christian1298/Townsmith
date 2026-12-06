@@ -134,3 +134,7 @@ Fifteen `.text =` assignments in the M0/editor surface are format joins, empty r
 ### Wave 62 supersession (2026-12-06)
 
 The totals above describe `76e39b9`. After the grid/ruler and Continue-summary slices the authoritative counts are `LOCALE_CHECK editor=181 world=791 content=34 status=ok` (0 missing). The §8 figures remain valid for their commit; use the gate line here for current work.
+
+### Save cap and hitch codes (2026-12-06)
+
+`save.too_large` and the `AUTOSAVE_HITCH` marker are developer-facing error codes and smoke output, not localized UI. No new EN/DE keys are expected for the 256 MiB server write cap, the bridge's 64 MiB cap, or the autosave cost probe; the key counts in this audit are unchanged.

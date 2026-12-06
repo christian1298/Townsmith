@@ -28,6 +28,8 @@ tags: [editor, roadmap, phase-7]
 | Remesh | Only the edited chunk plus a boundary neighbour; 75-chunk full rebuild on load/accept |
 | Surface | Triplanar procedural grain/mortar over per-material vertex colours |
 | Save/load | F5/F9, three slots, package metadata model (no editor form yet) |
+| Save cap (world) | Server write path rejects a serialized save above **256 MiB** with `save.too_large` before touching the primary, `.bak`, or `.tmp`; reads still accept up to 512 MiB. The Godot bridge reports the same code for its **64 MiB** read/write cap. |
+| Autosave cost (world) | Evidence-only ten-save probe: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89`. The ~20 ms median is a real frame hitch; async save is a later slice, and the probe asserts no threshold. |
 
 ## 2. Verification markers
 
@@ -46,42 +48,54 @@ tags: [editor, roadmap, phase-7]
 | `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20` | Gamepad navigation |
 | `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1` | Placed-blueprint voxel panel |
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
+| `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Autosave cost (evidence only; not a gate) |
 
 ## 3. Honest gaps
 
-1. **Textures.** Surfaces use procedural grain/mortar, not an authored texture atlas. A real atlas needs mesher UVs, a palette, and a material pass.
-2. **Door history.** Undo removes the door entity; redo restores the voxels but not the `DoorSpec`. The editor prunes stale doors rather than resurrecting them.
-3. **Metadata UI.** The package model accepts name/author/tags, but the editor has no form and saving does not pass metadata through.
-4. **Library.** No thumbnail capture, no save-to-library dialog, no library browser inside the editor.
-5. **History panel.** Undo/redo is keyboard-only; no visible stack or named actions.
-6. **Palette labels.** Chips are being labelled with names/tooltips; until that lands the palette is colour + number only.
-7. **First-run guidance.** New authors get the help overlay but no short guided card.
-8. **M0 Save As.** In-game pause menu still saves to the session slot only.
-9. **A11y coverage.** Grid/palette/readout are newer than the 57-check contract; they need their own assertions.
-10. **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy.
+None of these shipped in wave 63. The save cap and the autosave probe are world-save safety work, not editor features.
 
-## 4. Prioritized next ten
+| # | Gap | Status |
+|---|---|---|
+| 1 | **Textures.** Surfaces use procedural grain/mortar, not an authored texture atlas. A real atlas needs mesher UVs, a palette, and a material pass. | Open |
+| 2 | **Door history.** Undo removes the door entity; redo restores the voxels but not the `DoorSpec`. The editor prunes stale doors rather than resurrecting them. | Open — redo restoration still open |
+| 3 | **Metadata UI.** The package model accepts name/author/tags, but the editor has no form and saving does not pass metadata through. | Open — metadata form still open |
+| 4 | **Library.** No thumbnail capture, no save-to-library dialog, no library browser inside the editor. | Open — thumbnail/library still open |
+| 5 | **History panel.** Undo/redo is keyboard-only; no visible stack or named actions. | Open — history panel still open |
+| 6 | **Palette labels and stats.** Chips are colour + number only; names/tooltips and the stats readout are not shipped. | Open — palette chips/stats still open |
+| 7 | **First-run guidance.** New authors get the help overlay but no short guided card. | Open — first-run card still open |
+| 8 | **M0 Save As.** In-game pause menu still saves to the session slot only. | Open |
+| 9 | **A11y coverage.** Grid/palette/readout are newer than the 57-check contract; they need their own assertions. | Open — editor a11y pass still open |
+| 10 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
 
-| Rank | Slice | Size | Facing | Depends on |
-|---|---|---|---|---|
-| 1 | Palette chips with names/tooltips + stats readout | S | Authoring | — |
-| 2 | Metadata form (name/author/tags) bound to save | S | Authoring | Metadata model |
-| 3 | Save-to-library + thumbnail capture | M | Authoring | Metadata form |
-| 4 | Library browser in the editor | M | Authoring | Save-to-library |
-| 5 | Undo/redo history panel | M | Authoring | — |
-| 6 | Door redo entity restoration | S | Authoring | Door model |
-| 7 | Texture atlas pass | L | Visual | Mesher UVs, palette |
-| 8 | First-run editor card | S | Player | — |
-| 9 | M0 pause Save As | S | Player | Slot model |
-| 10 | Editor a11y pass for grid/palette/stats | S | Accessibility | 1 |
+## 4. 2026-12-06 status
 
-## 5. Non-goals for editor v1
+Wave 63 merged two save-safety changes and no editor features. The server now fails closed on writes above **256 MiB** with `save.too_large` before any `.tmp` or backup rotation, while reads still accept 512 MiB; the Godot bridge reports the same code for its **64 MiB** cap. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` — evidence only, not a threshold pass. That ~20 ms median is a real frame hitch, so async save stays on the list, and palette chips/stats, the metadata form, thumbnail/save-to-library, undo history, door redo restoration, the first-run card, and the editor a11y pass all remain open.
+
+## 5. Prioritized next ten
+
+Every row below is still open at 2026-12-06; the save cap and hitch probe did not change editor scope.
+
+| Rank | Slice | Size | Facing | Depends on | State |
+|---|---|---|---|---|---|
+| 1 | Palette chips with names/tooltips + stats readout | S | Authoring | — | Open |
+| 2 | Metadata form (name/author/tags) bound to save | S | Authoring | Metadata model | Open |
+| 3 | Save-to-library + thumbnail capture | M | Authoring | Metadata form | Open |
+| 4 | Library browser in the editor | M | Authoring | Save-to-library | Open |
+| 5 | Undo/redo history panel | M | Authoring | — | Open |
+| 6 | Door redo entity restoration | S | Authoring | Door model | Open |
+| 7 | Texture atlas pass | L | Visual | Mesher UVs, palette | Open |
+| 8 | First-run editor card | S | Player | — | Open |
+| 9 | M0 pause Save As | S | Player | Slot model | Open |
+| 10 | Editor a11y pass for grid/palette/stats | S | Accessibility | 1 | Open |
+
+## 6. Non-goals for editor v1
 
 No scripting in the editor, no multiplayer co-authoring, no terrain editing, no automatic room solving beyond the existing overlay, no asset import pipeline, no Workshop upload.
 
-## 6. Related
+## 7. Related
 
 - [[98 - Blueprint Editor Guide]] — controls, materials, limits, troubleshooting.
 - [[94 - Vertical Slice M0]] §30–§35 — remesh, doors, surface, help.
 - [[79 - Voxel Edit Sync]] — placed-blueprint edit model and bridge calls.
+- [[87 - Save Schema Freeze]] — save read/write limits and the autosave probe.
 - D-026 in [[10 - Decisions]] — authoring direction.
