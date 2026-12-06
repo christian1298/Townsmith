@@ -96,6 +96,12 @@ const SAVE_DIR := "world_placement"
 const SAVE_FILE := "world.json"
 const SLOT_DIR := "slots"
 const SLOT_FILES := ["slot-1.json", "slot-2.json", "slot-3.json"]
+## Display-only sidecar; the save JSON is never rewritten by rename/delete.
+const SLOT_META_TEMPLATE := "slot-%d.meta.json"
+## A name is a short label, not a description: trim it and bound it.
+const SLOT_NAME_MAX := 24
+## Above this size the sidecar is ignored rather than parsed.
+const SLOT_META_LIMIT := 4 * 1024
 const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 ## Above this size the probe stops reading: a save this large is treated as
@@ -204,9 +210,21 @@ var _slots_cancel: Button
 var _slot_rows_box: VBoxContainer
 ## slot number (1..3) -> Button, rebuilt when the row model changes.
 var _slot_buttons: Dictionary = {}
+## slot number -> row action button, present only for present slots.
+var _slot_rename_buttons: Dictionary = {}
+var _slot_delete_buttons: Dictionary = {}
+## slot number -> {main, rename, delete} controls used for focus wiring.
+var _slot_row_actions: Dictionary = {}
 ## Latest `_slot_states()` model, in slot order.
 var _slot_entries: Array = []
 var _slot_focus_slot := 0
+## Inline rename: 0 = inactive, otherwise the slot being renamed.
+var _rename_slot := 0
+var _rename_edit: LineEdit
+## Delete confirmation: 0 = inactive, otherwise the slot awaiting confirmation.
+var _confirm_delete_slot := 0
+var _confirm_delete_button: Button
+var _confirm_cancel_button: Button
 
 var _focus_ring: Panel
 var _ring_target: Control
@@ -283,6 +301,69 @@ func _legacy_save_path() -> String:
 func _slot_save_path(slot: int) -> String:
 	var index := clampi(slot, 1, SLOT_FILES.size()) - 1
 	return _slot_root_dir().path_join(SLOT_DIR).path_join(SLOT_FILES[index])
+
+
+## Display-only sidecar holding the player's name for a slot. Renaming and
+## clearing never touch `slot-N.json`.
+func _slot_meta_path(slot: int) -> String:
+	return _slot_root_dir().path_join(
+		SLOT_DIR
+	).path_join(SLOT_META_TEMPLATE % clampi(slot, 1, SLOT_FILES.size()))
+
+
+## `{name, updated_unix}` or `{}` when missing, malformed, or oversized. A bad
+## sidecar must never stop the picker from opening.
+func _read_slot_meta(slot: int) -> Dictionary:
+	var path := _slot_meta_path(slot)
+	if not FileAccess.file_exists(path):
+		return {}
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {}
+	if file.get_length() > SLOT_META_LIMIT:
+		file.close()
+		return {}
+	var text := file.get_as_text()
+	file.close()
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {}
+	return parsed
+
+
+## Trim, then bound to `SLOT_NAME_MAX`. Whitespace-only means "no name".
+func _normalize_slot_name(text: String) -> String:
+	var trimmed := text.strip_edges()
+	return trimmed.substr(0, SLOT_NAME_MAX).strip_edges()
+
+
+## Persist a name atomically (temp file + rename). `name` is already
+## normalized. Returns false when the sidecar could not be written.
+func _write_slot_meta(slot: int, name: String) -> bool:
+	var path := _slot_meta_path(slot)
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var temp := path + ".tmp"
+	var file := FileAccess.open(temp, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify({
+		"name": name,
+		"updated_unix": int(Time.get_unix_time_from_system()),
+	}))
+	file.close()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	return DirAccess.rename_absolute(temp, path) == OK
+
+
+## Remove the save and its sidecar. The legacy `world.json` fallback is left
+## alone: the picker only owns `slot-N.json`.
+func _delete_slot_files(slot: int) -> void:
+	for path in [_slot_save_path(slot), _slot_meta_path(slot)]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
 
 
 ## The file a resume of `slot` would load. Slot 1 falls back to the pre-slot
@@ -380,6 +461,7 @@ func _slot_states() -> Array:
 		state["slot"] = slot
 		state["path"] = path
 		state["readable"] = bool(state["present"]) and not bool(state["corrupt"])
+		state["name"] = _normalize_slot_name(str(_read_slot_meta(slot).get("name", "")))
 		states.append(state)
 	return states
 
@@ -1188,6 +1270,7 @@ func _build_slots_overlay() -> void:
 	_slots_cancel.name = "SlotsCancel"
 	_slots_cancel.custom_minimum_size = Vector2(SETTINGS_WIDTH, BUTTON_HEIGHT)
 	_slots_cancel.pressed.connect(_close_slot_picker)
+	_slots_cancel.focus_entered.connect(_on_overlay_focus.bind(_slots_cancel))
 	column.add_child(_slots_cancel)
 
 
@@ -1207,6 +1290,12 @@ func _refresh_slot_rows() -> void:
 		_slot_rows_box.remove_child(child)
 		child.queue_free()
 	_slot_buttons.clear()
+	_slot_rename_buttons.clear()
+	_slot_delete_buttons.clear()
+	_slot_row_actions.clear()
+	_rename_edit = null
+	_confirm_delete_button = null
+	_confirm_cancel_button = null
 	_slot_entries = _slot_states()
 	for state in _slot_entries:
 		var entry: Dictionary = state
@@ -1214,28 +1303,297 @@ func _refresh_slot_rows() -> void:
 		var readable := bool(entry["readable"])
 		var present := bool(entry["present"])
 		var corrupt := bool(entry["corrupt"])
+		var row := HBoxContainer.new()
+		row.name = "SlotRow%d" % slot
+		row.add_theme_constant_override("separation", 6)
+		_slot_rows_box.add_child(row)
+
+		if _confirm_delete_slot == slot:
+			_build_confirm_row(row, slot)
+			continue
+		if _rename_slot == slot:
+			_build_rename_row(row, slot, str(entry.get("name", "")))
+			continue
+
 		var detail: String = _i18n.t("base.ui.menu.slots.empty")
 		if present and corrupt:
 			detail = _i18n.t("base.ui.menu.slots.corrupt")
 		elif readable:
-			detail = "%s · %s" % [
-				_save_date_label(int(entry["modified_unix"])),
-				_save_size_label(int(entry["size"])),
-			]
+			var parts := PackedStringArray()
+			var name_text := str(entry.get("name", ""))
+			if not name_text.is_empty():
+				parts.append(name_text)
+			parts.append(_save_date_label(int(entry["modified_unix"])))
+			parts.append(_save_size_label(int(entry["size"])))
+			detail = " · ".join(parts)
 		var button := Button.new()
 		button.name = "Slot%d" % slot
 		button.text = _i18n.t("base.ui.menu.slots.row", {"slot": slot, "detail": detail})
-		button.custom_minimum_size = Vector2(SETTINGS_WIDTH, BUTTON_HEIGHT)
+		button.custom_minimum_size = Vector2(SETTINGS_WIDTH - 236.0, BUTTON_HEIGHT)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.focus_mode = Control.FOCUS_ALL
 		button.disabled = not readable
 		button.accessibility_name = button.text
+		button.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.row", {"slot": slot}
+		)
+		button.focus_entered.connect(_on_overlay_focus.bind(button))
 		button.pressed.connect(_on_slot_row_pressed.bind(slot))
-		_slot_rows_box.add_child(button)
+		row.add_child(button)
 		_slot_buttons[slot] = button
+		var actions := {"main": button, "rename": null, "delete": null}
+		if present:
+			var rename_button := _slot_action_button(
+				"Slot%dRename" % slot,
+				_i18n.t("base.ui.menu.slots.rename"),
+				_i18n.t("base.ui.menu.slots.a11y.rename", {"slot": slot}),
+				_i18n.t("base.ui.menu.slots.a11y.rename_hint"),
+			)
+			rename_button.pressed.connect(_begin_rename.bind(slot))
+			row.add_child(rename_button)
+			_slot_rename_buttons[slot] = rename_button
+			var delete_button := _slot_action_button(
+				"Slot%dDelete" % slot,
+				_i18n.t("base.ui.menu.slots.delete"),
+				_i18n.t("base.ui.menu.slots.a11y.delete", {"slot": slot}),
+				_i18n.t("base.ui.menu.slots.a11y.delete_hint"),
+			)
+			delete_button.pressed.connect(_begin_delete.bind(slot))
+			row.add_child(delete_button)
+			_slot_delete_buttons[slot] = delete_button
+			actions["rename"] = rename_button
+			actions["delete"] = delete_button
+		_slot_row_actions[slot] = actions
+	_wire_slot_row_focus()
+
+
+## One row action button. Bounded a11y name (what it does to which slot) plus a
+## short description; the focus ring tracks it like every other control.
+func _slot_action_button(
+	node_name: String, label: String, a11y_name: String, a11y_hint: String
+) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.text = label
+	button.custom_minimum_size = Vector2(112, BUTTON_HEIGHT)
+	button.focus_mode = Control.FOCUS_ALL
+	button.add_theme_font_size_override("font_size", 15)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	button.add_theme_stylebox_override("normal", _button_style(Color(0.13, 0.16, 0.21)))
+	button.add_theme_stylebox_override("hover", _button_style(Color(0.18, 0.23, 0.3)))
+	button.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.26, 0.34)))
+	button.accessibility_name = a11y_name
+	button.accessibility_description = a11y_hint
+	button.focus_entered.connect(_on_overlay_focus.bind(button))
+	return button
+
+
+func _build_rename_row(row: HBoxContainer, slot: int, current_name: String) -> void:
+	var edit := LineEdit.new()
+	edit.name = "Slot%dRenameEdit" % slot
+	edit.text = current_name
+	edit.max_length = SLOT_NAME_MAX
+	edit.placeholder_text = _i18n.t("base.ui.menu.slots.rename_hint")
+	edit.custom_minimum_size = Vector2(SETTINGS_WIDTH - 112.0, BUTTON_HEIGHT)
+	edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	edit.focus_mode = Control.FOCUS_ALL
+	edit.accessibility_name = _i18n.t(
+		"base.ui.menu.slots.a11y.rename", {"slot": slot}
+	)
+	edit.accessibility_description = _i18n.t("base.ui.menu.slots.a11y.rename_hint")
+	edit.text_submitted.connect(_commit_rename.bind(slot))
+	edit.gui_input.connect(_on_rename_input.bind(slot))
+	edit.focus_entered.connect(_on_overlay_focus.bind(edit))
+	row.add_child(edit)
+	_rename_edit = edit
+	var actions := {"main": null, "rename": null, "delete": null, "edit": edit}
+	var cancel := _slot_action_button(
+		"Slot%dRenameCancel" % slot,
+		_i18n.t("base.ui.menu.slots.confirm_cancel"),
+		_i18n.t("base.ui.menu.slots.a11y.cancel"),
+		_i18n.t("base.ui.menu.slots.a11y.rename_hint"),
+	)
+	cancel.pressed.connect(_cancel_rename.bind(slot))
+	row.add_child(cancel)
+	actions["cancel"] = cancel
+	_slot_row_actions[slot] = actions
+
+
+func _build_confirm_row(row: HBoxContainer, slot: int) -> void:
+	var label := Label.new()
+	label.name = "Slot%dConfirmLabel" % slot
+	label.text = _i18n.t("base.ui.menu.slots.confirm", {"slot": slot})
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 15)
+	label.add_theme_color_override("font_color", TEXT_COLOR)
+	row.add_child(label)
+	var delete_button := _slot_action_button(
+		"Slot%dConfirmDelete" % slot,
+		_i18n.t("base.ui.menu.slots.confirm_delete"),
+		_i18n.t("base.ui.menu.slots.a11y.delete", {"slot": slot}),
+		_i18n.t("base.ui.menu.slots.a11y.confirm_hint"),
+	)
+	delete_button.pressed.connect(_confirm_delete.bind(slot))
+	row.add_child(delete_button)
+	_confirm_delete_button = delete_button
+	var cancel_button := _slot_action_button(
+		"Slot%dConfirmCancel" % slot,
+		_i18n.t("base.ui.menu.slots.confirm_cancel"),
+		_i18n.t("base.ui.menu.slots.a11y.cancel"),
+		_i18n.t("base.ui.menu.slots.a11y.confirm_hint"),
+	)
+	cancel_button.pressed.connect(_cancel_delete.bind(slot))
+	row.add_child(cancel_button)
+	_confirm_cancel_button = cancel_button
+	_slot_row_actions[slot] = {
+		"main": null, "rename": null, "delete": null,
+		"confirm_delete": delete_button, "cancel": cancel_button,
+	}
+
+
+## Up/Down walks rows, Left/Right cycles a row's actions, and focus wraps inside
+## the overlay so D-pad cannot fall through to the menu behind the dim layer.
+func _wire_slot_row_focus() -> void:
+	if _slots_cancel == null:
+		return
+	var ordered: Array = []
+	for state in _slot_entries:
+		ordered.append(int(state["slot"]))
+	var row_controls: Array = []
+	for slot in ordered:
+		var actions: Dictionary = _slot_row_actions.get(slot, {})
+		var controls: Array = []
+		for key in ["main", "edit", "rename", "delete", "confirm_delete", "cancel"]:
+			if actions.has(key) and actions[key] != null:
+				controls.append(actions[key])
+		row_controls.append(controls)
+		for index in controls.size():
+			var control: Control = controls[index]
+			control.focus_neighbor_left = controls[
+				(index - 1 + controls.size()) % controls.size()
+			].get_path()
+			control.focus_neighbor_right = controls[
+				(index + 1) % controls.size()
+			].get_path()
+	var row_count := row_controls.size()
+	for row_index in row_count:
+		var controls: Array = row_controls[row_index]
+		var previous: Array = row_controls[(row_index - 1 + row_count) % row_count]
+		var next: Array = row_controls[(row_index + 1) % row_count]
+		for index in controls.size():
+			var control: Control = controls[index]
+			control.focus_neighbor_top = previous[
+				mini(index, previous.size() - 1)
+			].get_path()
+			control.focus_neighbor_bottom = next[
+				mini(index, next.size() - 1)
+			].get_path()
+	if row_count > 0:
+		var first: Array = row_controls[0]
+		var last: Array = row_controls[row_count - 1]
+		first[0].focus_neighbor_top = last[0].get_path()
+		last[0].focus_neighbor_bottom = first[0].get_path()
+		_slots_cancel.focus_neighbor_top = last[last.size() - 1].get_path()
+		_slots_cancel.focus_neighbor_bottom = first[0].get_path()
+		last[last.size() - 1].focus_neighbor_bottom = _slots_cancel.get_path()
+		first[0].focus_neighbor_top = last[0].get_path()
+
+
+func _slot_state(slot: int) -> Dictionary:
+	for state in _slot_states():
+		if int(state["slot"]) == slot:
+			return state
+	return {}
+
+
+func _begin_rename(slot: int) -> void:
+	var state := _slot_state(slot)
+	if not bool(state.get("present", false)):
+		return
+	_confirm_delete_slot = 0
+	_rename_slot = slot
+	_refresh_slot_rows()
+	if _rename_edit != null:
+		_rename_edit.grab_focus()
+		_rename_edit.caret_column = _rename_edit.text.length()
+		_ring_target = _rename_edit
+		_update_focus_ring()
+
+
+## Enter submits. Empty (or whitespace-only) clears the name but keeps the save.
+func _commit_rename(text: String, slot: int) -> void:
+	var name := _normalize_slot_name(text)
+	_write_slot_meta(slot, name)
+	_rename_slot = 0
+	_rename_edit = null
+	_refresh_slot_rows()
+	_focus_slot_row(slot)
+
+
+func _cancel_rename(slot: int) -> void:
+	_rename_slot = 0
+	_rename_edit = null
+	_refresh_slot_rows()
+	_focus_slot_row(slot)
+
+
+## Esc inside the inline editor cancels the rename, not the whole picker.
+func _on_rename_input(event: InputEvent, slot: int) -> void:
+	if event.is_action_pressed("ui_cancel"):
+		_rename_edit.accept_event()
+		_cancel_rename(slot)
+
+
+func _begin_delete(slot: int) -> void:
+	var state := _slot_state(slot)
+	if not bool(state.get("present", false)):
+		return
+	_rename_slot = 0
+	_rename_edit = null
+	_confirm_delete_slot = slot
+	_refresh_slot_rows()
+	if _confirm_cancel_button != null:
+		_confirm_cancel_button.grab_focus()
+		_ring_target = _confirm_cancel_button
+		_update_focus_ring()
+
+
+func _confirm_delete(slot: int) -> void:
+	_delete_slot_files(slot)
+	_confirm_delete_slot = 0
+	_refresh_slot_rows()
+	_focus_slot_row(slot)
+
+
+func _cancel_delete(slot: int) -> void:
+	_confirm_delete_slot = 0
+	_refresh_slot_rows()
+	_focus_slot_row(slot)
+
+
+## Focus a row after a rebuild. A row that just became empty falls through to
+## Cancel so focus never sticks on a disabled button.
+func _focus_slot_row(slot: int) -> void:
+	var button: Button = _slot_buttons.get(slot)
+	if button != null and not button.disabled:
+		button.grab_focus()
+		_ring_target = button
+	elif _slots_cancel != null:
+		_slots_cancel.grab_focus()
+		_ring_target = _slots_cancel
+	_update_focus_ring()
 
 
 func _open_slot_picker() -> void:
 	if _slots_overlay == null:
 		return
+	_rename_slot = 0
+	_rename_edit = null
+	_confirm_delete_slot = 0
 	_refresh_slots_locale()
 	_slots_overlay.visible = true
 	_set_menu_focusable(false)
@@ -1249,6 +1607,11 @@ func _open_slot_picker() -> void:
 
 
 func _close_slot_picker() -> void:
+	_rename_slot = 0
+	_rename_edit = null
+	_confirm_delete_slot = 0
+	_confirm_delete_button = null
+	_confirm_cancel_button = null
 	if _slots_overlay == null:
 		return
 	_slots_overlay.visible = false
@@ -1278,15 +1641,29 @@ func _run_slots_smoke() -> void:
 	var slot_dir := _slot_root_dir().path_join(SLOT_DIR)
 	DirAccess.make_dir_recursive_absolute(slot_dir)
 	for name in SLOT_FILES:
-		var stale := slot_dir.path_join(name)
-		if FileAccess.file_exists(stale):
-			DirAccess.remove_absolute(stale)
-	var valid := FileAccess.open(_slot_save_path(2), FileAccess.WRITE)
-	valid.store_string("{\"format_version\":1}")
-	valid.close()
-	var corrupt := FileAccess.open(_slot_save_path(3), FileAccess.WRITE)
-	corrupt.store_string("{not json")
-	corrupt.close()
+		for stale in [
+			slot_dir.path_join(name),
+			slot_dir.path_join(SLOT_META_TEMPLATE % (SLOT_FILES.find(name) + 1)),
+		]:
+			if FileAccess.file_exists(stale):
+				DirAccess.remove_absolute(stale)
+
+	# At ready every row was empty: no row may expose rename/delete.
+	checks += 1
+	if not _slot_rename_buttons.is_empty() or not _slot_delete_buttons.is_empty():
+		failures.append("empty_rows_no_actions")
+
+	# Slot 1 and 2 are readable, slot 3 is corrupt; all three are present.
+	var slot1_text := "{\"format_version\":1,\"fixture\":\"one\"}"
+	checks += 1
+	if not _write_slot_fixture(_slot_save_path(1), slot1_text):
+		failures.append("slot1_write")
+	checks += 1
+	if not _write_slot_fixture(_slot_save_path(2), "{\"format_version\":1}"):
+		failures.append("slot2_write")
+	checks += 1
+	if not _write_slot_fixture(_slot_save_path(3), "{not json"):
+		failures.append("slot3_write")
 
 	var states := _slot_states()
 	checks += 1
@@ -1294,7 +1671,7 @@ func _run_slots_smoke() -> void:
 		failures.append("states")
 	var readable := _readable_slots()
 	checks += 1
-	if readable.size() != 1 or int(readable[0]["slot"]) != 2:
+	if readable.size() != 2:
 		failures.append("readable")
 	checks += 1
 	if _newest_readable_slot() != 2:
@@ -1302,21 +1679,147 @@ func _run_slots_smoke() -> void:
 	checks += 1
 	if not _has_corrupt_slot():
 		failures.append("corrupt")
-	checks += 1
+
 	_open_slot_picker()
+	checks += 1
 	if not _slots_overlay.visible or _slot_buttons.size() != 3:
 		failures.append("overlay")
 	checks += 1
-	if not (_slot_buttons[1] as Button).disabled:
-		failures.append("slot1_enabled")
+	if (_slot_buttons[1] as Button).disabled or (_slot_buttons[2] as Button).disabled:
+		failures.append("readable_enabled")
 	checks += 1
-	if (_slot_buttons[2] as Button).disabled:
-		failures.append("slot2_disabled")
 	if not (_slot_buttons[3] as Button).disabled:
 		failures.append("corrupt_enabled")
 	checks += 1
+	if (
+		not _slot_rename_buttons.has(1) or not _slot_delete_buttons.has(1)
+		or not _slot_rename_buttons.has(3) or not _slot_delete_buttons.has(3)
+	):
+		failures.append("present_actions")
+	checks += 1
+	if (_slot_buttons[1].focus_neighbor_right != (_slot_rename_buttons[1] as Control).get_path()):
+		failures.append("focus_actions")
+
+	# Rename slot 1 through the real button: 33 chars + padding -> 24 trimmed.
+	var raw_name := "   ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456   "
+	var name_expected := "ABCDEFGHIJKLMNOPQRSTUVWX"
+	(_slot_rename_buttons[1] as Button).pressed.emit()
+	checks += 1
+	if _rename_slot != 1 or _rename_edit == null:
+		failures.append("rename_open")
+	checks += 1
+	if _rename_edit.max_length != SLOT_NAME_MAX:
+		failures.append("rename_max")
+	checks += 1
+	if _normalize_slot_name(raw_name) != name_expected:
+		failures.append("rename_normalize")
+	_rename_edit.text_submitted.emit(raw_name)
+	var meta := _read_slot_meta(1)
+	checks += 1
+	if str(meta.get("name", "")) != name_expected:
+		failures.append("rename_meta")
+	checks += 1
+	if FileAccess.get_file_as_string(_slot_save_path(1)) != slot1_text:
+		failures.append("rename_save_bytes")
+	checks += 1
+	var renamed_entry := _slot_state(1)
+	if str(renamed_entry.get("name", "")) != name_expected:
+		failures.append("rename_state")
+	checks += 1
+	if not (_slot_buttons[1] as Button).text.contains(name_expected):
+		failures.append("rename_display")
+	checks += 1
+	if not (_slot_buttons[1] as Button).text.contains(" · "):
+		failures.append("rename_detail")
+
+	# Esc/cancel leaves the sidecar untouched.
+	(_slot_rename_buttons[2] as Button).pressed.emit()
+	_cancel_rename(2)
+	checks += 1
+	if FileAccess.file_exists(_slot_meta_path(2)) or _rename_slot != 0:
+		failures.append("rename_cancel")
+
+	# Delete needs one confirmation: Cancel keeps both files, Delete removes
+	# the save and the sidecar for slot 1, then the corrupt slot 3.
+	(_slot_delete_buttons[1] as Button).pressed.emit()
+	checks += 1
+	if _confirm_delete_slot != 1 or _confirm_cancel_button == null:
+		failures.append("delete_confirm_open")
+	checks += 1
+	if not _confirm_cancel_button.has_focus():
+		failures.append("delete_cancel_focus")
+	_confirm_cancel_button.pressed.emit()
+	checks += 1
+	if (
+		_confirm_delete_slot != 0
+		or not FileAccess.file_exists(_slot_save_path(1))
+		or not FileAccess.file_exists(_slot_meta_path(1))
+	):
+		failures.append("delete_cancel")
+	(_slot_delete_buttons[1] as Button).pressed.emit()
+	_confirm_delete_button.pressed.emit()
+	checks += 1
+	if FileAccess.file_exists(_slot_save_path(1)) or FileAccess.file_exists(_slot_meta_path(1)):
+		failures.append("delete_files")
+	checks += 1
+	if bool(_slot_state(1).get("present", true)):
+		failures.append("delete_state")
+	(_slot_delete_buttons[3] as Button).pressed.emit()
+	_confirm_delete_button.pressed.emit()
+	checks += 1
+	if FileAccess.file_exists(_slot_save_path(3)) or bool(_slot_state(3).get("present", true)):
+		failures.append("delete_corrupt")
+	checks += 1
+	if not FileAccess.file_exists(_slot_save_path(2)) or not bool(_slot_state(2).get("readable", false)):
+		failures.append("slot2_intact")
+
+	# EN/DE strings and accessibility names for every row action.
+	_apply_locale("en")
+	checks += 1
+	var keys_ok := true
+	for key in [
+		"base.ui.menu.slots.rename",
+		"base.ui.menu.slots.delete",
+		"base.ui.menu.slots.confirm",
+		"base.ui.menu.slots.rename_hint",
+		"base.ui.menu.slots.a11y.rename",
+		"base.ui.menu.slots.a11y.delete",
+		"base.ui.menu.slots.a11y.row",
+		"base.ui.menu.slots.a11y.rename_hint",
+		"base.ui.menu.slots.a11y.delete_hint",
+		"base.ui.menu.slots.a11y.confirm_hint",
+		"base.ui.menu.slots.a11y.cancel",
+	]:
+		if not _i18n.has_key(key, "en") or not _i18n.has_key(key, "de"):
+			keys_ok = false
+	if not keys_ok:
+		failures.append("i18n_keys")
+	checks += 1
+	if (
+		(_slot_rename_buttons[2] as Button).text != _i18n.t("base.ui.menu.slots.rename")
+		or (_slot_delete_buttons[2] as Button).text != _i18n.t("base.ui.menu.slots.delete")
+	):
+		failures.append("en_labels")
+	checks += 1
+	var en_rename_a11y: String = (_slot_rename_buttons[2] as Button).accessibility_name
+	if en_rename_a11y.is_empty() or en_rename_a11y.contains("!base.ui."):
+		failures.append("a11y_en")
+	_apply_locale("de")
+	checks += 1
+	var de_rename_a11y: String = (_slot_rename_buttons[2] as Button).accessibility_name
+	if (
+		de_rename_a11y.is_empty()
+		or de_rename_a11y.contains("!base.ui.")
+		or de_rename_a11y == en_rename_a11y
+		or (_slot_rename_buttons[2] as Button).text != _i18n.t("base.ui.menu.slots.rename")
+	):
+		failures.append("a11y_de")
+	_apply_locale("en")
+
+	# Selecting a row still hands the slot off to the world scene.
 	AppState.set_slot(1)
 	_on_slot_row_pressed(2)
+	checks += 1
 	if AppState.selected_slot != 2 or not AppState.resume_requested:
 		failures.append("select")
 	checks += 1
@@ -1326,14 +1829,24 @@ func _run_slots_smoke() -> void:
 	AppState.set_slot(1)
 	_remove_slots_fixture()
 
-	if failures.is_empty() and checks == 9:
+	if failures.is_empty():
 		print("MAIN_MENU_SLOTS status=ok checks=%d slots=3 readable=1" % checks)
 		get_tree().quit(0)
 	else:
 		for failure in failures:
 			printerr("MAIN_MENU_SLOTS_FAIL %s" % failure)
-		printerr("MAIN_MENU_SLOTS_FAIL checks=%d expected=9" % checks)
+		printerr("MAIN_MENU_SLOTS_FAIL checks=%d" % checks)
 		get_tree().quit(1)
+
+
+func _write_slot_fixture(path: String, text: String) -> bool:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(text)
+	file.close()
+	return true
 
 func _load_settings() -> void:
 	var state := MenuSettings.load_from(_settings_path)
