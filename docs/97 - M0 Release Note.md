@@ -94,7 +94,8 @@ Run one recorded New City session to completion, then tune balance and close M0.
 
 ### Editor and save feedback (2026-12-06)
 
-- Blueprint editor: 2 m/s fly speed (Shift 3×), per-material vertex colours, 1×2×1 door and 2×1×1 brush shapes on X, and chunk-local remesh (75 chunks → touched chunk + boundary neighbour). Markers: `EDITOR_SMOKE ... status=ok`, `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=1`, `EDITOR_SURFACE status=ok checks=8 shader=ok`.
-- Door foundation: `core_voxel::door` defines the cell pair, hinge, swing, and `door.*` failures; it is not yet editable as a door entity.
+- Blueprint editor: 2 m/s fly speed (Shift 3×), per-material vertex colours, X-cycled `1x1x1` / `1x2x1 (door)` / `2x1x1` brushes, and chunk-local remesh (75 chunks → touched chunk + boundary neighbour). The brush cycle was unbound in #719 and is fixed in #725. Markers: `EDITOR_SMOKE ... status=ok`, `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=1`, `EDITOR_SURFACE status=ok checks=8 shader=ok`.
+- Doors: the door brush places a real `DoorSpec` (camera-derived axis, left hinge) and `E` toggles open/closed with an atomic `door.blocked` check; undo removes the entity, redo restores voxels only. Marker: `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1`.
+- Editor guide: [[98 - Blueprint Editor Guide]] documents the verified controls, materials, brushes, remesh, limits, and troubleshooting.
 - Saves: `Saved HH:MM` HUD indicator, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=6 retry=ok`; M0 has thirteen smokes.
-- Known gaps: authored textures (the shader detail is procedural), door editor wiring/open-close, line/fill/mirror/copy-paste, slot rename/delete, human playtest.
+- Known gaps: authored textures (the shader detail is procedural), line/fill/mirror/copy-paste/selection, grid, metadata/thumbnail/library save, slot rename/delete and Save As, human playtest.
