@@ -697,6 +697,10 @@ func _apply_brush(cells: Array, material: int) -> bool:
 		batch.append({"x": cell.x, "y": cell.y, "z": cell.z, "old": old, "new": material})
 	if not batch.is_empty():
 		_push_batch(batch)
+		var dirty_cells: Array = []
+		for change in batch:
+			dirty_cells.append(Vector3i(int(change["x"]), int(change["y"]), int(change["z"])))
+		_mark_dirty_chunks(dirty_cells)
 	return true
 
 func _push_batch(batch: Array) -> void:
