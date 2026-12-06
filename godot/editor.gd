@@ -94,6 +94,19 @@ const MAX_HISTORY := 500
 const SELECTION_CAP := 32
 const SELECTION_COLOR := Color(1.0, 0.86, 0.2)
 
+## `X` cycles the three brushes and then the two fill shapes. A line is a
+## straight 3D run between two points; a box is the axis-aligned fill between
+## two corners. Both use the active material and are one undo batch each.
+const SHAPE_LINE := 3
+const SHAPE_BOX := 4
+const SHAPE_COUNT := 5
+## A line is at most 128 cells. A longer span is rejected so the first point
+## stays available for a closer second click.
+const LINE_CAP := 128
+## A box is at most 32 cells per axis, matching one chunk and `SELECTION_CAP`.
+const BOX_CAP := 32
+const SHAPE_GHOST_COLOR := Color(0.35, 0.9, 1.0)
+
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). Failures are assertive so a rejection interrupts;
 ## selection, palette, room, and language changes are polite.
@@ -210,6 +223,18 @@ var _selection_b := Vector3i.ZERO
 var _selection_box: MeshInstance3D
 var _clipboard_cells: Array = []
 
+## Line/box state: the pending first point and its wireframe ghost. Left click
+## or Esc cancels it; the second right click writes the shape and clears it.
+var _shape_has_a := false
+var _shape_a := Vector3i.ZERO
+var _shape_ghost: MeshInstance3D
+
+## Mirror the next writes across the volume centre plane. `M` toggles X and
+## `Shift+M` toggles Z. Mirrored cells join the originating edit's undo batch
+## and dirty chunk set; mirrors are clamped to the volume and deduplicated.
+var _mirror_x := false
+var _mirror_z := false
+
 ## Whether the last handled navigation came from a gamepad action. Cancel
 ## clears it; every other handled action sets it.
 var _gamepad_active := false
@@ -297,6 +322,9 @@ func _ready() -> void:
 	if _is_selection_smoke():
 		_run_selection_smoke()
 		return
+	if _is_shapes_smoke():
+		_run_shapes_smoke()
+		return
 	if _is_chunk_mesh_smoke():
 		_run_chunk_mesh_smoke()
 		return
@@ -314,6 +342,10 @@ func _ready() -> void:
 		_status("base.editor.status.capture_mouse")
 
 func _process(_delta: float) -> void:
+	# The pending shape preview follows the crosshair. It is visual only and
+	# never touches the volume or the remesh state.
+	if _shape_has_a:
+		_update_shape_ghost()
 	if not _remesh_pending:
 		return
 	if Time.get_ticks_msec() < _remesh_due_msec:
@@ -508,6 +540,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key == KEY_L and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_locale()
 			return
+		# Mirror planes are free keys: M toggles X, Shift+M toggles Z.
+		if key == KEY_M and not event.ctrl_pressed and not event.alt_pressed:
+			_toggle_mirror("z" if event.shift_pressed else "x")
+			return
 		if key == KEY_R:
 			_toggle_room_overlay()
 			return
@@ -557,6 +593,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if _selection_mode:
 				return
+			if _is_shape_mode():
+				# A pending first point cancels before the remove fallback, so a
+				# stray left click cannot erase the volume while drawing.
+				if _shape_has_a:
+					_cancel_shape()
+				else:
+					_remove_under_crosshair()
+				return
 			if _active_prop >= 0:
 				_remove_prop_under_crosshair()
 			else:
@@ -564,6 +608,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			if _selection_mode:
 				_selection_corner_under_crosshair()
+			elif _is_shape_mode():
+				_shape_point_under_crosshair()
 			elif _active_prop >= 0:
 				_place_prop_under_crosshair()
 			else:
@@ -656,19 +702,43 @@ func _place_under_crosshair() -> void:
 	if not _cell_in_bounds(cell):
 		_status_error("base.editor.status.outside_volume")
 		return
-	var cells := _brush_cells(cell)
-	for brush_cell in cells:
-		if not _cell_in_bounds(brush_cell) or int(_core.editor_get_voxel(brush_cell.x, brush_cell.y, brush_cell.z)) != 0:
-			_status_error("base.editor.status.cell_occupied")
-			return
-	if _active_brush == 1 and _active_material == DOOR_MATERIAL:
-		_place_door_at(cell)
+	var result := _place_brush_at(cell)
+	if not bool(result.get("ok", false)):
+		_status_error("base.editor.status.%s" % str(result.get("error", "place_rejected")), [cell])
 		return
-	if not _apply_brush(cells, _active_material):
-		_status_error("base.editor.status.place_rejected", [cell])
+	if bool(result.get("door", false)):
 		return
 	_on_edit_applied(_i18n.t("base.editor.status.placed", [
 		_material_name(_active_material), cell]))
+
+
+## Place the active brush at `cell` as one undo batch. The cells are expanded
+## across the enabled mirror planes; since the brush itself must land in air,
+## occupied mirror destinations are skipped rather than overwritten. Doors keep
+## their own entity placement and are not mirrored in this slice.
+func _place_brush_at(cell: Vector3i) -> Dictionary:
+	var cells := _brush_cells(cell)
+	for brush_cell in cells:
+		if not _cell_in_bounds(brush_cell):
+			return {"ok": false, "error": "outside_volume"}
+		if int(_core.editor_get_voxel(brush_cell.x, brush_cell.y, brush_cell.z)) != 0:
+			return {"ok": false, "error": "cell_occupied"}
+	if _active_brush == 1 and _active_material == DOOR_MATERIAL:
+		_place_door_at(cell)
+		return {"ok": true, "door": true, "cells": cells, "mirrored": 0}
+	var written: Array = []
+	for write_cell in _mirror_expand(cells):
+		if int(_core.editor_get_voxel(write_cell.x, write_cell.y, write_cell.z)) != 0:
+			continue
+		written.append(write_cell)
+	if not _apply_brush(written, _active_material):
+		return {"ok": false, "error": "place_rejected"}
+	return {
+		"ok": true,
+		"door": false,
+		"cells": written,
+		"mirrored": maxi(written.size() - cells.size(), 0),
+	}
 
 func _place_prop_under_crosshair() -> void:
 	if _camera == null:
@@ -787,9 +857,12 @@ func _toggle_selection_mode() -> void:
 		else "base.editor.status.selection_off")
 
 
-## Esc clears the box and corners before the mouse-release fallback. Returns
-## true when it consumed the press; the clipboard survives.
+## Esc cancels a pending line/box point first, then clears the selection box and
+## corners. Returns true when it consumed the press; the clipboard survives.
 func _handle_escape() -> bool:
+	if _shape_has_a:
+		_cancel_shape()
+		return true
 	if not _selection_mode or not (_selection_has_a or _selection_has_b):
 		return false
 	_clear_selection_state()
@@ -870,32 +943,13 @@ func _update_selection_box() -> void:
 	var bounds := _selection_bounds()
 	var lo: Vector3i = bounds["lo"]
 	var size: Vector3i = bounds["size"]
-	var low := _volume_origin + Vector3(lo) * _voxel_size_m
-	var high := _volume_origin + Vector3(lo + size) * _voxel_size_m
-	var corners := [
-		Vector3(low.x, low.y, low.z),
-		Vector3(high.x, low.y, low.z),
-		Vector3(high.x, low.y, high.z),
-		Vector3(low.x, low.y, high.z),
-		Vector3(low.x, high.y, low.z),
-		Vector3(high.x, high.y, low.z),
-		Vector3(high.x, high.y, high.z),
-		Vector3(low.x, high.y, high.z),
-	]
-	var edges := [
-		[0, 1], [1, 2], [2, 3], [3, 0],
-		[4, 5], [5, 6], [6, 7], [7, 4],
-		[0, 4], [1, 5], [2, 6], [3, 7],
-	]
 	var material := StandardMaterial3D.new()
 	material.albedo_color = SELECTION_COLOR
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var mesh := ImmediateMesh.new()
 	mesh.surface_begin(Mesh.PRIMITIVE_LINES, material)
-	for edge in edges:
-		mesh.surface_add_vertex(corners[edge[0]])
-		mesh.surface_add_vertex(corners[edge[1]])
+	_add_box_wire(mesh, lo, size)
 	mesh.surface_end()
 	var instance := MeshInstance3D.new()
 	instance.name = "SelectionBox"
@@ -1024,6 +1078,10 @@ func _paste_clipboard_at(origin: Vector3i) -> Dictionary:
 ## Cells covered by the active brush, anchored at the hit cell and growing
 ## toward +X/+Y/+Z. A door is the 1x2x1 brush; the material stays player-chosen.
 func _brush_cells(origin: Vector3i) -> Array:
+	if _active_brush >= BRUSHES.size():
+		# A fill shape owns its own cell list; a single-cell brush is the
+		# fallback for remove (mirroring is a write-only feature).
+		return [origin]
 	var size: Vector3i = BRUSHES[_active_brush]["size"]
 	var cells: Array = []
 	for dy in size.y:
@@ -1076,6 +1134,274 @@ func _toggle_door_under_crosshair() -> void:
 	_mark_dirty_chunks(dirty)
 	var state := str(result.get("state", "closed"))
 	_status("base.editor.status.door_opened" if state == "open" else "base.editor.status.door_closed")
+
+
+# --- Line, box, and mirror ------------------------------------------------
+#
+# `X` cycles the three brushes and then `line` and `box`. Right click sets the
+# first point (line start or box corner A); the second right click writes the
+# shape with the active material. Left click or Esc cancels a pending first
+# point before the volume is touched. Each completed shape is one undo batch
+# and dirties only the chunks it changed.
+#
+# `M` toggles mirroring across the volume centre X plane and `Shift+M` across
+# Z; both combine into four images. Mirrors are clamped to the volume and
+# deduplicated, and they join the originating placement/shape undo batch and
+# dirty set. Remove (left click) and doors are not mirrored in this slice.
+
+func _is_shape_mode() -> bool:
+	return _active_brush == SHAPE_LINE or _active_brush == SHAPE_BOX
+
+
+## Localized name of the active X-cycle mode, shown on the status line.
+func _shape_name() -> String:
+	match _active_brush:
+		0:
+			return _i18n.t("base.editor.shape.name.single")
+		1:
+			return _i18n.t("base.editor.shape.name.door")
+		2:
+			return _i18n.t("base.editor.shape.name.wide")
+		3:
+			return _i18n.t("base.editor.shape.name.line")
+		4:
+			return _i18n.t("base.editor.shape.name.box")
+	return _i18n.t("base.editor.shape.name.single")
+
+
+func _mirror_label() -> String:
+	if _mirror_x and _mirror_z:
+		return _i18n.t("base.editor.mirror.xz")
+	if _mirror_x:
+		return _i18n.t("base.editor.mirror.x")
+	if _mirror_z:
+		return _i18n.t("base.editor.mirror.z")
+	return _i18n.t("base.editor.mirror.off")
+
+
+## Append the active shape and mirror state to a status parameter list.
+func _shape_params(params: Array) -> Array:
+	var all := params.duplicate()
+	all.append(_shape_name())
+	all.append(_mirror_label())
+	return all
+
+
+func _toggle_mirror(axis: String) -> void:
+	if axis == "z":
+		_mirror_z = not _mirror_z
+	else:
+		_mirror_x = not _mirror_x
+	if _shape_has_a:
+		_update_shape_ghost()
+	_status("base.editor.status.shape_mirror", [_shape_name(), _mirror_label()])
+
+
+## Expand write cells across the enabled centre planes. Input cells keep their
+## order, mirrored cells are clamped to the volume, and exact duplicates are
+## dropped, so a symmetric brush cannot write the same cell twice.
+func _mirror_expand(cells: Array) -> Array:
+	var out: Array = []
+	var seen := {}
+	for cell in cells:
+		_append_unique_cell(out, seen, cell)
+	if not (_mirror_x or _mirror_z):
+		return out
+	var originals := out.duplicate()
+	var max_cell := _volume_voxels - Vector3i.ONE
+	for cell in originals:
+		var variants: Array = []
+		if _mirror_x and _mirror_z:
+			variants.append(Vector3i(
+				_volume_voxels.x - 1 - cell.x, cell.y,
+				_volume_voxels.z - 1 - cell.z))
+		if _mirror_x:
+			variants.append(Vector3i(
+				_volume_voxels.x - 1 - cell.x, cell.y, cell.z))
+		if _mirror_z:
+			variants.append(Vector3i(
+				cell.x, cell.y, _volume_voxels.z - 1 - cell.z))
+		for mirrored in variants:
+			_append_unique_cell(out, seen, mirrored.clamp(Vector3i.ZERO, max_cell))
+	return out
+
+
+func _append_unique_cell(out: Array, seen: Dictionary, cell: Vector3i) -> void:
+	var key := "%d:%d:%d" % [cell.x, cell.y, cell.z]
+	if seen.has(key):
+		return
+	seen[key] = true
+	out.append(cell)
+
+
+## Straight 3D line between two cells, Bresenham-style: the longest axis takes
+## one cell per step and the other axes round to the nearest. Both endpoints
+## are included; equal points give one cell.
+func _line_cells(a: Vector3i, b: Vector3i) -> Array:
+	var delta := b - a
+	var steps := maxi(maxi(absi(delta.x), absi(delta.y)), absi(delta.z))
+	var cells: Array = []
+	if steps == 0:
+		cells.append(a)
+		return cells
+	for step in steps + 1:
+		var t := float(step) / float(steps)
+		cells.append(Vector3i(
+			roundi(lerpf(float(a.x), float(b.x), t)),
+			roundi(lerpf(float(a.y), float(b.y), t)),
+			roundi(lerpf(float(a.z), float(b.z), t))))
+	return cells
+
+
+## Corner B pulled toward A to at most `BOX_CAP` cells per axis and clamped
+## into the volume. `end` is the effective corner; `lo`/`size` drive the fill.
+func _box_bounds(a: Vector3i, b: Vector3i) -> Dictionary:
+	var delta := Vector3i(
+		clampi(b.x - a.x, -BOX_CAP + 1, BOX_CAP - 1),
+		clampi(b.y - a.y, -BOX_CAP + 1, BOX_CAP - 1),
+		clampi(b.z - a.z, -BOX_CAP + 1, BOX_CAP - 1))
+	var end := (a + delta).clamp(Vector3i.ZERO, _volume_voxels - Vector3i.ONE)
+	var lo := Vector3i(mini(a.x, end.x), mini(a.y, end.y), mini(a.z, end.z))
+	var hi := Vector3i(maxi(a.x, end.x), maxi(a.y, end.y), maxi(a.z, end.z))
+	return {"lo": lo, "hi": hi, "size": hi - lo + Vector3i.ONE, "end": end}
+
+
+func _box_cells(a: Vector3i, b: Vector3i) -> Array:
+	var bounds := _box_bounds(a, b)
+	var lo: Vector3i = bounds["lo"]
+	var size: Vector3i = bounds["size"]
+	var cells: Array = []
+	for dy in size.y:
+		for dz in size.z:
+			for dx in size.x:
+				cells.append(lo + Vector3i(dx, dy, dz))
+	return cells
+
+
+func _shape_point_under_crosshair() -> void:
+	var target := _crosshair_place_cell()
+	if not bool(target.get("ok", false)):
+		_status_error("base.editor.status.shape_no_cell")
+		return
+	_shape_set_point(target["cell"])
+
+
+## Set the first point, or complete the shape on the second. A line over the
+## cell cap is rejected and keeps the first point, so the next click can land
+## closer. A completed shape is written as one mirrored undo batch.
+func _shape_set_point(cell: Vector3i) -> bool:
+	if not _is_shape_mode():
+		return false
+	var clamped := cell.clamp(Vector3i.ZERO, _volume_voxels - Vector3i.ONE)
+	if not _shape_has_a:
+		_shape_a = clamped
+		_shape_has_a = true
+		_update_shape_ghost()
+		_status("base.editor.status.line_a" if _active_brush == SHAPE_LINE
+			else "base.editor.status.box_a", _shape_params([clamped]))
+		return true
+	var shape_cells: Array
+	var message_key := "base.editor.status.line_done"
+	var message_params: Array = []
+	if _active_brush == SHAPE_LINE:
+		shape_cells = _line_cells(_shape_a, clamped)
+		if shape_cells.size() > LINE_CAP:
+			_status_error("base.editor.status.line_too_long",
+				[shape_cells.size(), LINE_CAP])
+			return false
+		message_params = [shape_cells.size()]
+	else:
+		shape_cells = _box_cells(_shape_a, clamped)
+		var bounds := _box_bounds(_shape_a, clamped)
+		var size: Vector3i = bounds["size"]
+		message_key = "base.editor.status.box_done"
+		message_params = [size.x, size.y, size.z, shape_cells.size()]
+	if not _apply_brush(_mirror_expand(shape_cells), _active_material):
+		_status_error("base.editor.status.shape_rejected")
+		return false
+	_clear_shape_state()
+	_on_edit_applied(_i18n.t(message_key, _shape_params(message_params)))
+	return true
+
+
+func _cancel_shape() -> void:
+	_clear_shape_state()
+	_status("base.editor.status.shape_cancelled", _shape_params([]))
+
+
+func _clear_shape_state() -> void:
+	_shape_has_a = false
+	_shape_a = Vector3i.ZERO
+	_clear_shape_ghost()
+
+
+func _clear_shape_ghost() -> void:
+	if _shape_ghost == null:
+		return
+	remove_child(_shape_ghost)
+	_shape_ghost.queue_free()
+	_shape_ghost = null
+
+
+## Wireframe preview while the first point is set: a segment from the start to
+## the crosshair cell for a line, the prospective box for a box. Visual only;
+## it never edits voxels and is rebuilt every frame from the pending point.
+func _update_shape_ghost() -> void:
+	_clear_shape_ghost()
+	if not _shape_has_a or not _is_shape_mode():
+		return
+	var end := _shape_a
+	var target := _crosshair_place_cell()
+	if bool(target.get("ok", false)):
+		end = target["cell"]
+	var material := StandardMaterial3D.new()
+	material.albedo_color = SHAPE_GHOST_COLOR
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mesh := ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES, material)
+	if _active_brush == SHAPE_LINE:
+		mesh.surface_add_vertex(_cell_center_m(_shape_a))
+		mesh.surface_add_vertex(_cell_center_m(end))
+		_add_box_wire(mesh, _shape_a, Vector3i.ONE)
+	else:
+		var bounds := _box_bounds(_shape_a, end)
+		_add_box_wire(mesh, bounds["lo"], bounds["size"])
+	mesh.surface_end()
+	var instance := MeshInstance3D.new()
+	instance.name = "ShapeGhost"
+	instance.mesh = mesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(instance)
+	_shape_ghost = instance
+
+
+func _cell_center_m(cell: Vector3i) -> Vector3:
+	return _volume_origin + (Vector3(cell) + Vector3(0.5, 0.5, 0.5)) * _voxel_size_m
+
+
+## Append the 12 edges of a volume-cell box to an open line surface.
+func _add_box_wire(mesh: ImmediateMesh, lo: Vector3i, size: Vector3i) -> void:
+	var low := _volume_origin + Vector3(lo) * _voxel_size_m
+	var high := _volume_origin + Vector3(lo + size) * _voxel_size_m
+	var corners := [
+		Vector3(low.x, low.y, low.z),
+		Vector3(high.x, low.y, low.z),
+		Vector3(high.x, low.y, high.z),
+		Vector3(low.x, low.y, high.z),
+		Vector3(low.x, high.y, low.z),
+		Vector3(high.x, high.y, low.z),
+		Vector3(high.x, high.y, high.z),
+		Vector3(low.x, high.y, high.z),
+	]
+	var edges := [
+		[0, 1], [1, 2], [2, 3], [3, 0],
+		[4, 5], [5, 6], [6, 7], [7, 4],
+		[0, 4], [1, 5], [2, 6], [3, 7],
+	]
+	for edge in edges:
+		mesh.surface_add_vertex(corners[edge[0]])
+		mesh.surface_add_vertex(corners[edge[1]])
 
 
 func _is_help_smoke() -> bool:
@@ -1188,8 +1514,12 @@ func _run_door_smoke() -> void:
 
 
 func _cycle_brush() -> void:
-	_active_brush = (_active_brush + 1) % BRUSHES.size()
-	_status("base.editor.status.brush_selected", [str(BRUSHES[_active_brush]["name"])])
+	_active_brush = (_active_brush + 1) % SHAPE_COUNT
+	if not _is_shape_mode():
+		_clear_shape_state()
+	elif _shape_has_a:
+		_update_shape_ghost()
+	_status("base.editor.status.shape_selected", [_shape_name(), _mirror_label()])
 	_update_palette_label()
 
 ## Apply one brush as a single undo/redo batch; roll back on a mid-batch failure.
@@ -2993,8 +3323,203 @@ func _is_locale_smoke() -> bool:
 func _is_selection_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--selection-smoke")
 
+func _is_shapes_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--shapes-smoke")
+
 func _is_chunk_mesh_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--chunk-mesh-smoke")
+
+## Headless contract for line/box fills and X/Z mirroring.
+##
+## Covers the Bresenham line length and 128-cell cap, the 32³ box cap and fill
+## volume, mirror duplication on one and both planes (shapes and placement),
+## one undo batch per shape/mirror map, and the dirty chunk count.
+func _run_shapes_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var line_ok := 0
+	var box_ok := 0
+	var mirror_ok := 0
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+	_dirty_chunks.clear()
+	_active_material = 1
+	_active_prop = -1
+	_mirror_x = false
+	_mirror_z = false
+	_active_brush = SHAPE_LINE
+	_clear_shape_state()
+
+	checks += 1
+	var line_cells := _line_cells(Vector3i(10, 5, 10), Vector3i(10, 5, 20))
+	if line_cells.size() != 11 \
+			or line_cells[0] != Vector3i(10, 5, 10) \
+			or line_cells[10] != Vector3i(10, 5, 20):
+		status = "line_cells"
+	checks += 1
+	if status == "ok" and (not _shape_set_point(Vector3i(10, 5, 10)) or not _shape_has_a):
+		status = "line_a"
+	checks += 1
+	if status == "ok" and not _shape_set_point(Vector3i(10, 5, 20)):
+		status = "line_write"
+	checks += 1
+	if status == "ok":
+		var line_count := 0
+		for z in range(10, 21):
+			if int(_core.editor_get_voxel(10, 5, z)) == 1:
+				line_count += 1
+		if line_count != 11:
+			status = "line_fill"
+		elif _history.size() != 1 or _shape_has_a:
+			status = "line_batch"
+		elif int(_core.editor_get_voxel(10, 5, 9)) != 0:
+			status = "line_outside"
+		else:
+			line_ok = 1
+
+	checks += 1
+	if status == "ok":
+		_undo_last()
+		if int(_core.editor_get_voxel(10, 5, 10)) != 0 \
+				or int(_core.editor_get_voxel(10, 5, 20)) != 0:
+			status = "line_undo"
+	checks += 1
+	if status == "ok":
+		_redo_last()
+		if int(_core.editor_get_voxel(10, 5, 15)) != 1:
+			status = "line_redo"
+
+	checks += 1
+	if status == "ok":
+		var long_line := _line_cells(Vector3i(0, 5, 0), Vector3i(159, 5, 0))
+		if long_line.size() != 160 or LINE_CAP != 128:
+			status = "line_cap_size"
+		elif not _shape_set_point(Vector3i(0, 5, 40)):
+			status = "line_cap_a"
+		elif _shape_set_point(Vector3i(159, 5, 40)):
+			status = "line_cap_accepted"
+		elif not _shape_has_a or _history.size() != 1:
+			status = "line_cap_state"
+		else:
+			_cancel_shape()
+
+	checks += 1
+	if status == "ok":
+		_core.editor_clear()
+		_history.clear()
+		_redo.clear()
+		_dirty_chunks.clear()
+		_active_brush = SHAPE_BOX
+		if not _shape_set_point(Vector3i(20, 10, 20)):
+			status = "box_a"
+		elif not _shape_set_point(Vector3i(22, 12, 22)):
+			status = "box_write"
+	checks += 1
+	if status == "ok":
+		var box_count := 0
+		for y in range(10, 13):
+			for z in range(20, 23):
+				for x in range(20, 23):
+					if int(_core.editor_get_voxel(x, y, z)) == 1:
+						box_count += 1
+		if box_count != 27:
+			status = "box_volume"
+		elif _history.size() != 1 or _shape_has_a:
+			status = "box_batch"
+		elif _dirty_chunks.size() != 1:
+			status = "box_dirty"
+		else:
+			box_ok = 1
+
+	checks += 1
+	if status == "ok":
+		var cap := _box_bounds(Vector3i(0, 0, 0), Vector3i(500, 500, 500))
+		var cap_size: Vector3i = cap["size"]
+		var cap_lo: Vector3i = cap["lo"]
+		var cap_hi: Vector3i = cap["hi"]
+		if cap_size != Vector3i(BOX_CAP, BOX_CAP, BOX_CAP):
+			status = "box_cap"
+		elif not _cell_in_bounds(cap_lo) or not _cell_in_bounds(cap_hi):
+			status = "box_cap_bounds"
+
+	checks += 1
+	if status == "ok":
+		_core.editor_clear()
+		_history.clear()
+		_redo.clear()
+		_dirty_chunks.clear()
+		_mirror_x = true
+		_mirror_z = false
+		_active_brush = SHAPE_LINE
+		if not _shape_set_point(Vector3i(10, 5, 30)):
+			status = "mirror_a"
+		elif not _shape_set_point(Vector3i(12, 5, 30)):
+			status = "mirror_write"
+	checks += 1
+	if status == "ok":
+		if int(_core.editor_get_voxel(10, 5, 30)) != 1 \
+				or int(_core.editor_get_voxel(149, 5, 30)) != 1:
+			status = "mirror_x"
+		elif int(_core.editor_get_voxel(11, 5, 30)) != 1 \
+				or int(_core.editor_get_voxel(148, 5, 30)) != 1:
+			status = "mirror_line"
+		elif int(_core.editor_get_voxel(12, 5, 30)) != 1 \
+				or int(_core.editor_get_voxel(147, 5, 30)) != 1:
+			status = "mirror_line_end"
+		elif _history.size() != 1:
+			status = "mirror_batch"
+		elif _dirty_chunks.size() != 2:
+			status = "mirror_dirty"
+		else:
+			mirror_ok = 1
+
+	checks += 1
+	if status == "ok":
+		_undo_last()
+		if int(_core.editor_get_voxel(10, 5, 30)) != 0 \
+				or int(_core.editor_get_voxel(149, 5, 30)) != 0:
+			status = "mirror_undo"
+	checks += 1
+	if status == "ok":
+		_redo_last()
+		if int(_core.editor_get_voxel(147, 5, 30)) != 1 \
+				or int(_core.editor_get_voxel(148, 5, 30)) != 1:
+			status = "mirror_redo"
+
+	checks += 1
+	if status == "ok":
+		_core.editor_clear()
+		_history.clear()
+		_dirty_chunks.clear()
+		_mirror_z = true
+		_active_brush = 0
+		var placed := _place_brush_at(Vector3i(20, 5, 30))
+		if not bool(placed.get("ok", false)) or int(placed.get("mirrored", 0)) != 3:
+			status = "mirror_place"
+		elif int(_core.editor_get_voxel(20, 5, 30)) != 1 \
+				or int(_core.editor_get_voxel(139, 5, 30)) != 1 \
+				or int(_core.editor_get_voxel(20, 5, 129)) != 1 \
+				or int(_core.editor_get_voxel(139, 5, 129)) != 1:
+			status = "mirror_xz"
+		elif _history.size() != 1 or _dirty_chunks.size() != 4:
+			status = "mirror_place_batch"
+
+	checks += 1
+	if status == "ok":
+		var deduped := _mirror_expand([Vector3i(5, 5, 5), Vector3i(5, 5, 5)])
+		if deduped.size() != 4:
+			status = "mirror_dedup"
+		elif deduped[0] != Vector3i(5, 5, 5):
+			status = "mirror_dedup_order"
+
+	_mirror_x = false
+	_mirror_z = false
+	_active_brush = 0
+	_clear_shape_state()
+	print("EDITOR_SHAPES status=%s checks=%d line=%d box=%d mirror=%d" % [
+		status, checks, line_ok, box_ok, mirror_ok])
+	get_tree().quit(0 if status == "ok" else 1)
 
 ## Headless contract for rectangular selection.
 ##
