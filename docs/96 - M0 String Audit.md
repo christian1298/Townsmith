@@ -138,3 +138,7 @@ The totals above describe `76e39b9`. After the grid/ruler and Continue-summary s
 ### Save cap and hitch codes (2026-12-06)
 
 `save.too_large` and the `AUTOSAVE_HITCH` marker are developer-facing error codes and smoke output, not localized UI. No new EN/DE keys are expected for the 256 MiB server write cap, the bridge's 64 MiB cap, or the autosave cost probe; the key counts in this audit are unchanged.
+
+## 9. Wave 64 totals (2026-12-06)
+
+`LOCALE_CHECK editor=181 world=794 content=34 status=ok`; `PSEUDO_LOCALE ... long=13 status=ok`; 0 missing. The three new world keys are the pause save-to-slot label, `Saved slot N`, and its a11y name. Earlier 786-world totals are superseded.
