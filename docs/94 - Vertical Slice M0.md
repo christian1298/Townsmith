@@ -382,3 +382,9 @@ The 1×2×1 brush with the door material now creates a real door entity instead 
 - Every plain voxel edit (including undo and redo) prunes doors whose voxels no longer match, so a stale entity cannot outlive its voxels. Undoing a door placement removes the entity; redoing it restores the two voxels but not the entity, because history stores voxels, not door records.
 - `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` covers place, cell ownership, open/close, blocked swing, and state lookup; `scripts/smoke_editor_doors.sh` wraps it.
 - The axis is camera-derived rather than a dedicated rotate key; a door rotate control is a follow-up.
+
+## 35. Editor controls help (2026-12-06)
+
+The blueprint editor opens a modal controls overlay with `?` (Shift+/) or `F12`; `Esc` closes it. It lists the verified 18 key rows in Move / Build / Selection / System groups, blocks editor input while open, freezes the camera without pausing the tree, and is localized EN/DE with bounded screen-reader text.
+
+`EDITOR_HELP status=ok checks=8 rows=18` is pinned by `scripts/smoke_editor_help.sh`; `EDITOR_SMOKE` and `BLUEPRINT_EDITOR_A11Y` are unchanged.

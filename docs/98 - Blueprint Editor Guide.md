@@ -91,7 +91,8 @@ A brush placement validates every covered cell and applies atomically; removal c
 | The door brush is unavailable | Press `X`; the status line names the active brush. |
 | Edits feel heavy on load | Load/undo/redo rebuild all chunks; ordinary edits only rebuild the touched chunk. |
 
-## Blueprint metadata (2026-12-06)
+EAD
+## 8. Blueprint metadata (2026-12-06)
 
 The package manifest now accepts an optional `metadata` object, ready for an editor form:
 
@@ -103,3 +104,9 @@ The package manifest now accepts an optional `metadata` object, ready for an edi
 - Byte compatibility: absent or empty metadata is omitted, so packages written before this feature stay byte-identical. Non-empty metadata is part of the canonical manifest and therefore the content hash.
 - Loading rejects non-canonical metadata (untrimmed/uppercase/duplicate tags) with `blueprint.metadata_invalid` rather than rewriting it.
 - No editor UI yet: the editor form, thumbnail, and save-to-library metadata are the next slices.
+
+## 9. In-editor help
+
+Press `?` (Shift+/) or `F12` to open the controls overlay; `Esc` closes it. It groups the verified Move / Build / Selection / System keys and is read-only: it does not pause the simulation or change the volume.
+
+`EDITOR_HELP status=ok checks=8 rows=18` is the headless contract (`scripts/smoke_editor_help.sh`). The overlay is localized EN/DE and every row has a bounded screen-reader name/description.
