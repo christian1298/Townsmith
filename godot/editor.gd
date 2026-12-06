@@ -217,8 +217,12 @@ var _selected_room := -1
 var _prop_root: Node3D
 var _prop_nodes: Dictionary = {}
 var _active_prop := -1
-var _history: Array[Array] = []
-var _redo: Array[Array] = []
+## Undo/redo entries: `{"voxels": Array, "doors": Array}`. `voxels` holds the
+## usual per-cell `old`/`new` changes; `doors` holds the before/after entity
+## for every door origin the batch touched, so undo/redo can restore a
+## toggleable door and not just its two voxels.
+var _history: Array[Dictionary] = []
+var _redo: Array[Dictionary] = []
 
 ## Rectangular selection (V). Right click, the placement button, sets corner A
 ## and then corner B. The box is clamped to the volume and capped at
@@ -1135,19 +1139,59 @@ func _door_axis() -> String:
 	return "x" if absf(forward.x) > absf(forward.z) else "z"
 
 
+## Door entity containing `cell` as the bridge dictionary, or `{}` when none.
+func _door_snapshot(cell: Vector3i) -> Dictionary:
+	var info: Dictionary = _core.editor_door_at(cell.x, cell.y, cell.z)
+	return info if bool(info.get("found", false)) else {}
+
+
+## Fields needed to rebuild one door entity; `{}` means the origin had no door.
+func _door_spec_fields(snapshot: Dictionary) -> Dictionary:
+	if snapshot.is_empty():
+		return {}
+	return {
+		"axis": str(snapshot.get("axis", "x")),
+		"hinge": str(snapshot.get("hinge", "left")),
+		"state": str(snapshot.get("state", "closed")),
+	}
+
+
+## One origin's previous and next door entity for an undo entry.
+func _door_delta(before: Dictionary, after: Dictionary, fallback_origin: Vector3i) -> Dictionary:
+	var origin: Vector3i = after.get("origin", before.get("origin", fallback_origin))
+	return {
+		"origin": origin,
+		"before": _door_spec_fields(before),
+		"after": _door_spec_fields(after),
+	}
+
+
 ## Place a real door entity instead of two loose voxels.
 func _place_door_at(cell: Vector3i) -> void:
-	var result: Dictionary = _core.editor_place_door(cell.x, cell.y, cell.z, _door_axis(), "left")
+	var result := _place_door_with_history(cell, _door_axis(), "left")
 	if not bool(result.get("ok", false)):
 		_status_error("base.editor.status.door_blocked" if str(result.get("error_code", "")) == "door.blocked" else "base.editor.status.place_rejected", [cell])
 		return
+	_mark_dirty_chunks([cell, cell + Vector3i(0, 1, 0)])
+	_on_edit_applied(_i18n.t("base.editor.status.door_placed", [cell]))
+
+
+## Place a door and record its voxels plus the entity change as one undo batch.
+##
+## The entry keeps the origin's previous and next `DoorSpec` so undo removes
+## the entity and redo restores a door that can still be toggled.
+func _place_door_with_history(cell: Vector3i, axis: String, hinge: String) -> Dictionary:
+	var before := _door_snapshot(cell)
+	var result: Dictionary = _core.editor_place_door(cell.x, cell.y, cell.z, axis, hinge)
+	if not bool(result.get("ok", false)):
+		return result
+	var after := _door_snapshot(cell)
 	var batch: Array = []
 	for door_cell in result.get("cells", []):
 		var vec: Vector3i = door_cell
 		batch.append({"x": vec.x, "y": vec.y, "z": vec.z, "old": 0, "new": DOOR_MATERIAL})
-	_push_batch(batch)
-	_mark_dirty_chunks([cell, cell + Vector3i(0, 1, 0)])
-	_on_edit_applied(_i18n.t("base.editor.status.door_placed", [cell]))
+	_push_batch(batch, [_door_delta(before, after, cell)])
+	return result
 
 
 ## Toggle the door under the crosshair between closed and open.
@@ -1159,7 +1203,7 @@ func _toggle_door_under_crosshair() -> void:
 		_status_error("base.editor.status.no_voxel_in_reach")
 		return
 	var cell: Vector3i = hit["cell"]
-	var result: Dictionary = _core.editor_toggle_door(cell.x, cell.y, cell.z)
+	var result := _toggle_door_with_history(cell)
 	if not bool(result.get("ok", false)):
 		_status_error("base.editor.status.door_blocked")
 		return
@@ -1169,6 +1213,30 @@ func _toggle_door_under_crosshair() -> void:
 	_mark_dirty_chunks(dirty)
 	var state := str(result.get("state", "closed"))
 	_status("base.editor.status.door_opened" if state == "open" else "base.editor.status.door_closed")
+
+
+## Toggle a door and record the leaf move plus the entity change as one batch.
+##
+## A toggle is a voxel edit across the old and new footprints, and a door
+## state change. Both travel in one history entry so undo closes an opened
+## door instead of dropping the entity.
+func _toggle_door_with_history(cell: Vector3i) -> Dictionary:
+	var before := _door_snapshot(cell)
+	var result: Dictionary = _core.editor_toggle_door(cell.x, cell.y, cell.z)
+	if not bool(result.get("ok", false)):
+		return result
+	var after := before.duplicate(true)
+	after["state"] = str(result.get("state", "closed"))
+	after["cells"] = result.get("cells", [])
+	var batch: Array = []
+	for door_cell in before.get("cells", []):
+		var vec: Vector3i = door_cell
+		batch.append({"x": vec.x, "y": vec.y, "z": vec.z, "old": DOOR_MATERIAL, "new": 0})
+	for door_cell in after.get("cells", []):
+		var vec: Vector3i = door_cell
+		batch.append({"x": vec.x, "y": vec.y, "z": vec.z, "old": 0, "new": DOOR_MATERIAL})
+	_push_batch(batch, [_door_delta(before, after, cell)])
+	return result
 
 
 # --- Line, box, and mirror ------------------------------------------------
@@ -1540,12 +1608,87 @@ func _run_door_smoke() -> void:
 	var at: Dictionary = _core.editor_door_at(10, 10, 10)
 	if str(at.get("state", "")) != "closed":
 		status = "state"
-	if status == "ok":
-		print("EDITOR_DOOR status=ok checks=%d open=1 closed=1 blocked=1" % checks)
-		get_tree().quit(0)
-	else:
+	if status != "ok":
 		print("EDITOR_DOOR status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+		return
+	print("EDITOR_DOOR status=ok checks=%d open=1 closed=1 blocked=1" % checks)
+	get_tree().quit(0 if _run_door_redo_smoke() else 1)
+
+
+## Headless contract for door history (docs/94 §34).
+##
+## The voxel batch and the door entity must move together: undo closes an
+## opened door, redo opens it again, undoing through the placement removes it,
+## and a plain voxel edit still prunes a stale entity without a door delta.
+func _run_door_redo_smoke() -> bool:
+	var checks := 0
+	var status := "ok"
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+	var placed := _place_door_with_history(Vector3i(10, 10, 10), "x", "left")
+	checks += 1
+	if not bool(placed.get("ok", false)) or _history.size() != 1:
+		status = "place"
+	var opened := _toggle_door_with_history(Vector3i(10, 10, 10))
+	checks += 1
+	if not bool(opened.get("ok", false)) or str(opened.get("state", "")) != "open" or _history.size() != 2:
+		status = "open"
+	if status == "ok":
+		_undo_last()
+		checks += 1
+		var closed: Dictionary = _core.editor_door_at(10, 10, 10)
+		if not bool(closed.get("found", false)) or str(closed.get("state", "")) != "closed":
+			status = "undo_close"
+	if status == "ok":
+		checks += 1
+		if int(_core.editor_get_voxel(10, 10, 9)) != 0 or int(_core.editor_get_voxel(10, 11, 9)) != 0:
+			status = "undo_swing"
+	if status == "ok":
+		_redo_last()
+		checks += 1
+		var reopened: Dictionary = _core.editor_door_at(10, 10, 9)
+		if not bool(reopened.get("found", false)) or str(reopened.get("state", "")) != "open":
+			status = "redo_open"
+	if status == "ok":
+		checks += 1
+		if int(_core.editor_get_voxel(10, 10, 10)) != 0 or int(_core.editor_get_voxel(10, 11, 10)) != 0:
+			status = "redo_swing"
+	if status == "ok":
+		_undo_last()
+		checks += 1
+		var reclosed: Dictionary = _core.editor_door_at(10, 10, 10)
+		if not bool(reclosed.get("found", false)) or str(reclosed.get("state", "")) != "closed":
+			status = "undo_again"
+	if status == "ok":
+		_undo_last()
+		checks += 1
+		var absent: Dictionary = _core.editor_door_at(10, 10, 10)
+		if bool(absent.get("found", true)):
+			status = "undo_absent"
+	# A plain voxel batch still prunes a live door and carries no door delta.
+	if status == "ok":
+		_history.clear()
+		_redo.clear()
+		_place_door_with_history(Vector3i(20, 10, 20), "x", "left")
+		checks += 1
+		if not _apply_brush([Vector3i(20, 10, 20), Vector3i(20, 11, 20)], 0):
+			status = "prune_setup"
+	if status == "ok":
+		checks += 1
+		var pruned: Dictionary = _core.editor_door_at(20, 10, 20)
+		if bool(pruned.get("found", true)):
+			status = "prune"
+		checks += 1
+		var doors: Array = _history.back().get("doors", [])
+		if not doors.is_empty():
+			status = "prune_delta"
+	if status == "ok":
+		print("EDITOR_DOOR_REDO status=ok checks=%d undo=1 redo=1" % checks)
+		return true
+	print("EDITOR_DOOR_REDO status=error checks=%d problem=%s" % [checks, status])
+	return false
 
 
 func _cycle_brush() -> void:
@@ -1577,10 +1720,14 @@ func _apply_brush(cells: Array, material: int) -> bool:
 		_mark_dirty_chunks(dirty_cells)
 	return true
 
-func _push_batch(batch: Array) -> void:
+## Record one voxel batch and the door entities it changed.
+##
+## `doors` is a list of `{"origin", "before", "after"}` deltas built by
+## `_door_delta`; plain voxel edits pass none and keep the prune-only path.
+func _push_batch(batch: Array, doors: Array = []) -> void:
 	if batch.is_empty():
 		return
-	_history.append(batch)
+	_history.append({"voxels": batch, "doors": doors})
 	_redo.clear()
 	if _history.size() > MAX_HISTORY:
 		_history.pop_front()
@@ -1598,37 +1745,52 @@ func _set_voxel_with_history(cell: Vector3i, material: int) -> bool:
 	return true
 
 func _push_history(change: Dictionary) -> void:
-	_history.append([change])
-	_redo.clear()
-	if _history.size() > MAX_HISTORY:
-		_history.pop_front()
+	_push_batch([change])
+
+## Restore the door entities an entry recorded for one side.
+##
+## Applied after the voxel replay, because `editor_set_voxel` prunes entities
+## whose footprint no longer matches the volume. `side` is `"before"` for undo
+## and `"after"` for redo; an empty spec forgets the origin.
+func _apply_door_deltas(deltas: Array, side: String) -> void:
+	for delta in deltas:
+		var origin: Vector3i = delta["origin"]
+		var spec: Dictionary = delta.get(side, {})
+		if spec.is_empty():
+			_core.editor_forget_door(origin.x, origin.y, origin.z)
+		else:
+			_core.editor_restore_door(origin.x, origin.y, origin.z,
+				str(spec.get("axis", "x")), str(spec.get("hinge", "left")),
+				str(spec.get("state", "closed")))
 
 func _undo_last() -> void:
 	if _history.is_empty():
 		_status("base.editor.status.nothing_to_undo")
 		return
-	var batch: Array = _history.pop_back()
-	for change in batch:
+	var entry: Dictionary = _history.pop_back()
+	for change in entry.get("voxels", []):
 		if not _core.editor_set_voxel(change["x"], change["y"], change["z"], change["old"]):
-			_history.append(batch)
+			_history.append(entry)
 			_status_error("base.editor.status.undo_failed", [
 				Vector3i(change["x"], change["y"], change["z"])])
 			return
-	_redo.append(batch)
+	_apply_door_deltas(entry.get("doors", []), "before")
+	_redo.append(entry)
 	_on_edit_applied(_i18n.t("base.editor.status.undo"))
 
 func _redo_last() -> void:
 	if _redo.is_empty():
 		_status("base.editor.status.nothing_to_redo")
 		return
-	var batch: Array = _redo.pop_back()
-	for change in batch:
+	var entry: Dictionary = _redo.pop_back()
+	for change in entry.get("voxels", []):
 		if not _core.editor_set_voxel(change["x"], change["y"], change["z"], change["new"]):
-			_redo.append(batch)
+			_redo.append(entry)
 			_status_error("base.editor.status.redo_failed", [
 				Vector3i(change["x"], change["y"], change["z"])])
 			return
-	_history.append(batch)
+	_apply_door_deltas(entry.get("doors", []), "after")
+	_history.append(entry)
 	# Undo/redo conserve the total history size, so the cap still holds.
 	_on_edit_applied(_i18n.t("base.editor.status.redo"))
 

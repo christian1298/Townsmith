@@ -376,11 +376,11 @@ The blueprint editor volume now uses `godot/voxel_surface.gdshader` instead of a
 
 The 1×2×1 brush with the door material now creates a real door entity instead of two loose voxels.
 
-- The bridge records a `DoorSpec` keyed by the lower origin cell; the volume still stores plain door voxels, so meshing, save, and undo are unchanged.
+- The bridge records a `DoorSpec` keyed by the lower origin cell; the volume still stores plain door voxels, so meshing and save are unchanged. Undo/redo now carry the entity alongside the voxels.
 - Placement derives the axis from the camera's horizontal facing (`x` when looking mostly along X, otherwise `z`) and uses a left hinge. `editor_place_door` validates the origin, upper cell, and both swing cells against the volume bounds.
 - `E` toggles the door under the crosshair. Opening moves the leaf into the swing cells; closing moves it back. A toggle is atomic: if either swing cell is occupied the door stays closed and reports `door.blocked`.
-- Every plain voxel edit (including undo and redo) prunes doors whose voxels no longer match, so a stale entity cannot outlive its voxels. Undoing a door placement removes the entity; redoing it restores the two voxels but not the entity, because history stores voxels, not door records.
-- `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` covers place, cell ownership, open/close, blocked swing, and state lookup; `scripts/smoke_editor_doors.sh` wraps it.
+- Each history entry stores its voxel batch plus a door delta per affected origin: the previous and next `DoorSpec`. Undo replays the old voxels, removes an entity placed by the batch, and restores the closed spec of an undone toggle; redo replays the new voxels and re-inserts the recorded spec, so a redone door stays toggleable. Every plain voxel edit still prunes doors whose voxels no longer match, so a stale entity cannot outlive its voxels.
+- `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` covers place, cell ownership, open/close, blocked swing, and state lookup. `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` covers place/toggle undo and redo, entity absence after undoing the placement, and prune on a plain voxel edit. `scripts/smoke_editor_doors.sh` wraps both.
 - The axis is camera-derived rather than a dedicated rotate key; a door rotate control is a follow-up.
 
 ## 35. Editor controls help (2026-12-06)
