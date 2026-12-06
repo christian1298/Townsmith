@@ -8,10 +8,12 @@ extends CanvasLayer
 ## construction and autosave tick) stops.
 ##
 ## The menu owns no game state. "Save Now" calls the callback the world scene
-## supplies, so persistence stays in `world_placement.gd`; "Main Menu" unpauses
-## before changing scenes; "Quit" closes the game. Focus wraps through the four
-## buttons and then the audio settings (master volume and mute), and Up/Down,
-## Left/Right on the volume row, Enter/A, Esc/B work on keyboard and gamepad.
+## supplies, so persistence stays in `world_placement.gd`; "Save to slot N"
+## cycles the three autosave slots (1→2→3→1) and calls the slot callback with
+## the current slot; "Main Menu" unpauses before changing scenes; "Quit" closes
+## the game. Focus wraps through the five buttons and then the audio settings
+## (master volume and mute), and Up/Down, Left/Right on the volume row,
+## Enter/A, Esc/B work on keyboard and gamepad.
 ##
 ## Audio settings reuse `MenuSettings`: the same `user://settings.cfg`, defaults,
 ## sanitizing, and save error reporting as the front-end shell. Changes apply to
@@ -36,19 +38,25 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "main_menu", "quit"]
-## Focus ring order: the four action buttons, then volume, then mute.
-const FOCUS_IDS := ["resume", "save", "main_menu", "quit", "volume", "mute"]
+const BUTTON_IDS := ["resume", "save", "save_slot", "main_menu", "quit"]
+## Focus ring order: the five action buttons, then volume, then mute.
+const FOCUS_IDS := ["resume", "save", "save_slot", "main_menu", "quit", "volume", "mute"]
+## Save-to-slot cycles the same three numbered slots as the world autosave.
+const SAVE_SLOT_COUNT := 3
 ## One key press moves the master volume by this many whole points.
 const VOLUME_KEY_STEP := 5
 const MASTER_BUS := "Master"
 
 var _i18n
 var _save_callback := Callable()
+var _save_slot_callback := Callable()
 var _quit_callback := Callable()
 var _main_menu_scene := MAIN_MENU_SCENE
 var _save_calls := 0
+var _save_slot_calls := 0
 var _quit_calls := 0
+## The slot the next "Save to slot N" press writes; advances after a success.
+var _save_slot := 1
 var _open := false
 var _focus_index := 0
 
@@ -94,11 +102,13 @@ func configure(
 	p_i18n = null,
 	p_save_callback := Callable(),
 	p_main_menu_scene := MAIN_MENU_SCENE,
-	p_quit_callback := Callable()
+	p_quit_callback := Callable(),
+	p_save_slot_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
 	_save_callback = p_save_callback
+	_save_slot_callback = p_save_slot_callback
 	_quit_callback = p_quit_callback
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
@@ -276,12 +286,14 @@ func _apply_labels() -> void:
 	var labels := {
 		"resume": _t("base.ui.pause.resume", "Resume"),
 		"save": _t("base.ui.pause.save", "Save Now"),
+		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
 		"quit": _t("base.ui.pause.quit", "Quit"),
 	}
 	var descriptions := {
 		"resume": _t("base.ui.pause.a11y.resume", "Closes the pause menu and returns to the game"),
 		"save": _t("base.ui.pause.a11y.save", "Saves the settlement immediately"),
+		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
 		"quit": _t("base.ui.pause.a11y.quit", "Closes the game"),
 	}
@@ -291,6 +303,7 @@ func _apply_labels() -> void:
 		_buttons[index].text = label
 		_buttons[index].accessibility_name = label
 		_buttons[index].accessibility_description = _bounded(str(descriptions[id]))
+	_update_save_slot_label()
 
 	_settings_label.text = _t("base.ui.pause.settings", "Audio")
 	_volume_label.text = _t("base.ui.pause.volume", "Volume")
@@ -328,6 +341,26 @@ func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
 	if _i18n == null:
 		return fallback.format(values)
 	return str(_i18n.t(key, values))
+
+
+## The button label and its screen-reader copy both name the slot the next
+## press will write. Called on configure, on open, and after every attempt.
+func _update_save_slot_label() -> void:
+	var index := BUTTON_IDS.find("save_slot")
+	if index < 0 or index >= _buttons.size():
+		return
+	var label := _t(
+		"base.ui.pause.save_slot",
+		"Save to slot {slot}",
+		{"slot": str(_save_slot)}
+	)
+	_buttons[index].text = label
+	_buttons[index].accessibility_name = label
+	_buttons[index].accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.save_slot",
+		"Saves the settlement to slot {slot}",
+		{"slot": str(_save_slot)}
+	))
 
 
 func _bounded(text: String) -> String:
@@ -435,6 +468,7 @@ func open() -> bool:
 	_root.visible = true
 	_status.text = ""
 	_status.accessibility_description = ""
+	_update_save_slot_label()
 	_load_settings()
 	get_tree().paused = true
 	_set_focus(0)
@@ -489,6 +523,8 @@ func _on_button_pressed(id: String) -> void:
 			resume()
 		"save":
 			_save_now()
+		"save_slot":
+			_save_to_slot()
 		"main_menu":
 			_open_main_menu()
 		"quit":
@@ -508,6 +544,36 @@ func _save_now() -> void:
 		"Saved." if ok else "Save failed."
 	)
 	_status.accessibility_description = _bounded(_status.text)
+
+
+## Call the world's slot save hook with the current slot. Success advances the
+## cycle (1→2→3→1); a failure keeps the slot so the next press retries it.
+func _save_to_slot() -> void:
+	if not _save_slot_callback.is_valid():
+		_status.text = _t("base.ui.pause.save_failed", "Save failed.")
+		_status.accessibility_description = _bounded(_status.text)
+		return
+	_save_slot_calls += 1
+	var requested := _save_slot
+	var result = _save_slot_callback.call(requested)
+	var saved_slot := 0
+	var kind := typeof(result)
+	if kind == TYPE_INT or kind == TYPE_FLOAT:
+		saved_slot = int(result)
+	elif kind == TYPE_BOOL and bool(result):
+		saved_slot = requested
+	if saved_slot > 0:
+		saved_slot = clampi(saved_slot, 1, SAVE_SLOT_COUNT)
+		_save_slot = (saved_slot % SAVE_SLOT_COUNT) + 1
+		_status.text = _t(
+			"base.ui.pause.saved_slot",
+			"Saved slot {slot}",
+			{"slot": str(saved_slot)}
+		)
+	else:
+		_status.text = _t("base.ui.pause.save_failed", "Save failed.")
+	_status.accessibility_description = _bounded(_status.text)
+	_update_save_slot_label()
 
 
 func _open_main_menu() -> void:
@@ -656,6 +722,26 @@ func settings_failure_count() -> int:
 
 func save_call_count() -> int:
 	return _save_calls
+
+
+func save_slot_call_count() -> int:
+	return _save_slot_calls
+
+
+## The slot the next "Save to slot N" press will write.
+func save_slot_target() -> int:
+	return _save_slot
+
+
+func save_slot_text() -> String:
+	var index := BUTTON_IDS.find("save_slot")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].text
+
+
+func status_text() -> String:
+	return _status.text
 
 
 func quit_call_count() -> int:
