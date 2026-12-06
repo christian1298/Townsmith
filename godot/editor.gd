@@ -16,6 +16,7 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --a11y-smoke
 ##   godot --headless --path godot res://editor.tscn -- --surface-smoke
 ##   godot --headless --path godot res://editor.tscn -- --editor-help-smoke
+##   godot --headless --path godot res://editor.tscn -- --selection-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
@@ -89,6 +90,9 @@ const ROOM_SELECTED_COLOR := Color(1.0, 0.9, 0.35)
 const FLOOR_BAND_M := 3.0
 const ROOM_PANEL_WIDTH := 500.0
 const MAX_HISTORY := 500
+## Rectangular selection is capped at 32 voxels per axis, matching one chunk.
+const SELECTION_CAP := 32
+const SELECTION_COLOR := Color(1.0, 0.86, 0.2)
 
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants). Failures are assertive so a rejection interrupts;
@@ -194,6 +198,18 @@ var _active_prop := -1
 var _history: Array[Array] = []
 var _redo: Array[Array] = []
 
+## Rectangular selection (V). Right click, the placement button, sets corner A
+## and then corner B. The box is clamped to the volume and capped at
+## `SELECTION_CAP` cells per axis; the clipboard keeps offsets relative to
+## corner A so paste can anchor that corner at the crosshair.
+var _selection_mode := false
+var _selection_has_a := false
+var _selection_has_b := false
+var _selection_a := Vector3i.ZERO
+var _selection_b := Vector3i.ZERO
+var _selection_box: MeshInstance3D
+var _clipboard_cells: Array = []
+
 ## Whether the last handled navigation came from a gamepad action. Cancel
 ## clears it; every other handled action sets it.
 var _gamepad_active := false
@@ -278,6 +294,9 @@ func _ready() -> void:
 		return
 
 	_build_shell()
+	if _is_selection_smoke():
+		_run_selection_smoke()
+		return
 	if _is_chunk_mesh_smoke():
 		_run_chunk_mesh_smoke()
 		return
@@ -458,9 +477,27 @@ func _unhandled_input(event: InputEvent) -> void:
 			_open_help()
 			return
 		if key == KEY_ESCAPE:
+			if _handle_escape():
+				return
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 				_status("base.editor.status.click_to_capture")
+			return
+		# Selection clipboard shortcuts sit before the plain X brush key, so
+		# Ctrl+X cuts instead of cycling the brush. Ctrl combos use keycode,
+		# matching undo/redo on QWERTZ.
+		if event.ctrl_pressed and not event.alt_pressed:
+			if event.keycode == KEY_C:
+				_copy_selection()
+				return
+			if event.keycode == KEY_X:
+				_cut_selection()
+				return
+			if event.keycode == KEY_V:
+				_paste_clipboard()
+				return
+		if key == KEY_V and not event.ctrl_pressed and not event.alt_pressed:
+			_toggle_selection_mode()
 			return
 		if key == KEY_X and not event.ctrl_pressed and not event.alt_pressed:
 			_cycle_brush()
@@ -518,12 +555,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				_status("base.editor.status.capture_mouse")
 			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
+			if _selection_mode:
+				return
 			if _active_prop >= 0:
 				_remove_prop_under_crosshair()
 			else:
 				_remove_under_crosshair()
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			if _active_prop >= 0:
+			if _selection_mode:
+				_selection_corner_under_crosshair()
+			elif _active_prop >= 0:
 				_place_prop_under_crosshair()
 			else:
 				_place_under_crosshair()
@@ -729,6 +770,251 @@ func _prop_color(kind: int) -> Color:
 			return Color(0.75, 0.55, 1.0)
 		_:
 			return Color(0.7, 0.7, 0.7)
+
+# --- Rectangular selection ------------------------------------------------
+#
+# V toggles selection mode. Right click, the existing placement button, sets
+# corner A and then corner B. Selection mode swallows left/right clicks so a
+# selection pass cannot edit the volume; brushes, doors, camera, and undo/redo
+# keep their bindings. Copy keeps non-air cells as offsets from corner A; paste
+# anchors that corner at the crosshair placement cell and writes into air only,
+# skipping occupied and out-of-bounds destinations.
+
+func _toggle_selection_mode() -> void:
+	_selection_mode = not _selection_mode
+	_clear_selection_state()
+	_status("base.editor.status.selection_on" if _selection_mode
+		else "base.editor.status.selection_off")
+
+
+## Esc clears the box and corners before the mouse-release fallback. Returns
+## true when it consumed the press; the clipboard survives.
+func _handle_escape() -> bool:
+	if not _selection_mode or not (_selection_has_a or _selection_has_b):
+		return false
+	_clear_selection_state()
+	_status("base.editor.status.selection_cleared")
+	return true
+
+
+func _clear_selection_state() -> void:
+	_selection_has_a = false
+	_selection_has_b = false
+	_selection_a = Vector3i.ZERO
+	_selection_b = Vector3i.ZERO
+	_clear_selection_box()
+
+
+func _clear_selection_box() -> void:
+	if _selection_box == null:
+		return
+	remove_child(_selection_box)
+	_selection_box.queue_free()
+	_selection_box = null
+
+
+func _selection_corner_under_crosshair() -> void:
+	if _camera == null:
+		_status_error("base.editor.status.selection_no_cell")
+		return
+	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
+	if not bool(hit.get("hit", false)):
+		_status_error("base.editor.status.selection_no_cell")
+		return
+	_set_selection_corner(hit["cell"])
+
+
+## Clamp a corner to the volume, cap the box at `SELECTION_CAP` cells per axis
+## by pulling B toward A, and draw the wireframe once both corners exist. A
+## third click starts a new A.
+func _set_selection_corner(cell: Vector3i) -> void:
+	var clamped := cell.clamp(Vector3i.ZERO, _volume_voxels - Vector3i.ONE)
+	if not _selection_has_a or _selection_has_b:
+		_selection_a = clamped
+		_selection_has_a = true
+		_selection_has_b = false
+		_update_selection_box()
+		_status("base.editor.status.selection_a", [clamped])
+		return
+	var delta := clamped - _selection_a
+	delta = Vector3i(
+		clampi(delta.x, -SELECTION_CAP + 1, SELECTION_CAP - 1),
+		clampi(delta.y, -SELECTION_CAP + 1, SELECTION_CAP - 1),
+		clampi(delta.z, -SELECTION_CAP + 1, SELECTION_CAP - 1))
+	_selection_b = _selection_a + delta
+	_selection_has_b = true
+	_update_selection_box()
+	var bounds := _selection_bounds()
+	var size: Vector3i = bounds["size"]
+	_status("base.editor.status.selection_b", [size.x, size.y, size.z])
+
+
+func _selection_bounds() -> Dictionary:
+	var lo := Vector3i(
+		mini(_selection_a.x, _selection_b.x),
+		mini(_selection_a.y, _selection_b.y),
+		mini(_selection_a.z, _selection_b.z))
+	var hi := Vector3i(
+		maxi(_selection_a.x, _selection_b.x),
+		maxi(_selection_a.y, _selection_b.y),
+		maxi(_selection_a.z, _selection_b.z))
+	return {"lo": lo, "hi": hi, "size": hi - lo + Vector3i.ONE}
+
+
+## Rebuild the ImmediateMesh line box from the current corners. The node is
+## world-space (not under `_volume_root`), so the origin offset is applied here.
+func _update_selection_box() -> void:
+	_clear_selection_box()
+	if not (_selection_has_a and _selection_has_b):
+		return
+	var bounds := _selection_bounds()
+	var lo: Vector3i = bounds["lo"]
+	var size: Vector3i = bounds["size"]
+	var low := _volume_origin + Vector3(lo) * _voxel_size_m
+	var high := _volume_origin + Vector3(lo + size) * _voxel_size_m
+	var corners := [
+		Vector3(low.x, low.y, low.z),
+		Vector3(high.x, low.y, low.z),
+		Vector3(high.x, low.y, high.z),
+		Vector3(low.x, low.y, high.z),
+		Vector3(low.x, high.y, low.z),
+		Vector3(high.x, high.y, low.z),
+		Vector3(high.x, high.y, high.z),
+		Vector3(low.x, high.y, high.z),
+	]
+	var edges := [
+		[0, 1], [1, 2], [2, 3], [3, 0],
+		[4, 5], [5, 6], [6, 7], [7, 4],
+		[0, 4], [1, 5], [2, 6], [3, 7],
+	]
+	var material := StandardMaterial3D.new()
+	material.albedo_color = SELECTION_COLOR
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mesh := ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES, material)
+	for edge in edges:
+		mesh.surface_add_vertex(corners[edge[0]])
+		mesh.surface_add_vertex(corners[edge[1]])
+	mesh.surface_end()
+	var instance := MeshInstance3D.new()
+	instance.name = "SelectionBox"
+	instance.mesh = mesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(instance)
+	_selection_box = instance
+
+
+## Copy every non-air cell in the box. Offsets are relative to corner A so
+## paste can place that same corner at the crosshair.
+func _copy_selection() -> bool:
+	if not (_selection_has_a and _selection_has_b):
+		_status_error("base.editor.status.selection_required")
+		return false
+	var bounds := _selection_bounds()
+	var lo: Vector3i = bounds["lo"]
+	var size: Vector3i = bounds["size"]
+	var anchor := _selection_a
+	_clipboard_cells.clear()
+	for dy in size.y:
+		for dz in size.z:
+			for dx in size.x:
+				var cell := lo + Vector3i(dx, dy, dz)
+				var material := int(_core.editor_get_voxel(cell.x, cell.y, cell.z))
+				if material > 0:
+					_clipboard_cells.append({
+						"offset": cell - anchor,
+						"material": material,
+					})
+	_status("base.editor.status.selection_copied", [_clipboard_cells.size()])
+	return true
+
+
+## Copy, then clear every solid cell in the box as one undo batch.
+func _cut_selection() -> bool:
+	if not _copy_selection():
+		return false
+	if _clipboard_cells.is_empty():
+		_status("base.editor.status.selection_empty")
+		return false
+	var anchor := _selection_a
+	var cells: Array = []
+	for entry in _clipboard_cells:
+		var offset: Vector3i = entry["offset"]
+		cells.append(anchor + offset)
+	if not _apply_brush(cells, 0):
+		_status_error("base.editor.status.selection_cut_failed")
+		return false
+	_on_edit_applied(_i18n.t("base.editor.status.selection_cut", [
+		_clipboard_cells.size()]))
+	return true
+
+
+## Paste at the crosshair placement cell with corner A there. Out-of-bounds
+## and occupied destinations are skipped; paste only writes into air. One undo
+## batch, and only receiving chunks are dirtied.
+func _paste_clipboard() -> bool:
+	if _clipboard_cells.is_empty():
+		_status_error("base.editor.status.selection_clipboard_empty")
+		return false
+	var target := _crosshair_place_cell()
+	if not bool(target.get("ok", false)):
+		_status_error("base.editor.status.selection_no_cell")
+		return false
+	var result := _paste_clipboard_at(target["cell"])
+	if not bool(result.get("ok", false)):
+		_status_error("base.editor.status.selection_paste_blocked")
+		return false
+	_on_edit_applied(_i18n.t("base.editor.status.selection_pasted", [
+		int(result.get("pasted", 0)), int(result.get("skipped", 0))]))
+	return true
+
+
+func _crosshair_place_cell() -> Dictionary:
+	if _camera == null:
+		return {"ok": false}
+	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
+	if not bool(hit.get("hit", false)) or not bool(hit.get("has_place", false)):
+		return {"ok": false}
+	var cell: Vector3i = hit["place"]
+	if not _cell_in_bounds(cell):
+		return {"ok": false}
+	return {"ok": true, "cell": cell}
+
+
+## Apply the clipboard with corner A at `origin`. Returns `{ok, pasted,
+## skipped}` and records exactly one undo batch.
+func _paste_clipboard_at(origin: Vector3i) -> Dictionary:
+	if _clipboard_cells.is_empty():
+		return {"ok": false, "pasted": 0, "skipped": 0, "error": "empty"}
+	var batch: Array = []
+	var dirty: Array = []
+	var skipped := 0
+	for entry in _clipboard_cells:
+		var offset: Vector3i = entry["offset"]
+		var material := int(entry["material"])
+		var destination := origin + offset
+		if not _cell_in_bounds(destination):
+			skipped += 1
+			continue
+		if int(_core.editor_get_voxel(destination.x, destination.y, destination.z)) != 0:
+			skipped += 1
+			continue
+		if not _core.editor_set_voxel(destination.x, destination.y, destination.z, material):
+			for change in batch:
+				_core.editor_set_voxel(change["x"], change["y"], change["z"], change["old"])
+			return {"ok": false, "pasted": 0, "skipped": skipped, "error": "set_failed"}
+		batch.append({
+			"x": destination.x, "y": destination.y, "z": destination.z,
+			"old": 0, "new": material,
+		})
+		dirty.append(destination)
+	if batch.is_empty():
+		return {"ok": false, "pasted": 0, "skipped": skipped, "error": "blocked"}
+	_push_batch(batch)
+	_mark_dirty_chunks(dirty)
+	return {"ok": true, "pasted": batch.size(), "skipped": skipped}
+
 
 ## Mark the mesh stale and push the rebuild deadline out.
 ##
@@ -1835,6 +2121,7 @@ func _apply_locale(update_status: bool = true) -> void:
 			_i18n.t("base.editor.help.move"),
 			_i18n.t("base.editor.help.edit"),
 			_i18n.t("base.editor.help.tools"),
+			_i18n.t("base.editor.help.selection"),
 		]))
 	if _blueprint_name != null:
 		_blueprint_name.placeholder_text = _i18n.t("base.editor.blueprint.name_placeholder")
@@ -1975,6 +2262,7 @@ func _load_blueprint(path: String) -> bool:
 	_blueprint_name.text = str(result.get("name", _blueprint_name.text))
 	_history.clear()
 	_redo.clear()
+	_clear_selection_state()
 	_selected_room = -1
 	_room_stats_cache = {}
 	_remesh_pending = false
@@ -2702,8 +2990,199 @@ func _is_gamepad_smoke() -> bool:
 func _is_locale_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--locale-smoke")
 
+func _is_selection_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--selection-smoke")
+
 func _is_chunk_mesh_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--chunk-mesh-smoke")
+
+## Headless contract for rectangular selection.
+##
+## Exercises the 32³ cap and volume clamp, copy cell count, cut clearing in one
+## batch, paste restoration and chunk dirtying, out-of-bounds and occupied
+## destination skips, undo of paste and cut, Esc clearing the box, and the
+## final V toggle. Prints `EDITOR_SELECTION status=ok checks=N copy=1 cut=1
+## paste=1`.
+func _run_selection_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var copy_ok := 0
+	var cut_ok := 0
+	var paste_ok := 0
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+	_selection_mode = false
+	_clear_selection_state()
+	_clipboard_cells.clear()
+
+	var seeded := [
+		{"cell": Vector3i(10, 5, 10), "material": 1},
+		{"cell": Vector3i(11, 5, 10), "material": 2},
+		{"cell": Vector3i(12, 6, 10), "material": 3},
+	]
+	for entry in seeded:
+		var seed_cell: Vector3i = entry["cell"]
+		if not _core.editor_set_voxel(
+				seed_cell.x, seed_cell.y, seed_cell.z, int(entry["material"])):
+			status = "seed"
+
+	# V enters selection mode. An oversized, out-of-bounds B is clamped and the
+	# box is capped at 32³ by pulling B toward A.
+	_toggle_selection_mode()
+	checks += 1
+	if status == "ok" and not _selection_mode:
+		status = "mode_on"
+	_set_selection_corner(Vector3i(0, 0, 0))
+	_set_selection_corner(Vector3i(500, 500, 500))
+	checks += 1
+	if status == "ok":
+		var cap_bounds := _selection_bounds()
+		var cap_size: Vector3i = cap_bounds["size"]
+		if cap_size != Vector3i(SELECTION_CAP, SELECTION_CAP, SELECTION_CAP) \
+				or not _cell_in_bounds(_selection_a) \
+				or not _cell_in_bounds(_selection_b):
+			status = "clamp_cap"
+
+	_clear_selection_state()
+	_set_selection_corner(Vector3i(10, 5, 10))
+	_set_selection_corner(Vector3i(12, 6, 10))
+	checks += 1
+	if status == "ok":
+		var sel_bounds := _selection_bounds()
+		var sel_size: Vector3i = sel_bounds["size"]
+		if sel_size != Vector3i(3, 2, 1) or _selection_box == null:
+			status = "selection"
+
+	checks += 1
+	if status == "ok":
+		if not _copy_selection() or _clipboard_cells.size() != 3:
+			status = "copy"
+		else:
+			copy_ok = 1
+
+	checks += 1
+	if status == "ok":
+		if not _cut_selection():
+			status = "cut"
+		else:
+			cut_ok = 1
+			for entry in seeded:
+				var cut_cell: Vector3i = entry["cell"]
+				if int(_core.editor_get_voxel(
+						cut_cell.x, cut_cell.y, cut_cell.z)) != 0:
+					status = "cut_cells"
+					break
+			if status == "ok" and _history.size() != 1:
+				status = "cut_batch"
+			if status == "ok" and _clipboard_cells.size() != 3:
+				status = "cut_buffer"
+
+	checks += 1
+	if status == "ok":
+		_dirty_chunks.clear()
+		var pasted := _paste_clipboard_at(Vector3i(10, 5, 10))
+		if not bool(pasted.get("ok", false)) \
+				or int(pasted.get("pasted", 0)) != 3 \
+				or int(pasted.get("skipped", 0)) != 0:
+			status = "paste"
+		else:
+			paste_ok = 1
+			for entry in seeded:
+				var paste_cell: Vector3i = entry["cell"]
+				if int(_core.editor_get_voxel(
+						paste_cell.x, paste_cell.y, paste_cell.z)) \
+						!= int(entry["material"]):
+					status = "paste_cells"
+					break
+			if status == "ok" and _history.size() != 2:
+				status = "paste_batch"
+			if status == "ok" and _dirty_chunks.is_empty():
+				status = "paste_dirty"
+
+	checks += 1
+	if status == "ok":
+		_undo_last()
+		for entry in seeded:
+			var undo_paste_cell: Vector3i = entry["cell"]
+			if int(_core.editor_get_voxel(
+					undo_paste_cell.x, undo_paste_cell.y, undo_paste_cell.z)) != 0:
+				status = "undo_paste"
+				break
+
+	checks += 1
+	if status == "ok":
+		_undo_last()
+		for entry in seeded:
+			var undo_cut_cell: Vector3i = entry["cell"]
+			if int(_core.editor_get_voxel(
+					undo_cut_cell.x, undo_cut_cell.y, undo_cut_cell.z)) \
+					!= int(entry["material"]):
+				status = "undo_cut"
+				break
+
+	# The 3x2x1 buffer at x=159,z=159 keeps only its first cell in bounds.
+	checks += 1
+	if status == "ok":
+		var edge := _paste_clipboard_at(Vector3i(159, 5, 159))
+		if not bool(edge.get("ok", false)) \
+				or int(edge.get("pasted", 0)) != 1 \
+				or int(edge.get("skipped", 0)) != 2:
+			status = "paste_oob"
+		elif int(_core.editor_get_voxel(159, 5, 159)) != 1:
+			status = "paste_oob_cell"
+
+	# Occupied destinations are skipped, never overwritten.
+	checks += 1
+	if status == "ok":
+		_core.editor_set_voxel(100, 20, 100, 4)
+		var occupied := _paste_clipboard_at(Vector3i(100, 20, 100))
+		if not bool(occupied.get("ok", false)) \
+				or int(occupied.get("pasted", 0)) != 2 \
+				or int(occupied.get("skipped", 0)) != 1:
+			status = "paste_occupied"
+		elif int(_core.editor_get_voxel(100, 20, 100)) != 4:
+			status = "paste_overwrite"
+		elif int(_core.editor_get_voxel(101, 20, 100)) != 2:
+			status = "paste_occupied_second"
+
+	# Paste anchors corner A even when B lies before it on an axis.
+	checks += 1
+	if status == "ok":
+		_core.editor_set_voxel(48, 20, 50, 1)
+		_core.editor_set_voxel(50, 20, 50, 2)
+		_clear_selection_state()
+		_set_selection_corner(Vector3i(50, 20, 50))
+		_set_selection_corner(Vector3i(48, 20, 50))
+		_copy_selection()
+		_core.editor_set_voxel(48, 20, 50, 0)
+		_core.editor_set_voxel(50, 20, 50, 0)
+		var anchored := _paste_clipboard_at(Vector3i(50, 20, 50))
+		if not bool(anchored.get("ok", false)) \
+				or int(anchored.get("pasted", 0)) != 2 \
+				or int(anchored.get("skipped", 0)) != 0:
+			status = "paste_anchor"
+		elif int(_core.editor_get_voxel(50, 20, 50)) != 2:
+			status = "paste_anchor_a"
+		elif int(_core.editor_get_voxel(48, 20, 50)) != 1:
+			status = "paste_anchor_offset"
+
+	checks += 1
+	if status == "ok":
+		if not _handle_escape():
+			status = "escape"
+		elif _selection_box != null or _selection_has_a or _selection_has_b:
+			status = "escape_clear"
+
+	checks += 1
+	if status == "ok":
+		_toggle_selection_mode()
+		if _selection_mode or _selection_box != null:
+			status = "mode_off"
+
+	print("EDITOR_SELECTION status=%s checks=%d copy=%d cut=%d paste=%d" % [
+		status, checks, copy_ok, cut_ok, paste_ok])
+	get_tree().quit(0 if status == "ok" else 1)
 
 ## Verify an interior edit remeshes one chunk and a border edit dirties the
 ## neighbour. Runs after the initial full build, so the rebuild counts are a
