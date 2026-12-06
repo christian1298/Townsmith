@@ -493,6 +493,12 @@ var _campaign_intro_to_target := Vector3.ZERO
 # Persistent free-play guidance: derived tutorial completion, cached by
 # `_update_hud`. `_free_play_hint_state` de-dupes the per-frame visibility sync.
 var _campaign_tutorial_complete := false
+var _campaign_guided_step := ""
+var _campaign_trade_toasted: Dictionary = {}
+var _campaign_trade_toast_calls := 0
+var _campaign_house_selected := false
+var _campaign_explicit_cycle := false
+var _campaign_guided_selecting := false
 var _free_play_hint_state := -1
 var hud_dirty := false
 var first_click_guard := true
@@ -588,6 +594,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--campaign-toast-smoke"):
 		_run_campaign_toast_smoke()
+		return
+	if user_args.has("--campaign-trade-smoke"):
+		_run_campaign_trade_smoke()
 		return
 	if user_args.has("--campaign-smoke"):
 		_run_campaign_smoke()
@@ -2492,6 +2501,8 @@ func _select_campaign_starter() -> bool:
 func _cycle_starter() -> void:
 	if not _refresh_starter_order():
 		return
+	if _campaign_guided_step == "house":
+		_campaign_explicit_cycle = true
 	_select_starter(starter_index + 1, true)
 
 
@@ -2581,6 +2592,7 @@ func _tick_campaign_toast(delta: float) -> void:
 func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary) -> void:
 	if not campaign_active:
 		return
+	_set_campaign_guided_step(str(campaign_state.get("current", "")))
 	var completed := int(campaign_state.get("completed", 0))
 	var population := int(campaign_state.get("population", 0))
 	var steps: Array = tutorial.get("steps", []) if tutorial.get("steps", []) is Array else []
@@ -2614,6 +2626,47 @@ func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary)
 	_campaign_prev_completed = completed
 	_campaign_prev_population = population
 	_campaign_done_ids = done_ids
+
+
+func _set_campaign_guided_step(step: String) -> void:
+	if _campaign_guided_selecting:
+		return
+	if step == _campaign_guided_step:
+		return
+	_campaign_guided_step = step
+	_campaign_explicit_cycle = false
+	if step != "house" or _campaign_house_selected or _campaign_guided_selecting:
+		return
+	if not _refresh_starter_order():
+		return
+	var index := starter_ids.find("base:cottage")
+	if index < 0:
+		return
+	_campaign_guided_selecting = true
+	if _select_starter(index, false):
+		_campaign_house_selected = true
+	_campaign_guided_selecting = false
+
+
+func _maybe_show_campaign_trade_toast(placement: Dictionary) -> void:
+	if not campaign_active:
+		return
+	var keys := {"lumber_camp": "I", "farm": "I", "well": "U", "school": "K"}
+	if not keys.has(_campaign_guided_step):
+		return
+	if int(placement.get("job_slots", 0)) <= 0:
+		return
+	var site := _construction_site_for(int(placement.get("id", -1)))
+	if not (site.is_empty() or bool(site.get("complete", false))):
+		return
+	if bool(_campaign_trade_toasted.get(_campaign_guided_step, false)):
+		return
+	_campaign_trade_toasted[_campaign_guided_step] = true
+	_campaign_trade_toast_calls += 1
+	_show_campaign_toast(i18n.t("base.ui.campaign.toast.press", {
+		"key": keys[_campaign_guided_step],
+		"title": _tutorial_display(_campaign_guided_step, _campaign_guided_step),
+	}))
 
 
 func _start_campaign_intro() -> void:
@@ -2745,6 +2798,42 @@ func _run_campaign_intro_smoke() -> void:
 		get_tree().quit(0)
 	else:
 		print("CAMPAIGN_INTRO status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_campaign_trade_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	campaign_active = true
+	_campaign_guided_step = ""
+	_campaign_trade_toasted.clear()
+	_campaign_trade_toast_calls = 0
+	_set_campaign_guided_step("lumber_camp")
+	checks += 1
+	if _campaign_guided_step != "lumber_camp":
+		status = "step"
+	_maybe_show_campaign_trade_toast({"id": -1, "job_slots": 1})
+	checks += 1
+	if _campaign_trade_toast_calls != 1:
+		status = "toast"
+	_maybe_show_campaign_trade_toast({"id": -1, "job_slots": 1})
+	checks += 1
+	if _campaign_trade_toast_calls != 1:
+		status = "repeat"
+	_set_campaign_guided_step("farm")
+	_maybe_show_campaign_trade_toast({"id": -1, "job_slots": 1})
+	checks += 1
+	if _campaign_trade_toast_calls != 2:
+		status = "next_step"
+	_set_campaign_guided_step("house")
+	checks += 1
+	if _campaign_guided_step != "house":
+		status = "house"
+	if status == "ok":
+		print("CAMPAIGN_TRADE status=ok checks=%d" % checks)
+		get_tree().quit(0)
+	else:
+		print("CAMPAIGN_TRADE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
@@ -5778,6 +5867,7 @@ func _select_placement(id: int) -> bool:
 	if placement.is_empty():
 		_clear_selection()
 		return false
+	_maybe_show_campaign_trade_toast(placement)
 	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
 	var footprint: PackedFloat32Array = placement.get("footprint", PackedFloat32Array())
 	var bounds: PackedFloat32Array = placement.get("bounds", PackedFloat32Array())
