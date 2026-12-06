@@ -10,6 +10,7 @@
 pub mod chunk;
 pub mod coords;
 pub mod demo;
+pub mod door;
 pub mod error;
 pub mod mesh;
 pub mod palette;
@@ -17,6 +18,7 @@ pub mod volume;
 
 pub use chunk::VoxelChunk;
 pub use coords::{MaterialId, AIR, CHUNK_SIZE, CHUNK_VOLUME, VOXEL_SIZE_M};
+pub use door::{DoorAxis, DoorError, DoorHinge, DoorSpec, DoorState};
 pub use error::VoxelError;
 pub use mesh::{greedy_mesh, greedy_mesh_with_sampler, MeshBuffers, MeshVertex};
 pub use palette::{EncodedChunk, RleRun, MAX_PALETTE_ENTRIES};
