@@ -6,6 +6,9 @@ updated: 2026-12-06
 tags: [editor, player-guide]
 ---
 
+> [!note] Planning context
+> The shipped-vs-remaining inventory and the prioritized next ten are in [[99 - Editor Roadmap]].
+
 # 98 — Blueprint Editor Guide
 
 > [!summary]

@@ -370,7 +370,7 @@ The blueprint editor volume now uses `godot/voxel_surface.gdshader` instead of a
 - Uniforms: `tint` (neutral by default, reserved for selection), `detail_scale`, `grain_strength`, `mortar_strength`.
 - `world_placement` was deliberately not switched: its pins assert a `StandardMaterial3D` override and `vertex_color_use_as_albedo`, so moving it needs a separate pin review.
 
-`EDITOR_SURFACE status=ok checks=8 shader=ok` checks the shader loads, the volume material is a `ShaderMaterial`, five palette materials are distinct, and the mesh surface is readable. This is procedural detail, not authored textures; a real texture atlas is still a later rendering slice.
+`EDITOR_SURFACE status=ok checks=8 shader=ok` checks the shader loads, the volume material is a `ShaderMaterial`, five palette materials are distinct, and the mesh surface is readable. This is procedural detail, not authored textures; a real texture atlas is still a later rendering slice. The shipped inventory and remaining editor work are tracked in [[99 - Editor Roadmap]].
 
 ## 34. Doors in the editor (2026-12-06)
 

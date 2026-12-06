@@ -364,5 +364,6 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[96 - M0 String Audit]] | Hardcoded player strings and EN/DE parity for the M0 surface | You audit localization before release |
 | [[97 - M0 Release Note]] | What M0 includes, how to run it, verification, known gaps | You play M0 or share it |
 | [[98 - Blueprint Editor Guide]] | Verified editor controls, materials, brushes, limits, troubleshooting | You build or test a blueprint |
+| [[99 - Editor Roadmap]] | Shipped editor inventory, exact markers, honest gaps, prioritized next ten | You plan or review editor work |
 | [[94 - Vertical Slice M0]] | First playable slice: New City, starter kit, five-step tutorial, pause/autosave | You work on the first playable campaign flow |
 | [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |
