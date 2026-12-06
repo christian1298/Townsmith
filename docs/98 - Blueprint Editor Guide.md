@@ -39,6 +39,9 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Room overlay | `R` |
 | Cycle structure | `H` |
 | Previous / next room | `[` / `]` |
+| Selection mode | `V` toggles; right click sets corners A and B |
+| Copy / cut / paste selection | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
+| Clear selection | `Esc` (before mouse release) |
 | Locale | `L` (EN/DE) |
 | Close dialog / release mouse | `Esc` |
 
@@ -67,21 +70,44 @@ A brush placement validates every covered cell and applies atomically; removal c
 > [!note]
 > The door brush creates a two-voxel shape. It is not yet an open/close door entity in the editor; the `core_voxel::door` model exists but the interaction is a separate slice.
 
-## 5. Saving and remeshing
+## 5. Selection
+
+`V` toggles selection mode. In selection mode **right click**, the usual placement button, sets corner A; the next right click sets corner B. Left click does not edit while selection mode is on, and a third right click starts a new A.
+
+Each corner is clamped to the 160 × 96 × 160 voxel volume. The box is capped at **32 × 32 × 32 cells** (one chunk) per axis by pulling B toward A, so a larger sweep becomes a one-chunk box. An `ImmediateMesh` wireframe marks the box while both corners exist.
+
+| Action | Key |
+|---|---|
+| Toggle selection mode | `V` |
+| Set corner A / B | right click |
+| Copy non-air cells | `Ctrl+C` |
+| Cut non-air cells | `Ctrl+X` |
+| Paste | `Ctrl+V` |
+| Clear the box and corners | `Esc` |
+
+- Copy stores only non-air cells as `(offset from corner A, material)` in an in-memory buffer.
+- Cut copies, then clears every solid cell in the box as **one undo batch**.
+- Paste anchors corner A at the crosshair's placement cell, the empty cell against the hit face. It writes into **air only**: occupied and out-of-bounds destination cells are skipped, and the status line reports how many cells were pasted and skipped. Paste is **one undo batch** and dirties only the chunks that received cells.
+- `Ctrl+Z` reverses a cut or a paste in one step, like every other editor action.
+- `Esc` clears the box and corners but keeps selection mode and the clipboard; `V` exits selection mode. The buffer is not saved into `.tsbp` packages or across sessions.
+
+Headless contract: `godot --headless --path godot res://editor.tscn -- --selection-smoke` prints `EDITOR_SELECTION status=ok checks=N copy=1 cut=1 paste=1`. `scripts/smoke_editor_selection.sh` wraps that marker.
+
+## 6. Saving and remeshing
 
 - `F5` saves the current volume as a `.tsbp` package; `F9` loads one.
 - Editing remeshes only the touched 32³ chunk, plus the neighbour chunk when the edit sits on a chunk boundary (0 or 31). Load, undo, redo, and accept still rebuild all 75 chunks.
 - The editor does not autosave. The world scene has its own slot autosave.
 
-## 6. Current limits
+## 7. Current limits
 
 - Surface detail is procedural; there is no texture atlas or per-material authored texture.
 - Doors are a brush shape, not a functional entity.
-- No line, box-fill, mirror, or copy/paste tools yet.
+- Selection copy/cut/paste is capped at 32³ cells; there are no line, box-fill, mirror, or rotate tools yet.
 - No blueprint metadata form, thumbnail, or save-to-library browser from inside the editor; save/load uses the dialogs.
 - Undo history is a stack (max 500 batches), not a visible timeline panel.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
@@ -89,6 +115,7 @@ A brush placement validates every covered cell and applies atomically; removal c
 | Blocks all look the same | Materials are per-material flat colours plus procedural detail; select a different material with `1`–`5`. |
 | A block will not place | The brush crosses the volume boundary or a prop occupies the cell. |
 | The door brush is unavailable | Press `X`; the status line names the active brush. |
+| Paste does nothing | Copy or cut first, aim at an empty placement cell, and remember paste skips occupied and out-of-bounds cells. |
 | Edits feel heavy on load | Load/undo/redo rebuild all chunks; ordinary edits only rebuild the touched chunk. |
 
 EAD

@@ -2,7 +2,7 @@
 title: Editor Shell
 project: Townsmith
 status: active
-updated: 2026-11-21
+updated: 2026-12-06
 tags:
   - townsmith
   - vertical-slice
@@ -46,9 +46,11 @@ GODOT=/path/to/godot ./scripts/run_godot.sh   # opens the start menu
 | `W` / `A` / `S` / `D` | Fly forward / left / back / right on the yaw plane |
 | `Space` / `Ctrl` | Fly up / down |
 | `Shift` | Move at 3× speed |
-| `Esc` | Release the mouse; left click recaptures |
+| `Esc` | Release the mouse; in selection mode it first clears the selection |
 | Left click | Remove the hit voxel, or the prop in the placement cell when a prop is selected |
 | Right click | Place the active material or prop in the empty cell before the hit |
+| `V` | Toggle rectangular selection mode; right click then sets corner A, then B |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste the selected non-air cells |
 | `1` … `5` | Select timber, stone, roof, glass, door |
 | `6` … `9` | Select bed, stove, toilet, desk prop |
 | `R` | Toggle the room view: overlay boxes, labels, and stats panel |
@@ -146,11 +148,11 @@ CI runs the script in the Godot headless smoke job after `smoke_volume.sh`.
 
 ## 8. Limitations
 
-- **Single-edit undo only.** Place/remove are undoable; multi-voxel tools and blueprint loads are not. See [[35 - Editor Undo Redo]].
+- **History is a stack, not a timeline.** Place/remove, brushes, doors, cut, and paste each add one undo batch; blueprint loads reset it. See [[35 - Editor Undo Redo]].
 - **Room view includes a stats panel.** Press R to show boxes, labels, and the room list/detail panel; `[`/`]` selects a room. See [[37 - Room Stats Panel]].
 - **No walk mode or collision.** The camera flies; there is no gravity, capsule, or ground contact.
 - **No per-material rendering.** All voxels share one neutral material override.
-- **One-voxel brush.** There is no 2×2×2/3×3×3 brush, paint, pick, box, copy/paste, rotate, or mirror.
+- **One-voxel brush.** There is no 2×2×2/3×3×3 brush, paint, pick, line, rotate, or mirror. Rectangular selection copy/cut/paste is capped at 32³ cells; see [[98 - Blueprint Editor Guide]] §5.
 - **Whole-volume remesh.** Every rebuild remeshes the entire 16 × 9.6 × 16 m volume on the main thread; no dirty-chunk path or worker yet.
 - **Room view is read-only.** Press R for boxes, labels, and the stats panel, including material cost; there is no click-to-select or structural overlay yet.
 - **Localization is wired** for the editor HUD, room panel, palette, save/load, and statuses; see [[38 - Editor Localization]]. Some log/error strings intentionally stay English for developers.
