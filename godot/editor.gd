@@ -423,6 +423,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key == KEY_H:
 			_cycle_structure()
 			return
+		if key == KEY_X:
+			_cycle_brush()
+			return
 		# Bracket room cycling follows the same physical-preferred key strategy
 		# as every other shortcut in this handler (`_event_key`).
 		if key == KEY_BRACKETLEFT and not event.ctrl_pressed and not event.alt_pressed:
