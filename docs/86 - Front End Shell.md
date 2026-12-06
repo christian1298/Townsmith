@@ -91,3 +91,7 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 - Multiplayer opens the debug world client; it does not discover or start a server.
 - The menu is a launcher, not an onboarding flow; tutorial copy and first-run guidance remain Phase 8 work.
 - No mouse-only affordance beyond the buttons themselves; focus is keyboard/gamepad first.
+
+### Continue summary (2026-12-06)
+
+When a slot is readable, the menu's Resume hint names it: `Continue “Harbor” — 2026-12-06 14:20` for a named single slot, `Continue — <date>` when unnamed, and `Continue — <N> saves, newest <date>` for multiple. A bounded line under the button column shows `Slots: <readable>/3 · newest <name or date>`. Empty and corrupt-only states keep Resume hidden and the corrupt footer. The marker `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` is printed by the slot smoke; `MAIN_MENU_SLOTS` now reports `checks=39`.
