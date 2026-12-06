@@ -38,6 +38,7 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Load blueprint | `F9` |
 | Room overlay | `R` |
 | Cycle structure | `H` |
+| Grid and ruler | `G` toggles; the crosshair readout shows the 0-based cell and its base height |
 | Previous / next room | `[` / `]` |
 | Selection mode | `V` toggles; right click sets corners A and B |
 | Copy / cut / paste selection | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
@@ -160,3 +161,11 @@ The package manifest now accepts an optional `metadata` object, ready for an edi
 Press `?` (Shift+/) or `F12` to open the controls overlay; `Esc` closes it. It groups the verified Move / Build / Selection / System keys and is read-only: it does not pause the simulation or change the volume.
 
 `EDITOR_HELP status=ok checks=8 rows=18` is the headless contract (`scripts/smoke_editor_help.sh`). The overlay is localized EN/DE and every row has a bounded screen-reader name/description.
+
+## 12. Grid and ruler
+
+`G` shows a 160 × 160 m drafting sheet centred on the 16 × 16 m build volume, with 1 m cells and brighter lines every 8 m. Ruler labels run `0…160` every 8 m along the −X and −Z edges, so the volume occupies ruler 72–88 m. The sheet has no collision, does not affect raycasts or undo, and is built once on first show.
+
+The crosshair readout below the reticle shows the aimed cell as `x, y, z` (0-based, matching the status line) plus the cell base height in metres. It refreshes at 10 Hz.
+
+`EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` is the headless contract (`scripts/smoke_editor_grid.sh`).
