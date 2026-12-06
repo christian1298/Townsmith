@@ -74,6 +74,22 @@ const TABLES := {
 		"base.editor.status.load_failed": "Load failed: {0}",
 		"base.editor.status.loaded": "Loaded {0}  hash={1}",
 
+		# Selection.
+		"base.editor.status.selection_on": "Selection mode: right click corner A, then B  (V exits)",
+		"base.editor.status.selection_off": "Selection mode off",
+		"base.editor.status.selection_cleared": "Selection cleared",
+		"base.editor.status.selection_a": "Selection corner A {0} — right click corner B",
+		"base.editor.status.selection_b": "Selection {0} x {1} x {2} cells — Ctrl+C copy, Ctrl+X cut, Ctrl+V paste",
+		"base.editor.status.selection_required": "No selection: right click two corners first",
+		"base.editor.status.selection_empty": "The selection has no solid cells",
+		"base.editor.status.selection_copied": "Copied {0} cells",
+		"base.editor.status.selection_cut": "Cut {0} cells",
+		"base.editor.status.selection_cut_failed": "Cut failed",
+		"base.editor.status.selection_clipboard_empty": "Clipboard is empty: copy or cut a selection first",
+		"base.editor.status.selection_no_cell": "No paste cell under the crosshair",
+		"base.editor.status.selection_paste_blocked": "Paste blocked: no free cells at the target",
+		"base.editor.status.selection_pasted": "Pasted {0} cells ({1} skipped)",
+
 		# Palette labels and content names.
 		"base.editor.palette.materials": "Materials  (keys 1-5)",
 		"base.editor.palette.material_row": "{0} {1}  {2}",
@@ -102,6 +118,7 @@ const TABLES := {
 		"base.editor.help.move": "WASD move   Space/Ctrl up/down   Shift boost   Esc release mouse",
 		"base.editor.help.edit": "Left click remove   Right click place   Keys 1-5 choose material",
 		"base.editor.help.tools": "R room view   H structure   [ ] select room   L language   Ctrl+Z undo   Ctrl+Y redo   F5 save   F9 load",
+		"base.editor.help.selection": "V selection   right click A/B   Ctrl+C copy   Ctrl+X cut   Ctrl+V paste   Esc clear",
 
 		# In-editor controls reference (the `?` / F12 overlay).
 		"base.editor.controls.title": "Editor controls",
@@ -240,6 +257,22 @@ const TABLES := {
 		"base.editor.status.load_failed": "Laden fehlgeschlagen: {0}",
 		"base.editor.status.loaded": "Geladen: {0}  Hash={1}",
 
+		# Auswahl.
+		"base.editor.status.selection_on": "Auswahlmodus: Rechtsklick Ecke A, dann B  (V beendet)",
+		"base.editor.status.selection_off": "Auswahlmodus aus",
+		"base.editor.status.selection_cleared": "Auswahl aufgehoben",
+		"base.editor.status.selection_a": "Auswahl Ecke A {0} – Rechtsklick für Ecke B",
+		"base.editor.status.selection_b": "Auswahl {0} x {1} x {2} Zellen – Strg+C kopieren, Strg+X ausschneiden, Strg+V einfügen",
+		"base.editor.status.selection_required": "Keine Auswahl: zuerst zwei Ecken per Rechtsklick setzen",
+		"base.editor.status.selection_empty": "Die Auswahl enthält keine festen Zellen",
+		"base.editor.status.selection_copied": "{0} Zellen kopiert",
+		"base.editor.status.selection_cut": "{0} Zellen ausgeschnitten",
+		"base.editor.status.selection_cut_failed": "Ausschneiden fehlgeschlagen",
+		"base.editor.status.selection_clipboard_empty": "Zwischenablage ist leer: zuerst eine Auswahl kopieren oder ausschneiden",
+		"base.editor.status.selection_no_cell": "Keine Einfüge-Zelle unter dem Fadenkreuz",
+		"base.editor.status.selection_paste_blocked": "Einfügen blockiert: keine freien Zellen am Ziel",
+		"base.editor.status.selection_pasted": "{0} Zellen eingefügt ({1} übersprungen)",
+
 		# Palette und Inhaltsnamen.
 		"base.editor.palette.materials": "Materialien  (Tasten 1–5)",
 		"base.editor.palette.material_row": "{0} {1}  {2}",
@@ -268,6 +301,7 @@ const TABLES := {
 		"base.editor.help.move": "WASD: bewegen   Leertaste/Strg: hoch/runter   Umschalt: schneller   Esc: Maus freigeben",
 		"base.editor.help.edit": "Linksklick entfernen   Rechtsklick platzieren   Tasten 1–5: Material wählen",
 		"base.editor.help.tools": "R Raumansicht   H Tragwerk   [ ] Raum wechseln   L Sprache   Strg+Z rückgängig   Strg+Y wiederholen   F5 speichern   F9 laden",
+		"base.editor.help.selection": "V Auswahl   Rechtsklick A/B   Strg+C kopieren   Strg+X ausschneiden   Strg+V einfügen   Esc aufheben",
 
 		# Editor-Steuerungsübersicht (die `?`- / F12-Überlagerung).
 		"base.editor.controls.title": "Editor-Steuerung",
