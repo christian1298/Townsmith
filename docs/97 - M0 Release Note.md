@@ -70,6 +70,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 ## 4. Verification
 
 - Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `9ad5364` (re-measured on `f648221` after Godot-only merges; Rust unchanged). A first local run hit a load-induced `shutdown_load` timeout; the binary alone passed 4/4 and the full rerun was green.
+- Later full gate on `beee4f2` (after #718–#723): exit 0, **2,408 tests** (2,392 unit/integration + 16 doctests), 92 binaries; the +13 over 2,395 is the `core_voxel::door` model coverage.
 - `scripts/smoke_m0.sh`: twelve headless smokes, `M0_SMOKE status=ok smokes=12`.
 - Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=9 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
