@@ -32,11 +32,13 @@ pub use library::{
     BlueprintLibrary, BlueprintLibraryError, LibraryEntry, LibraryInsert, LibrarySummary,
 };
 pub use limits::{
-    MAX_CHUNKS, MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_SOLID_VOXELS,
-    MAX_VOLUME_VOXELS, MAX_VOXEL_STREAM_BYTES,
+    MAX_CHUNKS, MAX_METADATA_AUTHOR_CHARS, MAX_METADATA_BYTES, MAX_METADATA_NAME_CHARS,
+    MAX_METADATA_TAGS, MAX_METADATA_TAG_CHARS, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES,
+    MAX_SOLID_VOXELS, MAX_VOLUME_VOXELS, MAX_VOXEL_STREAM_BYTES,
 };
 pub use metadata::{
-    BlueprintMetadata, BlueprintStats, Dependencies, PropRecord, RoomRecord, FORMAT_VERSION,
+    BlueprintMetadata, BlueprintStats, Dependencies, PackageMetadata, PropRecord, RoomRecord,
+    FORMAT_VERSION,
 };
 pub use package::{
     load_tsbp, load_tsbp_with_dependencies, load_tsbp_with_dependency_issues,
