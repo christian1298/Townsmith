@@ -43,6 +43,8 @@ const CAMPAIGN_PERF_FRAMES := 240
 const CAMPAIGN_PERF_TUTORIAL_FRAMES := 120
 const DEFAULT_SAVE := "world.json"
 const SLOT_DIR := "slots"
+const SLOT_META_TEMPLATE := "slot-%d.meta.json"
+const SLOT_META_LIMIT := 4096
 const SLOT_FILE_TEMPLATE := "slot-%d.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
@@ -1030,6 +1032,10 @@ func _resolve_paths() -> void:
 
 func slot_path(slot: int) -> String:
 	return slot_dir.path_join(SLOT_FILE_TEMPLATE % AppState.clamp_slot(slot))
+
+
+func slot_meta_path(slot: int) -> String:
+	return slot_dir.path_join(SLOT_META_TEMPLATE % AppState.clamp_slot(slot))
 
 
 func _legacy_save_path() -> String:
@@ -6531,6 +6537,7 @@ func _save_world(show_success_modal := true) -> bool:
 		_save_failed = false
 		_last_save_unix = int(Time.get_unix_time_from_system())
 		_set_save_state("saved")
+		_touch_slot_meta()
 		if show_success_modal:
 			_set_modal(i18n.t("base.ui.modal.saved", {
 			"placements": core.world_placement_count(),
@@ -6633,6 +6640,31 @@ func _run_autosave_ui_smoke() -> void:
 		printerr("AUTOSAVE_UI_FAIL %s" % failure)
 		print("AUTOSAVE_UI status=error checks=%d retry=ok" % checks)
 		get_tree().quit(1)
+
+## Bump the sidecar timestamp only when this slot already has a named meta file.
+## The editor never creates a name automatically; a plain slot stays unnamed.
+func _touch_slot_meta() -> void:
+	if explicit_save:
+		return
+	var slot := slot_index()
+	if slot <= 0:
+		return
+	var path := slot_meta_path(slot)
+	if not FileAccess.file_exists(path):
+		return
+	var text := FileAccess.get_file_as_string(path)
+	if text.is_empty() or text.length() > SLOT_META_LIMIT:
+		return
+	var data = JSON.parse_string(text)
+	if not (data is Dictionary):
+		return
+	data["updated_unix"] = int(Time.get_unix_time_from_system())
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify(data))
+	file.close()
+
 
 func _load_world() -> bool:
 	var source := _load_source_path()
