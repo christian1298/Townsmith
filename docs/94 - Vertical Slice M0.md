@@ -324,3 +324,13 @@ The standalone capture form now records how much help the session needed and let
 - Both fields are additive to schema v1; `friction[]` stays one entry per stage.
 
 Smoke pins: `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`, `M0_PLAYTEST_SMOKE status=ok runs=2 stages=8`, and the generic `PLAYTEST_CAPTURE_SMOKE OK stages=8`. Schema details are in [[66 - Playtest Kit]] §9.
+
+## 30. Chunked editor remesh (2026-12-06)
+
+The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 chunks) after every voxel edit, which caused a one-second freeze. Edits now remesh only the affected chunk.
+
+- `VoxelVolume::mesh_chunk(chunk)` meshes one 32³ chunk with boundary faces culled against neighbouring chunks; positions stay volume-relative.
+- `build_editor_chunk_mesh(x, y, z)` exposes it to the editor.
+- The editor keeps one `MeshInstance3D` per chunk under an `EditorVolume` root. A dirty set is filled from the edited cell; an edit on a chunk border also dirties the neighbour on that axis. The existing debounce flushes only the dirty set. Load, undo/redo, and acceptance still rebuild everything.
+- Greedy quads cannot merge across chunk boundaries, so a chunked mesh can contain a few more quads than the whole-volume mesh. The visual result is the same.
+- `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
