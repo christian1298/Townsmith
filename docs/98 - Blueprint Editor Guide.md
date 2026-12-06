@@ -64,8 +64,10 @@ The mesher writes per-material vertex colours; the editor renders them through a
 - `1×1×1` — single voxel.
 - `1×2×1 (door)` — two voxels tall, for a door opening.
 - `2×1×1` — two voxels wide.
+- `line` — a straight 3D run between two points, up to 128 cells.
+- `box` — an axis-aligned fill between two corners, up to 32³ cells.
 
-A brush placement validates every covered cell and applies atomically; removal clears every solid cell the brush covers. Each brush action is one undo batch.
+`X` cycles the five modes in that order. A brush placement validates every covered cell and applies atomically; removal clears every solid cell the brush covers. Each brush or shape action is one undo batch.
 
 > [!note]
 > The door brush creates a two-voxel shape. It is not yet an open/close door entity in the editor; the `core_voxel::door` model exists but the interaction is a separate slice.
@@ -93,21 +95,41 @@ Each corner is clamped to the 160 × 96 × 160 voxel volume. The box is capped a
 
 Headless contract: `godot --headless --path godot res://editor.tscn -- --selection-smoke` prints `EDITOR_SELECTION status=ok checks=N copy=1 cut=1 paste=1`. `scripts/smoke_editor_selection.sh` wraps that marker.
 
-## 6. Saving and remeshing
+## 6. Line, box, and mirror
+
+The last two `X` modes draw fills with the active material. **Right click** sets the first point: the line start or box corner A. The next right click writes the shape. A wireframe ghost follows the crosshair while the first point is set; **left click** or **`Esc`** cancels the pending point before the volume is touched (left click otherwise removes as usual). `Esc` cancels the shape before the selection and mouse-release handling.
+
+| Action | Key / mouse |
+|---|---|
+| Cycle `1×1×1` → `1×2×1 (door)` → `2×1×1` → `line` → `box` | `X` |
+| Set the first point / complete the shape | right click |
+| Cancel the pending first point | left click or `Esc` |
+| Toggle mirror X | `M` |
+| Toggle mirror Z | `Shift+M` |
+
+- **Line** uses a Bresenham-style 3D walk between the two cells, both endpoints included. It is capped at **128 cells**; a longer span is rejected and keeps the first point so the next click can land closer.
+- **Box** fills the axis-aligned box between A and B. B is pulled toward A to at most **32 cells per axis** (the same one-chunk cap as selection) and the box is clamped to the volume. A 32³ box is 32,768 cells.
+- Shapes **replace** the cells they cover (unlike brush placement, which refuses occupied cells). Each completed shape is **one undo batch** and dirties only the chunks whose cells changed.
+- **Mirroring** duplicates placement and shape writes across the volume centre plane: X maps `x → 159 − x`, Z maps `z → 159 − z`. With both on, a cell becomes four images. Mirrored cells are clamped to the volume and duplicates are skipped. The mirror map joins the same undo batch and dirty chunk set as the originating write.
+- Mirroring is write-only in this slice: removal, prop placement, and door entities are not mirrored.
+
+Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-smoke` prints `EDITOR_SHAPES status=ok checks=N line=1 box=1 mirror=1`. It covers the line cell count and cap, the box fill volume and 32³ cap, mirror duplication on one and both planes, one-batch undo/redo, and the dirty chunk count. `scripts/smoke_editor_shapes.sh` wraps that marker.
+
+## 7. Saving and remeshing
 
 - `F5` saves the current volume as a `.tsbp` package; `F9` loads one.
 - Editing remeshes only the touched 32³ chunk, plus the neighbour chunk when the edit sits on a chunk boundary (0 or 31). Load, undo, redo, and accept still rebuild all 75 chunks.
 - The editor does not autosave. The world scene has its own slot autosave.
 
-## 7. Current limits
+## 8. Current limits
 
 - Surface detail is procedural; there is no texture atlas or per-material authored texture.
 - Doors are a brush shape, not a functional entity.
-- Selection copy/cut/paste is capped at 32³ cells; there are no line, box-fill, mirror, or rotate tools yet.
+- Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
 - No blueprint metadata form, thumbnail, or save-to-library browser from inside the editor; save/load uses the dialogs.
 - Undo history is a stack (max 500 batches), not a visible timeline panel.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
@@ -116,10 +138,11 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --selecti
 | A block will not place | The brush crosses the volume boundary or a prop occupies the cell. |
 | The door brush is unavailable | Press `X`; the status line names the active brush. |
 | Paste does nothing | Copy or cut first, aim at an empty placement cell, and remember paste skips occupied and out-of-bounds cells. |
+| A line will not draw | The span is over 128 cells; click an end closer to the start, or press `Esc` to cancel. |
+| A box is smaller than expected | The box is capped at 32 cells per axis; move corner B closer or draw several boxes. |
 | Edits feel heavy on load | Load/undo/redo rebuild all chunks; ordinary edits only rebuild the touched chunk. |
 
-EAD
-## 8. Blueprint metadata (2026-12-06)
+## 10. Blueprint metadata (2026-12-06)
 
 The package manifest now accepts an optional `metadata` object, ready for an editor form:
 
@@ -132,7 +155,7 @@ The package manifest now accepts an optional `metadata` object, ready for an edi
 - Loading rejects non-canonical metadata (untrimmed/uppercase/duplicate tags) with `blueprint.metadata_invalid` rather than rewriting it.
 - No editor UI yet: the editor form, thumbnail, and save-to-library metadata are the next slices.
 
-## 9. In-editor help
+## 11. In-editor help
 
 Press `?` (Shift+/) or `F12` to open the controls overlay; `Esc` closes it. It groups the verified Move / Build / Selection / System keys and is read-only: it does not pause the simulation or change the volume.
 
