@@ -15,12 +15,15 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --locale-smoke
 ##   godot --headless --path godot res://editor.tscn -- --a11y-smoke
 ##   godot --headless --path godot res://editor.tscn -- --surface-smoke
+##   godot --headless --path godot res://editor.tscn -- --editor-help-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
+## The in-editor controls overlay is `godot/editor_help.gd`.
 
 const EditorCamera = preload("res://editor_camera.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
+const EditorHelpScene = preload("res://editor_help.tscn")
 ## Procedural world-space detail for the voxel volume (docs/94 §31). One
 ## shader is shared by every chunk; each chunk gets its own material so a
 ## future hover/selection tint stays scoped to one chunk.
@@ -125,6 +128,31 @@ const GAMEPAD_FOCUS_RING := [
 	"room_panel",
 ]
 
+## Every key column the in-editor help overlay may show. Each token exists in
+## the bindings below (`_unhandled_input`) or in `editor_camera.gd`; a token
+## that is not here fails `--editor-help-smoke`, so the overlay cannot advertise
+## a key the editor does not bind.
+const EDITOR_HELP_KEYS := [
+	"WASD",
+	"Space / Ctrl",
+	"Shift",
+	"Mouse",
+	"Right click",
+	"Left click",
+	"1-5",
+	"6-9",
+	"X",
+	"E",
+	"Ctrl+Z / Ctrl+Y",
+	"R",
+	"[ / ]",
+	"H",
+	"F5 / F9",
+	"L",
+	"Esc",
+	"? / F12",
+]
+
 var _core
 var _i18n
 var _ui_root: Control
@@ -174,6 +202,11 @@ var _last_action := ""
 ## Logical gamepad focus target: one `GAMEPAD_FOCUS_RING` entry.
 var _gamepad_focus := "palette"
 var _stick_held := false
+## In-editor controls overlay (`?` / F12). Null until `_build_ui` runs.
+var _help
+## Whether the mouse was captured when the overlay opened, so closing restores
+## it instead of forcing capture on a player who had released the pointer.
+var _help_restore_capture := false
 
 func _ready() -> void:
 	_i18n = EditorI18n.new()
@@ -237,6 +270,11 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_gamepad_smoke")
+		return
+	if _is_help_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_help_smoke")
 		return
 
 	_build_shell()
@@ -410,8 +448,15 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _help != null and _help.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			_help.handle_key(_event_key(event), event.shift_pressed)
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key := _event_key(event)
+		if key == KEY_F12 or key == KEY_QUESTION or (key == KEY_SLASH and event.shift_pressed):
+			_open_help()
+			return
 		if key == KEY_ESCAPE:
 			if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -745,6 +790,66 @@ func _toggle_door_under_crosshair() -> void:
 	_mark_dirty_chunks(dirty)
 	var state := str(result.get("state", "closed"))
 	_status("base.editor.status.door_opened" if state == "open" else "base.editor.status.door_closed")
+
+
+func _is_help_smoke() -> bool:
+	return "--editor-help-smoke" in OS.get_cmdline_user_args()
+
+
+func _open_help() -> void:
+	if _help == null or _help.is_open():
+		return
+	_help_restore_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_help.open()
+
+
+func _run_help_smoke() -> void:
+	var checks := 0
+	var ok := true
+	checks += 1
+	if _help == null:
+		ok = false
+	checks += 1
+	if not _help.open() or not _help.is_open() or get_tree().paused:
+		ok = false
+	checks += 1
+	if _help.row_count() != 18 or _help.key_tokens().is_empty():
+		ok = false
+	checks += 1
+	var snapshot: Dictionary = _help.accessibility_snapshot()
+	for entry in snapshot.get("rows", []):
+		var row: Dictionary = entry
+		if str(row.get("name", "")).is_empty() or str(row.get("description", "")).length() > 160:
+			ok = false
+	checks += 1
+	var en_title := str((snapshot.get("title", {}) as Dictionary).get("name", ""))
+	_i18n.set_locale("de")
+	_help.configure(_i18n)
+	var de_title := str((_help.accessibility_snapshot().get("title", {}) as Dictionary).get("name", ""))
+	_i18n.set_locale("en")
+	_help.configure(_i18n)
+	if en_title.is_empty() or en_title == de_title:
+		ok = false
+	checks += 1
+	_help.handle_key(KEY_ESCAPE)
+	if _help.is_open():
+		ok = false
+	checks += 1
+	_open_help()
+	if not _help.is_open():
+		ok = false
+	_help.close()
+	checks += 1
+	if _help.is_open():
+		ok = false
+	if ok:
+		print("EDITOR_HELP status=ok checks=%d rows=18" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Editor help smoke failed")
+		print("EDITOR_HELP status=error checks=%d rows=%d" % [checks, _help.row_count() if _help != null else 0])
+		get_tree().quit(1)
 
 
 func _is_door_smoke() -> bool:
@@ -1312,6 +1417,9 @@ func _build_ui() -> void:
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(ui)
 	_ui_root = ui
+	_help = EditorHelpScene.instantiate()
+	add_child(_help)
+	_help.configure(_i18n)
 
 	var crosshair := Control.new()
 	crosshair.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -1716,6 +1824,8 @@ func _a11y_no_leak(snapshot: Dictionary) -> bool:
 	return true
 
 func _apply_locale(update_status: bool = true) -> void:
+	if _help != null:
+		_help.configure(_i18n)
 	if get_window() != null:
 		get_window().title = _i18n.t("base.editor.window.title")
 	if _language_label != null:
