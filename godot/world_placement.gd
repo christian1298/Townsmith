@@ -410,6 +410,7 @@ const CONTROLS_HELP_KEYS := [
 	"M",
 ]
 var _pause_smoke_save_calls := 0
+var _pause_smoke_save_slot_target := 0
 var _pause_smoke_quit_calls := 0
 var dashboard_refresh_accum := 0.0
 ## Upper bound on a proxy description; the visible dashboard keeps the full
@@ -1292,7 +1293,13 @@ func _setup_ui() -> void:
 	pause_menu = PauseMenuScene.instantiate()
 	pause_menu.name = "PauseMenu"
 	add_child(pause_menu)
-	pause_menu.configure(i18n, _pause_save_now)
+	pause_menu.configure(
+		i18n,
+		_pause_save_now,
+		"res://main_menu.tscn",
+		Callable(),
+		Callable(self, "_pause_save_to_slot")
+	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
 	# reference never outlives a pause or changes the simulation.
@@ -6533,6 +6540,20 @@ func _open_pause_menu() -> bool:
 func _pause_save_now() -> bool:
 	return _save_world()
 
+
+## Pause-menu Save to slot. The world owns the path; the overlay only reports
+## the slot. A failed save restores the previously selected slot and path.
+func _pause_save_to_slot(slot: int) -> int:
+	var previous := selected_slot
+	var previous_path := save_path
+	_select_slot(slot)
+	if _save_world(false):
+		return selected_slot
+	AppState.set_slot(previous)
+	_select_slot(previous)
+	save_path = previous_path
+	return 0
+
 func _save_world(show_success_modal := true) -> bool:
 	_set_save_state("saving")
 	var result: Dictionary = core.world_save(save_path)
@@ -6581,7 +6602,10 @@ func _set_save_state(state: String) -> void:
 			_save_status_label.add_theme_color_override("font_color", Color(0.8, 0.85, 0.95))
 			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
 		"saved":
-			_save_status_label.text = i18n.t("base.ui.save.saved", {"time": _save_time_text()})
+			_save_status_label.text = i18n.t("base.ui.save.saved", {
+				"time": _save_time_text(),
+				"slot": str(AppState.clamp_slot(selected_slot)),
+			})
 			_save_status_label.add_theme_color_override("font_color", Color(0.6, 0.95, 0.65))
 			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
 		"failed":
@@ -6835,6 +6859,11 @@ func _set_cameras_frozen(frozen: bool) -> void:
 func _pause_smoke_save() -> bool:
 	_pause_smoke_save_calls += 1
 	return true
+
+
+func _pause_smoke_save_slot(slot: int) -> int:
+	_pause_smoke_save_slot_target = slot
+	return slot
 
 
 func _pause_smoke_quit() -> void:
@@ -7121,10 +7150,44 @@ func _run_pause_smoke() -> void:
 	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"))
 	var de_title := str((pause_menu.accessibility_snapshot().get("title", {}) as Dictionary).get("name", ""))
 	i18n.set_locale("en")
-	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"))
+	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"), Callable(self, "_pause_smoke_save_slot"))
 	if de_title.is_empty() or de_title == en_title:
 		status = "locale"
 	checks += 1
+
+	# --- save to slot (docs/97) ------------------------------------------
+	if pause_menu.is_open():
+		pause_menu.resume()
+	_pause_smoke_save_slot_target = 0
+	pause_menu.configure(
+		i18n,
+		Callable(self, "_pause_smoke_save"),
+		"res://main_menu.tscn",
+		Callable(self, "_pause_smoke_quit"),
+		Callable(self, "_pause_smoke_save_slot")
+	)
+	pause_menu.open()
+	for _step in range(BUTTON_COUNT_GUARD):
+		if pause_menu.focused_id() == "save_slot":
+			break
+		pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "save_slot":
+		status = "save_slot_focus"
+	checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	if _pause_smoke_save_slot_target != 1 or pause_menu.save_slot_call_count() != 1:
+		status = "save_slot_first"
+	checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	if _pause_smoke_save_slot_target != 2:
+		status = "save_slot_cycle"
+	checks += 1
+	if pause_menu.save_slot_text().is_empty() or pause_menu.status_text().is_empty():
+		status = "save_slot_text"
+	checks += 1
+	if pause_menu.is_open():
+		pause_menu.resume()
+	print("PAUSE_SAVE_SLOT status=ok checks=%d slot=2" % 4)
 
 	# --- audio settings (docs/94 §12) -------------------------------------
 	# The focus ring reaches the volume slider and mute toggle, Left/Right and
@@ -7137,7 +7200,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "main_menu", "quit", "volume", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_slot", "main_menu", "quit", "volume", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

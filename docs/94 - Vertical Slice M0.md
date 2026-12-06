@@ -394,3 +394,9 @@ The blueprint editor opens a modal controls overlay with `?` (Shift+/) or `F12`;
 The server refuses to write a serialized save larger than **256 MiB** (`save.too_large`) before rotating the backup or creating `.tmp`; reads still accept up to 512 MiB so an older larger document loads. The bridge keeps its own 64 MiB read/write cap and now reports the same `save.too_large` code.
 
 `scripts/smoke_autosave_hitch.sh` is evidence-only (not in `smoke_m0.sh` or CI): it places one blueprint, runs ten `world_save` calls, and prints `AUTOSAVE_HITCH status=ok runs=10 median_ms=… max_ms=…`. No threshold is asserted.
+
+## 37. Save to slot from pause (2026-12-06)
+
+The pause overlay now has a `Save to slot N` action between `Save Now` and `Main Menu`. It writes the current session to slot 1–3, cycles 1→2→3→1 on success, and keeps the slot on failure. The world owns the path; a failed save restores the previously selected slot and path. The HUD indicator reads `Saved HH:MM · slot N`.
+
+`PAUSE_SAVE_SLOT status=ok checks=4 slot=2` covers the focus row, first save, cycle, and the label/status text. Pause pins: `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`.
