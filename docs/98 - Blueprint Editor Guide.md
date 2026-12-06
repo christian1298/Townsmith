@@ -90,3 +90,16 @@ A brush placement validates every covered cell and applies atomically; removal c
 | A block will not place | The brush crosses the volume boundary or a prop occupies the cell. |
 | The door brush is unavailable | Press `X`; the status line names the active brush. |
 | Edits feel heavy on load | Load/undo/redo rebuild all chunks; ordinary edits only rebuild the touched chunk. |
+
+## Blueprint metadata (2026-12-06)
+
+The package manifest now accepts an optional `metadata` object, ready for an editor form:
+
+```json
+"metadata": { "name": "Timber Hall", "author": "Ada", "tags": ["wood", "timber"] }
+```
+
+- Limits: name/author ≤ 64 characters, ≤ 8 tags, each tag ≤ 24 characters; tags are trimmed and lowercased; duplicates are rejected; control characters are rejected.
+- Byte compatibility: absent or empty metadata is omitted, so packages written before this feature stay byte-identical. Non-empty metadata is part of the canonical manifest and therefore the content hash.
+- Loading rejects non-canonical metadata (untrimmed/uppercase/duplicate tags) with `blueprint.metadata_invalid` rather than rewriting it.
+- No editor UI yet: the editor form, thumbnail, and save-to-library metadata are the next slices.

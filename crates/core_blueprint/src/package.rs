@@ -15,7 +15,7 @@ use crate::limits::{
     MAX_METADATA_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_ENTRIES, MAX_SOLID_VOXELS,
     MAX_VOXEL_STREAM_BYTES,
 };
-use crate::metadata::{BlueprintMetadata, FORMAT_VERSION};
+use crate::metadata::{BlueprintMetadata, PackageMetadata, FORMAT_VERSION};
 
 const JSON_ENTRY: &str = "blueprint.json";
 const VOXEL_ENTRY: &str = "voxels.bin";
@@ -37,6 +37,24 @@ impl Blueprint {
         metadata.bounds_m = volume.config().bounds_m();
         metadata.solid_voxels = u64::from(volume.solid_count());
         Self { metadata, volume }
+    }
+
+    /// Optional curated package metadata, when the blueprint carries it.
+    #[must_use]
+    pub fn package_metadata(&self) -> Option<&PackageMetadata> {
+        self.metadata.package_metadata()
+    }
+
+    /// Replace the optional curated package metadata.
+    pub fn set_package_metadata(&mut self, metadata: Option<PackageMetadata>) {
+        self.metadata.set_package_metadata(metadata);
+    }
+
+    /// Builder form of [`Self::set_package_metadata`].
+    #[must_use]
+    pub fn with_package_metadata(mut self, metadata: PackageMetadata) -> Self {
+        self.set_package_metadata(Some(metadata));
+        self
     }
 }
 
@@ -73,6 +91,10 @@ pub fn save_tsbp_with_hash(path: &Path, blueprint: &Blueprint) -> Result<String,
             limit: MAX_SOLID_VOXELS,
         });
     }
+    // Normalize before hashing: the optional metadata is part of the hashed
+    // manifest, and an empty object is dropped so legacy packages stay
+    // byte-identical.
+    metadata.normalize_package_metadata()?;
     validate_metadata(&metadata)?;
     let content_hash = compute_hash(&metadata, &voxels)?;
     metadata.content_hash = content_hash.clone();
@@ -460,6 +482,7 @@ fn validate_metadata(metadata: &BlueprintMetadata) -> Result<(), BlueprintError>
             "stats.material_cost must be finite and non-negative".to_string(),
         ));
     }
+    metadata.validate_package_metadata()?;
     if let Some(structure) = &metadata.structure {
         // Drafts may exceed material limits; placement and load revalidate
         // the full structure. Fields and volume height must still be sane.
