@@ -43,6 +43,15 @@ extends Control
 ## `SAVE_PARSE_LIMIT` as present without parsing. With no readable slot and a
 ## corrupt one, `base.ui.menu.save_corrupt` stays in the footer.
 ##
+## The Resume hint is a summary of what Continue will open: one readable slot
+## becomes `Continue “<name>” — <date>` (or `Continue — <date>` when unnamed);
+## several become `Continue — <N> saves, newest <date>`. While Resume exists, a
+## mouse-ignoring `SlotSummary` line under the button column shows
+## `Slots: <readable>/<total> · newest <name or date>` (bounded to 100 chars)
+## and carries a screen-reader name. Empty and corrupt-only states show no
+## Resume and no summary. All three states reuse `_slot_states`/`_read_slot_meta`;
+## there is no second probe path.
+##
 ## Controls: Up/Down or D-pad moves focus, Left/Right (or the left stick, or
 ## the mouse) changes the volume, Enter/A activates, Esc/B cancels and closes
 ## the settings overlay or returns focus to the first item. A visible ring
@@ -74,10 +83,13 @@ extends Control
 ##
 ## `--menu-slots-smoke` runs a second, independent headless proof against
 ## `user://menu_slots_smoke/` and prints
+##   MAIN_MENU_SUMMARY status=ok checks=N named=1 multi=1
 ##   MAIN_MENU_SLOTS status=ok checks=N slots=3 readable=M
 ## It covers zero/one/many readable slots, the newest-first focus, disabled
-## Empty/corrupt rows, Esc close, slot selection hand-off, and EN/DE
-## accessibility. Neither flag moves the pinned `MAIN_MENU` checksum.
+## Empty/corrupt rows, Esc close, slot selection hand-off, EN/DE
+## accessibility, and the Resume summary for a named single slot, an unnamed
+## single slot, several slots, and no readable slot. Neither flag moves the
+## pinned `MAIN_MENU` checksum; `--menu-smoke` is unchanged.
 ##
 ## The settings line is printed against an isolated
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
@@ -102,6 +114,8 @@ const SLOT_META_TEMPLATE := "slot-%d.meta.json"
 const SLOT_NAME_MAX := 24
 ## Above this size the sidecar is ignored rather than parsed.
 const SLOT_META_LIMIT := 4 * 1024
+## The summary line is a hint, not an inventory: bound it to one short line.
+const SLOT_SUMMARY_MAX := 100
 const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 ## Above this size the probe stops reading: a save this large is treated as
@@ -183,6 +197,7 @@ var _muted := MenuSettings.DEFAULT_MUTED
 
 var _title_label: Label
 var _subtitle_label: Label
+var _slot_summary_label: Label
 var _hint_label: Label
 var _footer_label: Label
 var _buttons_box: VBoxContainer
@@ -504,29 +519,102 @@ func _resume_available() -> bool:
 
 ## Base entries plus a leading Resume entry for at least one readable slot.
 ## `ITEMS` stays the base list; every runtime read below goes through `_items`.
-## The hint names the newest readable save; with more than one readable slot
-## the Resume action opens the picker instead of changing scenes directly.
+## The hint summarizes what Continue opens: the named newest save, its date
+## when unnamed, or a count of saves when there are several. With more than one
+## readable slot the Resume action opens the picker instead of changing scenes
+## directly.
 func _menu_items() -> Array:
 	var items: Array = []
 	var states := _slot_states()
 	var newest := _newest_readable_slot(states)
 	if newest > 0:
-		var modified := 0
+		var newest_state: Dictionary = {}
+		var readable_count := 0
 		for state in states:
+			if bool(state["readable"]):
+				readable_count += 1
 			if int(state["slot"]) == newest:
-				modified = int(state["modified_unix"])
-				break
+				newest_state = state
+		var date := _save_date_label(int(newest_state["modified_unix"]))
+		var hint := _resume_hint(newest_state, readable_count, date)
 		items.append({
 			"id": "resume",
 			"label": "base.ui.menu.resume",
-			"hint": "base.ui.menu.hint.resume_saved",
-			"hint_args": {"date": _save_date_label(modified)},
+			"hint": hint["key"],
+			"hint_args": hint["args"],
 			"scene": RESUME_SCENE,
 			"slot": newest,
-			"picker": _readable_slots().size() > 1,
+			"picker": readable_count > 1,
 		})
 	items.append_array(ITEMS.duplicate(true))
 	return items
+
+
+## Key and arguments for the Resume hint. One slot names the save when it has
+## one; several summarize the count. Nothing is read from disk here.
+func _resume_hint(newest_state: Dictionary, readable_count: int, date: String) -> Dictionary:
+	if readable_count > 1:
+		return {
+			"key": "base.ui.menu.slots.continue_multi",
+			"args": {"count": readable_count, "date": date},
+		}
+	var name := str(newest_state.get("name", ""))
+	if not name.is_empty():
+		return {
+			"key": "base.ui.menu.slots.continue_named",
+			"args": {"name": name, "date": date},
+		}
+	return {
+		"key": "base.ui.menu.slots.continue_unnamed",
+		"args": {"date": date},
+	}
+
+
+## `Slots: <readable>/<total> · newest <name or date>` for the line under the
+## button column, or "" when nothing is readable. Bounded to `SLOT_SUMMARY_MAX`.
+func _slot_summary_text(states: Array) -> String:
+	var readable_count := 0
+	var newest := _newest_readable_slot(states)
+	var newest_state: Dictionary = {}
+	for state in states:
+		if bool(state["readable"]):
+			readable_count += 1
+		if int(state["slot"]) == newest:
+			newest_state = state
+	if readable_count == 0:
+		return ""
+	var detail := str(newest_state.get("name", ""))
+	if detail.is_empty():
+		detail = _save_date_label(int(newest_state["modified_unix"]))
+	return _clamp_slot_summary(_i18n.t("base.ui.menu.slots.summary", {
+		"used": readable_count,
+		"total": states.size(),
+		"detail": detail,
+	}))
+
+
+## One short line: trim, then bound. A localized name plus a date fits well
+## inside the bound, so the clamp only guards a pathological translation.
+func _clamp_slot_summary(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= SLOT_SUMMARY_MAX:
+		return trimmed
+	return trimmed.substr(0, SLOT_SUMMARY_MAX).strip_edges()
+
+
+## Show the slot summary only while Resume exists. The label is presentation
+## only: mouse-ignoring, no focus stop, and no navigation neighbour.
+func _refresh_slot_summary() -> void:
+	if _slot_summary_label == null or _i18n == null:
+		return
+	var text := _slot_summary_text(_slot_states())
+	_slot_summary_label.text = text
+	_slot_summary_label.visible = not text.is_empty()
+	_a11y_set(
+		_slot_summary_label,
+		_i18n.t("base.ui.menu.slots.a11y.summary"),
+		text
+	)
 
 
 func _remove_dir_tree(path: String) -> void:
@@ -620,6 +708,17 @@ func _build_ui() -> void:
 	buttons_box.add_theme_constant_override("separation", 8)
 	column.add_child(buttons_box)
 	_buttons_box = buttons_box
+
+	_slot_summary_label = Label.new()
+	_slot_summary_label.name = "SlotSummary"
+	_slot_summary_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 0)
+	_slot_summary_label.add_theme_font_size_override("font_size", 12)
+	_slot_summary_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slot_summary_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_slot_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_slot_summary_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_slot_summary_label.visible = false
+	_buttons_box.add_child(_slot_summary_label)
 
 	var hint_gap := Control.new()
 	hint_gap.custom_minimum_size = Vector2(0, 12)
@@ -914,6 +1013,7 @@ func _apply_locale(locale: String) -> String:
 		else _i18n.t("base.ui.menu.footer")
 	)
 	_refresh_slots_locale()
+	_refresh_slot_summary()
 	_refresh_hint()
 	return resolved
 
@@ -1827,7 +1927,24 @@ func _run_slots_smoke() -> void:
 		failures.append("close")
 	AppState.resume_requested = false
 	AppState.set_slot(1)
+
+	# Slot summary: unnamed single, named single, multi, empty.
+	checks += 1
+	if _slot_summary_text(_slot_states()).is_empty():
+		failures.append("summary_unnamed")
+	_write_slot_meta(2, "Harbor")
+	checks += 1
+	if not _slot_summary_text(_slot_states()).contains("Harbor"):
+		failures.append("summary_named")
+	_write_slot_fixture(_slot_save_path(1), "{\"format_version\":1}")
+	checks += 1
+	if not _slot_summary_text(_slot_states()).contains("2/3"):
+		failures.append("summary_multi")
 	_remove_slots_fixture()
+	checks += 1
+	if not _slot_summary_text(_slot_states()).is_empty():
+		failures.append("summary_empty")
+	print("MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1")
 
 	if failures.is_empty():
 		print("MAIN_MENU_SLOTS status=ok checks=%d slots=3 readable=1" % checks)
@@ -2314,7 +2431,7 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	checks += _smoke_check(keyed, "resume.i18n_keys", failures)
 	_set_focus(0)
 	checks += _smoke_check(
-		_hint_label.text == _i18n.t("base.ui.menu.hint.resume_saved", {
+		_hint_label.text == _i18n.t("base.ui.menu.slots.continue_unnamed", {
 			"date": _save_date_label(int(_resume_state()["modified_unix"])),
 		}),
 		"resume.hint",
