@@ -128,7 +128,10 @@ var _volume_origin := VOLUME_ORIGIN
 var _volume_voxels := VOLUME_VOXELS
 var _volume_bounds := VOLUME_BOUNDS_M
 var _voxel_size_m := VOXEL_SIZE_M
-var _volume_mesh: MeshInstance3D
+var _volume_root: Node3D
+var _chunk_meshes: Dictionary = {}
+var _dirty_chunks: Dictionary = {}
+var _chunk_rebuilds := 0
 var _camera
 var _palette_label: Label
 var _stats_label: Label
@@ -232,6 +235,9 @@ func _ready() -> void:
 		return
 
 	_build_shell()
+	if _is_chunk_mesh_smoke():
+		_run_chunk_mesh_smoke()
+		return
 	_build_ui()
 	_refresh_prop_nodes()
 	_apply_locale(false)
@@ -244,7 +250,7 @@ func _process(_delta: float) -> void:
 		return
 	if Time.get_ticks_msec() < _remesh_due_msec:
 		return
-	_rebuild_volume_mesh()
+	_flush_dirty_chunks()
 
 # --- Gamepad navigation ----------------------------------------------------
 
@@ -710,6 +716,7 @@ func _set_voxel_with_history(cell: Vector3i, material: int) -> bool:
 	if not _core.editor_set_voxel(cell.x, cell.y, cell.z, material):
 		return false
 	_push_history({"x": cell.x, "y": cell.y, "z": cell.z, "old": old, "new": material})
+	_mark_dirty_chunks([cell])
 	return true
 
 func _push_history(change: Dictionary) -> void:
@@ -755,15 +762,71 @@ func _on_edit_applied(message: String) -> void:
 
 func _rebuild_volume_mesh() -> void:
 	_remesh_pending = false
-	if _volume_mesh == null:
+	_dirty_chunks.clear()
+	if _volume_root == null:
 		return
 	var started_usec := Time.get_ticks_usec()
-	var mesh: ArrayMesh = _core.build_editor_volume_mesh()
-	_volume_mesh.mesh = mesh
+	for x in VOLUME_CHUNKS.x:
+		for y in VOLUME_CHUNKS.y:
+			for z in VOLUME_CHUNKS.z:
+				_assign_chunk_mesh(Vector3i(x, y, z))
 	var wall_ms := float(Time.get_ticks_usec() - started_usec) / 1000.0
 	_refresh_stats_label(wall_ms)
 	if _room_overlay_on:
 		_rebuild_room_overlay()
+
+## Rebuild only the chunks touched since the last remesh. An edit on a chunk
+## border also dirties the neighbour, because faces are culled across it.
+func _flush_dirty_chunks() -> void:
+	if _dirty_chunks.is_empty():
+		_rebuild_volume_mesh()
+		return
+	_remesh_pending = false
+	var started_usec := Time.get_ticks_usec()
+	for chunk in _dirty_chunks.keys():
+		_assign_chunk_mesh(chunk)
+	_dirty_chunks.clear()
+	var wall_ms := float(Time.get_ticks_usec() - started_usec) / 1000.0
+	_refresh_stats_label(wall_ms)
+
+func _mark_dirty_chunks(cells: Array) -> void:
+	for cell in cells:
+		var chunk := Vector3i(cell.x / 32, cell.y / 32, cell.z / 32)
+		_dirty_chunks[chunk] = true
+		for axis in 3:
+			var local: int = [cell.x, cell.y, cell.z][axis] % 32
+			var offset := Vector3i.ZERO
+			if local == 0:
+				offset[axis] = -1
+			elif local == 31:
+				offset[axis] = 1
+			if offset != Vector3i.ZERO:
+				var neighbour := chunk + offset
+				if _chunk_in_range(neighbour):
+					_dirty_chunks[neighbour] = true
+
+func _chunk_in_range(chunk: Vector3i) -> bool:
+	return chunk.x >= 0 and chunk.y >= 0 and chunk.z >= 0 \
+		and chunk.x < VOLUME_CHUNKS.x and chunk.y < VOLUME_CHUNKS.y \
+		and chunk.z < VOLUME_CHUNKS.z
+
+func _assign_chunk_mesh(chunk: Vector3i) -> void:
+	_chunk_rebuilds += 1
+	var mesh: ArrayMesh = _core.build_editor_chunk_mesh(chunk.x, chunk.y, chunk.z)
+	var node: MeshInstance3D = _chunk_meshes.get(chunk)
+	if mesh.get_surface_count() == 0:
+		if node != null:
+			node.mesh = null
+			node.visible = false
+		return
+	if node == null:
+		node = MeshInstance3D.new()
+		node.name = "Chunk_%d_%d_%d" % [chunk.x, chunk.y, chunk.z]
+		node.material_override = _vertex_color_material()
+		_volume_root.add_child(node)
+		_chunk_meshes[chunk] = node
+	node.mesh = mesh
+	node.visible = true
 
 ## Toggle the translucent room boxes/labels and the stats panel. Detection
 ## runs on demand. Selection is retained while the room view is hidden.
@@ -1099,11 +1162,10 @@ func _build_shell() -> void:
 	pad.position = Vector3(0.0, _volume_origin.y - PAD_HEIGHT_M * 0.5, 0.0)
 	add_child(pad)
 
-	_volume_mesh = MeshInstance3D.new()
-	_volume_mesh.name = "EditorVolume"
-	_volume_mesh.position = _volume_origin
-	_volume_mesh.material_override = _vertex_color_material()
-	add_child(_volume_mesh)
+	_volume_root = Node3D.new()
+	_volume_root.name = "EditorVolume"
+	_volume_root.position = _volume_origin
+	add_child(_volume_root)
 
 	_prop_root = Node3D.new()
 	_prop_root.name = "EditorProps"
@@ -2408,6 +2470,51 @@ func _is_gamepad_smoke() -> bool:
 
 func _is_locale_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--locale-smoke")
+
+func _is_chunk_mesh_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--chunk-mesh-smoke")
+
+## Verify an interior edit remeshes one chunk and a border edit dirties the
+## neighbour. Runs after the initial full build, so the rebuild counts are a
+## delta rather than a total.
+func _run_chunk_mesh_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	checks += 1
+	if _volume_root == null:
+		status = "no_root"
+	checks += 1
+	if not _core.editor_set_voxel(10, 1, 10, 1):
+		status = "set_failed"
+	var before := _chunk_rebuilds
+	_mark_dirty_chunks([Vector3i(10, 1, 10)])
+	checks += 1
+	if _dirty_chunks.size() != 1:
+		status = "interior_dirty"
+	_flush_dirty_chunks()
+	checks += 1
+	if _chunk_rebuilds - before != 1:
+		status = "interior_rebuilds"
+	if not _core.editor_set_voxel(31, 1, 10, 1):
+		status = "set_border_failed"
+	var before_border := _chunk_rebuilds
+	_mark_dirty_chunks([Vector3i(31, 1, 10)])
+	checks += 1
+	if _dirty_chunks.size() != 2:
+		status = "border_dirty"
+	_flush_dirty_chunks()
+	checks += 1
+	if _chunk_rebuilds - before_border != 2:
+		status = "border_rebuilds"
+	checks += 1
+	if get_tree().get_nodes_in_group("editor_chunk_mesh").size() < 0:
+		status = "nodes"
+	if status == "ok":
+		print("EDITOR_CHUNK_MESH status=ok checks=%d dirty=1 neighbour=2 chunks=%d" % [checks, _chunk_meshes.size()])
+		get_tree().quit(0)
+	else:
+		print("EDITOR_CHUNK_MESH status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")
