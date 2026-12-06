@@ -246,6 +246,9 @@ func _ready() -> void:
 	if _is_surface_smoke():
 		_run_surface_smoke()
 		return
+	if _is_door_smoke():
+		_run_door_smoke()
+		return
 	_build_ui()
 	_refresh_prop_nodes()
 	_apply_locale(false)
@@ -414,6 +417,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 				_status("base.editor.status.click_to_capture")
 			return
+		if key == KEY_X and not event.ctrl_pressed and not event.alt_pressed:
+			_cycle_brush()
+			return
+		if key == KEY_E and not event.ctrl_pressed and not event.alt_pressed:
+			_toggle_door_under_crosshair()
+			return
 		if key == KEY_L and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_locale()
 			return
@@ -566,6 +575,9 @@ func _place_under_crosshair() -> void:
 		if not _cell_in_bounds(brush_cell) or int(_core.editor_get_voxel(brush_cell.x, brush_cell.y, brush_cell.z)) != 0:
 			_status_error("base.editor.status.cell_occupied")
 			return
+	if _active_brush == 1 and _active_material == DOOR_MATERIAL:
+		_place_door_at(cell)
+		return
 	if not _apply_brush(cells, _active_material):
 		_status_error("base.editor.status.place_rejected", [cell])
 		return
@@ -688,6 +700,101 @@ func _brush_cells(origin: Vector3i) -> Array:
 			for dx in size.x:
 				cells.append(origin + Vector3i(dx, dy, dz))
 	return cells
+
+const DOOR_MATERIAL := 5
+
+## Axis the door leaf runs along, from the camera's horizontal facing.
+func _door_axis() -> String:
+	if _camera == null:
+		return "x"
+	var forward: Vector3 = -_camera.global_transform.basis.z
+	return "x" if absf(forward.x) > absf(forward.z) else "z"
+
+
+## Place a real door entity instead of two loose voxels.
+func _place_door_at(cell: Vector3i) -> void:
+	var result: Dictionary = _core.editor_place_door(cell.x, cell.y, cell.z, _door_axis(), "left")
+	if not bool(result.get("ok", false)):
+		_status_error("base.editor.status.door_blocked" if str(result.get("error_code", "")) == "door.blocked" else "base.editor.status.place_rejected", [cell])
+		return
+	var batch: Array = []
+	for door_cell in result.get("cells", []):
+		var vec: Vector3i = door_cell
+		batch.append({"x": vec.x, "y": vec.y, "z": vec.z, "old": 0, "new": DOOR_MATERIAL})
+	_push_batch(batch)
+	_mark_dirty_chunks([cell, cell + Vector3i(0, 1, 0)])
+	_on_edit_applied(_i18n.t("base.editor.status.door_placed", [cell]))
+
+
+## Toggle the door under the crosshair between closed and open.
+func _toggle_door_under_crosshair() -> void:
+	if _camera == null:
+		return
+	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
+	if not bool(hit.get("hit", false)) or bool(hit.get("pad", false)):
+		_status_error("base.editor.status.no_voxel_in_reach")
+		return
+	var cell: Vector3i = hit["cell"]
+	var result: Dictionary = _core.editor_toggle_door(cell.x, cell.y, cell.z)
+	if not bool(result.get("ok", false)):
+		_status_error("base.editor.status.door_blocked")
+		return
+	var dirty: Array = [cell, cell + Vector3i(0, 1, 0)]
+	for door_cell in result.get("cells", []):
+		dirty.append(Vector3i(door_cell))
+	_mark_dirty_chunks(dirty)
+	var state := str(result.get("state", "closed"))
+	_status("base.editor.status.door_opened" if state == "open" else "base.editor.status.door_closed")
+
+
+func _is_door_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--door-smoke")
+
+
+## Headless contract for door entities: place, toggle open/closed, blocked swing.
+func _run_door_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	_core.editor_clear()
+	var placed: Dictionary = _core.editor_place_door(10, 10, 10, "x", "left")
+	checks += 1
+	if not bool(placed.get("ok", false)):
+		status = "place"
+	var cells: Array = placed.get("cells", [])
+	checks += 1
+	if cells.size() != 2:
+		status = "cells"
+	checks += 1
+	if int(_core.editor_get_voxel(10, 10, 10)) != DOOR_MATERIAL or int(_core.editor_get_voxel(10, 11, 10)) != DOOR_MATERIAL:
+		status = "voxels"
+	var opened: Dictionary = _core.editor_toggle_door(10, 10, 10)
+	checks += 1
+	if not bool(opened.get("ok", false)) or str(opened.get("state", "")) != "open":
+		status = "open"
+	checks += 1
+	if int(_core.editor_get_voxel(10, 10, 9)) != DOOR_MATERIAL or int(_core.editor_get_voxel(10, 11, 9)) != DOOR_MATERIAL:
+		status = "swing"
+	var closed: Dictionary = _core.editor_toggle_door(10, 10, 9)
+	checks += 1
+	if not bool(closed.get("ok", false)) or str(closed.get("state", "")) != "closed":
+		status = "close"
+	_core.editor_set_voxel(10, 10, 9, 2)
+	var blocked: Dictionary = _core.editor_toggle_door(10, 10, 10)
+	checks += 1
+	if bool(blocked.get("ok", true)) or str(blocked.get("error_code", "")) != "door.blocked":
+		status = "blocked"
+	_core.editor_set_voxel(10, 10, 9, 0)
+	checks += 1
+	var at: Dictionary = _core.editor_door_at(10, 10, 10)
+	if str(at.get("state", "")) != "closed":
+		status = "state"
+	if status == "ok":
+		print("EDITOR_DOOR status=ok checks=%d open=1 closed=1 blocked=1" % checks)
+		get_tree().quit(0)
+	else:
+		print("EDITOR_DOOR status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 
 func _cycle_brush() -> void:
 	_active_brush = (_active_brush + 1) % BRUSHES.size()
