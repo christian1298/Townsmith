@@ -2,7 +2,7 @@
 title: M0 String Audit
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-06
 tags: [m0, localization, audit]
 ---
 
@@ -75,8 +75,8 @@ Recomputed after the hint, controls-help, toast, and save-slot keys landed. The 
 
 | Metric | Before | After |
 |---|---|---|
-| EN keys | 725 | **768** |
-| DE keys | 725 | **768** |
+| EN keys | 725 | **773** |
+| DE keys | 725 | **773** |
 | Missing in either direction | 0 | **0** |
 | `base.ui.campaign.*` | 21 | **27** |
 | `base.ui.menu.*` | 39 | **39** |
@@ -86,7 +86,7 @@ Recomputed after the hint, controls-help, toast, and save-slot keys landed. The 
 
 The 36 identical values remain format-only (`{completed}/{total}`, `{code}: {message}`, `{name} #{id}`), shared tokens/cognates (`Audio`, `Simulation`, `System`, `Tutorial`, `Status`, `Name`), or proper nouns (`Townsmith`, `Fixture`). No player sentence is untranslated.
 
-The automated parity gate now exists: `scripts/check_locale.sh` prints `LOCALE_CHECK editor=111 world=768 content=34 status=ok` and `PSEUDO_LOCALE editor=111 world=768 content=34 long=13 status=ok`. The counts moved from 761 to 768 when the slot-picker keys landed; parity stayed at 0 missing. Follow-up #1 from §5 is therefore closed; the audit is no longer the only parity evidence.
+The automated parity gate now exists: `scripts/check_locale.sh` prints `LOCALE_CHECK editor=111 world=773 content=34 status=ok` and `PSEUDO_LOCALE editor=111 world=773 content=34 long=13 status=ok`. The counts moved 761 → 768 (slot picker) → 773 (autosave status keys); parity stayed at 0 missing. Follow-up #1 from §5 is therefore closed; the audit is no longer the only parity evidence.
 
 Hardcoded-literal re-scan of the M0 surface found no new player-facing sentences. The new panel hint, toast, controls-help, and slot strings are all key-based; the remaining literals are separators (`•`, `✓`), printf fragments (`%s\n%s`, `%d%%`), smoke fixtures, and fallback arguments.
 

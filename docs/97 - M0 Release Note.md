@@ -70,6 +70,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 ## 4. Verification
 
 - Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `9ad5364` (re-measured on `f648221` after Godot-only merges; Rust unchanged). A first local run hit a load-induced `shutdown_load` timeout; the binary alone passed 4/4 and the full rerun was green.
+- Later full gate on `beee4f2` (after #718–#723): exit 0, **2,408 tests** (2,392 unit/integration + 16 doctests), 92 binaries; the +13 over 2,395 is the `core_voxel::door` model coverage.
 - `scripts/smoke_m0.sh`: twelve headless smokes, `M0_SMOKE status=ok smokes=12`.
 - Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=9 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
@@ -90,3 +91,10 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 ## 6. Next
 
 Run one recorded New City session to completion, then tune balance and close M0.6. After that, decide between Phase 7 live-content behavior and Phase 8 polish.
+
+### Editor and save feedback (2026-12-06)
+
+- Blueprint editor: 2 m/s fly speed (Shift 3×), per-material vertex colours, 1×2×1 door and 2×1×1 brush shapes on X, and chunk-local remesh (75 chunks → touched chunk + boundary neighbour). Markers: `EDITOR_SMOKE ... status=ok`, `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=1`, `EDITOR_SURFACE status=ok checks=8 shader=ok`.
+- Door foundation: `core_voxel::door` defines the cell pair, hinge, swing, and `door.*` failures; it is not yet editable as a door entity.
+- Saves: `Saved HH:MM` HUD indicator, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=6 retry=ok`; M0 has thirteen smokes.
+- Known gaps: authored textures (the shader detail is procedural), door editor wiring/open-close, line/fill/mirror/copy-paste, slot rename/delete, human playtest.
