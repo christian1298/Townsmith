@@ -11,7 +11,8 @@ extends Camera3D
 ## Pitch is clamped just short of vertical to avoid a degenerate look basis.
 ## Movement is free flight: there is no gravity or collision yet.
 
-@export var move_speed_mps := 6.0
+## The volume is only 16 m across; 6 m/s crossed it in under three seconds.
+@export var move_speed_mps := 2.0
 const BOOST_MULTIPLIER := 3.0
 const MOUSE_SENSITIVITY := 0.0022
 const PITCH_LIMIT := 1.5533  # 89 degrees
