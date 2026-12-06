@@ -8647,12 +8647,7 @@ impl TownsmithCore {
     /// caller decides whether to hide the node. Positions are volume-relative,
     /// so the chunk nodes share the volume root transform.
     #[func]
-    fn build_editor_chunk_mesh(
-        &self,
-        chunk_x: i64,
-        chunk_y: i64,
-        chunk_z: i64,
-    ) -> Gd<ArrayMesh> {
+    fn build_editor_chunk_mesh(&self, chunk_x: i64, chunk_y: i64, chunk_z: i64) -> Gd<ArrayMesh> {
         let mut guard = self
             .editor
             .lock()

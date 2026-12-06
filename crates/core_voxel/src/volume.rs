@@ -447,19 +447,11 @@ impl VoxelVolume {
         }
         let base = chunk.origin_voxels().map(|voxel| voxel as i32);
         greedy_mesh_grid([CHUNK_SIZE; 3], chunk.origin_meters(), |coord| {
-            let global = [
-                base[0] + coord[0],
-                base[1] + coord[1],
-                base[2] + coord[2],
-            ];
+            let global = [base[0] + coord[0], base[1] + coord[1], base[2] + coord[2]];
             if global.iter().any(|&value| value < 0) {
                 AIR
             } else {
-                self.material_at([
-                    global[0] as usize,
-                    global[1] as usize,
-                    global[2] as usize,
-                ])
+                self.material_at([global[0] as usize, global[1] as usize, global[2] as usize])
             }
         })
     }
@@ -906,32 +898,25 @@ mod tests {
 
     #[test]
     fn mesh_chunk_only_contains_its_own_chunk() {
-        let mut volume = VoxelVolume::new(VolumeConfig::new(2, 1, 1).expect("config")).expect("volume");
-        volume
-            .set_voxel(VolumePos::new(0, 0, 0), 1)
-            .expect("set");
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(2, 1, 1).expect("config")).expect("volume");
+        volume.set_voxel(VolumePos::new(0, 0, 0), 1).expect("set");
         assert!(volume.mesh_chunk(ChunkPos::new(0, 0, 0)).quad_count() > 0);
         assert_eq!(volume.mesh_chunk(ChunkPos::new(1, 0, 0)).quad_count(), 0);
     }
 
     #[test]
     fn mesh_chunk_culls_across_the_chunk_boundary() {
-        let mut volume = VoxelVolume::new(VolumeConfig::new(2, 1, 1).expect("config")).expect("volume");
-        volume
-            .set_voxel(VolumePos::new(31, 0, 0), 1)
-            .expect("set");
-        volume
-            .set_voxel(VolumePos::new(32, 0, 0), 1)
-            .expect("set");
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(2, 1, 1).expect("config")).expect("volume");
+        volume.set_voxel(VolumePos::new(31, 0, 0), 1).expect("set");
+        volume.set_voxel(VolumePos::new(32, 0, 0), 1).expect("set");
         let touching = volume.mesh_chunk(ChunkPos::new(0, 0, 0)).quad_count()
             + volume.mesh_chunk(ChunkPos::new(1, 0, 0)).quad_count();
-        let mut apart = VoxelVolume::new(VolumeConfig::new(2, 1, 1).expect("config")).expect("volume");
-        apart
-            .set_voxel(VolumePos::new(10, 0, 10), 1)
-            .expect("set");
-        apart
-            .set_voxel(VolumePos::new(40, 0, 10), 1)
-            .expect("set");
+        let mut apart =
+            VoxelVolume::new(VolumeConfig::new(2, 1, 1).expect("config")).expect("volume");
+        apart.set_voxel(VolumePos::new(10, 0, 10), 1).expect("set");
+        apart.set_voxel(VolumePos::new(40, 0, 10), 1).expect("set");
         let separate = apart.mesh_chunk(ChunkPos::new(0, 0, 0)).quad_count()
             + apart.mesh_chunk(ChunkPos::new(1, 0, 0)).quad_count();
         assert!(touching < separate);
@@ -939,14 +924,12 @@ mod tests {
 
     #[test]
     fn mesh_chunk_is_deterministic() {
-        let mut volume = VoxelVolume::new(VolumeConfig::new(1, 1, 1).expect("config")).expect("volume");
-        volume
-            .set_voxel(VolumePos::new(3, 4, 5), 2)
-            .expect("set");
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(1, 1, 1).expect("config")).expect("volume");
+        volume.set_voxel(VolumePos::new(3, 4, 5), 2).expect("set");
         let first = volume.mesh_chunk(ChunkPos::new(0, 0, 0));
         let second = volume.mesh_chunk(ChunkPos::new(0, 0, 0));
         assert_eq!(first.vertices, second.vertices);
         assert_eq!(first.indices, second.indices);
     }
-
 }
