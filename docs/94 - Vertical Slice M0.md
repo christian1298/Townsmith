@@ -335,6 +335,7 @@ The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 c
 - Greedy quads cannot merge across chunk boundaries, so a chunked mesh can contain a few more quads than the whole-volume mesh. The visual result is the same.
 - `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
 
+EAD
 ## 31. Door model foundation (2026-12-06)
 
 `core_voxel::door` now describes a 1×2×1 door as data, independent of the editor and the save format. It is the foundation for a future door entity, not a wired feature.
@@ -347,3 +348,14 @@ The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 c
 - Nothing calls this yet. The 1×2×1 editor brush still writes plain voxels: wiring the door would require runtime entity state, an editor toggle, mesh/visibility handling for the open leaf, and a save schema change, none of which belong in a pure model PR.
 
 Tests: 13 in `core_voxel::door` cover cell order, all four axis/hinge swing combinations, state independence, origin/upper/swing bounds failures, the one-voxel height case, validation success, and code stability.
+
+## 32. Autosave state and retry (2026-12-06)
+
+Saving now reports itself:
+
+- `Saving…` while the write is in flight, `Saved HH:MM` for 12 s after success, `Save failed` sticky on failure.
+- Autosave uses the same path but suppresses the success modal; manual F5 keeps the detailed saved modal.
+- A failed save keeps its modal open. `R`, Enter, or keypad Enter retries; Esc does not dismiss the failure (it would hide the only recovery path).
+- The indicator lives bottom-right, mouse-ignored and non-focus, with EN/DE keys under `base.ui.save.*`.
+
+`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `smoke_m0.sh` now runs thirteen smokes.

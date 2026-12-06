@@ -110,6 +110,11 @@ const TABLES := {
 		"base.ui.pause.hint": "Up/Down or D-pad: focus · Left/Right: volume · Enter/A: choose · Esc/B: resume",
 		"base.ui.pause.saved": "Saved.",
 		"base.ui.pause.save_failed": "Save failed.",
+		# Save indicator (docs/94 §31): transient success, sticky failure.
+		"base.ui.save.saving": "Saving…",
+		"base.ui.save.saved": "Saved {time}",
+		"base.ui.save.failed": "Save failed",
+		"base.ui.save.retry": "Press R or Enter to retry.",
 		"base.ui.pause.a11y.title": "Game paused",
 		"base.ui.pause.a11y.resume": "Closes the pause menu and returns to the game",
 		"base.ui.pause.a11y.save": "Saves the settlement immediately",
@@ -942,6 +947,11 @@ const TABLES := {
 		"base.ui.pause.hint": "Hoch/Runter oder D-Pad: Fokus · Links/Rechts: Lautstärke · Enter/A: wählen · Esc/B: fortsetzen",
 		"base.ui.pause.saved": "Gespeichert.",
 		"base.ui.pause.save_failed": "Speichern fehlgeschlagen.",
+		# Speicheranzeige (docs/94 §31): kurzer Erfolg, bleibender Fehler.
+		"base.ui.save.saving": "Speichern…",
+		"base.ui.save.saved": "Gespeichert {time}",
+		"base.ui.save.failed": "Speichern fehlgeschlagen",
+		"base.ui.save.retry": "R oder Eingabetaste zum Wiederholen.",
 		"base.ui.pause.a11y.title": "Spiel pausiert",
 		"base.ui.pause.a11y.resume": "Schließt das Pausenmenü und kehrt zum Spiel zurück",
 		"base.ui.pause.a11y.save": "Speichert die Siedlung sofort",

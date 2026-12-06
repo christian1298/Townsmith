@@ -4,7 +4,7 @@
 # to its own log under an optional caller-supplied directory, and prints a
 # single summary line on stdout:
 #
-#   M0_SMOKE status=ok smokes=12 log=<dir>
+#   M0_SMOKE status=ok smokes=13 log=<dir>
 #
 # Any failing step stops the run and prints
 #
@@ -61,4 +61,4 @@ run_smoke campaign_intro
 run_smoke campaign_trade
 run_smoke playtest_capture
 
-echo "M0_SMOKE status=ok smokes=12 log=$LOG_DIR"
+echo "M0_SMOKE status=ok smokes=13 log=$LOG_DIR"

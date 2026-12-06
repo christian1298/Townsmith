@@ -48,6 +48,7 @@ const SLOT_FILE_TEMPLATE := "slot-%d.json"
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
 # never touch the developer's save.
 const AUTOSAVE_SECONDS := 30.0
+const SAVE_INDICATOR_SECONDS := 12.0
 # Balance-table aliases (docs/94 §20). The names stay so existing call sites do
 # not churn; the values come from `campaign_balance.gd`.
 const STARTING_TREASURY := CampaignBalance.STARTING_TREASURY
@@ -448,8 +449,11 @@ var slot_dir := ""
 var selected_slot := 1
 var explicit_save := false
 var _autosave_accum := 0.0
+var _save_status_label: Label
+var _last_save_unix := -1
+var _save_failed := false
+var _save_indicator_remaining := 0.0
 var _autosave_enabled := false
-var _autosave_warned := false
 var starter_index := -1
 var starter_ids: Array = []
 var blueprint_mesh: ArrayMesh
@@ -559,6 +563,9 @@ func _ready() -> void:
 			_refresh_preview(true)
 	else:
 		_set_modal(i18n.t("base.ui.modal.blueprint_failed", {"path": blueprint_path}), true)
+	if user_args.has("--autosave-ui-smoke"):
+		_run_autosave_ui_smoke()
+		return
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
 		return
@@ -616,6 +623,7 @@ func _process(delta: float) -> void:
 		return
 	_tick_campaign_toast(delta)
 	_tick_campaign_intro(delta)
+	_tick_save_indicator(delta)
 	_refresh_free_play_hint()
 	if settlement_screen_visible:
 		return
@@ -624,13 +632,7 @@ func _process(delta: float) -> void:
 		if _autosave_accum >= AUTOSAVE_SECONDS:
 			_autosave_accum = 0.0
 			if core.world_placement_count() > 0:
-				var autosaved: Dictionary = core.world_save(save_path)
-				if not bool(autosaved.get("ok", false)):
-					if not _autosave_warned:
-						push_warning("autosave failed: %s" % str(autosaved.get("error_code", autosaved.get("error", ""))))
-						_autosave_warned = true
-				else:
-					_autosave_warned = false
+				_save_world(false)
 	if dashboard_visible:
 		dashboard_refresh_accum += delta
 		if dashboard_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
@@ -731,6 +733,13 @@ func _process(delta: float) -> void:
 	_refresh_preview(false)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
+		match event.physical_keycode:
+			KEY_R, KEY_ENTER, KEY_KP_ENTER:
+				_save_world(false)
+			KEY_ESCAPE:
+				pass
+		return
 	# Paused means the overlay owns the keyboard; the engine also skips this
 	# handler while paused, and the guard keeps a direct smoke call consistent.
 	if pause_menu != null and pause_menu.is_open():
@@ -806,6 +815,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				# Nothing else consumed Esc: a visible modal still closes
 				# first; with no modal, Esc opens the pause overlay.
+				if _save_failed:
+					return
 				if modal_label != null and modal_label.visible:
 					_set_modal("", false)
 					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -986,6 +997,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("controls_help_smoke")
 	elif args.has("--slot-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_slots_smoke")
+	elif args.has("--autosave-ui-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_autosave_ui_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -1122,6 +1135,15 @@ func _setup_ui() -> void:
 	status_label = Label.new()
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(status_label)
+	_save_status_label = Label.new()
+	_save_status_label.name = "SaveStatus"
+	_save_status_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_save_status_label.position = Vector2(-280.0, -42.0)
+	_save_status_label.custom_minimum_size = Vector2(260.0, 0.0)
+	_save_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_save_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_save_status_label.visible = false
+	layer.add_child(_save_status_label)
 	modal_label = Label.new()
 	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	modal_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
@@ -6501,25 +6523,116 @@ func _open_pause_menu() -> bool:
 func _pause_save_now() -> bool:
 	return _save_world()
 
-func _save_world() -> bool:
+func _save_world(show_success_modal := true) -> bool:
+	_set_save_state("saving")
 	var result: Dictionary = core.world_save(save_path)
 	var ok := bool(result.get("ok", false))
 	if ok:
-		_set_modal(i18n.t("base.ui.modal.saved", {
+		_save_failed = false
+		_last_save_unix = int(Time.get_unix_time_from_system())
+		_set_save_state("saved")
+		if show_success_modal:
+			_set_modal(i18n.t("base.ui.modal.saved", {
 			"placements": core.world_placement_count(),
 			"edits": core.terrain_delta_count(),
 			"sites": int(result.get("construction_sites", 0)),
 			"roads": core.road_count(),
 			"lots": core.lot_count(),
 			"settlements": core.settlement_count(),
-			"path": save_path,
-		}), false)
+				"path": save_path,
+			}), false)
 	else:
-		_set_modal(i18n.t("base.ui.modal.save_failed", {
-			"error": str(result.get("error_code", result.get("error", ""))),
-		}), true)
+		_save_failed = true
+		_set_save_state("failed")
+		_set_modal(
+			i18n.t("base.ui.modal.save_failed", {
+				"error": str(result.get("error_code", result.get("error", ""))),
+			}) + " " + i18n.t("base.ui.save.retry"),
+			true
+		)
 	_update_hud()
 	return ok
+
+
+func _save_time_text() -> String:
+	var unix := _last_save_unix if _last_save_unix > 0 else int(Time.get_unix_time_from_system())
+	var bias := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var local := Time.get_datetime_dict_from_unix_time(unix + bias)
+	return "%02d:%02d" % [int(local.get("hour", 0)), int(local.get("minute", 0))]
+
+
+func _set_save_state(state: String) -> void:
+	if _save_status_label == null:
+		return
+	match state:
+		"saving":
+			_save_status_label.text = i18n.t("base.ui.save.saving")
+			_save_status_label.add_theme_color_override("font_color", Color(0.8, 0.85, 0.95))
+			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
+		"saved":
+			_save_status_label.text = i18n.t("base.ui.save.saved", {"time": _save_time_text()})
+			_save_status_label.add_theme_color_override("font_color", Color(0.6, 0.95, 0.65))
+			_save_indicator_remaining = SAVE_INDICATOR_SECONDS
+		"failed":
+			_save_status_label.text = i18n.t("base.ui.save.failed")
+			_save_status_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
+	_save_status_label.visible = true
+
+
+func _tick_save_indicator(delta: float) -> void:
+	if _save_status_label == null or not _save_status_label.visible:
+		return
+	if _save_failed:
+		return
+	_save_indicator_remaining -= delta
+	if _save_indicator_remaining <= 0.0:
+		_save_status_label.visible = false
+
+
+func _run_autosave_ui_smoke() -> void:
+	i18n.set_locale("en")
+	var checks := 0
+	var failure := ""
+	if not _ensure_blueprint():
+		failure = "blueprint"
+	var placed: Dictionary = core.world_place_blueprint(SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	checks += 1
+	if not bool(placed.get("ok", false)):
+		failure = "place"
+	var saved := _save_world(false)
+	checks += 1
+	if not saved or _save_failed or _last_save_unix <= 0:
+		failure = "save"
+	checks += 1
+	if _save_status_label == null or not _save_status_label.visible or not _save_status_label.text.contains("Saved"):
+		failure = "saved_label"
+	var good_path := save_path
+	var bad_path := good_path.get_basename() + "_bad.json"
+	DirAccess.make_dir_recursive_absolute(bad_path)
+	save_path = bad_path
+	var failed := not _save_world(false)
+	checks += 1
+	if not failed or not _save_failed or not _save_status_label.text.contains("Save failed"):
+		failure = "failed_label"
+	var retry := InputEventKey.new()
+	retry.physical_keycode = KEY_R
+	retry.pressed = true
+	save_path = good_path
+	_unhandled_input(retry)
+	checks += 1
+	if _save_failed or not FileAccess.file_exists(save_path):
+		failure = "retry"
+	checks += 1
+	if not _save_status_label.text.contains("Saved"):
+		failure = "retry_label"
+	DirAccess.remove_absolute(bad_path)
+	if failure == "":
+		print("AUTOSAVE_UI status=ok checks=%d retry=ok" % checks)
+		get_tree().quit(0)
+	else:
+		printerr("AUTOSAVE_UI_FAIL %s" % failure)
+		print("AUTOSAVE_UI status=error checks=%d retry=ok" % checks)
+		get_tree().quit(1)
 
 func _load_world() -> bool:
 	var source := _load_source_path()
