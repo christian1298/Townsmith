@@ -55,13 +55,15 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` | First-run card |
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
 | `BLUEPRINT_BROWSER status=ok checks=54 rows=2` | Standalone read-only library browser |
-| `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (in review #760) |
+| `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (#760) |
+| `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
+| `EDITOR_METRICS status=ok checks=18 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics |
 | `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` | Screen-reader contract (controls, chips, grid readout, card) |
 | `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20` | Gamepad navigation |
 | `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1` | Placed-blueprint voxel panel |
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
 | `LAYOUT_SMOKE en=ok de=ok checks=24 status=ok` | Editor/UI layout in EN and DE |
-| `LOCALE_SMOKE en=ok de=ok keys=232 status=ok` | Editor and world strings present |
+| `LOCALE_SMOKE en=ok de=ok keys=235 status=ok` | Editor and world strings present |
 | `M0_SMOKE status=ok smokes=15` | Full local M0 aggregate |
 | `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Autosave cost (evidence only; not a gate) |
 
@@ -72,8 +74,8 @@ The authoring loop is complete enough to build and share a package. The remainin
 | # | Gap | Status |
 |---|---|---|
 | 1 | **Textures.** Surfaces use procedural grain/mortar, not an authored texture atlas. A real atlas needs mesher UVs, a palette, and a material pass. | Open |
-| 2 | **Stats readout.** The palette is labelled, but the live solid/quad/cost readout beside the chips is not the final focused panel. | Open |
-| 3 | **A11y coverage.** The contract is at 69 checks; grid, palette, stats, and history need their own explicit screen-reader assertions. | Open |
+| 2 | **Stats readout.** The live solid/quad/room/footprint/cost panel shipped in #763 (`EDITOR_STATS checks=27`). | Shipped |
+| 3 | **A11y coverage.** The contract shipped at 144 checks / 24 labelled surfaces in #765, including chips and the visible-only grid readout. | Shipped |
 | 4 | **Library in the editor.** Save-to-library and a standalone browser exist; there is no embedded browser or import-from-library flow inside the editor. | Partial |
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. | Open |
@@ -82,21 +84,21 @@ The authoring loop is complete enough to build and share a package. The remainin
 
 ## 4. 2026-12-07 status
 
-Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADATA checks=21`), #755 a visible undo/redo panel (`EDITOR_HISTORY_PANEL checks=18`), #756 the first-run card (`EDITOR_ONBOARDING checks=22`), #758 save-to-library (`EDITOR_LIBRARY_SAVE checks=15`), and #759 the standalone library browser (`BLUEPRINT_BROWSER checks=54`). Earlier in the wave, #747 labelled the palette (`EDITOR_PALETTE checks=73`), #745 made doors survive undo/redo (`EDITOR_DOOR_REDO checks=11`), #753 skipped unchanged autosaves, #754/#757 brought every M0 contract into CI and grew the aggregate to fifteen smokes, and #751 added the manual test checklist in [[100 - Manual Test Checklist]]. Thumbnail capture is in review as #760 (`EDITOR_THUMBNAIL checks=11`). The full gate on `d8197f0` was exit 0 with **2,420 tests** (2,404 unit/integration + 16 doctests, 92 binaries). Still open: texture atlas, async save, wider volumes, and the recorded playtest; stats, the editor a11y pass, and editor usage metrics shipped later in the wave.
+Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADATA checks=21`), #755 a visible undo/redo panel (`EDITOR_HISTORY_PANEL checks=18`), #756 the first-run card (`EDITOR_ONBOARDING checks=22`), #758 save-to-library (`EDITOR_LIBRARY_SAVE checks=15`), and #759 the standalone library browser (`BLUEPRINT_BROWSER checks=54`). Earlier in the wave, #747 labelled the palette (`EDITOR_PALETTE checks=73`), #745 made doors survive undo/redo (`EDITOR_DOOR_REDO checks=11`), #753 skipped unchanged autosaves, #754/#757 brought every M0 contract into CI and grew the aggregate to fifteen smokes, and #751 added the manual test checklist in [[100 - Manual Test Checklist]]. Thumbnail capture shipped as #760 (`EDITOR_THUMBNAIL checks=11`). #762 refreshed the manual checklist, #763 added the live stats readout (`EDITOR_STATS checks=27`), #764 recorded the locale totals, #765 widened the a11y contract (`BLUEPRINT_EDITOR_A11Y checks=144 labelled=24`), and #766 added opt-in usage metrics (`EDITOR_METRICS checks=18`). The full gate on `2bffc73` is exit 0 with **2,422 tests** (2,406 unit/integration + 16 doctests, 92 binaries). Still open: texture atlas, async autosave, wider volumes, library import/embedding, a thumbnail gallery, and the recorded playtest.
 
 ## 5. Prioritized next ten
 
 | Rank | Slice | Size | Facing | Depends on | State |
 |---|---|---|---|---|---|
-| 1 | Live stats readout beside the palette chips | S | Authoring | Palette | Open |
-| 2 | Editor a11y pass for grid/palette/stats/history | S | Accessibility | Palette, history | Open |
+| 1 | Live stats readout beside the palette chips | S | Authoring | Palette | Shipped (#763): `EDITOR_STATS checks=27` |
+| 2 | Editor a11y pass for grid/palette/stats/history | S | Accessibility | Palette, history | Shipped (#765): `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` |
 | 3 | Playtest probe: editor tool/material/history usage | S | Evidence | Q-101 probe | Shipped (#766): `EDITOR_METRICS checks=18`, opt-in `--editor-playtest` |
 | 4 | Async world save to remove the ~20 ms hitch | M | Performance | Dirty signature | Open |
 | 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Open |
 | 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Open |
 | 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
 | 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Open |
-| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | In review (#760) |
+| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Partial (#760 writes thumbnails; no gallery yet) |
 | 10 | Recorded 30–45 minute human playtest | S | Evidence | Build, checklist | Blocked on a human session |
 
 ## 6. Non-goals for editor v1

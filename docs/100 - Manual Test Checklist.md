@@ -258,9 +258,6 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | D-13 | Place and remove a voxel, place a door, and toggle it with `E`; watch the bottom-right history panel after each action. | The panel lists up to eight actions newest-first with a readable summary (place/remove/change, door open/close); `Ctrl+Z` marks the tail `(redo)`; undo/redo updates the list. It is read-only and never steals focus. |
 | D-14 | Press `?` or `F12` for editor help; press `H` and `R` for structure/room overlays; press `L` for EN/DE. | Help lists the verified controls and closes on `Esc`; overlays toggle; locale switches all editor chrome, palette chip names/tooltips, history summaries, and save-bar labels without changing the volume. |
 
-> [!warning] docs/98 is behind the build on doors
-> [[98 - Blueprint Editor Guide]] §4 and §8 still describe the door brush as "not yet an open/close door entity". That is stale: [[97 - M0 Release Note]] and the current build record `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` / `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` show a real `DoorSpec`, `E` toggle, blocked swing, and undo/redo restoration. **Treat the current build as authoritative for this checklist.** Do not file a game bug for the guide text, and do not edit `docs/98` during a test session.
-
 **Pass / Fail / Notes:**
 
 | Pass | Fail | Notes |
@@ -401,7 +398,6 @@ Use one block per defect. Put the route step in the title so duplicates are obvi
 | **Multiplayer** | The menu client is a debug path. A server is required; there is no account UI, matchmaking, or in-client vote command. | Start `townsmith-server --listen 47015` first. Use the server harness for votes and the HUD for authoritative pause state. Do not report missing matchmaking as an M0 bug. |
 | **1M / render gate** | Not covered by M0. No 1M city, no 3060-class render evidence from this route. | Use [[68 - Metropolis Gate]] and the benchmark suite separately. |
 | **Editor scope** | 160 × 96 × 160 voxel volume, no terrain editing, no rotate tool, undo is a 500-batch stack (the visible history panel is read-only). | Report only behavior that contradicts the shipped controls in [[98 - Blueprint Editor Guide]] / [[99 - Editor Roadmap]], except where this checklist says the build is newer. |
-| **Door docs lag** | `docs/98` says the door brush is not a functional entity; the build creates a `DoorSpec`, `E` toggles it, and undo/redo restores it. | Treat the build as authoritative. File a **docs** bug against `docs/98` if the stale text blocks a tester; do not file a game bug for the text. |
 
 > [!question] When in doubt
 > If a behavior is not listed here and not covered by an accepted decision in [[10 - Decisions]], report it as an observation first. Non-blocking questions belong in [[09 - Open Questions]]; do not silently broaden M0 scope.
