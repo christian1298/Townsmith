@@ -68,6 +68,6 @@ The smoke covers setting from air, undoing to air, redoing the material, removin
 2. Dirty-chunk remeshing.
 3. Selection/copy/paste/rotate/mirror once those tools land.
 
-- `BLUEPRINT_EDITOR_A11Y status=ok checks=57`
+- `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24`
 
 - `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20`
