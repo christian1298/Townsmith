@@ -22,11 +22,13 @@ extends Node3D
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
-## The in-editor controls overlay is `godot/editor_help.gd`.
+## The in-editor controls overlay is `godot/editor_help.gd`; the first-run
+## onboarding card is `godot/editor_onboarding.gd`.
 
 const EditorCamera = preload("res://editor_camera.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
 const EditorHelpScene = preload("res://editor_help.tscn")
+const EditorOnboardingScene = preload("res://editor_onboarding.tscn")
 const EditorGrid = preload("res://editor_grid.gd")
 ## Procedural world-space detail for the voxel volume (docs/94 §31). One
 ## shader is shared by every chunk; each chunk gets its own material so a
@@ -291,6 +293,10 @@ var _help
 ## Whether the mouse was captured when the overlay opened, so closing restores
 ## it instead of forcing capture on a player who had released the pointer.
 var _help_restore_capture := false
+## First-run onboarding card. Shown once on a normal start when
+## `user://editor_onboarding.cfg` has no `seen = true`; null until `_build_ui`.
+var _onboarding
+var _onboarding_restore_capture := false
 
 ## Build grid and dimension ruler (`G`). Hidden until the player asks for it;
 ## the geometry and ruler labels are built on first show.
@@ -370,6 +376,12 @@ func _ready() -> void:
 		call_deferred("_run_help_smoke")
 		return
 
+	if _is_onboarding_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_onboarding_smoke")
+		return
+
 	if _is_palette_smoke():
 		_build_ui()
 		_apply_locale(false)
@@ -414,7 +426,8 @@ func _ready() -> void:
 	_build_ui()
 	_refresh_prop_nodes()
 	_apply_locale(false)
-	if DisplayServer.get_name() != "headless":
+	var onboarding_shown := _maybe_show_onboarding()
+	if not onboarding_shown and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		_status("base.editor.status.capture_mouse")
 
@@ -581,6 +594,10 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _onboarding != null and _onboarding.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			_onboarding.handle_key(_event_key(event))
+		return
 	if _help != null and _help.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			_help.handle_key(_event_key(event), event.shift_pressed)
@@ -1555,6 +1572,183 @@ func _add_box_wire(mesh: ImmediateMesh, lo: Vector3i, size: Vector3i) -> void:
 		mesh.surface_add_vertex(corners[edge[1]])
 
 
+func _is_onboarding_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--onboarding-smoke")
+
+
+## Show the first-run card only on a normal start that has no `seen = true`.
+## Headless smoke routes return before the normal path in `_ready`, so they
+## never call this. Returns true when the card opened.
+func _maybe_show_onboarding() -> bool:
+	if _onboarding == null or _onboarding.is_open() or _onboarding.has_seen():
+		return false
+	_onboarding_restore_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	return _onboarding.open()
+
+
+func _on_onboarding_dismissed() -> void:
+	if _onboarding_restore_capture:
+		_onboarding_restore_capture = false
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## `Open controls` closes the card first (which writes `seen`), then the same
+## controls overlay F12 opens. The card and the overlay never fight for input.
+func _on_onboarding_controls() -> void:
+	_open_help()
+
+
+## First-run card contract: a fresh config shows the card once with focus on
+## the primary button, both dismissal paths write `seen`, a second start stays
+## hidden, the accessibility labels are populated and bounded, and opening the
+## card touches neither the volume nor the undo history.
+func _run_onboarding_smoke() -> void:
+	await get_tree().process_frame
+	var checks := 0
+	var status := "ok"
+	var stats_before: Dictionary = _core.editor_volume_stats()
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	DirAccess.remove_absolute(
+		ProjectSettings.globalize_path("user://editor_onboarding.cfg"))
+
+	checks += 1
+	if _onboarding == null:
+		status = "missing"
+	checks += 1
+	if status == "ok" and _onboarding.has_seen():
+		status = "not_fresh"
+
+	if status == "ok":
+		var shown: bool = _maybe_show_onboarding()
+		await get_tree().process_frame
+		checks += 1
+		if not shown or not _onboarding.is_open():
+			status = "not_shown"
+		checks += 1
+		if status == "ok" and not _onboarding.primary_focused():
+			status = "focus"
+		checks += 1
+		if status == "ok" and get_tree().paused:
+			status = "paused"
+		checks += 1
+		if status == "ok" and _onboarding.row_count() < 5:
+			status = "rows"
+		checks += 1
+		if status == "ok":
+			for row in range(_onboarding.row_count()):
+				var text: String = _onboarding.row_text(row)
+				if text.strip_edges().is_empty() or text.contains("!"):
+					status = "row_%d" % row
+					break
+
+	var snapshot: Dictionary = _onboarding.accessibility_snapshot() if _onboarding != null else {}
+	checks += 1
+	if status == "ok":
+		for key in ["title", "intro", "primary", "controls"]:
+			var entry: Dictionary = snapshot.get(key, {})
+			if str(entry.get("name", "")).strip_edges().is_empty():
+				status = "a11y_name_" + str(key)
+				break
+			if str(entry.get("description", "")).strip_edges().is_empty():
+				status = "a11y_desc_" + str(key)
+				break
+	checks += 1
+	if status == "ok":
+		for row in snapshot.get("rows", []):
+			var entry: Dictionary = row
+			if str(entry.get("name", "")).strip_edges().is_empty():
+				status = "a11y_row_name"
+				break
+			if str(entry.get("description", "")).strip_edges().is_empty():
+				status = "a11y_row_desc"
+				break
+			if str(entry.get("description", "")).length() > 160:
+				status = "a11y_row_bound"
+				break
+	checks += 1
+	if status == "ok" and int(snapshot.get("rows", []).size()) != _onboarding.row_count():
+		status = "a11y_rows"
+
+	# EN/DE must both render real text for the title and rows.
+	var en_title := str((snapshot.get("title", {}) as Dictionary).get("name", ""))
+	var en_row: String = _onboarding.row_text(0) if _onboarding != null else ""
+	checks += 1
+	if status == "ok":
+		_i18n.set_locale("de")
+		_onboarding.configure(_i18n)
+		var de_title := str((_onboarding.accessibility_snapshot().get("title", {}) as Dictionary).get("name", ""))
+		var de_row: String = _onboarding.row_text(0)
+		_i18n.set_locale("en")
+		_onboarding.configure(_i18n)
+		if en_title.is_empty() or en_title == de_title:
+			status = "locale_title"
+		if en_row.is_empty() or en_row == de_row:
+			status = "locale_row"
+
+	# Open controls: closes the card, writes seen, and opens the help overlay.
+	checks += 1
+	if status == "ok":
+		_onboarding.activate_controls()
+		if _onboarding.is_open():
+			status = "controls_open"
+	checks += 1
+	if status == "ok" and (_help == null or not _help.is_open()):
+		status = "controls_help"
+	checks += 1
+	if status == "ok" and not _onboarding.has_seen():
+		status = "controls_seen"
+	if _help != null:
+		_help.close()
+
+	# Esc dismissal on a fresh config, then a second start stays hidden.
+	var removed := DirAccess.remove_absolute(
+		ProjectSettings.globalize_path("user://editor_onboarding.cfg"))
+	checks += 1
+	if status == "ok" and removed != OK and removed != ERR_FILE_NOT_FOUND:
+		status = "reset"
+	checks += 1
+	if status == "ok" and _onboarding.has_seen():
+		status = "reset_seen"
+	checks += 1
+	if status == "ok" and not _maybe_show_onboarding():
+		status = "esc_show"
+	await get_tree().process_frame
+	checks += 1
+	if status == "ok" and not _onboarding.primary_focused():
+		status = "esc_focus"
+	if _onboarding != null:
+		_onboarding.handle_key(KEY_ESCAPE)
+	checks += 1
+	if status == "ok" and _onboarding.is_open():
+		status = "esc_close"
+	checks += 1
+	if status == "ok" and not _onboarding.has_seen():
+		status = "esc_seen"
+	checks += 1
+	if status == "ok" and _maybe_show_onboarding():
+		status = "second"
+
+	var stats_after: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and (
+		_history.size() != history_before
+		or _redo.size() != redo_before
+		or int(stats_after.get("solid_voxels", -1)) != int(stats_before.get("solid_voxels", -2))
+		or int(stats_after.get("last_mesh_quads", -1)) != int(stats_before.get("last_mesh_quads", -2))
+	):
+		status = "mutation"
+
+	if status == "ok":
+		print("EDITOR_ONBOARDING status=ok checks=%d first=1 seen=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Editor onboarding smoke failed")
+		print("EDITOR_ONBOARDING status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
 func _is_help_smoke() -> bool:
 	return "--editor-help-smoke" in OS.get_cmdline_user_args()
 
@@ -2425,6 +2619,11 @@ func _build_ui() -> void:
 	_help = EditorHelpScene.instantiate()
 	add_child(_help)
 	_help.configure(_i18n)
+	_onboarding = EditorOnboardingScene.instantiate()
+	add_child(_onboarding)
+	_onboarding.configure(_i18n)
+	_onboarding.dismissed.connect(_on_onboarding_dismissed)
+	_onboarding.controls_requested.connect(_on_onboarding_controls)
 
 	var crosshair := Control.new()
 	crosshair.set_anchors_and_offsets_preset(Control.PRESET_CENTER)

@@ -189,6 +189,24 @@ const TABLES := {
 		"base.editor.controls.a11y.keys": "Keys: {keys}",
 		"base.editor.controls.a11y.hint": "Scroll with the arrow keys or Page Up and Page Down. Escape closes it.",
 
+		# First-run onboarding card (docs/98 §15).
+		"base.editor.onboarding.title": "Welcome to the blueprint editor",
+		"base.editor.onboarding.intro": "Build a structure, save it as a .tsbp, and place it in the world.",
+		"base.editor.onboarding.row.move": "Walk and fly",
+		"base.editor.onboarding.row.palette": "Pick a material or prop",
+		"base.editor.onboarding.row.place_remove": "Place or remove",
+		"base.editor.onboarding.row.save_load": "Save or load a blueprint",
+		"base.editor.onboarding.row.undo": "Undo or redo",
+		"base.editor.onboarding.row.help": "Open the full control list",
+		"base.editor.onboarding.primary": "Start building",
+		"base.editor.onboarding.controls": "Open controls",
+		"base.editor.onboarding.a11y.title": "Welcome to the blueprint editor",
+		"base.editor.onboarding.a11y.intro": "Build a structure, save it as a blueprint, and place it in the world.",
+		"base.editor.onboarding.a11y.choice": "Choose Start building or Open controls.",
+		"base.editor.onboarding.a11y.row": "Keys: {keys}",
+		"base.editor.onboarding.a11y.primary": "Close this card and start building",
+		"base.editor.onboarding.a11y.controls": "Close this card and open the full controls list",
+
 		# Blueprint bar and dialogs.
 		"base.editor.blueprint.name_placeholder": "Blueprint name",
 		"base.editor.blueprint.name_tooltip": "Name used for the saved .tsbp package",
@@ -430,6 +448,24 @@ const TABLES := {
 		"base.editor.controls.a11y.group": "Steuerungsgruppe",
 		"base.editor.controls.a11y.keys": "Tasten: {keys}",
 		"base.editor.controls.a11y.hint": "Mit den Pfeiltasten oder Bild auf/ab scrollen. Escape schließt die Hilfe.",
+
+		# First-run onboarding card (docs/98 §15).
+		"base.editor.onboarding.title": "Willkommen im Blaupausen-Editor",
+		"base.editor.onboarding.intro": "Baue ein Bauwerk, speichere es als .tsbp und stelle es in die Welt.",
+		"base.editor.onboarding.row.move": "Gehen und fliegen",
+		"base.editor.onboarding.row.palette": "Material oder Objekt wählen",
+		"base.editor.onboarding.row.place_remove": "Platzieren oder entfernen",
+		"base.editor.onboarding.row.save_load": "Blaupause speichern oder laden",
+		"base.editor.onboarding.row.undo": "Rückgängig oder wiederholen",
+		"base.editor.onboarding.row.help": "Vollständige Steuerungsliste öffnen",
+		"base.editor.onboarding.primary": "Bauen beginnen",
+		"base.editor.onboarding.controls": "Steuerung öffnen",
+		"base.editor.onboarding.a11y.title": "Willkommen im Blaupausen-Editor",
+		"base.editor.onboarding.a11y.intro": "Baue ein Bauwerk, speichere es als Blaupause und stelle es in die Welt.",
+		"base.editor.onboarding.a11y.choice": "Wähle Bauen beginnen oder Steuerung öffnen.",
+		"base.editor.onboarding.a11y.row": "Tasten: {keys}",
+		"base.editor.onboarding.a11y.primary": "Diese Karte schließen und mit dem Bauen beginnen",
+		"base.editor.onboarding.a11y.controls": "Diese Karte schließen und die vollständige Steuerung öffnen",
 
 		# Blaupausenleiste und Dialoge.
 		"base.editor.blueprint.name_placeholder": "Blaupausenname",
