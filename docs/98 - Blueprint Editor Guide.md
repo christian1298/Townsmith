@@ -234,3 +234,15 @@ Every labelled editor surface carries a stable English name and a localized, bou
 - the first-run card, asserted separately so it never changes the main labelled count.
 
 `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` covers names/descriptions, the 160-character budget, chip focus, visible-only readout labelling, EN/DE divergence for chips/stats/history, live-region modes, and no key leak. `scripts/smoke_editor.sh` runs it with the other editor contracts.
+
+## 21. Usage metrics for playtests (2026-12-07)
+
+Run the editor with `--editor-playtest` to record coarse authoring usage:
+
+```bash
+./run.sh editor -- --editor-playtest
+```
+
+On exit the editor writes `user://editor_metrics.json` with `duration_s`, `actions`, `details`, and `history_max`. Counted actions are place/remove/change, undo/redo, save/load, library insert/existing, door place/remove/open/close, material/prop selections, brush cycles, grid/help toggles, and first-run card dismissal. `details` holds only stable tags such as material ids and brush names. The snapshot stores **no cell coordinates, blueprint names, or any other free text**, so it is safe to attach to a bug report. Normal sessions and the headless smokes never write the file.
+
+`EDITOR_METRICS status=ok checks=18 place=2 remove=1 undo=1 redo=1 save=1 load=1` drives the real authoring paths, checks each counter plus the material detail and history depth, round-trips the JSON, and asserts the snapshot contains no cell keys. `scripts/smoke_editor_metrics.sh` runs it headless.
