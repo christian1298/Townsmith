@@ -130,7 +130,7 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 - Surface detail is procedural; there is no texture atlas or per-material authored texture.
 - Doors are a brush shape, not a functional entity.
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
-- No thumbnail, save-to-library, or library browser from inside the editor; save/load uses the dialogs. The metadata form covers name, author, and tags.
+- No thumbnail or library browser from inside the editor; save/load uses the dialogs. The metadata form covers name, author, and tags, and a checked `Add to library` box copies each saved package into the local content-addressed library (see §16).
 - Undo history is a stack (max 500 batches); the bottom-right panel shows the last eight entries and the redo tail but is read-only.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
@@ -193,3 +193,7 @@ The bottom-right panel shows the undo depth, the redo depth, and up to eight rec
 The first time the editor opens, a card lists the six core controls (move, palette, place/remove, save/load, undo/redo, help) with **Start building** and **Open controls** buttons. `Esc`, Enter, or Space dismisses it, and dismissal writes `seen=true` to `user://editor_onboarding.cfg`; later sessions start straight in the editor. It does not pause the tree or touch the volume/history. Delete that file to see the card again.
 
 `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` is the headless contract (`scripts/smoke_editor_onboarding.sh`, which isolates `XDG_DATA_HOME`). It covers fresh visibility, six rows, primary focus, Esc dismissal plus the seen flag, a hidden second start, the controls hand-off, a11y bounds, and no mutation.
+
+## 16. Save to library (2026-12-07)
+
+`Save` writes the `.tsbp` and, when `Add to library` is checked, copies it into the local content-addressed library. The default root is `user://blueprints/library`; `--library-root <absolute path>` overrides it, and the checkbox/root choice persist in `user://editor_library.cfg`. The bridge validates the package before inserting, so a repeated save of identical content reports `inserted=false` and does not add a second copy. A library failure never fails the file save: the status line reports the error and the package stays on disk where the dialog wrote it. `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` covers first insert, repeat no-op, unchecked skip, invalid root, and config round-trip; `scripts/smoke_editor_library_save.sh` runs it headless.
