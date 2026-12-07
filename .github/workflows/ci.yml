@@ -370,8 +370,9 @@ jobs:
           if-no-files-found: warn
 
   # M0 first-settlement slice (docs/94). Split from godot-smoke so the menu,
-  # campaign panel, resume, world-scene, and playtest-capture contracts have
-  # their own budget and log; setup matches the other Godot jobs.
+  # campaign panel, resume, world-scene, playtest-capture, autosave, and
+  # save-slot contracts have their own budget and log; setup matches the other
+  # Godot jobs. The aggregate scripts/smoke_m0.sh runs the full list locally.
   godot-m0-smokes:
     name: Godot M0 smokes
     runs-on: ubuntu-latest
@@ -441,6 +442,24 @@ jobs:
         run: |
           set -o pipefail
           bash ./scripts/smoke_playtest_capture.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Autosave UI smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_autosave_ui.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Save slots smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_save_slots.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Main menu slots smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_main_menu_slots.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
       - name: Upload M0 smoke log
         if: always()
         uses: actions/upload-artifact@v4

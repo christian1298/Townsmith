@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-06
+updated: 2026-12-07
 tags: [release, m0, vertical-slice]
 ---
 
@@ -71,10 +71,10 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 
 - Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `9ad5364` (re-measured on `f648221` after Godot-only merges; Rust unchanged). A first local run hit a load-induced `shutdown_load` timeout; the binary alone passed 4/4 and the full rerun was green.
 - Later full gate on `beee4f2` (after #718–#723): exit 0, **2,408 tests** (2,392 unit/integration + 16 doctests), 92 binaries; the +13 over 2,395 is the `core_voxel::door` model coverage.
-- `scripts/smoke_m0.sh`: twelve headless smokes, `M0_SMOKE status=ok smokes=12`.
-- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=9 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
+- `scripts/smoke_m0.sh`: fourteen headless smokes, `M0_SMOKE status=ok smokes=14`.
+- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=25`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=39 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
-- CI runs the eleven Godot M0 smokes and the content validation job.
+- CI runs eight of the fourteen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, playtest capture, autosave UI, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` is the full local gate.
 
 ## 5. Known gaps
 
@@ -98,9 +98,9 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - Doors: the door brush places a real `DoorSpec` (camera-derived axis, left hinge) and `E` toggles open/closed with an atomic `door.blocked` check; undo/redo restores the door entity (closed/open) with the voxels; a plain voxel edit still prunes orphan doors. Marker: `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1`.
 - Editor guide: [[98 - Blueprint Editor Guide]] documents the verified controls, materials, brushes, remesh, limits, and troubleshooting.
 - Authoring: optional package metadata (`name`/`author`/`tags`, #729), an in-editor controls overlay on `?`/F12 (`EDITOR_HELP checks=8 rows=18`, #730), rectangular selection copy/cut/paste on `V` (`EDITOR_SELECTION checks=13 copy=1 cut=1 paste=1`, #731), and line/box/mirror tools (`EDITOR_SHAPES checks=16`, #734).
-- Saves: `Saved HH:MM · slot N` HUD indicator, pause-menu `Save to slot` cycling 1→2→3, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=6 retry=ok`; M0 has thirteen smokes. Server writes above 256 MiB fail with `save.too_large` before touching `.tmp`/`.bak`; the bridge uses the same code for its 64 MiB cap.
+- Saves: `Saved HH:MM · slot N` HUD indicator, pause-menu `Save to slot` cycling 1→2→3, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=6 retry=ok`; M0 has fourteen smokes. Server writes above 256 MiB fail with `save.too_large` before touching `.tmp`/`.bak`; the bridge uses the same code for its 64 MiB cap.
 - Autosave cost: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only). The ~20 ms median is a real hitch; async save is a later slice.
-- Saves: named slots with `slots/slot-N.meta.json`, rename and confirmed delete in the picker (`MAIN_MENU_SLOTS checks=35 slots=3 readable=1`, #733), plus `Saved HH:MM` and sticky retry (`AUTOSAVE_UI checks=6`). The save JSON is never rewritten by rename/delete.
+- Saves: named slots with `slots/slot-N.meta.json`, rename and confirmed delete in the picker (`MAIN_MENU_SLOTS checks=39 slots=3 readable=1`, #733), plus `Saved HH:MM` and sticky retry (`AUTOSAVE_UI checks=6`). The save JSON is never rewritten by rename/delete.
 - Grid and ruler: `G` toggles a 160×160 m drafting sheet (1 m cells, 8 m majors, 42 labels) with a 10 Hz cell/height readout. Marker: `EDITOR_GRID status=ok checks=15 lines=644 labels=42` (#738).
 - Editor metadata: optional `name` / `author` / `tags` in the package manifest (`blueprint.metadata_invalid` on bad input); no editor form yet (#729).
 - Menu Continue summary: named/unnamed/multi hints plus a bounded `Slots: n/3 · newest …` line. Marker: `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` (#737).
