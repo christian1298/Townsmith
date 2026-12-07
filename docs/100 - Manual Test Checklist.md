@@ -1,0 +1,388 @@
+---
+title: Manual Test Checklist
+project: Townsmith
+status: active
+updated: 2026-12-07
+tags:
+  - townsmith
+  - qa
+  - playtest
+  - m0
+---
+
+# 100 — Manual Test Checklist
+
+> [!summary]
+> A repeatable manual pass over the **M0 first-settlement vertical slice**: start the game, follow six routes, and report defects with enough detail to reproduce them. Every route ends with **Pass / Fail / Notes**. This is a player-flow checklist, not a performance gate.
+
+## 1. Purpose and scope
+
+> [!info] What this checklist covers
+> The assembled **M0** loop described in [[94 - Vertical Slice M0]] and shipped in [[97 - M0 Release Note]]: New City, the founding marker, the curated starter kit, the five derived objectives, construction, move-in, saves, the blueprint editor, pause/time behavior, and the EN/DE + keyboard UX.
+
+**In scope**
+
+- The first 30–45 minute single-player session on a fresh save.
+- The shipped blueprint editor as a standalone authoring tool ([[98 - Blueprint Editor Guide]]).
+- Local saves, the three autosaving slots, rename/delete, and reload.
+- Observable UI behavior: toasts, objective panel, HUD, focus, pause menu.
+- Multiplayer **only** when a local `townsmith-server` is running.
+
+**Out of scope**
+
+- The 1M-population / RTX 3060 render gate ([[68 - Metropolis Gate]]). Do not use this checklist as 1M evidence.
+- Phase 7 live-content behavior, mod-manager workflows, and the WASM sandbox.
+- Benchmark scenes and runner matrices ([[15 - Benchmarks]], [[58 - Runner Matrix]]).
+- Auth accounts, remote/WAN servers, TLS, and the production settlement shell.
+- Visual polish beyond "readable and not broken".
+
+> [!warning] M0 is not the metropolis gate
+> A missing 1M city, a missing texture atlas, or a 20 ms autosave hitch is **not** an M0 blocker. Report those against their own docs, not against this route. The severity guide in §5 is the arbiter.
+
+## 2. Setup
+
+Run everything from the checkout you want to test. Use the **debug** build unless you are checking release-only behavior.
+
+```bash
+cd /media/Y/repos/Townsmith
+git rev-parse --short HEAD        # paste this into every bug report
+./run.sh                          # main menu
+./run.sh world                    # straight into the world scene (fresh sandbox)
+./run.sh editor                   # straight into the blueprint editor
+```
+
+- `./run.sh` builds the GDExtension if `godot/bin/libtownsmith_core.so` is missing or older than the Rust sources, imports the project once, then launches the main menu.
+- `./run.sh world` opens `world_placement.tscn` **without** the New City hand-off. It is a sandbox: no founding marker, no curated campaign kit, no campaign objectives. Use it for construction and editor-adjacent experiments; use **New City** for Route A.
+- `./run.sh editor` opens `editor.tscn` directly.
+- `./run.sh release` uses the release extension; `./run.sh -- --playtest` forwards arguments after `--` to the game.
+
+> [!tip] Godot is not always on `PATH`
+> Point the script at the binary explicitly:
+>
+> ```bash
+> GODOT=/path/to/godot ./run.sh
+> GODOT=/path/to/godot ./run.sh world
+> GODOT=/path/to/godot ./run.sh editor
+> ```
+
+**Where saves live**
+
+Saves are written to Godot's user data directory, not the checkout, so they survive worktree changes and rebuilds:
+
+```text
+user://world_placement/slots/slot-1.json
+user://world_placement/slots/slot-2.json
+user://world_placement/slots/slot-3.json
+user://world_placement/slots/slot-N.meta.json   # optional rename sidecar
+user://world_placement/world.json               # legacy slot-1 fallback
+```
+
+On this Linux workstation that resolves to:
+
+```text
+~/.local/share/godot/app_userdata/Townsmith Phase 0/world_placement/
+```
+
+The save JSON is never rewritten by rename or delete; only the sidecar changes. Zip the whole `slots/` folder into a bug report when a save is involved.
+
+**Captured session (optional but recommended for Route A)**
+
+```bash
+GODOT=/path/to/godot ./scripts/playtest_session.sh [output-directory]
+```
+
+The wrapper writes three files under `playtest_sessions/<UTC>/` (or the directory you pass):
+
+| File | Contents |
+|---|---|
+| `playtest_session.json` | Every non-echo key/mouse press with `t_s`, plus a snapshot every 10 s |
+| `playtest_session.md` | Human-readable skeleton: metadata, end state, control usage, ratings, issue blocks |
+| `godot.log` | Full terminal output, including the `PLAYTEST_PROBE status=ok` marker |
+
+> [!note] The wrapper starts the sandbox world scene
+> `playtest_session.sh` launches `world_placement.tscn` directly, so it does **not** create a New City campaign. Use it for free-play/construction evidence. For the M0 campaign form, run the standalone capture scene instead:
+>
+> ```bash
+> GODOT=/path/to/godot
+> "$GODOT" --path godot res://playtest_capture.tscn -- --profile m0
+> ```
+>
+> Recordings are local only; do not commit them. See [[66 - Playtest Kit]].
+
+## 3. Pre-flight sanity
+
+Run these **before** the routes. They prove the build and the headless contracts are healthy; a failure here is a build problem, not a gameplay finding.
+
+```bash
+GODOT=/path/to/godot ./scripts/smoke_m0.sh
+```
+
+Expect the aggregate line:
+
+```text
+M0_SMOKE status=ok smokes=14
+```
+
+Then the individual contracts:
+
+| Command | Expected marker |
+|---|---|
+| `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=6 focus=new_city ... checksum=3d4a58ba` |
+| `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
+| `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=29` |
+| `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_editor_palette.sh` | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_editor_doors.sh` | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` and `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` |
+
+> [!warning] Marker drift is a finding
+> These counts and checksums are pins for the current build. A different number means either your checkout differs from the tested commit or a contract regressed. Check `git rev-parse --short HEAD` first; do not "fix" the doc to match a local run.
+
+The M0 aggregate is headless (no display needed). The editor smokes build the debug extension on first use; budget a few minutes for a cold worktree.
+
+## 4. Manual routes
+
+Run them in order on one fresh campaign where possible. Mark each route independently so a failure in one does not invalidate the others.
+
+> [!tip] Recording while you play
+> Keep a terminal open with `./scripts/playtest_session.sh` or start an OBS/screenshot capture. When something looks wrong, note the route step (for example `B-4`) and the in-game clock before investigating.
+
+### Route A — New City, founding marker, starter kit, objectives, free play
+
+**Timebox:** 20–30 minutes. **Start:** main menu.
+
+| # | Do this | Expected result |
+|---|---|---|
+| A-1 | Launch `./run.sh`; choose **New City** and press Enter. | A fresh campaign opens with a one-shot ~2.5 s eased fly-in. The HUD names the starter blueprint (workshop). |
+| A-2 | Press any movement key or use the mouse wheel during the fly-in. | The intro cancels immediately and leaves the camera under your control. It does not replay. |
+| A-3 | Look at the marked site. | A torus ring and a `Founding site` label sit at the fixed campaign site. The top-center objective panel shows the first step (`lumber camp`), a `0/5` badge, and a control hint. |
+| A-4 | Press `B` a few times. | The preview cycles the curated starters: workshop and cottage (school appears only when the age/availability allows it). Cycling is responsive and the HUD updates. |
+| A-5 | Aim at the founding site and **left-click**. The first left click is an input guard and may be swallowed; click again to place. | A phased construction site appears; the founding marker hides; the modal says the construction site was created. The objective panel stays on a truthful step. |
+| A-6 | Wait for construction. The default clock is developer seconds; `F8` switches to the slower campaign-day clock if you want to inspect phases. | The site rises through Survey → Foundation → Structure → Envelope → Utilities → Finish → Inspection and becomes the finished mesh. No final building pops in without a site. |
+| A-7 | Right-click the completed workshop, then press `I`. | A lumberjack industry site is added and a toast confirms the objective. The badge advances to `1/5` and the next step (`farm`) is highlighted. |
+| A-8 | Press `I` again on the same completed job building. | The industry cycles to farm; the badge advances to `2/5` and the next step (`well`) is highlighted. |
+| A-9 | With a completed job building selected, press `U`. | A water utility site is added; the badge advances to `3/5` and the next step (`house`) is highlighted. |
+| A-10 | Press `B` until the cottage is selected; place cottages and wait for them to complete. The starter cottage houses up to 4 residents. | The first residents toast appears on the first move-in. The house step completes; the panel tracks the progress honestly. |
+| A-11 | With a completed job building selected, press `K`. | A school service site is added; the badge reaches `5/5`. |
+| A-12 | Keep placing cottages until population reaches 10 (three starter cottages at 4 residents each is enough). | The `Settlement founded — free play unlocked.` toast appears once; the panel gains a persistent free-play hint. Resuming the save does not replay old toasts. |
+| A-13 | Continue playing for a minute after completion. | The world remains interactive, the free-play hint stays visible (hidden behind a modal/pause), and no objective re-fires. |
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
+### Route B — Construction, crews, materials, stalls, jobs, needs, wages
+
+**Timebox:** 10–15 minutes. **Start:** `./run.sh world` (sandbox) or a New City campaign.
+
+| # | Do this | Expected result |
+|---|---|---|
+| B-1 | Place a starter building and watch the HUD construction line. | The HUD shows active/stalled sites, crew, trades, materials, and the clock mode. A translucent rising site is visible immediately. |
+| B-2 | Watch one site through its phases. | The phase label advances in order; progress is monotonic; the finished mesh replaces the site only at completion. |
+| B-3 | Press `C` to set crew capacity to 0. | Sites that still need crew stall; the HUD stalled count rises. Press `C` again to restore capacity and confirm work resumes. |
+| B-4 | Press `V` to add 10,000 L of materials. | The HUD materials value rises by 10,000 L. Place another building and confirm the stock falls as material is delivered. |
+| B-5 | Place several buildings in a row with a small crew/material pool. | At least one site reports a stall (crew or materials) instead of silently freezing. The advisor/construction section names the stalled state. |
+| B-6 | Press `F8`. | The clock switches between developer seconds and campaign days (60 s per game day by default); the HUD label and construction speed change. Press again to return. |
+| B-7 | Select a completed job building and press `I`, then `U`, then `K`. | Industry, utility, and service sites attach to the selected building; the HUD trades count and world markers update. |
+| B-8 | Wait for a cottage to complete and residents to arrive. | The first-residents toast fires once; population rises; the home shows occupied residents. |
+| B-9 | Right-click a completed home and press `F2`. | The citizen panel lists households, residents, employed/unemployed state, commute and income/day, and food/water/rest percentages. |
+| B-10 | Press `F1` and inspect Population, Jobs, Needs, and Construction sections. | Housing/vacancy, jobs/employed, happiness/needs, and construction counts are consistent with the HUD and citizen panel. Numbers format per locale. |
+| B-11 | Use `L` to borrow (optional) or `T` to cycle tax policy, then reopen the dashboard. | The treasury balance and income/upkeep lines change coherently; no NaN, negative overflow, or stale value. |
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
+### Route C — Saves, autosave, three slots, rename/delete, reload
+
+**Timebox:** 10–15 minutes. **Start:** a campaign with at least one placement (autosave arms only after a placement).
+
+| # | Do this | Expected result |
+|---|---|---|
+| C-1 | Place one building, then wait up to 30 s. | The HUD autosave indicator shows `Saving…`, then `Saved HH:MM`. Failure would be sticky and offer retry; success clears. |
+| C-2 | Press `F5` for a manual save. | A save modal reports success and the timestamp; the slot file exists under `user://world_placement/slots/`. |
+| C-3 | Press `Esc`, choose **Save to slot 1**. | The pause status says it saved to slot 1; the HUD reads `Saved HH:MM · slot 1`. |
+| C-4 | Press **Save to slot** again twice. | The label cycles 1 → 2 → 3 → 1, and each success writes the matching `slot-N.json`. |
+| C-5 | Resume, then return to the main menu. | **Resume City** appears. Its hint names the newest save (`Continue “<name>” — <date>` or the unnamed/multi-save form) and the slot summary shows a bounded `Slots: n/3` line. |
+| C-6 | If more than one readable slot exists, choose **Resume City** to open the picker. | Rows show `Empty`, `Corrupt save`, or `name · date · size`; the newest readable slot is focused; empty/corrupt rows cannot be resumed. |
+| C-7 | With at least two readable slots, rename one, type a name, press Enter. | The row name changes immediately; `slots/slot-N.meta.json` is created/updated; the save JSON bytes are unchanged. Esc cancels the rename without saving. |
+| C-8 | With at least two readable slots, choose **Delete** on a slot, press **Cancel** first, then repeat and confirm. | Cancel leaves the slot intact; confirm removes only that slot's save and sidecar and the row becomes `Empty`. |
+| C-9 | Resume a slot, then press `F9` to reload it. To open a different slot, return to the main menu and use the picker. | Placements, construction progress, treasury, population, and objective progress match the slot; no duplicate buildings appear. |
+| C-10 | Quit, relaunch, and resume again. | The same settlement and objective state return. The world does not silently start a new city. |
+
+> [!warning] Do not "test" corruption on your only save
+> Corrupt-slot handling is already covered headlessly. If you want to try it manually, copy the `slots/` folder first and corrupt a copy. A corrupt slot should be visible as `Corrupt save`, non-resumable, and deletable — not silently loaded.
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
+### Route D — Blueprint editor: palette, brushes, mirror, grid, selection, doors, save/load
+
+**Timebox:** 15–20 minutes. **Start:** `./run.sh editor`.
+
+| # | Do this | Expected result |
+|---|---|---|
+| D-1 | Inspect the palette. | Nine labelled chips (five materials, four props) show their number key, localized name, one-line description tooltip, and an active highlight. Keys `1`–`5` and `6`–`9` select them. |
+| D-2 | Place and remove a single voxel with right-click / left-click (capture the mouse first). | Placement is immediate; removal clears the aimed cell; the status line names the active brush/material. |
+| D-3 | Press `X` to cycle `1×1×1` → `1×2×1 (door)` → `2×1×1` → `line` → `box`. | The status line names each brush. A brush placement validates all covered cells and applies as one undo batch. |
+| D-4 | Draw a `2×1×1` block, a line (two right-clicks), and a box (two right-clicks). | The line is a straight run up to 128 cells; the box fills at most 32³ cells; `Esc` or left-click cancels a pending first point. |
+| D-5 | Toggle mirror X with `M`, then Z with `Shift+M`, and place a single cell. | Mirror X maps `x → 159 − x`; Z maps `z → 159 − z`; with both on, one write produces four images (clamped/skipped at bounds). The mirrored writes join the same undo batch. |
+| D-6 | Press `G`. | A 160 × 160 m drafting sheet appears with 1 m cells, brighter 8 m majors, and ruler labels. The crosshair readout shows 0-based cell `x, y, z` and base height. Press `G` again to hide. |
+| D-7 | Press `V`, right-click corner A, right-click corner B, then `Ctrl+C`; move and press `Ctrl+V`. | A wireframe box marks the selection; copy stores non-air cells; paste anchors at the crosshair, writes into air only, and reports pasted/skipped counts. `Ctrl+X` cuts as one batch. `Esc` clears the box but keeps the clipboard. |
+| D-8 | Select material `5` (door), press `X` to the `1×2×1 (door)` brush, place a door, then press `E`. | A two-voxel door entity is created and `E` toggles open/closed. If the swing cells are blocked, the door stays closed and reports `door.blocked`. |
+| D-9 | With the door placed/toggled, press `Ctrl+Z` then `Ctrl+Y`. | Undo restores the prior voxels and door state; redo restores the voxels **and** the door entity. A plain voxel edit that orphans a door prunes the stale entity. |
+| D-10 | Press `F5`, save as a `.tsbp` package under `user://`; change the volume (remove a few voxels or undo), then press `F9` and load the saved package. | The saved package loads back with the same shape, rooms, props, and material count. The editor does not autosave. |
+| D-11 | Look for a metadata form (name/author/tags) before/after saving. | **Expected absence in this build:** there is no editor metadata form and save does not pass metadata through. Record the absence as a known gap, not a bug. Optional advanced check: `unzip -p <file>.tsbp manifest.json` shows no `metadata` object for a normal editor save. |
+| D-12 | Press `?` or `F12` for editor help; press `H` and `R` for structure/room overlays; press `L` for EN/DE. | Help lists the verified controls and closes on `Esc`; overlays toggle; locale switches all editor chrome without changing the volume. |
+
+> [!warning] docs/98 is behind the build on doors
+> [[98 - Blueprint Editor Guide]] §4 and §8 still describe the door brush as "not yet an open/close door entity". That is stale: [[97 - M0 Release Note]] and the current build record `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` / `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` show a real `DoorSpec`, `E` toggle, blocked swing, and undo/redo restoration. **Treat the current build as authoritative for this checklist.** Do not file a game bug for the guide text, and do not edit `docs/98` during a test session.
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
+### Route E — Pause and time control
+
+**Timebox:** 5–10 minutes. **Start:** a campaign for single-player; add a local server only for the multiplayer block.
+
+**Single-player**
+
+| # | Do this | Expected result |
+|---|---|---|
+| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume, Save Now, Save to slot N, Main Menu, Quit, and the audio row. The world freezes (construction progress stops). |
+| E-2 | Wait 10–15 s, then Resume. | No time passes while paused; construction resumes from the same progress. There is no auto-resume. |
+| E-3 | While paused, check the audio slider and mute with Left/Right and Enter. | Volume/mute apply immediately; settings persist to `user://settings.cfg`; Esc/Resume still exits the overlay. |
+| E-4 | With the pause overlay open, move to **Main Menu** and activate it. | The game unpauses before the scene change; the menu appears without a frozen world behind it. |
+
+> [!note] D-021 auto-pause is not wired into the M0 world scene
+> M0 has no local server process, and the Architect entry is a read-only inspection view. The shipped single-player pause is the `Esc` overlay (tree pause). The accepted D-021 "entering Architect auto-pauses the server" behavior belongs to the server path; do not report its absence in M0 as a regression. See [[05 - Multiplayer]] and D-021 in [[10 - Decisions]].
+
+**Multiplayer (only with a server)**
+
+| # | Do this | Expected result |
+|---|---|---|
+| E-5 | Start a server: `cargo run --release -p townsmith-server -- --listen 47015`. | The server binds and prints its startup lines; no client is required yet. |
+| E-6 | Launch the client: main menu → **Multiplayer**, or `GODOT=/path/to/godot` then `"$GODOT" --path godot res://mp_world_client.tscn -- --port 47015`. | The HUD connects, shows tick/population/balance, road/building counts, the world checksum, and the authoritative time state (`RUNNING`/`PAUSED`). |
+| E-7 | Inspect the time state; if the server is paused, confirm the HUD says `PAUSED` and the status panel agrees. | HUD and server agree; the client adds no optimistic pause lie. |
+| E-8 | Run `cargo run --release -p townsmith-server -- --vote-smoke`. | Terminal prints `SERVER_TIME_VOTE sessions=7 votes=3 passed=1 failed=1 cancelled=1 paused=false checksum=<hex> status=ok`; the vote path works without the UI. |
+
+> [!warning] The vote UI is not wired into the shipped client
+> The 3D client displays authoritative pause state and can host a developer time-vote panel in a smoke, but it sends no vote command. A missing vote button in the client is a known scope gap, not an E-route blocker. The UI route for votes is the automated seven-connection harness and the server protocol.
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
+### Route F — UI and accessibility: EN/DE, keyboard-only, focus, controls help, pause menu
+
+**Timebox:** 10 minutes. **Start:** main menu, then a world session.
+
+| # | Do this | Expected result |
+|---|---|---|
+| F-1 | From launch, use only the keyboard: Up/Down, Enter, Esc. | A visible focus ring moves between every menu item; Enter activates; Esc closes Settings or returns focus to New City. No action requires a mouse. |
+| F-2 | Open **Settings**, move focus to volume and mute, change both, then Cancel; repeat and close with **Save**. | Values preview live; Cancel restores the snapshot; Save persists to `user://settings.cfg`. Focus never disappears. |
+| F-3 | Enter a world, press `?` (Shift+/) or `F12`. | The controls overlay opens, traps focus, lists Movement/Build/Simulation/System rows, and ignores world input. Esc closes it. It does **not** pause the tree. |
+| F-4 | Press `Esc` for the pause menu and move through every row with the arrow keys (Tab where the control supports it), including the audio slider and mute. | Focus cycles in a predictable order, wraps at the ends, and the ring is always visible. Left/Right adjusts volume; Enter toggles mute; Esc resumes. |
+| F-5 | In the editor, press `?`/`F12`. | The editor help overlay opens (18 verified rows), blocks editing, freezes the camera without pausing the tree, and closes on Esc. |
+| F-6 | Switch to German in the editor with `L`. For the menu/world, relaunch with the OS locale set to German (on Linux, `LANG=de_DE.UTF-8 ./run.sh` is the usual way). | All player-facing text is German, not mixed EN/DE; no label is clipped or overlapping; numbers use German separators (for example `1.234,5`). |
+| F-7 | Check the objective panel, toasts, autosave indicator, dashboard, citizen panel, pause menu, and controls help in both locales. | Every surface is translated; fallback is English only for a genuinely missing key; no raw `base.ui.*` key or `!key!` appears. |
+| F-8 | Resize the window or play at a different resolution (optional). | HUD/panel text remains readable and inside the viewport; focus ring remains visible. |
+
+> [!note] Screen-reader semantics are headless contracts
+> The project asserts accessibility names/descriptions in `MAIN_MENU_A11Y`, `CAMPAIGN_PANEL_A11Y`, `CONTROLS_HELP`, `BLUEPRINT_EDITOR_A11Y`, and related smokes. A manual tester can check **visible focus and keyboard reachability**; full screen-reader output needs a platform screen reader and is a separate pass. Do not mark F as failed only because you did not run a screen reader.
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
+## 5. Bug report template
+
+Use one block per defect. Put the route step in the title so duplicates are obvious.
+
+> [!bug] Title format
+> `[M0][Route B-4] Materials do not decrease when a second site starts`
+
+```markdown
+### [M0][Route <step>] <one-line symptom>
+
+- **Build commit:** `<git rev-parse --short HEAD>`
+- **Route / step:** e.g. `B-4`
+- **Severity:** blocker / major / minor
+- **Environment:** OS, Godot version, GPU, locale (EN/DE), debug/release
+- **Expected:**
+- **Actual:**
+- **Exact repro:**
+  1.
+  2.
+  3.
+- **Frequency:** always / intermittent (n of m) / once
+- **Evidence:**
+  - Terminal log: `godot.log` or the captured launch output
+  - Screenshot / short GIF:
+  - Session JSON + markdown: `playtest_sessions/.../playtest_session.json` / `.md`
+  - Save slot zip: `slots/` folder (if the defect involves persistence)
+- **Suspected cause:** (optional, one sentence)
+- **One-line fix candidate:** (optional, one sentence)
+- **Notes / workaround:**
+```
+
+### Severity guide
+
+| Severity | Use when | Examples |
+|---|---|---|
+| **Blocker** | The route cannot continue, the game crashes, or work is lost/corrupted. | New City never leaves the menu; a save silently loses placements; the editor cannot save or load; a hard crash on pause. |
+| **Major** | The route continues but the player misunderstands a system, loses progress with a workaround, or a core expectation is false. | Construction never completes; move-in never happens; rename deletes the save; the objective panel reports a completed step that is not complete. |
+| **Minor** | Friction, wording, layout, or polish; the loop still works. | A tooltip overflows, a toast lingers too long, a focus ring is hard to see, a German string is awkward but correct. |
+
+> [!tip] What to attach
+> Attach the **full** terminal log from launch to failure (not a screenshot of the last line), one screenshot or short GIF, the session JSON when you used a capture wrapper, and the `slots/` folder when saves are involved. Include the commit and the exact in-game clock/step. A report with a save and a log is worth ten reports without them.
+
+**Do not attach:** generated build output, `godot/.godot/` caches, secrets, or personal data. Playtest recordings stay local unless the team asks for them.
+
+## 6. Known gaps / not yet testable
+
+| Area | Status in this build | What to do |
+|---|---|---|
+| **Textures / atlas** | Surfaces use a procedural triplanar grain/mortar shader over per-material vertex colours. There is no authored texture atlas or per-material texture. | Do not report flat/procedural surfaces as missing art. Report a broken shader only if `EDITOR_SURFACE` fails or surfaces render magenta/untextured. |
+| **Stats readout** | The palette has labelled chips; a live stats readout beside them is still open. | Do not report the absent stats panel as a defect. Use the HUD and room overlay instead. |
+| **Library browser / thumbnail / save-to-library** | No thumbnail capture, save-to-library dialog, or library browser inside the editor. `F5`/`F9` use file dialogs. | Report only a broken save/load dialog, not the missing library flow. |
+| **Metadata form** | The package manifest accepts optional `name`/`author`/`tags`, but the editor has no form and save does not pass metadata through. | Record the absence in Route D-11; inspect a `.tsbp` manifest only as an advanced check. |
+| **Async save** | The world autosave is synchronous; a ten-save probe records a ~20 ms median hitch (`AUTOSAVE_HITCH`). | Expect a one-frame hitch every ~30 s. Report a freeze over ~1 s, a failed write, or a lost save — not the expected ~20 ms. |
+| **Recorded human playtest** | Still the only open M0 acceptance item. This checklist is how to produce that evidence. | Complete one 30–45 minute New City session, capture it, and attach the JSON/markdown/log. |
+| **Multiplayer** | The menu client is a debug path. A server is required; there is no account UI, matchmaking, or in-client vote command. | Start `townsmith-server --listen 47015` first. Use the server harness for votes and the HUD for authoritative pause state. Do not report missing matchmaking as an M0 bug. |
+| **1M / render gate** | Not covered by M0. No 1M city, no 3060-class render evidence from this route. | Use [[68 - Metropolis Gate]] and the benchmark suite separately. |
+| **Editor scope** | 160 × 96 × 160 voxel volume, no terrain editing, no rotate tool, undo is a 500-batch stack rather than a visible history panel. | Report only behavior that contradicts the shipped controls in [[98 - Blueprint Editor Guide]] / [[99 - Editor Roadmap]], except where this checklist says the build is newer. |
+| **Door docs lag** | `docs/98` says the door brush is not a functional entity; the build creates a `DoorSpec`, `E` toggles it, and undo/redo restores it. | Treat the build as authoritative. File a **docs** bug against `docs/98` if the stale text blocks a tester; do not file a game bug for the text. |
+
+> [!question] When in doubt
+> If a behavior is not listed here and not covered by an accepted decision in [[10 - Decisions]], report it as an observation first. Non-blocking questions belong in [[09 - Open Questions]]; do not silently broaden M0 scope.
+
+## 7. Related docs
+
+- [[94 - Vertical Slice M0]] — the M0 contract, loops, slices, and status.
+- [[97 - M0 Release Note]] — what ships, how to run it, verification markers, known gaps.
+- [[98 - Blueprint Editor Guide]] — verified editor controls, materials, brushes, limits, troubleshooting.
+- [[99 - Editor Roadmap]] — shipped editor inventory, exact markers, honest gaps, next ten.
+- [[66 - Playtest Kit]] — 30-minute route, observer checklist, ratings, Q-101 capture.
+- [[75 - Save Load Stress]] — save/load stress harness and atomic write behavior.
+- [[86 - Front End Shell]] — menu, scene map, settings, slot picker.
+- [[16 - Localization]] — EN/DE policy, key-based strings, per-player locale.
+- [[45 - Construction Sites]] — phases, crews, materials, stalls.
+- [[64 - Construction Trades]] — trade crews and inspections.
+- [[50 - Households and Needs]] / [[51 - Jobs and Wages]] — move-in, needs, employment, income.
+- [[53 - Treasury and Taxes]] — treasury, taxes, construction billing.
+- [[05 - Multiplayer]] — authoritative time, votes, roles, and the server path.
+- [[10 - Decisions]] — D-021 time control, D-023 construction, D-026 authoring, D-032 placement.
