@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Aggregated headless gate for the M0 first-settlement vertical slice
-# (docs/94). Runs the ten M0 smokes in sequence, writes each smoke's output
-# to its own log under an optional caller-supplied directory, and prints a
-# single summary line on stdout:
+# (docs/94). Runs the fourteen M0 smokes in sequence, writes each smoke's
+# output to its own log under an optional caller-supplied directory, and
+# prints a single summary line on stdout:
 #
-#   M0_SMOKE status=ok smokes=13 log=<dir>
+#   M0_SMOKE status=ok smokes=14 log=<dir>
 #
 # Any failing step stops the run and prints
 #
@@ -45,20 +45,22 @@ run_smoke() {
 	echo "$name ok ($log)" >&2
 }
 
-# Order matches the CI job and the player loop: menu, campaign panel, balance
-# table, resume, world scene, pause menu, toasts, opening fly-in, playtest
-# capture.
+# Order groups the player loop: menu, campaign panel, world scene, pause menu,
+# controls overlay, playtest capture, autosave state, campaign feedback and
+# guided actions, balancing, then the save slots and the slot picker.
 run_smoke main_menu
 run_smoke campaign_panel
-run_smoke campaign_balance
 run_smoke resume
 run_smoke world_scene
 run_smoke pause_menu
 run_smoke controls_help
-run_smoke save_slots
-run_smoke campaign_toast
-run_smoke campaign_intro
-run_smoke campaign_trade
 run_smoke playtest_capture
+run_smoke autosave_ui
+run_smoke campaign_intro
+run_smoke campaign_toast
+run_smoke campaign_trade
+run_smoke campaign_balance
+run_smoke save_slots
+run_smoke main_menu_slots
 
-echo "M0_SMOKE status=ok smokes=13 log=$LOG_DIR"
+echo "M0_SMOKE status=ok smokes=14 log=$LOG_DIR"
