@@ -9,7 +9,7 @@ tags: [editor, roadmap, phase-7]
 # 99 — Blueprint Editor Roadmap
 
 > [!summary]
-> The blueprint editor is now a working authoring tool: fly camera, materials and props, shaped brushes, doors, selection copy/paste, line/box/mirror, grid/ruler, help overlay, room/structure overlays, chunk-local remesh, undo/redo, and save/load. This note inventories what shipped, records the exact verification markers, and ranks the remaining work. It is not an ADR; it does not change D-026 or D-038.
+> The blueprint editor is now a working authoring tool: fly camera, materials and props, shaped brushes, doors, selection copy/paste, line/box/mirror, grid/ruler, help overlay, room/structure overlays, chunk-local remesh, undo/redo, metadata, save-to-library, thumbnails, and save/load. This note inventories what shipped, records the exact verification markers, and ranks the remaining work. It is not an ADR; it does not change D-026 or D-038.
 
 ## 1. Shipped inventory
 
@@ -18,16 +18,20 @@ tags: [editor, roadmap, phase-7]
 | Camera | 2 m/s fly speed (Shift 3×), captured-mouse look, Space/Ctrl height |
 | Materials | Timber, stone, roof, glass, door on 1–5; bed/stove/toilet/desk on 6–9 |
 | Brushes | `1×1×1`, `1×2×1 (door)`, `2×1×1`, plus line (128-cell cap) and box (32³ cap) on `X` |
-| Doors | Door brush creates a `DoorSpec`; `E` toggles open/closed with an atomic blocked check |
+| Doors | Door brush creates a `DoorSpec`; `E` toggles open/closed with an atomic blocked check; undo/redo restores the entity |
 | Selection | `V` box select, `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, 32³ cap, air-only paste |
 | Mirror | `M` mirrors X, `Shift+M` mirrors Z; mirrored cells join the same undo batch |
 | Grid | `G` toggles a 160×160 m drafting sheet, 1 m cells, 8 m majors, 42 ruler labels |
 | Help | `?` or `F12` opens the in-editor controls overlay |
 | Overlays | Room (`R`), structure (`H`), room cycling (`[` / `]`) |
-| History | Undo/redo 500 steps; shapes and selection are one batch each |
+| History | Undo/redo 500 steps; shapes and selection are one batch each; visible history panel lists the last eight entries |
+| Onboarding | First-run card with Start building / Open controls, dismissed once |
 | Remesh | Only the edited chunk plus a boundary neighbour; 75-chunk full rebuild on load/accept |
 | Surface | Triplanar procedural grain/mortar over per-material vertex colours |
-| Save/load | F5/F9, three slots, package metadata model (no editor form yet) |
+| Metadata | Package name/author/tags form binds to save; empty author+tags keeps the old byte-identical hash |
+| Save/load | F5/F9, three slots, metadata, save-to-library |
+| Library | `Add to library` copies each save into the content-addressed library; standalone read-only browser lists name/hash/size/footprint |
+| Thumbnails | 128×128 PNG per saved package under `user://blueprints/thumbnails/<hash>.png`; viewport capture in windowed runs, deterministic volume render headless |
 | Save cap (world) | Server write path rejects a serialized save above **256 MiB** with `save.too_large` before touching the primary, `.bak`, or `.tmp`; reads still accept up to 512 MiB. The Godot bridge reports the same code for its **64 MiB** read/write cap. |
 | Autosave cost (world) | Evidence-only ten-save probe: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89`. The ~20 ms median is a real frame hitch; async save is a later slice, and the probe asserts no threshold. |
 
@@ -45,49 +49,55 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` | Labelled palette chips |
 | `EDITOR_HELP status=ok checks=8 rows=18` | In-editor help |
 | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` | Door place/toggle |
-| `BLUEPRINT_EDITOR_A11Y status=ok checks=57` | Screen-reader contract |
+| `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` | Door entity across undo/redo |
+| `EDITOR_METADATA status=ok checks=21` | Metadata form and package round-trip |
+| `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` | Visible undo/redo stack |
+| `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` | First-run card |
+| `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
+| `BLUEPRINT_BROWSER status=ok checks=54 rows=2` | Standalone read-only library browser |
+| `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (in review #760) |
+| `BLUEPRINT_EDITOR_A11Y status=ok checks=69` | Screen-reader contract |
 | `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20` | Gamepad navigation |
 | `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1` | Placed-blueprint voxel panel |
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
+| `LAYOUT_SMOKE en=ok de=ok checks=24 status=ok` | Editor/UI layout in EN and DE |
+| `LOCALE_SMOKE en=ok de=ok keys=232 status=ok` | Editor and world strings present |
+| `M0_SMOKE status=ok smokes=15` | Full local M0 aggregate |
 | `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Autosave cost (evidence only; not a gate) |
 
 ## 3. Honest gaps
 
-None of these shipped in wave 63. The save cap and the autosave probe are world-save safety work, not editor features.
+The authoring loop is complete enough to build and share a package. The remaining gaps are visual depth, scale, and evidence.
 
 | # | Gap | Status |
 |---|---|---|
 | 1 | **Textures.** Surfaces use procedural grain/mortar, not an authored texture atlas. A real atlas needs mesher UVs, a palette, and a material pass. | Open |
-| 2 | **Door history.** Undo removes the door entity; redo restores the voxels but not the `DoorSpec`. The editor prunes stale doors rather than resurrecting them. | Open — redo restoration still open |
-| 3 | **Metadata UI.** The package model accepts name/author/tags, but the editor has no form and saving does not pass metadata through. | Open — metadata form still open |
-| 4 | **Library.** No thumbnail capture, no save-to-library dialog, no library browser inside the editor. | Open — thumbnail/library still open |
-| 5 | **History panel.** Undo/redo is keyboard-only; no visible stack or named actions. | Open — history panel still open |
-| 6 | **Palette labels and stats.** Palette labels shipped (#747); the stats readout is still open. | Partial — stats open |
-| 7 | **First-run guidance.** New authors get the help overlay but no short guided card. | Open — first-run card still open |
-| 8 | **M0 Save As.** In-game pause menu still saves to the session slot only. | Open |
-| 9 | **A11y coverage.** Grid/palette/readout are newer than the 57-check contract; they need their own assertions. | Open — editor a11y pass still open |
-| 10 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
+| 2 | **Stats readout.** The palette is labelled, but the live solid/quad/cost readout beside the chips is not the final focused panel. | Open |
+| 3 | **A11y coverage.** The contract is at 69 checks; grid, palette, stats, and history need their own explicit screen-reader assertions. | Open |
+| 4 | **Library in the editor.** Save-to-library and a standalone browser exist; there is no embedded browser or import-from-library flow inside the editor. | Partial |
+| 5 | **Playtest evidence.** The Q-101 probe records world sessions, not editor tool/material/history usage. | Open |
+| 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. | Open |
+| 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
+| 8 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
-## 4. 2026-12-06 status
+## 4. 2026-12-07 status
 
-Wave 63 merged two save-safety changes and no editor features. The server now fails closed on writes above **256 MiB** with `save.too_large` before any `.tmp` or backup rotation, while reads still accept 512 MiB; the Godot bridge reports the same code for its **64 MiB** cap. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` — evidence only, not a threshold pass. That ~20 ms median is a real frame hitch, so async save stays on the list, and the metadata form, thumbnail/save-to-library, undo history, door redo restoration, the first-run card, stats readout, and the editor a11y pass remain open; palette chips shipped in #747.
+Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADATA checks=21`), #755 a visible undo/redo panel (`EDITOR_HISTORY_PANEL checks=18`), #756 the first-run card (`EDITOR_ONBOARDING checks=22`), #758 save-to-library (`EDITOR_LIBRARY_SAVE checks=15`), and #759 the standalone library browser (`BLUEPRINT_BROWSER checks=54`). Earlier in the wave, #747 labelled the palette (`EDITOR_PALETTE checks=73`), #745 made doors survive undo/redo (`EDITOR_DOOR_REDO checks=11`), #753 skipped unchanged autosaves, #754/#757 brought every M0 contract into CI and grew the aggregate to fifteen smokes, and #751 added the manual test checklist in [[100 - Manual Test Checklist]]. Thumbnail capture is in review as #760 (`EDITOR_THUMBNAIL checks=11`). The full gate on `d8197f0` was exit 0 with **2,420 tests** (2,404 unit/integration + 16 doctests, 92 binaries). Still open: texture atlas, stats readout, editor a11y pass, editor usage metrics, async save, wider volumes, and the recorded playtest.
 
 ## 5. Prioritized next ten
 
-Every row below is still open at 2026-12-06; the save cap and hitch probe did not change editor scope.
-
 | Rank | Slice | Size | Facing | Depends on | State |
 |---|---|---|---|---|---|
-| 1 | Stats readout beside the labelled palette chips | S | Authoring | — | Open (palette shipped) |
-| 2 | Metadata form (name/author/tags) bound to save | S | Authoring | Metadata model | Open |
-| 3 | Save-to-library + thumbnail capture | M | Authoring | Metadata form | Open |
-| 4 | Library browser in the editor | M | Authoring | Save-to-library | Open |
-| 5 | Undo/redo history panel | M | Authoring | — | Open |
-| 6 | Door redo entity restoration | S | Authoring | Door model | Open |
-| 7 | Texture atlas pass | L | Visual | Mesher UVs, palette | Open |
-| 8 | First-run editor card | S | Player | — | Open |
-| 9 | M0 pause Save As | S | Player | Slot model | Open |
-| 10 | Editor a11y pass for grid/palette/stats | S | Accessibility | 1 | Open |
+| 1 | Live stats readout beside the palette chips | S | Authoring | Palette | Open |
+| 2 | Editor a11y pass for grid/palette/stats/history | S | Accessibility | Palette, history | Open |
+| 3 | Playtest probe: editor tool/material/history usage | S | Evidence | Q-101 probe | Open |
+| 4 | Async world save to remove the ~20 ms hitch | M | Performance | Dirty signature | Open |
+| 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Open |
+| 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Open |
+| 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
+| 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Open |
+| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | In review (#760) |
+| 10 | Recorded 30–45 minute human playtest | S | Evidence | Build, checklist | Blocked on a human session |
 
 ## 6. Non-goals for editor v1
 
@@ -96,7 +106,8 @@ No scripting in the editor, no multiplayer co-authoring, no terrain editing, no 
 ## 7. Related
 
 - [[98 - Blueprint Editor Guide]] — controls, materials, limits, troubleshooting.
-- [[94 - Vertical Slice M0]] §30–§35 — remesh, doors, surface, help.
+- [[100 - Manual Test Checklist]] — routes, bug template, and severity guide.
+- [[94 - Vertical Slice M0]] §30–§37 — remesh, doors, surface, help, metadata, saves.
 - [[79 - Voxel Edit Sync]] — placed-blueprint edit model and bridge calls.
 - [[87 - Save Schema Freeze]] — save read/write limits and the autosave probe.
 - D-026 in [[10 - Decisions]] — authoring direction.
