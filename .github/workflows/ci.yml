@@ -369,10 +369,11 @@ jobs:
           path: ${{ runner.temp }}/network-smoke.log
           if-no-files-found: warn
 
-  # M0 first-settlement slice (docs/94). Split from godot-smoke so the menu,
-  # campaign panel, resume, world-scene, playtest-capture, autosave, and
-  # save-slot contracts have their own budget and log; setup matches the other
-  # Godot jobs. The aggregate scripts/smoke_m0.sh runs the full list locally.
+  # M0 first-settlement slice (docs/94 §9). Split from godot-smoke so the M0
+  # contracts have their own budget and log; setup matches the other Godot
+  # jobs. This job runs all fourteen contracts as individual steps so CI and
+  # the local aggregate scripts/smoke_m0.sh cannot drift: every smoke in that
+  # script has a step here (Q-133). A new M0 smoke still needs both edits.
   godot-m0-smokes:
     name: Godot M0 smokes
     runs-on: ubuntu-latest
@@ -436,6 +437,18 @@ jobs:
         run: |
           set -o pipefail
           bash ./scripts/smoke_world_scene.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Pause menu smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_pause_menu.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Controls help smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_controls_help.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
       - name: Playtest capture smoke
         shell: bash
         timeout-minutes: 20
@@ -448,6 +461,30 @@ jobs:
         run: |
           set -o pipefail
           bash ./scripts/smoke_autosave_ui.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Campaign intro smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_campaign_intro.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Campaign toast smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_campaign_toast.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Campaign trade smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_campaign_trade.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Campaign balance smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_campaign_balance.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
       - name: Save slots smoke
         shell: bash
         timeout-minutes: 20
