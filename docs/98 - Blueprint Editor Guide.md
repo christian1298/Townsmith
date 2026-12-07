@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-06
+updated: 2026-12-07
 tags: [editor, player-guide]
 ---
 
@@ -176,3 +176,7 @@ Press `?` (Shift+/) or `F12` to open the controls overlay; `Esc` closes it. It g
 The crosshair readout below the reticle shows the aimed cell as `x, y, z` (0-based, matching the status line) plus the cell base height in metres. It refreshes at 10 Hz.
 
 `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` is the headless contract (`scripts/smoke_editor_grid.sh`).
+
+## 13. Palette chips (2026-12-07)
+
+The five materials and four props are shown as labeled chips with their number key, localized name, and a one-line description tooltip. The active chip is highlighted; selection order, keyboard shortcuts, and focus behavior are unchanged. `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` covers labels, tooltips, highlight tracking, EN/DE, a11y bounds, and that palette use never adds undo history. `scripts/smoke_editor_palette.sh` runs it headless.

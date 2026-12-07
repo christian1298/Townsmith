@@ -18,6 +18,7 @@ extends Node3D
 ##   godot --headless --path godot res://editor.tscn -- --editor-help-smoke
 ##   godot --headless --path godot res://editor.tscn -- --selection-smoke
 ##   godot --headless --path godot res://editor.tscn -- --grid-smoke
+##   godot --headless --path godot res://editor.tscn -- --palette-smoke
 ##
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
@@ -127,6 +128,21 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## block cannot flood an assistive-technology announcement.
 const MAX_A11Y_DESCRIPTION := 200
 
+## Palette chips (docs/98 §13). Every one of the nine entries gets a visible
+## chip with its key number and localized name; the one-line description is
+## the tooltip and the screen-reader description. Chips are plain labels: they
+## never take focus, never bind a key, and never change `_active_material` —
+## they only mirror what the number keys and Up/Down already select.
+const PALETTE_CHIP_SIZE := Vector2(78.0, 22.0)
+const PALETTE_CHIP_SEPARATION := Vector2(6.0, 4.0)
+const PALETTE_CHIP_FONT_SIZE := 13
+const PALETTE_CHIP_A11Y_BOUND := 160
+const PALETTE_CHIP_ACTIVE_COLOR := Color(1.0, 0.88, 0.42)
+const PALETTE_CHIP_IDLE_COLOR := Color(0.80, 0.84, 0.88)
+const PALETTE_CHIP_ACTIVE_BG := Color(0.20, 0.24, 0.30, 0.95)
+const PALETTE_CHIP_IDLE_BG := Color(0.10, 0.12, 0.15, 0.72)
+const PALETTE_CHIP_ACTIVE_BORDER := 3
+
 ## Deterministic gamepad navigation. Up/Down move the active palette material
 ## in id order (the same selection the number keys and the palette print),
 ## Left/Right walk a linear focus ring across the palette, stats, blueprint
@@ -193,6 +209,10 @@ var _dirty_chunks: Dictionary = {}
 var _chunk_rebuilds := 0
 var _camera
 var _palette_label: Label
+var _palette_chips_flow: HFlowContainer
+var _palette_chips: Array[Label] = []
+var _palette_chip_keys: Array[String] = []
+var _palette_chip_numbers: Array[int] = []
 var _stats_label: Label
 var _status_label: Label
 var _language_label: Label
@@ -338,6 +358,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_help_smoke")
+		return
+
+	if _is_palette_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_palette_smoke")
 		return
 
 	if _is_grid_smoke():
@@ -2264,7 +2290,24 @@ func _build_ui() -> void:
 	_palette_label.offset_left = 16.0
 	_palette_label.offset_top = 16.0
 	_palette_label.offset_right = 280.0
-	_palette_label.offset_bottom = 160.0
+	_palette_label.offset_bottom = 82.0
+	_palette_label.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
+
+	# The chip flow fills the rest of the palette's top-left footprint; the
+	# nine chips wrap three per row inside the same 264 px column.
+	_palette_chips_flow = HFlowContainer.new()
+	_palette_chips_flow.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_palette_chips_flow.offset_left = 16.0
+	_palette_chips_flow.offset_top = 86.0
+	_palette_chips_flow.offset_right = 280.0
+	_palette_chips_flow.offset_bottom = 166.0
+	_palette_chips_flow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_palette_chips_flow.add_theme_constant_override(
+		"h_separation", int(PALETTE_CHIP_SEPARATION.x))
+	_palette_chips_flow.add_theme_constant_override(
+		"v_separation", int(PALETTE_CHIP_SEPARATION.y))
+	ui.add_child(_palette_chips_flow)
+	_build_palette_chips()
 
 	_stats_label = _add_label(ui, Control.PRESET_TOP_RIGHT)
 	_stats_label.offset_left = -380.0
@@ -2414,11 +2457,6 @@ func _update_palette_label() -> void:
 	if _palette_label == null:
 		return
 	var lines := PackedStringArray([_i18n.t("base.editor.palette.materials")])
-	for entry in MATERIALS:
-		var id := int(entry["id"])
-		var marker := ">" if id == _active_material and _active_prop < 0 else " "
-		lines.append(_i18n.t("base.editor.palette.material_row", [
-			marker, id, _material_name(id)]))
 	var structure: Dictionary = _core.editor_structure_state()
 	if bool(structure.get("ok", false)):
 		var limit := int(structure.get("effective_max_stories", 0))
@@ -2433,13 +2471,131 @@ func _update_palette_label() -> void:
 				str(structure.get("error", ""))])
 		lines.append(structure_line)
 	lines.append(_i18n.t("base.editor.palette.props"))
-	for index in PROPS.size():
-		var entry: Dictionary = PROPS[index]
-		var kind := int(entry["kind"])
-		var marker := ">" if kind == _active_prop else " "
-		lines.append(_i18n.t("base.editor.palette.prop_row", [
-			marker, 6 + index, _prop_name(kind)]))
 	_palette_label.text = "\n".join(lines)
+	_refresh_palette_chips()
+
+## One chip per palette entry, in the same 1-5 / 6-9 order the number keys and
+## Up/Down already use. Built once; `_refresh_palette_chips` keeps them current.
+func _build_palette_chips() -> void:
+	if _palette_chips_flow == null or not _palette_chips.is_empty():
+		return
+	for entry in MATERIALS:
+		_add_palette_chip("material:%d" % int(entry["id"]), int(entry["id"]))
+	for index in PROPS.size():
+		var kind := int(PROPS[index]["kind"])
+		_add_palette_chip("prop:%d" % kind, 6 + index)
+
+func _add_palette_chip(key: String, number: int) -> void:
+	var chip := Label.new()
+	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip.custom_minimum_size = PALETTE_CHIP_SIZE
+	chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	chip.add_theme_font_size_override("font_size", PALETTE_CHIP_FONT_SIZE)
+	_palette_chips_flow.add_child(chip)
+	_palette_chips.append(chip)
+	_palette_chip_keys.append(key)
+	_palette_chip_numbers.append(number)
+
+## Rebuild every chip's text, tooltip, screen-reader text, and highlight. Runs
+## on material/prop selection, locale switches, and structure changes; never
+## touches `_active_material`, `_active_prop`, `_history`, or `_redo`.
+func _refresh_palette_chips() -> void:
+	for index in _palette_chips.size():
+		var chip: Label = _palette_chips[index]
+		var key: String = _palette_chip_keys[index]
+		var text: String = _i18n.t("base.editor.palette.chip", [
+			_palette_chip_numbers[index], _palette_entry_name(key)])
+		var description := _palette_entry_description(key)
+		chip.text = text
+		chip.tooltip_text = description
+		chip.accessibility_name = _bounded_to(text, PALETTE_CHIP_A11Y_BOUND)
+		chip.accessibility_description = _bounded_to(
+			description, maxi(1, PALETTE_CHIP_A11Y_BOUND - text.length()))
+		_apply_palette_chip_style(chip, _palette_key_is_active(key))
+
+func _apply_palette_chip_style(chip: Label, active: bool) -> void:
+	var box := StyleBoxFlat.new()
+	box.bg_color = PALETTE_CHIP_ACTIVE_BG if active else PALETTE_CHIP_IDLE_BG
+	box.set_corner_radius_all(4)
+	box.set_content_margin_all(1.0)
+	box.content_margin_left = 6.0
+	box.content_margin_right = 6.0
+	if active:
+		box.border_width_left = PALETTE_CHIP_ACTIVE_BORDER
+		box.border_color = PALETTE_CHIP_ACTIVE_COLOR
+	chip.add_theme_stylebox_override("normal", box)
+	chip.add_theme_color_override("font_color",
+		PALETTE_CHIP_ACTIVE_COLOR if active else PALETTE_CHIP_IDLE_COLOR)
+
+func _palette_entry_name(key: String) -> String:
+	if key.begins_with("material:"):
+		return _material_name(int(key.trim_prefix("material:")))
+	return _prop_name(int(key.trim_prefix("prop:")))
+
+## Localized one-line chip tooltip; empty when a future entry has no key yet.
+func _palette_entry_description(key: String) -> String:
+	if key.begins_with("material:"):
+		var id := int(key.trim_prefix("material:"))
+		for entry in MATERIALS:
+			if int(entry["id"]) == id:
+				return _translated("base.editor.material.%s.desc" % str(entry["name"]))
+		return ""
+	var kind := int(key.trim_prefix("prop:"))
+	for entry in PROPS:
+		if int(entry["kind"]) == kind:
+			return _translated("base.editor.prop.%s.desc" % str(entry["name"]))
+	return ""
+
+func _translated(key: String) -> String:
+	return _i18n.t(key) if _i18n.has_key(key) else ""
+
+func _palette_key_is_active(key: String) -> bool:
+	if key.begins_with("material:"):
+		return _active_prop < 0 and int(key.trim_prefix("material:")) == _active_material
+	return _active_prop == int(key.trim_prefix("prop:"))
+
+## True when the chip's applied style marks it as the selection. Reads the
+## style back rather than a cached flag, so `--palette-smoke` proves the
+## highlight itself follows the active material/prop.
+func _palette_chip_is_active(index: int) -> bool:
+	if index < 0 or index >= _palette_chips.size():
+		return false
+	var chip: Label = _palette_chips[index]
+	var box := chip.get_theme_stylebox("normal")
+	if not box is StyleBoxFlat:
+		return false
+	var flat := box as StyleBoxFlat
+	return flat.border_width_left == PALETTE_CHIP_ACTIVE_BORDER \
+		and flat.bg_color.is_equal_approx(PALETTE_CHIP_ACTIVE_BG) \
+		and chip.get_theme_color("font_color").is_equal_approx(PALETTE_CHIP_ACTIVE_COLOR)
+
+## Numbers of the chips currently drawn as active, in palette order.
+func _active_palette_numbers() -> Array:
+	var numbers: Array = []
+	for index in _palette_chips.size():
+		if _palette_chip_is_active(index):
+			numbers.append(int(_palette_chip_numbers[index]))
+	return numbers
+
+## Read-only palette chip snapshot for `--palette-smoke`.
+func palette_chip_snapshot() -> Array:
+	var rows: Array = []
+	for index in _palette_chips.size():
+		var chip: Label = _palette_chips[index]
+		rows.append({
+			"key": _palette_chip_keys[index],
+			"number": _palette_chip_numbers[index],
+			"text": chip.text,
+			"tooltip": chip.tooltip_text,
+			"name": chip.accessibility_name,
+			"description": chip.accessibility_description,
+			"active": _palette_chip_is_active(index),
+			"focus_mode": chip.focus_mode,
+			"visible": chip.visible,
+			"size": chip.size,
+		})
+	return rows
 
 func _refresh_stats_label(build_ms: float = -1.0) -> void:
 	if _stats_label == null:
@@ -2636,10 +2792,15 @@ func _field_description(value: String, hint: String) -> String:
 	return _bounded("%s · %s" % [trimmed, hint])
 
 func _bounded(text: String) -> String:
+	return _bounded_to(text, MAX_A11Y_DESCRIPTION)
+
+func _bounded_to(text: String, limit: int) -> String:
 	var trimmed := text.strip_edges()
-	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
+	if limit <= 0:
+		return ""
+	if trimmed.length() <= limit:
 		return trimmed
-	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+	return trimmed.left(limit - 1).strip_edges() + "…"
 
 ## True when no snapshot name or description leaked a localization placeholder
 ## (`!key!`) or a raw dotted key.
@@ -4191,6 +4352,108 @@ func _run_grid_smoke() -> void:
 
 func _is_grid_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--grid-smoke")
+
+## Palette chip contract (docs/98 §13).
+##
+## Builds the real UI headlessly and asserts the nine chips carry their key
+## number and localized name, a one-line tooltip, a non-empty screen-reader
+## name and description bounded to 160 characters, no new focus stops, and a
+## highlight that follows keys 1-5 and 6-9 without touching undo history.
+## Prints `EDITOR_PALETTE status=ok checks=N chips=9 active=1`.
+func _run_palette_smoke() -> void:
+	await get_tree().process_frame
+	var checks := 0
+	var status := "ok"
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	var rows := palette_chip_snapshot()
+
+	checks += 1
+	if rows.size() != 9:
+		status = "chip_count"
+
+	for index in rows.size():
+		var row: Dictionary = rows[index]
+		var number := int(row["number"])
+		checks += 1
+		if status == "ok" and number != index + 1:
+			status = "number_%d" % index
+		checks += 1
+		var text := str(row["text"]).strip_edges()
+		if status == "ok" and (text.is_empty()
+				or not text.contains(_palette_entry_name(str(row["key"])))
+				or not text.contains(str(number))):
+			status = "label_%d" % number
+		checks += 1
+		if status == "ok" and str(row["tooltip"]).strip_edges().is_empty():
+			status = "tooltip_%d" % number
+		checks += 1
+		if status == "ok" and (str(row["name"]).strip_edges().is_empty()
+				or str(row["description"]).strip_edges().is_empty()):
+			status = "a11y_empty_%d" % number
+		checks += 1
+		if status == "ok" and (
+				str(row["name"]).length() + str(row["description"]).length()
+				> PALETTE_CHIP_A11Y_BOUND):
+			status = "a11y_bound_%d" % number
+		checks += 1
+		if status == "ok" and int(row["focus_mode"]) != Control.FOCUS_NONE:
+			status = "focus_stop_%d" % number
+
+	# The highlight follows the same selection the number keys and Up/Down
+	# already drive; a prop clears the material highlight without replacing
+	# `_active_material`.
+	for id in [1, 2, 3, 4, 5]:
+		_select_material(id)
+		checks += 1
+		if status == "ok" and _active_palette_numbers() != [id]:
+			status = "active_material_%d" % id
+	var material_after := _active_material
+	for index in PROPS.size():
+		_select_prop(int(PROPS[index]["kind"]))
+		checks += 1
+		if status == "ok" and _active_palette_numbers() != [6 + index]:
+			status = "active_prop_%d" % index
+		checks += 1
+		if status == "ok" and _active_material != material_after:
+			status = "prop_material_%d" % index
+
+	_select_material(1)
+	checks += 1
+	if status == "ok" and _active_palette_numbers() != [1]:
+		status = "active_restore"
+	checks += 1
+	if status == "ok" and (_history.size() != history_before or _redo.size() != redo_before):
+		status = "history_changed"
+
+	# Names and tooltips follow EN/DE through `_apply_locale`; the highlight
+	# survives the switch.
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	await get_tree().process_frame
+	var de_rows := palette_chip_snapshot()
+	checks += 1
+	if status == "ok" and str(de_rows[0]["text"]) == str(rows[0]["text"]):
+		status = "de_text"
+	checks += 1
+	if status == "ok" and (str(de_rows[0]["tooltip"]).strip_edges().is_empty()
+			or str(de_rows[0]["tooltip"]).contains("!base.")):
+		status = "de_tooltip"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	await get_tree().process_frame
+	checks += 1
+	if status == "ok" and _active_palette_numbers() != [1]:
+		status = "active_locale"
+
+	var active := _active_palette_numbers()
+	var active_number := int(active[0]) if active.size() == 1 else -1
+	print("EDITOR_PALETTE status=%s checks=%d chips=%d active=%d" % [
+		status, checks, _palette_chips.size(), active_number])
+	get_tree().quit(0 if status == "ok" else 1)
+
+func _is_palette_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--palette-smoke")
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")

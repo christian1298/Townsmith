@@ -124,6 +124,7 @@ const TABLES := {
 		"base.editor.palette.structure_invalid": " — {0}",
 		"base.editor.palette.props": "Props  (keys 6-9)",
 		"base.editor.palette.prop_row": "{0} {1}  {2}",
+		"base.editor.palette.chip": "{0}  {1}",
 		"base.editor.material.timber": "timber",
 		"base.editor.material.stone": "stone",
 		"base.editor.material.roof": "roof",
@@ -133,6 +134,16 @@ const TABLES := {
 		"base.editor.prop.stove": "stove",
 		"base.editor.prop.toilet": "toilet",
 		"base.editor.prop.desk": "desk",
+		# One-line palette chip tooltips (docs/98 §13).
+		"base.editor.material.timber.desc": "Structural timber for walls and frames",
+		"base.editor.material.stone.desc": "Load-bearing masonry for solid walls",
+		"base.editor.material.roof.desc": "Roof covering that sheds rain",
+		"base.editor.material.glass.desc": "Glazing that brings daylight inside",
+		"base.editor.material.door.desc": "A doorway you can open and close",
+		"base.editor.prop.bed.desc": "A bed; a bedroom needs one",
+		"base.editor.prop.stove.desc": "A stove for cooking in the kitchen",
+		"base.editor.prop.toilet.desc": "A toilet for the bathroom",
+		"base.editor.prop.desk.desc": "A desk for an office job",
 
 		# Stats overlay.
 		"base.editor.stats.solid_quads": "solid={0}  quads={1}  mesh={2} ms",
@@ -334,6 +345,7 @@ const TABLES := {
 		"base.editor.palette.structure_invalid": " — {0}",
 		"base.editor.palette.props": "Objekte  (Tasten 6–9)",
 		"base.editor.palette.prop_row": "{0} {1}  {2}",
+		"base.editor.palette.chip": "{0}  {1}",
 		"base.editor.material.timber": "Holz",
 		"base.editor.material.stone": "Stein",
 		"base.editor.material.roof": "Dach",
@@ -343,6 +355,16 @@ const TABLES := {
 		"base.editor.prop.stove": "Herd",
 		"base.editor.prop.toilet": "Toilette",
 		"base.editor.prop.desk": "Schreibtisch",
+		# Einzeilige Palette-Tooltips (docs/98 §13).
+		"base.editor.material.timber.desc": "Bauholz für Wände und Rahmen",
+		"base.editor.material.stone.desc": "Tragendes Mauerwerk für massive Wände",
+		"base.editor.material.roof.desc": "Dachdeckung, die Regen abweist",
+		"base.editor.material.glass.desc": "Verglasung, die Tageslicht hereinlässt",
+		"base.editor.material.door.desc": "Eine Türöffnung zum Öffnen und Schließen",
+		"base.editor.prop.bed.desc": "Ein Bett; ein Schlafzimmer braucht eines",
+		"base.editor.prop.stove.desc": "Ein Herd zum Kochen in der Küche",
+		"base.editor.prop.toilet.desc": "Eine Toilette für das Badezimmer",
+		"base.editor.prop.desk.desc": "Ein Schreibtisch für einen Büroarbeitsplatz",
 
 		# Statistik-Overlay.
 		"base.editor.stats.solid_quads": "Voxel={0}  Quads={1}  Mesh={2} ms",
