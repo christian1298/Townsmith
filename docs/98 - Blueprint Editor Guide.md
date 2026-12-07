@@ -205,3 +205,20 @@ The first time the editor opens, a card lists the six core controls (move, palet
 ## 18. Thumbnails (2026-12-07)
 
 Every successful `.tsbp` save writes a 128×128 PNG preview to `user://blueprints/thumbnails/<hash>.png`. Windowed runs capture the editor viewport; headless runs use a deterministic top-down render of the volume with the palette colours, so the thumbnail still matches the saved shape. Re-saving identical content overwrites the same file through a `.tmp` rename, and a thumbnail failure only warns: the package save stays successful. `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` covers the generated preview, PNG signature, overwrite path, and a bad root; `scripts/smoke_editor_thumbnail.sh` runs it headless.
+
+## 19. Live stats (2026-12-07)
+
+The top-right readout tracks the volume as you author, without a remesh:
+
+```text
+solid=257  quads=14  rooms=0
+footprint=2.56 m²  cost=102.4
+chunks=3/75  mesh=0.8 ms
+```
+
+- **solid** counted voxels; **quads** the summed faces across allocated chunk meshes (updated after a chunk rebuild); **rooms** from the same room detector the overlay uses.
+- **footprint** is the ground area covered by at least one solid voxel (distinct X/Z columns × 0.01 m²), so a wall and a floor tile of equal plan area agree.
+- **cost** is the priced material total; **chunks** allocated out of capacity; **mesh** the last chunk/volume mesh time.
+- The readout refreshes after edits, undo/redo, load, and room detection. It is read-only, never allocates history, and its screen-reader description is bounded to 160 characters.
+
+`EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` covers initial values, a placement changing solids and footprint, undo restoring the prior numbers, redo reapplying, the total quad count after a remesh, a load refresh, EN/DE labels, and a11y bounds. `scripts/smoke_editor_stats.sh` runs it headless.

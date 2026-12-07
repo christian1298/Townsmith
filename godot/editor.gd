@@ -216,6 +216,10 @@ var _volume_bounds := VOLUME_BOUNDS_M
 var _voxel_size_m := VOXEL_SIZE_M
 var _volume_root: Node3D
 var _chunk_meshes: Dictionary = {}
+## Quads per allocated chunk, tracked so the stats readout can show a live
+## total across chunk-local rebuilds without remeshing the whole volume.
+var _chunk_quads: Dictionary = {}
+var _mesh_quads_total := 0
 var _dirty_chunks: Dictionary = {}
 var _chunk_rebuilds := 0
 var _camera
@@ -402,6 +406,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_palette_smoke")
+		return
+
+	if _is_stats_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_stats_smoke")
 		return
 
 	if _is_metadata_smoke():
@@ -2079,6 +2090,8 @@ func _rebuild_volume_mesh() -> void:
 	if _volume_root == null:
 		return
 	var started_usec := Time.get_ticks_usec()
+	_chunk_quads.clear()
+	_mesh_quads_total = 0
 	for x in VOLUME_CHUNKS.x:
 		for y in VOLUME_CHUNKS.y:
 			for z in VOLUME_CHUNKS.z:
@@ -2127,11 +2140,19 @@ func _assign_chunk_mesh(chunk: Vector3i) -> void:
 	_chunk_rebuilds += 1
 	var mesh: ArrayMesh = _core.build_editor_chunk_mesh(chunk.x, chunk.y, chunk.z)
 	var node: MeshInstance3D = _chunk_meshes.get(chunk)
+	var previous_quads := int(_chunk_quads.get(chunk, 0))
 	if mesh.get_surface_count() == 0:
+		_mesh_quads_total -= previous_quads
+		_chunk_quads[chunk] = 0
 		if node != null:
 			node.mesh = null
 			node.visible = false
 		return
+	var quads := 0
+	for index in mesh.get_surface_count():
+		quads += mesh.surface_get_array_len(index) / 4
+	_mesh_quads_total += quads - previous_quads
+	_chunk_quads[chunk] = quads
 	if node == null:
 		node = MeshInstance3D.new()
 		node.name = "Chunk_%d_%d_%d" % [chunk.x, chunk.y, chunk.z]
@@ -3020,7 +3041,12 @@ func _refresh_stats_label(build_ms: float = -1.0) -> void:
 	if _stats_label == null:
 		return
 	var stats: Dictionary = _core.editor_volume_stats()
-	var text := _format_stats(stats)
+	var room_count := 0
+	var room_stats: Dictionary = _core.editor_room_stats()
+	if bool(room_stats.get("ok", false)):
+		room_count = (room_stats.get("rooms", []) as Array).size()
+		_room_stats_cache = room_stats
+	var text := _format_stats(stats, room_count, _mesh_quads_total)
 	if build_ms >= 0.0:
 		text += "\n" + _i18n.t("base.editor.stats.build", [
 			_num(build_ms), int(stats.get("mesh_builds", 0))])
@@ -3029,16 +3055,25 @@ func _refresh_stats_label(build_ms: float = -1.0) -> void:
 	_stats_label.text = text
 	_update_palette_label()
 
-func _format_stats(stats: Dictionary) -> String:
-	return _i18n.t("base.editor.stats.solid_quads", [
+func _format_stats(stats: Dictionary, rooms: int = -1, quads: int = -1) -> String:
+	var room_count := rooms
+	if room_count < 0:
+		room_count = (stats.get("rooms", []) as Array).size()
+	var quad_count := quads
+	if quad_count < 0:
+		quad_count = int(stats.get("last_mesh_quads", 0))
+	return _i18n.t("base.editor.stats.solid_quads_rooms", [
 		int(stats.get("solid_voxels", 0)),
-		int(stats.get("last_mesh_quads", 0)),
-		_num(float(stats.get("mesh_ms", 0.0))),
-	]) + "\n" + _i18n.t("base.editor.stats.chunks_volume", [
+		quad_count,
+		room_count,
+	]) + "\n" + _i18n.t("base.editor.stats.footprint_cost", [
+		_num2(float(stats.get("footprint_m2", 0.0))),
+		_num(float(stats.get("material_cost", 0.0))),
+	]) + "\n" + _i18n.t("base.editor.stats.chunks_mesh", [
 		int(stats.get("allocated_chunks", 0)),
-		_num(_volume_bounds.x), _num(_volume_bounds.y), _num(_volume_bounds.z),
-	]) + "\n" + _i18n.t("base.editor.stats.cost", [
-		_num(float(stats.get("material_cost", 0.0)))])
+		int(stats.get("chunk_capacity", 0)),
+		_num(float(stats.get("mesh_ms", 0.0))),
+	])
 
 func _set_status(text: String) -> void:
 	_set_status_with_flag(text, false)
@@ -3062,6 +3097,10 @@ func _status_error(key: String, params = []) -> void:
 
 func _num(value: float) -> String:
 	var text := "%.1f" % value
+	return text.replace(".", ",") if _i18n.locale() == "de" else text
+
+func _num2(value: float) -> String:
+	var text := "%.2f" % value
 	return text.replace(".", ",") if _i18n.locale() == "de" else text
 
 # --- Screen-reader semantics ----------------------------------------------
@@ -3169,7 +3208,8 @@ func _refresh_accessibility() -> void:
 		_palette_label.accessibility_live = A11Y_LIVE_POLITE
 	if _stats_label != null:
 		_stats_label.accessibility_name = "Volume stats"
-		_stats_label.accessibility_description = _bounded(_stats_label.text)
+		_stats_label.accessibility_description = _bounded_to(
+			_stats_label.text, PALETTE_CHIP_A11Y_BOUND)
 	if _status_label != null:
 		_status_label.accessibility_name = "Editor status"
 		_status_label.accessibility_description = _bounded(_status_label.text)
@@ -5504,6 +5544,143 @@ func _thumbnail_png_count(directory: String) -> int:
 
 func _is_palette_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--palette-smoke")
+
+func _is_stats_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--stats-smoke")
+
+## Live stats contract: the readout reflects the real volume, changes with an
+## edit, returns to the old numbers on undo, reapplies on redo, refreshes after
+## load, translates all three lines, and never allocates history.
+func _run_stats_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var initial: Dictionary = _core.editor_volume_stats()
+	var history_before := _history.size()
+	var cell := Vector3i(3, 1, 3)
+
+	checks += 1
+	if _stats_label == null or _stats_label.text.strip_edges().is_empty():
+		status = "missing"
+	for token in ["solid=", "quads=", "rooms=", "footprint=", "cost=", "chunks=", "mesh="]:
+		checks += 1
+		if status == "ok" and not _stats_label.text.contains(token):
+			status = "label_%s" % token
+
+	checks += 1
+	if status == "ok" and not _set_voxel_with_history(cell, 1):
+		status = "place"
+	_refresh_stats_label()
+	var placed: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and int(placed.get("solid_voxels", 0)) != int(
+			initial.get("solid_voxels", -1)) + 1:
+		status = "place_solid"
+	checks += 1
+	if status == "ok" and float(placed.get("footprint_m2", 0.0)) <= float(
+			initial.get("footprint_m2", 0.0)):
+		status = "place_footprint"
+	checks += 1
+	if status == "ok" and _history.size() != history_before + 1:
+		status = "history_place"
+
+	_undo_last()
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != int(
+			initial.get("solid_voxels", -2)):
+		status = "undo_solid"
+	checks += 1
+	if status == "ok" and _history.size() != history_before:
+		status = "history_undo"
+
+	_redo_last()
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != int(
+			placed.get("solid_voxels", -2)):
+		status = "redo_solid"
+	checks += 1
+	if status == "ok" and _history.size() != history_before + 1:
+		status = "history_redo"
+
+	_flush_dirty_chunks()
+	checks += 1
+	if status == "ok" and _mesh_quads_total <= 0:
+		status = "quads"
+	checks += 1
+	if status == "ok" and not _stats_label.text.contains(str(_mesh_quads_total)):
+		status = "label_quads"
+
+	var path := "user://stats_smoke.tsbp"
+	var global_path := ProjectSettings.globalize_path(path)
+	if FileAccess.file_exists(global_path):
+		DirAccess.remove_absolute(global_path)
+	var saved: Dictionary = _core.editor_save_blueprint(
+		global_path, "local:stats_smoke", "Stats Smoke")
+	checks += 1
+	if status == "ok" and not bool(saved.get("ok", false)):
+		status = "save"
+
+	# Remove the cell, then load the saved package; the readout must refresh
+	# from the load without the smoke calling `_refresh_stats_label` itself.
+	checks += 1
+	if status == "ok" and not _set_voxel_with_history(cell, 0):
+		status = "remove"
+	_flush_dirty_chunks()
+	checks += 1
+	if status == "ok" and not _load_blueprint(path):
+		status = "load"
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != int(
+			saved.get("solid_voxels", -2)):
+		status = "load_solid"
+	checks += 1
+	if status == "ok" and not _stats_label.text.contains(
+			str(int(saved.get("solid_voxels", -2)))):
+		status = "load_label"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and not (_stats_label.text.contains("Grundfläche")
+			and _stats_label.text.contains("Räume")):
+		status = "locale_de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and not (_stats_label.text.contains("footprint=")
+			and _stats_label.text.contains("rooms=")):
+		status = "locale_en"
+
+	var snapshot := accessibility_snapshot()
+	var entry: Dictionary = (snapshot.get("entries", {}) as Dictionary).get("stats", {})
+	checks += 1
+	if status == "ok" and (
+			str(entry.get("name", "")).strip_edges().is_empty()
+			or str(entry.get("description", "")).strip_edges().is_empty()):
+		status = "a11y_empty"
+	checks += 1
+	if status == "ok" and (
+			str(entry.get("name", "")).length()
+			+ str(entry.get("description", "")).length()) > PALETTE_CHIP_A11Y_BOUND:
+		status = "a11y_bound"
+
+	var final: Dictionary = _core.editor_volume_stats()
+	if status == "ok":
+		print("EDITOR_STATS status=ok checks=%d solids=%d quads=%d cost=%s" % [
+			checks,
+			int(final.get("solid_voxels", 0)),
+			_mesh_quads_total,
+			_num(float(final.get("material_cost", 0.0))),
+		])
+		get_tree().quit(0)
+	else:
+		push_error("Editor stats smoke failed: %s" % status)
+		print("EDITOR_STATS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 func _is_metadata_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--metadata-smoke")

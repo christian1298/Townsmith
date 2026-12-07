@@ -128,6 +128,45 @@ fn slice_material_cost(materials: &BTreeMap<String, u64>) -> f64 {
         .sum()
 }
 
+/// Ground area covered by at least one solid voxel, in square metres.
+///
+/// Counts distinct occupied columns on the X/Z plane, so a tall wall and a
+/// one-voxel floor tile of the same footprint report the same area. Only
+/// allocated chunks are visited; the result is exact for sealed and open
+/// volumes alike.
+fn solid_footprint_m2(volume: &VoxelVolume) -> f64 {
+    let config = volume.config();
+    let [voxels_x, _, voxels_z] = config.voxels();
+    let mut columns = vec![false; voxels_x.saturating_mul(voxels_z)];
+    let [chunks_x, chunks_y, chunks_z] = config.chunks();
+    let mut occupied = 0usize;
+    for chunk_y in 0..chunks_y {
+        for chunk_z in 0..chunks_z {
+            for chunk_x in 0..chunks_x {
+                let Some(chunk) = volume.chunk_at(ChunkPos::new(chunk_x, chunk_y, chunk_z)) else {
+                    continue;
+                };
+                if chunk.solid_count() == 0 {
+                    continue;
+                }
+                for (index, &material) in chunk.as_slice().iter().enumerate() {
+                    if material == AIR {
+                        continue;
+                    }
+                    let x = chunk_x as usize * CHUNK_SIZE + index % CHUNK_SIZE;
+                    let z = chunk_z as usize * CHUNK_SIZE + index / (CHUNK_SIZE * CHUNK_SIZE);
+                    let column = z * voxels_x + x;
+                    if column < columns.len() && !columns[column] {
+                        columns[column] = true;
+                        occupied += 1;
+                    }
+                }
+            }
+        }
+    }
+    occupied as f64 * f64::from(VOXEL_SIZE_M) * f64::from(VOXEL_SIZE_M)
+}
+
 fn editor_room_materials() -> RoomMaterials {
     RoomMaterials::new(
         EDITOR_WALL,
@@ -9154,11 +9193,13 @@ impl TownsmithCore {
     /// Current editor volume and mesh statistics.
     ///
     /// Returns `created` (`bool`), the configuration keys from
-    /// [`Self::editor_volume_size_voxels`], `solid_voxels`, `allocated_chunks`,
-    /// `chunk_capacity`, `mesh_dirty`, `mesh_builds`, `last_mesh_quads`,
-    /// `last_mesh_vertices`, `last_mesh_indices`, and `mesh_ms` (core meshing
-    /// plus packed-array conversion for the last build). Without a volume it
-    /// returns `{ "created": false, "error": "no_editor_volume" }`.
+    /// [`Self::editor_volume_size_voxels`], `solid_voxels`, `footprint_m2`,
+    /// `allocated_chunks`, `chunk_capacity`, `mesh_dirty`, `mesh_builds`,
+    /// `last_mesh_quads`, `last_mesh_vertices`, `last_mesh_indices`, and
+    /// `mesh_ms` (core meshing plus packed-array conversion for the last
+    /// build). `footprint_m2` is the ground area with at least one solid
+    /// voxel. Without a volume it returns
+    /// `{ "created": false, "error": "no_editor_volume" }`.
     ///
     /// **Main thread only.**
     #[func]
@@ -9178,6 +9219,7 @@ impl TownsmithCore {
         volume_config_to_dictionary(state.volume.config(), &mut result);
         let (materials, _) = count_materials(&state.volume);
         result.set("solid_voxels", state.volume.solid_count() as i64);
+        result.set("footprint_m2", solid_footprint_m2(&state.volume));
         result.set("material_cost", slice_material_cost(&materials));
         result.set("allocated_chunks", state.volume.chunks_allocated() as i64);
         result.set("chunk_capacity", MAX_CHUNKS as i64);
@@ -17267,6 +17309,32 @@ mod tests {
             editor_thumbnail_rgba_from_volume(&volume, 1).len(),
             8 * 8 * 4
         );
+    }
+
+    #[test]
+    fn solid_footprint_counts_distinct_columns() {
+        let config = VolumeConfig::new(1, 1, 1).expect("config");
+        let mut volume = VoxelVolume::new(config).expect("volume");
+        assert_eq!(solid_footprint_m2(&volume), 0.0);
+
+        for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 0, 1), (0, 7, 0)] {
+            volume
+                .set_voxel(VolumePos::new(x, y, z), EDITOR_WALL)
+                .expect("set");
+        }
+        let footprint = solid_footprint_m2(&volume);
+        assert!((footprint - 0.03).abs() < 1e-9);
+
+        // A 31 x 31 floor (fill_box max is exclusive) covers 961 columns.
+        volume
+            .fill_box(
+                VolumePos::new(0, 9, 0),
+                VolumePos::new(31, 10, 31),
+                EDITOR_FLOOR,
+            )
+            .expect("fill");
+        let full = solid_footprint_m2(&volume);
+        assert!((full - 9.61).abs() < 1e-6);
     }
 
     #[test]
