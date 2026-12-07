@@ -75,14 +75,14 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 2 | **Stats readout.** The palette is labelled, but the live solid/quad/cost readout beside the chips is not the final focused panel. | Open |
 | 3 | **A11y coverage.** The contract is at 69 checks; grid, palette, stats, and history need their own explicit screen-reader assertions. | Open |
 | 4 | **Library in the editor.** Save-to-library and a standalone browser exist; there is no embedded browser or import-from-library flow inside the editor. | Partial |
-| 5 | **Playtest evidence.** The Q-101 probe records world sessions, not editor tool/material/history usage. | Open |
+| 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. | Open |
 | 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
 | 8 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
 ## 4. 2026-12-07 status
 
-Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADATA checks=21`), #755 a visible undo/redo panel (`EDITOR_HISTORY_PANEL checks=18`), #756 the first-run card (`EDITOR_ONBOARDING checks=22`), #758 save-to-library (`EDITOR_LIBRARY_SAVE checks=15`), and #759 the standalone library browser (`BLUEPRINT_BROWSER checks=54`). Earlier in the wave, #747 labelled the palette (`EDITOR_PALETTE checks=73`), #745 made doors survive undo/redo (`EDITOR_DOOR_REDO checks=11`), #753 skipped unchanged autosaves, #754/#757 brought every M0 contract into CI and grew the aggregate to fifteen smokes, and #751 added the manual test checklist in [[100 - Manual Test Checklist]]. Thumbnail capture is in review as #760 (`EDITOR_THUMBNAIL checks=11`). The full gate on `d8197f0` was exit 0 with **2,420 tests** (2,404 unit/integration + 16 doctests, 92 binaries). Still open: texture atlas, stats readout, editor a11y pass, editor usage metrics, async save, wider volumes, and the recorded playtest.
+Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADATA checks=21`), #755 a visible undo/redo panel (`EDITOR_HISTORY_PANEL checks=18`), #756 the first-run card (`EDITOR_ONBOARDING checks=22`), #758 save-to-library (`EDITOR_LIBRARY_SAVE checks=15`), and #759 the standalone library browser (`BLUEPRINT_BROWSER checks=54`). Earlier in the wave, #747 labelled the palette (`EDITOR_PALETTE checks=73`), #745 made doors survive undo/redo (`EDITOR_DOOR_REDO checks=11`), #753 skipped unchanged autosaves, #754/#757 brought every M0 contract into CI and grew the aggregate to fifteen smokes, and #751 added the manual test checklist in [[100 - Manual Test Checklist]]. Thumbnail capture is in review as #760 (`EDITOR_THUMBNAIL checks=11`). The full gate on `d8197f0` was exit 0 with **2,420 tests** (2,404 unit/integration + 16 doctests, 92 binaries). Still open: texture atlas, async save, wider volumes, and the recorded playtest; stats, the editor a11y pass, and editor usage metrics shipped later in the wave.
 
 ## 5. Prioritized next ten
 
@@ -90,7 +90,7 @@ Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADAT
 |---|---|---|---|---|---|
 | 1 | Live stats readout beside the palette chips | S | Authoring | Palette | Open |
 | 2 | Editor a11y pass for grid/palette/stats/history | S | Accessibility | Palette, history | Open |
-| 3 | Playtest probe: editor tool/material/history usage | S | Evidence | Q-101 probe | Open |
+| 3 | Playtest probe: editor tool/material/history usage | S | Evidence | Q-101 probe | Shipped (#766): `EDITOR_METRICS checks=18`, opt-in `--editor-playtest` |
 | 4 | Async world save to remove the ~20 ms hitch | M | Performance | Dirty signature | Open |
 | 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Open |
 | 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Open |

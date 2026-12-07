@@ -29,6 +29,7 @@ const EditorCamera = preload("res://editor_camera.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
 const EditorHelpScene = preload("res://editor_help.tscn")
 const EditorOnboardingScene = preload("res://editor_onboarding.tscn")
+const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
 ## Procedural world-space detail for the voxel volume (docs/94 §31). One
 ## shader is shared by every chunk; each chunk gets its own material so a
@@ -317,6 +318,8 @@ var _help_restore_capture := false
 ## `user://editor_onboarding.cfg` has no `seen = true`; null until `_build_ui`.
 var _onboarding
 var _onboarding_restore_capture := false
+## Coarse authoring counters for manual playtests (`--editor-playtest`).
+var _metrics
 
 ## Build grid and dimension ruler (`G`). Hidden until the player asks for it;
 ## the geometry and ruler labels are built on first show.
@@ -329,6 +332,7 @@ var _readout_due_msec := 0
 
 func _ready() -> void:
 	_i18n = EditorI18n.new()
+	_metrics = EditorMetrics.new()
 	if _is_locale_smoke():
 		_run_locale_smoke()
 		return
@@ -416,6 +420,13 @@ func _ready() -> void:
 		call_deferred("_run_stats_smoke")
 		return
 
+	if _is_metrics_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_metrics_smoke")
+		return
+
 	if _is_metadata_smoke():
 		_build_ui()
 		_apply_locale(false)
@@ -470,6 +481,16 @@ func _ready() -> void:
 	if not onboarding_shown and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		_status("base.editor.status.capture_mouse")
+
+## A manual playtest run (`--editor-playtest`) writes its counters on exit.
+## Normal sessions and the headless smokes never create the file.
+func _exit_tree() -> void:
+	if _metrics == null:
+		return
+	if not OS.get_cmdline_user_args().has("--editor-playtest"):
+		return
+	if not _metrics.write(ProjectSettings.globalize_path("user://editor_metrics.json")):
+		push_warning("Could not write editor metrics")
 
 func _process(_delta: float) -> void:
 	# The pending shape preview follows the crosshair. It is visual only and
@@ -1628,6 +1649,8 @@ func _maybe_show_onboarding() -> bool:
 
 
 func _on_onboarding_dismissed() -> void:
+	if _metrics != null:
+		_metrics.record("onboarding_dismiss")
 	if _onboarding_restore_capture:
 		_onboarding_restore_capture = false
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -1796,6 +1819,8 @@ func _is_help_smoke() -> bool:
 func _open_help() -> void:
 	if _help == null or _help.is_open():
 		return
+	if _metrics != null:
+		_metrics.record("help")
 	_help_restore_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_help.open()
@@ -1975,6 +2000,8 @@ func _run_door_redo_smoke() -> bool:
 
 func _cycle_brush() -> void:
 	_active_brush = (_active_brush + 1) % SHAPE_COUNT
+	if _metrics != null:
+		_metrics.record("brush", _shape_name())
 	if not _is_shape_mode():
 		_clear_shape_state()
 	elif _shape_has_a:
@@ -2009,10 +2036,31 @@ func _apply_brush(cells: Array, material: int) -> bool:
 func _push_batch(batch: Array, doors: Array = []) -> void:
 	if batch.is_empty():
 		return
+	if _metrics != null:
+		for change in batch:
+			var old := int(change.get("old", 0))
+			var new := int(change.get("new", 0))
+			if old == 0 and new != 0:
+				_metrics.record("place")
+			elif old != 0 and new == 0:
+				_metrics.record("remove")
+			else:
+				_metrics.record("change")
+		for door in doors:
+			var before: Dictionary = door.get("before", {})
+			var after: Dictionary = door.get("after", {})
+			if before.is_empty() and not after.is_empty():
+				_metrics.record("door_place")
+			elif not before.is_empty() and after.is_empty():
+				_metrics.record("door_remove")
+			elif str(before.get("state", "")) != str(after.get("state", "")):
+				_metrics.record("door_%s" % str(after.get("state", "toggle")))
 	_history.append({"voxels": batch, "doors": doors})
 	_redo.clear()
 	if _history.size() > MAX_HISTORY:
 		_history.pop_front()
+	if _metrics != null:
+		_metrics.note_history(_history.size())
 	_refresh_history_panel()
 
 func _set_voxel_with_history(cell: Vector3i, material: int) -> bool:
@@ -2060,6 +2108,8 @@ func _undo_last() -> void:
 	_apply_door_deltas(entry.get("doors", []), "before")
 	_redo.append(entry)
 	_refresh_history_panel()
+	if _metrics != null:
+		_metrics.record("undo")
 	_on_edit_applied(_i18n.t("base.editor.status.undo"))
 
 func _redo_last() -> void:
@@ -2077,6 +2127,8 @@ func _redo_last() -> void:
 	_history.append(entry)
 	# Undo/redo conserve the total history size, so the cap still holds.
 	_refresh_history_panel()
+	if _metrics != null:
+		_metrics.record("redo")
 	_on_edit_applied(_i18n.t("base.editor.status.redo"))
 
 func _on_edit_applied(message: String) -> void:
@@ -2868,6 +2920,8 @@ func _flat_material(color: Color) -> StandardMaterial3D:
 func _select_material(id: int) -> void:
 	_active_material = id
 	_active_prop = -1
+	if _metrics != null:
+		_metrics.record("material", str(id))
 	_update_palette_label()
 	var material_name := _material_name(id)
 	print("Editor material: %d %s" % [id, material_name])
@@ -2875,6 +2929,8 @@ func _select_material(id: int) -> void:
 
 func _select_prop(kind: int) -> void:
 	_active_prop = kind
+	if _metrics != null:
+		_metrics.record("prop", str(kind))
 	_update_palette_label()
 	var name := _prop_name(kind)
 	print("Editor prop: %d %s" % [kind, name])
@@ -3415,6 +3471,8 @@ func _event_key(event: InputEventKey) -> int:
 
 func _toggle_grid() -> void:
 	_set_grid(not _grid_on)
+	if _metrics != null:
+		_metrics.record("grid", "on" if _grid_on else "off")
 
 
 func _set_grid(on: bool) -> void:
@@ -3519,6 +3577,8 @@ func _save_blueprint(path: String) -> bool:
 	if _library_enabled:
 		_save_to_library(saved_path, saved_hash, name)
 	_write_thumbnail(saved_hash)
+	if _metrics != null:
+		_metrics.record("save")
 	return true
 
 ## Copy one freshly saved package into the local library. The bridge validates
@@ -3546,6 +3606,8 @@ func _save_to_library(path: String, hash: String, name: String) -> void:
 		1 if bool(insert.get("inserted", false)) else 0,
 		int(insert.get("count", 0)),
 	])
+	if _metrics != null:
+		_metrics.record("library_insert" if bool(insert.get("inserted", false)) else "library_existing")
 
 func _library_failed(message: String) -> void:
 	_last_library_result = {"ok": false, "error": message}
@@ -3698,6 +3760,8 @@ func _load_blueprint(path: String) -> bool:
 		int(result.get("solid_voxels", 0)),
 		int(result.get("rooms", 0)),
 	])
+	if _metrics != null:
+		_metrics.record("load")
 	return true
 
 func _short_hash(hash: String) -> String:
@@ -5663,6 +5727,90 @@ func _is_palette_smoke() -> bool:
 
 func _is_stats_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--stats-smoke")
+
+func _is_metrics_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--metrics-smoke")
+
+## Editor usage metrics contract: the real authoring paths increment the
+## counters, the snapshot round-trips through JSON, and no free text or cell
+## coordinates are recorded.
+func _run_metrics_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var cell := Vector3i(4, 1, 4)
+	_library_enabled = false
+
+	_set_voxel_with_history(cell, 1)
+	_set_voxel_with_history(cell, 0)
+	_undo_last()
+	_redo_last()
+	_set_voxel_with_history(cell, 1)
+	_save_blueprint("user://metrics_smoke.tsbp")
+	_load_blueprint("user://metrics_smoke.tsbp")
+	_select_material(2)
+	_cycle_brush()
+	_toggle_grid()
+
+	var snap: Dictionary = _metrics.snapshot()
+	var actions: Dictionary = snap.get("actions", {})
+	for key in ["place", "remove", "undo", "redo", "save", "load", "material", "brush", "grid"]:
+		checks += 1
+		if status == "ok" and int(actions.get(key, 0)) < 1:
+			status = "action_" + str(key)
+	checks += 1
+	if status == "ok" and int(actions.get("place", 0)) != 2:
+		status = "place_count"
+	checks += 1
+	if status == "ok" and int(actions.get("remove", 0)) != 1:
+		status = "remove_count"
+	checks += 1
+	if status == "ok" and int(snap.get("history_max", 0)) < 1:
+		status = "history"
+	checks += 1
+	if status == "ok" and float(snap.get("duration_s", -1.0)) < 0.0:
+		status = "duration"
+	checks += 1
+	if status == "ok" and int((snap.get("details", {}) as Dictionary).get("2", 0)) != 1:
+		status = "detail_material"
+
+	var path := "user://editor_metrics_smoke.json"
+	var global_path := ProjectSettings.globalize_path(path)
+	if FileAccess.file_exists(global_path):
+		DirAccess.remove_absolute(global_path)
+	checks += 1
+	if status == "ok" and not _metrics.write(path):
+		status = "write"
+	var parsed: Variant = null
+	if status == "ok" and FileAccess.file_exists(global_path):
+		parsed = JSON.parse_string(FileAccess.get_file_as_string(global_path))
+	checks += 1
+	if status == "ok" and not (parsed is Dictionary):
+		status = "parse"
+	checks += 1
+	if status == "ok":
+		var parsed_actions: Dictionary = (parsed as Dictionary).get("actions", {})
+		if int(parsed_actions.get("save", 0)) != 1:
+			status = "roundtrip"
+	checks += 1
+	if status == "ok" and (JSON.stringify(snap).contains("\"x\"") or JSON.stringify(snap).contains("cell")):
+		status = "leak"
+
+	if status == "ok":
+		print("EDITOR_METRICS status=ok checks=%d place=%d remove=%d undo=%d redo=%d save=%d load=%d" % [
+			checks,
+			int(actions.get("place", 0)),
+			int(actions.get("remove", 0)),
+			int(actions.get("undo", 0)),
+			int(actions.get("redo", 0)),
+			int(actions.get("save", 0)),
+			int(actions.get("load", 0)),
+		])
+		get_tree().quit(0)
+	else:
+		push_error("Editor metrics smoke failed: %s" % status)
+		print("EDITOR_METRICS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 ## Live stats contract: the readout reflects the real volume, changes with an
 ## edit, returns to the old numbers on undo, reapplies on redo, refreshes after
