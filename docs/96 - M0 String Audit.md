@@ -142,3 +142,7 @@ The totals above describe `76e39b9`. After the grid/ruler and Continue-summary s
 ## 9. Wave 64 totals (2026-12-06)
 
 `LOCALE_CHECK editor=181 world=794 content=34 status=ok`; `PSEUDO_LOCALE ... long=13 status=ok`; 0 missing. The three new world keys are the pause save-to-slot label, `Saved slot N`, and its a11y name. Earlier 786-world totals are superseded.
+
+## 10. Wave 66 totals (2026-12-07)
+
+`LOCALE_CHECK editor=235 world=794 content=34 status=ok`; `PSEUDO_LOCALE editor=235 world=794 content=34 long=13 status=ok`; 0 missing. The editor gained 54 keys over the Wave 64 total: metadata labels and validation, nine palette descriptions, history panel rows, first-run card, save-to-library, browser chrome, thumbnails, and the live stats lines. `LOCALE_SMOKE keys=235` matches the static editor count. §9 remains the Wave 64 record.
