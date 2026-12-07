@@ -93,6 +93,8 @@ const BLUEPRINT_DIR := "user://blueprints"
 ## the user's last choice to `LIBRARY_CONFIG_PATH`; `--library-root` overrides.
 const LIBRARY_DIR := "user://blueprints/library"
 const LIBRARY_CONFIG_PATH := "user://editor_library.cfg"
+## PNG previews keyed by package hash, written beside the library.
+const THUMBNAIL_DIR := "user://blueprints/thumbnails"
 const BLUEPRINT_EXT := "tsbp"
 const ROOM_OVERLAY_HEIGHT_M := 2.8
 const ROOM_SELECTED_COLOR := Color(1.0, 0.9, 0.35)
@@ -243,6 +245,10 @@ var _library_root := ""
 ## Result of the last library insert attempted by `_save_blueprint`. Empty when
 ## the save skipped the library (checkbox off). Read by the smoke; never saved.
 var _last_library_result: Dictionary = {}
+## Result of the last thumbnail write; exposed for the smoke, never saved.
+var _last_thumbnail_result: Dictionary = {}
+## Globalized thumbnail root; the smoke points it at a temp directory.
+var _thumbnail_dir := ""
 var _default_blueprint_name := ""
 var _save_dialog: FileDialog
 var _load_dialog: FileDialog
@@ -414,6 +420,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_save_smoke")
+		return
+
+	if _is_thumbnail_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_thumbnail_smoke")
 		return
 
 	if _is_grid_smoke():
@@ -3455,6 +3467,7 @@ func _save_blueprint(path: String) -> bool:
 	# status line but never turns the save into a failure.
 	if _library_enabled:
 		_save_to_library(saved_path, saved_hash, name)
+	_write_thumbnail(saved_hash)
 	return true
 
 ## Copy one freshly saved package into the local library. The bridge validates
@@ -3487,6 +3500,74 @@ func _library_failed(message: String) -> void:
 	_last_library_result = {"ok": false, "error": message}
 	_status_error("base.editor.status.library_failed", [message])
 	push_warning("Blueprint library insert failed: %s" % message)
+
+## Write a PNG preview for the save. The viewport is used when it is real;
+## headless runs get a deterministic top-down render from the volume instead.
+## Any failure only warns: the `.tsbp` save already succeeded.
+func _write_thumbnail(package_hash: String) -> void:
+	_last_thumbnail_result = {}
+	var directory := _thumbnail_root()
+	var directory_error := DirAccess.make_dir_recursive_absolute(directory)
+	if directory_error != OK:
+		_thumbnail_failed("thumbnail root: %s" % error_string(directory_error))
+		return
+	var base := package_hash.trim_prefix("blake3:")
+	if base.is_empty():
+		base = "untitled"
+	var final_path := directory.path_join(base + ".png")
+	var tmp_path := final_path + ".tmp"
+	var image: Image = null
+	var fallback := false
+	if DisplayServer.get_name() != "headless":
+		var viewport := get_viewport()
+		if viewport != null:
+			var texture := viewport.get_texture()
+			if texture != null:
+				var captured := texture.get_image()
+				if captured != null and captured.get_width() > 0:
+					captured.resize(128, 128, Image.INTERPOLATE_BILINEAR)
+					image = captured
+	if image == null:
+		fallback = true
+		var pixels: PackedByteArray = _core.editor_thumbnail_rgba(128)
+		if pixels.size() == 128 * 128 * 4:
+			image = Image.create_from_data(
+				128, 128, false, Image.FORMAT_RGBA8, pixels)
+	if image == null:
+		_thumbnail_failed("no preview data")
+		return
+	var save_error := image.save_png(tmp_path)
+	if save_error != OK:
+		DirAccess.remove_absolute(tmp_path)
+		_thumbnail_failed("write: %s" % error_string(save_error))
+		return
+	var rename_error := DirAccess.rename_absolute(tmp_path, final_path)
+	if rename_error != OK:
+		DirAccess.remove_absolute(tmp_path)
+		_thumbnail_failed("rename: %s" % error_string(rename_error))
+		return
+	var file_size := 0
+	var file := FileAccess.open(final_path, FileAccess.READ)
+	if file != null:
+		file_size = file.get_length()
+		file.close()
+	_last_thumbnail_result = {
+		"ok": true,
+		"path": final_path,
+		"bytes": file_size,
+		"fallback": fallback,
+	}
+	print("THUMBNAIL_SAVED path=%s hash=%s fallback=%d" % [
+		final_path, base, 1 if fallback else 0])
+
+func _thumbnail_failed(message: String) -> void:
+	_last_thumbnail_result = {"ok": false, "error": message}
+	push_warning("Blueprint thumbnail failed: %s" % message)
+
+func _thumbnail_root() -> String:
+	if _thumbnail_dir.strip_edges().is_empty():
+		_thumbnail_dir = ProjectSettings.globalize_path(THUMBNAIL_DIR)
+	return _thumbnail_dir
 
 func _on_library_toggled(pressed: bool) -> void:
 	_library_enabled = pressed
@@ -5318,6 +5399,109 @@ func _run_library_save_smoke() -> void:
 		get_tree().quit(1)
 
 
+## Headless contract for blueprint thumbnails. Covers the generated fallback,
+## PNG signature, byte size, same-hash overwrite, and a bad root that leaves the
+## `.tsbp` save successful.
+func _run_thumbnail_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var overwrite := 0
+	var fallback := 0
+	var bytes := 0
+	var dir := ProjectSettings.globalize_path("user://thumbnail_smoke")
+	DirAccess.make_dir_recursive_absolute(dir)
+	for name in ["one.tsbp", "two.tsbp", "three.tsbp", "blocker"]:
+		var path := dir.path_join(name)
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+	_thumbnail_dir = dir.path_join("previews")
+	for name in DirAccess.get_files_at(_thumbnail_dir):
+		DirAccess.remove_absolute(_thumbnail_dir.path_join(name))
+
+	checks += 1
+	if not _core.editor_fill_box(
+			0, 0, 0, SMOKE_FLOOR_VOXELS, 1, SMOKE_FLOOR_VOXELS, 2):
+		status = "fill"
+	_blueprint_name.text = "Thumbnail House"
+	_blueprint_author.text = ""
+	_blueprint_tags.text = ""
+	_on_library_toggled(false)
+
+	checks += 1
+	if status == "ok" and not _save_blueprint(dir.path_join("one.tsbp")):
+		status = "save_one"
+	var first: Dictionary = _last_thumbnail_result.duplicate(true)
+	checks += 1
+	if status == "ok" and not bool(first.get("ok", false)):
+		status = "thumb_one"
+	elif status == "ok":
+		bytes = int(first.get("bytes", 0))
+		fallback = 1 if bool(first.get("fallback", false)) else 0
+	var first_path := str(first.get("path", ""))
+	checks += 1
+	if status == "ok" and (first_path.is_empty() or not FileAccess.file_exists(first_path)):
+		status = "missing_one"
+	checks += 1
+	if status == "ok" and bytes < 64:
+		status = "small_one"
+	checks += 1
+	if status == "ok" and not _thumbnail_has_png_signature(first_path):
+		status = "signature"
+
+	checks += 1
+	if status == "ok" and not _save_blueprint(dir.path_join("two.tsbp")):
+		status = "save_two"
+	var second: Dictionary = _last_thumbnail_result.duplicate(true)
+	checks += 1
+	if status == "ok" and str(second.get("path", "")) != first_path:
+		status = "reuse_path"
+	elif status == "ok":
+		overwrite = 1
+	checks += 1
+	if status == "ok" and _thumbnail_png_count(_thumbnail_dir) != 1:
+		status = "one_file"
+
+	var blocker := dir.path_join("blocker")
+	var blocker_file := FileAccess.open(blocker, FileAccess.WRITE)
+	if blocker_file != null:
+		blocker_file.close()
+	_thumbnail_dir = blocker
+	checks += 1
+	if status == "ok" and not _save_blueprint(dir.path_join("three.tsbp")):
+		status = "save_bad"
+	checks += 1
+	if status == "ok" and bool(_last_thumbnail_result.get("ok", true)):
+		status = "bad_ok"
+	_thumbnail_dir = dir.path_join("previews")
+	DirAccess.remove_absolute(blocker)
+
+	if status == "ok":
+		print("EDITOR_THUMBNAIL status=ok checks=%d bytes=%d overwrite=%d fallback=%d" % [
+			checks, bytes, overwrite, fallback])
+		get_tree().quit(0)
+	else:
+		push_error("Thumbnail smoke failed: %s" % status)
+		print("EDITOR_THUMBNAIL status=error checks=%d bytes=%d overwrite=%d fallback=%d problem=%s" % [
+			checks, bytes, overwrite, fallback, status])
+		get_tree().quit(1)
+
+func _thumbnail_has_png_signature(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return false
+	var header := file.get_buffer(8)
+	file.close()
+	return header == PackedByteArray([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+func _thumbnail_png_count(directory: String) -> int:
+	var count := 0
+	for name in DirAccess.get_files_at(directory):
+		if name.ends_with(".png"):
+			count += 1
+	return count
+
+
 func _is_palette_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--palette-smoke")
 
@@ -5329,6 +5513,9 @@ func _is_history_panel_smoke() -> bool:
 
 func _is_library_save_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--library-save-smoke")
+
+func _is_thumbnail_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--thumbnail-smoke")
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")

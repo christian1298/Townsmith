@@ -17,8 +17,8 @@ use std::time::Instant;
 use core_city::player::{Player, PlayerError, PlayerId, PlayerRegistry};
 use core_city::traffic::FlowFieldCache;
 use godot::builtin::{
-    PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedVector2Array, PackedVector3Array,
-    VarArray, Variant,
+    PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedVector2Array,
+    PackedVector3Array, VarArray, Variant,
 };
 use godot::classes::mesh::{ArrayType, PrimitiveType};
 use godot::classes::{ArrayMesh, SurfaceTool};
@@ -8995,6 +8995,19 @@ impl TownsmithCore {
         state.volume.get_voxel(pos).map_or(-1, i64::from)
     }
 
+    /// Deterministic RGBA8 top-down preview of the current editor volume.
+    #[func]
+    fn editor_thumbnail_rgba(&self, resolution: i64) -> PackedByteArray {
+        let guard = self
+            .editor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(state) = guard.as_ref() else {
+            return PackedByteArray::new();
+        };
+        PackedByteArray::from(editor_thumbnail_rgba_from_volume(&state.volume, resolution))
+    }
+
     /// Mesh the whole editor volume into one `ArrayMesh` surface.
     ///
     /// Uses packed arrays (`VERTEX`, `NORMAL`, `TEX_UV`, `INDEX`) in one
@@ -14112,6 +14125,65 @@ fn voxel_material_color(material: MaterialId) -> [f32; 3] {
     }
 }
 
+/// Deterministic top-down preview of an editor volume as RGBA8 pixels.
+///
+/// Each column is projected to the thumbnail; the topmost non-air material
+/// supplies the colour, shaded by height so relief stays readable. Used when
+/// the viewport cannot be captured (headless/dummy renderer) and by the smoke
+/// so the PNG contract is testable without a GPU.
+fn editor_thumbnail_rgba_from_volume(volume: &VoxelVolume, resolution: i64) -> Vec<u8> {
+    let side = resolution.clamp(8, 512) as usize;
+    let mut pixels = vec![0u8; side * side * 4];
+    for index in (0..pixels.len()).step_by(4) {
+        pixels[index..index + 4].copy_from_slice(&[0x1e, 0x22, 0x2a, 0xff]);
+    }
+
+    let dims = volume.config().voxels();
+    if dims[0] == 0 || dims[1] == 0 || dims[2] == 0 {
+        return pixels;
+    }
+
+    for x in 0..dims[0] {
+        for z in 0..dims[2] {
+            let mut top: Option<(usize, MaterialId)> = None;
+            for y in (0..dims[1]).rev() {
+                let pos = VolumePos::new(x as u32, y as u32, z as u32);
+                if let Ok(material) = volume.get_voxel(pos) {
+                    if material != AIR {
+                        top = Some((y, material));
+                        break;
+                    }
+                }
+            }
+            let Some((y, material)) = top else {
+                continue;
+            };
+
+            let height = (y + 1) as f32 / dims[1] as f32;
+            let shade = 0.42 + 0.58 * height;
+            let color = voxel_material_color(material);
+            let rgba = [
+                (color[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                (color[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                (color[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                0xff,
+            ];
+
+            let px0 = x * side / dims[0];
+            let px1 = ((x + 1) * side / dims[0]).max(px0 + 1).min(side);
+            let pz0 = z * side / dims[2];
+            let pz1 = ((z + 1) * side / dims[2]).max(pz0 + 1).min(side);
+            for py in pz0..pz1 {
+                for px in px0..px1 {
+                    let index = (py * side + px) * 4;
+                    pixels[index..index + 4].copy_from_slice(&rgba);
+                }
+            }
+        }
+    }
+    pixels
+}
+
 /// Upload one engine-neutral voxel mesh as a single packed-array surface.
 ///
 /// Vertex colors carry the palette material so placed blueprints can show
@@ -17163,6 +17235,38 @@ mod tests {
         }
         assert!(door[0] < wall[0]);
         assert!(window[2] > wall[2]);
+    }
+
+    #[test]
+    fn editor_thumbnail_is_deterministic_rgba() {
+        let config = VolumeConfig::new(1, 1, 1).expect("config");
+        let mut volume = VoxelVolume::new(config).expect("volume");
+        let empty = editor_thumbnail_rgba_from_volume(&volume, 32);
+        assert_eq!(empty.len(), 32 * 32 * 4);
+        assert!((0..empty.len())
+            .step_by(4)
+            .all(|index| empty[index + 3] == 0xff));
+        assert!((0..empty.len())
+            .step_by(4)
+            .all(|index| empty[index..index + 3] == [0x1e, 0x22, 0x2a]));
+
+        volume
+            .fill_box(
+                VolumePos::new(0, 0, 0),
+                VolumePos::new(4, 2, 4),
+                EDITOR_WALL,
+            )
+            .expect("fill");
+        let first = editor_thumbnail_rgba_from_volume(&volume, 32);
+        let second = editor_thumbnail_rgba_from_volume(&volume, 32);
+        assert_eq!(first, second);
+        assert!((0..first.len())
+            .step_by(4)
+            .any(|index| first[index..index + 3] != [0x1e, 0x22, 0x2a]));
+        assert_eq!(
+            editor_thumbnail_rgba_from_volume(&volume, 1).len(),
+            8 * 8 * 4
+        );
     }
 
     #[test]
