@@ -89,6 +89,10 @@ const SMOKE_RAY_LOCAL := Vector3(0.83, 2.03, 0.83)
 const SMOKE_RAY_CELL := Vector3i(8, 0, 8)
 const SMOKE_RAY_PLACE := Vector3i(8, 1, 8)
 const BLUEPRINT_DIR := "user://blueprints"
+## Default content-addressed blueprint library root (D-027). The editor writes
+## the user's last choice to `LIBRARY_CONFIG_PATH`; `--library-root` overrides.
+const LIBRARY_DIR := "user://blueprints/library"
+const LIBRARY_CONFIG_PATH := "user://editor_library.cfg"
 const BLUEPRINT_EXT := "tsbp"
 const ROOM_OVERLAY_HEIGHT_M := 2.8
 const ROOM_SELECTED_COLOR := Color(1.0, 0.9, 0.35)
@@ -233,6 +237,12 @@ var _blueprint_author: LineEdit
 var _blueprint_tags: LineEdit
 var _author_label: Label
 var _tags_label: Label
+var _library_check: CheckBox
+var _library_enabled := true
+var _library_root := ""
+## Result of the last library insert attempted by `_save_blueprint`. Empty when
+## the save skipped the library (checkbox off). Read by the smoke; never saved.
+var _last_library_result: Dictionary = {}
 var _default_blueprint_name := ""
 var _save_dialog: FileDialog
 var _load_dialog: FileDialog
@@ -398,6 +408,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_history_panel_smoke")
+		return
+
+	if _is_library_save_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_library_save_smoke")
 		return
 
 	if _is_grid_smoke():
@@ -2616,6 +2632,7 @@ func _build_ui() -> void:
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(ui)
 	_ui_root = ui
+	_load_library_config()
 	_help = EditorHelpScene.instantiate()
 	add_child(_help)
 	_help.configure(_i18n)
@@ -2746,6 +2763,11 @@ func _build_ui() -> void:
 	_blueprint_tags.custom_minimum_size = Vector2(180.0, 0.0)
 	_blueprint_tags.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	metadata_bar.add_child(_blueprint_tags)
+
+	_library_check = CheckBox.new()
+	_library_check.button_pressed = _library_enabled
+	_library_check.toggled.connect(_on_library_toggled)
+	metadata_bar.add_child(_library_check)
 
 	var directory_error := DirAccess.make_dir_recursive_absolute(
 		ProjectSettings.globalize_path(BLUEPRINT_DIR))
@@ -3089,6 +3111,7 @@ func accessibility_snapshot() -> Dictionary:
 		"blueprint_name": _a11y_entry(_blueprint_name, "text_field"),
 		"blueprint_author": _a11y_entry(_blueprint_author, "text_field"),
 		"blueprint_tags": _a11y_entry(_blueprint_tags, "text_field"),
+		"library": _a11y_entry(_library_check, "checkbox"),
 		"save": _a11y_entry(_save_button, "button"),
 		"load": _a11y_entry(_load_button, "button"),
 		"room_panel": _a11y_entry(_room_panel, "group"),
@@ -3163,6 +3186,10 @@ func _refresh_accessibility() -> void:
 		_blueprint_tags.accessibility_name = "Blueprint tags"
 		_blueprint_tags.accessibility_description = _field_description(
 			_blueprint_tags.text, _i18n.t("base.editor.blueprint.tags_tooltip"))
+	if _library_check != null:
+		_library_check.accessibility_name = "Add blueprint to library"
+		_library_check.accessibility_description = _bounded(
+			_i18n.t("base.editor.blueprint.library_tooltip"))
 	if _save_button != null:
 		_save_button.accessibility_name = "Save blueprint"
 		_save_button.accessibility_description = _bounded(
@@ -3247,6 +3274,9 @@ func _apply_locale(update_status: bool = true) -> void:
 	if _blueprint_tags != null:
 		_blueprint_tags.placeholder_text = _i18n.t("base.editor.blueprint.tags_placeholder")
 		_blueprint_tags.tooltip_text = _i18n.t("base.editor.blueprint.tags_tooltip")
+	if _library_check != null:
+		_library_check.text = _i18n.t("base.editor.blueprint.library_label")
+		_library_check.tooltip_text = _i18n.t("base.editor.blueprint.library_tooltip")
 	if _save_button != null:
 		_save_button.text = _i18n.t("base.editor.blueprint.save")
 		_save_button.tooltip_text = _i18n.t("base.editor.blueprint.save_tooltip")
@@ -3389,6 +3419,7 @@ func _restore_mouse_after_dialog() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _save_blueprint(path: String) -> bool:
+	_last_library_result = {}
 	var name := _blueprint_name.text.strip_edges()
 	if name.is_empty():
 		_status_error("base.editor.status.blueprint_name_empty")
@@ -3411,14 +3442,88 @@ func _save_blueprint(path: String) -> bool:
 			_status_error("base.editor.status.save_failed", [error])
 		push_error("Blueprint save failed: %s" % error)
 		return false
-	_status("base.editor.status.saved", [name, _short_hash(str(result.get("hash", "")))])
+	var saved_path := str(result.get("path", ProjectSettings.globalize_path(path)))
+	var saved_hash := str(result.get("hash", ""))
+	_status("base.editor.status.saved", [name, _short_hash(saved_hash)])
 	print("BLUEPRINT_SAVED path=%s hash=%s solid=%d" % [
-		str(result.get("path", path)),
-		str(result.get("hash", "")),
+		saved_path,
+		saved_hash,
 		int(result.get("solid_voxels", 0)),
 	])
 	_refresh_stats_label()
+	# The `.tsbp` save already succeeded; a library problem is reported on the
+	# status line but never turns the save into a failure.
+	if _library_enabled:
+		_save_to_library(saved_path, saved_hash, name)
 	return true
+
+## Copy one freshly saved package into the local library. The bridge validates
+## the package and is content-addressed, so a repeat save is a no-op
+## (`inserted = false`). Failures are non-fatal and keep `_last_library_result`
+## for the smoke and the HUD.
+func _save_to_library(path: String, hash: String, name: String) -> void:
+	if _library_root.strip_edges().is_empty():
+		_library_root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var directory_error := DirAccess.make_dir_recursive_absolute(_library_root)
+	if directory_error != OK:
+		_library_failed("library root: %s" % error_string(directory_error))
+		return
+	var insert: Dictionary = _core.blueprint_library_insert(_library_root, path)
+	_last_library_result = insert
+	if not bool(insert.get("ok", false)):
+		_library_failed(str(insert.get("error", _i18n.t(
+			"base.editor.generic.unknown_error"))))
+		return
+	var library_hash := str(insert.get("hash", hash))
+	_status("base.editor.status.saved_library", [
+		name, _short_hash(library_hash), int(insert.get("count", 0))])
+	print("BLUEPRINT_LIBRARY_SAVED hash=%s inserted=%d count=%d" % [
+		library_hash,
+		1 if bool(insert.get("inserted", false)) else 0,
+		int(insert.get("count", 0)),
+	])
+
+func _library_failed(message: String) -> void:
+	_last_library_result = {"ok": false, "error": message}
+	_status_error("base.editor.status.library_failed", [message])
+	push_warning("Blueprint library insert failed: %s" % message)
+
+func _on_library_toggled(pressed: bool) -> void:
+	_library_enabled = pressed
+	_save_library_config()
+
+## Resolve `--library-root` (absolute) over the persisted root over the default,
+## then the persisted checkbox. Called once per `_build_ui`, before the checkbox
+## is created, so headless smokes and normal runs share one path.
+func _load_library_config() -> void:
+	var config := ConfigFile.new()
+	if config.load(LIBRARY_CONFIG_PATH) == OK:
+		_library_enabled = bool(config.get_value("library", "enabled", true))
+		_library_root = str(config.get_value("library", "root", ""))
+	var override := _user_arg_value("--library-root")
+	if not override.is_empty():
+		_library_root = override
+	if _library_root.strip_edges().is_empty():
+		_library_root = LIBRARY_DIR
+	_library_root = ProjectSettings.globalize_path(_library_root)
+
+func _save_library_config() -> void:
+	var config := ConfigFile.new()
+	config.set_value("library", "enabled", _library_enabled)
+	config.set_value("library", "root", _library_root)
+	var error := config.save(LIBRARY_CONFIG_PATH)
+	if error != OK:
+		push_warning("Could not write %s: %s" % [
+			LIBRARY_CONFIG_PATH, error_string(error)])
+
+## Value following `name` in the user args (after `--`), or `""` when absent.
+func _user_arg_value(name: String) -> String:
+	var args := OS.get_cmdline_user_args()
+	var index := args.find(name)
+	if index < 0 or index + 1 >= args.size():
+		return ""
+	return args[index + 1]
+
 
 func _load_blueprint(path: String) -> bool:
 	var result: Dictionary = _core.editor_load_blueprint(ProjectSettings.globalize_path(path))
@@ -3873,6 +3978,7 @@ func _run_layout_smoke() -> void:
 			"blueprint_name": _blueprint_name,
 			"blueprint_author": _blueprint_author,
 			"blueprint_tags": _blueprint_tags,
+			"library": _library_check,
 			"save": _save_button,
 			"load": _load_button,
 			"history": _history_panel,
@@ -3929,7 +4035,7 @@ func _run_a11y_smoke() -> void:
 	var required := [
 		"title", "palette", "stats", "status", "language", "help",
 		"blueprint_name", "blueprint_author", "blueprint_tags",
-		"save", "load", "room_panel", "room_text", "history",
+		"library", "save", "load", "room_panel", "room_text", "history",
 	]
 	for key in required:
 		checks += 1
@@ -5102,6 +5208,116 @@ func _run_history_panel_smoke() -> void:
 		status, checks, int(snap["rows"])])
 	get_tree().quit(0 if status == "ok" else 1)
 
+
+## Headless contract for copying a saved package into the local library.
+##
+## Covers first insert, content-addressed no-op on a repeat save, the unchecked
+## skip, a bad root that keeps the `.tsbp` save successful, and config
+## round-trip. Prints `EDITOR_LIBRARY_SAVE status=ok checks=N inserted=1 existing=1`.
+func _run_library_save_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var inserted := 0
+	var existing := 0
+	var dir := ProjectSettings.globalize_path("user://library_save_smoke")
+	DirAccess.make_dir_recursive_absolute(dir)
+	var path_one := dir.path_join("one.tsbp")
+	var path_two := dir.path_join("two.tsbp")
+	for path in [path_one, path_two]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+	if _library_root.strip_edges().is_empty():
+		status = "root"
+
+	checks += 1
+	if status == "ok" and not _core.editor_fill_box(
+			0, 0, 0, SMOKE_FLOOR_VOXELS, 1, SMOKE_FLOOR_VOXELS, 2):
+		status = "fill"
+	_blueprint_name.text = "Library House"
+	_blueprint_author.text = ""
+	_blueprint_tags.text = ""
+	_on_library_toggled(true)
+
+	checks += 1
+	if status == "ok" and not _save_blueprint(path_one):
+		status = "save_one"
+	var first: Dictionary = _last_library_result.duplicate(true)
+	checks += 1
+	if status == "ok" and (
+			not bool(first.get("ok", false)) or not bool(first.get("inserted", false))):
+		status = "insert_one"
+	elif status == "ok":
+		inserted = 1
+	checks += 1
+	if status == "ok" and int(first.get("count", 0)) != 1:
+		status = "count_one"
+
+	checks += 1
+	if status == "ok" and not _save_blueprint(path_two):
+		status = "save_two"
+	var second: Dictionary = _last_library_result.duplicate(true)
+	checks += 1
+	if status == "ok" and (
+			not bool(second.get("ok", false)) or bool(second.get("inserted", true))):
+		status = "insert_two"
+	elif status == "ok":
+		existing = 1
+	checks += 1
+	if status == "ok" and int(second.get("count", 0)) != 1:
+		status = "count_two"
+
+	_on_library_toggled(false)
+	checks += 1
+	if status == "ok" and not _save_blueprint(path_one):
+		status = "save_off"
+	checks += 1
+	if status == "ok" and not _last_library_result.is_empty():
+		status = "skipped"
+	var entries: Dictionary = _core.blueprint_library_entries(_library_root)
+	checks += 1
+	if status == "ok" and int(entries.get("entry_count", -1)) != 1:
+		status = "entries"
+
+	_on_library_toggled(true)
+	var good_root := _library_root
+	var bad_root := dir.path_join("not_a_dir")
+	var file := FileAccess.open(bad_root, FileAccess.WRITE)
+	if file != null:
+		file.close()
+	_library_root = bad_root
+	checks += 1
+	if status == "ok" and not _save_blueprint(path_two):
+		status = "save_bad"
+	checks += 1
+	if status == "ok" and bool(_last_library_result.get("ok", true)):
+		status = "bad_ok"
+	_library_root = good_root
+
+	_save_library_config()
+	var config := ConfigFile.new()
+	checks += 1
+	if status == "ok" and config.load(LIBRARY_CONFIG_PATH) != OK:
+		status = "config_load"
+	checks += 1
+	if status == "ok" and not bool(config.get_value("library", "enabled", false)):
+		status = "config_enabled"
+	checks += 1
+	if status == "ok" and str(config.get_value("library", "root", "")) != good_root:
+		status = "config_root"
+
+	DirAccess.remove_absolute(bad_root)
+	if status == "ok":
+		print("EDITOR_LIBRARY_SAVE status=ok checks=%d inserted=%d existing=%d" % [
+			checks, inserted, existing])
+		get_tree().quit(0)
+	else:
+		push_error("Library save smoke failed: %s" % status)
+		print("EDITOR_LIBRARY_SAVE status=error checks=%d inserted=%d existing=%d problem=%s" % [
+			checks, inserted, existing, status])
+		get_tree().quit(1)
+
+
 func _is_palette_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--palette-smoke")
 
@@ -5110,6 +5326,9 @@ func _is_metadata_smoke() -> bool:
 
 func _is_history_panel_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--history-panel-smoke")
+
+func _is_library_save_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--library-save-smoke")
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")
