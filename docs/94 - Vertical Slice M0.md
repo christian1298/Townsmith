@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-06
+updated: 2026-12-07
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -112,24 +112,35 @@ The M0 contracts run as one headless gate:
 TMPDIR=/path/to/tmp GODOT=/path/to/godot ./scripts/smoke_m0.sh [log-dir]
 ```
 
-`scripts/smoke_m0.sh` runs the nine smokes in order — main menu, campaign
-panel, balance table, resume, world scene, pause menu, campaign toast, campaign
-intro, and playtest capture — writes each one's output under `log-dir`
-(default: a fresh `mktemp -d`), and prints exactly one summary line on stdout:
+`scripts/smoke_m0.sh` runs the fourteen smokes in order — main menu, campaign
+panel, resume, world scene, pause menu, controls help, playtest capture,
+autosave state, campaign intro, campaign toast, campaign trade, campaign
+balance, save slots, and the main-menu slot picker — writes each one's output
+under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
+line on stdout:
 
 ```text
-M0_SMOKE status=ok smokes=9 log=<dir>
+M0_SMOKE status=ok smokes=14 log=<dir>
 ```
 
 It fails fast on the first non-zero step and prints
 `M0_SMOKE status=error step=<name>`; the per-smoke log holds the diagnostics.
 `GODOT` and `TMPDIR` follow the same conventions as the individual scripts.
+Every smoke uses its own isolated save directory, so the order groups the
+player loop for readability rather than sharing state.
 
-CI runs the same nine scripts as the **Godot M0 smokes** job
-(`.github/workflows/ci.yml`). Each step has a 20-minute timeout and appends to
-a shared `m0-smoke.log`, uploaded as the `m0-smoke-log` artifact even when a
+The **Godot M0 smokes** job (`.github/workflows/ci.yml`) does not call the
+aggregate; it runs a named subset of these contracts as individual steps —
+main menu, campaign panel, resume, world scene, playtest capture, autosave UI,
+save slots, and main-menu slots. Each step has a 20-minute timeout and appends
+to a shared `m0-smoke.log`, uploaded as the `m0-smoke-log` artifact even when a
 step fails. The job performs the standard Godot setup: build `godot_ext`, copy
 the library into `godot/bin/`, and import the project once before the smokes.
+
+Because the aggregate and the CI job hold separate lists, a new M0 smoke must
+be added to both. The remaining aggregate-only contracts (pause menu, controls
+help, campaign intro/toast/trade/balance) are still local-only; closing that gap
+is tracked as follow-up work.
 
 ## 10. M0 playtest capture (2026-12-05)
 
@@ -168,7 +179,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 - Below the four buttons sits an audio row: a master-volume slider (0–100, step 1) and a mute toggle. The focus ring continues into both; Left/Right (or `ui_left`/`ui_right`) adjust the focused slider, Enter/A toggles mute, and Esc/B still resumes. The world stays paused throughout.
 - Both controls reuse `MenuSettings` (the shared `user://settings.cfg`, defaults, sanitizing, and save errors) and apply to the `Master` bus immediately. Changes persist once per discrete key press or slider drag end — never per frame — and a successful write is silent, so the status line is reserved for a failed save.
 - The slider and toggle carry localized names and descriptions that include the current volume and mute state (≤160 chars).
-- `scripts/smoke_pause_menu.sh` runs headless against an isolated `user://pause_settings_smoke.cfg` and pins `PAUSE_MENU status=ok checks=25`, `PAUSE_MENU_SETTINGS status=ok checks=12`, and `PAUSE_MENU_SMOKE status=ok`; it is the sixth smoke in `scripts/smoke_m0.sh`.
+- `scripts/smoke_pause_menu.sh` runs headless against an isolated `user://pause_settings_smoke.cfg` and pins `PAUSE_MENU status=ok checks=25`, `PAUSE_MENU_SETTINGS status=ok checks=12`, and `PAUSE_MENU_SMOKE status=ok`; it is part of `scripts/smoke_m0.sh`.
 
 ## 13. Status (2026-12-05)
 
@@ -183,7 +194,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | `scripts/smoke_m0.sh` runs nine smokes; `Godot M0 smokes` job |
+| CI | `scripts/smoke_m0.sh` runs fourteen smokes; `Godot M0 smokes` job |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 
@@ -201,7 +212,7 @@ The world scene shows a transient top-center toast for campaign progress:
 
 Toasts are non-focus, mouse-ignored, last 3.5 s, and are seeded from the first derived state so loading or resuming a save does not replay old notifications. EN/DE keys live beside the other `base.ui.campaign.*` keys.
 
-`scripts/smoke_campaign_toast.sh` runs headless and pins `CAMPAIGN_TOAST status=ok checks=12`; it is the seventh smoke in `scripts/smoke_m0.sh`.
+`scripts/smoke_campaign_toast.sh` runs headless and pins `CAMPAIGN_TOAST status=ok checks=12`; it is part of `scripts/smoke_m0.sh`.
 
 ## 17. Wave status (2026-12-05)
 
@@ -223,7 +234,7 @@ Still open: recorded human playtest (M0.6), balance from that evidence, playtest
 
 - A fresh New City launch gets a one-shot ~2.5 s eased camera move from a wider/higher pose to the normal editor pose. It never runs on resume/load, headless, or the scene smokes; the first movement key or wheel press cancels it and leaves the current pose under player control.
 - After the tutorial completes, the objective panel gains a persistent free-play hint ("place roads, homes, and workplaces; F1 opens the dashboard"), hidden while a modal or the pause overlay is open. It does not duplicate the settlement-founded toast.
-- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is the ninth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=9`).
+- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is part of `scripts/smoke_m0.sh`.
 
 ## 20. Balance table (2026-12-05)
 
@@ -240,7 +251,7 @@ M0 tuning lives in one place: `godot/campaign_balance.gd`. `BALANCE` carries the
 
 Values are unchanged from the previous literals; this slice is a refactor, not a rebalance. Rebalance only from the recorded M0 playtest evidence. `scripts/smoke_campaign_balance.sh` pins `CAMPAIGN_BALANCE status=ok checks=14 treasury=100000 loan=50000 founded=10`; it is part of the nine-smoke aggregate.
 
-- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is the eighth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=8`).
+- `scripts/smoke_campaign_intro.sh` pins `CAMPAIGN_INTRO status=ok checks=10`; it is part of `scripts/smoke_m0.sh`.
 
 ## 21. M0 string audit (2026-12-05)
 
@@ -251,7 +262,7 @@ The player-visible M0 surface was audited for hardcoded English and EN/DE parity
 The implementation checklist is complete except for the recorded human playtest. See [[97 - M0 Release Note]] for the run instructions, controls, verification markers, and known gaps.
 
 - M0.1–M0.5, pause, opening/free-play guidance, audit, balance table, and CI are merged.
-- `scripts/smoke_m0.sh` runs nine smokes.
+- `scripts/smoke_m0.sh` runs fourteen smokes.
 - The game is playable from **New City** to settlement founded; the remaining evidence item is one captured 30–45 minute session with `--profile m0`.
 
 ## 23. Step hints (2026-12-05)
@@ -277,7 +288,7 @@ The hint is hidden when the tutorial is complete, is not a focus stop, and has a
 | Simulation | F2 citizens, F3/F6/F7/F8 views, N found, M Mayor |
 | System | F5 save, F9 load, F10 settlements, `?`/F12 controls |
 
-`CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is the tenth smoke in `scripts/smoke_m0.sh` (`M0_SMOKE status=ok smokes=10`).
+`CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is part of `scripts/smoke_m0.sh`.
 
 ## 25. Save slots (2026-12-05)
 
@@ -287,7 +298,7 @@ The M0 campaign now uses three numbered save slots instead of one file.
 - `--slot N` selects the starting slot (clamped to 1–3); `AppState.selected_slot` carries the menu's choice across the scene change; `--world-save PATH` remains a full override.
 - The menu probes all three slots plus the legacy file and resumes the newest readable one, setting the slot before the scene opens.
 - `--slot-smoke` writes slot 1, falls back to a copied legacy file, switches to slot 2, reloads, and checks bound clamping; it prints `SAVE_SLOTS status=ok checks=9 slots=3 current=1`.
-- `scripts/smoke_save_slots.sh` wraps it; `scripts/smoke_m0.sh` now runs eleven smokes (`M0_SMOKE ... smokes=11`).
+- `scripts/smoke_save_slots.sh` wraps it; the aggregate gate includes it as the thirteenth of fourteen smokes.
 
 A slot picker (choose/copy/delete) and an in-game slot switch remain follow-ups.
 
@@ -303,7 +314,7 @@ The world-side "press I/U/K" toast and automatic cottage selection for the house
 
 The three autosaving slots now have a chooser. When more than one readable slot exists, the main menu opens a modal picker with `Empty` / `Corrupt save` / `date · size` rows; the newest readable slot is focused, empty and corrupt rows are disabled, and choosing a slot hands its number to the world scene through `AppState`. One readable slot keeps the one-click Resume path, and slot 1 still falls back to the legacy `world.json`.
 
-Marker: `MAIN_MENU_SLOTS status=ok checks=9 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker. The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
+Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=14`). The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
 
 ## 28. Guided trade actions (2026-12-06)
 
@@ -313,7 +324,7 @@ The campaign watches the current tutorial step and teaches the matching action w
 - When the `house` step becomes current, the starter cycle selects `base:cottage` once. An explicit `B` cycle in that step wins and is not overridden.
 - Step transitions reset the per-step toast/selection flags; resume does not replay them because the guided step starts empty.
 
-Markers: `CAMPAIGN_TRADE status=ok checks=5`; `scripts/smoke_campaign_trade.sh` echoes `CAMPAIGN_TRADE_SMOKE status=ok`; `scripts/smoke_m0.sh` now runs twelve smokes and prints `M0_SMOKE status=ok smokes=12`.
+Markers: `CAMPAIGN_TRADE status=ok checks=5`; `scripts/smoke_campaign_trade.sh` echoes `CAMPAIGN_TRADE_SMOKE status=ok`; `scripts/smoke_m0.sh` includes it (`M0_SMOKE status=ok smokes=14`).
 
 ## 29. Playtest help evidence (2026-12-06)
 
@@ -359,7 +370,7 @@ Saving now reports itself:
 - A failed save keeps its modal open. `R`, Enter, or keypad Enter retries; Esc does not dismiss the failure (it would hide the only recovery path).
 - The indicator lives bottom-right, mouse-ignored and non-focus, with EN/DE keys under `base.ui.save.*`.
 
-`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `smoke_m0.sh` now runs thirteen smokes.
+`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `scripts/smoke_autosave_ui.sh` wraps it; the aggregate gate includes it and prints `M0_SMOKE status=ok smokes=14`.
 
 ## 33. Voxel surface detail (2026-12-06)
 

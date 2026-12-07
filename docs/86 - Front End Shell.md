@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-01
+updated: 2026-12-07
 tags:
   - townsmith
   - ui
@@ -82,7 +82,7 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 - The newest readable slot is focused first; keyboard/gamepad/mouse select, Esc/B cancels.
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
 - One readable slot keeps the one-click Resume path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
-- `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y; it prints `MAIN_MENU_SLOTS status=ok checks=35 slots=3 readable=1`. `scripts/smoke_main_menu_slots.sh` runs it twice and requires identical markers.
+- `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y; it prints `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`. `scripts/smoke_main_menu_slots.sh` runs it twice and requires identical markers.
 - `MAIN_MENU checksum=3d4a58ba` and `buttons=6` without a save are unchanged.
 
 ## 5. Limits
