@@ -231,6 +231,7 @@ jobs:
             smoke_district_panel \
             smoke_content_mismatch \
             smoke_policy_editor \
+            smoke_blueprint_browser \
             smoke_world_library; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
