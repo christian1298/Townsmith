@@ -120,7 +120,7 @@ GODOT=/path/to/godot ./scripts/smoke_m0.sh
 Expect the aggregate line:
 
 ```text
-M0_SMOKE status=ok smokes=14
+M0_SMOKE status=ok smokes=15
 ```
 
 Then the individual contracts:
