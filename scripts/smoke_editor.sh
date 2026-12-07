@@ -126,7 +126,7 @@ if [[ $GODOT_STATUS -ne 0 ]]; then
 	exit 1
 fi
 LINE="$(grep "BLUEPRINT_EDITOR_A11Y " <<<"$OUTPUT" | tail -1 || true)"
-if [[ ! "$LINE" =~ ^BLUEPRINT_EDITOR_A11Y\ status=ok\ checks=[0-9]+$ ]]; then
+if [[ ! "$LINE" =~ ^BLUEPRINT_EDITOR_A11Y\ status=ok\ checks=[0-9]+\ labelled=[0-9]+$ ]]; then
 	echo "Editor a11y smoke contract mismatch: ${LINE:-<none>}" >&2
 	exit 1
 fi

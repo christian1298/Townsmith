@@ -222,3 +222,15 @@ chunks=3/75  mesh=0.8 ms
 - The readout refreshes after edits, undo/redo, load, and room detection. It is read-only, never allocates history, and its screen-reader description is bounded to 160 characters.
 
 `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` covers initial values, a placement changing solids and footprint, undo restoring the prior numbers, redo reapplying, the total quad count after a remesh, a load refresh, EN/DE labels, and a11y bounds. `scripts/smoke_editor_stats.sh` runs it headless.
+
+## 20. Accessibility contract (2026-12-07)
+
+Every labelled editor surface carries a stable English name and a localized, bounded description:
+
+- the 15 core entries (title, palette, stats, status, language, help, name/author/tags, library, save/load, room panel/text, history);
+- the nine palette chips, each with its number/name/description and `FOCUS_NONE`;
+- the grid cell readout, which is labelled only while the grid is visible and falls back to the "no cell" text when hidden;
+- stats and history descriptions capped at 160 characters;
+- the first-run card, asserted separately so it never changes the main labelled count.
+
+`BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` covers names/descriptions, the 160-character budget, chip focus, visible-only readout labelling, EN/DE divergence for chips/stats/history, live-region modes, and no key leak. `scripts/smoke_editor.sh` runs it with the other editor contracts.

@@ -381,6 +381,7 @@ func _ready() -> void:
 		call_deferred("_run_layout_smoke")
 		return
 	if _is_a11y_smoke():
+		_build_shell()
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_a11y_smoke")
@@ -3169,6 +3170,9 @@ func accessibility_snapshot() -> Dictionary:
 		"room_text": _a11y_entry(_room_panel_label, "text"),
 		"history": _a11y_entry(_history_panel, "status"),
 	}
+	var chips: Array = []
+	for chip in _palette_chips:
+		chips.append(_a11y_entry(chip, "chip"))
 	var unlabelled: Array = []
 	var longest := 0
 	var live := {}
@@ -3182,6 +3186,8 @@ func accessibility_snapshot() -> Dictionary:
 		live[key] = entry["live"]
 	return {
 		"entries": entries,
+		"chips": chips,
+		"cell": _a11y_entry(_cell_readout, "text"),
 		"live": live,
 		"counts": {
 			"labelled": entries.size() - unlabelled.size(),
@@ -3225,7 +3231,11 @@ func _refresh_accessibility() -> void:
 		_help_label.accessibility_description = _bounded(_help_label.text)
 	if _cell_readout != null:
 		_cell_readout.accessibility_name = "Crosshair cell"
-		_cell_readout.accessibility_description = _bounded(_cell_readout.text)
+		var cell_text := _cell_readout.text
+		if cell_text.strip_edges().is_empty():
+			cell_text = _i18n.t("base.editor.grid.readout_none")
+		_cell_readout.accessibility_description = _bounded_to(
+			cell_text, PALETTE_CHIP_A11Y_BOUND)
 	if _blueprint_name != null:
 		_blueprint_name.accessibility_name = "Blueprint name"
 		_blueprint_name.accessibility_description = _field_description(
@@ -3260,7 +3270,8 @@ func _refresh_accessibility() -> void:
 		_room_panel_label.accessibility_live = A11Y_LIVE_POLITE
 	if _history_panel != null:
 		_history_panel.accessibility_name = "Edit history"
-		_history_panel.accessibility_description = _bounded(_history_plain)
+		_history_panel.accessibility_description = _bounded_to(
+			_history_plain, PALETTE_CHIP_A11Y_BOUND)
 
 ## `value · hint`, or just the hint when the field is empty.
 func _field_description(value: String, hint: String) -> String:
@@ -4171,6 +4182,84 @@ func _run_a11y_smoke() -> void:
 		if status == "ok" and str(entry.get("description", "")).strip_edges().is_empty():
 			status = "description_" + str(key)
 
+	# Palette chips are separate labelled surfaces: names and tooltips must be
+	# real, bounded, and non-focusable.
+	var chips: Array = snap.get("chips", [])
+	checks += 1
+	if status == "ok" and chips.size() != MATERIALS.size() + PROPS.size():
+		status = "chip_count"
+	for index in chips.size():
+		var chip: Dictionary = chips[index]
+		checks += 1
+		if status == "ok" and (
+				str(chip.get("name", "")).strip_edges().is_empty()
+				or str(chip.get("description", "")).strip_edges().is_empty()):
+			status = "chip_label_%d" % index
+		checks += 1
+		if status == "ok" and (
+				str(chip.get("name", "")).length()
+				+ str(chip.get("description", "")).length()) > PALETTE_CHIP_A11Y_BOUND:
+			status = "chip_bound_%d" % index
+		checks += 1
+		if status == "ok" and str(chip.get("focus_mode", "")) != "none":
+			status = "chip_focus_%d" % index
+
+	# Stats and history are bounded live regions; the grid readout is labelled
+	# only while the grid is visible.
+	for key in ["stats", "history"]:
+		checks += 1
+		var bound_entry: Dictionary = entries.get(key, {})
+		if status == "ok" and (
+				str(bound_entry.get("description", "")).strip_edges().is_empty()
+				or str(bound_entry.get("description", "")).length() > PALETTE_CHIP_A11Y_BOUND):
+			status = "bound_" + str(key)
+	var cell: Dictionary = snap.get("cell", {})
+	checks += 1
+	if status == "ok" and bool(cell.get("visible", false)):
+		status = "cell_hidden"
+	checks += 1
+	if status == "ok" and (
+			str(cell.get("name", "")).strip_edges().is_empty()
+			or str(cell.get("description", "")).strip_edges().is_empty()):
+		status = "cell_label"
+	_set_grid(true)
+	checks += 1
+	if status == "ok" and not bool((accessibility_snapshot().get("cell", {}) as Dictionary).get("visible", false)):
+		status = "cell_visible"
+	checks += 1
+	if status == "ok" and str((accessibility_snapshot().get("cell", {}) as Dictionary).get("description", "")).length() > PALETTE_CHIP_A11Y_BOUND:
+		status = "cell_bound"
+	_set_grid(false)
+
+	# The first-run card is reported separately so it never changes the main
+	# labelled count; every surfaced row must still be named and bounded.
+	if _onboarding != null:
+		var card: Dictionary = _onboarding.accessibility_snapshot()
+		for key in ["title", "intro", "primary", "controls"]:
+			checks += 1
+			var block: Dictionary = card.get(key, {})
+			if status == "ok" and (
+					str(block.get("name", "")).strip_edges().is_empty()
+					or str(block.get("description", "")).strip_edges().is_empty()):
+				status = "card_" + str(key)
+			checks += 1
+			if status == "ok" and (
+					str(block.get("name", "")).length()
+					+ str(block.get("description", "")).length()) > PALETTE_CHIP_A11Y_BOUND:
+				status = "card_bound_" + str(key)
+		for row in card.get("rows", []):
+			var row_data: Dictionary = row
+			checks += 1
+			if status == "ok" and (
+					str(row_data.get("name", "")).strip_edges().is_empty()
+					or str(row_data.get("description", "")).strip_edges().is_empty()):
+				status = "card_row"
+			checks += 1
+			if status == "ok" and (
+					str(row_data.get("name", "")).length()
+					+ str(row_data.get("description", "")).length()) > PALETTE_CHIP_A11Y_BOUND:
+				status = "card_row_bound"
+
 	checks += 1
 	if status == "ok" and str(snap["live"]["status"]) != "polite":
 		status = "live_status_polite"
@@ -4240,6 +4329,9 @@ func _run_a11y_smoke() -> void:
 		status = "leak_restore"
 
 	# Descriptions follow the active locale; names stay stable English.
+	var en_chips: Array = (accessibility_snapshot().get("chips", []) as Array).duplicate(true)
+	var en_stats := str(entries["stats"]["description"])
+	var en_history := str(entries["history"]["description"])
 	_i18n.set_locale("de")
 	_apply_locale(false)
 	snap = accessibility_snapshot()
@@ -4249,6 +4341,29 @@ func _run_a11y_smoke() -> void:
 	checks += 1
 	if status == "ok" and not str(snap["entries"]["palette"]["description"]).contains("Materialien"):
 		status = "de_palette"
+	var de_chips: Array = snap.get("chips", [])
+	checks += 1
+	if status == "ok" and de_chips.size() != en_chips.size():
+		status = "de_chip_count"
+	for index in de_chips.size():
+		var de_chip: Dictionary = de_chips[index]
+		var en_chip: Dictionary = en_chips[index]
+		checks += 1
+		if status == "ok" and (
+				str(de_chip.get("name", "")) == str(en_chip.get("name", ""))
+				or str(de_chip.get("name", "")).strip_edges().is_empty()):
+			status = "de_chip_name_%d" % index
+		checks += 1
+		if status == "ok" and (
+				str(de_chip.get("description", "")) == str(en_chip.get("description", ""))
+				or str(de_chip.get("description", "")).strip_edges().is_empty()):
+			status = "de_chip_desc_%d" % index
+	checks += 1
+	if status == "ok" and str(snap["entries"]["stats"]["description"]) == en_stats:
+		status = "de_stats"
+	checks += 1
+	if status == "ok" and str(snap["entries"]["history"]["description"]) == en_history:
+		status = "de_history"
 	_i18n.set_locale("en")
 	_apply_locale(false)
 	snap = accessibility_snapshot()
@@ -4259,7 +4374,8 @@ func _run_a11y_smoke() -> void:
 	if status == "ok" and not _a11y_no_leak(snap):
 		status = "leak_locale"
 
-	print("BLUEPRINT_EDITOR_A11Y status=%s checks=%d" % [status, checks])
+	print("BLUEPRINT_EDITOR_A11Y status=%s checks=%d labelled=%d" % [
+		status, checks, int((snap["counts"] as Dictionary)["labelled"]) + (snap.get("chips", []) as Array).size()])
 	get_tree().quit(0 if status == "ok" else 1)
 
 ## Gamepad contract.

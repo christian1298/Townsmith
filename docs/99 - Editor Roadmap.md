@@ -56,7 +56,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
 | `BLUEPRINT_BROWSER status=ok checks=54 rows=2` | Standalone read-only library browser |
 | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (in review #760) |
-| `BLUEPRINT_EDITOR_A11Y status=ok checks=69` | Screen-reader contract |
+| `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` | Screen-reader contract (controls, chips, grid readout, card) |
 | `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20` | Gamepad navigation |
 | `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1` | Placed-blueprint voxel panel |
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
