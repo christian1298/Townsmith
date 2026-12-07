@@ -112,15 +112,15 @@ The M0 contracts run as one headless gate:
 TMPDIR=/path/to/tmp GODOT=/path/to/godot ./scripts/smoke_m0.sh [log-dir]
 ```
 
-`scripts/smoke_m0.sh` runs the fourteen smokes in order — main menu, campaign
+`scripts/smoke_m0.sh` runs the fifteen smokes in order — main menu, campaign
 panel, resume, world scene, pause menu, controls help, playtest capture,
-autosave state, campaign intro, campaign toast, campaign trade, campaign
-balance, save slots, and the main-menu slot picker — writes each one's output
+autosave state, autosave dirty, campaign intro, campaign toast, campaign trade,
+campaign balance, save slots, and the main-menu slot picker — writes each one's output
 under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
 line on stdout:
 
 ```text
-M0_SMOKE status=ok smokes=14 log=<dir>
+M0_SMOKE status=ok smokes=15 log=<dir>
 ```
 
 It fails fast on the first non-zero step and prints
@@ -130,16 +130,16 @@ Every smoke uses its own isolated save directory, so the order groups the
 player loop for readability rather than sharing state.
 
 The **Godot M0 smokes** job (`.github/workflows/ci.yml`) does not call the
-aggregate; it runs the same fourteen contracts as individual steps in the same
+aggregate; it runs the same fifteen contracts as individual steps in the same
 order — main menu, campaign panel, resume, world scene, pause menu, controls
-help, playtest capture, autosave UI, campaign intro, campaign toast, campaign
-trade, campaign balance, save slots, and main-menu slots. Each step has a
+help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign
+toast, campaign trade, campaign balance, save slots, and main-menu slots. Each step has a
 20-minute timeout and appends to a shared `m0-smoke.log`, uploaded as the
 `m0-smoke-log` artifact even when a step fails. The job performs the standard
 Godot setup: build `godot_ext`, copy the library into `godot/bin/`, and import
 the project once before the smokes.
 
-CI and the aggregate now cover the same fourteen contracts, but they still hold
+CI and the aggregate now cover the same fifteen contracts, but they still hold
 separate lists: a new M0 smoke must be added to both `scripts/smoke_m0.sh` and
 the `godot-m0-smokes` job. Closing the list itself (for example, CI calling the
 aggregate with one step per smoke) is tracked as Q-133 in
@@ -197,7 +197,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | `scripts/smoke_m0.sh` and the `Godot M0 smokes` job each run all fourteen smokes |
+| CI | `scripts/smoke_m0.sh` and the `Godot M0 smokes` job each run all fifteen smokes |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 
@@ -265,7 +265,7 @@ The player-visible M0 surface was audited for hardcoded English and EN/DE parity
 The implementation checklist is complete except for the recorded human playtest. See [[97 - M0 Release Note]] for the run instructions, controls, verification markers, and known gaps.
 
 - M0.1–M0.5, pause, opening/free-play guidance, audit, balance table, and CI are merged.
-- `scripts/smoke_m0.sh` runs fourteen smokes.
+- `scripts/smoke_m0.sh` runs fifteen smokes.
 - The game is playable from **New City** to settlement founded; the remaining evidence item is one captured 30–45 minute session with `--profile m0`.
 
 ## 23. Step hints (2026-12-05)
@@ -301,7 +301,7 @@ The M0 campaign now uses three numbered save slots instead of one file.
 - `--slot N` selects the starting slot (clamped to 1–3); `AppState.selected_slot` carries the menu's choice across the scene change; `--world-save PATH` remains a full override.
 - The menu probes all three slots plus the legacy file and resumes the newest readable one, setting the slot before the scene opens.
 - `--slot-smoke` writes slot 1, falls back to a copied legacy file, switches to slot 2, reloads, and checks bound clamping; it prints `SAVE_SLOTS status=ok checks=9 slots=3 current=1`.
-- `scripts/smoke_save_slots.sh` wraps it; the aggregate gate includes it as the thirteenth of fourteen smokes.
+- `scripts/smoke_save_slots.sh` wraps it; the aggregate gate includes it as the fourteenth of fifteen smokes.
 
 A slot picker (choose/copy/delete) and an in-game slot switch remain follow-ups.
 
@@ -317,7 +317,7 @@ The world-side "press I/U/K" toast and automatic cottage selection for the house
 
 The three autosaving slots now have a chooser. When more than one readable slot exists, the main menu opens a modal picker with `Empty` / `Corrupt save` / `date · size` rows; the newest readable slot is focused, empty and corrupt rows are disabled, and choosing a slot hands its number to the world scene through `AppState`. One readable slot keeps the one-click Resume path, and slot 1 still falls back to the legacy `world.json`.
 
-Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=14`). The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
+Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=15`). The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
 
 ## 28. Guided trade actions (2026-12-06)
 
@@ -327,7 +327,7 @@ The campaign watches the current tutorial step and teaches the matching action w
 - When the `house` step becomes current, the starter cycle selects `base:cottage` once. An explicit `B` cycle in that step wins and is not overridden.
 - Step transitions reset the per-step toast/selection flags; resume does not replay them because the guided step starts empty.
 
-Markers: `CAMPAIGN_TRADE status=ok checks=5`; `scripts/smoke_campaign_trade.sh` echoes `CAMPAIGN_TRADE_SMOKE status=ok`; `scripts/smoke_m0.sh` includes it (`M0_SMOKE status=ok smokes=14`).
+Markers: `CAMPAIGN_TRADE status=ok checks=5`; `scripts/smoke_campaign_trade.sh` echoes `CAMPAIGN_TRADE_SMOKE status=ok`; `scripts/smoke_m0.sh` includes it (`M0_SMOKE status=ok smokes=15`).
 
 ## 29. Playtest help evidence (2026-12-06)
 
@@ -373,11 +373,11 @@ Saving now reports itself:
 - A failed save keeps its modal open. `R`, Enter, or keypad Enter retries; Esc does not dismiss the failure (it would hide the only recovery path).
 - The indicator lives bottom-right, mouse-ignored and non-focus, with EN/DE keys under `base.ui.save.*`.
 
-`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `scripts/smoke_autosave_ui.sh` wraps it; the aggregate gate includes it and prints `M0_SMOKE status=ok smokes=14`.
+`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `scripts/smoke_autosave_ui.sh` wraps it; the aggregate gate includes it and prints `M0_SMOKE status=ok smokes=15`.
 
 ### Unchanged-world skip (2026-12-07)
 
-`world_state_signature()` combines the stable checksum of every bridge store a save writes (placements, terrain deltas, construction, roads, lots, settlements, policies, population, named citizens, economy, utilities, services, industry, research). The 30 s autosave only writes when that signature differs from the last successful save; a failed save, a freshly loaded world, or a manual save always writes. The skip removes the ~20 ms hitch when nothing changed; an actively simulating city still saves because its ticks move a checksum. `--autosave-dirty-smoke` covers a clean skip, an edit re-arming the write, failure/retry, manual save, and load, and prints `AUTOSAVE_DIRTY status=ok checks=13 skipped=1 saved=1`; `scripts/smoke_autosave_dirty.sh` wraps it. The smoke is deliberately outside `smoke_m0.sh` for this change, so the aggregate stays at `smokes=14`; wiring it into the aggregate and CI is a follow-up.
+`world_state_signature()` combines the stable checksum of every bridge store a save writes (placements, terrain deltas, construction, roads, lots, settlements, policies, population, named citizens, economy, utilities, services, industry, research). The 30 s autosave only writes when that signature differs from the last successful save; a failed save, a freshly loaded world, or a manual save always writes. The skip removes the ~20 ms hitch when nothing changed; an actively simulating city still saves because its ticks move a checksum. `--autosave-dirty-smoke` covers a clean skip, an edit re-arming the write, failure/retry, manual save, and load, and prints `AUTOSAVE_DIRTY status=ok checks=13 skipped=1 saved=1`; `scripts/smoke_autosave_dirty.sh` wraps it. The aggregate and the CI job both run it, so the gate is now `M0_SMOKE status=ok smokes=15`.
 
 ## 33. Voxel surface detail (2026-12-06)
 
