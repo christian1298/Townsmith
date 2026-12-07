@@ -130,17 +130,20 @@ Every smoke uses its own isolated save directory, so the order groups the
 player loop for readability rather than sharing state.
 
 The **Godot M0 smokes** job (`.github/workflows/ci.yml`) does not call the
-aggregate; it runs a named subset of these contracts as individual steps —
-main menu, campaign panel, resume, world scene, playtest capture, autosave UI,
-save slots, and main-menu slots. Each step has a 20-minute timeout and appends
-to a shared `m0-smoke.log`, uploaded as the `m0-smoke-log` artifact even when a
-step fails. The job performs the standard Godot setup: build `godot_ext`, copy
-the library into `godot/bin/`, and import the project once before the smokes.
+aggregate; it runs the same fourteen contracts as individual steps in the same
+order — main menu, campaign panel, resume, world scene, pause menu, controls
+help, playtest capture, autosave UI, campaign intro, campaign toast, campaign
+trade, campaign balance, save slots, and main-menu slots. Each step has a
+20-minute timeout and appends to a shared `m0-smoke.log`, uploaded as the
+`m0-smoke-log` artifact even when a step fails. The job performs the standard
+Godot setup: build `godot_ext`, copy the library into `godot/bin/`, and import
+the project once before the smokes.
 
-Because the aggregate and the CI job hold separate lists, a new M0 smoke must
-be added to both. The remaining aggregate-only contracts (pause menu, controls
-help, campaign intro/toast/trade/balance) are still local-only; closing that gap
-is tracked as follow-up work.
+CI and the aggregate now cover the same fourteen contracts, but they still hold
+separate lists: a new M0 smoke must be added to both `scripts/smoke_m0.sh` and
+the `godot-m0-smokes` job. Closing the list itself (for example, CI calling the
+aggregate with one step per smoke) is tracked as Q-133 in
+[[09 - Open Questions]].
 
 ## 10. M0 playtest capture (2026-12-05)
 
@@ -194,7 +197,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | `scripts/smoke_m0.sh` runs fourteen smokes; `Godot M0 smokes` job |
+| CI | `scripts/smoke_m0.sh` and the `Godot M0 smokes` job each run all fourteen smokes |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 
