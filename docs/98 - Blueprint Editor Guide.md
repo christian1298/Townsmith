@@ -131,7 +131,7 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 - Doors are a brush shape, not a functional entity.
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
 - No thumbnail, save-to-library, or library browser from inside the editor; save/load uses the dialogs. The metadata form covers name, author, and tags.
-- Undo history is a stack (max 500 batches), not a visible timeline panel.
+- Undo history is a stack (max 500 batches); the bottom-right panel shows the last eight entries and the redo tail but is read-only.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
 
@@ -181,3 +181,9 @@ The crosshair readout below the reticle shows the aimed cell as `x, y, z` (0-bas
 ## 13. Palette chips (2026-12-07)
 
 The five materials and four props are shown as labeled chips with their number key, localized name, and a one-line description tooltip. The active chip is highlighted; selection order, keyboard shortcuts, and focus behavior are unchanged. `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` covers labels, tooltips, highlight tracking, EN/DE, a11y bounds, and that palette use never adds undo history. `scripts/smoke_editor_palette.sh` runs it headless.
+
+## 14. Undo history panel (2026-12-07)
+
+The bottom-right panel shows the undo depth, the redo depth, and up to eight recent entries newest-first. Each row is a summary derived from the batch: place/remove/change voxel counts plus door place/remove/open/close. Redo entries are marked `(redo)`. The panel is read-only and mouse-ignored; it never pushes, pops, clears, or reorders history, and it adds no focus stops.
+
+`EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` is the headless contract (`scripts/smoke_editor_history.sh`). It covers the empty state, placement rows, undo moving an entry to the redo tail, redo restoring it, door summaries, render-twice stability, EN/DE, and a11y bounds.
