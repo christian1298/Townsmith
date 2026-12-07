@@ -6921,6 +6921,85 @@ impl TownsmithCore {
         true
     }
 
+    /// Stable signature of every bridge store that a world save writes.
+    ///
+    /// The game shell compares this before the periodic autosave, so an
+    /// unchanged world does not pay the synchronous write. Simulation ticks
+    /// change one of these checksums, so active play still saves on the normal
+    /// cadence. `""` is never returned; an empty world has a stable signature.
+    #[func]
+    fn world_state_signature(&self) -> GString {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let policies = self
+            .policies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let named = self.named.lock().unwrap_or_else(|error| error.into_inner());
+        let economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let utilities = self
+            .utilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let industry = self
+            .industry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let research = self
+            .research
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let terrain_checksum = self
+            .terrain_deltas
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .checksum();
+        let terrain_seed = self
+            .terrain_seed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or(0);
+        let signature = format!(
+            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
+            world.as_ref().map_or(0, PlacementStore::checksum),
+            construction.checksum(),
+            roads.as_ref().map_or(0, RoadStore::checksum),
+            lots.as_ref().map_or(0, LotStore::checksum),
+            settlements.as_ref().map_or(0, SettlementStore::checksum),
+            policies.as_ref().map_or(0, DistrictPolicyStore::checksum),
+            population.as_ref().map_or(0, CityRuntime::checksum),
+            named.as_ref().map_or(0, NamedCitizens::checksum),
+            economy.as_ref().map_or(0, Economy::checksum),
+            utilities.as_ref().map_or(0, UtilityStore::checksum),
+            services.as_ref().map_or(0, ServiceStore::checksum),
+            industry.as_ref().map_or(0, IndustryStore::checksum),
+            research.as_ref().map_or(0, ResearchStore::checksum),
+            terrain_checksum,
+            terrain_seed,
+        );
+        GString::from(&signature)
+    }
+
     /// Write the placement store as JSON.
     ///
     /// With no live content pack the output keeps outer `format_version: 1`,

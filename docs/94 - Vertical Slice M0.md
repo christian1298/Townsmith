@@ -372,6 +372,10 @@ Saving now reports itself:
 
 `--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `scripts/smoke_autosave_ui.sh` wraps it; the aggregate gate includes it and prints `M0_SMOKE status=ok smokes=14`.
 
+### Unchanged-world skip (2026-12-07)
+
+`world_state_signature()` combines the stable checksum of every bridge store a save writes (placements, terrain deltas, construction, roads, lots, settlements, policies, population, named citizens, economy, utilities, services, industry, research). The 30 s autosave only writes when that signature differs from the last successful save; a failed save, a freshly loaded world, or a manual save always writes. The skip removes the ~20 ms hitch when nothing changed; an actively simulating city still saves because its ticks move a checksum. `--autosave-dirty-smoke` covers a clean skip, an edit re-arming the write, failure/retry, manual save, and load, and prints `AUTOSAVE_DIRTY status=ok checks=13 skipped=1 saved=1`; `scripts/smoke_autosave_dirty.sh` wraps it. The smoke is deliberately outside `smoke_m0.sh` for this change, so the aggregate stays at `smokes=14`; wiring it into the aggregate and CI is a follow-up.
+
 ## 33. Voxel surface detail (2026-12-06)
 
 The blueprint editor volume now uses `godot/voxel_surface.gdshader` instead of a flat StandardMaterial3D:
