@@ -130,7 +130,7 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 - Surface detail is procedural; there is no texture atlas or per-material authored texture.
 - Doors are a brush shape, not a functional entity.
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
-- No blueprint metadata form, thumbnail, or save-to-library browser from inside the editor; save/load uses the dialogs.
+- No thumbnail, save-to-library, or library browser from inside the editor; save/load uses the dialogs. The metadata form covers name, author, and tags.
 - Undo history is a stack (max 500 batches), not a visible timeline panel.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
@@ -150,18 +150,19 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 | Saving fails with `save.too_large` | The serialized world save exceeded 256 MiB on the server (or 64 MiB through the bridge). The write fails closed before `.tmp`/`.bak` rotate; shrink the build, or raise the limit deliberately. |
 | The game hitches for a frame on autosave | Autosave is synchronous; `AUTOSAVE_HITCH` measures a ~20 ms median. Not a build bug; async save is a later slice. |
 
-## 10. Blueprint metadata (2026-12-06)
+## 10. Blueprint metadata (2026-12-07)
 
-The package manifest now accepts an optional `metadata` object, ready for an editor form:
+The save bar has **Author** and **Tags** fields beside the blueprint name. Author is a single display name; tags are comma-separated. `F5` writes them into the optional `metadata` object:
 
 ```json
 "metadata": { "name": "Timber Hall", "author": "Ada", "tags": ["wood", "timber"] }
 ```
 
 - Limits: name/author ≤ 64 characters, ≤ 8 tags, each tag ≤ 24 characters; tags are trimmed and lowercased; duplicates are rejected; control characters are rejected.
-- Byte compatibility: absent or empty metadata is omitted, so packages written before this feature stay byte-identical. Non-empty metadata is part of the canonical manifest and therefore the content hash.
-- Loading rejects non-canonical metadata (untrimmed/uppercase/duplicate tags) with `blueprint.metadata_invalid` rather than rewriting it.
-- No editor UI yet: the editor form, thumbnail, and save-to-library metadata are the next slices.
+- Values are normalized on save. An invalid value is rejected before any file is written and the status line names `blueprint.metadata_invalid`; the dialog stays open.
+- Byte compatibility: with no author and no tags, the editor calls the plain save path and writes no metadata object, so the package stays byte-identical. Non-empty metadata is part of the canonical manifest and therefore the content hash.
+- Loading rejects non-canonical metadata (untrimmed/uppercase/duplicate tags) rather than rewriting it, and repopulates the form from a valid package.
+- Headless contract: `godot --headless --path godot res://editor.tscn -- --metadata-smoke` prints `EDITOR_METADATA status=ok checks=N`. It covers the round-trip, normalization, duplicate and oversized rejection without writing, the empty-metadata hash equality, and form repopulation. `scripts/smoke_editor_metadata.sh` wraps that marker.
 
 ## 11. In-editor help
 

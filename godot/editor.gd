@@ -224,6 +224,10 @@ var _active_brush := 0
 var _remesh_pending := false
 var _remesh_due_msec := 0
 var _blueprint_name: LineEdit
+var _blueprint_author: LineEdit
+var _blueprint_tags: LineEdit
+var _author_label: Label
+var _tags_label: Label
 var _default_blueprint_name := ""
 var _save_dialog: FileDialog
 var _load_dialog: FileDialog
@@ -364,6 +368,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_palette_smoke")
+		return
+
+	if _is_metadata_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_metadata_smoke")
 		return
 
 	if _is_grid_smoke():
@@ -2362,6 +2372,32 @@ func _build_ui() -> void:
 	_load_button.pressed.connect(_open_load_dialog)
 	blueprint_bar.add_child(_load_button)
 
+	var metadata_bar := HBoxContainer.new()
+	metadata_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	metadata_bar.offset_left = -300.0
+	metadata_bar.offset_right = 300.0
+	metadata_bar.offset_top = 56.0
+	metadata_bar.offset_bottom = 88.0
+	metadata_bar.add_theme_constant_override("separation", 8)
+	ui.add_child(metadata_bar)
+
+	_author_label = Label.new()
+	_author_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	metadata_bar.add_child(_author_label)
+
+	_blueprint_author = LineEdit.new()
+	_blueprint_author.custom_minimum_size = Vector2(110.0, 0.0)
+	metadata_bar.add_child(_blueprint_author)
+
+	_tags_label = Label.new()
+	_tags_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	metadata_bar.add_child(_tags_label)
+
+	_blueprint_tags = LineEdit.new()
+	_blueprint_tags.custom_minimum_size = Vector2(180.0, 0.0)
+	_blueprint_tags.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	metadata_bar.add_child(_blueprint_tags)
+
 	var directory_error := DirAccess.make_dir_recursive_absolute(
 		ProjectSettings.globalize_path(BLUEPRINT_DIR))
 	if directory_error != OK:
@@ -2702,6 +2738,8 @@ func accessibility_snapshot() -> Dictionary:
 		"language": _a11y_entry(_language_label, "status"),
 		"help": _a11y_entry(_help_label, "label"),
 		"blueprint_name": _a11y_entry(_blueprint_name, "text_field"),
+		"blueprint_author": _a11y_entry(_blueprint_author, "text_field"),
+		"blueprint_tags": _a11y_entry(_blueprint_tags, "text_field"),
 		"save": _a11y_entry(_save_button, "button"),
 		"load": _a11y_entry(_load_button, "button"),
 		"room_panel": _a11y_entry(_room_panel, "group"),
@@ -2767,6 +2805,14 @@ func _refresh_accessibility() -> void:
 		_blueprint_name.accessibility_name = "Blueprint name"
 		_blueprint_name.accessibility_description = _field_description(
 			_blueprint_name.text, _i18n.t("base.editor.blueprint.name_tooltip"))
+	if _blueprint_author != null:
+		_blueprint_author.accessibility_name = "Blueprint author"
+		_blueprint_author.accessibility_description = _field_description(
+			_blueprint_author.text, _i18n.t("base.editor.blueprint.author_tooltip"))
+	if _blueprint_tags != null:
+		_blueprint_tags.accessibility_name = "Blueprint tags"
+		_blueprint_tags.accessibility_description = _field_description(
+			_blueprint_tags.text, _i18n.t("base.editor.blueprint.tags_tooltip"))
 	if _save_button != null:
 		_save_button.accessibility_name = "Save blueprint"
 		_save_button.accessibility_description = _bounded(
@@ -2838,6 +2884,16 @@ func _apply_locale(update_status: bool = true) -> void:
 		if _blueprint_name.text == _default_blueprint_name:
 			_blueprint_name.text = default_name
 		_default_blueprint_name = default_name
+	if _author_label != null:
+		_author_label.text = _i18n.t("base.editor.blueprint.author_label")
+	if _blueprint_author != null:
+		_blueprint_author.placeholder_text = _i18n.t("base.editor.blueprint.author_placeholder")
+		_blueprint_author.tooltip_text = _i18n.t("base.editor.blueprint.author_tooltip")
+	if _tags_label != null:
+		_tags_label.text = _i18n.t("base.editor.blueprint.tags_label")
+	if _blueprint_tags != null:
+		_blueprint_tags.placeholder_text = _i18n.t("base.editor.blueprint.tags_placeholder")
+		_blueprint_tags.tooltip_text = _i18n.t("base.editor.blueprint.tags_tooltip")
 	if _save_button != null:
 		_save_button.text = _i18n.t("base.editor.blueprint.save")
 		_save_button.tooltip_text = _i18n.t("base.editor.blueprint.save_tooltip")
@@ -2984,11 +3040,21 @@ func _save_blueprint(path: String) -> bool:
 		_status_error("base.editor.status.blueprint_name_empty")
 		return false
 	var id := "local:%s" % _slug(name)
-	var result: Dictionary = _core.editor_save_blueprint(
-		ProjectSettings.globalize_path(path), id, name)
+	var author := _blueprint_author.text.strip_edges() if _blueprint_author != null else ""
+	var tags := PackedStringArray()
+	if _blueprint_tags != null:
+		for part in _blueprint_tags.text.split(","):
+			var tag := part.strip_edges()
+			if not tag.is_empty():
+				tags.append(tag)
+	var result: Dictionary = _core.editor_save_blueprint_with_metadata(
+		ProjectSettings.globalize_path(path), id, name, author, tags)
 	if not bool(result.get("ok", false)):
 		var error := str(result.get("error", _i18n.t("base.editor.generic.unknown_error")))
-		_status_error("base.editor.status.save_failed", [error])
+		if str(result.get("error_code", "")) == "blueprint.metadata_invalid":
+			_status_error("base.editor.status.metadata_invalid", [error])
+		else:
+			_status_error("base.editor.status.save_failed", [error])
 		push_error("Blueprint save failed: %s" % error)
 		return false
 	_status("base.editor.status.saved", [name, _short_hash(str(result.get("hash", "")))])
@@ -3016,6 +3082,12 @@ func _load_blueprint(path: String) -> bool:
 		_volume_voxels = Vector3i(voxels[0], voxels[1], voxels[2])
 	_voxel_size_m = float(size.get("voxel_size_m", _voxel_size_m))
 	_blueprint_name.text = str(result.get("name", _blueprint_name.text))
+	if _blueprint_author != null:
+		var package: Dictionary = result.get("package_metadata", {})
+		_blueprint_author.text = str(package.get("author", ""))
+		var package_tags: PackedStringArray = package.get(
+			"tags", PackedStringArray())
+		_blueprint_tags.text = ", ".join(package_tags)
 	_history.clear()
 	_redo.clear()
 	_clear_selection_state()
@@ -3444,6 +3516,8 @@ func _run_layout_smoke() -> void:
 			"language": _language_label,
 			"help": _help_label,
 			"blueprint_name": _blueprint_name,
+			"blueprint_author": _blueprint_author,
+			"blueprint_tags": _blueprint_tags,
 			"save": _save_button,
 			"load": _load_button,
 		}
@@ -3498,7 +3572,8 @@ func _run_a11y_smoke() -> void:
 	var entries: Dictionary = snap["entries"]
 	var required := [
 		"title", "palette", "stats", "status", "language", "help",
-		"blueprint_name", "save", "load", "room_panel", "room_text",
+		"blueprint_name", "blueprint_author", "blueprint_tags",
+		"save", "load", "room_panel", "room_text",
 	]
 	for key in required:
 		checks += 1
@@ -4452,8 +4527,135 @@ func _run_palette_smoke() -> void:
 		status, checks, _palette_chips.size(), active_number])
 	get_tree().quit(0 if status == "ok" else 1)
 
+## Headless contract check for the package metadata form.
+##
+## Saves through the real UI path, proves the author/tags round-trip and
+## normalization, rejects duplicate/oversized metadata without writing, and
+## confirms an empty-metadata save is byte-identical to the plain bridge save.
+func _run_metadata_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var dir := "user://editor_metadata_smoke"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var plain_path := ProjectSettings.globalize_path(dir.path_join("plain.tsbp"))
+	var meta_path := ProjectSettings.globalize_path(dir.path_join("meta.tsbp"))
+	var empty_path := ProjectSettings.globalize_path(dir.path_join("empty.tsbp"))
+	var bad_path := ProjectSettings.globalize_path(dir.path_join("bad.tsbp"))
+	var long_path := ProjectSettings.globalize_path(dir.path_join("long.tsbp"))
+	var ui_bad_path := ProjectSettings.globalize_path(dir.path_join("ui_bad.tsbp"))
+	for path in [plain_path, meta_path, empty_path, bad_path, long_path, ui_bad_path]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+
+	checks += 1
+	if not _core.editor_fill_box(0, 0, 0, SMOKE_FLOOR_VOXELS, 1, SMOKE_FLOOR_VOXELS, 2):
+		status = "fill_failed"
+	checks += 1
+	if status == "ok" and (_blueprint_author == null or _blueprint_tags == null):
+		status = "ui_missing"
+
+	var plain: Dictionary = {}
+	if status == "ok":
+		plain = _core.editor_save_blueprint(plain_path, "local:metadata_plain", "Plain House")
+		checks += 1
+		if not bool(plain.get("ok", false)):
+			status = "plain_save"
+		checks += 1
+		if status == "ok" and plain.has("package_metadata"):
+			status = "plain_leaks_metadata"
+
+	if status == "ok":
+		_blueprint_name.text = "Meta House"
+		_blueprint_author.text = "  Ada  "
+		_blueprint_tags.text = " Wood , Brick "
+		checks += 1
+		if not _save_blueprint(meta_path):
+			status = "meta_save"
+
+	checks += 1
+	if status == "ok" and not _load_blueprint(meta_path):
+		status = "meta_load_ui"
+	checks += 1
+	if status == "ok" and (_blueprint_author.text != "Ada"
+			or _blueprint_tags.text != "wood, brick"):
+		status = "ui_repopulate"
+
+	var loaded: Dictionary = {}
+	if status == "ok":
+		loaded = _core.editor_load_blueprint(meta_path)
+		var package: Dictionary = loaded.get("package_metadata", {})
+		checks += 1
+		if not bool(loaded.get("ok", false)):
+			status = "meta_load"
+		checks += 1
+		if status == "ok" and str(package.get("author", "")) != "Ada":
+			status = "author"
+		checks += 1
+		if status == "ok" and str(package.get("name", "")) != "Meta House":
+			status = "package_name"
+		checks += 1
+		var tags: PackedStringArray = package.get("tags", PackedStringArray())
+		if status == "ok" and (tags.size() != 2
+				or tags[0] != "wood" or tags[1] != "brick"):
+			status = "tags"
+		checks += 1
+		if status == "ok" and str(loaded.get("hash", "")) == str(plain.get("hash", "")):
+			status = "hash_unchanged"
+
+	if status == "ok":
+		var empty: Dictionary = _core.editor_save_blueprint_with_metadata(
+			empty_path, "local:metadata_plain", "Plain House", "", PackedStringArray())
+		checks += 1
+		if not bool(empty.get("ok", false)):
+			status = "empty_save"
+		checks += 1
+		if status == "ok" and str(empty.get("hash", "")) != str(plain.get("hash", "")):
+			status = "empty_hash"
+
+	if status == "ok":
+		var bad: Dictionary = _core.editor_save_blueprint_with_metadata(
+			bad_path, "local:metadata_bad", "Bad House", "",
+			PackedStringArray(["Wood", "wood"]))
+		checks += 1
+		if bool(bad.get("ok", false)):
+			status = "duplicate_ok"
+		checks += 1
+		if status == "ok" and str(bad.get("error_code", "")) != "blueprint.metadata_invalid":
+			status = "duplicate_code"
+		checks += 1
+		if status == "ok" and FileAccess.file_exists(bad_path):
+			status = "duplicate_wrote"
+
+	if status == "ok":
+		var long: Dictionary = _core.editor_save_blueprint_with_metadata(
+			long_path, "local:metadata_long", "Long House", "a".repeat(65),
+			PackedStringArray())
+		checks += 1
+		if bool(long.get("ok", false)):
+			status = "long_ok"
+		checks += 1
+		if status == "ok" and str(long.get("error_code", "")) != "blueprint.metadata_invalid":
+			status = "long_code"
+
+	if status == "ok":
+		_blueprint_tags.text = "Wood, wood"
+		checks += 1
+		if _save_blueprint(ui_bad_path):
+			status = "ui_bad_saved"
+		checks += 1
+		if status == "ok" and not _status_is_error:
+			status = "ui_bad_status"
+		_blueprint_tags.text = "wood, brick"
+
+	print("EDITOR_METADATA status=%s checks=%d" % [status, checks])
+	get_tree().quit(0 if status == "ok" else 1)
+
 func _is_palette_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--palette-smoke")
+
+func _is_metadata_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--metadata-smoke")
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")
