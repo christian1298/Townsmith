@@ -27,7 +27,7 @@ use godot::prelude::*;
 use core_blueprint::{
     load_tsbp, load_tsbp_with_dependency_issues, save_tsbp_with_hash, Blueprint, BlueprintError,
     BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, DependencyReason,
-    LibraryInsert, LibrarySummary, PropRecord, RoomRecord,
+    LibraryInsert, LibrarySummary, PackageMetadata, PropRecord, RoomRecord,
 };
 use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{
@@ -9244,6 +9244,78 @@ impl TownsmithCore {
     /// **Main thread only.**
     #[func]
     fn editor_save_blueprint(&self, path: GString, id: GString, name: GString) -> VarDictionary {
+        self.save_editor_blueprint(path, id, name, None)
+    }
+
+    /// Save the current editor volume with curated package metadata.
+    ///
+    /// `author` and `tags` are normalized like [`PackageMetadata::normalize`]:
+    /// text is trimmed, blank tags are dropped, tags are lowercased, and the
+    /// name/author/tag limits are enforced. The display name is attached to
+    /// the metadata object as well, so a save with author or tags carries the
+    /// same name in both places.
+    ///
+    /// A save with no author and no tags attaches nothing, which keeps it
+    /// byte-identical to [`Self::editor_save_blueprint`]. Invalid metadata
+    /// returns `{ ok: false, error, error_code }` before any file is written.
+    /// Returns the same fields as `editor_save_blueprint` plus
+    /// `package_metadata` (`{ name, author, tags }`).
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn editor_save_blueprint_with_metadata(
+        &self,
+        path: GString,
+        id: GString,
+        name: GString,
+        author: GString,
+        tags: PackedStringArray,
+    ) -> VarDictionary {
+        let author = author.to_string();
+        let tags: Vec<String> = tags
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .filter(|tag| !tag.trim().is_empty())
+            .collect();
+        let mut package_metadata = PackageMetadata::default();
+        let author = author.trim();
+        if !author.is_empty() {
+            package_metadata.author = Some(author.to_string());
+        }
+        package_metadata.tags = tags;
+        if package_metadata.is_empty() {
+            let mut result = self.save_editor_blueprint(path, id, name, None);
+            result.set(
+                "package_metadata",
+                &package_metadata_payload(None).to_variant(),
+            );
+            return result;
+        }
+        package_metadata.name = Some(name.to_string());
+        if let Err(error) = package_metadata.normalize() {
+            let mut result = VarDictionary::new();
+            result.set("ok", false);
+            result.set("error", error.to_string());
+            result.set("error_code", error.code());
+            return result;
+        }
+        let mut result = self.save_editor_blueprint(path, id, name, Some(package_metadata.clone()));
+        result.set(
+            "package_metadata",
+            &package_metadata_payload(Some(&package_metadata)).to_variant(),
+        );
+        result
+    }
+
+    /// Shared save body for the plain and metadata-aware editor saves.
+    fn save_editor_blueprint(
+        &self,
+        path: GString,
+        id: GString,
+        name: GString,
+        package_metadata: Option<PackageMetadata>,
+    ) -> VarDictionary {
         let mut result = VarDictionary::new();
         let path = match blueprint_path_from_arg(&path.to_string()) {
             Ok(path) => path,
@@ -9291,7 +9363,7 @@ impl TownsmithCore {
             )
         };
 
-        let blueprint = blueprint_from_editor_volume(
+        let mut blueprint = blueprint_from_editor_volume(
             id,
             name,
             volume,
@@ -9301,6 +9373,9 @@ impl TownsmithCore {
             structure_span_m,
             structure_foundation_m,
         );
+        if let Some(package_metadata) = package_metadata {
+            blueprint.set_package_metadata(Some(package_metadata));
+        }
         let hash = match save_tsbp_with_hash(&path, &blueprint) {
             Ok(hash) => hash,
             Err(error) => {
@@ -9354,6 +9429,7 @@ impl TownsmithCore {
             }
         };
 
+        let package_metadata = package_metadata_payload(blueprint.package_metadata());
         let hash = blueprint.metadata.content_hash.clone();
         let solid_voxels = blueprint.metadata.solid_voxels;
         let (materials, _) = count_materials(&blueprint.volume);
@@ -9427,6 +9503,7 @@ impl TownsmithCore {
         result.set("props", loaded_props as i64);
         result.set("name", name);
         result.set("id", id);
+        result.set("package_metadata", &package_metadata.to_variant());
         if let Some(structure) = structure_payload_value {
             result.set("structure", &structure.to_variant());
         }
@@ -11508,6 +11585,35 @@ fn structure_spec_for_blueprint(blueprint: &Blueprint) -> Option<StructureSpec> 
     // Legacy packages stay placeable when the conservative derivation would
     // reject them; re-authoring is required to opt into structural rules.
     derived.validate().ok().map(|()| derived)
+}
+
+fn package_metadata_payload(metadata: Option<&PackageMetadata>) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    let Some(metadata) = metadata else {
+        result.set("name", &GString::from(""));
+        result.set("author", &GString::from(""));
+        result.set("tags", &PackedStringArray::new());
+        return result;
+    };
+    result.set(
+        "name",
+        &GString::from(metadata.name.as_deref().unwrap_or("")),
+    );
+    result.set(
+        "author",
+        &GString::from(metadata.author.as_deref().unwrap_or("")),
+    );
+    result.set(
+        "tags",
+        &PackedStringArray::from(
+            metadata
+                .tags
+                .iter()
+                .map(|tag| GString::from(tag.as_str()))
+                .collect::<Vec<_>>(),
+        ),
+    );
+    result
 }
 
 fn structure_payload(spec: &StructureSpec) -> VarDictionary {
