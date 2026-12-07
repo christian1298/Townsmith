@@ -13,7 +13,7 @@ tags:
 # 100 — Manual Test Checklist
 
 > [!summary]
-> A repeatable manual pass over the **M0 first-settlement vertical slice**: start the game, follow six routes, and report defects with enough detail to reproduce them. Every route ends with **Pass / Fail / Notes**. This is a player-flow checklist, not a performance gate.
+> A repeatable manual pass over the **M0 first-settlement vertical slice**: start the game, follow seven routes, and report defects with enough detail to reproduce them. Every route ends with **Pass / Fail / Notes**. This is a player-flow checklist, not a performance gate.
 
 ## 1. Purpose and scope
 
@@ -139,6 +139,18 @@ Then the individual contracts:
 
 The M0 aggregate is headless (no display needed). The editor smokes build the debug extension on first use; budget a few minutes for a cold worktree.
 
+> [!note] Wave 66 editor contracts are separate
+> These authoring contracts are not part of `M0_SMOKE smokes=15`; run them when testing Route D/G.
+>
+> | Command | Expected marker |
+> |---|---|
+> | `GODOT=/path/to/godot ./scripts/smoke_editor_metadata.sh` | `EDITOR_METADATA status=ok checks=21` |
+> | `GODOT=/path/to/godot ./scripts/smoke_editor_history.sh` | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_editor_library_save.sh` | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_blueprint_browser.sh` | `BLUEPRINT_BROWSER status=ok checks=54 rows=2` |
+> | `GODOT=/path/to/godot ./scripts/smoke_editor_thumbnail.sh` | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_editor_onboarding.sh` | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` |
+
 ## 4. Manual routes
 
 Run them in order on one fresh campaign where possible. Mark each route independently so a failure in one does not invalidate the others.
@@ -222,9 +234,12 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 |---|---|---|
 |  |  |  |
 
-### Route D — Blueprint editor: palette, brushes, mirror, grid, selection, doors, save/load
+### Route D — Blueprint editor: palette, brushes, mirror, grid, selection, doors, metadata, library, save/load
 
-**Timebox:** 15–20 minutes. **Start:** `./run.sh editor`.
+**Timebox:** 20–25 minutes. **Start:** `./run.sh editor`.
+
+> [!note] First editor launch
+> A six-row first-run card covers the editor. **Start building** dismisses it and records `seen=true` in `user://editor_onboarding.cfg`; **Open controls** opens the help overlay. It should appear once per profile, not on every launch. Clear that config file to re-test.
 
 | # | Do this | Expected result |
 |---|---|---|
@@ -238,8 +253,10 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | D-8 | Select material `5` (door), press `X` to the `1×2×1 (door)` brush, place a door, then press `E`. | A two-voxel door entity is created and `E` toggles open/closed. If the swing cells are blocked, the door stays closed and reports `door.blocked`. |
 | D-9 | With the door placed/toggled, press `Ctrl+Z` then `Ctrl+Y`. | Undo restores the prior voxels and door state; redo restores the voxels **and** the door entity. A plain voxel edit that orphans a door prunes the stale entity. |
 | D-10 | Press `F5`, save as a `.tsbp` package under `user://`; change the volume (remove a few voxels or undo), then press `F9` and load the saved package. | The saved package loads back with the same shape, rooms, props, and material count. The editor does not autosave. |
-| D-11 | Look for a metadata form (name/author/tags) before/after saving. | **Expected absence in this build:** there is no editor metadata form and save does not pass metadata through. Record the absence as a known gap, not a bug. Optional advanced check: `unzip -p <file>.tsbp manifest.json` shows no `metadata` object for a normal editor save. |
-| D-12 | Press `?` or `F12` for editor help; press `H` and `R` for structure/room overlays; press `L` for EN/DE. | Help lists the verified controls and closes on `Esc`; overlays toggle; locale switches all editor chrome without changing the volume. |
+| D-11 | Enter a name, author, and tags in the save bar, press `F5`, save, then inspect the package: `unzip -p <file>.tsbp manifest.json`. | The manifest contains a `metadata` object with the trimmed values; tags are lowercased, at most eight, 24 characters each; name/author cap at 64. Empty metadata keeps the package byte-identical to a save without the fields. `F9` load restores the fields. |
+| D-12 | Tick **Add to library** before saving. Save the same volume twice unchanged. | The package lands under `user://blueprints/library`; the second identical save reports `inserted=false` and does not create a duplicate. A thumbnail appears at `user://blueprints/thumbnails/<hash>.png` (128×128). An unwritable library or thumbnail root only warns; the `.tsbp` save still succeeds. |
+| D-13 | Place and remove a voxel, place a door, and toggle it with `E`; watch the bottom-right history panel after each action. | The panel lists up to eight actions newest-first with a readable summary (place/remove/change, door open/close); `Ctrl+Z` marks the tail `(redo)`; undo/redo updates the list. It is read-only and never steals focus. |
+| D-14 | Press `?` or `F12` for editor help; press `H` and `R` for structure/room overlays; press `L` for EN/DE. | Help lists the verified controls and closes on `Esc`; overlays toggle; locale switches all editor chrome, palette chip names/tooltips, history summaries, and save-bar labels without changing the volume. |
 
 > [!warning] docs/98 is behind the build on doors
 > [[98 - Blueprint Editor Guide]] §4 and §8 still describe the door brush as "not yet an open/close door entity". That is stale: [[97 - M0 Release Note]] and the current build record `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` / `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` show a real `DoorSpec`, `E` toggle, blocked swing, and undo/redo restoration. **Treat the current build as authoritative for this checklist.** Do not file a game bug for the guide text, and do not edit `docs/98` during a test session.
@@ -308,6 +325,27 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 |---|---|---|
 |  |  |  |
 
+### Route G — Blueprint library round-trip and browser
+
+**Timebox:** 10 minutes. **Start:** `./run.sh editor`.
+
+| # | Do this | Expected result |
+|---|---|---|
+| G-1 | Build a small shape, set a name/author/tag, tick **Add to library**, and press `F5`. | The save dialog writes a `.tsbp`; the status line confirms the save and library insert; a thumbnail is written for the package hash. |
+| G-2 | Save the identical volume again with **Add to library** still ticked. | The library reports the package already exists (`inserted=false`); the file count does not grow and the existing entry is not rewritten with a new identity. |
+| G-3 | Close the editor and open the browser: `GODOT=/path/to/godot "$GODOT" --path godot res://blueprint_browser.tscn`. | The browser opens read-only. The default root is `user://blueprints/library`; the summary shows package count/bytes/checksum and the list shows name, short hash, bytes, and footprint. |
+| G-4 | Select the saved package and inspect the details. | The details pane matches the package (id, full hash, size, bounds); Refresh re-scans; Back/Esc closes; changing to a missing or relative root shows an explicit error, not an empty list. |
+| G-5 | Point the editor at an unwritable library root (`--library-root /proc/townsmith-none`), save with **Add to library**. | The editor warns about the library/thumbnail failure but the `.tsbp` file save still succeeds. This is expected, not a blocker. |
+
+> [!note] The browser is deliberately not in the main menu yet
+> It is a standalone developer scene. Launch it with the command above; the menu pins (`MAIN_MENU checksum=3d4a58ba`) are unchanged.
+
+**Pass / Fail / Notes:**
+
+| Pass | Fail | Notes |
+|---|---|---|
+|  |  |  |
+
 ## 5. Bug report template
 
 Use one block per defect. Put the route step in the title so duplicates are obvious.
@@ -358,13 +396,11 @@ Use one block per defect. Put the route step in the title so duplicates are obvi
 |---|---|---|
 | **Textures / atlas** | Surfaces use a procedural triplanar grain/mortar shader over per-material vertex colours. There is no authored texture atlas or per-material texture. | Do not report flat/procedural surfaces as missing art. Report a broken shader only if `EDITOR_SURFACE` fails or surfaces render magenta/untextured. |
 | **Stats readout** | The palette has labelled chips; a live stats readout beside them is still open. | Do not report the absent stats panel as a defect. Use the HUD and room overlay instead. |
-| **Library browser / thumbnail / save-to-library** | No thumbnail capture, save-to-library dialog, or library browser inside the editor. `F5`/`F9` use file dialogs. | Report only a broken save/load dialog, not the missing library flow. |
-| **Metadata form** | The package manifest accepts optional `name`/`author`/`tags`, but the editor has no form and save does not pass metadata through. | Record the absence in Route D-11; inspect a `.tsbp` manifest only as an advanced check. |
 | **Async save** | The world autosave is synchronous; a ten-save probe records a ~20 ms median hitch (`AUTOSAVE_HITCH`). | Expect a one-frame hitch every ~30 s. Report a freeze over ~1 s, a failed write, or a lost save — not the expected ~20 ms. |
 | **Recorded human playtest** | Still the only open M0 acceptance item. This checklist is how to produce that evidence. | Complete one 30–45 minute New City session, capture it, and attach the JSON/markdown/log. |
 | **Multiplayer** | The menu client is a debug path. A server is required; there is no account UI, matchmaking, or in-client vote command. | Start `townsmith-server --listen 47015` first. Use the server harness for votes and the HUD for authoritative pause state. Do not report missing matchmaking as an M0 bug. |
 | **1M / render gate** | Not covered by M0. No 1M city, no 3060-class render evidence from this route. | Use [[68 - Metropolis Gate]] and the benchmark suite separately. |
-| **Editor scope** | 160 × 96 × 160 voxel volume, no terrain editing, no rotate tool, undo is a 500-batch stack rather than a visible history panel. | Report only behavior that contradicts the shipped controls in [[98 - Blueprint Editor Guide]] / [[99 - Editor Roadmap]], except where this checklist says the build is newer. |
+| **Editor scope** | 160 × 96 × 160 voxel volume, no terrain editing, no rotate tool, undo is a 500-batch stack (the visible history panel is read-only). | Report only behavior that contradicts the shipped controls in [[98 - Blueprint Editor Guide]] / [[99 - Editor Roadmap]], except where this checklist says the build is newer. |
 | **Door docs lag** | `docs/98` says the door brush is not a functional entity; the build creates a `DoorSpec`, `E` toggles it, and undo/redo restores it. | Treat the build as authoritative. File a **docs** bug against `docs/98` if the stale text blocks a tester; do not file a game bug for the text. |
 
 > [!question] When in doubt
