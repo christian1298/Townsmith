@@ -150,6 +150,9 @@ const TABLES := {
 		"base.editor.stats.solid_quads": "solid={0}  quads={1}  mesh={2} ms",
 		"base.editor.stats.chunks_volume": "chunks={0}  volume={1} x {2} x {3} m",
 		"base.editor.stats.cost": "cost={0}",
+		"base.editor.stats.solid_quads_rooms": "solid={0}  quads={1}  rooms={2}",
+		"base.editor.stats.footprint_cost": "footprint={0} m²  cost={1}",
+		"base.editor.stats.chunks_mesh": "chunks={0}/{1}  mesh={2} ms",
 		"base.editor.stats.build": "build={0} ms  builds={1}",
 		"base.editor.stats.remesh_pending": "remesh pending...",
 
@@ -414,6 +417,9 @@ const TABLES := {
 		"base.editor.stats.solid_quads": "Voxel={0}  Quads={1}  Mesh={2} ms",
 		"base.editor.stats.chunks_volume": "Chunks={0}  Volumen={1} x {2} x {3} m",
 		"base.editor.stats.cost": "Kosten={0}",
+		"base.editor.stats.solid_quads_rooms": "Voxel={0}  Quads={1}  Räume={2}",
+		"base.editor.stats.footprint_cost": "Grundfläche={0} m²  Kosten={1}",
+		"base.editor.stats.chunks_mesh": "Chunks={0}/{1}  Mesh={2} ms",
 		"base.editor.stats.build": "Berechnung {0} ms · Durchläufe {1}",
 		"base.editor.stats.remesh_pending": "Neuberechnung ausstehend …",
 
