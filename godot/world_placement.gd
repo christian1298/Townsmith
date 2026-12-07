@@ -452,6 +452,8 @@ var slot_dir := ""
 var selected_slot := 1
 var explicit_save := false
 var _autosave_accum := 0.0
+var _autosave_skips := 0
+var _last_save_signature := ""
 var _save_status_label: Label
 var _last_save_unix := -1
 var _save_failed := false
@@ -571,6 +573,9 @@ func _ready() -> void:
 	if user_args.has("--autosave-hitch-smoke"):
 		_run_autosave_hitch_smoke()
 		return
+	if user_args.has("--autosave-dirty-smoke"):
+		_run_autosave_dirty_smoke()
+		return
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
 		return
@@ -637,7 +642,10 @@ func _process(delta: float) -> void:
 		if _autosave_accum >= AUTOSAVE_SECONDS:
 			_autosave_accum = 0.0
 			if core.world_placement_count() > 0:
-				_save_world(false)
+				if _autosave_should_write():
+					_save_world(false)
+				else:
+					_autosave_skips += 1
 	if dashboard_visible:
 		dashboard_refresh_accum += delta
 		if dashboard_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
@@ -1006,6 +1014,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_autosave_ui_smoke")
 	elif args.has("--autosave-hitch-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_autosave_hitch_smoke")
+	elif args.has("--autosave-dirty-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_autosave_dirty_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -6561,6 +6571,7 @@ func _save_world(show_success_modal := true) -> bool:
 	if ok:
 		_save_failed = false
 		_last_save_unix = int(Time.get_unix_time_from_system())
+		_last_save_signature = str(core.world_state_signature())
 		_set_save_state("saved")
 		_touch_slot_meta()
 		if show_success_modal:
@@ -6584,6 +6595,16 @@ func _save_world(show_success_modal := true) -> bool:
 		)
 	_update_hud()
 	return ok
+
+
+## True when the periodic autosave should write: never skip a failed target,
+## the first save of a fresh/loaded world, or a state whose signature moved.
+func _autosave_should_write() -> bool:
+	if _save_failed:
+		return true
+	if _last_save_signature.is_empty():
+		return true
+	return str(core.world_state_signature()) != _last_save_signature
 
 
 func _save_time_text() -> String:
@@ -6622,6 +6643,104 @@ func _tick_save_indicator(delta: float) -> void:
 	_save_indicator_remaining -= delta
 	if _save_indicator_remaining <= 0.0:
 		_save_status_label.visible = false
+
+
+## Headless contract for the unchanged-world autosave skip.
+##
+## Proves a clean world does not write, an edit re-arms the write, a failed
+## save never suppresses the next attempt, a manual save always writes, and a
+## load starts dirty again. Prints
+## `AUTOSAVE_DIRTY status=ok checks=N skipped=1 saved=1`.
+func _run_autosave_dirty_smoke() -> void:
+	i18n.set_locale("en")
+	var checks := 0
+	var failure := ""
+	var skipped := 0
+	var saved := 0
+	if not _ensure_blueprint():
+		failure = "blueprint"
+	var placed: Dictionary = core.world_place_blueprint(
+		SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	checks += 1
+	if not bool(placed.get("ok", false)):
+		failure = "place"
+
+	# The first save records the signature; the next autosave is a no-op.
+	var first := _save_world(false)
+	checks += 1
+	if not first or _save_failed or _last_save_signature.is_empty():
+		failure = "first_save"
+	else:
+		saved += 1
+	checks += 1
+	if failure == "" and _autosave_should_write():
+		failure = "clean_dirty"
+	if failure == "":
+		_autosave_enabled = true
+		_autosave_accum = 0.0
+		_process(AUTOSAVE_SECONDS)
+		skipped = _autosave_skips
+	checks += 1
+	if failure == "" and skipped != 1:
+		failure = "process_skip"
+
+	# Any saved-state change re-arms the write.
+	var state: Dictionary = core.world_placements()
+	var ids: Array = state.get("placements", [])
+	var removed := false
+	if not ids.is_empty():
+		removed = core.world_remove_placement(int(ids[0].get("id", -1)))
+	checks += 1
+	if not removed:
+		failure = "edit_remove"
+	checks += 1
+	if failure == "" and not _autosave_should_write():
+		failure = "edit_not_dirty"
+
+	# A failed save keeps the target dirty instead of silently skipping.
+	var good_path := save_path
+	var bad_path := good_path.get_basename() + "_dirty_bad.json"
+	DirAccess.make_dir_recursive_absolute(bad_path)
+	save_path = bad_path
+	var failed := not _save_world(false)
+	checks += 1
+	if not failed or not _save_failed:
+		failure = "failed_save"
+	checks += 1
+	if failure == "" and not _autosave_should_write():
+		failure = "failure_skips"
+	save_path = good_path
+	var retry := _save_world(false)
+	checks += 1
+	if not retry or _save_failed:
+		failure = "retry"
+	checks += 1
+	if failure == "" and _autosave_should_write():
+		failure = "retry_dirty"
+
+	# A manual save writes even when the signature matches.
+	checks += 1
+	if not _save_world(true):
+		failure = "manual"
+
+	# A load starts dirty so the first autosave after it writes.
+	checks += 1
+	if failure == "" and not _load_world():
+		failure = "load"
+	checks += 1
+	if failure == "" and not _last_save_signature.is_empty():
+		failure = "load_signature"
+	DirAccess.remove_absolute(bad_path)
+
+	if failure == "":
+		print("AUTOSAVE_DIRTY status=ok checks=%d skipped=%d saved=%d" % [
+			checks, skipped, saved])
+		get_tree().quit(0)
+	else:
+		printerr("AUTOSAVE_DIRTY_FAIL %s" % failure)
+		print("AUTOSAVE_DIRTY status=error checks=%d skipped=%d saved=%d" % [
+			checks, skipped, saved])
+		get_tree().quit(1)
 
 
 func _run_autosave_hitch_smoke() -> void:
@@ -6736,6 +6855,7 @@ func _load_world() -> bool:
 		return false
 	_clear_selection()
 	_clear_placed_nodes()
+	_last_save_signature = ""
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
