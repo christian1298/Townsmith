@@ -1,0 +1,987 @@
+extends Control
+
+## Standalone read-only browser for a content-addressed blueprint library.
+##
+## This page is deliberately outside the world scene and the in-game dashboard:
+## it owns one `TownsmithCore` instance and only calls the data-only bridge
+## enumeration (`blueprint_library_entries`). Packages live under
+## `<root>/<first-two-hex>/<hash>.tsbp` and are stored by BLAKE3 content hash;
+## see `docs/98 - Blueprint Editor Guide.md`. The browser never inserts,
+## deletes, resolves, or mutates a library or a world.
+##
+## Run:
+##   godot --path godot res://blueprint_browser.tscn
+##   godot --path godot res://blueprint_browser.tscn -- --root /abs/library
+##   godot --headless --path godot res://blueprint_browser.tscn -- --library-browser-smoke
+##
+## Headless smoke: saves two small deterministic `.tsbp` packages through the
+## editor bridge, inserts both into a temp library, and needs sorted rows with
+## non-empty names/hashes, the summary count/checksum, selection-driven details,
+## the empty-root state, the missing-root error, a relative-root rejection, and
+## two refreshes that leave the library checksum unchanged. Final marker:
+##   BLUEPRINT_BROWSER status=ok checks=<N> rows=2
+##
+## EN and DE strings live in the local `STRINGS` table, matching the standalone
+## scene pattern; the smoke asserts key parity, non-empty values, and a German
+## render. Display numbers go through `WorldI18n.format_int`/`format_float` so
+## the tool follows the EN/DE number rules from `docs/16 - Localization.md`.
+## Package ids, names, hashes, and bridge error codes are data and stay verbatim.
+
+const WorldI18n = preload("res://world_i18n.gd")
+const MpPlacementUi = preload("res://mp_placement_ui.gd")
+
+const DEFAULT_ROOT := "user://blueprints/library"
+const SMOKE_DIR_NAME := "blueprint_browser_smoke"
+const SHORT_HASH_CHARS := 12
+
+## Screen-reader descriptions are bounded so a long package name or bridge code
+## cannot flood an assistive-technology announcement.
+const MAX_A11Y_DESCRIPTION := 160
+
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
+## named enum constants). The summary and state lines are polite; the footer is
+## assertive only while it shows an error.
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_ASSERTIVE := 2
+
+const OK_COLOR := Color(0.36, 0.86, 0.55)
+const ERROR_COLOR := Color(0.96, 0.42, 0.38)
+const MUTED_COLOR := Color(0.66, 0.71, 0.78)
+const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+
+const STRINGS := {
+	"en": {
+		"title": "Blueprint library",
+		"subtitle": (
+			"Read-only browser for a content-addressed .tsbp library. "
+			+ "The bridge validates the root; nothing here inserts, deletes, or saves."
+		),
+		"root_label": "Root",
+		"root_hint": "Absolute directory, or user:// path",
+		"refresh": "Refresh",
+		"back": "Back (Esc)",
+		"entries_heading": "Entries",
+		"entries_hint": "Sorted by content hash. Select a row to inspect it.",
+		"details_heading": "Details",
+		"summary": "{count} blueprints · {bytes} B · checksum {checksum}",
+		"summary_skipped": "{skipped} skipped",
+		"summary_error": "Library unavailable: {code}",
+		"empty": "No blueprints in this library yet.",
+		"error": "Cannot read this library root: {code}",
+		"details_none": "No entry selected.",
+		"details_name": "Name: {name}",
+		"details_id": "Id: {id}",
+		"details_hash": "Hash: {hash}",
+		"details_bytes": "Size: {bytes} B",
+		"details_footprint": "Footprint: {x} × {z} m",
+		"details_bounds": "Bounds: {x} × {y} × {z} m",
+		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
+		"message_loaded": "Loaded {count} blueprints.",
+		"message_empty": "The library is empty.",
+		"message_error": "Could not read the library: {code}",
+		"a11y_title_name": "Blueprint library",
+		"a11y_title_desc": "Read-only list of packages stored in a local blueprint library.",
+		"a11y_subtitle_name": "About this browser",
+		"a11y_subtitle_desc": "Explains the local blueprint library and its read-only scope.",
+		"a11y_root_name": "Library root",
+		"a11y_root_desc": "Absolute directory or user:// path containing content-addressed .tsbp packages.",
+		"a11y_refresh_name": "Refresh",
+		"a11y_refresh_desc": "Re-reads the library. Read-only; nothing is inserted, deleted, or saved.",
+		"a11y_list_name": "Blueprint entries",
+		"a11y_list_desc": "Sorted by content hash. Select a package to inspect it.",
+		"a11y_back_name": "Back",
+		"a11y_back_desc": "Closes the browser. Same as pressing Escape.",
+		"a11y_summary_name": "Library summary",
+		"a11y_summary_desc": "Package count, total bytes, and library checksum.",
+		"a11y_details_name": "Selected blueprint",
+		"a11y_details_desc": "Id, hash, size, footprint, and bounds of the selected package.",
+		"a11y_state_name": "Library state",
+		"a11y_state_desc": "Empty, loaded, or error state for the current root.",
+		"a11y_message_name": "Browser status",
+		"a11y_message_desc": "Result of the last refresh.",
+	},
+	"de": {
+		"title": "Blaupausen-Bibliothek",
+		"subtitle": (
+			"Schreibgeschützter Browser für eine inhaltsadressierte .tsbp-Bibliothek. "
+			+ "Die Bridge prüft die Wurzel; hier wird nichts eingefügt, gelöscht oder gespeichert."
+		),
+		"root_label": "Wurzel",
+		"root_hint": "Absolutes Verzeichnis oder user://-Pfad",
+		"refresh": "Aktualisieren",
+		"back": "Zurück (Esc)",
+		"entries_heading": "Einträge",
+		"entries_hint": "Nach Inhalts-Hash sortiert. Eintrag auswählen, um ihn anzusehen.",
+		"details_heading": "Details",
+		"summary": "{count} Blaupausen · {bytes} B · Prüfsumme {checksum}",
+		"summary_skipped": "{skipped} übersprungen",
+		"summary_error": "Bibliothek nicht verfügbar: {code}",
+		"empty": "Noch keine Blaupausen in dieser Bibliothek.",
+		"error": "Bibliothekswurzel nicht lesbar: {code}",
+		"details_none": "Kein Eintrag ausgewählt.",
+		"details_name": "Name: {name}",
+		"details_id": "Kennung: {id}",
+		"details_hash": "Hash: {hash}",
+		"details_bytes": "Größe: {bytes} B",
+		"details_footprint": "Grundfläche: {x} × {z} m",
+		"details_bounds": "Ausdehnung: {x} × {y} × {z} m",
+		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
+		"message_loaded": "{count} Blaupausen geladen.",
+		"message_empty": "Die Bibliothek ist leer.",
+		"message_error": "Bibliothek nicht lesbar: {code}",
+		"a11y_title_name": "Blaupausen-Bibliothek",
+		"a11y_title_desc": "Schreibgeschützte Liste der Pakete in einer lokalen Blaupausen-Bibliothek.",
+		"a11y_subtitle_name": "Über diesen Browser",
+		"a11y_subtitle_desc": "Erklärt die lokale Blaupausen-Bibliothek und ihren schreibgeschützten Umfang.",
+		"a11y_root_name": "Bibliothekswurzel",
+		"a11y_root_desc": "Absolutes Verzeichnis oder user://-Pfad mit inhaltsadressierten .tsbp-Paketen.",
+		"a11y_refresh_name": "Aktualisieren",
+		"a11y_refresh_desc": "Liest die Bibliothek neu. Schreibgeschützt; nichts wird eingefügt, gelöscht oder gespeichert.",
+		"a11y_list_name": "Blaupausen-Einträge",
+		"a11y_list_desc": "Nach Inhalts-Hash sortiert. Paket auswählen, um es anzusehen.",
+		"a11y_back_name": "Zurück",
+		"a11y_back_desc": "Schließt den Browser. Entspricht der Escape-Taste.",
+		"a11y_summary_name": "Bibliotheksübersicht",
+		"a11y_summary_desc": "Paketanzahl, Gesamtbytes und Bibliotheks-Prüfsumme.",
+		"a11y_details_name": "Ausgewählte Blaupause",
+		"a11y_details_desc": "Kennung, Hash, Größe, Grundfläche und Ausdehnung des ausgewählten Pakets.",
+		"a11y_state_name": "Bibliothekszustand",
+		"a11y_state_desc": "Leer-, Lade- oder Fehlerzustand für die aktuelle Wurzel.",
+		"a11y_message_name": "Browser-Status",
+		"a11y_message_desc": "Ergebnis der letzten Aktualisierung.",
+	},
+}
+
+var smoke_mode := false
+
+var _i18n
+var _core = null
+var _locale := "en"
+var _locale_override := ""
+var _root_text := DEFAULT_ROOT
+var _root_resolved := ""
+
+var _ok := false
+var _error := ""
+var _count := 0
+var _entry_count := 0
+var _total_bytes := 0
+var _skipped := 0
+var _checksum := ""
+var _entries: Array = []
+var _selected_hash := ""
+var _message_is_error := false
+
+var _title_label: Label
+var _subtitle_label: Label
+var _root_label: Label
+var _root_edit: LineEdit
+var _refresh_button: Button
+var _back_button: Button
+var _summary_label: Label
+var _entries_heading: Label
+var _entries_hint: Label
+var _list: ItemList
+var _list_state_label: Label
+var _details_heading: Label
+var _details_label: Label
+var _message_label: Label
+
+
+func _ready() -> void:
+	_parse_args()
+	_i18n = WorldI18n.new()
+	_locale = _i18n.locale()
+	if not _locale_override.is_empty():
+		_locale = _normalized_locale(_locale_override)
+		_i18n.set_locale(_locale)
+	if smoke_mode:
+		_locale = "en"
+		_i18n.set_locale("en")
+	_core = TownsmithCore.new()
+	_build_ui()
+	_apply_static_text()
+	_root_edit.text = _root_text
+	if smoke_mode:
+		_run_smoke()
+	else:
+		_refresh()
+
+
+func _parse_args() -> void:
+	var args := OS.get_cmdline_user_args()
+	var index := 0
+	while index < args.size():
+		var arg: String = args[index]
+		if arg == "--library-browser-smoke" or arg == "--smoke":
+			smoke_mode = true
+		elif arg == "--root" and index + 1 < args.size():
+			index += 1
+			_root_text = args[index]
+		elif arg == "--locale" and index + 1 < args.size():
+			index += 1
+			_locale_override = args[index]
+		index += 1
+
+
+# --- Bridge ----------------------------------------------------------------
+
+## Read the current root through the data-only bridge. The catalog validator
+## normalizes every entry and returns a stable error code; a malformed record
+## fails the read instead of being partially trusted.
+func _refresh() -> void:
+	var resolved := _resolve_root(_root_edit.text)
+	_root_resolved = str(resolved.get("root", ""))
+	if not bool(resolved.get("ok", false)):
+		_apply_error(str(resolved.get("error", "root_invalid")))
+		_set_message(_t("message_error", {"code": _error}), true)
+		return
+	var catalog: Dictionary = MpPlacementUi.load_catalog(_core, _root_resolved)
+	if not bool(catalog.get("ok", false)):
+		_apply_error(str(catalog.get("error", "catalog_failed")))
+		_set_message(_t("message_error", {"code": _error}), true)
+		return
+
+	_ok = true
+	_error = ""
+	_count = int(catalog.get("count", 0))
+	_total_bytes = int(catalog.get("total_bytes", 0))
+	_entry_count = int(catalog.get("entry_count", 0))
+	_skipped = int(catalog.get("skipped", 0))
+	_checksum = str(catalog.get("checksum", ""))
+	_entries = []
+	var raw_entries = catalog.get("entries", [])
+	if raw_entries is Array:
+		for entry in raw_entries:
+			if entry is Dictionary:
+				_entries.append(entry)
+	_entries.sort_custom(_entry_before)
+
+	_rebuild_list()
+	_update_summary()
+	_update_list_state()
+	if _entries.is_empty():
+		_set_message(_t("message_empty"), false)
+	else:
+		_set_message(
+			_t("message_loaded", {"count": _i18n.format_int(_entry_count)}), false
+		)
+	_refresh_accessibility()
+
+
+func _apply_error(code: String) -> void:
+	_ok = false
+	_error = code
+	_count = 0
+	_entry_count = 0
+	_total_bytes = 0
+	_skipped = 0
+	_checksum = ""
+	_entries = []
+	_selected_hash = ""
+	if _list != null:
+		_list.clear()
+	_update_details()
+	_update_summary()
+	_update_list_state()
+	_refresh_accessibility()
+
+
+## Bridge roots must be absolute and free of `..`; `user://` is globalized
+## first. A relative root is a local error before any bridge call.
+func _resolve_root(text: String) -> Dictionary:
+	var trimmed := text.strip_edges()
+	if trimmed.is_empty():
+		return {"ok": false, "root": "", "error": "root_empty"}
+	if trimmed.begins_with("user://") or trimmed.begins_with("res://"):
+		return {
+			"ok": true,
+			"root": ProjectSettings.globalize_path(trimmed),
+			"error": "",
+		}
+	if trimmed.is_absolute_path():
+		return {"ok": true, "root": trimmed, "error": ""}
+	return {"ok": false, "root": trimmed, "error": "root_not_absolute"}
+
+
+# --- Browser state ---------------------------------------------------------
+
+## Deterministic read-only snapshot for tests: bridge success, library count,
+## sorted rows, the selected hash, and the last error code.
+func browser_snapshot() -> Dictionary:
+	var rows: Array = []
+	for entry in _entries:
+		var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
+		rows.append({
+			"hash": str(entry.get("hash", "")),
+			"short_hash": _short_hash(str(entry.get("hash", ""))),
+			"name": str(entry.get("name", "")),
+			"bytes": int(entry.get("bytes", 0)),
+			"footprint_m": [float(footprint[0]), float(footprint[1])],
+			"text": _row_text(entry),
+		})
+	return {
+		"ok": _ok,
+		"count": _count,
+		"rows": rows,
+		"selected": _selected_hash,
+		"error": _error,
+	}
+
+
+func _entry_before(left: Dictionary, right: Dictionary) -> bool:
+	return str(left.get("hash", "")) < str(right.get("hash", ""))
+
+
+func _find_entry(hash: String) -> Dictionary:
+	if hash.is_empty():
+		return {}
+	for entry in _entries:
+		if str(entry.get("hash", "")) == hash:
+			return entry
+	return {}
+
+
+func _row_text(entry: Dictionary) -> String:
+	var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
+	return _t("row", {
+		"name": str(entry.get("name", "")),
+		"hash": _short_hash(str(entry.get("hash", ""))),
+		"bytes": _i18n.format_int(int(entry.get("bytes", 0))),
+		"footprint": "%s × %s" % [
+			_i18n.format_float(float(footprint[0]), 1),
+			_i18n.format_float(float(footprint[1]), 1),
+		],
+	})
+
+
+func _short_hash(hash: String) -> String:
+	var hex := hash
+	var prefix := MpPlacementUi.BLUEPRINT_HASH_PREFIX
+	if hex.begins_with(prefix):
+		hex = hex.substr(prefix.length())
+	return prefix + hex.left(SHORT_HASH_CHARS)
+
+
+func _rebuild_list() -> void:
+	if _list == null:
+		return
+	_list.clear()
+	for entry in _entries:
+		var hash := str(entry.get("hash", ""))
+		_list.add_item(_row_text(entry))
+		_list.set_item_metadata(_list.item_count - 1, hash)
+	if _find_entry(_selected_hash).is_empty():
+		_selected_hash = str(_entries[0].get("hash", "")) if not _entries.is_empty() else ""
+	for index in range(_list.item_count):
+		if str(_list.get_item_metadata(index)) == _selected_hash:
+			_list.select(index)
+			break
+	_update_details()
+
+
+func _select_hash(hash: String) -> void:
+	_selected_hash = hash if not _find_entry(hash).is_empty() else ""
+	for index in range(_list.item_count):
+		if str(_list.get_item_metadata(index)) == _selected_hash:
+			_list.select(index)
+			break
+	_update_details()
+	_refresh_accessibility()
+
+
+func _update_details() -> void:
+	if _details_label == null:
+		return
+	var entry := _find_entry(_selected_hash)
+	if entry.is_empty():
+		_details_label.text = _t("details_none")
+		return
+	var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
+	var bounds: Array = entry.get("bounds_m", [0.0, 0.0, 0.0])
+	var parts := PackedStringArray([
+		_t("details_name", {"name": str(entry.get("name", ""))}),
+		_t("details_id", {"id": str(entry.get("id", ""))}),
+		_t("details_hash", {"hash": str(entry.get("hash", ""))}),
+		_t("details_bytes", {
+			"bytes": _i18n.format_int(int(entry.get("bytes", 0))),
+		}),
+		_t("details_footprint", {
+			"x": _i18n.format_float(float(footprint[0]), 1),
+			"z": _i18n.format_float(float(footprint[1]), 1),
+		}),
+		_t("details_bounds", {
+			"x": _i18n.format_float(float(bounds[0]), 1),
+			"y": _i18n.format_float(float(bounds[1]), 1),
+			"z": _i18n.format_float(float(bounds[2]), 1),
+		}),
+	])
+	_details_label.text = "\n".join(parts)
+
+
+func _update_summary() -> void:
+	if _summary_label == null:
+		return
+	if _ok:
+		var text := _t("summary", {
+			"count": _i18n.format_int(_count),
+			"bytes": _i18n.format_int(_total_bytes),
+			"checksum": _checksum if not _checksum.is_empty() else "—",
+		})
+		if _skipped > 0:
+			text += " · " + _t("summary_skipped", {
+				"skipped": _i18n.format_int(_skipped),
+			})
+		_summary_label.text = text
+		_summary_label.add_theme_color_override("font_color", TEXT_COLOR)
+	else:
+		_summary_label.text = _t("summary_error", {"code": _error})
+		_summary_label.add_theme_color_override("font_color", ERROR_COLOR)
+	_refresh_accessibility()
+
+
+func _update_list_state() -> void:
+	if _list_state_label == null:
+		return
+	if not _ok:
+		_list_state_label.visible = true
+		_list_state_label.text = _t("error", {"code": _error})
+		_list_state_label.add_theme_color_override("font_color", ERROR_COLOR)
+	elif _entries.is_empty():
+		_list_state_label.visible = true
+		_list_state_label.text = _t("empty")
+		_list_state_label.add_theme_color_override("font_color", MUTED_COLOR)
+	else:
+		_list_state_label.visible = false
+		_list_state_label.text = ""
+	_refresh_accessibility()
+
+
+func _set_message(text: String, is_error: bool) -> void:
+	_message_is_error = is_error
+	if _message_label == null:
+		return
+	_message_label.text = text
+	_message_label.add_theme_color_override(
+		"font_color", ERROR_COLOR if is_error else OK_COLOR
+	)
+	_refresh_accessibility()
+
+
+func _normalized_locale(locale: String) -> String:
+	return locale if STRINGS.has(locale) else "en"
+
+
+# --- Localization ----------------------------------------------------------
+
+func _t(key: String, params = {}) -> String:
+	var table: Dictionary = STRINGS.get(_locale, STRINGS["en"])
+	var fallback: Dictionary = STRINGS["en"]
+	var text := str(table.get(key, fallback.get(key, "!" + key + "!")))
+	return _apply_params(text, params)
+
+
+func _apply_params(text: String, params) -> String:
+	var result := text
+	if params is Dictionary:
+		for key in params:
+			result = result.replace("{" + str(key) + "}", str(params[key]))
+	return result
+
+
+func _apply_static_text() -> void:
+	_title_label.text = _t("title")
+	_subtitle_label.text = _t("subtitle")
+	_root_label.text = _t("root_label")
+	_root_edit.placeholder_text = _t("root_hint")
+	_refresh_button.text = _t("refresh")
+	_back_button.text = _t("back")
+	_entries_heading.text = _t("entries_heading")
+	_entries_hint.text = _t("entries_hint")
+	_details_heading.text = _t("details_heading")
+	_refresh_accessibility()
+
+
+func _set_locale(locale: String) -> void:
+	_locale = _normalized_locale(locale)
+	_i18n.set_locale(_locale)
+	_apply_static_text()
+	_refresh()
+
+
+# --- UI callbacks ----------------------------------------------------------
+
+func _on_refresh_pressed() -> void:
+	_refresh()
+
+
+func _on_back_pressed() -> void:
+	get_tree().quit(0)
+
+
+func _on_list_selected(index: int) -> void:
+	_select_hash(str(_list.get_item_metadata(index)))
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if smoke_mode:
+		return
+	if event.is_action_pressed("ui_cancel"):
+		get_viewport().set_input_as_handled()
+		get_tree().quit(0)
+
+
+# --- Accessibility ---------------------------------------------------------
+
+func _refresh_accessibility() -> void:
+	if _title_label == null:
+		return
+	_set_a11y_text(_title_label, _t("a11y_title_name"), _t("a11y_title_desc"))
+	_set_a11y_text(_subtitle_label, _t("a11y_subtitle_name"), _t("a11y_subtitle_desc"))
+	if _root_edit != null:
+		_root_edit.accessibility_name = _t("a11y_root_name")
+		_root_edit.accessibility_description = _bounded(_t("a11y_root_desc"))
+	if _refresh_button != null:
+		_refresh_button.accessibility_name = _t("a11y_refresh_name")
+		_refresh_button.accessibility_description = _bounded(
+			_t("a11y_refresh_desc")
+		)
+	if _list != null:
+		_list.accessibility_name = _t("a11y_list_name")
+		var selected := _find_entry(_selected_hash)
+		var list_description := _t("a11y_list_desc")
+		if not selected.is_empty():
+			list_description = "%s · %s" % [
+				str(selected.get("name", "")),
+				list_description,
+			]
+		_list.accessibility_description = _bounded(list_description)
+		_list.accessibility_live = A11Y_LIVE_POLITE
+	if _back_button != null:
+		_back_button.accessibility_name = _t("a11y_back_name")
+		_back_button.accessibility_description = _bounded(_t("a11y_back_desc"))
+	_set_a11y_text(_summary_label, _t("a11y_summary_name"), _t("a11y_summary_desc"))
+	_summary_label.accessibility_live = A11Y_LIVE_POLITE
+	_set_a11y_text(_details_label, _t("a11y_details_name"), _t("a11y_details_desc"))
+	_set_a11y_text(_list_state_label, _t("a11y_state_name"), _t("a11y_state_desc"))
+	_list_state_label.accessibility_live = A11Y_LIVE_POLITE
+	_set_a11y_text(_message_label, _t("a11y_message_name"), _t("a11y_message_desc"))
+	_message_label.accessibility_live = (
+		A11Y_LIVE_ASSERTIVE if _message_is_error else A11Y_LIVE_POLITE
+	)
+
+
+func _set_a11y_text(control: Control, name: String, description: String) -> void:
+	if control == null:
+		return
+	control.accessibility_name = name
+	control.accessibility_description = _bounded(description)
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_A11Y_DESCRIPTION:
+		return trimmed
+	return trimmed.left(MAX_A11Y_DESCRIPTION - 1).strip_edges() + "…"
+
+
+# --- UI construction -------------------------------------------------------
+
+func _build_ui() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var background := ColorRect.new()
+	background.color = Color(0.055, 0.065, 0.08)
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(background)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 22)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 20)
+	add_child(margin)
+
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 10)
+	margin.add_child(root)
+
+	_title_label = Label.new()
+	_title_label.add_theme_font_size_override("font_size", 30)
+	root.add_child(_title_label)
+
+	_subtitle_label = Label.new()
+	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_subtitle_label.add_theme_font_size_override("font_size", 14)
+	_subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_subtitle_label)
+
+	root.add_child(_build_toolbar())
+
+	_summary_label = Label.new()
+	_summary_label.add_theme_font_size_override("font_size", 14)
+	_summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_summary_label)
+
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation", 16)
+	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(columns)
+	columns.add_child(_build_list_panel())
+	columns.add_child(_build_details_panel())
+
+	_message_label = Label.new()
+	_message_label.add_theme_font_size_override("font_size", 13)
+	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_message_label)
+
+
+func _build_toolbar() -> Control:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _panel_style())
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	panel.add_child(row)
+
+	_root_label = Label.new()
+	row.add_child(_root_label)
+
+	_root_edit = LineEdit.new()
+	_root_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_root_edit.text_submitted.connect(_on_root_submitted)
+	row.add_child(_root_edit)
+
+	_refresh_button = Button.new()
+	_refresh_button.pressed.connect(_on_refresh_pressed)
+	row.add_child(_refresh_button)
+
+	_back_button = Button.new()
+	_back_button.pressed.connect(_on_back_pressed)
+	row.add_child(_back_button)
+	return panel
+
+
+func _build_list_panel() -> Control:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.custom_minimum_size = Vector2(620.0, 0.0)
+	panel.add_theme_stylebox_override("panel", _panel_style())
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+
+	_entries_heading = Label.new()
+	_entries_heading.add_theme_font_size_override("font_size", 18)
+	box.add_child(_entries_heading)
+
+	_entries_hint = Label.new()
+	_entries_hint.add_theme_color_override("font_color", MUTED_COLOR)
+	_entries_hint.add_theme_font_size_override("font_size", 12)
+	_entries_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_entries_hint)
+
+	_list_state_label = Label.new()
+	_list_state_label.add_theme_font_size_override("font_size", 13)
+	_list_state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_list_state_label)
+
+	_list = ItemList.new()
+	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_list.item_selected.connect(_on_list_selected)
+	box.add_child(_list)
+	return panel
+
+
+func _build_details_panel() -> Control:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.custom_minimum_size = Vector2(360.0, 0.0)
+	panel.add_theme_stylebox_override("panel", _panel_style())
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+
+	_details_heading = Label.new()
+	_details_heading.add_theme_font_size_override("font_size", 18)
+	box.add_child(_details_heading)
+
+	_details_label = Label.new()
+	_details_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_details_label.add_theme_font_size_override("font_size", 14)
+	_details_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_details_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_child(_details_label)
+	return panel
+
+
+func _panel_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.09, 0.105, 0.125)
+	style.border_color = Color(0.20, 0.24, 0.30)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.content_margin_left = 14.0
+	style.content_margin_top = 12.0
+	style.content_margin_right = 14.0
+	style.content_margin_bottom = 12.0
+	return style
+
+
+func _on_root_submitted(_text: String) -> void:
+	_refresh()
+
+
+# --- Headless smoke --------------------------------------------------------
+
+func _run_smoke() -> void:
+	var state := {"status": "ok", "checks": 0}
+	var base := OS.get_user_data_dir().path_join(SMOKE_DIR_NAME)
+	_remove_tree(base)
+	DirAccess.make_dir_recursive_absolute(base)
+	var library_root := base.path_join("library")
+	var empty_root := base.path_join("empty")
+	var missing_root := base.path_join("missing")
+	DirAccess.make_dir_recursive_absolute(library_root)
+	DirAccess.make_dir_recursive_absolute(empty_root)
+
+	if _core == null:
+		print("BLUEPRINT_BROWSER status=failed reason=core checks=0 rows=0")
+		push_error("Blueprint browser smoke failed: TownsmithCore is not available")
+		get_tree().quit(1)
+		return
+	_expect(state, _core.create_editor_volume(5, 3, 5), "volume")
+
+	var first_path := base.path_join("smoke_alpha.tsbp")
+	var second_path := base.path_join("smoke_beta.tsbp")
+	_expect(
+		state,
+		_save_smoke_package(
+			first_path, "local:browser_smoke_alpha", "Smoke Alpha", 9, 2, 1
+		),
+		"save_alpha"
+	)
+	_expect(
+		state,
+		_save_smoke_package(
+			second_path, "local:browser_smoke_beta", "Smoke Beta", 15, 4, 2
+		),
+		"save_beta"
+	)
+
+	var insert_a: Dictionary = _core.blueprint_library_insert(library_root, first_path)
+	var insert_b: Dictionary = _core.blueprint_library_insert(library_root, second_path)
+	_expect(state, bool(insert_a.get("ok", false)), "insert_alpha")
+	_expect(state, bool(insert_b.get("ok", false)), "insert_beta")
+
+	_root_edit.text = library_root
+	_refresh()
+	var snap := browser_snapshot()
+	var rows: Array = snap["rows"] if snap["rows"] is Array else []
+	_expect(state, bool(snap["ok"]), "load_ok")
+	_expect(state, int(snap["count"]) == 2, "load_count")
+	_expect(state, rows.size() == 2, "load_rows")
+	_expect(state, _summary_label.text.contains(_i18n.format_int(2)), "summary_text")
+	_expect(state, _is_hex16(_checksum), "summary_checksum")
+
+	for index in range(rows.size()):
+		var row: Dictionary = rows[index]
+		var hash := str(row.get("hash", ""))
+		_expect(state, not str(row.get("name", "")).strip_edges().is_empty(), "row_name")
+		_expect(state, hash.begins_with("blake3:") and hash.length() == 71, "row_hash")
+		_expect(state, int(row.get("bytes", 0)) > 0, "row_bytes")
+		_expect(state, str(row.get("short_hash", "")).length() == 19, "row_short_hash")
+
+	var names: Array = []
+	for row in rows:
+		names.append(str((row as Dictionary).get("name", "")))
+	_expect(state, names.has("Smoke Alpha") and names.has("Smoke Beta"), "row_names")
+
+	if rows.size() == 2:
+		var first: Dictionary = rows[0]
+		var second: Dictionary = rows[1]
+		_expect(state, str(first["hash"]) < str(second["hash"]), "sorted")
+		_expect(state, str(snap["selected"]) == str(first["hash"]), "auto_selected")
+		var first_details := _details_label.text
+		_select_hash(str(second["hash"]))
+		snap = browser_snapshot()
+		_expect(state, str(snap["selected"]) == str(second["hash"]), "select_changed")
+		_expect(state, _details_label.text != first_details, "details_changed")
+		_expect(
+			state,
+			_details_label.text.contains(str(second["name"])),
+			"details_name"
+		)
+		var selected_items := _list.get_selected_items()
+		_expect(
+			state,
+			selected_items.size() == 1 and selected_items[0] == 1,
+			"list_selection"
+		)
+
+	_root_edit.text = empty_root
+	_refresh()
+	snap = browser_snapshot()
+	_expect(state, bool(snap["ok"]), "empty_ok")
+	_expect(state, int(snap["count"]) == 0, "empty_count")
+	_expect(state, (snap["rows"] as Array).is_empty(), "empty_rows")
+	_expect(
+		state,
+		_list_state_label.visible and _list_state_label.text == _t("empty"),
+		"empty_state"
+	)
+
+	_root_edit.text = missing_root
+	_refresh()
+	snap = browser_snapshot()
+	_expect(state, not bool(snap["ok"]), "error_ok")
+	_expect(state, not str(snap["error"]).is_empty(), "error_code")
+	_expect(
+		state,
+		_list_state_label.visible
+		and _list_state_label.text.contains(str(snap["error"])),
+		"error_state"
+	)
+	_expect(
+		state,
+		_summary_label.get_theme_color("font_color") == ERROR_COLOR,
+		"error_color"
+	)
+
+	_root_edit.text = "relative/library"
+	_refresh()
+	snap = browser_snapshot()
+	_expect(state, str(snap["error"]) == "root_not_absolute", "relative_root")
+
+	_root_edit.text = library_root
+	_refresh()
+	var checksum_before := _checksum
+	var summary_before: Dictionary = _core.blueprint_library_summary(library_root)
+	_refresh()
+	_refresh()
+	snap = browser_snapshot()
+	_expect(state, int(snap["count"]) == 2, "reload_count")
+	_expect(state, _checksum == checksum_before, "reload_checksum")
+	var summary_after: Dictionary = _core.blueprint_library_summary(library_root)
+	_expect(
+		state,
+		str(summary_after.get("checksum", "")) == str(summary_before.get("checksum", "")),
+		"library_checksum"
+	)
+	_expect(
+		state,
+		int(summary_after.get("count", -1)) == int(summary_before.get("count", -1)),
+		"library_count"
+	)
+
+	var controls: Array = [_root_edit, _refresh_button, _list, _back_button]
+	for index in range(controls.size()):
+		var control: Control = controls[index]
+		var description := control.accessibility_description.strip_edges()
+		_expect(
+			state,
+			not control.accessibility_name.strip_edges().is_empty(),
+			"a11y_name"
+		)
+		_expect(state, not description.is_empty(), "a11y_description")
+		_expect(
+			state,
+			description.length() <= MAX_A11Y_DESCRIPTION,
+			"a11y_bound"
+		)
+
+	var en_keys: Array = STRINGS["en"].keys()
+	var de_keys: Array = STRINGS["de"].keys()
+	var parity := en_keys.size() == de_keys.size()
+	for key in en_keys:
+		if not STRINGS["de"].has(key):
+			parity = false
+		if str(STRINGS["en"][key]).strip_edges().is_empty():
+			parity = false
+		if str(STRINGS["de"].get(key, "")).strip_edges().is_empty():
+			parity = false
+	_expect(state, parity, "locale_keys")
+	_set_locale("de")
+	snap = browser_snapshot()
+	_expect(state, (snap["rows"] as Array).size() == 2, "locale_rows")
+	_expect(state, _title_label.text == str(STRINGS["de"]["title"]), "locale_title")
+	_set_locale("en")
+	_expect(state, _title_label.text == str(STRINGS["en"]["title"]), "locale_restore")
+
+	var status := str(state["status"])
+	var checks := int(state["checks"])
+	var output_rows := _entries.size()
+	_remove_tree(base)
+	if status == "ok":
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d" % [checks, output_rows])
+		get_tree().quit(0)
+		return
+	print(
+		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d"
+		% [status, checks, output_rows]
+	)
+	push_error("Blueprint browser smoke failed: " + status)
+	get_tree().quit(1)
+
+
+func _expect(state: Dictionary, condition: bool, code: String) -> void:
+	state["checks"] = int(state["checks"]) + 1
+	if str(state["status"]) == "ok" and not condition:
+		state["status"] = code
+
+
+func _save_smoke_package(
+	path: String,
+	id: String,
+	name: String,
+	size: int,
+	height: int,
+	material: int
+) -> bool:
+	if not _core.editor_clear():
+		return false
+	if not _core.editor_fill_box(0, 0, 0, size, height, size, material):
+		return false
+	var saved: Dictionary = _core.editor_save_blueprint(path, id, name)
+	return bool(saved.get("ok", false))
+
+
+func _is_hex16(value: String) -> bool:
+	if value.length() != 16:
+		return false
+	for index in range(value.length()):
+		var character := value[index]
+		if not (
+			(character >= "0" and character <= "9")
+			or (character >= "a" and character <= "f")
+		):
+			return false
+	return true
+
+
+func _remove_tree(path: String) -> void:
+	var dir := DirAccess.open(path)
+	if dir == null:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+		return
+	dir.list_dir_begin()
+	var name := dir.get_next()
+	while not name.is_empty():
+		if name != "." and name != "..":
+			var child := path.path_join(name)
+			if dir.current_is_dir():
+				_remove_tree(child)
+			else:
+				DirAccess.remove_absolute(child)
+		name = dir.get_next()
+	dir.list_dir_end()
+	DirAccess.remove_absolute(path)
