@@ -39,6 +39,7 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
 | Save blueprint | `F5` |
 | Load blueprint | `F9` |
+| Door open / close | `E` when aiming at a placed door |
 | Room overlay | `R` |
 | Cycle structure | `H` |
 | Grid and ruler | `G` toggles; the crosshair readout shows the 0-based cell and its base height |
@@ -74,7 +75,7 @@ The mesher writes per-material vertex colours; the editor renders them through a
 `X` cycles the five modes in that order. A brush placement validates every covered cell and applies atomically; removal clears every solid cell the brush covers. Each brush or shape action is one undo batch.
 
 > [!note]
-> The door brush creates a two-voxel shape. It is not yet an open/close door entity in the editor; the `core_voxel::door` model exists but the interaction is a separate slice.
+> The door brush creates a real `DoorSpec`: two voxels tall with a hinge and swing state. Aim at it and press `E` to open or close it; blocked swing cells leave it closed with `door.blocked`. Undo/redo restores the entity with its state, and a plain voxel edit that orphans it prunes the stale entity.
 
 ## 5. Selection
 
@@ -128,9 +129,9 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-
 ## 8. Current limits
 
 - Surface detail is procedural; there is no texture atlas or per-material authored texture.
-- Doors are a brush shape, not a functional entity.
+- Doors are functional entities placed by the door brush (`E` toggles open/closed).
 - Line/box fills and X/Z mirror are capped (128 cells, 32³ cells) and there is no rotate tool yet.
-- No thumbnail or library browser from inside the editor; save/load uses the dialogs. The metadata form covers name, author, and tags, and a checked `Add to library` box copies each saved package into the local content-addressed library (see §16).
+- Saves write a 128×128 thumbnail; the metadata form covers name, author, and tags; a checked `Add to library` box copies each package into the local library (see §16). The library browser is a standalone scene (see §17), not an editor panel.
 - Undo history is a stack (max 500 batches); the bottom-right panel shows the last eight entries and the redo tail but is read-only.
 - **Save size.** A `.tsbp` package is bounded by the 64 MiB voxel-stream cap and the library's 96 MiB policy. World saves are capped separately: the server refuses a write above **256 MiB** with `save.too_large` before touching `.tmp` or the backup, reads still accept up to 512 MiB, and the Godot bridge reports the same code for its **64 MiB** cap.
 - **Autosave cost.** The world scene's autosave is synchronous. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only, no threshold), so expect a one-frame hitch of roughly 20 ms. The editor itself does not autosave.
