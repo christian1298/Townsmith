@@ -92,6 +92,9 @@ const ROOM_OVERLAY_HEIGHT_M := 2.8
 const ROOM_SELECTED_COLOR := Color(1.0, 0.9, 0.35)
 const FLOOR_BAND_M := 3.0
 const ROOM_PANEL_WIDTH := 500.0
+const HISTORY_PANEL_WIDTH := 320.0
+const HISTORY_PANEL_HEIGHT := 236.0
+const HISTORY_ROWS := 8
 const MAX_HISTORY := 500
 ## Rectangular selection is capped at 32 voxels per axis, matching one chunk.
 const SELECTION_CAP := 32
@@ -236,6 +239,9 @@ var _room_overlay_on := false
 var _room_panel: PanelContainer
 var _room_panel_label: RichTextLabel
 var _room_panel_plain := ""
+var _history_panel: PanelContainer
+var _history_label: RichTextLabel
+var _history_plain := ""
 var _room_stats_cache: Dictionary = {}
 var _selected_room := -1
 var _prop_root: Node3D
@@ -374,6 +380,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_metadata_smoke")
+		return
+
+	if _is_history_panel_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_history_panel_smoke")
 		return
 
 	if _is_grid_smoke():
@@ -1767,6 +1779,7 @@ func _push_batch(batch: Array, doors: Array = []) -> void:
 	_redo.clear()
 	if _history.size() > MAX_HISTORY:
 		_history.pop_front()
+	_refresh_history_panel()
 
 func _set_voxel_with_history(cell: Vector3i, material: int) -> bool:
 	var old := int(_core.editor_get_voxel(cell.x, cell.y, cell.z))
@@ -1812,6 +1825,7 @@ func _undo_last() -> void:
 			return
 	_apply_door_deltas(entry.get("doors", []), "before")
 	_redo.append(entry)
+	_refresh_history_panel()
 	_on_edit_applied(_i18n.t("base.editor.status.undo"))
 
 func _redo_last() -> void:
@@ -1828,6 +1842,7 @@ func _redo_last() -> void:
 	_apply_door_deltas(entry.get("doors", []), "after")
 	_history.append(entry)
 	# Undo/redo conserve the total history size, so the cap still holds.
+	_refresh_history_panel()
 	_on_edit_applied(_i18n.t("base.editor.status.redo"))
 
 func _on_edit_applied(message: String) -> void:
@@ -2070,6 +2085,140 @@ func _build_room_panel(parent: Control) -> void:
 func _set_room_panel_visible(is_visible: bool) -> void:
 	if _room_panel != null:
 		_room_panel.visible = is_visible
+
+## Bottom-right read-only view of the undo stack and the redo tail.
+##
+## The panel never mutates history; it is a label over `_history`/`_redo`.
+func _build_history_panel(parent: Control) -> void:
+	_history_panel = PanelContainer.new()
+	_history_panel.name = "EditHistoryPanel"
+	_history_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	_history_panel.offset_left = -HISTORY_PANEL_WIDTH - 16.0
+	_history_panel.offset_right = -16.0
+	_history_panel.offset_top = -HISTORY_PANEL_HEIGHT - 16.0
+	_history_panel.offset_bottom = -16.0
+	_history_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.04, 0.05, 0.07, 0.82)
+	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(6)
+	style.set_content_margin_all(10)
+	_history_panel.add_theme_stylebox_override("panel", style)
+
+	_history_label = RichTextLabel.new()
+	_history_label.name = "EditHistoryText"
+	_history_label.bbcode_enabled = false
+	_history_label.fit_content = false
+	_history_label.scroll_active = false
+	_history_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_history_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_history_label.add_theme_font_size_override("normal_font_size", 13)
+	_history_panel.add_child(_history_label)
+	parent.add_child(_history_panel)
+	_refresh_history_panel()
+
+
+## Rebuild the panel from the stacks. Newest entries first, then the redo tail
+## marked ahead. Capped at `HISTORY_ROWS`; never touches `_history`/`_redo`.
+func _refresh_history_panel() -> void:
+	if _history_label == null:
+		return
+	var total := _history.size() + _redo.size()
+	var lines := PackedStringArray()
+	lines.append(_i18n.t("base.editor.history.title"))
+	lines.append(_i18n.t("base.editor.history.position", [_history.size(), _redo.size()]))
+	if total == 0:
+		lines.append(_i18n.t("base.editor.history.empty"))
+	else:
+		var timeline: Array = []
+		for index in range(_history.size() - 1, -1, -1):
+			timeline.append({"entry": _history[index], "redo": false})
+		for index in range(_redo.size() - 1, -1, -1):
+			timeline.append({"entry": _redo[index], "redo": true})
+		var shown := mini(timeline.size(), HISTORY_ROWS)
+		for row in shown:
+			var item: Dictionary = timeline[row]
+			var summary := _history_entry_summary(item["entry"])
+			var key := "base.editor.history.redo_row" if bool(item["redo"]) else "base.editor.history.row"
+			lines.append(_i18n.t(key, [total - row, summary]))
+	_history_plain = "\n".join(lines)
+	_history_label.text = _history_plain
+	_refresh_accessibility()
+
+
+## One-line summary derived from the entry's voxel and door deltas.
+func _history_entry_summary(entry: Dictionary) -> String:
+	var voxels: Array = entry.get("voxels", [])
+	var doors: Array = entry.get("doors", [])
+	var added := 0
+	var removed := 0
+	var changed := 0
+	for change in voxels:
+		var old := int(change.get("old", 0))
+		var new := int(change.get("new", 0))
+		if old == 0 and new != 0:
+			added += 1
+		elif old != 0 and new == 0:
+			removed += 1
+		else:
+			changed += 1
+	var parts: Array[String] = []
+	if added > 0:
+		parts.append(_i18n.t("base.editor.history.place", [added]))
+	if removed > 0:
+		parts.append(_i18n.t("base.editor.history.remove", [removed]))
+	if changed > 0:
+		parts.append(_i18n.t("base.editor.history.change", [changed]))
+	if not doors.is_empty():
+		parts.append(_history_door_summary(doors))
+	if parts.is_empty():
+		return _i18n.t("base.editor.history.edit", [voxels.size()])
+	return " · ".join(parts)
+
+
+func _history_door_summary(doors: Array) -> String:
+	var placed := 0
+	var removed := 0
+	var opened := 0
+	var closed := 0
+	for delta in doors:
+		var before: Dictionary = delta.get("before", {})
+		var after: Dictionary = delta.get("after", {})
+		if before.is_empty() and not after.is_empty():
+			placed += 1
+		elif not before.is_empty() and after.is_empty():
+			removed += 1
+		elif not before.is_empty() and not after.is_empty():
+			if str(after.get("state", "")) == "open" \
+					and str(before.get("state", "")) != "open":
+				opened += 1
+			elif str(after.get("state", "")) == "closed" \
+					and str(before.get("state", "")) != "closed":
+				closed += 1
+	var parts: Array[String] = []
+	if placed > 0:
+		parts.append(_i18n.t("base.editor.history.door_place", [placed]))
+	if removed > 0:
+		parts.append(_i18n.t("base.editor.history.door_remove", [removed]))
+	if opened > 0:
+		parts.append(_i18n.t("base.editor.history.door_open", [opened]))
+	if closed > 0:
+		parts.append(_i18n.t("base.editor.history.door_close", [closed]))
+	if parts.is_empty():
+		return _i18n.t("base.editor.history.door_change")
+	return " · ".join(parts)
+
+
+## Read-only snapshot used by the history-panel smoke.
+func history_panel_snapshot() -> Dictionary:
+	return {
+		"undo": _history.size(),
+		"redo": _redo.size(),
+		"rows": mini(_history.size() + _redo.size(), HISTORY_ROWS),
+		"text": _history_plain,
+	}
 
 ## Rebuild the panel text from a room-stats snapshot.
 ##
@@ -2348,6 +2497,7 @@ func _build_ui() -> void:
 	_help_label.add_theme_font_size_override("font_size", 14)
 
 	_build_room_panel(ui)
+	_build_history_panel(ui)
 
 	var blueprint_bar := HBoxContainer.new()
 	blueprint_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
@@ -2744,6 +2894,7 @@ func accessibility_snapshot() -> Dictionary:
 		"load": _a11y_entry(_load_button, "button"),
 		"room_panel": _a11y_entry(_room_panel, "group"),
 		"room_text": _a11y_entry(_room_panel_label, "text"),
+		"history": _a11y_entry(_history_panel, "status"),
 	}
 	var unlabelled: Array = []
 	var longest := 0
@@ -2829,6 +2980,9 @@ func _refresh_accessibility() -> void:
 		_room_panel_label.accessibility_name = "Room list and details"
 		_room_panel_label.accessibility_description = _bounded(_room_panel_plain)
 		_room_panel_label.accessibility_live = A11Y_LIVE_POLITE
+	if _history_panel != null:
+		_history_panel.accessibility_name = "Edit history"
+		_history_panel.accessibility_description = _bounded(_history_plain)
 
 ## `value · hint`, or just the hint when the field is empty.
 func _field_description(value: String, hint: String) -> String:
@@ -2909,6 +3063,7 @@ func _apply_locale(update_status: bool = true) -> void:
 		_load_dialog.filters = PackedStringArray([
 			_i18n.t("base.editor.blueprint.filter", [BLUEPRINT_EXT])])
 	_update_palette_label()
+	_refresh_history_panel()
 	_refresh_stats_label()
 	if _grid_on:
 		_refresh_cell_readout(true)
@@ -3090,6 +3245,7 @@ func _load_blueprint(path: String) -> bool:
 		_blueprint_tags.text = ", ".join(package_tags)
 	_history.clear()
 	_redo.clear()
+	_refresh_history_panel()
 	_clear_selection_state()
 	_selected_room = -1
 	_room_stats_cache = {}
@@ -3520,6 +3676,7 @@ func _run_layout_smoke() -> void:
 			"blueprint_tags": _blueprint_tags,
 			"save": _save_button,
 			"load": _load_button,
+			"history": _history_panel,
 		}
 		for name in controls:
 			var control: Control = controls[name]
@@ -3573,7 +3730,7 @@ func _run_a11y_smoke() -> void:
 	var required := [
 		"title", "palette", "stats", "status", "language", "help",
 		"blueprint_name", "blueprint_author", "blueprint_tags",
-		"save", "load", "room_panel", "room_text",
+		"save", "load", "room_panel", "room_text", "history",
 	]
 	for key in required:
 		checks += 1
@@ -4651,11 +4808,109 @@ func _run_metadata_smoke() -> void:
 	print("EDITOR_METADATA status=%s checks=%d" % [status, checks])
 	get_tree().quit(0 if status == "ok" else 1)
 
+
+## Headless contract for the read-only undo history panel.
+##
+## Proves the empty state, placement rows and summaries, undo moving an entry
+## to the redo tail, redo restoring it, door summaries, that rendering never
+## mutates either stack, EN/DE switching, and a11y bounds.
+func _run_history_panel_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	checks += 1
+	if _history_panel == null or _history_label == null:
+		status = "panel_missing"
+	var snap := history_panel_snapshot()
+	checks += 1
+	if status == "ok" and (int(snap["undo"]) != 0 or not str(snap["text"]).contains("No edits")):
+		status = "empty"
+	for index in 3:
+		checks += 1
+		if status == "ok" and not _set_voxel_with_history(Vector3i(2 + index, 1, 2), 1):
+			status = "place"
+	snap = history_panel_snapshot()
+	checks += 1
+	if status == "ok" and (int(snap["undo"]) != 3 or int(snap["rows"]) != 3):
+		status = "rows"
+	checks += 1
+	if status == "ok" and not str(snap["text"]).contains("Place"):
+		status = "summary"
+
+	_undo_last()
+	snap = history_panel_snapshot()
+	checks += 1
+	if status == "ok" and (int(snap["undo"]) != 2 or int(snap["redo"]) != 1):
+		status = "undo"
+	checks += 1
+	if status == "ok" and not str(snap["text"]).contains("redo"):
+		status = "redo_mark"
+
+	_redo_last()
+	snap = history_panel_snapshot()
+	checks += 1
+	if status == "ok" and (int(snap["undo"]) != 3 or int(snap["redo"]) != 0):
+		status = "redo"
+
+	var door := _place_door_with_history(Vector3i(6, 1, 2), "x", "left")
+	checks += 1
+	if status == "ok" and not bool(door.get("ok", false)):
+		status = "door_place"
+	snap = history_panel_snapshot()
+	checks += 1
+	if status == "ok" and not str(snap["text"]).contains("door"):
+		status = "door_summary"
+	var toggled := _toggle_door_with_history(Vector3i(6, 1, 2))
+	checks += 1
+	if status == "ok" and not bool(toggled.get("ok", false)):
+		status = "door_toggle"
+	snap = history_panel_snapshot()
+	checks += 1
+	if status == "ok" and not (
+			str(snap["text"]).contains("Open") or str(snap["text"]).contains("Close")):
+		status = "door_state"
+
+	var undo_before := _history.size()
+	var redo_before := _redo.size()
+	_refresh_history_panel()
+	_refresh_history_panel()
+	checks += 1
+	if status == "ok" and (_history.size() != undo_before or _redo.size() != redo_before):
+		status = "mutated"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	snap = history_panel_snapshot()
+	checks += 1
+	if status == "ok" and not str(snap["text"]).contains("Bearbeitung"):
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+
+	var a11y := accessibility_snapshot()
+	var entry: Dictionary = (a11y["entries"] as Dictionary).get("history", {})
+	checks += 1
+	if status == "ok" and (
+			str(entry.get("name", "")) != "Edit history"
+			or str(entry.get("description", "")).strip_edges().is_empty()):
+		status = "a11y"
+	checks += 1
+	if status == "ok" and str(entry.get("description", "")).length() > MAX_A11Y_DESCRIPTION:
+		status = "a11y_bound"
+
+	snap = history_panel_snapshot()
+	print("EDITOR_HISTORY_PANEL status=%s checks=%d rows=%d undo=1 redo=1" % [
+		status, checks, int(snap["rows"])])
+	get_tree().quit(0 if status == "ok" else 1)
+
 func _is_palette_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--palette-smoke")
 
 func _is_metadata_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--metadata-smoke")
+
+func _is_history_panel_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--history-panel-smoke")
 
 func _is_editor_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--editor-smoke")
