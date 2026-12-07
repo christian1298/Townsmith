@@ -187,3 +187,9 @@ The five materials and four props are shown as labeled chips with their number k
 The bottom-right panel shows the undo depth, the redo depth, and up to eight recent entries newest-first. Each row is a summary derived from the batch: place/remove/change voxel counts plus door place/remove/open/close. Redo entries are marked `(redo)`. The panel is read-only and mouse-ignored; it never pushes, pops, clears, or reorders history, and it adds no focus stops.
 
 `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` is the headless contract (`scripts/smoke_editor_history.sh`). It covers the empty state, placement rows, undo moving an entry to the redo tail, redo restoring it, door summaries, render-twice stability, EN/DE, and a11y bounds.
+
+## 15. First-run card (2026-12-07)
+
+The first time the editor opens, a card lists the six core controls (move, palette, place/remove, save/load, undo/redo, help) with **Start building** and **Open controls** buttons. `Esc`, Enter, or Space dismisses it, and dismissal writes `seen=true` to `user://editor_onboarding.cfg`; later sessions start straight in the editor. It does not pause the tree or touch the volume/history. Delete that file to see the card again.
+
+`EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` is the headless contract (`scripts/smoke_editor_onboarding.sh`, which isolates `XDG_DATA_HOME`). It covers fresh visibility, six rows, primary focus, Esc dismissal plus the seen flag, a hidden second start, the controls hand-off, a11y bounds, and no mutation.
