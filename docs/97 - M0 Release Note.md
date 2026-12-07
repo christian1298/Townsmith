@@ -15,8 +15,11 @@ tags: [release, m0, vertical-slice]
 
 ```bash
 cd /media/Y/repos/Townsmith
-TMPDIR=/media/Y/tmp GODOT=/path/to/godot ./scripts/run_godot.sh
+./run.sh                 # builds the extension if needed, then the main menu
+./run.sh editor          # straight into the blueprint editor
 ```
+
+`GODOT=/path/to/godot ./run.sh` works when Godot is not on `PATH`.
 
 On this workstation the display needs the session's Wayland socket:
 
@@ -69,8 +72,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 
 ## 4. Verification
 
-- Rust gate: exit 0, **2,391 tests** (2,375 unit/integration + 16 doctests), 92 binaries on `9ad5364` (re-measured on `f648221` after Godot-only merges; Rust unchanged). A first local run hit a load-induced `shutdown_load` timeout; the binary alone passed 4/4 and the full rerun was green.
-- Later full gate on `beee4f2` (after #718–#723): exit 0, **2,408 tests** (2,392 unit/integration + 16 doctests), 92 binaries; the +13 over 2,395 is the `core_voxel::door` model coverage.
+- Rust gate on `2bffc73` (after the Wave 66 editor work): exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. The last Rust addition was the footprint helper in #763; the metrics slice is GDScript only.
 - `scripts/smoke_m0.sh`: fifteen headless smokes, `M0_SMOKE status=ok smokes=15`.
 - Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=39 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
@@ -85,8 +87,8 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder).
 6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
 7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
-8. Three numbered autosaving slots exist with a legacy `world.json` fallback and a picker when more than one is readable; named slots, delete/copy, and an in-game Save As do not exist yet.
-9. The objective panel shows a hint line and a progress badge; the world-side “press I/U/K” toast and house-step cottage auto-select are shipped. Slot rename/delete, an autosave indicator, a save-failure retry, and in-game Save As remain deferred.
+8. Three numbered autosaving slots exist with a legacy `world.json` fallback, rename/delete in the picker, and an in-game save-to-slot action; a first-class Save As dialog is still deferred.
+9. The objective panel shows a hint line and a progress badge; the world-side “press I/U/K” toast and house-step cottage auto-select are shipped. An async autosave remains deferred (the write is still ~20 ms).
 
 ## 6. Next
 
@@ -104,4 +106,18 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - Grid and ruler: `G` toggles a 160×160 m drafting sheet (1 m cells, 8 m majors, 42 labels) with a 10 Hz cell/height readout. Marker: `EDITOR_GRID status=ok checks=15 lines=644 labels=42` (#738).
 - Editor metadata: optional `name` / `author` / `tags` in the package manifest (`blueprint.metadata_invalid` on bad input); no editor form yet (#729).
 - Menu Continue summary: named/unnamed/multi hints plus a bounded `Slots: n/3 · newest …` line. Marker: `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` (#737).
-- Known gaps: authored textures (the shader detail is procedural), named palette chips, metadata form, thumbnail, save-to-library, undo history, in-game Save As, human playtest.
+- Known gaps after Wave 66: authored textures (the shader detail is procedural), async autosave, wider editor volumes, a first-class in-game Save As dialog, and the recorded human playtest.
+
+### Wave 66 editor and test wave (2026-12-07)
+
+- **Launcher.** `./run.sh` builds the GDExtension when needed, imports a fresh checkout, and opens the main menu; `./run.sh world` and `./run.sh editor` jump to those scenes (#750).
+- **Manual test kit.** [[100 - Manual Test Checklist]] has seven routes (A–G), a bug template, severity guide, pre-flight markers, and a library round-trip route (#751/#762).
+- **Metadata form.** Name/author/tags in the save bar, normalized and validated (`blueprint.metadata_invalid`), empty metadata stays byte-identical; `EDITOR_METADATA status=ok checks=21` (#752).
+- **Dirty autosave.** `world_state_signature()` skips an unchanged autosave; manual saves and failures still write; `AUTOSAVE_DIRTY status=ok checks=13 skipped=1 saved=1` (#753).
+- **Undo history panel.** Bottom-right read-only list, eight rows newest-first, redo tail marked; `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` (#755).
+- **First-run card.** Six rows, Start building / Open controls, dismissal persists; `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` (#756).
+- **Library.** `Add to library` inserts into the content-addressed library without duplicating (`EDITOR_LIBRARY_SAVE checks=15`), the standalone browser is read-only (`BLUEPRINT_BROWSER checks=54 rows=2`), and every save writes a 128×128 thumbnail (`EDITOR_THUMBNAIL checks=11 bytes=425 overwrite=1 fallback=1`) (#758–#760).
+- **Palette and stats.** Nine labelled chips with tooltips (`EDITOR_PALETTE checks=73 chips=9`), and a live readout of solids/quads/rooms/footprint/cost/chunks/mesh (`EDITOR_STATS checks=27 solids=1 quads=6 cost=0.4`) (#747/#763).
+- **Accessibility.** `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` covers the 15 core entries, nine chips, the visible-only grid readout, 160-character budgets, and the first-run card (#765).
+- **Editor metrics.** `--editor-playtest` writes `user://editor_metrics.json` with coarse counts and no coordinates or names (`EDITOR_METRICS checks=18`) (#766).
+- **CI parity.** `smoke_m0.sh` and the CI job now run all fifteen M0 smokes, including autosave UI/dirty and both slot smokes (#754/#757).
