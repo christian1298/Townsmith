@@ -57,6 +57,17 @@ AGENTS.md    Working agreement for humans and AI agents
 
 Requires Rust 1.94+ and Godot 4.7+.
 
+To play, build nothing first: the launcher builds the GDExtension when needed,
+imports a fresh checkout, and starts the game.
+
+```bash
+./run.sh                                  # default game (main menu)
+./run.sh world                            # jump straight into the city
+./run.sh editor                           # jump straight into the blueprint editor
+GODOT=/path/to/godot ./run.sh             # if Godot is not on PATH
+./run.sh -- --playtest                    # extra args after `--` go to the game
+```
+
 ```bash
 cargo test -p core_voxel                  # fast voxel tests
 cargo test -p core_world                  # worldgen/streaming tests
