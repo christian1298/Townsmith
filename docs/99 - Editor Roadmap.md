@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-06
+updated: 2026-12-07
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -42,6 +42,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=1` | Chunk-local remesh |
 | `EDITOR_SURFACE status=ok checks=8 shader=ok` | Procedural surface |
 | `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` | Grid and ruler |
+| `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` | Labelled palette chips |
 | `EDITOR_HELP status=ok checks=8 rows=18` | In-editor help |
 | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` | Door place/toggle |
 | `BLUEPRINT_EDITOR_A11Y status=ok checks=57` | Screen-reader contract |
@@ -61,7 +62,7 @@ None of these shipped in wave 63. The save cap and the autosave probe are world-
 | 3 | **Metadata UI.** The package model accepts name/author/tags, but the editor has no form and saving does not pass metadata through. | Open — metadata form still open |
 | 4 | **Library.** No thumbnail capture, no save-to-library dialog, no library browser inside the editor. | Open — thumbnail/library still open |
 | 5 | **History panel.** Undo/redo is keyboard-only; no visible stack or named actions. | Open — history panel still open |
-| 6 | **Palette labels and stats.** Chips are colour + number only; names/tooltips and the stats readout are not shipped. | Open — palette chips/stats still open |
+| 6 | **Palette labels and stats.** Palette labels shipped (#747); the stats readout is still open. | Partial — stats open |
 | 7 | **First-run guidance.** New authors get the help overlay but no short guided card. | Open — first-run card still open |
 | 8 | **M0 Save As.** In-game pause menu still saves to the session slot only. | Open |
 | 9 | **A11y coverage.** Grid/palette/readout are newer than the 57-check contract; they need their own assertions. | Open — editor a11y pass still open |
@@ -69,7 +70,7 @@ None of these shipped in wave 63. The save cap and the autosave probe are world-
 
 ## 4. 2026-12-06 status
 
-Wave 63 merged two save-safety changes and no editor features. The server now fails closed on writes above **256 MiB** with `save.too_large` before any `.tmp` or backup rotation, while reads still accept 512 MiB; the Godot bridge reports the same code for its **64 MiB** cap. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` — evidence only, not a threshold pass. That ~20 ms median is a real frame hitch, so async save stays on the list, and palette chips/stats, the metadata form, thumbnail/save-to-library, undo history, door redo restoration, the first-run card, and the editor a11y pass all remain open.
+Wave 63 merged two save-safety changes and no editor features. The server now fails closed on writes above **256 MiB** with `save.too_large` before any `.tmp` or backup rotation, while reads still accept 512 MiB; the Godot bridge reports the same code for its **64 MiB** cap. A ten-save probe records `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` — evidence only, not a threshold pass. That ~20 ms median is a real frame hitch, so async save stays on the list, and the metadata form, thumbnail/save-to-library, undo history, door redo restoration, the first-run card, stats readout, and the editor a11y pass remain open; palette chips shipped in #747.
 
 ## 5. Prioritized next ten
 
@@ -77,7 +78,7 @@ Every row below is still open at 2026-12-06; the save cap and hitch probe did no
 
 | Rank | Slice | Size | Facing | Depends on | State |
 |---|---|---|---|---|---|
-| 1 | Palette chips with names/tooltips + stats readout | S | Authoring | — | Open |
+| 1 | Stats readout beside the labelled palette chips | S | Authoring | — | Open (palette shipped) |
 | 2 | Metadata form (name/author/tags) bound to save | S | Authoring | Metadata model | Open |
 | 3 | Save-to-library + thumbnail capture | M | Authoring | Metadata form | Open |
 | 4 | Library browser in the editor | M | Authoring | Save-to-library | Open |
