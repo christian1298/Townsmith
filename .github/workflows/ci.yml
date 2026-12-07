@@ -461,6 +461,12 @@ jobs:
         run: |
           set -o pipefail
           bash ./scripts/smoke_autosave_ui.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Autosave dirty smoke
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_autosave_dirty.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
       - name: Campaign intro smoke
         shell: bash
         timeout-minutes: 20

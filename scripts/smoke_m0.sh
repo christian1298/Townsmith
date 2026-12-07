@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Aggregated headless gate for the M0 first-settlement vertical slice
-# (docs/94). Runs the fourteen M0 smokes in sequence, writes each smoke's
+# (docs/94). Runs the fifteen M0 smokes in sequence, writes each smoke's
 # output to its own log under an optional caller-supplied directory, and
 # prints a single summary line on stdout:
 #
-#   M0_SMOKE status=ok smokes=14 log=<dir>
+#   M0_SMOKE status=ok smokes=15 log=<dir>
 #
 # Any failing step stops the run and prints
 #
@@ -56,6 +56,7 @@ run_smoke pause_menu
 run_smoke controls_help
 run_smoke playtest_capture
 run_smoke autosave_ui
+run_smoke autosave_dirty
 run_smoke campaign_intro
 run_smoke campaign_toast
 run_smoke campaign_trade
@@ -63,4 +64,4 @@ run_smoke campaign_balance
 run_smoke save_slots
 run_smoke main_menu_slots
 
-echo "M0_SMOKE status=ok smokes=14 log=$LOG_DIR"
+echo "M0_SMOKE status=ok smokes=15 log=$LOG_DIR"

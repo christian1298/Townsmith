@@ -458,7 +458,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | **Q-104** | Materialization policy: distance-only or selection/event priority, and the exact radii and hysteresis? | Selection > story > distance; 80 m in, 120 m out; 64 changes per tick | High |
 | **Q-105** | Death and replacement: does a named death reduce aggregate population, and at what rates? | Yes for named slots; off in default benchmarks; dedicated lifecycle profile | High |
 | **Q-106** | Household composition: singles, couples, or families in the first slice, and who owns the budget? | Household owns the budget; named members share it; no family tree | Normal |
-| **Q-133** | How do the M0 smoke aggregate (`scripts/smoke_m0.sh`) and the CI `godot-m0-smokes` job stay in sync? | **Open drift risk, closed for now.** CI runs all fourteen smokes as individual steps and the aggregate runs the same fourteen, so the lists match today; both still hold separate lists, so a new M0 smoke must be added to both files. A future change can call the aggregate from CI or derive the step list from it. | Normal |
+| **Q-133** | How do the M0 smoke aggregate (`scripts/smoke_m0.sh`) and the CI `godot-m0-smokes` job stay in sync? | **Open drift risk, closed for now.** CI runs all fifteen smokes as individual steps and the aggregate runs the same fifteen, so the lists match today; both still hold separate lists, so a new M0 smoke must be added to both files. A future change can call the aggregate from CI or derive the step list from it. | Normal |
 
 ## Art and content questions
 
