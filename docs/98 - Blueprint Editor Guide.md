@@ -256,11 +256,17 @@ The save bar now has a **Library** button next to Save/Load. It opens a read-onl
 
 `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` covers the empty state, two seeded packages, the newest-first rows, row a11y bounds, a successful load replacing the current volume and clearing history, a missing hash leaving the volume unchanged, and EN/DE labels. `scripts/smoke_editor_library_import.sh` runs it headless with a temporary `--library-root`.
 
+With a gamepad the popup owns input until it closes: D-pad Up/Down move a visible row highlight with wraparound, A/Accept loads the highlighted package through the same click handler, and B/Cancel closes the popup. Left/Right are consumed as no-ops, so the main six-entry focus ring and the palette underneath never move while the popup is up. The highlight is the row's native focus ring plus a colour override, so the state is identical windowed and headless.
+
+`EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` opens the popup through the real **Library** button against a temp `--library-root`, checks the pads' initial highlight, both wrap directions, popup input ownership, a successful accept load (name and non-empty volume), and a cancel that leaves the volume untouched; `scripts/smoke_editor_gamepad_dialogs.sh` runs it headless with a temporary `XDG_DATA_HOME`.
+
 ## 23. New blueprint (2026-12-08)
 
 **New** in the save bar (also `Ctrl+N`) asks for confirmation, then clears the volume and all undo/redo state, restores the default name, empties author/tags, and rebuilds the mesh. The camera and 160×96×160 volume bounds stay put. The reset is destructive and has no undo path, which is why it always goes through the confirmation dialog.
 
 `EDITOR_NEW status=ok checks=10 solids=0` covers the clear, empty history, default name, empty metadata, zero-quad remesh, unchanged bounds, EN/DE dialog strings, and the button a11y bound. `scripts/smoke_editor_new.sh` runs it headless.
+
+With a gamepad the confirmation window takes focus on its confirm button when it opens, A/Accept confirms the reset, and B/Cancel closes it without touching the volume or history. The headless contract drives explicit handlers, so it does not depend on native window focus. The same `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` run covers the cancel path (volume and history unchanged) and the confirm path (volume, history, name, and metadata cleared) after both dialogs close.
 
 ## 24. Editor playtest sessions (2026-12-08)
 
