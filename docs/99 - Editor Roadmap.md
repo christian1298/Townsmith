@@ -30,9 +30,9 @@ tags: [editor, roadmap, phase-7]
 | Surface | Triplanar procedural grain/mortar over per-material vertex colours |
 | Metadata | Package name/author/tags form binds to save; empty author+tags keeps the old byte-identical hash |
 | Save/load | F5/F9, three slots, metadata, save-to-library |
-| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows; standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview |
+| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows (D-pad highlight, A loads, B closes); standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview |
 | Thumbnails | 128×128 PNG per saved package under `user://blueprints/thumbnails/<hash>.png`; viewport capture in windowed runs, deterministic volume render headless |
-| New blueprint | **New** / `Ctrl+N` clears voxels, history, selection, name/author/tags after a confirmation; camera and bounds stay |
+| New blueprint | **New** / `Ctrl+N` clears voxels, history, selection, name/author/tags after a confirmation (A confirms, B cancels); camera and bounds stay |
 | Stats warnings | The stats readout warns when a non-empty volume has no enclosed room or the structure state is invalid |
 | Save cap (world) | Server write path rejects a serialized save above **256 MiB** with `save.too_large` before touching the primary, `.bak`, or `.tmp`; reads still accept up to 512 MiB. The Godot bridge reports the same code for its **64 MiB** read/write cap. |
 | Autosave cost (world) | Evidence-only ten-save probe: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89`. The ~20 ms median is a real frame hitch; async save is a later slice, and the probe asserts no threshold. |
@@ -59,6 +59,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
 | `BLUEPRINT_BROWSER status=ok checks=80 rows=2 thumbs=1 missing=1 filter=1` | Read-only library browser with thumbnails and filter |
 | `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
+| `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` | Gamepad Library popup and New confirmation |
 | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (#760) |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
 | `EDITOR_STATS_WARNINGS status=ok checks=7 warnings=1 cleared=1` | No-room / structure warnings |
