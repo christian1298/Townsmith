@@ -62,6 +62,14 @@ const OK_COLOR := Color(0.36, 0.86, 0.55)
 const ERROR_COLOR := Color(0.96, 0.42, 0.38)
 const MUTED_COLOR := Color(0.66, 0.71, 0.78)
 const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+const FOCUS_COLOR := Color(0.42, 0.74, 1.0)
+
+## Keyboard ownership rule: while the filter owns focus it keeps Up/Down/Home/
+## End for text navigation; only Tab/Shift+Tab, Enter, and Esc leave the field.
+## Everywhere else the list owns the arrow keys. This is deterministic and
+## documented in `docs/98 - Blueprint Editor Guide.md` §17.
+const FOCUS_FILTER := "filter"
+const FOCUS_LIST := "list"
 
 const STRINGS := {
 	"en": {
@@ -79,6 +87,9 @@ const STRINGS := {
 		"entries_heading": "Entries",
 		"entries_hint": "Sorted by content hash. Select a row to inspect it.",
 		"details_heading": "Details",
+		"keys_hint": "↑/↓ select · Home/End · Tab filter/list · Enter read-only · Esc back",
+		"current_row": "Row {index} of {count}: {name}",
+		"current_none": "No visible rows.",
 		"summary": "{count} blueprints · {bytes} B · checksum {checksum}",
 		"summary_filtered": "{visible} of {count} blueprints · {bytes} B · checksum {checksum}",
 		"summary_skipped": "{skipped} skipped",
@@ -100,6 +111,7 @@ const STRINGS := {
 		"message_filtered": "Showing {visible} of {count} blueprints.",
 		"message_empty": "The library is empty.",
 		"message_error": "Could not read the library: {code}",
+		"message_readonly": "Read-only browser: Enter does not load a package.",
 		"a11y_title_name": "Blueprint library",
 		"a11y_title_desc": "Read-only list of packages stored in a local blueprint library.",
 		"a11y_subtitle_name": "About this browser",
@@ -126,6 +138,10 @@ const STRINGS := {
 		"a11y_state_desc": "Empty, loaded, or error state for the current root.",
 		"a11y_message_name": "Browser status",
 		"a11y_message_desc": "Result of the last refresh.",
+		"a11y_current_name": "Current blueprint row",
+		"a11y_current_desc": "Position and name of the selected visible row.",
+		"a11y_keys_name": "Keyboard shortcuts",
+		"a11y_keys_desc": "Arrow keys select rows, Home and End jump, Tab switches the filter and list, Escape goes back.",
 	},
 	"de": {
 		"title": "Blaupausen-Bibliothek",
@@ -142,6 +158,9 @@ const STRINGS := {
 		"entries_heading": "Einträge",
 		"entries_hint": "Nach Inhalts-Hash sortiert. Eintrag auswählen, um ihn anzusehen.",
 		"details_heading": "Details",
+		"keys_hint": "↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Enter liest nicht · Esc zurück",
+		"current_row": "Zeile {index} von {count}: {name}",
+		"current_none": "Keine sichtbaren Zeilen.",
 		"summary": "{count} Blaupausen · {bytes} B · Prüfsumme {checksum}",
 		"summary_filtered": "{visible} von {count} Blaupausen · {bytes} B · Prüfsumme {checksum}",
 		"summary_skipped": "{skipped} übersprungen",
@@ -163,6 +182,7 @@ const STRINGS := {
 		"message_filtered": "{visible} von {count} Blaupausen werden angezeigt.",
 		"message_empty": "Die Bibliothek ist leer.",
 		"message_error": "Bibliothek nicht lesbar: {code}",
+		"message_readonly": "Schreibgeschützter Browser: Enter lädt kein Paket.",
 		"a11y_title_name": "Blaupausen-Bibliothek",
 		"a11y_title_desc": "Schreibgeschützte Liste der Pakete in einer lokalen Blaupausen-Bibliothek.",
 		"a11y_subtitle_name": "Über diesen Browser",
@@ -189,6 +209,10 @@ const STRINGS := {
 		"a11y_state_desc": "Leer-, Lade- oder Fehlerzustand für die aktuelle Wurzel.",
 		"a11y_message_name": "Browser-Status",
 		"a11y_message_desc": "Ergebnis der letzten Aktualisierung.",
+		"a11y_current_name": "Aktuelle Blaupausenzeile",
+		"a11y_current_desc": "Position und Name der ausgewählten sichtbaren Zeile.",
+		"a11y_keys_name": "Tastenkürzel",
+		"a11y_keys_desc": "Pfeiltasten wählen Zeilen, Pos1 und Ende springen, Tab wechselt Filter und Liste, Escape geht zurück.",
 	},
 }
 
@@ -225,10 +249,15 @@ var _root_edit: LineEdit
 var _refresh_button: Button
 var _filter_label: Label
 var _filter_edit: LineEdit
+var _filter_row: HBoxContainer
 var _back_button: Button
+var _current_label: Label
+var _keys_hint_label: Label
+var _focus_ring: Panel
 var _summary_label: Label
 var _entries_heading: Label
 var _entries_hint: Label
+var _list_panel: PanelContainer
 var _list: ItemList
 var _list_state_label: Label
 var _details_heading: Label
@@ -236,6 +265,9 @@ var _details_label: Label
 var _preview_rect: TextureRect
 var _preview_state_label: Label
 var _message_label: Label
+
+var _focus_region := FOCUS_LIST
+var _leave_requests := 0
 
 
 func _ready() -> void:
@@ -252,6 +284,7 @@ func _ready() -> void:
 	_build_ui()
 	_apply_static_text()
 	_root_edit.text = _root_text
+	call_deferred("_apply_initial_focus")
 	if smoke_mode:
 		_run_smoke()
 	else:
@@ -334,6 +367,7 @@ func _apply_error(code: String) -> void:
 	_thumbnail_decodes = 0
 	if _list != null:
 		_list.clear()
+	_update_current_row()
 	_update_details()
 	_update_summary()
 	_update_list_state()
@@ -430,6 +464,9 @@ func browser_snapshot() -> Dictionary:
 		"rows": rows,
 		"selected": _selected_hash,
 		"error": _error,
+		"focus": _focus_region,
+		"leaves": _leave_requests,
+		"current": _current_label.text if _current_label != null else "",
 	}
 
 
@@ -529,7 +566,37 @@ func _rebuild_list() -> void:
 			if str(_list.get_item_metadata(index)) == _selected_hash:
 				_list.select(index)
 				break
+	_update_current_row()
 	_update_details()
+
+
+## Index of the selected hash among the visible rows, or -1 when the filter
+## hides it. This is the single source of truth for wrap-around navigation.
+func _selected_visible_index() -> int:
+	if _list == null or _selected_hash.is_empty():
+		return -1
+	for index in range(_list.item_count):
+		if str(_list.get_item_metadata(index)) == _selected_hash:
+			return index
+	return -1
+
+
+## Visible marker and screen-reader announcement for the current row. The
+## position is formatted through WorldI18n so EN/DE number rules hold.
+func _update_current_row() -> void:
+	if _current_label == null:
+		return
+	var visible := _visible_entries()
+	var index := _selected_visible_index()
+	if index < 0 or visible.is_empty():
+		_current_label.text = _t("current_none")
+		return
+	var entry: Dictionary = visible[index]
+	_current_label.text = _t("current_row", {
+		"index": _i18n.format_int(index + 1),
+		"count": _i18n.format_int(visible.size()),
+		"name": str(entry.get("name", "")),
+	})
 
 
 func _select_hash(hash: String) -> void:
@@ -538,6 +605,7 @@ func _select_hash(hash: String) -> void:
 		if str(_list.get_item_metadata(index)) == _selected_hash:
 			_list.select(index)
 			break
+	_update_current_row()
 	_update_details()
 	_refresh_accessibility()
 
@@ -711,6 +779,8 @@ func _apply_static_text() -> void:
 	_entries_heading.text = _t("entries_heading")
 	_entries_hint.text = _t("entries_hint")
 	_details_heading.text = _t("details_heading")
+	_keys_hint_label.text = _t("keys_hint")
+	_update_current_row()
 	_refresh_accessibility()
 
 
@@ -738,6 +808,11 @@ func back_target() -> String:
 
 
 func _leave() -> void:
+	_leave_requests += 1
+	# The headless smoke asserts the two-step Esc contract without changing
+	# scenes or quitting the tree.
+	if smoke_mode:
+		return
 	var target := back_target()
 	AppState.blueprint_browser_return = false
 	if target.is_empty():
@@ -753,12 +828,136 @@ func _on_list_selected(index: int) -> void:
 	_select_hash(str(_list.get_item_metadata(index)))
 
 
+func _input(event: InputEvent) -> void:
+	if smoke_mode:
+		return
+	if _handle_key_event(event):
+		get_viewport().set_input_as_handled()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if smoke_mode:
 		return
-	if event.is_action_pressed("ui_cancel"):
+	if _handle_key_event(event):
 		get_viewport().set_input_as_handled()
-		_leave()
+
+
+## One keyboard contract for the filter and the list. Returns true when the
+## event was consumed. Smoke tests call this directly with synthetic keys.
+func _handle_key_event(event: InputEvent) -> bool:
+	if not (event is InputEventKey):
+		return false
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return false
+	if _focus_region == FOCUS_FILTER:
+		if key.keycode == KEY_ESCAPE:
+			if not _filter_text.strip_edges().is_empty():
+				_set_filter("")
+			else:
+				_leave()
+			return true
+		if key.keycode == KEY_TAB:
+			_focus_list()
+			return true
+		if key.keycode == KEY_DOWN:
+			_focus_list()
+			_move_selection(1)
+			return true
+		if key.keycode == KEY_UP:
+			_focus_list()
+			_move_selection(-1)
+			return true
+		return false
+	match key.keycode:
+		KEY_ESCAPE:
+			_leave()
+		KEY_TAB:
+			_focus_filter()
+		KEY_UP:
+			_move_selection(-1)
+		KEY_DOWN:
+			_move_selection(1)
+		KEY_HOME:
+			_move_selection_to(0)
+		KEY_END:
+			_move_selection_to(-1)
+		KEY_ENTER, KEY_KP_ENTER:
+			_set_message(_t("message_readonly"), false)
+		_:
+			return false
+	return true
+
+
+func _visible_count() -> int:
+	return _visible_entries().size()
+
+
+func _move_selection(delta: int) -> void:
+	var count := _visible_count()
+	if count == 0:
+		return
+	var index := _selected_visible_index()
+	if index < 0:
+		index = 0 if delta >= 0 else count - 1
+	else:
+		index = posmod(index + delta, count)
+	_select_visible_index(index)
+
+
+func _move_selection_to(index: int) -> void:
+	var count := _visible_count()
+	if count == 0:
+		return
+	_select_visible_index(count - 1 if index < 0 else mini(index, count - 1))
+
+
+func _select_visible_index(index: int) -> void:
+	var visible := _visible_entries()
+	if index < 0 or index >= visible.size():
+		return
+	var entry: Dictionary = visible[index]
+	var hash := str(entry.get("hash", ""))
+	_select_hash(hash)
+	for row in range(_list.item_count):
+		if str(_list.get_item_metadata(row)) == hash:
+			_list.select(row)
+			_list.ensure_current_is_visible()
+			break
+
+
+func _apply_initial_focus() -> void:
+	if _filter_edit == null:
+		return
+	_set_focus_region(FOCUS_LIST)
+	_filter_edit.release_focus()
+	if _list != null:
+		_list.grab_focus()
+
+
+func _focus_filter() -> void:
+	if _filter_edit == null:
+		return
+	_set_focus_region(FOCUS_FILTER)
+	_filter_edit.grab_focus()
+
+
+func _focus_list() -> void:
+	if _list == null:
+		return
+	_set_focus_region(FOCUS_LIST)
+	_filter_edit.release_focus()
+	_list.grab_focus()
+
+
+func _set_focus_region(region: String) -> void:
+	_focus_region = region
+	if _filter_edit != null:
+		_filter_edit.add_theme_color_override(
+			"font_color", FOCUS_COLOR if region == FOCUS_FILTER else TEXT_COLOR)
+	if _list != null:
+		_list.add_theme_color_override(
+			"font_selected_color", FOCUS_COLOR if region == FOCUS_LIST else TEXT_COLOR)
 
 
 # --- Accessibility ---------------------------------------------------------
@@ -789,6 +988,13 @@ func _refresh_accessibility() -> void:
 		_filter_edit.accessibility_description = _bounded(_t("a11y_filter_desc"))
 		_filter_label.accessibility_name = _t("a11y_filter_name")
 		_filter_label.accessibility_description = _bounded(_t("a11y_filter_desc"))
+	if _current_label != null:
+		_current_label.accessibility_name = _t("a11y_current_name")
+		_current_label.accessibility_description = _bounded(_current_label.text)
+		_current_label.accessibility_live = A11Y_LIVE_POLITE
+	if _keys_hint_label != null:
+		_keys_hint_label.accessibility_name = _t("a11y_keys_name")
+		_keys_hint_label.accessibility_description = _bounded(_keys_hint_label.text)
 	if _list != null:
 		_list.accessibility_name = _t("a11y_list_name")
 		var selected := _find_entry(_selected_hash)
@@ -911,6 +1117,7 @@ func _build_toolbar() -> Control:
 
 	var filter_row := HBoxContainer.new()
 	filter_row.add_theme_constant_override("separation", 8)
+	_filter_row = filter_row
 	box.add_child(filter_row)
 
 	_filter_label = Label.new()
@@ -950,11 +1157,25 @@ func _build_list_panel() -> Control:
 	_list_state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_list_state_label)
 
+	_current_label = Label.new()
+	_current_label.add_theme_color_override("font_color", FOCUS_COLOR)
+	_current_label.add_theme_font_size_override("font_size", 13)
+	_current_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_current_label)
+
 	_list = ItemList.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_list.item_selected.connect(_on_list_selected)
+	_list.focus_mode = Control.FOCUS_ALL
 	box.add_child(_list)
+
+	_keys_hint_label = Label.new()
+	_keys_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_keys_hint_label.add_theme_font_size_override("font_size", 12)
+	_keys_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_keys_hint_label)
+	_list_panel = panel
 	return panel
 
 
@@ -1032,9 +1253,9 @@ func _on_filter_changed(text: String) -> void:
 func _on_filter_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key := event as InputEventKey
-		if key.pressed and not key.echo and key.keycode == KEY_ESCAPE:
-			_leave()
-			get_viewport().set_input_as_handled()
+		if key.pressed and not key.echo and key.keycode in [KEY_ESCAPE, KEY_TAB, KEY_DOWN, KEY_UP]:
+			if _handle_key_event(event):
+				get_viewport().set_input_as_handled()
 
 
 ## Rebuild the list and visible counts from the current filter without a disk
@@ -1336,18 +1557,59 @@ func _run_smoke() -> void:
 	AppState.blueprint_browser_return = false
 	_expect(state, back_target().is_empty(), "back_reset")
 
+	# Keyboard: list wrap/edges, Tab focus transfer, Esc clears then leaves,
+	# Enter stays read-only, and the current-row/hint labels are populated.
+	_set_filter("")
+	_apply_initial_focus()
+	_expect(state, str(browser_snapshot()["focus"]) == FOCUS_LIST, "keys_focus_list")
+	var visible: Array = _visible_entries()
+	_expect(state, visible.size() == 2, "keys_rows")
+	_select_hash(str((visible[0] as Dictionary).get("hash", "")))
+	_handle_key_event(_smoke_key(KEY_DOWN))
+	_expect(state, _selected_visible_index() == 1, "keys_down")
+	_handle_key_event(_smoke_key(KEY_UP))
+	_expect(state, _selected_visible_index() == 0, "keys_up")
+	_handle_key_event(_smoke_key(KEY_END))
+	_expect(state, _selected_visible_index() == 1, "keys_end")
+	_handle_key_event(_smoke_key(KEY_DOWN))
+	_expect(state, _selected_visible_index() == 0, "keys_wrap_down")
+	_handle_key_event(_smoke_key(KEY_UP))
+	_expect(state, _selected_visible_index() == 1, "keys_wrap_up")
+	_handle_key_event(_smoke_key(KEY_HOME))
+	_expect(state, _selected_visible_index() == 0, "keys_home")
+	_handle_key_event(_smoke_key(KEY_TAB))
+	_expect(state, str(browser_snapshot()["focus"]) == FOCUS_FILTER, "keys_focus_filter")
+	_set_filter("alpha")
+	_expect(state, (browser_snapshot()["rows"] as Array).size() == 1, "keys_filter")
+	var leaves_before := int(browser_snapshot()["leaves"])
+	_handle_key_event(_smoke_key(KEY_ESCAPE))
+	_expect(state, _filter_text.is_empty(), "keys_esc_clear")
+	_expect(state, str(browser_snapshot()["focus"]) == FOCUS_FILTER, "keys_esc_stays")
+	_handle_key_event(_smoke_key(KEY_ESCAPE))
+	_expect(state, int(browser_snapshot()["leaves"]) == leaves_before + 1, "keys_esc_leave")
+	_focus_list()
+	_set_filter("")
+	_handle_key_event(_smoke_key(KEY_ENTER))
+	_expect(state, str(browser_snapshot()["current"]).strip_edges() != "", "keys_current")
+	_expect(state, _message_label.text == _t("message_readonly"), "keys_readonly")
+	_expect(state, not _keys_hint_label.text.strip_edges().is_empty(), "keys_hint")
+	_set_locale("de")
+	var de_hint := _keys_hint_label.text
+	_set_locale("en")
+	_expect(state, not de_hint.is_empty() and de_hint != _keys_hint_label.text, "keys_hint_de")
+
 	var status := str(state["status"])
 	var checks := int(state["checks"])
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)
 		return
 	print(
-		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d filter=1"
+		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1"
 		% [status, checks, output_rows, thumbs, missing]
 	)
 	push_error("Blueprint browser smoke failed: " + status)
@@ -1407,3 +1669,11 @@ func _remove_tree(path: String) -> void:
 		name = dir.get_next()
 	dir.list_dir_end()
 	DirAccess.remove_absolute(path)
+
+
+func _smoke_key(code: int) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.pressed = true
+	return event
