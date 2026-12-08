@@ -146,10 +146,11 @@ aggregate with one step per smoke) is tracked as Q-133 in
 [[09 - Open Questions]].
 
 The editor authoring contracts are separate from this M0 list. The same
-`godot-smoke` job also runs the eight Wave 66 editor smokes
+`godot-smoke` job also runs all sixteen editor contracts in one bounded step
 (`palette`, `stats`, `metadata`, `history`, `onboarding`, `library_save`,
-`thumbnail`, `metrics`); the remaining editor contracts stay local-only.
-[[99 - Editor Roadmap]] §2 lists both sets.
+`thumbnail`, `metrics`, `playtest_session`, `doors`, `shapes`, `grid`,
+`selection`, `help`, `surface`, `chunk_mesh`); no editor contract is
+local-only. [[99 - Editor Roadmap]] §2 lists the set and its 33 s runtime.
 
 ## 10. M0 playtest capture (2026-12-05)
 
