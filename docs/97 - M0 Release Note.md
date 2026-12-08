@@ -73,10 +73,10 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 ## 4. Verification
 
 - Rust gate on `2bffc73` (after the Wave 66 editor work): exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. The last Rust addition was the footprint helper in #763; the metrics slice is GDScript only.
-- `scripts/smoke_m0.sh`: fifteen headless smokes, `M0_SMOKE status=ok smokes=15`.
+- `scripts/smoke_m0.sh`: sixteen headless smokes, `M0_SMOKE status=ok smokes=16`.
 - Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=39 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
-- CI runs all fifteen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, pause menu, controls help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign toast, campaign trade, campaign balance, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` remains the one-command local gate over the same list.
+- CI runs all sixteen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, pause menu, controls help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign toast, campaign trade, campaign balance, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` remains the one-command local gate over the same list.
 
 ## 5. Known gaps
 
@@ -100,7 +100,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - Doors: the door brush places a real `DoorSpec` (camera-derived axis, left hinge) and `E` toggles open/closed with an atomic `door.blocked` check; undo/redo restores the door entity (closed/open) with the voxels; a plain voxel edit still prunes orphan doors. Marker: `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1`.
 - Editor guide: [[98 - Blueprint Editor Guide]] documents the verified controls, materials, brushes, remesh, limits, and troubleshooting.
 - Authoring: optional package metadata (`name`/`author`/`tags`, #729), an in-editor controls overlay on `?`/F12 (`EDITOR_HELP checks=8 rows=19`, #730), rectangular selection copy/cut/paste on `V` (`EDITOR_SELECTION checks=13 copy=1 cut=1 paste=1`, #731), and line/box/mirror tools (`EDITOR_SHAPES checks=16`, #734).
-- Saves: `Saved HH:MM · slot N` HUD indicator, pause-menu `Save to slot` cycling 1→2→3, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=7 retry=ok`; M0 has fifteen smokes. Server writes above 256 MiB fail with `save.too_large` before touching `.tmp`/`.bak`; the bridge uses the same code for its 64 MiB cap.
+- Saves: `Saved HH:MM · slot N` HUD indicator, pause-menu `Save to slot` cycling 1→2→3, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=7 retry=ok`; M0 has sixteen smokes. Server writes above 256 MiB fail with `save.too_large` before touching `.tmp`/`.bak`; the bridge uses the same code for its 64 MiB cap.
 >>>>>>> f425a7d (feat(editor): configure door hinge and axis)
 - Autosave cost: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only). The ~20 ms median is a real hitch. Unchanged worlds now skip the write (`AUTOSAVE_DIRTY status=ok checks=13 skipped=1 saved=1`), but an actively simulating city still writes on the 30 s cadence, so async save remains a later slice.
 - Saves: named slots with `slots/slot-N.meta.json`, rename and confirmed delete in the picker (`MAIN_MENU_SLOTS checks=39 slots=3 readable=1`, #733), plus `Saved HH:MM` and sticky retry (`AUTOSAVE_UI checks=6`). The save JSON is never rewritten by rename/delete.
@@ -134,4 +134,4 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - **Editor evidence.** `--editor-playtest` now records the last saved package's solid count and rooms (`EDITOR_METRICS checks=20`), and `scripts/editor_playtest_session.sh` wraps a windowed session into a directory with `editor_metrics.json`, `godot.log`, and `editor_session.md` (#772).
 - **CI.** Every Wave 66/67 authoring contract runs in the `Godot headless smoke` job, including the playtest wrapper smoke; the remaining local-only contracts are listed in [[99 - Editor Roadmap]].
 - **Deferred.** Async autosave is profiled but not split: prepare is 0.27–0.44 ms, the durable write 19–45 ms, so the fsync/rename still runs on the main thread. A missing-thumbnail repair pass beyond the explicit missing state is also open.
-- **Verification.** Full gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. Locale: editor 267 / world 796 / content 34, 0 missing. M0 aggregate: fifteen smokes.
+- **Verification.** Full gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. Locale: editor 267 / world 796 / content 34, 0 missing. M0 aggregate: sixteen smokes.

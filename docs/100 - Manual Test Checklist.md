@@ -128,7 +128,7 @@ GODOT=/path/to/godot ./scripts/smoke_m0.sh
 Expect the aggregate line:
 
 ```text
-M0_SMOKE status=ok smokes=15
+M0_SMOKE status=ok smokes=16
 ```
 
 Then the individual contracts:
@@ -148,7 +148,7 @@ Then the individual contracts:
 The M0 aggregate is headless (no display needed). The editor smokes build the debug extension on first use; budget a few minutes for a cold worktree.
 
 > [!note] Wave 66 editor contracts are separate
-> These authoring contracts are not part of `M0_SMOKE smokes=15`; run them when testing Route D/G.
+> These authoring contracts are not part of `M0_SMOKE smokes=16`; run them when testing Route D/G.
 >
 > | Command | Expected marker |
 > |---|---|
