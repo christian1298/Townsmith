@@ -8,6 +8,7 @@
 /benchmarks/results/gate/*
 !/benchmarks/results/gate/README.md
 /playtest_sessions/
+/editor_playtest_sessions/
 *.swp
 .DS_Store
 __pycache__/

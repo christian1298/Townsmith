@@ -523,14 +523,29 @@ func _ready() -> void:
 		_status("base.editor.status.capture_mouse")
 
 ## A manual playtest run (`--editor-playtest`) writes its counters on exit.
-## Normal sessions and the headless smokes never create the file.
+## Normal sessions and the headless smokes never create the file. The marker
+## line is the wrapper contract (`scripts/editor_playtest_session.sh`): it
+## carries the absolute path so the caller never has to guess the user-data
+## directory, and the counts come from the same snapshot that was written.
 func _exit_tree() -> void:
 	if _metrics == null:
 		return
 	if not OS.get_cmdline_user_args().has("--editor-playtest"):
 		return
-	if not _metrics.write(ProjectSettings.globalize_path("user://editor_metrics.json")):
+	var path := ProjectSettings.globalize_path("user://editor_metrics.json")
+	if not _metrics.write(path):
 		push_warning("Could not write editor metrics")
+		print("EDITOR_PLAYTEST status=error path=%s" % path)
+		return
+	var snap: Dictionary = _metrics.snapshot()
+	var actions := 0
+	for count in (snap.get("actions", {}) as Dictionary).values():
+		actions += int(count)
+	print("EDITOR_PLAYTEST status=ok actions=%d duration_s=%.1f path=%s" % [
+		actions,
+		float(snap.get("duration_s", 0.0)),
+		path,
+	])
 
 func _process(_delta: float) -> void:
 	# The pending shape preview follows the crosshair. It is visual only and
