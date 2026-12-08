@@ -76,22 +76,23 @@ tags: [editor, roadmap, phase-7]
 
 ### CI coverage (2026-12-08)
 
-The `Godot headless smoke` job runs the nine authoring contracts in
-one bounded step (`Run editor contract smokes`, 12-minute step timeout; each
-script keeps its own Godot timeout) after the editor shell smoke:
+The `Godot headless smoke` job runs every editor contract in one bounded
+step (`Run editor contract smokes`, 12-minute step timeout; each script keeps
+its own Godot timeout) after the editor shell smoke. The step measured **33 s**
+for all sixteen contracts, cold or warm once the project import exists:
 
 `smoke_editor_palette`, `smoke_editor_stats`, `smoke_editor_metadata`,
 `smoke_editor_history`, `smoke_editor_onboarding`,
 `smoke_editor_library_save`, `smoke_editor_thumbnail`,
-`smoke_editor_metrics`, and `smoke_editor_playtest_session`.
-
-`smoke_editor.sh` (base scene, room overlay, undo, gamepad, a11y) was already
-in the job, and `smoke_blueprint_browser.sh` still runs in the standalone UI
-loop. These editor contracts remain local-only, outside every CI job:
+`smoke_editor_metrics`, `smoke_editor_playtest_session`,
 `smoke_editor_doors`, `smoke_editor_shapes`, `smoke_editor_grid`,
 `smoke_editor_selection`, `smoke_editor_help`, `smoke_editor_surface`, and
-`smoke_editor_chunk_mesh`. Add them to the same loop when a change needs them
-gated; do not invent a marker to claim coverage.
+`smoke_editor_chunk_mesh`.
+
+`smoke_editor.sh` (base scene, room overlay, undo, gamepad, a11y) runs in the
+same job, and `smoke_blueprint_browser.sh` runs in the standalone UI loop. No
+editor contract is local-only now; a new one must be added to this loop in the
+same PR that adds the script.
 
 ## 3. Honest gaps
 
