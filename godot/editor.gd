@@ -243,6 +243,12 @@ var _library_popup: PanelContainer
 var _library_popup_list: VBoxContainer
 var _library_popup_status: Label
 var _library_popup_open := false
+## Highlighted row while the Library popup owns gamepad input. Clamped to the
+## visible row count on every refresh; the smoke reads it for determinism.
+var _library_selection := 0
+## Whether the New confirmation window is waiting for accept/cancel. Kept apart
+## from `visible` so the headless smoke does not depend on window focus.
+var _new_dialog_open := false
 var _active_material := 1
 var _active_brush := 0
 var _remesh_pending := false
@@ -404,6 +410,13 @@ func _ready() -> void:
 		_apply_locale(false)
 		call_deferred("_run_a11y_smoke")
 		return
+	if _is_gamepad_dialogs_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_gamepad_dialogs_smoke")
+		return
+
 	if _is_gamepad_smoke():
 		_build_ui()
 		_apply_locale(false)
@@ -582,31 +595,136 @@ func gamepad_snapshot() -> Dictionary:
 		"material": _active_material,
 		"prop": _active_prop,
 		"name_focus": _blueprint_name != null and _blueprint_name.has_focus(),
+		"dialog": _gamepad_dialog(),
+		"library_open": _library_popup_open,
+		"library_selection": _library_selection,
+		"library_rows": _library_row_count(),
+		"new_open": _new_dialog_open,
 	}
+
+
+## Which modal owns gamepad input right now: the Library popup, the New
+## confirmation, or neither ("") for the main focus ring.
+func _gamepad_dialog() -> String:
+	if _library_popup_open:
+		return "library"
+	if _new_dialog_open:
+		return "new"
+	return ""
+
+
+func _library_row_count() -> int:
+	if _library_popup_list == null:
+		return 0
+	return _library_popup_list.get_child_count()
 
 
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
 	var handled := false
-	match action:
-		"ui_up":
-			handled = _gamepad_step(-1)
-		"ui_down":
-			handled = _gamepad_step(1)
-		"ui_left":
-			handled = _gamepad_focus_move(-1)
-		"ui_right":
-			handled = _gamepad_focus_move(1)
-		"ui_accept":
-			handled = _gamepad_accept()
-		"ui_cancel":
-			handled = _gamepad_cancel()
+	# An open modal owns input until it closes, so pad actions never leak
+	# through to the main focus ring or the palette underneath it.
+	if _library_popup_open:
+		handled = _gamepad_library_dialog(action)
+	elif _new_dialog_open:
+		handled = _gamepad_new_dialog(action)
+	else:
+		match action:
+			"ui_up":
+				handled = _gamepad_step(-1)
+			"ui_down":
+				handled = _gamepad_step(1)
+			"ui_left":
+				handled = _gamepad_focus_move(-1)
+			"ui_right":
+				handled = _gamepad_focus_move(1)
+			"ui_accept":
+				handled = _gamepad_accept()
+			"ui_cancel":
+				handled = _gamepad_cancel()
 	if not handled:
 		return false
 	_gamepad_active = action != "ui_cancel"
 	_last_action = action
 	return true
+
+
+## Library popup ownership: Up/Down move the visible row highlight with wrap,
+## Accept loads the highlighted package through the same handler as a click, and
+## Cancel closes the popup. Left/Right are consumed as no-ops so the main ring
+## cannot move while the popup is up.
+func _gamepad_library_dialog(action: String) -> bool:
+	match action:
+		"ui_up":
+			return _library_move(-1)
+		"ui_down":
+			return _library_move(1)
+		"ui_accept":
+			return _library_activate()
+		"ui_cancel":
+			_close_library_popup()
+			return true
+	return true
+
+
+## New confirmation ownership: Accept confirms the destructive reset, Cancel
+## leaves the volume untouched. Both hide the window.
+func _gamepad_new_dialog(action: String) -> bool:
+	match action:
+		"ui_accept":
+			_confirm_new_dialog()
+			return true
+		"ui_cancel":
+			_cancel_new_dialog()
+			return true
+	return true
+
+
+func _library_move(step: int) -> bool:
+	var rows := _library_row_count()
+	if rows <= 0:
+		_library_selection = 0
+		return true
+	_library_selection = posmod(_library_selection + step, rows)
+	_highlight_library_row()
+	return true
+
+
+func _library_activate() -> bool:
+	var rows := _library_row_count()
+	if rows <= 0:
+		return true
+	var row: Button = _library_popup_list.get_child(
+		clampi(_library_selection, 0, rows - 1))
+	var hash := str(row.get_meta("hash", ""))
+	if hash.is_empty():
+		return true
+	_on_library_row_pressed(hash)
+	return true
+
+
+## Paint the highlighted row. Focus draws the native focus ring in a windowed
+## run, and the colour override plus the `highlighted` meta keep the state
+## observable headlessly.
+func _highlight_library_row() -> void:
+	if _library_popup_list == null:
+		return
+	var rows := _library_popup_list.get_child_count()
+	if rows <= 0:
+		_library_selection = 0
+		return
+	_library_selection = clampi(_library_selection, 0, rows - 1)
+	for index in rows:
+		var row: Button = _library_popup_list.get_child(index)
+		var on := index == _library_selection
+		row.set_meta("highlighted", on)
+		if not on:
+			row.remove_theme_color_override("font_color")
+			continue
+		row.add_theme_color_override("font_color", PALETTE_CHIP_ACTIVE_COLOR)
+		if not row.has_focus():
+			row.grab_focus()
 
 
 ## Up/Down own the palette material, matching the number keys. Stepping past
@@ -3062,7 +3180,9 @@ func _build_ui() -> void:
 	add_child(_load_dialog)
 
 	_new_dialog = ConfirmationDialog.new()
-	_new_dialog.confirmed.connect(_reset_blueprint)
+	_new_dialog.confirmed.connect(_on_new_confirmed)
+	_new_dialog.canceled.connect(_on_new_canceled)
+	_new_dialog.visibility_changed.connect(_on_new_dialog_visibility)
 	add_child(_new_dialog)
 
 	_build_library_popup(ui)
@@ -3124,10 +3244,12 @@ func _open_library_popup() -> void:
 	_library_popup.visible = true
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_library_selection = 0
 	_refresh_library_popup()
 
 func _close_library_popup() -> void:
 	_library_popup_open = false
+	_library_selection = 0
 	if _library_popup != null:
 		_library_popup.visible = false
 
@@ -3153,10 +3275,12 @@ func _refresh_library_popup() -> void:
 	if not bool(catalog.get("ok", false)):
 		status_label.text = _i18n.t("base.editor.library.error", [
 			str(catalog.get("error", _i18n.t("base.editor.generic.unknown_error")))])
+		_highlight_library_row()
 		return
 	var entries: Array = catalog.get("entries", [])
 	if entries.is_empty():
 		status_label.text = _i18n.t("base.editor.library.empty")
+		_highlight_library_row()
 		return
 	var rows: Array = []
 	for entry in entries:
@@ -3187,6 +3311,7 @@ func _refresh_library_popup() -> void:
 		button.pressed.connect(_on_library_row_pressed.bind(str(row["hash"])))
 		button.set_meta("hash", str(row["hash"]))
 		_library_popup_list.add_child(button)
+	_highlight_library_row()
 
 func _on_library_row_pressed(hash: String) -> void:
 	var root := _library_root
@@ -4113,7 +4238,52 @@ func _open_new_confirm() -> void:
 	if _new_dialog == null:
 		_reset_blueprint()
 		return
-	_new_dialog.popup_centered()
+	_new_dialog_open = true
+	if DisplayServer.get_name() != "headless":
+		_new_dialog.popup_centered()
+		# Give the pad a real focus target; Godot routes ui_accept to the
+		# focused button. The synthetic `--gamepad-dialogs-smoke` path calls
+		# `_confirm_new_dialog` directly so it never depends on window focus.
+		var ok_button := _new_dialog.get_ok_button()
+		if ok_button != null and not ok_button.has_focus():
+			ok_button.grab_focus()
+
+
+func _on_new_confirmed() -> void:
+	_new_dialog_open = false
+	_reset_blueprint()
+
+
+func _on_new_canceled() -> void:
+	_new_dialog_open = false
+
+
+## Keep the modal flag honest when the window closes by any route (Esc, title
+## bar, a native confirm), so pad input returns to the main ring.
+func _on_new_dialog_visibility() -> void:
+	if _new_dialog != null and not _new_dialog.visible:
+		_new_dialog_open = false
+
+
+## Pad Accept on the New confirmation. Hides the window first so the native
+## `confirmed` signal cannot fire the reset a second time.
+func _confirm_new_dialog() -> void:
+	if not _new_dialog_open:
+		return
+	_new_dialog_open = false
+	if _new_dialog != null:
+		_new_dialog.hide()
+	_reset_blueprint()
+
+
+## Pad Cancel on the New confirmation: close only; the volume and history stay
+## exactly as they were.
+func _cancel_new_dialog() -> void:
+	if not _new_dialog_open:
+		return
+	_new_dialog_open = false
+	if _new_dialog != null:
+		_new_dialog.hide()
 
 func _load_blueprint(path: String) -> bool:
 	var result: Dictionary = _core.editor_load_blueprint(ProjectSettings.globalize_path(path))
@@ -4974,8 +5144,203 @@ func _run_gamepad_smoke() -> void:
 	print("BLUEPRINT_EDITOR_GAMEPAD status=%s checks=%d" % [status, checks])
 	get_tree().quit(0 if status == "ok" else 1)
 
+
+## Modal gamepad contract for the Library popup and the New confirmation.
+##
+## Seeds two distinct packages in a temp `--library-root`, opens the popup
+## through the real **Library** button, walks the highlighted row with pad
+## Up/Down (including both wraps), proves Left/Right cannot move the main ring
+## while the popup owns input, loads the highlighted package with Accept, and
+## closes a reopened popup with Cancel without touching the volume. Then it
+## opens **New**, cancels (volume and history unchanged), confirms (volume and
+## history cleared), and proves the main ring still works afterwards. Prints
+## `EDITOR_GAMEPAD_DIALOGS status=ok checks=N library=1 new=1 cancel=1`.
+func _run_gamepad_dialogs_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var library_ok := 0
+	var new_ok := 0
+	var cancel_ok := 0
+	var pad: Dictionary = {}
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_root = root
+	_library_enabled = true
+	DirAccess.make_dir_recursive_absolute(root)
+
+	# Two distinct packages through the normal save path, so the popup rows and
+	# their hashes come from the bridge rather than a hand-written fixture.
+	var source := ProjectSettings.globalize_path("user://gamepad_dialogs_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+	_core.editor_clear()
+	_core.editor_fill_box(0, 0, 0, 4, 1, 4, 1)
+	_blueprint_name.text = "Pad One"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("one.tsbp")):
+		status = "save_one"
+	_core.editor_set_voxel(7, 1, 7, 2)
+	_blueprint_name.text = "Pad Two"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("two.tsbp")):
+		status = "save_two"
+
+	# The real button opens the popup, and the modal reports ownership.
+	_library_button.pressed.emit()
+	checks += 1
+	if status == "ok" and (not _library_popup_open
+			or str(gamepad_snapshot().get("dialog", "")) != "library"):
+		status = "library_open"
+	checks += 1
+	if status == "ok" and _library_row_count() != 2:
+		status = "library_rows"
+
+	# Down moves the highlight 0 → 1; one more wraps back to 0; Up wraps 1.
+	pad = gamepad_action("ui_down")
+	checks += 1
+	if status == "ok" and (int(pad["library_selection"]) != 1
+			or not _library_row_highlighted(1)):
+		status = "library_down"
+	pad = gamepad_action("ui_down")
+	checks += 1
+	if status == "ok" and (int(pad["library_selection"]) != 0
+			or not _library_row_highlighted(0)):
+		status = "library_wrap_down"
+	pad = gamepad_action("ui_up")
+	checks += 1
+	if status == "ok" and (int(pad["library_selection"]) != 1
+			or not _library_row_highlighted(1)):
+		status = "library_wrap_up"
+
+	# The popup owns input: Left/Right cannot leak to the main focus ring.
+	var focus_before := str(pad["focus"])
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and (str(pad["focus"]) != focus_before
+			or int(pad["library_selection"]) != 1
+			or str(pad["dialog"]) != "library"):
+		status = "library_owns_input"
+
+	# Accept loads the highlighted row through the click handler and closes.
+	var target: Button = _library_popup_list.get_child(1)
+	var target_a11y := str(target.accessibility_name)
+	pad = gamepad_action("ui_accept")
+	checks += 1
+	if status == "ok" and (_library_popup_open
+			or str(pad["dialog"]) != ""):
+		status = "library_load_close"
+	checks += 1
+	if status == "ok" and (
+			("Load " + str(_blueprint_name.text)) != target_a11y
+			or int(_core.editor_volume_stats().get("solid_voxels", 0)) <= 0):
+		status = "library_loaded"
+	elif status == "ok":
+		library_ok = 1
+
+	# Reopen, then Cancel closes without a load or a volume change.
+	_library_button.pressed.emit()
+	checks += 1
+	if status == "ok" and not _library_popup_open:
+		status = "library_reopen"
+	var solids_before := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	pad = gamepad_action("ui_cancel")
+	checks += 1
+	if status == "ok" and (_library_popup_open
+			or str(pad["dialog"]) != ""
+			or int(_core.editor_volume_stats().get("solid_voxels", -2)) != solids_before):
+		status = "library_cancel"
+
+	# New: seed a volume and history, then cancel and check nothing moved.
+	_core.editor_clear()
+	_core.editor_fill_box(0, 0, 0, 3, 2, 3, 1)
+	_set_voxel_with_history(Vector3i(5, 1, 5), 2)
+	_rebuild_volume_mesh()
+	var seeded := int(_core.editor_volume_stats().get("solid_voxels", 0))
+	var history_before := _history.size()
+	_new_button.pressed.emit()
+	checks += 1
+	if status == "ok" and (not _new_dialog_open
+			or str(gamepad_snapshot().get("dialog", "")) != "new"):
+		status = "new_open"
+	checks += 1
+	if status == "ok" and seeded <= 0:
+		status = "new_seeded"
+	pad = gamepad_action("ui_cancel")
+	checks += 1
+	if status == "ok" and (_new_dialog_open
+			or int(_core.editor_volume_stats().get("solid_voxels", -1)) != seeded
+			or _history.size() != history_before
+			or history_before <= 0):
+		status = "new_cancel"
+	elif status == "ok":
+		cancel_ok = 1
+
+	# Confirm clears the volume, history, name, and metadata.
+	_new_button.pressed.emit()
+	checks += 1
+	if status == "ok" and not _new_dialog_open:
+		status = "new_reopen"
+	pad = gamepad_action("ui_accept")
+	checks += 1
+	if status == "ok" and (_new_dialog_open
+			or str(pad["dialog"]) != ""
+			or int(_core.editor_volume_stats().get("solid_voxels", -1)) != 0
+			or not _history.is_empty()
+			or not _redo.is_empty()
+			or str(_blueprint_name.text) != _i18n.t(
+				"base.editor.blueprint.default_name")
+			or not _blueprint_author.text.is_empty()
+			or not _blueprint_tags.text.is_empty()):
+		status = "new_confirm"
+	elif status == "ok":
+		new_ok = 1
+
+	# The main ring is intact after both modals close.
+	checks += 1
+	if status == "ok" and GAMEPAD_FOCUS_RING.size() != 6:
+		status = "ring"
+	pad = gamepad_action("ui_right")
+	checks += 1
+	if status == "ok" and str(pad["focus"]) != "stats":
+		status = "ring_after"
+	pad = gamepad_action("ui_cancel")
+	checks += 1
+	if status == "ok" and (str(pad["focus"]) != "palette" or bool(pad["active"])):
+		status = "ring_cancel"
+
+	if status == "ok":
+		print("EDITOR_GAMEPAD_DIALOGS status=ok checks=%d library=%d new=%d cancel=%d" % [
+			checks, library_ok, new_ok, cancel_ok])
+		get_tree().quit(0)
+	else:
+		push_error("Gamepad dialog smoke failed: %s" % status)
+		print("EDITOR_GAMEPAD_DIALOGS status=error checks=%d library=%d new=%d cancel=%d problem=%s" % [
+			checks, library_ok, new_ok, cancel_ok, status])
+		get_tree().quit(1)
+
 func _is_gamepad_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--gamepad-smoke")
+
+
+func _is_gamepad_dialogs_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--gamepad-dialogs-smoke")
+
+
+## True when the Library popup row at `index` is both highlighted and focused.
+## Used by the headless dialog contract; focus is the same signal a pad player
+## sees, so the check cannot pass on state the UI does not paint.
+func _library_row_highlighted(index: int) -> bool:
+	if _library_popup_list == null:
+		return false
+	var rows := _library_popup_list.get_child_count()
+	if index < 0 or index >= rows:
+		return false
+	var row: Button = _library_popup_list.get_child(index)
+	return bool(row.get_meta("highlighted", false)) and row.has_focus()
 
 func _is_locale_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--locale-smoke")
