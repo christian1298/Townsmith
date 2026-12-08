@@ -11,6 +11,7 @@ var started_msec := Time.get_ticks_msec()
 var actions: Dictionary = {}
 var details: Dictionary = {}
 var history_max := 0
+var last_save: Dictionary = {}
 
 
 ## Record one action. `detail` is a short stable tag (material id, brush name,
@@ -26,12 +27,18 @@ func note_history(depth: int) -> void:
 	history_max = maxi(history_max, depth)
 
 
+## Remember the shape of the last successful save. Only counts, no path/hash.
+func record_save(solid_voxels: int, rooms: int) -> void:
+	last_save = {"solid_voxels": solid_voxels, "rooms": rooms}
+
+
 func snapshot() -> Dictionary:
 	return {
 		"duration_s": float(Time.get_ticks_msec() - started_msec) / 1000.0,
 		"actions": actions.duplicate(true),
 		"details": details.duplicate(true),
 		"history_max": history_max,
+		"last_save": last_save.duplicate(true),
 	}
 
 
