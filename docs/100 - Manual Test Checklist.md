@@ -117,6 +117,14 @@ GODOT=/path/to/godot ./scripts/editor_playtest_session.sh [output-directory]
 
 This runs the editor with `--editor-playtest`, collects `editor_metrics.json` and `editor_session.md` (action counts, history depth, bug-report skeleton), and keeps the same no-coordinates/no-names privacy rule. Use it when reporting authoring friction; it does not replace the New City session for Route A.
 
+**Both halves in one folder (recommended)**
+
+```bash
+GODOT=/path/to/godot ./scripts/full_playtest_session.sh [output-directory]
+```
+
+This runs the world and editor wrappers into `world/` and `editor/`, then writes `session_index.md` with both markers, file names, and a combined bug skeleton. The default folder is `full_playtest_sessions/<UTC>/`; `--smoke` runs the bounded headless check used by CI.
+
 ## 3. Pre-flight sanity
 
 Run these **before** the routes. They prove the build and the headless contracts are healthy; a failure here is a build problem, not a gameplay finding.
