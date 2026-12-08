@@ -149,4 +149,4 @@ The totals above describe `76e39b9`. After the grid/ruler and Continue-summary s
 
 ## 11. Wave 67 totals (2026-12-08)
 
-`LOCALE_CHECK editor=267 world=796 content=34 status=ok`; `PSEUDO_LOCALE editor=267 world=796 content=34 long=13 status=ok`; 0 missing. The editor gained 32 keys over Wave 66: library import/popup, New blueprint, door hinge/axis labels and statuses, stats warnings, the playtest wrapper/help row, and the metrics last-save summary. `LOCALE_SMOKE keys=267` matches the static editor count. §10 remains the Wave 66 record.
+`LOCALE_CHECK editor=267 world=803 content=34 status=ok`; `PSEUDO_LOCALE editor=267 world=803 content=34 long=13 status=ok`; 0 missing. The editor gained 32 keys over Wave 66: library import/popup, New blueprint, door hinge/axis labels and statuses, stats warnings, the playtest wrapper/help row, and the metrics last-save summary. `LOCALE_SMOKE keys=267` matches the static editor count. §10 remains the Wave 66 record.

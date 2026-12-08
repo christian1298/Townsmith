@@ -238,6 +238,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | C-6 | If more than one readable slot exists, choose **Resume City** to open the picker. | Rows show `Empty`, `Corrupt save`, or `name · date · size`; the newest readable slot is focused; empty/corrupt rows cannot be resumed. |
 | C-7 | With at least two readable slots, rename one, type a name, press Enter. | The row name changes immediately; `slots/slot-N.meta.json` is created/updated; the save JSON bytes are unchanged. Esc cancels the rename without saving. |
 | C-8 | With at least two readable slots, choose **Delete** on a slot, press **Cancel** first, then repeat and confirm. | Cancel leaves the slot intact; confirm removes only that slot's save and sidecar and the row becomes `Empty`. |
+| C-11 | With a free slot, focus a readable save and press `C` (or **Duplicate**). | The first free slot receives a byte-identical save; a named source gets a ` (copy)` name; source and other slots are unchanged. With all slots full the button is disabled and reports `No free slot to duplicate into.` |
 | C-9 | Resume a slot, then press `F9` to reload it. To open a different slot, return to the main menu and use the picker. | Placements, construction progress, treasury, population, and objective progress match the slot; no duplicate buildings appear. |
 | C-10 | Quit, relaunch, and resume again. | The same settlement and objective state return. The world does not silently start a new city. |
 

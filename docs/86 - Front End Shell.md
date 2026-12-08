@@ -79,10 +79,11 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 
 - Three rows (`Slot 1..3`) show `Empty`, `Corrupt save`, or `name · date · size`; corrupt and empty rows are disabled for Resume but corrupt rows can be deleted.
 - Each present row has **Rename** and **Delete** actions. Rename uses an inline 24-character field and writes `slots/slot-N.meta.json` (`{name, updated_unix}`); the save JSON is never modified and unnamed slots get no sidecar. Delete asks `Delete slot N?` with Cancel focused, then removes only that slot's save and sidecar.
+- **Duplicate** (or `C`) copies the focused readable slot into the first free slot: the save JSON is byte-identical, a named source gets a localized ` (copy)` suffix with a fresh `updated_unix`, and the source is never modified. With no free slot the action is disabled and reports `No free slot to duplicate into.`
 - The newest readable slot is focused first; keyboard/gamepad/mouse select, Esc/B cancels.
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
 - One readable slot keeps the one-click Resume path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
-- `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y; it prints `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`. `scripts/smoke_main_menu_slots.sh` runs it twice and requires identical markers.
+- `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y; it prints `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`. Duplicate has its own two-run contract: `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1`, via `scripts/smoke_main_menu_slots_copy.sh`.
 - `MAIN_MENU checksum=349ec532` and `buttons=7` without a save are unchanged.
 
 ## 5. Limits
