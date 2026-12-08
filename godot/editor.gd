@@ -237,6 +237,8 @@ var _help_label: Label
 var _save_button: Button
 var _load_button: Button
 var _library_button: Button
+var _new_button: Button
+var _new_dialog: ConfirmationDialog
 var _library_popup: PanelContainer
 var _library_popup_list: VBoxContainer
 var _library_popup_status: Label
@@ -424,6 +426,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_stats_smoke")
+		return
+
+	if _is_new_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_new_smoke")
 		return
 
 	if _is_metrics_smoke():
@@ -700,6 +709,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if event.keycode == KEY_V:
 				_paste_clipboard()
+				return
+			if event.keycode == KEY_N:
+				_open_new_confirm()
 				return
 		if key == KEY_V and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_selection_mode()
@@ -2841,6 +2853,10 @@ func _build_ui() -> void:
 	_library_button.pressed.connect(_toggle_library_popup)
 	blueprint_bar.add_child(_library_button)
 
+	_new_button = Button.new()
+	_new_button.pressed.connect(_open_new_confirm)
+	blueprint_bar.add_child(_new_button)
+
 	var metadata_bar := HBoxContainer.new()
 	metadata_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	metadata_bar.offset_left = -300.0
@@ -2895,6 +2911,10 @@ func _build_ui() -> void:
 	_load_dialog.file_selected.connect(_on_load_file_selected)
 	_load_dialog.canceled.connect(_restore_mouse_after_dialog)
 	add_child(_load_dialog)
+
+	_new_dialog = ConfirmationDialog.new()
+	_new_dialog.confirmed.connect(_reset_blueprint)
+	add_child(_new_dialog)
 
 	_build_library_popup(ui)
 
@@ -3469,6 +3489,10 @@ func _refresh_accessibility() -> void:
 		_load_button.accessibility_name = "Load blueprint"
 		_load_button.accessibility_description = _bounded(
 			_i18n.t("base.editor.blueprint.load_tooltip"))
+	if _new_button != null:
+		_new_button.accessibility_name = "New blueprint"
+		_new_button.accessibility_description = _bounded_to(
+			_i18n.t("base.editor.blueprint.new_tooltip"), PALETTE_CHIP_A11Y_BOUND)
 	if _library_button != null:
 		_library_button.accessibility_name = "Blueprint library"
 		_library_button.accessibility_description = _bounded_to(
@@ -3562,6 +3586,14 @@ func _apply_locale(update_status: bool = true) -> void:
 	if _library_button != null:
 		_library_button.text = _i18n.t("base.editor.library.button")
 		_library_button.tooltip_text = _i18n.t("base.editor.library.button_tooltip")
+	if _new_button != null:
+		_new_button.text = _i18n.t("base.editor.blueprint.new")
+		_new_button.tooltip_text = _i18n.t("base.editor.blueprint.new_tooltip")
+	if _new_dialog != null:
+		_new_dialog.title = _i18n.t("base.editor.blueprint.new_title")
+		_new_dialog.dialog_text = _i18n.t("base.editor.blueprint.new_text")
+		_new_dialog.ok_button_text = _i18n.t("base.editor.blueprint.new_confirm")
+		_new_dialog.cancel_button_text = _i18n.t("base.editor.blueprint.cancel")
 	if _library_popup != null and _library_popup.visible:
 		_refresh_library_popup()
 	if _save_dialog != null:
@@ -3880,6 +3912,36 @@ func _user_arg_value(name: String) -> String:
 		return ""
 	return args[index + 1]
 
+
+## Clear the volume and all authoring state after confirmation. This is
+## destructive: history is not retained, so there is no undo back to the old
+## blueprint. The camera and volume bounds stay put.
+func _reset_blueprint() -> void:
+	if not _core.editor_clear():
+		_status_error("base.editor.status.new_failed")
+		return
+	_history.clear()
+	_redo.clear()
+	_refresh_history_panel()
+	_clear_selection_state()
+	_selected_room = -1
+	_room_stats_cache = {}
+	_remesh_pending = false
+	_default_blueprint_name = _i18n.t("base.editor.blueprint.default_name")
+	_blueprint_name.text = _default_blueprint_name
+	_blueprint_author.text = ""
+	_blueprint_tags.text = ""
+	_rebuild_volume_mesh()
+	_refresh_prop_nodes()
+	_refresh_stats_label()
+	_update_palette_label()
+	_status("base.editor.status.new_blueprint")
+
+func _open_new_confirm() -> void:
+	if _new_dialog == null:
+		_reset_blueprint()
+		return
+	_new_dialog.popup_centered()
 
 func _load_blueprint(path: String) -> bool:
 	var result: Dictionary = _core.editor_load_blueprint(ProjectSettings.globalize_path(path))
@@ -5889,6 +5951,77 @@ func _is_palette_smoke() -> bool:
 
 func _is_stats_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--stats-smoke")
+
+func _is_new_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--new-smoke")
+
+## New-blueprint contract: a confirmed reset clears the volume and all undo
+## state, restores the default name and empty metadata, and leaves the camera
+## and volume bounds in place.
+func _run_new_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	_core.editor_fill_box(0, 0, 0, 8, 3, 8, 1)
+	_set_voxel_with_history(Vector3i(9, 1, 9), 2)
+	_blueprint_name.text = "Keep me"
+	_blueprint_author.text = "Author"
+	_blueprint_tags.text = "tag"
+	_rebuild_volume_mesh()
+	var bounds_before := _volume_bounds
+
+	_reset_blueprint()
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != 0:
+		status = "solids"
+	checks += 1
+	if status == "ok" and (not _history.is_empty() or not _redo.is_empty()):
+		status = "history"
+	checks += 1
+	if status == "ok" and _blueprint_name.text != _i18n.t(
+			"base.editor.blueprint.default_name"):
+		status = "name"
+	checks += 1
+	if status == "ok" and (
+			not _blueprint_author.text.is_empty() or not _blueprint_tags.text.is_empty()):
+		status = "metadata"
+	checks += 1
+	if status == "ok" and not _stats_label.text.contains("solid=0"):
+		status = "stats"
+	checks += 1
+	if status == "ok" and _mesh_quads_total != 0:
+		status = "quads"
+	checks += 1
+	if status == "ok" and _volume_bounds != bounds_before:
+		status = "bounds"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and _new_button.text != _i18n.t("base.editor.blueprint.new"):
+		status = "de_button"
+	checks += 1
+	if status == "ok" and _new_dialog.dialog_text != _i18n.t(
+			"base.editor.blueprint.new_text"):
+		status = "de_dialog"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and (
+			_new_button.accessibility_name.strip_edges().is_empty()
+			or _new_button.accessibility_description.strip_edges().is_empty()
+			or (_new_button.accessibility_name.length()
+				+ _new_button.accessibility_description.length())
+				> PALETTE_CHIP_A11Y_BOUND):
+		status = "a11y"
+
+	if status == "ok":
+		print("EDITOR_NEW status=ok checks=%d solids=0" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("New blueprint smoke failed: %s" % status)
+		print("EDITOR_NEW status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 func _is_metrics_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--metrics-smoke")

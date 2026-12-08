@@ -58,6 +58,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (#760) |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
 | `EDITOR_METRICS status=ok checks=18 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics |
+| `EDITOR_NEW status=ok checks=10 solids=0` | Confirmed new-blueprint reset |
 | `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` | Screen-reader contract (controls, chips, grid readout, card) |
 | `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20` | Gamepad navigation |
 | `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1` | Placed-blueprint voxel panel |
