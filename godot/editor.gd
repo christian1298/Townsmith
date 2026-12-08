@@ -428,6 +428,13 @@ func _ready() -> void:
 		call_deferred("_run_stats_smoke")
 		return
 
+	if _is_warnings_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_warnings_smoke")
+		return
+
 	if _is_new_smoke():
 		_build_shell()
 		_build_ui()
@@ -3277,6 +3284,10 @@ func _refresh_stats_label(build_ms: float = -1.0) -> void:
 		room_count = (room_stats.get("rooms", []) as Array).size()
 		_room_stats_cache = room_stats
 	var text := _format_stats(stats, room_count, _mesh_quads_total)
+	var warnings := _stats_warnings(
+		stats, room_count, room_stats)
+	if not warnings.is_empty():
+		text += "\n" + _i18n.t("base.editor.stats.warning", ["; ".join(warnings)])
 	if build_ms >= 0.0:
 		text += "\n" + _i18n.t("base.editor.stats.build", [
 			_num(build_ms), int(stats.get("mesh_builds", 0))])
@@ -3284,6 +3295,20 @@ func _refresh_stats_label(build_ms: float = -1.0) -> void:
 		text += "\n" + _i18n.t("base.editor.stats.remesh_pending")
 	_stats_label.text = text
 	_update_palette_label()
+
+## Authoring warnings shown under the live stats. Only real signals: a
+## non-empty volume with no enclosed room, or a structure over its limits.
+func _stats_warnings(
+		stats: Dictionary, rooms: int, room_stats: Dictionary) -> PackedStringArray:
+	var warnings := PackedStringArray()
+	if (int(stats.get("solid_voxels", 0)) > 0
+			and bool(room_stats.get("ok", false)) and rooms == 0):
+		warnings.append(_i18n.t("base.editor.stats.warn_no_rooms"))
+	var structure: Dictionary = _core.editor_structure_state()
+	if bool(structure.get("ok", false)) and not bool(structure.get("valid", true)):
+		warnings.append(_i18n.t("base.editor.stats.warn_structure", [
+			str(structure.get("error", ""))]))
+	return warnings
 
 func _format_stats(stats: Dictionary, rooms: int = -1, quads: int = -1) -> String:
 	var room_count := rooms
@@ -5952,6 +5977,9 @@ func _is_palette_smoke() -> bool:
 func _is_stats_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--stats-smoke")
 
+func _is_warnings_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--warnings-smoke")
+
 func _is_new_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--new-smoke")
 
@@ -6239,6 +6267,67 @@ func _run_stats_smoke() -> void:
 	else:
 		push_error("Editor stats smoke failed: %s" % status)
 		print("EDITOR_STATS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+## Stats warnings contract: a non-empty volume with no enclosed room warns,
+## undo clears the warning, and the warning line translates.
+func _run_warnings_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var cell := Vector3i(4, 1, 4)
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and _stats_label.text.contains("warning:"):
+		status = "empty_warning"
+
+	_set_voxel_with_history(cell, 1)
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and not _stats_label.text.contains(
+			_i18n.t("base.editor.stats.warn_no_rooms")):
+		status = "missing_warning"
+	checks += 1
+	if status == "ok" and not _stats_label.text.contains("warning:"):
+		status = "warning_label"
+
+	_undo_last()
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and _stats_label.text.contains(
+			_i18n.t("base.editor.stats.warn_no_rooms")):
+		status = "warning_not_cleared"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	_set_voxel_with_history(cell, 1)
+	_refresh_stats_label()
+	checks += 1
+	if status == "ok" and not _stats_label.text.contains("Warnung"):
+		status = "locale_de"
+	_undo_last()
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	_refresh_stats_label()
+
+	var entry: Dictionary = (accessibility_snapshot().get("entries", {}) as Dictionary).get("stats", {})
+	checks += 1
+	if status == "ok" and (
+			str(entry.get("name", "")).strip_edges().is_empty()
+			or str(entry.get("description", "")).strip_edges().is_empty()):
+		status = "a11y_empty"
+	checks += 1
+	if status == "ok" and (
+			str(entry.get("name", "")).length()
+			+ str(entry.get("description", "")).length()) > PALETTE_CHIP_A11Y_BOUND:
+		status = "a11y_bound"
+
+	if status == "ok":
+		print("EDITOR_STATS_WARNINGS status=ok checks=%d warnings=1 cleared=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Stats warnings smoke failed: %s" % status)
+		print("EDITOR_STATS_WARNINGS status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 func _is_metadata_smoke() -> bool:

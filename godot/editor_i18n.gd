@@ -157,6 +157,9 @@ const TABLES := {
 		"base.editor.stats.chunks_mesh": "chunks={0}/{1}  mesh={2} ms",
 		"base.editor.stats.build": "build={0} ms  builds={1}",
 		"base.editor.stats.remesh_pending": "remesh pending...",
+		"base.editor.stats.warning": "warning: {0}",
+		"base.editor.stats.warn_no_rooms": "no enclosed room detected",
+		"base.editor.stats.warn_structure": "structure: {0}",
 
 		# Help / controls.
 		"base.editor.help.move": "WASD move   Space/Ctrl up/down   Shift boost   Esc release mouse",
@@ -444,6 +447,9 @@ const TABLES := {
 		"base.editor.stats.chunks_mesh": "Chunks={0}/{1}  Mesh={2} ms",
 		"base.editor.stats.build": "Berechnung {0} ms · Durchläufe {1}",
 		"base.editor.stats.remesh_pending": "Neuberechnung ausstehend …",
+		"base.editor.stats.warning": "Warnung: {0}",
+		"base.editor.stats.warn_no_rooms": "kein geschlossener Raum erkannt",
+		"base.editor.stats.warn_structure": "Struktur: {0}",
 
 		# Hilfe und Steuerung.
 		"base.editor.help.move": "WASD: bewegen   Leertaste/Strg: hoch/runter   Umschalt: schneller   Esc: Maus freigeben",
