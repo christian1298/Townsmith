@@ -135,3 +135,14 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - **CI.** Every Wave 66/67 authoring contract runs in the `Godot headless smoke` job, including the playtest wrapper smoke; the remaining local-only contracts are listed in [[99 - Editor Roadmap]].
 - **Deferred.** Async autosave is profiled but not split: prepare is 0.27–0.44 ms, the durable write 19–45 ms, so the fsync/rename still runs on the main thread. A missing-thumbnail repair pass beyond the explicit missing state is also open.
 - **Verification.** Full gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. Locale: editor 267 / world 796 / content 34, 0 missing. M0 aggregate: sixteen smokes.
+
+### Wave 68 save, browser, and evidence wave (2026-12-08)
+
+- **Async autosave.** Autosave serializes on the main thread, then a Rust worker thread performs the durable `.tmp`/fsync/`.bak` write; `world_save_poll` finishes the HUD state, manual saves join an in-flight write, and exit joins. Marker `AUTOSAVE_ASYNC status=ok checks=13 synced=1 busy=1 cleaned=1 prepare_ms=0.48`; M0 is now **sixteen smokes** (#781).
+- **CI parity.** `Run editor contract smokes` runs all sixteen editor contracts in ~33 s; the seven remaining wrappers were made executable (#779).
+- **Browser.** Case-insensitive name/id/hash filter (`BLUEPRINT_BROWSER checks=80`) and full keyboard navigation with wrap, Home/End, filter/list focus transfer, two-step Esc, and a read-only Enter notice (`checks=97 ... keys=1`, #780/#787). The menu **Blueprints** entry reaches it.
+- **Editor.** Gamepad input drives the Library popup and New confirmation (`EDITOR_GAMEPAD_DIALOGS checks=20`, #782); **Menu**/`Ctrl+M` confirms leaving to the main menu (`EDITOR_BACK checks=9`, #788); thumbnails hide the editor HUD for the capture (`EDITOR_THUMBNAIL checks=13 crop=1`).
+- **Slots.** The picker duplicates the focused slot into the first free slot with byte-identical JSON and a fresh ` (copy)` sidecar; full slots are refused (`MAIN_MENU_SLOTS_COPY checks=18`, #784).
+- **Evidence.** `scripts/full_playtest_session.sh` captures world+editor in one folder with an index (`FULL_PLAYTEST_SESSION status=ok`, #783); `editor_session.md` explains Session/Actions/Details/last-save (#785); `bench_editor_remesh` measures ~78.5 ms full vs ~0.99 ms chunk-local (~79×) on the developer machine (#786).
+- **Gate.** Master `8618998`: exit 0, **2,424 tests** (2,408 unit/integration + 16 doctests, 93 binaries); the new binary is `editor_remesh`. M0 aggregate: `M0_SMOKE status=ok smokes=16`.
+- **Deferred.** Thumbnail repair/regeneration (missing previews stay an explicit state), authored textures, wider volumes, and the recorded human playtest.
