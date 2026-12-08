@@ -5,7 +5,7 @@
 # clean worktree), then runs the project's default scene with `--menu-smoke`
 # twice. Both runs must print the same deterministic marker:
 #
-#   MAIN_MENU status=ok buttons=6 focus=new_city checks=12 checksum=<8 hex>
+#   MAIN_MENU status=ok buttons=7 focus=new_city checks=18 checksum=<8 hex>
 #
 # It then starts the project with the existing `--smoke` user arg and requires
 # the terrain marker. That proves `main_menu.gd` still forwards the old scene
@@ -32,10 +32,10 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 	"$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null
 fi
 
-MENU_CONTRACT='^MAIN_MENU status=ok buttons=6 focus=new_city checks=[0-9]+ checksum=[0-9a-f]{8}$'
+MENU_CONTRACT='^MAIN_MENU status=ok buttons=7 focus=new_city checks=[0-9]+ checksum=[0-9a-f]{8}$'
 SETTINGS_CONTRACT='^MAIN_MENU_SETTINGS status=ok volume=[0-9]+ muted=(true|false) checks=[0-9]+$'
 A11Y_CONTRACT='^MAIN_MENU_A11Y status=ok checks=[0-9]+$'
-RESUME_CONTRACT='^MAIN_MENU_RESUME status=ok present=(true|false) save_present=(true|false) resume=first buttons=6->7$'
+RESUME_CONTRACT='^MAIN_MENU_RESUME status=ok present=(true|false) save_present=(true|false) resume=first buttons=7->8$'
 SAVE_CONTRACT='^MAIN_MENU_SAVE status=ok present=true corrupt=(true|false) resume=(true|false)$'
 
 # Run the menu smoke once and echo its markers on stdout. Diagnostics go to

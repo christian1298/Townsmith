@@ -628,7 +628,25 @@ func _on_refresh_pressed() -> void:
 
 
 func _on_back_pressed() -> void:
-	get_tree().quit(0)
+	_leave()
+
+
+## Leave the browser: return to the main menu when it opened us, otherwise
+## quit as a standalone developer scene.
+func back_target() -> String:
+	return "res://main_menu.tscn" if AppState.blueprint_browser_return else ""
+
+
+func _leave() -> void:
+	var target := back_target()
+	AppState.blueprint_browser_return = false
+	if target.is_empty():
+		get_tree().quit(0)
+		return
+	var error := get_tree().change_scene_to_file(target)
+	if error != OK:
+		push_error("blueprint_browser: could not return to the menu (error %d)" % error)
+		get_tree().quit(1)
 
 
 func _on_list_selected(index: int) -> void:
@@ -640,7 +658,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
-		get_tree().quit(0)
+		_leave()
 
 
 # --- Accessibility ---------------------------------------------------------
@@ -1094,6 +1112,13 @@ func _run_smoke() -> void:
 	_expect(state, _title_label.text == str(STRINGS["de"]["title"]), "locale_title")
 	_set_locale("en")
 	_expect(state, _title_label.text == str(STRINGS["en"]["title"]), "locale_restore")
+
+	AppState.blueprint_browser_return = false
+	_expect(state, back_target().is_empty(), "back_standalone")
+	AppState.blueprint_browser_return = true
+	_expect(state, back_target() == "res://main_menu.tscn", "back_menu")
+	AppState.blueprint_browser_return = false
+	_expect(state, back_target().is_empty(), "back_reset")
 
 	var status := str(state["status"])
 	var checks := int(state["checks"])
