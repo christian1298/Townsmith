@@ -71,8 +71,9 @@ tags: [editor, roadmap, phase-7]
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
 | `LAYOUT_SMOKE en=ok de=ok checks=24 status=ok` | Editor/UI layout in EN and DE |
 | `LOCALE_SMOKE en=ok de=ok keys=267 status=ok` | Editor and world strings present |
-| `M0_SMOKE status=ok smokes=15` | Full local M0 aggregate |
-| `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Autosave cost (evidence only; not a gate) |
+| `M0_SMOKE status=ok smokes=16` | Full local M0 aggregate |
+| `AUTOSAVE_ASYNC status=ok checks=13 synced=1 busy=1 cleaned=1 prepare_ms=0.40` | Async durable write |
+| `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Sync autosave cost (evidence only; not a gate) |
 
 ### CI coverage (2026-12-08)
 
@@ -105,7 +106,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 3 | **A11y coverage.** The contract shipped at 144 checks / 24 labelled surfaces in #765, including chips and the visible-only grid readout. | Shipped |
 | 4 | **Library in the editor.** Save-to-library, the Library popup, and package import shipped in #769 (`EDITOR_LIBRARY_IMPORT checks=19`); the standalone browser remains for larger catalogs. | Shipped |
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
-| 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. A 2026-12-08 probe split the cost: serialization/prepare 0.27–0.44 ms, durable write 19–45 ms, so only the fsync/rename needs to leave the main thread. A nested in-flight save is now refused; the thread split remains open. | Partial |
+| 6 | **Async save.** `world_save_prepare` serializes on the main thread (~0.4 ms) and a Rust worker owns the durable write; `world_save_poll` finishes on a later frame. Manual saves and exit join, a second start is refused with `save.busy`, and the sticky failure path is unchanged (`AUTOSAVE_ASYNC checks=13 synced=1 busy=1 cleaned=1 prepare_ms=0.40`). | Shipped |
 | 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
 | 8 | **Thumbnail repair.** The browser shows row icons and a preview with an explicit missing state; there is no repair/regenerate pass for saves whose thumbnail failed. | Partial |
 | 9 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |

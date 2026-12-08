@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
@@ -1160,6 +1161,12 @@ impl PopulationFlowFields {
     }
 }
 
+/// One serialized save waiting for the background durable write.
+struct PreparedSave {
+    path: std::path::PathBuf,
+    json: String,
+}
+
 /// Coarse bridge object used by the Godot shell.
 #[derive(GodotClass)]
 #[class(init, base=RefCounted)]
@@ -1207,6 +1214,15 @@ struct TownsmithCore {
     movement_cache: Mutex<MovementCacheSlot>,
     terrain_deltas: Arc<RwLock<DeltaStore>>,
     terrain_seed: Mutex<Option<u64>>,
+    /// Serialized saves waiting for an asynchronous durable write.
+    prepared_saves: Mutex<BTreeMap<u64, PreparedSave>>,
+    /// Worker write results keyed by prepared save token.
+    async_writes: Mutex<BTreeMap<u64, Receiver<Result<(), String>>>>,
+    next_prepared_save: AtomicU64,
+    /// True while a worker owns the save-write path.
+    save_write_busy: Arc<AtomicBool>,
+    /// Last worker write error, copied into `world_save_poll`.
+    save_write_error: Mutex<String>,
 }
 
 impl Default for TownsmithCore {
@@ -1241,6 +1257,11 @@ impl Default for TownsmithCore {
             movement_cache: Mutex::new(MovementCacheSlot::default()),
             terrain_deltas: Arc::new(RwLock::new(DeltaStore::new())),
             terrain_seed: Mutex::new(None),
+            prepared_saves: Mutex::new(BTreeMap::new()),
+            async_writes: Mutex::new(BTreeMap::new()),
+            next_prepared_save: AtomicU64::new(0),
+            save_write_busy: Arc::new(AtomicBool::new(false)),
+            save_write_error: Mutex::new(String::new()),
         }
     }
 }
@@ -7051,7 +7072,7 @@ impl TownsmithCore {
     /// `content_registry_checksum`, and `content_format_version`.
     #[func]
     fn world_save(&self, path: GString) -> VarDictionary {
-        self.world_save_impl(path, None)
+        self.world_save_impl(path, None, false)
     }
 
     /// Write the placement store and copy its packages into a local library.
@@ -7077,16 +7098,24 @@ impl TownsmithCore {
             Ok(library) => library,
             Err((code, message)) => return placement_simple_error(code, message),
         };
-        self.world_save_impl(path, Some(&library))
+        self.world_save_impl(path, Some(&library), false)
     }
 
-    fn world_save_impl(&self, path: GString, library: Option<&BlueprintLibrary>) -> VarDictionary {
+    fn world_save_impl(
+        &self,
+        path: GString,
+        library: Option<&BlueprintLibrary>,
+        defer_write: bool,
+    ) -> VarDictionary {
         if *self
             .world_content_read_only
             .lock()
             .unwrap_or_else(|error| error.into_inner())
         {
             return content_identity_error_result(&content_read_only_error());
+        }
+        if !defer_write && self.save_write_busy.load(Ordering::SeqCst) {
+            return placement_simple_error("save.busy", "a save write is already in flight");
         }
         let path = match world_save_path_from_arg(&path.to_string()) {
             Ok(path) => path,
@@ -7477,9 +7506,26 @@ impl TownsmithCore {
             },
             None => None,
         };
-        let backup_rotated = match write_text_atomic(&path, &json) {
-            Ok(rotated) => rotated,
-            Err(error) => return placement_simple_error("save_failed", error.to_string()),
+        let mut prepared_token: Option<u64> = None;
+        let backup_rotated = if defer_write {
+            let token = self.next_prepared_save.fetch_add(1, Ordering::SeqCst) + 1;
+            self.prepared_saves
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(
+                    token,
+                    PreparedSave {
+                        path: path.clone(),
+                        json: json.clone(),
+                    },
+                );
+            prepared_token = Some(token);
+            false
+        } else {
+            match write_text_atomic(&path, &json) {
+                Ok(rotated) => rotated,
+                Err(error) => return placement_simple_error("save_failed", error.to_string()),
+            }
         };
         // The refreshed clones are committed only after the save is durable.
         // Sanitization drops stale sites, so a failed save must not mutate the
@@ -7549,6 +7595,10 @@ impl TownsmithCore {
         result.set("path", &GString::from(path.to_string_lossy().as_ref()));
         result.set("bytes", json.len() as i64);
         result.set("backup_rotated", backup_rotated);
+        if let Some(token) = prepared_token {
+            result.set("deferred", true);
+            result.set("token", token as i64);
+        }
         result.set("content_bound", content_bound);
         set_content_identity_fields(
             &mut result,
@@ -7698,6 +7748,123 @@ impl TownsmithCore {
             );
         }
         result
+    }
+
+    /// Serialize the world without writing it, for an asynchronous write.
+    ///
+    /// Returns the normal save metadata plus `deferred: true` and a `token`.
+    /// Pass the token to [`Self::world_save_start`] to hand the JSON to a
+    /// worker, then poll [`Self::world_save_poll`]. The in-memory commit block
+    /// runs immediately: the serialized snapshot is authoritative, and a
+    /// failed worker write surfaces the sticky retry path.
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn world_save_prepare(&self, path: GString) -> VarDictionary {
+        self.world_save_impl(path, None, true)
+    }
+
+    /// Start the background durable write for one prepared save.
+    ///
+    /// Returns `0` started, `1` `save.busy` (a write is already running),
+    /// `3` unknown token, `4` bad token. The worker clears the busy flag before
+    /// sending its result, so a subsequent poll always sees the result.
+    #[func]
+    fn world_save_start(&self, token: i64) -> i64 {
+        let Ok(token) = u64::try_from(token) else {
+            return 4;
+        };
+        if self
+            .save_write_busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return 1;
+        }
+        let prepared = self
+            .prepared_saves
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&token);
+        let Some(prepared) = prepared else {
+            self.save_write_busy.store(false, Ordering::SeqCst);
+            return 3;
+        };
+        let (sender, receiver) = mpsc::channel();
+        let busy = Arc::clone(&self.save_write_busy);
+        std::thread::Builder::new()
+            .name("townsmith-save".into())
+            .spawn(move || {
+                let result = write_text_atomic(&prepared.path, &prepared.json)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string());
+                busy.store(false, Ordering::SeqCst);
+                let _ = sender.send(result);
+            })
+            .expect("spawn save writer");
+        self.async_writes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(token, receiver);
+        0
+    }
+
+    /// Poll a prepared save. `state` is `pending`, `done`, `failed`, or
+    /// `missing`; a failure also carries `code: "save_failed"` and `error`.
+    #[func]
+    fn world_save_poll(&self, token: i64) -> VarDictionary {
+        let mut result = VarDictionary::new();
+        let Ok(token) = u64::try_from(token) else {
+            result.set("state", "missing");
+            return result;
+        };
+        let mut writes = self
+            .async_writes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(receiver) = writes.get(&token) else {
+            result.set("state", "missing");
+            return result;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(())) => {
+                writes.remove(&token);
+                result.set("state", "done");
+            }
+            Ok(Err(error)) => {
+                writes.remove(&token);
+                *self
+                    .save_write_error
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = error.clone();
+                result.set("state", "failed");
+                result.set("code", "save_failed");
+                result.set("error", &GString::from(&error));
+            }
+            Err(TryRecvError::Empty) => result.set("state", "pending"),
+            Err(TryRecvError::Disconnected) => {
+                writes.remove(&token);
+                result.set("state", "failed");
+                result.set("code", "save_failed");
+                result.set("error", "save worker disconnected");
+            }
+        }
+        result
+    }
+
+    /// Drop a prepared save that will not be written.
+    #[func]
+    fn world_save_discard(&self, token: i64) {
+        if let Ok(token) = u64::try_from(token) {
+            self.prepared_saves
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&token);
+            self.async_writes
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&token);
+        }
     }
 
     /// Read a world placement save for `expected_seed` and verify its packages.
