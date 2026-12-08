@@ -63,6 +63,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
 | `EDITOR_STATS_WARNINGS status=ok checks=7 warnings=1 cleared=1` | No-room / structure warnings |
 | `EDITOR_METRICS status=ok checks=20 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics + last-save summary |
+| `FULL_PLAYTEST_SESSION status=ok world=ok editor=ok` | Combined world+editor capture (`FULL_PLAYTEST_SESSION_SMOKE status=ok`) |
 | `EDITOR_PLAYTEST_SESSION status=ok dir=<path> actions=<n> duration_s=<n>` | Windowed editor playtest wrapper |
 | `EDITOR_NEW status=ok checks=10 solids=0` | Confirmed new-blueprint reset |
 | `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` | Screen-reader contract (controls, chips, grid readout, card) |

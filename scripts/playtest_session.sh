@@ -3,14 +3,37 @@
 #
 # Usage:
 #   GODOT=/path/to/godot ./scripts/playtest_session.sh [output-directory]
+#   GODOT=/path/to/godot ./scripts/playtest_session.sh --smoke [output-directory]
 #
-# The probe is inert unless `--playtest` is passed. This wrapper also writes a
+# The probe is inert unless `--playtest` is passed. `--smoke` runs the bounded
+# headless probe path instead of opening a window. This wrapper also writes a
 # human-readable skeleton next to the raw JSON. Recordings are local only.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
-OUT_DIR="${1:-$ROOT/playtest_sessions/$(date -u +%Y%m%dT%H%M%SZ)}"
+SMOKE=0
+OUT_DIR=""
+for arg in "$@"; do
+	case "$arg" in
+		--smoke)
+			SMOKE=1
+			;;
+		--help|-h)
+			sed -n '3,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+			exit 0
+			;;
+		*)
+			if [[ -z "$OUT_DIR" ]]; then
+				OUT_DIR="$arg"
+			else
+				echo "Unexpected argument: $arg" >&2
+				exit 2
+			fi
+			;;
+	esac
+done
+OUT_DIR="${OUT_DIR:-$ROOT/playtest_sessions/$(date -u +%Y%m%dT%H%M%SZ)}"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 SESSION_JSON="$OUT_DIR/playtest_session.json"
@@ -32,9 +55,15 @@ if [[ ! -d "$ROOT/godot/.godot" ]]; then
 fi
 
 set +e
-"$GODOT_BIN" --path "$ROOT/godot" res://world_placement.tscn -- \
-	--playtest --playtest-out "$SESSION_JSON" 2>&1 | tee "$LOG"
-GODOT_STATUS=${PIPESTATUS[0]}
+if [[ $SMOKE -eq 1 ]]; then
+	timeout 60s "$GODOT_BIN" --headless --path "$ROOT/godot" res://world_placement.tscn -- \
+		--playtest-smoke --playtest-out "$SESSION_JSON" 2>&1 | tee "$LOG"
+	GODOT_STATUS=${PIPESTATUS[0]}
+else
+	"$GODOT_BIN" --path "$ROOT/godot" res://world_placement.tscn -- \
+		--playtest --playtest-out "$SESSION_JSON" 2>&1 | tee "$LOG"
+	GODOT_STATUS=${PIPESTATUS[0]}
+fi
 set -e
 
 MARKER="$(grep -E '^PLAYTEST_PROBE ' "$LOG" | tail -1 || true)"
