@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-08
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -144,6 +144,12 @@ separate lists: a new M0 smoke must be added to both `scripts/smoke_m0.sh` and
 the `godot-m0-smokes` job. Closing the list itself (for example, CI calling the
 aggregate with one step per smoke) is tracked as Q-133 in
 [[09 - Open Questions]].
+
+The editor authoring contracts are separate from this M0 list. The same
+`godot-smoke` job also runs the eight Wave 66 editor smokes
+(`palette`, `stats`, `metadata`, `history`, `onboarding`, `library_save`,
+`thumbnail`, `metrics`); the remaining editor contracts stay local-only.
+[[99 - Editor Roadmap]] §2 lists both sets.
 
 ## 10. M0 playtest capture (2026-12-05)
 
