@@ -379,7 +379,7 @@ Saving now reports itself:
 - A failed save keeps its modal open. `R`, Enter, or keypad Enter retries; Esc does not dismiss the failure (it would hide the only recovery path).
 - The indicator lives bottom-right, mouse-ignored and non-focus, with EN/DE keys under `base.ui.save.*`.
 
-`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `scripts/smoke_autosave_ui.sh` wraps it; the aggregate gate includes it and prints `M0_SMOKE status=ok smokes=15`.
+`--autosave-ui-smoke` forces a failure by pointing the save at a directory, asserts the sticky state, retries through the real input handler, checks that a nested save during an in-flight write is refused, and prints `AUTOSAVE_UI status=ok checks=N retry=ok`. `scripts/smoke_autosave_ui.sh` wraps it; the aggregate gate includes it and prints `M0_SMOKE status=ok smokes=15`.
 
 ### Unchanged-world skip (2026-12-07)
 
