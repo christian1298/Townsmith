@@ -37,7 +37,9 @@ extends Control
 ## date/time and size; the newest readable slot is focused first. Choosing a
 ## readable row sets `AppState.set_slot(n)` and `AppState.resume_requested`,
 ## then opens the world scene. Empty and corrupt rows stay visible but disabled
-## with a localized reason; Esc/B closes the picker. The files are never
+## with a localized reason; Esc/B closes the picker. `C` (or the Duplicate
+## button) copies the focused readable slot's save bytes and optional sidecar
+## into the first free slot, never over a present save. The files are never
 ## modified. `_probe_save_path()` treats a missing or zero-byte file as absent,
 ## unreadable JSON or a non-object root as corrupt, and a save above
 ## `SAVE_PARSE_LIMIT` as present without parsing. With no readable slot and a
@@ -118,6 +120,9 @@ const SLOT_META_LIMIT := 4 * 1024
 const SLOT_SUMMARY_MAX := 100
 const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
+const SMOKE_SLOTS_COPY_DIR := "menu_slots_copy_smoke"
+## Picker copy feedback is one bounded line, like the slot summary.
+const SLOT_STATUS_MAX := 100
 ## Above this size the probe stops reading: a save this large is treated as
 ## present without parsing, so a pathological file can never stall startup.
 const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
@@ -227,6 +232,8 @@ var _applying_settings := false
 var _slots_overlay: Control
 var _slots_title: Label
 var _slots_hint_label: Label
+var _slots_status_label: Label
+var _slots_duplicate: Button
 var _slots_cancel: Button
 var _slot_rows_box: VBoxContainer
 ## slot number (1..3) -> Button, rebuilt when the row model changes.
@@ -259,6 +266,9 @@ func _ready() -> void:
 	if args.has("--menu-slots-smoke"):
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SLOTS_DIR)
 		_remove_slots_fixture()
+	elif args.has("--slot-copy-smoke"):
+		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SLOTS_COPY_DIR)
+		_remove_slots_fixture(SMOKE_SLOTS_COPY_DIR)
 	elif args.has("--menu-smoke"):
 		# The legacy resume fixture is the slot-1 fallback in the same root.
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SAVE_DIR)
@@ -283,6 +293,10 @@ func _ready() -> void:
 	if args.has("--menu-slots-smoke"):
 		_smoke_mode = true
 		_run_slots_smoke()
+		return
+	if args.has("--slot-copy-smoke"):
+		_smoke_mode = true
+		_run_slot_copy_smoke()
 		return
 
 	_set_focus(0)
@@ -387,6 +401,157 @@ func _delete_slot_files(slot: int) -> void:
 			DirAccess.remove_absolute(path)
 
 
+## A copy target must hold neither a save nor a (possibly stale) sidecar. The
+## slot model uses `_slot_source_path`, so the slot-1 legacy fallback also
+## counts as occupied and is never overwritten.
+func _slot_is_free(slot: int, states: Array) -> bool:
+	for state in states:
+		if int(state["slot"]) == slot and bool(state["present"]):
+			return false
+	return (
+		not FileAccess.file_exists(_slot_save_path(slot))
+		and not FileAccess.file_exists(_slot_meta_path(slot))
+	)
+
+
+## Byte-exact copy in bounded chunks, then an atomic rename. The source save is
+## never parsed or rewritten, so a copy stays byte-identical to its origin.
+func _copy_file_exact(source_path: String, target_path: String) -> bool:
+	var source := FileAccess.open(source_path, FileAccess.READ)
+	if source == null:
+		return false
+	var target := FileAccess.open(target_path, FileAccess.WRITE)
+	if target == null:
+		source.close()
+		return false
+	var remaining := source.get_length()
+	while remaining > 0:
+		var chunk := source.get_buffer(mini(remaining, 64 * 1024))
+		if chunk.is_empty():
+			break
+		target.store_buffer(chunk)
+		remaining -= chunk.size()
+	source.close()
+	target.close()
+	if remaining != 0:
+		DirAccess.remove_absolute(target_path)
+		return false
+	return true
+
+
+## Localized " (copy)" name, kept unique against the other slots' names and
+## inside the 24-character budget. A name that is already taken gets the next
+## free number (`Harbor 2 (copy)`).
+func _copy_slot_name(base_name: String, source: int, target: int) -> String:
+	var suffix: String = _i18n.t("base.ui.menu.slots.copy_suffix")
+	var budget := maxi(SLOT_NAME_MAX - suffix.length(), 1)
+	var stem := base_name.substr(0, budget).strip_edges()
+	var candidate := _normalize_slot_name(stem + suffix)
+	var used := {}
+	for state in _slot_states():
+		var slot := int(state["slot"])
+		if slot == source or slot == target:
+			continue
+		var other := str(state.get("name", ""))
+		if not other.is_empty():
+			used[other] = true
+	var index := 2
+	while used.has(candidate) and index < 100:
+		var tag := " %d" % index
+		var fit := maxi(SLOT_NAME_MAX - suffix.length() - tag.length(), 1)
+		candidate = _normalize_slot_name(
+			base_name.substr(0, fit).strip_edges() + tag + suffix
+		)
+		index += 1
+	return candidate
+
+
+## Copy one readable slot into another free slot. `meta` is optional: an
+## unnamed source leaves the copy unnamed, while a named source gets the
+## localized suffix and a fresh `updated_unix`.
+func _copy_slot_files(source: int, target: int) -> bool:
+	if source == target:
+		return false
+	var source_path := _slot_source_path(source)
+	if not FileAccess.file_exists(source_path):
+		return false
+	var target_path := _slot_save_path(target)
+	DirAccess.make_dir_recursive_absolute(target_path.get_base_dir())
+	if FileAccess.file_exists(target_path) or FileAccess.file_exists(_slot_meta_path(target)):
+		return false
+	var temp_path := target_path + ".tmp"
+	if not _copy_file_exact(source_path, temp_path):
+		return false
+	# Re-check right before the rename so a save that appeared mid-copy is never
+	# replaced.
+	if FileAccess.file_exists(target_path):
+		DirAccess.remove_absolute(temp_path)
+		return false
+	if DirAccess.rename_absolute(temp_path, target_path) != OK:
+		DirAccess.remove_absolute(temp_path)
+		return false
+	var name := _normalize_slot_name(str(_read_slot_meta(source).get("name", "")))
+	if not name.is_empty():
+		_write_slot_meta(target, _copy_slot_name(name, source, target))
+	return true
+
+
+## First free, writable slot in slot order, or `{}` when every slot is taken.
+## A present save is never a candidate, so the loaded slot cannot be replaced.
+func _copy_slot(source: int) -> Dictionary:
+	var states := _slot_states()
+	for state in states:
+		var target := int(state["slot"])
+		if target == source or not _slot_is_free(target, states):
+			continue
+		if _copy_slot_files(source, target):
+			return {"ok": true, "target": target}
+	if _readable_slots().is_empty():
+		return {"ok": false, "reason": "source"}
+	return {"ok": false, "reason": "full"}
+
+
+func _clamp_slot_status(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= SLOT_STATUS_MAX:
+		return trimmed
+	return trimmed.substr(0, SLOT_STATUS_MAX).strip_edges()
+
+
+func _set_slot_status(text: String) -> void:
+	if _slots_status_label == null:
+		return
+	_slots_status_label.text = _clamp_slot_status(text)
+	_slots_status_label.visible = not _slots_status_label.text.is_empty()
+	_slots_status_label.accessibility_name = _slots_status_label.text
+	_slots_status_label.accessibility_description = _slots_status_label.text
+
+
+## Copy the focused readable slot. The footer button and the `C` key share this
+## path, so keyboard and mouse cannot diverge.
+func _duplicate_focused_slot() -> Dictionary:
+	var source := _slot_focus_slot
+	if not bool(_slot_state(source).get("readable", false)):
+		source = _newest_readable_slot()
+	var result := _copy_slot(source)
+	if not bool(result.get("ok", false)):
+		var key := (
+			"base.ui.menu.slots.copy_full"
+			if str(result.get("reason", "")) == "full"
+			else "base.ui.menu.slots.copy_failed"
+		)
+		_set_slot_status(_i18n.t(key))
+		return result
+	var target := int(result["target"])
+	_set_slot_status(_i18n.t("base.ui.menu.slots.copy_status", {
+		"source": source,
+		"target": target,
+	}))
+	_refresh_slot_rows()
+	_focus_slot_row(target)
+	return result
+
+
 ## The file a resume of `slot` would load. Slot 1 falls back to the pre-slot
 ## `world.json` only when `slot-1.json` does not exist, matching
 ## `world_placement.gd::_load_source_path`.
@@ -418,7 +583,7 @@ func _newest_readable_slot(entries: Array = []) -> int:
 ## The save the Resume hint describes. The smoke points it at an isolated
 ## fixture; the real menu reads the newest readable slot or the legacy file.
 func _compute_save_path(args: PackedStringArray) -> String:
-	if args.has("--menu-slots-smoke"):
+	if args.has("--menu-slots-smoke") or args.has("--slot-copy-smoke"):
 		return _slot_source_path(1)
 	if args.has("--menu-smoke"):
 		return "user://%s/%s" % [SMOKE_SAVE_DIR, SAVE_FILE]
@@ -651,8 +816,8 @@ func _remove_smoke_fixture() -> void:
 		DirAccess.remove_absolute(dir)
 
 
-func _remove_slots_fixture() -> void:
-	var dir := ProjectSettings.globalize_path("user://" + SMOKE_SLOTS_DIR)
+func _remove_slots_fixture(dir_name := SMOKE_SLOTS_DIR) -> void:
+	var dir := ProjectSettings.globalize_path("user://" + dir_name)
 	if not DirAccess.dir_exists_absolute(dir):
 		return
 	_remove_dir_tree(dir.path_join(SLOT_DIR))
@@ -1283,6 +1448,9 @@ func _on_button_focus(index: int) -> void:
 
 func _on_overlay_focus(control: Control) -> void:
 	_ring_target = control
+	var node_name := str(control.name)
+	if node_name.begins_with("Slot") and node_name.substr(4).is_valid_int():
+		_slot_focus_slot = int(node_name.substr(4))
 	_update_focus_ring()
 
 
@@ -1380,12 +1548,36 @@ func _build_slots_overlay() -> void:
 	_slot_rows_box.add_theme_constant_override("separation", 8)
 	column.add_child(_slot_rows_box)
 
+	_slots_status_label = Label.new()
+	_slots_status_label.name = "SlotsStatus"
+	_slots_status_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_slots_status_label.add_theme_font_size_override("font_size", 14)
+	_slots_status_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_slots_status_label.visible = false
+	column.add_child(_slots_status_label)
+
+	var footer := HBoxContainer.new()
+	footer.name = "SlotsFooter"
+	footer.add_theme_constant_override("separation", 8)
+	column.add_child(footer)
+
+	_slots_duplicate = Button.new()
+	_slots_duplicate.name = "SlotsDuplicate"
+	_slots_duplicate.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
+	_slots_duplicate.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slots_duplicate.focus_mode = Control.FOCUS_ALL
+	_slots_duplicate.pressed.connect(_duplicate_focused_slot)
+	_slots_duplicate.focus_entered.connect(_on_overlay_focus.bind(_slots_duplicate))
+	footer.add_child(_slots_duplicate)
+
 	_slots_cancel = Button.new()
 	_slots_cancel.name = "SlotsCancel"
-	_slots_cancel.custom_minimum_size = Vector2(SETTINGS_WIDTH, BUTTON_HEIGHT)
+	_slots_cancel.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
+	_slots_cancel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_slots_cancel.pressed.connect(_close_slot_picker)
 	_slots_cancel.focus_entered.connect(_on_overlay_focus.bind(_slots_cancel))
-	column.add_child(_slots_cancel)
+	footer.add_child(_slots_cancel)
 
 
 func _refresh_slots_locale() -> void:
@@ -1394,6 +1586,11 @@ func _refresh_slots_locale() -> void:
 	_slots_title.text = _i18n.t("base.ui.menu.slots.title")
 	_slots_hint_label.text = _i18n.t("base.ui.menu.slots.hint")
 	_slots_cancel.text = _i18n.t("base.ui.menu.slots.cancel")
+	if _slots_duplicate != null:
+		_slots_duplicate.text = _i18n.t("base.ui.menu.slots.duplicate")
+		_slots_duplicate.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.duplicate")
+		_slots_duplicate.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.duplicate_hint")
 	_refresh_slot_rows()
 
 
@@ -1479,6 +1676,14 @@ func _refresh_slot_rows() -> void:
 			actions["delete"] = delete_button
 		_slot_row_actions[slot] = actions
 	_wire_slot_row_focus()
+	if _slots_duplicate != null:
+		var has_source := not _readable_slots().is_empty()
+		var has_free := false
+		for state in _slot_entries:
+			if _slot_is_free(int(state["slot"]), _slot_entries):
+				has_free = true
+				break
+		_slots_duplicate.disabled = not (has_source and has_free)
 
 
 ## One row action button. Bounded a11y name (what it does to which slot) plus a
@@ -1747,6 +1952,100 @@ func _resume_slot(slot: int) -> void:
 	if resume_error != OK:
 		AppState.resume_requested = false
 		push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
+
+
+func _run_slot_copy_smoke() -> void:
+	var checks := 0
+	var failures: PackedStringArray = []
+	var slot_dir := _slot_root_dir().path_join(SLOT_DIR)
+	DirAccess.make_dir_recursive_absolute(slot_dir)
+	for slot in [1, 2, 3]:
+		for path in [_slot_save_path(slot), _slot_meta_path(slot)]:
+			if FileAccess.file_exists(path):
+				DirAccess.remove_absolute(path)
+
+	var compact := "{\"format_version\":1,\"fixture\":\"one\"}"
+	var pretty := "{\n  \"format_version\": 1\n}"
+	checks += 1
+	if not _write_slot_fixture(_slot_save_path(1), compact):
+		failures.append("slot1_write")
+	checks += 1
+	if not _write_slot_fixture(_slot_save_path(2), pretty):
+		failures.append("slot2_write")
+	checks += 1
+	if not _write_slot_meta(1, "Harbor"):
+		failures.append("meta1_write")
+	checks += 1
+	if not _write_slot_meta(2, "Other"):
+		failures.append("meta2_write")
+	var source_meta_before := JSON.stringify(_read_slot_meta(1))
+	var other_meta_before := JSON.stringify(_read_slot_meta(2))
+
+	_open_slot_picker()
+	checks += 1
+	if _slots_overlay == null or not _slots_overlay.visible:
+		failures.append("overlay")
+	checks += 1
+	if _slots_duplicate == null or _slots_duplicate.disabled:
+		failures.append("duplicate_disabled")
+
+	_slot_focus_slot = 1
+	var copy := _duplicate_focused_slot()
+	checks += 1
+	if not bool(copy.get("ok", false)) or int(copy.get("target", 0)) != 3:
+		failures.append("copy_result")
+	checks += 1
+	var copied := FileAccess.get_file_as_bytes(
+		ProjectSettings.globalize_path(_slot_save_path(3)))
+	checks += 1
+	if copied != compact.to_utf8_buffer():
+		failures.append("byte_equal")
+	var target_meta := _read_slot_meta(3)
+	checks += 1
+	var suffix: String = _i18n.t("base.ui.menu.slots.copy_suffix")
+	if not str(target_meta.get("name", "")).ends_with(suffix):
+		failures.append("copy_suffix")
+	checks += 1
+	if str(target_meta.get("name", "")) == "Harbor":
+		failures.append("copy_renamed")
+	checks += 1
+	if JSON.stringify(_read_slot_meta(1)) != source_meta_before:
+		failures.append("source_meta_changed")
+	checks += 1
+	if JSON.stringify(_read_slot_meta(2)) != other_meta_before:
+		failures.append("other_meta_changed")
+	checks += 1
+	if int(target_meta.get("updated_unix", 0)) <= 0:
+		failures.append("copy_timestamp")
+
+	var full := _duplicate_focused_slot()
+	checks += 1
+	if bool(full.get("ok", true)) or str(full.get("reason", "")) != "full":
+		failures.append("full_refused")
+	checks += 1
+	if FileAccess.get_file_as_bytes(
+			ProjectSettings.globalize_path(_slot_save_path(3))) != copied:
+		failures.append("full_unchanged")
+	checks += 1
+	if not _slots_duplicate.disabled:
+		failures.append("full_disabled")
+
+	_i18n.set_locale("de")
+	_refresh_slots_locale()
+	checks += 1
+	if _slots_duplicate.text.strip_edges().is_empty() or not _slots_duplicate.text.contains(
+			_i18n.t("base.ui.menu.slots.duplicate")):
+		failures.append("de_label")
+	_i18n.set_locale("en")
+	_refresh_slots_locale()
+
+	if failures.is_empty():
+		print("MAIN_MENU_SLOTS_COPY status=ok checks=%d copied=1 full=1" % checks)
+		get_tree().quit(0)
+	else:
+		for failure in failures:
+			printerr("MAIN_MENU_SLOTS_COPY_FAIL %s" % failure)
+		get_tree().quit(1)
 
 
 func _run_slots_smoke() -> void:
@@ -2075,6 +2374,17 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if (
+			event.keycode == KEY_C
+			and _slots_overlay != null
+			and _slots_overlay.visible
+			and _rename_slot == 0
+			and _confirm_delete_slot == 0
+		):
+			_duplicate_focused_slot()
+			get_viewport().set_input_as_handled()
+			return
 	if event.is_action_pressed("ui_cancel") and (
 		(_settings_overlay != null and _settings_overlay.visible)
 		or (_slots_overlay != null and _slots_overlay.visible)
