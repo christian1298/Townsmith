@@ -457,6 +457,10 @@ var _last_save_signature := ""
 var _save_status_label: Label
 var _last_save_unix := -1
 var _save_failed := false
+## True only while `_save_world` owns the current write. A nested call (retry
+## key during a save, pause save over autosave, exit save over a manual save)
+## returns false instead of starting a second write.
+var _save_in_flight := false
 var _save_indicator_remaining := 0.0
 var _autosave_enabled := false
 var starter_index := -1
@@ -6565,6 +6569,9 @@ func _pause_save_to_slot(slot: int) -> int:
 	return 0
 
 func _save_world(show_success_modal := true) -> bool:
+	if _save_in_flight:
+		return false
+	_save_in_flight = true
 	_set_save_state("saving")
 	var result: Dictionary = core.world_save(save_path)
 	var ok := bool(result.get("ok", false))
@@ -6594,6 +6601,7 @@ func _save_world(show_success_modal := true) -> bool:
 			true
 		)
 	_update_hud()
+	_save_in_flight = false
 	return ok
 
 
@@ -6787,6 +6795,12 @@ func _run_autosave_ui_smoke() -> void:
 	checks += 1
 	if _save_status_label == null or not _save_status_label.visible or not _save_status_label.text.contains("Saved"):
 		failure = "saved_label"
+	_save_in_flight = true
+	var nested := _save_world(false)
+	_save_in_flight = false
+	checks += 1
+	if nested or _save_failed:
+		failure = "save_in_flight"
 	var good_path := save_path
 	var bad_path := good_path.get_basename() + "_bad.json"
 	DirAccess.make_dir_recursive_absolute(bad_path)

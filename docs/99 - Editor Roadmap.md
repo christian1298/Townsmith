@@ -98,7 +98,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 3 | **A11y coverage.** The contract shipped at 144 checks / 24 labelled surfaces in #765, including chips and the visible-only grid readout. | Shipped |
 | 4 | **Library in the editor.** Save-to-library, the Library popup, and package import shipped in #769 (`EDITOR_LIBRARY_IMPORT checks=19`); the standalone browser remains for larger catalogs. | Shipped |
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
-| 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. | Open |
+| 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. A 2026-12-08 probe split the cost: serialization/prepare 0.27–0.44 ms, durable write 19–45 ms, so only the fsync/rename needs to leave the main thread. A nested in-flight save is now refused; the thread split remains open. | Partial |
 | 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
 | 8 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
