@@ -106,7 +106,8 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. A 2026-12-08 probe split the cost: serialization/prepare 0.27–0.44 ms, durable write 19–45 ms, so only the fsync/rename needs to leave the main thread. A nested in-flight save is now refused; the thread split remains open. | Partial |
 | 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
-| 8 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
+| 8 | **Thumbnail repair.** The browser shows row icons and a preview with an explicit missing state; there is no repair/regenerate pass for saves whose thumbnail failed. | Partial |
+| 9 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
 ## 4. 2026-12-07 status
 
@@ -139,3 +140,7 @@ No scripting in the editor, no multiplayer co-authoring, no terrain editing, no 
 - [[79 - Voxel Edit Sync]] — placed-blueprint edit model and bridge calls.
 - [[87 - Save Schema Freeze]] — save read/write limits and the autosave probe.
 - D-026 in [[10 - Decisions]] — authoring direction.
+
+## 8. 2026-12-08 status (Wave 67)
+
+Wave 67 closed the library round-trip and evidence gaps. #768 moved the authoring contracts into one CI step; #769 added the in-editor **Library** popup and package import (`EDITOR_LIBRARY_IMPORT checks=19`); #770 put thumbnails in the standalone browser (`BLUEPRINT_BROWSER checks=64 rows=2 thumbs=1 missing=1`); #771 added the confirmed **New** reset (`EDITOR_NEW checks=10`); #772 wrapped a windowed playtest session (`EDITOR_PLAYTEST_SESSION`); #773 added the menu **Blueprints** entry (`MAIN_MENU checks=18 checksum=349ec532`); #774 refuses nested saves (`AUTOSAVE_UI checks=7`); #775 added door hinge/axis (`EDITOR_DOOR_CONFIG checks=9`, help rows 19); #776 added stats warnings (`EDITOR_STATS_WARNINGS checks=7`); and #777 records the last saved package summary (`EDITOR_METRICS checks=20`). Locale: editor 267 / world 796 / content 34, 0 missing. Gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests, 92 binaries). Still open: authored textures, the async write thread (profiled: prepare 0.27–0.44 ms, durable write 19–45 ms), wider volumes, thumbnail repair, and the recorded human playtest.
