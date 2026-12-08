@@ -253,3 +253,9 @@ On exit the editor writes `user://editor_metrics.json` with `duration_s`, `actio
 The save bar now has a **Library** button next to Save/Load. It opens a read-only popup listing up to eight packages newest-first, each with its name, short content hash, and byte size. Selecting a row resolves the canonical hash through the bridge and loads it through the same `F9` path, so history, selection, room cache, stats, and remesh reset exactly as a file load. The popup also works while a different package is open, shows an explicit empty state before the first save, and reports a missing or unreadable hash without changing the volume. It never inserts, deletes, or rewrites a package.
 
 `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` covers the empty state, two seeded packages, the newest-first rows, row a11y bounds, a successful load replacing the current volume and clearing history, a missing hash leaving the volume unchanged, and EN/DE labels. `scripts/smoke_editor_library_import.sh` runs it headless with a temporary `--library-root`.
+
+## 23. New blueprint (2026-12-08)
+
+**New** in the save bar (also `Ctrl+N`) asks for confirmation, then clears the volume and all undo/redo state, restores the default name, empties author/tags, and rebuilds the mesh. The camera and 160×96×160 volume bounds stay put. The reset is destructive and has no undo path, which is why it always goes through the confirmation dialog.
+
+`EDITOR_NEW status=ok checks=10 solids=0` covers the clear, empty history, default name, empty metadata, zero-quad remesh, unchanged bounds, EN/DE dialog strings, and the button a11y bound. `scripts/smoke_editor_new.sh` runs it headless.
