@@ -309,6 +309,12 @@ var _shape_ghost: MeshInstance3D
 var _mirror_x := false
 var _mirror_z := false
 
+## Door brush configuration. The axis is camera-derived by default; `Shift+Y`
+## cycles auto → x → z and `Y` toggles the hinge. The bridge already accepts
+## both fields, so these are placement-only settings.
+var _door_hinge := "left"
+var _door_axis_override := "auto"
+
 ## Whether the last handled navigation came from a gamepad action. Cancel
 ## clears it; every other handled action sets it.
 var _gamepad_active := false
@@ -502,6 +508,11 @@ func _ready() -> void:
 		return
 	if _is_door_smoke():
 		_run_door_smoke()
+		return
+	if _is_door_config_smoke():
+		_build_ui()
+		_apply_locale(false)
+		_run_door_config_smoke()
 		return
 	_build_ui()
 	_refresh_prop_nodes()
@@ -728,6 +739,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if key == KEY_E and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_door_under_crosshair()
+			return
+		# Y configures the next door: plain toggles the hinge, Shift cycles the
+		# axis auto → x → z. Ctrl+Y remains redo and is handled above.
+		if key == KEY_Y and not event.ctrl_pressed and not event.alt_pressed:
+			_configure_door(event.shift_pressed)
 			return
 		if key == KEY_L and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_locale()
@@ -1297,6 +1313,36 @@ func _door_axis() -> String:
 	return "x" if absf(forward.x) > absf(forward.z) else "z"
 
 
+## Axis used for a new door: the override when set, otherwise the camera.
+func _door_placement_axis() -> String:
+	return _door_axis() if _door_axis_override == "auto" else _door_axis_override
+
+
+func _door_hinge_label() -> String:
+	return _i18n.t("base.editor.door.hinge.%s" % _door_hinge)
+
+
+func _door_axis_label() -> String:
+	return _i18n.t("base.editor.door.axis.%s" % _door_axis_override)
+
+
+## `Y` toggles hinge; `Shift+Y` cycles auto → x → z.
+func _configure_door(cycle_axis: bool) -> void:
+	if cycle_axis:
+		match _door_axis_override:
+			"auto":
+				_door_axis_override = "x"
+			"x":
+				_door_axis_override = "z"
+			_:
+				_door_axis_override = "auto"
+		_status("base.editor.status.door_axis", [_door_axis_label()])
+	else:
+		_door_hinge = "right" if _door_hinge == "left" else "left"
+		_status("base.editor.status.door_hinge", [_door_hinge_label()])
+	_update_palette_label()
+
+
 ## Door entity containing `cell` as the bridge dictionary, or `{}` when none.
 func _door_snapshot(cell: Vector3i) -> Dictionary:
 	var info: Dictionary = _core.editor_door_at(cell.x, cell.y, cell.z)
@@ -1326,7 +1372,8 @@ func _door_delta(before: Dictionary, after: Dictionary, fallback_origin: Vector3
 
 ## Place a real door entity instead of two loose voxels.
 func _place_door_at(cell: Vector3i) -> void:
-	var result := _place_door_with_history(cell, _door_axis(), "left")
+	var result := _place_door_with_history(
+		cell, _door_placement_axis(), _door_hinge)
 	if not bool(result.get("ok", false)):
 		_status_error("base.editor.status.door_blocked" if str(result.get("error_code", "")) == "door.blocked" else "base.editor.status.place_rejected", [cell])
 		return
@@ -1868,7 +1915,7 @@ func _run_help_smoke() -> void:
 	if not _help.open() or not _help.is_open() or get_tree().paused:
 		ok = false
 	checks += 1
-	if _help.row_count() != 18 or _help.key_tokens().is_empty():
+	if _help.row_count() != 19 or _help.key_tokens().is_empty():
 		ok = false
 	checks += 1
 	var snapshot: Dictionary = _help.accessibility_snapshot()
@@ -1898,7 +1945,7 @@ func _run_help_smoke() -> void:
 	if _help.is_open():
 		ok = false
 	if ok:
-		print("EDITOR_HELP status=ok checks=%d rows=18" % checks)
+		print("EDITOR_HELP status=ok checks=%d rows=19" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Editor help smoke failed")
@@ -1908,6 +1955,9 @@ func _run_help_smoke() -> void:
 
 func _is_door_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--door-smoke")
+
+func _is_door_config_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--door-config-smoke")
 
 
 ## Headless contract for door entities: place, toggle open/closed, blocked swing.
@@ -2028,6 +2078,83 @@ func _run_door_redo_smoke() -> bool:
 		return true
 	print("EDITOR_DOOR_REDO status=error checks=%d problem=%s" % [checks, status])
 	return false
+
+
+## Door hinge/axis contract: `Y` toggles the hinge, `Shift+Y` cycles the axis,
+## and the placement passes both to the bridge.
+func _run_door_config_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+	_door_hinge = "left"
+	_door_axis_override = "auto"
+
+	checks += 1
+	if status == "ok" and (_door_hinge_label().is_empty() or _door_axis_label().is_empty()):
+		status = "labels"
+	_configure_door(false)
+	checks += 1
+	if status == "ok" and _door_hinge != "right":
+		status = "hinge_y"
+	_configure_door(true)
+	checks += 1
+	if status == "ok" and _door_axis_override != "x":
+		status = "axis_x"
+	_configure_door(true)
+	checks += 1
+	if status == "ok" and _door_axis_override != "z":
+		status = "axis_z"
+	_configure_door(true)
+	checks += 1
+	if status == "ok" and _door_axis_override != "auto":
+		status = "axis_auto"
+
+	_door_hinge = "right"
+	_door_axis_override = "x"
+	_place_door_at(Vector3i(10, 10, 10))
+	var first: Dictionary = _core.editor_door_at(10, 10, 10)
+	checks += 1
+	if status == "ok" and (
+			not bool(first.get("found", false))
+			or str(first.get("hinge", "")) != "right"
+			or str(first.get("axis", "")) != "x"):
+		status = "place_x_right"
+	_door_axis_override = "z"
+	_place_door_at(Vector3i(20, 10, 20))
+	var second: Dictionary = _core.editor_door_at(20, 10, 20)
+	checks += 1
+	if status == "ok" and str(second.get("axis", "")) != "z":
+		status = "place_z"
+
+	_active_material = DOOR_MATERIAL
+	_active_brush = 1
+	_update_palette_label()
+	checks += 1
+	if status == "ok" and not _palette_label.text.contains(
+			_i18n.t("base.editor.palette.door_config", [
+				_door_hinge_label(), _door_axis_label()])):
+		status = "palette"
+
+	var en_hinge := _door_hinge_label()
+	_door_axis_override = "auto"
+	var en_axis := _door_axis_label()
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and (_door_hinge_label() == en_hinge or _door_axis_label() == en_axis):
+		status = "locale"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+
+	if status == "ok":
+		print("EDITOR_DOOR_CONFIG status=ok checks=%d hinge=1 axis=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Door config smoke failed: %s" % status)
+		print("EDITOR_DOOR_CONFIG status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 
 func _cycle_brush() -> void:
@@ -3148,6 +3275,9 @@ func _update_palette_label() -> void:
 				str(structure.get("error", ""))])
 		lines.append(structure_line)
 	lines.append(_i18n.t("base.editor.palette.props"))
+	if _active_brush == 1 and _active_material == DOOR_MATERIAL:
+		lines.append(_i18n.t("base.editor.palette.door_config", [
+			_door_hinge_label(), _door_axis_label()]))
 	_palette_label.text = "\n".join(lines)
 	_refresh_palette_chips()
 
