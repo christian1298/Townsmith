@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-08
 tags: [editor, player-guide]
 ---
 
@@ -247,3 +247,9 @@ Run the editor with `--editor-playtest` to record coarse authoring usage:
 On exit the editor writes `user://editor_metrics.json` with `duration_s`, `actions`, `details`, and `history_max`. Counted actions are place/remove/change, undo/redo, save/load, library insert/existing, door place/remove/open/close, material/prop selections, brush cycles, grid/help toggles, and first-run card dismissal. `details` holds only stable tags such as material ids and brush names. The snapshot stores **no cell coordinates, blueprint names, or any other free text**, so it is safe to attach to a bug report. Normal sessions and the headless smokes never write the file.
 
 `EDITOR_METRICS status=ok checks=18 place=2 remove=1 undo=1 redo=1 save=1 load=1` drives the real authoring paths, checks each counter plus the material detail and history depth, round-trips the JSON, and asserts the snapshot contains no cell keys. `scripts/smoke_editor_metrics.sh` runs it headless.
+
+## 22. Load from the library (2026-12-08)
+
+The save bar now has a **Library** button next to Save/Load. It opens a read-only popup listing up to eight packages newest-first, each with its name, short content hash, and byte size. Selecting a row resolves the canonical hash through the bridge and loads it through the same `F9` path, so history, selection, room cache, stats, and remesh reset exactly as a file load. The popup also works while a different package is open, shows an explicit empty state before the first save, and reports a missing or unreadable hash without changing the volume. It never inserts, deletes, or rewrites a package.
+
+`EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` covers the empty state, two seeded packages, the newest-first rows, row a11y bounds, a successful load replacing the current volume and clearing history, a missing hash leaving the volume unchanged, and EN/DE labels. `scripts/smoke_editor_library_import.sh` runs it headless with a temporary `--library-root`.

@@ -94,6 +94,7 @@ const BLUEPRINT_DIR := "user://blueprints"
 ## the user's last choice to `LIBRARY_CONFIG_PATH`; `--library-root` overrides.
 const LIBRARY_DIR := "user://blueprints/library"
 const LIBRARY_CONFIG_PATH := "user://editor_library.cfg"
+const LIBRARY_POPUP_ROWS := 8
 ## PNG previews keyed by package hash, written beside the library.
 const THUMBNAIL_DIR := "user://blueprints/thumbnails"
 const BLUEPRINT_EXT := "tsbp"
@@ -235,6 +236,11 @@ var _language_label: Label
 var _help_label: Label
 var _save_button: Button
 var _load_button: Button
+var _library_button: Button
+var _library_popup: PanelContainer
+var _library_popup_list: VBoxContainer
+var _library_popup_status: Label
+var _library_popup_open := false
 var _active_material := 1
 var _active_brush := 0
 var _remesh_pending := false
@@ -443,6 +449,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_save_smoke")
+		return
+
+	if _is_library_import_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_library_import_smoke")
 		return
 
 	if _is_thumbnail_smoke():
@@ -2824,6 +2837,10 @@ func _build_ui() -> void:
 	_load_button.pressed.connect(_open_load_dialog)
 	blueprint_bar.add_child(_load_button)
 
+	_library_button = Button.new()
+	_library_button.pressed.connect(_toggle_library_popup)
+	blueprint_bar.add_child(_library_button)
+
 	var metadata_bar := HBoxContainer.new()
 	metadata_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	metadata_bar.offset_left = -300.0
@@ -2878,6 +2895,142 @@ func _build_ui() -> void:
 	_load_dialog.file_selected.connect(_on_load_file_selected)
 	_load_dialog.canceled.connect(_restore_mouse_after_dialog)
 	add_child(_load_dialog)
+
+	_build_library_popup(ui)
+
+## In-editor library browser: a bounded read-only list that loads a package
+## through the same `_load_blueprint` path as F9. It never inserts or mutates.
+func _build_library_popup(parent: Control) -> void:
+	_library_popup = PanelContainer.new()
+	_library_popup.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_library_popup.offset_left = -220.0
+	_library_popup.offset_right = 220.0
+	_library_popup.offset_top = -180.0
+	_library_popup.offset_bottom = 180.0
+	_library_popup.visible = false
+	parent.add_child(_library_popup)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	_library_popup.add_child(box)
+	var title := Label.new()
+	title.name = "LibraryTitle"
+	box.add_child(title)
+	title.add_theme_font_size_override("font_size", 16)
+	_library_popup_status = Label.new()
+	_library_popup_status.name = "LibraryStatus"
+	_library_popup_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_library_popup_status)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0.0, 220.0)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	_library_popup_list = VBoxContainer.new()
+	_library_popup_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_library_popup_list)
+	var actions := HBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_END
+	box.add_child(actions)
+	var refresh := Button.new()
+	refresh.name = "LibraryRefresh"
+	refresh.pressed.connect(_refresh_library_popup)
+	actions.add_child(refresh)
+	var close := Button.new()
+	close.name = "LibraryClose"
+	close.pressed.connect(_close_library_popup)
+	actions.add_child(close)
+	_library_popup.set_meta("refresh", refresh)
+	_library_popup.set_meta("close", close)
+	_library_popup.set_meta("title", title)
+
+func _toggle_library_popup() -> void:
+	if _library_popup_open:
+		_close_library_popup()
+	else:
+		_open_library_popup()
+
+func _open_library_popup() -> void:
+	if _library_popup == null:
+		return
+	_library_popup_open = true
+	_library_popup.visible = true
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_refresh_library_popup()
+
+func _close_library_popup() -> void:
+	_library_popup_open = false
+	if _library_popup != null:
+		_library_popup.visible = false
+
+## Populate the list newest-first. The bridge returns packages sorted by hash,
+## so resolve each one for its modified time before displaying the first
+## `LIBRARY_POPUP_ROWS`; a missing library is an empty state, not an error.
+func _refresh_library_popup() -> void:
+	if _library_popup_list == null:
+		return
+	for child in _library_popup_list.get_children():
+		child.free()
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var catalog: Dictionary = _core.blueprint_library_entries(root)
+	var status_label: Label = _library_popup_status
+	var title := _library_popup.get_meta("title") as Label
+	title.text = _i18n.t("base.editor.library.title")
+	var refresh := _library_popup.get_meta("refresh") as Button
+	refresh.text = _i18n.t("base.editor.library.refresh")
+	var close := _library_popup.get_meta("close") as Button
+	close.text = _i18n.t("base.editor.library.close")
+	if not bool(catalog.get("ok", false)):
+		status_label.text = _i18n.t("base.editor.library.error", [
+			str(catalog.get("error", _i18n.t("base.editor.generic.unknown_error")))])
+		return
+	var entries: Array = catalog.get("entries", [])
+	if entries.is_empty():
+		status_label.text = _i18n.t("base.editor.library.empty")
+		return
+	var rows: Array = []
+	for entry in entries:
+		var hash := str(entry.get("hash", ""))
+		var resolved: Dictionary = _core.blueprint_library_resolve(root, hash)
+		var path := str(resolved.get("path", "")) if bool(resolved.get("ok", false)) else ""
+		var modified := FileAccess.get_modified_time(path) if not path.is_empty() else 0
+		rows.append({"entry": entry, "hash": hash, "path": path, "modified": modified})
+	rows.sort_custom(func(left: Dictionary, right: Dictionary) -> bool:
+		return int(left["modified"]) > int(right["modified"]))
+	var shown := mini(rows.size(), LIBRARY_POPUP_ROWS)
+	status_label.text = _i18n.t("base.editor.library.count", [rows.size(), shown])
+	for index in shown:
+		var row: Dictionary = rows[index]
+		var entry: Dictionary = row["entry"]
+		var button := Button.new()
+		button.name = "LibraryRow%d" % index
+		button.text = _i18n.t("base.editor.library.row", [
+			str(entry.get("name", "")),
+			_short_hash(str(row["hash"])),
+			int(entry.get("bytes", 0)),
+		])
+		button.tooltip_text = button.text
+		button.accessibility_name = _i18n.t("base.editor.library.row_name", [
+			str(entry.get("name", ""))])
+		button.accessibility_description = _bounded_to(
+			button.text, PALETTE_CHIP_A11Y_BOUND)
+		button.pressed.connect(_on_library_row_pressed.bind(str(row["hash"])))
+		button.set_meta("hash", str(row["hash"]))
+		_library_popup_list.add_child(button)
+
+func _on_library_row_pressed(hash: String) -> void:
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var resolved: Dictionary = _core.blueprint_library_resolve(root, hash)
+	if not bool(resolved.get("ok", false)) or not bool(resolved.get("exists", false)):
+		var error := str(resolved.get("error", _i18n.t("base.editor.library.missing")))
+		_library_popup_status.text = _i18n.t("base.editor.library.load_failed", [
+			_short_hash(hash), error])
+		return
+	if _load_blueprint(str(resolved.get("path", ""))):
+		_close_library_popup()
 
 func _add_bar(parent: Control, position: Vector2, size: Vector2, color: Color) -> void:
 	var bar := ColorRect.new()
@@ -3316,6 +3469,10 @@ func _refresh_accessibility() -> void:
 		_load_button.accessibility_name = "Load blueprint"
 		_load_button.accessibility_description = _bounded(
 			_i18n.t("base.editor.blueprint.load_tooltip"))
+	if _library_button != null:
+		_library_button.accessibility_name = "Blueprint library"
+		_library_button.accessibility_description = _bounded_to(
+			_i18n.t("base.editor.library.button_tooltip"), PALETTE_CHIP_A11Y_BOUND)
 	if _room_panel != null:
 		_room_panel.accessibility_name = "Room stats"
 		_room_panel.accessibility_description = _bounded(_room_panel_plain)
@@ -3402,6 +3559,11 @@ func _apply_locale(update_status: bool = true) -> void:
 	if _load_button != null:
 		_load_button.text = _i18n.t("base.editor.blueprint.load")
 		_load_button.tooltip_text = _i18n.t("base.editor.blueprint.load_tooltip")
+	if _library_button != null:
+		_library_button.text = _i18n.t("base.editor.library.button")
+		_library_button.tooltip_text = _i18n.t("base.editor.library.button_tooltip")
+	if _library_popup != null and _library_popup.visible:
+		_refresh_library_popup()
 	if _save_dialog != null:
 		_save_dialog.title = _i18n.t("base.editor.blueprint.save_title")
 		_save_dialog.filters = PackedStringArray([
@@ -5954,6 +6116,146 @@ func _is_history_panel_smoke() -> bool:
 
 func _is_library_save_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--library-save-smoke")
+
+func _is_library_import_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--library-import-smoke")
+
+## Library-import contract: enumerate the local library, load a package through
+## the normal `_load_blueprint` path, report missing hashes, and keep the
+## popup read-only. The script seeds no fixtures; this smoke saves into a temp
+## `--library-root` first.
+func _run_library_import_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var rows := 0
+	var loaded := 0
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_enabled = true
+
+	# Empty library first.
+	_open_library_popup()
+	checks += 1
+	if _library_popup == null or not _library_popup.visible:
+		status = "popup"
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 0:
+		status = "empty_rows"
+	checks += 1
+	if status == "ok" and _library_popup_status.text != _i18n.t(
+			"base.editor.library.empty"):
+		status = "empty_text"
+	_close_library_popup()
+
+	# Seed two distinct packages through the normal save + library path.
+	var source := ProjectSettings.globalize_path("user://library_import_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+	_core.editor_fill_box(0, 0, 0, 5, 1, 5, 1)
+	_blueprint_name.text = "Import One"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("one.tsbp")):
+		status = "save_one"
+	_core.editor_set_voxel(7, 1, 7, 2)
+	_blueprint_name.text = "Import Two"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("two.tsbp")):
+		status = "save_two"
+
+	_open_library_popup()
+	rows = _library_popup_list.get_child_count()
+	checks += 1
+	if status == "ok" and rows != 2:
+		status = "seeded_rows"
+	checks += 1
+	if status == "ok" and not _library_popup_status.text.contains("2"):
+		status = "count_text"
+
+	# Make the current volume large so a load is visibly different.
+	_core.editor_fill_box(0, 0, 0, 12, 3, 12, 3)
+	_flush_dirty_chunks()
+	var before := int(_core.editor_volume_stats().get("solid_voxels", 0))
+	var first_row: Button = _library_popup_list.get_child(0)
+	checks += 1
+	if status == "ok" and first_row == null:
+		status = "row"
+	var first_hash := str(first_row.get_meta("hash", "")) if first_row != null else ""
+	checks += 1
+	if status == "ok" and first_hash.is_empty():
+		status = "row_hash"
+	checks += 1
+	if status == "ok":
+		for index in rows:
+			var row: Button = _library_popup_list.get_child(index)
+			if str(row.accessibility_name).strip_edges().is_empty() \
+					or str(row.accessibility_description).strip_edges().is_empty() \
+					or (str(row.accessibility_name).length()
+						+ str(row.accessibility_description).length()) > PALETTE_CHIP_A11Y_BOUND:
+				status = "row_a11y_%d" % index
+		_on_library_row_pressed(first_hash)
+	checks += 1
+	if status == "ok" and _library_popup.visible:
+		status = "load_close"
+	checks += 1
+	var after := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	if status == "ok" and (after <= 0 or after >= before):
+		status = "load_volume"
+	elif status == "ok":
+		loaded = 1
+	checks += 1
+	if status == "ok" and (not _history.is_empty() or not _redo.is_empty()):
+		status = "load_history"
+
+	# A missing hash reports in the popup and leaves the volume alone.
+	_open_library_popup()
+	var missing := "blake3:" + "0".repeat(64)
+	_on_library_row_pressed(missing)
+	checks += 1
+	if status == "ok" and not _library_popup.visible:
+		status = "missing_close"
+	checks += 1
+	if status == "ok" and _library_popup_status.text.strip_edges().is_empty():
+		status = "missing_text"
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != after:
+		status = "missing_mutation"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and _library_popup_status.text == _i18n.t(
+			"base.editor.library.empty"):
+		status = "de_status"
+	checks += 1
+	if status == "ok" and _library_button.text != _i18n.t(
+			"base.editor.library.button"):
+		status = "de_button"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	_close_library_popup()
+
+	checks += 1
+	if status == "ok" and (
+			str(_library_button.accessibility_name).strip_edges().is_empty()
+			or str(_library_button.accessibility_description).strip_edges().is_empty()
+			or (str(_library_button.accessibility_name).length()
+				+ str(_library_button.accessibility_description).length())
+				> PALETTE_CHIP_A11Y_BOUND):
+		status = "button_a11y"
+
+	if status == "ok":
+		print("EDITOR_LIBRARY_IMPORT status=ok checks=%d rows=%d loaded=%d" % [
+			checks, rows, loaded])
+		get_tree().quit(0)
+	else:
+		push_error("Library import smoke failed: %s" % status)
+		print("EDITOR_LIBRARY_IMPORT status=error checks=%d rows=%d loaded=%d problem=%s" % [
+			checks, rows, loaded, status])
+		get_tree().quit(1)
 
 func _is_thumbnail_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--thumbnail-smoke")
