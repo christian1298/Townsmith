@@ -50,11 +50,11 @@ GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 The script builds the debug extension, imports with one retry, runs the menu twice, and requires identical markers:
 
 ```text
-MAIN_MENU status=ok buttons=6 focus=new_city checks=N checksum=3d4a58ba
+MAIN_MENU status=ok buttons=7 focus=new_city checks=N checksum=349ec532
 MAIN_MENU_SETTINGS status=ok volume=37 muted=true checks=9
 ### Accessibility
 
-The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=3d4a58ba` or the settings marker. Locale keys are 660.
+The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=349ec532` or the settings marker. Locale keys are 796.
 
 MAIN_MENU_SMOKE runs=2 status=ok ...
 MAIN_MENU_FORWARD --smoke chunks=9 status=ok
@@ -71,7 +71,7 @@ The menu probes `user://world_placement/world.json` read-only before it builds t
 - A corrupt save hides Resume, keeps the file untouched, and shows `The save could not be read. Start a new city or repair the save file.` in the footer.
 - The world scene maps `corrupt_save` / `invalid_json` load failures to `This save is corrupt and cannot be loaded.` instead of the generic load-failure modal.
 
-The menu smoke prints `MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true` and `... corrupt=true resume=false` for isolated fixtures; `MAIN_MENU` stays `buttons=6 checksum=3d4a58ba` without a save.
+The menu smoke prints `MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true` and `... corrupt=true resume=false` for isolated fixtures; `MAIN_MENU` stays `buttons=7 checksum=349ec532` without a save.
 
 ## 4.1 Save slot picker (2026-12-06)
 
@@ -83,7 +83,7 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
 - One readable slot keeps the one-click Resume path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
 - `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y; it prints `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`. `scripts/smoke_main_menu_slots.sh` runs it twice and requires identical markers.
-- `MAIN_MENU checksum=3d4a58ba` and `buttons=6` without a save are unchanged.
+- `MAIN_MENU checksum=349ec532` and `buttons=7` without a save are unchanged.
 
 ## 5. Limits
 

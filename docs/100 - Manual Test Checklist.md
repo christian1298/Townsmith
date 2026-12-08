@@ -127,7 +127,7 @@ Then the individual contracts:
 
 | Command | Expected marker |
 |---|---|
-| `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=6 focus=new_city ... checksum=3d4a58ba` |
+| `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=7 focus=new_city ... checksum=349ec532` |
 | `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
 | `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=29` |
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
@@ -335,7 +335,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | G-5 | Point the editor at an unwritable library root (`--library-root /proc/townsmith-none`), save with **Add to library**. | The editor warns about the library/thumbnail failure but the `.tsbp` file save still succeeds. This is expected, not a blocker. |
 
 > [!note] The browser is deliberately not in the main menu yet
-> It is a standalone developer scene. Launch it with the command above; the menu pins (`MAIN_MENU checksum=3d4a58ba`) are unchanged.
+> The browser also opens from the main menu **Blueprints** entry. The standalone command above remains available; both paths read the same read-only library.
 
 **Pass / Fail / Notes:**
 

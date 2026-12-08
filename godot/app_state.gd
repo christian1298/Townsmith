@@ -14,6 +14,9 @@ extends Node
 var resume_requested := false
 ## Set by the menu when New City starts a fresh campaign.
 var new_city_requested := false
+## Set by the menu before opening the blueprint browser; the browser consumes
+## it on Back/Esc so a standalone browser launch still quits.
+var blueprint_browser_return := false
 
 ## Save-slot selection (M0 save depth).
 ##

@@ -323,7 +323,7 @@ The world-side "press I/U/K" toast and automatic cottage selection for the house
 
 The three autosaving slots now have a chooser. When more than one readable slot exists, the main menu opens a modal picker with `Empty` / `Corrupt save` / `date · size` rows; the newest readable slot is focused, empty and corrupt rows are disabled, and choosing a slot hands its number to the world scene through `AppState`. One readable slot keeps the one-click Resume path, and slot 1 still falls back to the legacy `world.json`.
 
-Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=15`). The existing menu pins (`buttons=6`, `checksum=3d4a58ba`) and `SAVE_SLOTS checks=9` are unchanged.
+Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=15`). The existing menu pins (`buttons=7`, `checksum=349ec532`) and `SAVE_SLOTS checks=9` are unchanged.
 
 ## 28. Guided trade actions (2026-12-06)
 
