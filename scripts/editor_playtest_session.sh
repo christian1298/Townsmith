@@ -58,6 +58,204 @@ BUILD_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknow
 START_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 START_EPOCH="$(date +%s)"
 
+RENDER_JSON="${EDITOR_PLAYTEST_RENDER_JSON:-}"
+
+
+# Render editor_session.md from the collected snapshot. Keeping it in one
+# function lets the smoke exercise the report with a synthetic snapshot (see
+# EDITOR_PLAYTEST_RENDER_JSON) without launching Godot.
+render_session_md() {
+	python3 - "$SESSION_JSON" "$SESSION_MD" "$BUILD_COMMIT" "$START_UTC" "$END_UTC" \
+		"$WALL_DURATION_S" "$GODOT_STATUS" "$OUT_DIR" <<'PY'
+import json
+import pathlib
+import sys
+
+metrics_path = pathlib.Path(sys.argv[1])
+out_path = pathlib.Path(sys.argv[2])
+build_commit = sys.argv[3]
+started = sys.argv[4]
+ended = sys.argv[5]
+wall_duration = float(sys.argv[6])
+godot_status = sys.argv[7]
+out_dir = pathlib.Path(sys.argv[8])
+data = json.loads(metrics_path.read_text())
+if not isinstance(data, dict):
+    data = {}
+
+
+def as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def as_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def as_counts(value):
+    if not isinstance(value, dict):
+        return {}
+    counts = {}
+    for key, count in value.items():
+        counts[str(key)] = max(0, as_int(count))
+    return counts
+
+
+def cell(value):
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def count_rows(values):
+    rows = [
+        f"| `{cell(key)}` | {count} |"
+        for key, count in sorted(values.items(), key=lambda item: (-item[1], item[0]))
+    ]
+    return "\n".join(rows) if rows else "| _None_ | 0 |"
+
+
+actions = as_counts(data.get("actions"))
+details = as_counts(data.get("details"))
+total_actions = sum(actions.values())
+duration = as_float(data.get("duration_s"))
+history_max = as_int(data.get("history_max"))
+
+raw_save = data.get("last_save")
+last_save = raw_save if isinstance(raw_save, dict) else {}
+
+
+def save_cell(key):
+    if key not in last_save:
+        return "_unknown_"
+    value = last_save[key]
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return cell(value)
+
+
+if last_save:
+    last_save_block = (
+        "| Field | Value |\n"
+        "|---|---:|\n"
+        f"| Solid voxels | {save_cell('solid_voxels')} |\n"
+        f"| Rooms | {save_cell('rooms')} |"
+    )
+else:
+    last_save_block = "No save this session. `last_save` is absent or empty."
+
+
+markdown = f"""# Townsmith editor playtest session
+
+> Generated from `{cell(metrics_path.name)}`. Keep this file, the JSON, and `godot.log` local; do not commit recordings.
+> The snapshot counts coarse authoring actions only: **no cell coordinates, blueprint names, author names, or other free text**.
+
+## Session
+
+| Field | Value |
+|---|---|
+| Build commit | `{cell(build_commit)}` |
+| Started (UTC) | {cell(started)} |
+| Ended (UTC) | {cell(ended)} |
+| Wall-clock duration | {wall_duration:.0f} s |
+| Editor-recorded duration | {duration:.1f} s |
+| Godot exit status | {cell(godot_status)} |
+| Actions total | {total_actions} |
+| Undo history max | {history_max} |
+| Tester (name or ID) | |
+| Hardware | |
+| Locale (EN / DE) | |
+| Display / window | |
+
+## Actions
+
+| Action | Count |
+|---|---:|
+{count_rows(actions)}
+
+Actions are place/remove/change, undo/redo, save/load, library insert/existing, door place/remove/open/close, material/prop selections, brush cycles, grid/help toggles, and first-run card dismissal. Unmapped keys are not recorded.
+
+## Details
+
+Stable tags only (material ids, brush names, door state), never user text.
+
+| Detail | Count |
+|---|---:|
+{count_rows(details)}
+
+## Last saved package
+
+{last_save_block}
+
+A save records only its solid-voxel and room counts; the snapshot stores no package path or hash.
+
+## Session files
+
+| File | Contents |
+|---|---|
+| `godot.log` | Full editor output, including the `EDITOR_PLAYTEST status=ok` marker |
+| `editor_metrics.json` | Raw `duration_s`, `actions`, `details`, `history_max`, and `last_save` snapshot |
+| `editor_session.md` | This file |
+
+## Bug report skeleton
+
+Copy one block per defect and delete the guidance lines. Put the route step in the title.
+
+### [Editor][Route <step>] <one-line symptom>
+
+- **Build commit:** `{cell(build_commit)}`
+- **Route / step:** e.g. `D-4` (see [[100 - Manual Test Checklist]])
+- **What the tester did:**
+- **What they expected:**
+- **What happened:**
+- **Repro (exact keys/clicks):**
+  1.
+  2.
+  3.
+- **Severity:** blocker / major / minor
+- **Evidence:**
+  - Terminal log: `godot.log` from this session
+  - Screenshot / short GIF:
+  - Metrics: `editor_metrics.json` from this session
+  - Save / blueprint package (if involved):
+- **Suspected cause:** (optional, one sentence)
+- **One-line fix candidate:** (optional, one sentence)
+- **Notes / workaround:**
+
+Severity guide: **blocker** = cannot continue without help or work is lost; **major** = continues but misunderstands a system or a core expectation is false; **minor** = friction, wording, or polish.
+
+## Privacy
+
+The metrics snapshot records counts and stable tags only. It contains no cell coordinates, blueprint names, author names, or free text, so it is safe to attach to a bug report. `godot.log` and screenshots may contain local paths; review them before sharing outside the team.
+"""
+
+out_path.write_text(markdown)
+print(f"EDITOR_PLAYTEST_SESSION status=ok dir={out_dir} actions={total_actions} duration_s={duration:.1f}")
+PY
+}
+
+# Render-only path: the smoke feeds a fixed snapshot to check the tables without
+# launching the editor. A normal session never sets EDITOR_PLAYTEST_RENDER_JSON.
+if [[ -n "$RENDER_JSON" ]]; then
+	if [[ ! -f "$RENDER_JSON" ]]; then
+		echo "Editor playtest render source missing: $RENDER_JSON" >&2
+		exit 2
+	fi
+	cp -f "$RENDER_JSON" "$SESSION_JSON"
+	GODOT_STATUS=0
+	END_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	WALL_DURATION_S=0
+	render_session_md
+	echo "Editor playtest session written to $OUT_DIR"
+	exit 0
+fi
+
 if [[ ! -f "$ROOT/godot/bin/libtownsmith_core.so" ]]; then
 	echo "GDExtension library missing; building debug..."
 	"$ROOT/scripts/build_godot_ext.sh" debug
@@ -138,123 +336,7 @@ if [[ ! -f "$SESSION_JSON" ]]; then
 	exit 1
 fi
 
-python3 - "$SESSION_JSON" "$SESSION_MD" "$BUILD_COMMIT" "$START_UTC" "$END_UTC" \
-	"$WALL_DURATION_S" "$GODOT_STATUS" "$OUT_DIR" <<'PY'
-import json
-import pathlib
-import sys
-
-metrics_path = pathlib.Path(sys.argv[1])
-out_path = pathlib.Path(sys.argv[2])
-build_commit = sys.argv[3]
-started = sys.argv[4]
-ended = sys.argv[5]
-wall_duration = float(sys.argv[6])
-godot_status = sys.argv[7]
-out_dir = pathlib.Path(sys.argv[8])
-data = json.loads(metrics_path.read_text())
-
-actions = data.get("actions") or {}
-details = data.get("details") or {}
-total_actions = sum(int(count) for count in actions.values())
-duration = float(data.get("duration_s", 0.0))
-history_max = int(data.get("history_max", 0))
-
-
-def cell(value):
-    return str(value).replace("|", "\\|")
-
-
-def count_rows(values):
-    if not values:
-        return "| _None recorded._ | 0 |"
-    rows = []
-    for key, count in sorted(values.items(), key=lambda item: (-int(item[1]), str(item[0]))):
-        rows.append(f"| `{cell(key)}` | {int(count)} |")
-    return "\n".join(rows)
-
-
-markdown = f"""# Townsmith editor playtest session
-
-> Generated from `{metrics_path.name}`. Keep this file, the JSON, and `godot.log` local; do not commit recordings.
-> The snapshot counts coarse authoring actions only: **no cell coordinates, blueprint names, author names, or other free text**.
-
-## Session metadata
-
-| Field | Value |
-|---|---|
-| Build commit | `{cell(build_commit)}` |
-| Started (UTC) | {cell(started)} |
-| Ended (UTC) | {cell(ended)} |
-| Wall-clock duration | {wall_duration:.0f} s |
-| Editor-recorded duration | {duration:.1f} s |
-| Godot exit status | {cell(godot_status)} |
-| Total actions | {total_actions} |
-| Undo history max | {history_max} |
-| Tester (name or ID) | |
-| Hardware | |
-| Locale (EN / DE) | |
-| Display / window | |
-
-## Action counts
-
-| Action | Count |
-|---|---:|
-{count_rows(actions)}
-
-Actions are place/remove/change, undo/redo, save/load, library insert/existing, door place/remove/open/close, material/prop selections, brush cycles, grid/help toggles, and first-run card dismissal. Unmapped keys are not recorded.
-
-## Detail tags
-
-Stable tags only (material ids, brush names, door state), never user text.
-
-| Detail | Count |
-|---|---:|
-{count_rows(details)}
-
-## Session files
-
-| File | Contents |
-|---|---|
-| `godot.log` | Full editor output, including the `EDITOR_PLAYTEST status=ok` marker |
-| `editor_metrics.json` | Raw `duration_s`, `actions`, `details`, and `history_max` snapshot |
-| `editor_session.md` | This file |
-
-## Bug report skeleton
-
-Copy one block per defect and delete the guidance lines. Put the route step in the title.
-
-### [Editor][Route <step>] <one-line symptom>
-
-- **Build commit:** `{cell(build_commit)}`
-- **Route / step:** e.g. `D-4` (see [[100 - Manual Test Checklist]])
-- **What the tester did:**
-- **What they expected:**
-- **What happened:**
-- **Repro (exact keys/clicks):**
-  1.
-  2.
-  3.
-- **Severity:** blocker / major / minor
-- **Evidence:**
-  - Terminal log: `godot.log` from this session
-  - Screenshot / short GIF:
-  - Metrics: `editor_metrics.json` from this session
-  - Save / blueprint package (if involved):
-- **Suspected cause:** (optional, one sentence)
-- **One-line fix candidate:** (optional, one sentence)
-- **Notes / workaround:**
-
-Severity guide: **blocker** = cannot continue without help or work is lost; **major** = continues but misunderstands a system or a core expectation is false; **minor** = friction, wording, or polish.
-
-## Privacy
-
-The metrics snapshot records counts and stable tags only. It contains no cell coordinates, blueprint names, author names, or free text, so it is safe to attach to a bug report. `godot.log` and screenshots may contain local paths; review them before sharing outside the team.
-"""
-
-out_path.write_text(markdown)
-print(f"EDITOR_PLAYTEST_SESSION status=ok dir={out_dir} actions={total_actions} duration_s={duration:.1f}")
-PY
+render_session_md
 
 echo "Editor playtest session written to $OUT_DIR"
 if [[ $GODOT_STATUS -ne 0 ]]; then
