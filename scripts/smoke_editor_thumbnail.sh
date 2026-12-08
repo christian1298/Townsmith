@@ -29,7 +29,7 @@ if [[ -z "$LINE" ]]; then
 	echo "Thumbnail smoke failed: no marker" >&2
 	exit 1
 fi
-if [[ ! "$LINE" =~ ^EDITOR_THUMBNAIL\ status=ok\ checks=[0-9]+\ bytes=[0-9]+\ overwrite=1\ fallback=[01]$ ]]; then
+if [[ ! "$LINE" =~ ^EDITOR_THUMBNAIL\ status=ok\ checks=[0-9]+\ bytes=[0-9]+\ overwrite=1\ fallback=[01]\ crop=1$ ]]; then
 	echo "Thumbnail smoke contract mismatch: $LINE" >&2
 	exit 1
 fi

@@ -206,7 +206,7 @@ The main menu **Blueprints** entry opens the same read-only browser and Back/Esc
 
 ## 18. Thumbnails (2026-12-07)
 
-Every successful `.tsbp` save writes a 128×128 PNG preview to `user://blueprints/thumbnails/<hash>.png`. Windowed runs capture the editor viewport; headless runs use a deterministic top-down render of the volume with the palette colours, so the thumbnail still matches the saved shape. Re-saving identical content overwrites the same file through a `.tmp` rename, and a thumbnail failure only warns: the package save stays successful. `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` covers the generated preview, PNG signature, overwrite path, and a bad root; `scripts/smoke_editor_thumbnail.sh` runs it headless.
+Every successful `.tsbp` save writes a 128×128 PNG preview to `user://blueprints/thumbnails/<hash>.png`. Windowed runs hide the editor UI for one forced draw before capturing the 3D viewport, so the preview contains no HUD; headless runs use a deterministic top-down render of the volume with the palette colours, so the thumbnail still matches the saved shape. Re-saving identical content overwrites the same file through a `.tmp` rename, and a thumbnail failure only warns: the package save stays successful. `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` covers the generated preview, PNG signature, UI-hidden capture with the HUD restored, overwrite path, and a bad root; `scripts/smoke_editor_thumbnail.sh` runs it headless.
 
 ## 19. Live stats (2026-12-07)
 
@@ -273,3 +273,9 @@ With a gamepad the confirmation window takes focus on its confirm button when it
 `scripts/editor_playtest_session.sh [output-directory]` launches the editor with `--editor-playtest`, tees the run to `godot.log`, moves `editor_metrics.json` into the session directory, and writes `editor_session.md`: build commit, start/end, wall and editor durations, action counts, detail tags, history depth, and a bug-report skeleton. The default directory is `editor_playtest_sessions/<UTC>/` (gitignored). `--smoke` runs headless for about two seconds with an isolated `XDG_DATA_HOME`, which is how CI checks the wrapper without opening a window.
 
 `EDITOR_PLAYTEST_SESSION status=ok dir=<path> actions=<n> duration_s=<n>` and `EDITOR_PLAYTEST_SESSION_SMOKE status=ok` are the markers; `scripts/smoke_editor_playtest_session.sh` runs the headless check. The wrapper stores the same privacy-safe counters as §21: no coordinates, names, or free text.
+
+## 25. Back to the main menu (2026-12-08)
+
+**Menu** in the save bar (also `Ctrl+M`) asks for confirmation before leaving the editor for the main menu. Cancel keeps the volume untouched; confirm leaves without saving unless you saved first. The button and tooltip are localized and its screen-reader description stays within 160 characters.
+
+`EDITOR_BACK status=ok checks=9 menu=1 requests=1` covers the button/dialog text, cancel being non-destructive, confirm recording exactly one request, EN/DE labels, and the a11y bound. `scripts/smoke_editor_back.sh` runs it headless.
