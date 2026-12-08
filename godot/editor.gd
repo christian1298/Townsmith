@@ -3798,6 +3798,8 @@ func _save_blueprint(path: String) -> bool:
 	_write_thumbnail(saved_hash)
 	if _metrics != null:
 		_metrics.record("save")
+		_metrics.record_save(
+			int(result.get("solid_voxels", 0)), int(result.get("rooms", 0)))
 	return true
 
 ## Copy one freshly saved package into the local library. The bridge validates
@@ -6069,7 +6071,7 @@ func _run_metrics_smoke() -> void:
 	_undo_last()
 	_redo_last()
 	_set_voxel_with_history(cell, 1)
-	_save_blueprint("user://metrics_smoke.tsbp")
+	var saved_ok := _save_blueprint("user://metrics_smoke.tsbp")
 	_load_blueprint("user://metrics_smoke.tsbp")
 	_select_material(2)
 	_cycle_brush()
@@ -6088,6 +6090,13 @@ func _run_metrics_smoke() -> void:
 	if status == "ok" and int(actions.get("remove", 0)) != 1:
 		status = "remove_count"
 	checks += 1
+	checks += 1
+	if status == "ok" and not saved_ok:
+		status = "save_result"
+	checks += 1
+	if status == "ok" and int(
+			(snap.get("last_save", {}) as Dictionary).get("solid_voxels", 0)) < 1:
+		status = "last_save"
 	if status == "ok" and int(snap.get("history_max", 0)) < 1:
 		status = "history"
 	checks += 1

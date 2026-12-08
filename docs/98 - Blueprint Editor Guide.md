@@ -245,9 +245,9 @@ Run the editor with `--editor-playtest` to record coarse authoring usage:
 ./run.sh editor -- --editor-playtest
 ```
 
-On exit the editor writes `user://editor_metrics.json` with `duration_s`, `actions`, `details`, and `history_max`. Counted actions are place/remove/change, undo/redo, save/load, library insert/existing, door place/remove/open/close, material/prop selections, brush cycles, grid/help toggles, and first-run card dismissal. `details` holds only stable tags such as material ids and brush names. The snapshot stores **no cell coordinates, blueprint names, or any other free text**, so it is safe to attach to a bug report. Normal sessions and the headless smokes never write the file.
+On exit the editor writes `user://editor_metrics.json` with `duration_s`, `actions`, `details`, `history_max`, and a `last_save` summary (`solid_voxels`, `rooms`). Counted actions are place/remove/change, undo/redo, save/load, library insert/existing, door place/remove/open/close, material/prop selections, brush cycles, grid/help toggles, and first-run card dismissal. `details` holds only stable tags such as material ids and brush names. The snapshot stores **no cell coordinates, blueprint names, or any other free text**, so it is safe to attach to a bug report. Normal sessions and the headless smokes never write the file.
 
-`EDITOR_METRICS status=ok checks=18 place=2 remove=1 undo=1 redo=1 save=1 load=1` drives the real authoring paths, checks each counter plus the material detail and history depth, round-trips the JSON, and asserts the snapshot contains no cell keys. `scripts/smoke_editor_metrics.sh` runs it headless.
+`EDITOR_METRICS status=ok checks=20 place=2 remove=1 undo=1 redo=1 save=1 load=1` drives the real authoring paths, checks each counter plus the material detail and history depth, round-trips the JSON, and asserts the snapshot contains no cell keys. `scripts/smoke_editor_metrics.sh` runs it headless.
 
 ## 22. Load from the library (2026-12-08)
 
