@@ -125,7 +125,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 
 ### Wave 67 authoring and evidence wave (2026-12-08)
 
-- **Library round-trip.** The editor save bar gained a **Library** popup that lists library packages newest-first (up to eight rows) and imports one into the volume (`EDITOR_LIBRARY_IMPORT checks=19 rows=2 loaded=1`, #769). The standalone browser now shows 24 px row thumbnails and a 128 px preview with an explicit missing state (`BLUEPRINT_BROWSER checks=64 rows=2 thumbs=1 missing=1`, #770).
+- **Library round-trip.** The editor save bar gained a **Library** popup that lists library packages newest-first (up to eight rows) and imports one into the volume (`EDITOR_LIBRARY_IMPORT checks=19 rows=2 loaded=1`, #769). The standalone browser now shows 24 px row thumbnails and a 128 px preview with an explicit missing state (`BLUEPRINT_BROWSER checks=80 rows=2 thumbs=1 missing=1 filter=1`, #770/#780).
 - **New blueprint.** **New** / `Ctrl+N` confirms, then clears voxels, history, selection, name/author/tags and remeshes while keeping the camera and bounds (`EDITOR_NEW checks=10 solids=0`, #771).
 - **Menu.** The main menu has a **Blueprints** entry that opens the browser and returns to the menu from it (`MAIN_MENU status=ok buttons=7 checks=18 checksum=349ec532`, #773).
 - **Door configuration.** `Y` flips the hinge and `Shift+Y` cycles axis auto→X→Z; the placement call already accepted both (`EDITOR_DOOR_CONFIG checks=9 hinge=1 axis=1`, #775). Help grew to 19 rows.

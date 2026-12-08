@@ -73,14 +73,18 @@ const STRINGS := {
 		"root_label": "Root",
 		"root_hint": "Absolute directory, or user:// path",
 		"refresh": "Refresh",
+		"filter_label": "Filter",
+		"filter_hint": "Name, id, or hash",
 		"back": "Back (Esc)",
 		"entries_heading": "Entries",
 		"entries_hint": "Sorted by content hash. Select a row to inspect it.",
 		"details_heading": "Details",
 		"summary": "{count} blueprints · {bytes} B · checksum {checksum}",
+		"summary_filtered": "{visible} of {count} blueprints · {bytes} B · checksum {checksum}",
 		"summary_skipped": "{skipped} skipped",
 		"summary_error": "Library unavailable: {code}",
 		"empty": "No blueprints in this library yet.",
+		"empty_filter": "No packages match \"{text}\".",
 		"error": "Cannot read this library root: {code}",
 		"details_none": "No entry selected.",
 		"details_name": "Name: {name}",
@@ -93,6 +97,7 @@ const STRINGS := {
 		"preview_loaded": "Thumbnail loaded.",
 		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
 		"message_loaded": "Loaded {count} blueprints.",
+		"message_filtered": "Showing {visible} of {count} blueprints.",
 		"message_empty": "The library is empty.",
 		"message_error": "Could not read the library: {code}",
 		"a11y_title_name": "Blueprint library",
@@ -103,6 +108,8 @@ const STRINGS := {
 		"a11y_root_desc": "Absolute directory or user:// path containing content-addressed .tsbp packages.",
 		"a11y_refresh_name": "Refresh",
 		"a11y_refresh_desc": "Re-reads the library. Read-only; nothing is inserted, deleted, or saved.",
+		"a11y_filter_name": "Filter blueprints",
+		"a11y_filter_desc": "Case-insensitive substring filter over package name, id, short hash, and full hash.",
 		"a11y_list_name": "Blueprint entries",
 		"a11y_list_desc": "Sorted by content hash. Select a package to inspect it.",
 		"a11y_preview_name": "Blueprint preview",
@@ -129,14 +136,18 @@ const STRINGS := {
 		"root_label": "Wurzel",
 		"root_hint": "Absolutes Verzeichnis oder user://-Pfad",
 		"refresh": "Aktualisieren",
+		"filter_label": "Filter",
+		"filter_hint": "Name, Kennung oder Hash",
 		"back": "Zurück (Esc)",
 		"entries_heading": "Einträge",
 		"entries_hint": "Nach Inhalts-Hash sortiert. Eintrag auswählen, um ihn anzusehen.",
 		"details_heading": "Details",
 		"summary": "{count} Blaupausen · {bytes} B · Prüfsumme {checksum}",
+		"summary_filtered": "{visible} von {count} Blaupausen · {bytes} B · Prüfsumme {checksum}",
 		"summary_skipped": "{skipped} übersprungen",
 		"summary_error": "Bibliothek nicht verfügbar: {code}",
 		"empty": "Noch keine Blaupausen in dieser Bibliothek.",
+		"empty_filter": "Keine Pakete passen zu \"{text}\".",
 		"error": "Bibliothekswurzel nicht lesbar: {code}",
 		"details_none": "Kein Eintrag ausgewählt.",
 		"details_name": "Name: {name}",
@@ -149,6 +160,7 @@ const STRINGS := {
 		"preview_loaded": "Miniatur geladen.",
 		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
 		"message_loaded": "{count} Blaupausen geladen.",
+		"message_filtered": "{visible} von {count} Blaupausen werden angezeigt.",
 		"message_empty": "Die Bibliothek ist leer.",
 		"message_error": "Bibliothek nicht lesbar: {code}",
 		"a11y_title_name": "Blaupausen-Bibliothek",
@@ -159,6 +171,8 @@ const STRINGS := {
 		"a11y_root_desc": "Absolutes Verzeichnis oder user://-Pfad mit inhaltsadressierten .tsbp-Paketen.",
 		"a11y_refresh_name": "Aktualisieren",
 		"a11y_refresh_desc": "Liest die Bibliothek neu. Schreibgeschützt; nichts wird eingefügt, gelöscht oder gespeichert.",
+		"a11y_filter_name": "Blaupausen filtern",
+		"a11y_filter_desc": "Groß-/Kleinschreibung-unabhängiger Teilstringfilter über Paketname, Kennung, Kurz-Hash und vollen Hash.",
 		"a11y_list_name": "Blaupausen-Einträge",
 		"a11y_list_desc": "Nach Inhalts-Hash sortiert. Paket auswählen, um es anzusehen.",
 		"a11y_preview_name": "Blaupausen-Vorschau",
@@ -186,6 +200,8 @@ var _locale := "en"
 var _locale_override := ""
 var _root_text := DEFAULT_ROOT
 var _root_resolved := ""
+var _filter_text := ""
+var _filter_updating := false
 var _thumbnails_text := ""
 var _thumbnail_root := ""
 var _thumbnail_cache: Dictionary = {}
@@ -207,6 +223,8 @@ var _subtitle_label: Label
 var _root_label: Label
 var _root_edit: LineEdit
 var _refresh_button: Button
+var _filter_label: Label
+var _filter_edit: LineEdit
 var _back_button: Button
 var _summary_label: Label
 var _entries_heading: Label
@@ -298,12 +316,7 @@ func _refresh() -> void:
 	_rebuild_list()
 	_update_summary()
 	_update_list_state()
-	if _entries.is_empty():
-		_set_message(_t("message_empty"), false)
-	else:
-		_set_message(
-			_t("message_loaded", {"count": _i18n.format_int(_entry_count)}), false
-		)
+	_update_message()
 	_refresh_accessibility()
 
 
@@ -394,10 +407,12 @@ func _thumbnail_for(hash: String) -> Dictionary:
 # --- Browser state ---------------------------------------------------------
 
 ## Deterministic read-only snapshot for tests: bridge success, library count,
-## sorted rows, the selected hash, and the last error code.
+## the visible (filtered) rows, the selected hash, the active filter, and the
+## last error code.
 func browser_snapshot() -> Dictionary:
 	var rows: Array = []
-	for entry in _entries:
+	var visible := _visible_entries()
+	for entry in visible:
 		var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
 		rows.append({
 			"hash": str(entry.get("hash", "")),
@@ -410,10 +425,41 @@ func browser_snapshot() -> Dictionary:
 	return {
 		"ok": _ok,
 		"count": _count,
+		"visible": rows.size(),
+		"filter": _filter_text,
 		"rows": rows,
 		"selected": _selected_hash,
 		"error": _error,
 	}
+
+
+## Case-insensitive substring match over name, id, short hash, and full hash.
+## An empty (or whitespace-only) filter matches every package.
+func _filter_matches(entry: Dictionary) -> bool:
+	var needle := _filter_text.strip_edges().to_lower()
+	if needle.is_empty():
+		return true
+	var hash := str(entry.get("hash", ""))
+	var fields: Array = [
+		str(entry.get("name", "")),
+		str(entry.get("id", "")),
+		_short_hash(hash),
+		hash,
+	]
+	for field in fields:
+		if str(field).to_lower().contains(needle):
+			return true
+	return false
+
+
+func _visible_entries() -> Array:
+	if _filter_text.strip_edges().is_empty():
+		return _entries
+	var visible: Array = []
+	for entry in _entries:
+		if _filter_matches(entry):
+			visible.append(entry)
+	return visible
 
 
 func _entry_before(left: Dictionary, right: Dictionary) -> bool:
@@ -456,7 +502,8 @@ func _rebuild_list() -> void:
 	_list.clear()
 	_list.fixed_icon_size = Vector2i(ROW_THUMBNAIL_SIZE, ROW_THUMBNAIL_SIZE)
 	_list.icon_mode = ItemList.ICON_MODE_LEFT
-	for entry in _entries:
+	var visible := _visible_entries()
+	for entry in visible:
 		var hash := str(entry.get("hash", ""))
 		_list.add_item(_row_text(entry))
 		var index := _list.item_count - 1
@@ -464,12 +511,24 @@ func _rebuild_list() -> void:
 		var thumb := _thumbnail_for(hash)
 		if bool(thumb.get("ok", false)):
 			_list.set_item_icon(index, thumb["texture"])
-	if _find_entry(_selected_hash).is_empty():
-		_selected_hash = str(_entries[0].get("hash", "")) if not _entries.is_empty() else ""
+	# A filter that hides the current selection falls back to the first visible
+	# row, never to a hidden package. Zero visible rows clear the selection.
+	var selected_visible := false
 	for index in range(_list.item_count):
 		if str(_list.get_item_metadata(index)) == _selected_hash:
-			_list.select(index)
+			selected_visible = true
 			break
+	if not selected_visible:
+		_selected_hash = (
+			str(visible[0].get("hash", "")) if not visible.is_empty() else ""
+		)
+	if _selected_hash.is_empty():
+		_list.deselect_all()
+	else:
+		for index in range(_list.item_count):
+			if str(_list.get_item_metadata(index)) == _selected_hash:
+				_list.select(index)
+				break
 	_update_details()
 
 
@@ -535,11 +594,24 @@ func _update_summary() -> void:
 	if _summary_label == null:
 		return
 	if _ok:
-		var text := _t("summary", {
-			"count": _i18n.format_int(_count),
-			"bytes": _i18n.format_int(_total_bytes),
-			"checksum": _checksum if not _checksum.is_empty() else "—",
-		})
+		var visible := _visible_entries()
+		var text := ""
+		if _filter_text.strip_edges().is_empty():
+			text = _t("summary", {
+				"count": _i18n.format_int(_count),
+				"bytes": _i18n.format_int(_total_bytes),
+				"checksum": _checksum if not _checksum.is_empty() else "—",
+			})
+		else:
+			var visible_bytes := 0
+			for entry in visible:
+				visible_bytes += int(entry.get("bytes", 0))
+			text = _t("summary_filtered", {
+				"visible": _i18n.format_int(visible.size()),
+				"count": _i18n.format_int(_count),
+				"bytes": _i18n.format_int(visible_bytes),
+				"checksum": _checksum if not _checksum.is_empty() else "—",
+			})
 		if _skipped > 0:
 			text += " · " + _t("summary_skipped", {
 				"skipped": _i18n.format_int(_skipped),
@@ -552,6 +624,26 @@ func _update_summary() -> void:
 	_refresh_accessibility()
 
 
+## Status line: library state with no filter, or the visible/total split while
+## the filter is active.
+func _update_message() -> void:
+	if not _ok:
+		return
+	if _filter_text.strip_edges().is_empty():
+		if _entries.is_empty():
+			_set_message(_t("message_empty"), false)
+		else:
+			_set_message(
+				_t("message_loaded", {"count": _i18n.format_int(_entry_count)}),
+				false
+			)
+		return
+	_set_message(_t("message_filtered", {
+		"visible": _i18n.format_int(_visible_entries().size()),
+		"count": _i18n.format_int(_count),
+	}), false)
+
+
 func _update_list_state() -> void:
 	if _list_state_label == null:
 		return
@@ -562,6 +654,12 @@ func _update_list_state() -> void:
 	elif _entries.is_empty():
 		_list_state_label.visible = true
 		_list_state_label.text = _t("empty")
+		_list_state_label.add_theme_color_override("font_color", MUTED_COLOR)
+	elif _visible_entries().is_empty() and not _filter_text.strip_edges().is_empty():
+		_list_state_label.visible = true
+		_list_state_label.text = _t("empty_filter", {
+			"text": _filter_text.strip_edges(),
+		})
 		_list_state_label.add_theme_color_override("font_color", MUTED_COLOR)
 	else:
 		_list_state_label.visible = false
@@ -607,6 +705,8 @@ func _apply_static_text() -> void:
 	_root_label.text = _t("root_label")
 	_root_edit.placeholder_text = _t("root_hint")
 	_refresh_button.text = _t("refresh")
+	_filter_label.text = _t("filter_label")
+	_filter_edit.placeholder_text = _t("filter_hint")
 	_back_button.text = _t("back")
 	_entries_heading.text = _t("entries_heading")
 	_entries_hint.text = _t("entries_hint")
@@ -684,6 +784,11 @@ func _refresh_accessibility() -> void:
 		_refresh_button.accessibility_description = _bounded(
 			_t("a11y_refresh_desc")
 		)
+	if _filter_edit != null:
+		_filter_edit.accessibility_name = _t("a11y_filter_name")
+		_filter_edit.accessibility_description = _bounded(_t("a11y_filter_desc"))
+		_filter_label.accessibility_name = _t("a11y_filter_name")
+		_filter_label.accessibility_description = _bounded(_t("a11y_filter_desc"))
 	if _list != null:
 		_list.accessibility_name = _t("a11y_list_name")
 		var selected := _find_entry(_selected_hash)
@@ -780,9 +885,13 @@ func _build_toolbar() -> Control:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _panel_style())
 
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	panel.add_child(box)
+
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
-	panel.add_child(row)
+	box.add_child(row)
 
 	_root_label = Label.new()
 	row.add_child(_root_label)
@@ -799,6 +908,19 @@ func _build_toolbar() -> Control:
 	_back_button = Button.new()
 	_back_button.pressed.connect(_on_back_pressed)
 	row.add_child(_back_button)
+
+	var filter_row := HBoxContainer.new()
+	filter_row.add_theme_constant_override("separation", 8)
+	box.add_child(filter_row)
+
+	_filter_label = Label.new()
+	filter_row.add_child(_filter_label)
+
+	_filter_edit = LineEdit.new()
+	_filter_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_filter_edit.text_changed.connect(_on_filter_changed)
+	_filter_edit.gui_input.connect(_on_filter_gui_input)
+	filter_row.add_child(_filter_edit)
 	return panel
 
 
@@ -896,6 +1018,43 @@ func _panel_style() -> StyleBoxFlat:
 
 func _on_root_submitted(_text: String) -> void:
 	_refresh()
+
+
+func _on_filter_changed(text: String) -> void:
+	if _filter_updating:
+		return
+	_filter_text = text
+	_apply_filter()
+
+
+## Esc leaves even while the filter owns focus, so a text field cannot trap
+## the user in the browser.
+func _on_filter_gui_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo and key.keycode == KEY_ESCAPE:
+			_leave()
+			get_viewport().set_input_as_handled()
+
+
+## Rebuild the list and visible counts from the current filter without a disk
+## read or a thumbnail decode.
+## Smoke/programmatic filter setter. Goes through the same path as typing.
+func _set_filter(text: String) -> void:
+	_filter_text = text
+	_apply_filter()
+
+
+func _apply_filter() -> void:
+	if _filter_edit != null and _filter_edit.text != _filter_text:
+		_filter_updating = true
+		_filter_edit.text = _filter_text
+		_filter_updating = false
+	_rebuild_list()
+	_update_summary()
+	_update_list_state()
+	_update_message()
+	_refresh_accessibility()
 
 
 # --- Headless smoke --------------------------------------------------------
@@ -1024,6 +1183,63 @@ func _run_smoke() -> void:
 			"list_selection"
 		)
 
+	# --- Filter: name, short hash, full hash, zero match, clear, selection ---
+	var alpha_hash := ""
+	var beta_hash := ""
+	for entry in _entries:
+		if str(entry.get("name", "")) == "Smoke Alpha":
+			alpha_hash = str(entry.get("hash", ""))
+		elif str(entry.get("name", "")) == "Smoke Beta":
+			beta_hash = str(entry.get("hash", ""))
+	_set_filter("alpha")
+	snap = browser_snapshot()
+	_expect(state, int((snap["rows"] as Array).size()) == 1, "filter_name")
+	_expect(state, str(snap["selected"]) == alpha_hash, "filter_selected")
+	_expect(
+		state,
+		_list_state_label.text == _t("empty_filter", {"text": "alpha"})
+		if _visible_entries().is_empty()
+		else true,
+		"filter_state_hidden"
+	)
+	_set_filter(_short_hash(beta_hash))
+	snap = browser_snapshot()
+	_expect(state, int((snap["rows"] as Array).size()) == 1, "filter_short_hash")
+	_expect(state, str(snap["selected"]) == beta_hash, "filter_short_selected")
+	_set_filter(beta_hash)
+	snap = browser_snapshot()
+	_expect(state, int((snap["rows"] as Array).size()) == 1, "filter_full_hash")
+	# Selecting a package, then filtering it out, moves selection to the first
+	# visible row instead of keeping a hidden selection.
+	_select_hash(beta_hash)
+	_set_filter("alpha")
+	snap = browser_snapshot()
+	_expect(state, str(snap["selected"]) == alpha_hash, "filter_reselect")
+	_set_filter("no-such-package")
+	snap = browser_snapshot()
+	_expect(state, (snap["rows"] as Array).is_empty(), "filter_zero_rows")
+	_expect(state, str(snap["selected"]).is_empty(), "filter_zero_selected")
+	_expect(
+		state,
+		_list_state_label.visible
+		and _list_state_label.text == _t("empty_filter", {"text": "no-such-package"}),
+		"filter_zero_text"
+	)
+	_set_filter("")
+	snap = browser_snapshot()
+	_expect(state, int((snap["rows"] as Array).size()) == 2, "filter_clear")
+	_expect(state, not str(snap["selected"]).is_empty(), "filter_clear_selected")
+
+	_i18n.set_locale("de")
+	_set_filter("kein-treffer")
+	_expect(
+		state,
+		_list_state_label.text == _t("empty_filter", {"text": "kein-treffer"}),
+		"filter_de"
+	)
+	_set_filter("")
+	_i18n.set_locale("en")
+
 	_root_edit.text = empty_root
 	_refresh()
 	snap = browser_snapshot()
@@ -1079,7 +1295,7 @@ func _run_smoke() -> void:
 		"library_count"
 	)
 
-	var controls: Array = [_root_edit, _refresh_button, _list, _back_button]
+	var controls: Array = [_root_edit, _filter_edit, _refresh_button, _list, _back_button]
 	for index in range(controls.size()):
 		var control: Control = controls[index]
 		var description := control.accessibility_description.strip_edges()
@@ -1125,13 +1341,13 @@ func _run_smoke() -> void:
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)
 		return
 	print(
-		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d"
+		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d filter=1"
 		% [status, checks, output_rows, thumbs, missing]
 	)
 	push_error("Blueprint browser smoke failed: " + status)
