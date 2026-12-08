@@ -265,6 +265,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | D-12 | Tick **Add to library** before saving. Save the same volume twice unchanged. | The package lands under `user://blueprints/library`; the second identical save reports `inserted=false` and does not create a duplicate. A thumbnail appears at `user://blueprints/thumbnails/<hash>.png` (128×128). An unwritable library or thumbnail root only warns; the `.tsbp` save still succeeds. |
 | D-13 | Place and remove a voxel, place a door, and toggle it with `E`; watch the bottom-right history panel after each action. | The panel lists up to eight actions newest-first with a readable summary (place/remove/change, door open/close); `Ctrl+Z` marks the tail `(redo)`; undo/redo updates the list. It is read-only and never steals focus. |
 | D-14 | Press `?` or `F12` for editor help; press `H` and `R` for structure/room overlays; press `L` for EN/DE. | Help lists the verified controls and closes on `Esc`; overlays toggle; locale switches all editor chrome, palette chip names/tooltips, history summaries, and save-bar labels without changing the volume. |
+| D-15 | Open **Library**, import a saved package, then press **New** / `Ctrl+N` and confirm. | The popup lists newest-first entries and loading one replaces the volume and clears history; **New** clears voxels/history/name/author/tags and keeps the camera and bounds. Cancelling New changes nothing. |
+| D-16 | With the door brush active, press `Y` and `Shift+Y`, then place a door. | `Y` flips the hinge; `Shift+Y` cycles axis auto → x → z; the palette line shows the current choice and the placed door uses it. `E` still toggles the door. |
 
 **Pass / Fail / Notes:**
 
@@ -400,8 +402,8 @@ Use one block per defect. Put the route step in the title so duplicates are obvi
 | Area | Status in this build | What to do |
 |---|---|---|
 | **Textures / atlas** | Surfaces use a procedural triplanar grain/mortar shader over per-material vertex colours. There is no authored texture atlas or per-material texture. | Do not report flat/procedural surfaces as missing art. Report a broken shader only if `EDITOR_SURFACE` fails or surfaces render magenta/untextured. |
-| **Stats readout** | The palette has labelled chips; a live stats readout beside them is still open. | Do not report the absent stats panel as a defect. Use the HUD and room overlay instead. |
-| **Async save** | The world autosave is synchronous; a ten-save probe records a ~20 ms median hitch (`AUTOSAVE_HITCH`). | Expect a one-frame hitch every ~30 s. Report a freeze over ~1 s, a failed write, or a lost save — not the expected ~20 ms. |
+| **Thumbnail repair** | Thumbnails are written on save and shown by the browser; a save whose thumbnail failed has no repair/regenerate action, only the explicit missing state. | Report a wrong/blank thumbnail, not the absent repair button. |
+| **Async save** | The world autosave is synchronous; a ten-save probe records a ~20 ms median hitch (`AUTOSAVE_HITCH`). The profile shows serialization is 0.3–0.4 ms and the durable write 19–45 ms; the thread split is still open. | Expect a one-frame hitch every ~30 s. Report a freeze over ~1 s, a failed write, or a lost save — not the expected ~20 ms. |
 | **Recorded human playtest** | Still the only open M0 acceptance item. This checklist is how to produce that evidence. | Complete one 30–45 minute New City session, capture it, and attach the JSON/markdown/log. |
 | **Multiplayer** | The menu client is a debug path. A server is required; there is no account UI, matchmaking, or in-client vote command. | Start `townsmith-server --listen 47015` first. Use the server harness for votes and the HUD for authoritative pause state. Do not report missing matchmaking as an M0 bug. |
 | **1M / render gate** | Not covered by M0. No 1M city, no 3060-class render evidence from this route. | Use [[68 - Metropolis Gate]] and the benchmark suite separately. |

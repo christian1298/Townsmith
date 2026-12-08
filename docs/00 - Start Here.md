@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-08
 tags:
   - townsmith
   - moc
@@ -65,6 +65,9 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 
 > [!note] Wave 64 (2026-12-06)
 > Save-flow and door-history wave. The pause menu can save to a chosen slot (cycle 1→2→3, status `Saved slot N`, HUD `Saved HH:MM · slot N`), restoring the previous slot if the save fails (`PAUSE_SAVE_SLOT checks=4`, #744). Editor undo/redo now restores door entities, not just their voxels, via a door delta in each history entry (`EDITOR_DOOR_REDO checks=11 undo=1 redo=1`, #745). The editor roadmap/guide gained the save-cap and autosave-cost evidence (#743). Wave 64 locale: editor 181 / world 794 keys, 0 missing. Wave 64 gate: exit 0, **2,420 tests** (**2,404 unit/integration + 16 doctests**, 92 binaries) on master `f4aba1b`. Remaining: palette chips/stats, metadata form, thumbnail/library save, undo history panel, first-run card, editor a11y, recorded human playtest.
+
+> [!note] Wave 67 (2026-12-08)
+> Authoring round-trip and evidence wave. The editor gained a **Library** popup that imports library packages (`EDITOR_LIBRARY_IMPORT checks=19`), a confirmed **New** reset (`EDITOR_NEW checks=10`), door hinge/axis controls (`EDITOR_DOOR_CONFIG checks=9`), stats warnings (`EDITOR_STATS_WARNINGS checks=7`), and a last-save summary in metrics (`EDITOR_METRICS checks=20`). The browser shows thumbnails (`BLUEPRINT_BROWSER checks=64`), the menu opens it (`MAIN_MENU checks=18 checksum=349ec532`), a nested save is refused (`AUTOSAVE_UI checks=7`), and `scripts/editor_playtest_session.sh` wraps a recorded editor session (#772). CI now runs nine authoring contracts. Locale: editor 267 / world 796 / content 34, 0 missing. Gate on `d5c258d`: exit 0, **2,422 tests** (**2,406 unit/integration + 16 doctests**, 92 binaries); M0 aggregate fifteen smokes. Deferred: async autosave thread split, missing-thumbnail repair, and the recorded human playtest.
 
 > [!note] Wave 66 (2026-12-07)
 > Authoring-completion wave. The editor gained a metadata form (`EDITOR_METADATA checks=21`), a read-only undo history panel (`EDITOR_HISTORY_PANEL checks=18`), a first-run card (`EDITOR_ONBOARDING checks=22`), save-to-library (`EDITOR_LIBRARY_SAVE checks=15`), a standalone library browser (`BLUEPRINT_BROWSER checks=54`), 128×128 thumbnails (`EDITOR_THUMBNAIL checks=11`), labelled palette chips (`EDITOR_PALETTE checks=73`), a live stats readout (`EDITOR_STATS checks=27`), a widened a11y contract (`BLUEPRINT_EDITOR_A11Y checks=144 labelled=24`), and opt-in usage metrics (`EDITOR_METRICS checks=18`). The world skip-unchanged autosave (`AUTOSAVE_DIRTY checks=13`), the fifteen-smoke M0 aggregate, full CI parity, the `./run.sh` launcher, and the seven-route manual checklist ([[100 - Manual Test Checklist]]) landed alongside. Locale: editor 235 / world 794 / content 34, 0 missing. Gate on `2bffc73`: exit 0, **2,422 tests** (**2,406 unit/integration + 16 doctests**, 92 binaries). Remaining: authored textures, async autosave, wider volumes, a Save As dialog, and the recorded human playtest.
