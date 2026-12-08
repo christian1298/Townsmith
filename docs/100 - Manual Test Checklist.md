@@ -115,7 +115,7 @@ The wrapper writes three files under `playtest_sessions/<UTC>/` (or the director
 GODOT=/path/to/godot ./scripts/editor_playtest_session.sh [output-directory]
 ```
 
-This runs the editor with `--editor-playtest`, collects `editor_metrics.json` and `editor_session.md` (action counts, history depth, bug-report skeleton), and keeps the same no-coordinates/no-names privacy rule. Use it when reporting authoring friction; it does not replace the New City session for Route A.
+This runs the editor with `--editor-playtest`, collects `editor_metrics.json` and `editor_session.md` (Session/Actions/Details tables, last-saved-package block, bug-report skeleton), and keeps the same no-coordinates/no-names privacy rule. Use it when reporting authoring friction; it does not replace the New City session for Route A.
 
 **Both halves in one folder (recommended)**
 
