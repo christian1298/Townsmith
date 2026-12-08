@@ -411,7 +411,7 @@ The 1×2×1 brush with the door material now creates a real door entity instead 
 
 The blueprint editor opens a modal controls overlay with `?` (Shift+/) or `F12`; `Esc` closes it. It lists the verified 18 key rows in Move / Build / Selection / System groups, blocks editor input while open, freezes the camera without pausing the tree, and is localized EN/DE with bounded screen-reader text.
 
-`EDITOR_HELP status=ok checks=8 rows=18` is pinned by `scripts/smoke_editor_help.sh`; `EDITOR_SMOKE` and `BLUEPRINT_EDITOR_A11Y` are unchanged.
+`EDITOR_HELP status=ok checks=8 rows=19` is pinned by `scripts/smoke_editor_help.sh`; `EDITOR_SMOKE` and `BLUEPRINT_EDITOR_A11Y` are unchanged. Door placement also exposes hinge/axis selection (`Y` / `Shift+Y`, `EDITOR_DOOR_CONFIG status=ok checks=9 hinge=1 axis=1`).
 
 ## 36. Save write cap and autosave hitch (2026-12-06)
 

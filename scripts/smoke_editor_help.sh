@@ -12,7 +12,7 @@ if [[ ! -f "$ROOT/godot/bin/libtownsmith_core.so" ]]; then
 fi
 OUTPUT="$("$GODOT_BIN" --headless --path "$ROOT/godot" res://editor.tscn -- --editor-help-smoke 2>&1)"
 printf '%s\n' "$OUTPUT"
-if ! grep -qE '^EDITOR_HELP status=ok checks=[0-9]+ rows=18$' <<<"$OUTPUT"; then
+if ! grep -qE '^EDITOR_HELP status=ok checks=[0-9]+ rows=19$' <<<"$OUTPUT"; then
 	echo "Editor help smoke failed: marker mismatch" >&2
 	exit 1
 fi

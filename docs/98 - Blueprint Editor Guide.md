@@ -40,6 +40,7 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Save blueprint | `F5` |
 | Load blueprint | `F9` |
 | Door open / close | `E` when aiming at a placed door |
+| Door hinge / axis | `Y` toggles left/right hinge; `Shift+Y` cycles axis auto → x → z |
 | Room overlay | `R` |
 | Cycle structure | `H` |
 | Grid and ruler | `G` toggles; the crosshair readout shows the 0-based cell and its base height |
@@ -75,7 +76,7 @@ The mesher writes per-material vertex colours; the editor renders them through a
 `X` cycles the five modes in that order. A brush placement validates every covered cell and applies atomically; removal clears every solid cell the brush covers. Each brush or shape action is one undo batch.
 
 > [!note]
-> The door brush creates a real `DoorSpec`: two voxels tall with a hinge and swing state. Aim at it and press `E` to open or close it; blocked swing cells leave it closed with `door.blocked`. Undo/redo restores the entity with its state, and a plain voxel edit that orphans it prunes the stale entity.
+> The door brush creates a real `DoorSpec`: two voxels tall with a hinge and swing state. Aim at it and press `E` to open or close it; blocked swing cells leave it closed with `door.blocked`. Undo/redo restores the entity with its state, and a plain voxel edit that orphans it prunes the stale entity. The next door uses the hinge/axis shown in the palette line: `Y` toggles the hinge and `Shift+Y` cycles auto → x → z; auto follows the camera. `EDITOR_DOOR_CONFIG status=ok checks=9 hinge=1 axis=1` covers both fields and their placement.
 
 ## 5. Selection
 
@@ -169,7 +170,7 @@ The save bar has **Author** and **Tags** fields beside the blueprint name. Autho
 
 Press `?` (Shift+/) or `F12` to open the controls overlay; `Esc` closes it. It groups the verified Move / Build / Selection / System keys and is read-only: it does not pause the simulation or change the volume.
 
-`EDITOR_HELP status=ok checks=8 rows=18` is the headless contract (`scripts/smoke_editor_help.sh`). The overlay is localized EN/DE and every row has a bounded screen-reader name/description.
+`EDITOR_HELP status=ok checks=8 rows=19` is the headless contract (`scripts/smoke_editor_help.sh`). The overlay is localized EN/DE and every row has a bounded screen-reader name/description.
 
 ## 12. Grid and ruler
 

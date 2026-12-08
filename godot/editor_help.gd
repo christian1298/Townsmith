@@ -54,6 +54,7 @@ const GROUPS := [
 			["6-9", "base.editor.controls.row.props"],
 			["X", "base.editor.controls.row.brush"],
 			["E", "base.editor.controls.row.door"],
+			["Y / Shift+Y", "base.editor.controls.row.door_config"],
 			["Ctrl+Z / Ctrl+Y", "base.editor.controls.row.undo"],
 		],
 	},

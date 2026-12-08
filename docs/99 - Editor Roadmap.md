@@ -47,9 +47,10 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_SURFACE status=ok checks=8 shader=ok` | Procedural surface |
 | `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` | Grid and ruler |
 | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` | Labelled palette chips |
-| `EDITOR_HELP status=ok checks=8 rows=18` | In-editor help |
+| `EDITOR_HELP status=ok checks=8 rows=19` | In-editor help |
 | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` | Door place/toggle |
 | `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` | Door entity across undo/redo |
+| `EDITOR_DOOR_CONFIG status=ok checks=9 hinge=1 axis=1` | Door hinge/axis selection |
 | `EDITOR_METADATA status=ok checks=21` | Metadata form and package round-trip |
 | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` | Visible undo/redo stack |
 | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` | First-run card |
