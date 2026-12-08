@@ -674,3 +674,15 @@ CONTENT_MERGE packs=1000 definitions=6000 discover_ms=102.739 merge_ms=119.389 m
 
 > [!note] Comparison
 > There is no committed core-benchmark JSON baseline, so the rows above are a first recorded reference rather than a regression diff. The render baseline (`rtx4080_1080p_gl_compatibility.json`) was not re-run: this measurement pass used headless core binaries and no Godot frame capture.
+
+## Editor remesh (2026-12-08)
+
+`./scripts/bench_editor_remesh.sh --smoke` (one run) or `--runs 3` measures a full 160 × 96 × 160 volume mesh against a chunk-local remesh after one edited chunk in the default 5 × 3 × 5 chunk volume. The fixture is the demo two-story house plus a fixed stone block in chunk `(2, 1, 2)`. `speedup` is `full_ms_median / chunk_ms_median`; `full_quads` and `chunk_quads` pin the meshes.
+
+Local Ryzen 9 7950X, release build, 2026-12-08:
+
+```text
+{"bench":"editor_remesh","runs":3,"chunks":75,"voxels":[160,96,160],"chunk":[2,1,2],"chunk_size":32,"solid_voxels":266816,"full_ms_median":78.4776,"chunk_ms_median":0.9925,"speedup":79.07,"full_quads":305,"chunk_quads":24}
+```
+
+A single-run smoke reported `full_ms_median=76.2103`, `chunk_ms_median=0.8944`, `speedup=85.20` with the same quad counts. This is a developer-machine reference, not a CI threshold; times vary with host load, while the quad counts are deterministic.
