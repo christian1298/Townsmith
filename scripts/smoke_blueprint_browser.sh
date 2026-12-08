@@ -8,12 +8,12 @@
 # into a temp library, and checks sorted rows, the summary, selection details,
 # the empty and error states, and that two refreshes leave the library checksum
 # unchanged. The only required output is:
-#   BLUEPRINT_BROWSER status=ok checks=<N> rows=2 thumbs=1 missing=1 filter=1
+#   BLUEPRINT_BROWSER status=ok checks=<N> rows=2 thumbs=1 missing=1 filter=1 keys=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
-CONTRACT='^BLUEPRINT_BROWSER\ status=ok\ checks=[0-9]+\ rows=2\ thumbs=1\ missing=1\ filter=1$'
+CONTRACT='^BLUEPRINT_BROWSER\ status=ok\ checks=[0-9]+\ rows=2\ thumbs=1\ missing=1\ filter=1\ keys=1$'
 
 if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 	echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2

@@ -155,7 +155,7 @@ The M0 aggregate is headless (no display needed). The editor smokes build the de
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_metadata.sh` | `EDITOR_METADATA status=ok checks=21` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_history.sh` | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_library_save.sh` | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` |
-> | `GODOT=/path/to/godot ./scripts/smoke_blueprint_browser.sh` | `BLUEPRINT_BROWSER status=ok checks=80 rows=2 thumbs=1 missing=1 filter=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_blueprint_browser.sh` | `BLUEPRINT_BROWSER status=ok checks=97 rows=2 thumbs=1 missing=1 filter=1 keys=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_thumbnail.sh` | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_onboarding.sh` | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` |
 
@@ -342,7 +342,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | G-2 | Save the identical volume again with **Add to library** still ticked. | The library reports the package already exists (`inserted=false`); the file count does not grow and the existing entry is not rewritten with a new identity. |
 | G-3 | Close the editor and open the browser: `GODOT=/path/to/godot "$GODOT" --path godot res://blueprint_browser.tscn`. | The browser opens read-only. The default root is `user://blueprints/library`; the summary shows package count/bytes/checksum and the list shows name, short hash, bytes, and footprint. |
 | G-4 | Select the saved package and inspect the details. | The details pane matches the package (id, full hash, size, bounds); Refresh re-scans; Back/Esc closes; changing to a missing or relative root shows an explicit error, not an empty list. |
-| G-5 | Point the editor at an unwritable library root (`--library-root /proc/townsmith-none`), save with **Add to library**. | The editor warns about the library/thumbnail failure but the `.tsbp` file save still succeeds. This is expected, not a blocker. |
+| G-5 | With the browser open, use only the keyboard: Up/Down, Home/End, Tab between filter and list, Esc twice. | Selection wraps and jumps; Tab moves focus; the first Esc clears a non-empty filter and the second leaves the browser. Enter does not modify anything. |
+| G-6 | Point the editor at an unwritable library root (`--library-root /proc/townsmith-none`), save with **Add to library**. | The editor warns about the library/thumbnail failure but the `.tsbp` file save still succeeds. This is expected, not a blocker. |
 
 > [!note] The browser is deliberately not in the main menu yet
 > The browser also opens from the main menu **Blueprints** entry. The standalone command above remains available; both paths read the same read-only library.
