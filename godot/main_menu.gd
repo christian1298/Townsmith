@@ -69,15 +69,15 @@ extends Control
 ##   godot --headless --path godot -- --menu-smoke
 ##
 ## `--menu-smoke` prints deterministic lines and quits:
-##   MAIN_MENU status=ok buttons=6 focus=new_city checks=N checksum=<8 hex>
+##   MAIN_MENU status=ok buttons=7 focus=new_city checks=N checksum=<8 hex>
 ##   MAIN_MENU_SETTINGS status=ok volume=55 muted=true checks=N
 ##   MAIN_MENU_A11Y status=ok checks=N
-##   MAIN_MENU_RESUME status=ok present=false save_present=true resume=first buttons=6->7
+##   MAIN_MENU_RESUME status=ok present=false save_present=true resume=first buttons=7->8
 ##   MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true
 ##   MAIN_MENU_SAVE status=ok present=true corrupt=true resume=false
 ##
 ## The smoke points the campaign save at an isolated `user://menu_smoke/`
-## fixture, proves the no-save (6 buttons, pinned checksum), save-present
+## fixture, proves the no-save (7 buttons, pinned checksum), save-present
 ## (7 buttons, Resume first), and corrupt-save (Resume hidden) states, then
 ## removes every fixture.
 ##
@@ -95,7 +95,7 @@ extends Control
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
 ## marker and the file is removed again before quitting. The accessibility
 ## checks have their own counter, so the menu and settings markers (including
-## the pinned `checksum=3d4a58ba`) do not move.
+## the pinned `checksum=349ec532`) do not move.
 ##
 ## See docs/86.
 
@@ -130,6 +130,12 @@ const ITEMS := [
 		"label": "base.ui.menu.new_city",
 		"hint": "base.ui.menu.hint.new_city",
 		"scene": "res://world_placement.tscn",
+	},
+	{
+		"id": "blueprints",
+		"label": "base.ui.menu.blueprints",
+		"hint": "base.ui.menu.hint.blueprints",
+		"scene": "res://blueprint_browser.tscn",
 	},
 	{
 		"id": "blueprint_editor",
@@ -1299,6 +1305,14 @@ func _on_button_pressed(item_id: String) -> void:
 			AppState.new_city_requested = false
 			push_error("main_menu: could not open %s (error %d)" % [new_city_scene, new_city_error])
 		return
+	if item_id == "blueprints":
+		var browser_scene := _target_scene(item_id)
+		AppState.blueprint_browser_return = true
+		var browser_error := get_tree().change_scene_to_file(browser_scene)
+		if browser_error != OK:
+			AppState.blueprint_browser_return = false
+			push_error("main_menu: could not open %s (error %d)" % [browser_scene, browser_error])
+		return
 	if item_id == "settings":
 		_open_settings()
 		return
@@ -2100,15 +2114,15 @@ func _run_smoke() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 
-	checks += _smoke_check(_buttons.size() == 6, "buttons=%d" % _buttons.size(), failures)
+	checks += _smoke_check(_buttons.size() == 7, "buttons=%d" % _buttons.size(), failures)
 	checks += _smoke_check(_ids == PackedStringArray([
-		"new_city", "blueprint_editor", "terrain_preview",
+		"new_city", "blueprints", "blueprint_editor", "terrain_preview",
 		"multiplayer", "settings", "quit",
 	]), "id_order=%s" % ",".join(_ids), failures)
 
 	_apply_locale("en")
 	var expected_labels := [
-		"New City", "Blueprint Editor", "Terrain Preview",
+		"New City", "Blueprints", "Blueprint Editor", "Terrain Preview",
 		"Multiplayer", "Settings", "Quit",
 	]
 	var labels_ok := true
@@ -2120,7 +2134,7 @@ func _run_smoke() -> void:
 
 	_apply_locale("de")
 	checks += _smoke_check(
-		_buttons[0].text == "Neue Stadt" and _buttons[5].text == "Beenden",
+		_buttons[0].text == "Neue Stadt" and _buttons[6].text == "Beenden",
 		"de_labels",
 		failures
 	)
@@ -2128,6 +2142,7 @@ func _run_smoke() -> void:
 
 	checks += _smoke_check(
 		_target_scene("new_city") == "res://world_placement.tscn"
+		and _target_scene("blueprints") == "res://blueprint_browser.tscn"
 		and _target_scene("blueprint_editor") == "res://editor.tscn"
 		and _target_scene("terrain_preview") == "res://main.tscn"
 		and _target_scene("multiplayer") == "res://mp_world_client.tscn",
@@ -2154,13 +2169,13 @@ func _run_smoke() -> void:
 
 	# Vertical focus wraps in both directions.
 	_set_focus(-1)
-	var wrapped_up := _focus_index == 5
-	_set_focus(6)
+	var wrapped_up := _focus_index == 6
+	_set_focus(7)
 	var wrapped_down := _focus_index == 0
 	checks += _smoke_check(wrapped_up and wrapped_down, "focus_wrap", failures)
 	checks += _smoke_check(
-		_buttons[0].focus_neighbor_top == _buttons[5].get_path()
-		and _buttons[5].focus_neighbor_bottom == _buttons[0].get_path(),
+		_buttons[0].focus_neighbor_top == _buttons[6].get_path()
+		and _buttons[6].focus_neighbor_bottom == _buttons[0].get_path(),
 		"focus_neighbors",
 		failures
 	)
@@ -2244,7 +2259,7 @@ func _run_smoke() -> void:
 
 	# --- Screen-reader semantics (own counter; markers stay pinned) ---
 	# These checks run after the menu/settings markers are printed, so the
-	# locale switches and overlay error state cannot move `checksum=3d4a58ba`
+	# locale switches and overlay error state cannot move `checksum=349ec532`
 	# or `MAIN_MENU_SETTINGS checks=9`.
 	var a11y_checks := 0
 	var a11y_failures := PackedStringArray()
@@ -2308,7 +2323,7 @@ func _run_smoke() -> void:
 	a11y_checks += _smoke_check(_a11y_no_leak(a11y), "a11y.en.no_missing_keys", a11y_failures)
 	a11y_checks += _smoke_check(
 		str(a11y["settings"]["slider"]["name"]) == "Master volume"
-		and str((a11y["buttons"] as Array)[4]["name"]) == "Settings",
+		and str((a11y["buttons"] as Array)[5]["name"]) == "Settings",
 		"a11y.en.names",
 		a11y_failures
 	)
@@ -2391,7 +2406,7 @@ func _run_smoke() -> void:
 	])
 
 	# Resume-state proof. Own counter and fixture cleanup, run after the
-	# no-save checksum so `checksum=3d4a58ba` stays pinned.
+	# no-save checksum so `checksum=349ec532` stays pinned.
 	failures.append_array(_run_resume_state_smoke())
 	status = "ok" if failures.is_empty() else "failed"
 	for failure in failures:
@@ -2419,7 +2434,7 @@ func _run_resume_state_smoke() -> PackedStringArray:
 
 	_items = _menu_items()
 	_apply_locale("en")
-	checks += _smoke_check(_buttons.size() == 7, "resume.buttons", failures)
+	checks += _smoke_check(_buttons.size() == 8, "resume.buttons", failures)
 	checks += _smoke_check(not _ids.is_empty() and _ids[0] == "resume", "resume.first", failures)
 	checks += _smoke_check(_target_scene("resume") == RESUME_SCENE, "resume.target", failures)
 	var keyed: bool = (
@@ -2450,7 +2465,7 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	checks += _smoke_check(not _resume_available(), "corrupt.hidden", failures)
 	_items = _menu_items()
 	_apply_locale("en")
-	checks += _smoke_check(_buttons.size() == 6, "corrupt.buttons", failures)
+	checks += _smoke_check(_buttons.size() == 7, "corrupt.buttons", failures)
 	checks += _smoke_check(
 		_footer_label.text == _i18n.t("base.ui.menu.save_corrupt"),
 		"corrupt.footer",
@@ -2461,7 +2476,7 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	_remove_smoke_fixture()
 	checks += _smoke_check(not _resume_available(), "resume.cleanup", failures)
 
-	print("MAIN_MENU_RESUME status=%s present=false save_present=true resume=first buttons=6->7" % [
+	print("MAIN_MENU_RESUME status=%s present=false save_present=true resume=first buttons=7->8" % [
 		"ok" if failures.is_empty() else "fail",
 	])
 	return failures
