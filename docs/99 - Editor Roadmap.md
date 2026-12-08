@@ -18,7 +18,7 @@ tags: [editor, roadmap, phase-7]
 | Camera | 2 m/s fly speed (Shift 3×), captured-mouse look, Space/Ctrl height |
 | Materials | Timber, stone, roof, glass, door on 1–5; bed/stove/toilet/desk on 6–9 |
 | Brushes | `1×1×1`, `1×2×1 (door)`, `2×1×1`, plus line (128-cell cap) and box (32³ cap) on `X` |
-| Doors | Door brush creates a `DoorSpec`; `E` toggles open/closed with an atomic blocked check; undo/redo restores the entity |
+| Doors | Door brush creates a `DoorSpec`; `E` toggles open/closed with an atomic blocked check; `Y` flips the hinge, `Shift+Y` cycles axis auto→X→Z; undo/redo restores the entity |
 | Selection | `V` box select, `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, 32³ cap, air-only paste |
 | Mirror | `M` mirrors X, `Shift+M` mirrors Z; mirrored cells join the same undo batch |
 | Grid | `G` toggles a 160×160 m drafting sheet, 1 m cells, 8 m majors, 42 ruler labels |
@@ -30,8 +30,10 @@ tags: [editor, roadmap, phase-7]
 | Surface | Triplanar procedural grain/mortar over per-material vertex colours |
 | Metadata | Package name/author/tags form binds to save; empty author+tags keeps the old byte-identical hash |
 | Save/load | F5/F9, three slots, metadata, save-to-library |
-| Library | `Add to library` copies each save into the content-addressed library; standalone read-only browser lists name/hash/size/footprint |
+| Library | `Add to library` copies each save into the content-addressed library; **Library** popup imports any entry with newest-first rows; standalone browser lists name/hash/size/footprint and 24 px thumbnails plus a 128 px preview |
 | Thumbnails | 128×128 PNG per saved package under `user://blueprints/thumbnails/<hash>.png`; viewport capture in windowed runs, deterministic volume render headless |
+| New blueprint | **New** / `Ctrl+N` clears voxels, history, selection, name/author/tags after a confirmation; camera and bounds stay |
+| Stats warnings | The stats readout warns when a non-empty volume has no enclosed room or the structure state is invalid |
 | Save cap (world) | Server write path rejects a serialized save above **256 MiB** with `save.too_large` before touching the primary, `.bak`, or `.tmp`; reads still accept up to 512 MiB. The Godot bridge reports the same code for its **64 MiB** read/write cap. |
 | Autosave cost (world) | Evidence-only ten-save probe: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89`. The ~20 ms median is a real frame hitch; async save is a later slice, and the probe asserts no threshold. |
 
@@ -55,32 +57,33 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` | Visible undo/redo stack |
 | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` | First-run card |
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
-| `BLUEPRINT_BROWSER status=ok checks=54 rows=2` | Standalone read-only library browser |
+| `BLUEPRINT_BROWSER status=ok checks=64 rows=2 thumbs=1 missing=1` | Standalone read-only library browser with thumbnails |
+| `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
 | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (#760) |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
 | `EDITOR_STATS_WARNINGS status=ok checks=7 warnings=1 cleared=1` | No-room / structure warnings |
-| `EDITOR_METRICS status=ok checks=18 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics |
-| `EDITOR_METRICS status=ok checks=20 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics |
+| `EDITOR_METRICS status=ok checks=20 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics + last-save summary |
+| `EDITOR_PLAYTEST_SESSION status=ok dir=<path> actions=<n> duration_s=<n>` | Windowed editor playtest wrapper |
 | `EDITOR_NEW status=ok checks=10 solids=0` | Confirmed new-blueprint reset |
 | `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` | Screen-reader contract (controls, chips, grid readout, card) |
 | `BLUEPRINT_EDITOR_GAMEPAD status=ok checks=20` | Gamepad navigation |
 | `VOXEL_EDITOR_SMOKE status=ok revision=2 code=ok undone=1` | Placed-blueprint voxel panel |
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
 | `LAYOUT_SMOKE en=ok de=ok checks=24 status=ok` | Editor/UI layout in EN and DE |
-| `LOCALE_SMOKE en=ok de=ok keys=235 status=ok` | Editor and world strings present |
+| `LOCALE_SMOKE en=ok de=ok keys=267 status=ok` | Editor and world strings present |
 | `M0_SMOKE status=ok smokes=15` | Full local M0 aggregate |
 | `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Autosave cost (evidence only; not a gate) |
 
 ### CI coverage (2026-12-08)
 
-The `Godot headless smoke` job runs the eight Wave 66 authoring contracts in
+The `Godot headless smoke` job runs the nine authoring contracts in
 one bounded step (`Run editor contract smokes`, 12-minute step timeout; each
 script keeps its own Godot timeout) after the editor shell smoke:
 
 `smoke_editor_palette`, `smoke_editor_stats`, `smoke_editor_metadata`,
 `smoke_editor_history`, `smoke_editor_onboarding`,
-`smoke_editor_library_save`, `smoke_editor_thumbnail`, and
-`smoke_editor_metrics`.
+`smoke_editor_library_save`, `smoke_editor_thumbnail`,
+`smoke_editor_metrics`, and `smoke_editor_playtest_session`.
 
 `smoke_editor.sh` (base scene, room overlay, undo, gamepad, a11y) was already
 in the job, and `smoke_blueprint_browser.sh` still runs in the standalone UI
@@ -103,7 +106,8 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. A 2026-12-08 probe split the cost: serialization/prepare 0.27–0.44 ms, durable write 19–45 ms, so only the fsync/rename needs to leave the main thread. A nested in-flight save is now refused; the thread split remains open. | Partial |
 | 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
-| 8 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
+| 8 | **Thumbnail repair.** The browser shows row icons and a preview with an explicit missing state; there is no repair/regenerate pass for saves whose thumbnail failed. | Partial |
+| 9 | **Recorded human playtest.** No 30–45 minute recorded session exists yet; this is the remaining M0 gate evidence. | Blocked on a human session |
 
 ## 4. 2026-12-07 status
 
@@ -136,3 +140,7 @@ No scripting in the editor, no multiplayer co-authoring, no terrain editing, no 
 - [[79 - Voxel Edit Sync]] — placed-blueprint edit model and bridge calls.
 - [[87 - Save Schema Freeze]] — save read/write limits and the autosave probe.
 - D-026 in [[10 - Decisions]] — authoring direction.
+
+## 8. 2026-12-08 status (Wave 67)
+
+Wave 67 closed the library round-trip and evidence gaps. #768 moved the authoring contracts into one CI step; #769 added the in-editor **Library** popup and package import (`EDITOR_LIBRARY_IMPORT checks=19`); #770 put thumbnails in the standalone browser (`BLUEPRINT_BROWSER checks=64 rows=2 thumbs=1 missing=1`); #771 added the confirmed **New** reset (`EDITOR_NEW checks=10`); #772 wrapped a windowed playtest session (`EDITOR_PLAYTEST_SESSION`); #773 added the menu **Blueprints** entry (`MAIN_MENU checks=18 checksum=349ec532`); #774 refuses nested saves (`AUTOSAVE_UI checks=7`); #775 added door hinge/axis (`EDITOR_DOOR_CONFIG checks=9`, help rows 19); #776 added stats warnings (`EDITOR_STATS_WARNINGS checks=7`); and #777 records the last saved package summary (`EDITOR_METRICS checks=20`). Locale: editor 267 / world 796 / content 34, 0 missing. Gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests, 92 binaries). Still open: authored textures, the async write thread (profiled: prepare 0.27–0.44 ms, durable write 19–45 ms), wider volumes, thumbnail repair, and the recorded human playtest.

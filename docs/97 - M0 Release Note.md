@@ -122,3 +122,16 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - **Accessibility.** `BLUEPRINT_EDITOR_A11Y status=ok checks=144 labelled=24` covers the 15 core entries, nine chips, the visible-only grid readout, 160-character budgets, and the first-run card (#765).
 - **Editor metrics.** `--editor-playtest` writes `user://editor_metrics.json` with coarse counts and no coordinates or names (`EDITOR_METRICS checks=18`) (#766).
 - **CI parity.** `smoke_m0.sh` and the CI job now run all fifteen M0 smokes, including autosave UI/dirty and both slot smokes (#754/#757).
+
+### Wave 67 authoring and evidence wave (2026-12-08)
+
+- **Library round-trip.** The editor save bar gained a **Library** popup that lists library packages newest-first (up to eight rows) and imports one into the volume (`EDITOR_LIBRARY_IMPORT checks=19 rows=2 loaded=1`, #769). The standalone browser now shows 24 px row thumbnails and a 128 px preview with an explicit missing state (`BLUEPRINT_BROWSER checks=64 rows=2 thumbs=1 missing=1`, #770).
+- **New blueprint.** **New** / `Ctrl+N` confirms, then clears voxels, history, selection, name/author/tags and remeshes while keeping the camera and bounds (`EDITOR_NEW checks=10 solids=0`, #771).
+- **Menu.** The main menu has a **Blueprints** entry that opens the browser and returns to the menu from it (`MAIN_MENU status=ok buttons=7 checks=18 checksum=349ec532`, #773).
+- **Door configuration.** `Y` flips the hinge and `Shift+Y` cycles axis auto→X→Z; the placement call already accepted both (`EDITOR_DOOR_CONFIG checks=9 hinge=1 axis=1`, #775). Help grew to 19 rows.
+- **Stats warnings.** The readout warns when a non-empty volume has no enclosed room or the structure state is invalid (`EDITOR_STATS_WARNINGS checks=7 warnings=1 cleared=1`, #776).
+- **Save guard.** A nested save while one is in flight is refused without changing state (`AUTOSAVE_UI checks=7 retry=ok`, #774).
+- **Editor evidence.** `--editor-playtest` now records the last saved package's solid count and rooms (`EDITOR_METRICS checks=20`), and `scripts/editor_playtest_session.sh` wraps a windowed session into a directory with `editor_metrics.json`, `godot.log`, and `editor_session.md` (#772).
+- **CI.** Every Wave 66/67 authoring contract runs in the `Godot headless smoke` job, including the playtest wrapper smoke; the remaining local-only contracts are listed in [[99 - Editor Roadmap]].
+- **Deferred.** Async autosave is profiled but not split: prepare is 0.27–0.44 ms, the durable write 19–45 ms, so the fsync/rename still runs on the main thread. A missing-thumbnail repair pass beyond the explicit missing state is also open.
+- **Verification.** Full gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. Locale: editor 267 / world 796 / content 34, 0 missing. M0 aggregate: fifteen smokes.

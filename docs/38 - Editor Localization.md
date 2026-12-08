@@ -48,7 +48,7 @@ GODOT=/path/to/godot ./scripts/smoke_locale.sh
 
 Checks:
 
-- EN/DE key parity (currently **264 runtime keys** each; see the `LOCALE_SMOKE` line below).
+- EN/DE key parity (currently **267 runtime keys** each; see the `LOCALE_SMOKE` line below).
 >>>>>>> f425a7d (feat(editor): configure door hinge and axis)
 - placeholder parity for every key.
 - required room/material/prop/status keys.
@@ -62,7 +62,7 @@ Checks:
 Output:
 
 ```text
-LOCALE_SMOKE en=ok de=ok keys=264 status=ok
+LOCALE_SMOKE en=ok de=ok keys=267 status=ok
 >>>>>>> f425a7d (feat(editor): configure door hinge and axis)
 LAYOUT_SMOKE en=ok de=ok checks=16 status=ok
 ```
