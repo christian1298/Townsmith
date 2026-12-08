@@ -221,6 +221,7 @@ chunks=3/75  mesh=0.8 ms
 - **footprint** is the ground area covered by at least one solid voxel (distinct X/Z columns × 0.01 m²), so a wall and a floor tile of equal plan area agree.
 - **cost** is the priced material total; **chunks** allocated out of capacity; **mesh** the last chunk/volume mesh time.
 - The readout refreshes after edits, undo/redo, load, and room detection. It is read-only, never allocates history, and its screen-reader description is bounded to 160 characters.
+- A warning line appears for a non-empty volume with no enclosed room, or a structure over its limits; it clears when the condition does. `EDITOR_STATS_WARNINGS status=ok checks=7 warnings=1 cleared=1` covers both directions and EN/DE.
 
 `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` covers initial values, a placement changing solids and footprint, undo restoring the prior numbers, redo reapplying, the total quad count after a remesh, a load refresh, EN/DE labels, and a11y bounds. `scripts/smoke_editor_stats.sh` runs it headless.
 

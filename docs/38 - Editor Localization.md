@@ -48,7 +48,7 @@ GODOT=/path/to/godot ./scripts/smoke_locale.sh
 
 Checks:
 
-- EN/DE key parity (currently **255 runtime keys** each; see the `LOCALE_SMOKE` line below).
+- EN/DE key parity (currently **258 runtime keys** each; see the `LOCALE_SMOKE` line below).
 - placeholder parity for every key.
 - required room/material/prop/status keys.
 - missing-key marker behavior.
@@ -61,7 +61,7 @@ Checks:
 Output:
 
 ```text
-LOCALE_SMOKE en=ok de=ok keys=255 status=ok
+LOCALE_SMOKE en=ok de=ok keys=258 status=ok
 LAYOUT_SMOKE en=ok de=ok checks=16 status=ok
 ```
 
