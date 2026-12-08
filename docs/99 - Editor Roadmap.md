@@ -95,7 +95,7 @@ The authoring loop is complete enough to build and share a package. The remainin
 | 1 | **Textures.** Surfaces use procedural grain/mortar, not an authored texture atlas. A real atlas needs mesher UVs, a palette, and a material pass. | Open |
 | 2 | **Stats readout.** The live solid/quad/room/footprint/cost panel shipped in #763 (`EDITOR_STATS checks=27`). | Shipped |
 | 3 | **A11y coverage.** The contract shipped at 144 checks / 24 labelled surfaces in #765, including chips and the visible-only grid readout. | Shipped |
-| 4 | **Library in the editor.** Save-to-library and a standalone browser exist; there is no embedded browser or import-from-library flow inside the editor. | Partial |
+| 4 | **Library in the editor.** Save-to-library, the Library popup, and package import shipped in #769 (`EDITOR_LIBRARY_IMPORT checks=19`); the standalone browser remains for larger catalogs. | Shipped |
 | 5 | **Playtest evidence.** The editor writes coarse usage counts with `--editor-playtest` (`EDITOR_METRICS checks=18`); the world probe remains separate. | Shipped |
 | 6 | **Async save.** Autosave is synchronous at ~20 ms median; dirty-world skipping removes unchanged writes but not the hitch on real changes. | Open |
 | 7 | **Width.** The editor volume is 160×96×160 cells; larger blueprints need a different storage strategy. | Open |
@@ -113,8 +113,8 @@ Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADAT
 | 2 | Editor a11y pass for grid/palette/stats/history | S | Accessibility | Palette, history | Shipped (#765): `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` |
 | 3 | Playtest probe: editor tool/material/history usage | S | Evidence | Q-101 probe | Shipped (#766): `EDITOR_METRICS checks=18`, opt-in `--editor-playtest` |
 | 4 | Async world save to remove the ~20 ms hitch | M | Performance | Dirty signature | Open |
-| 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Open |
-| 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Open |
+| 5 | Import a package from the library into the editor | M | Authoring | Library save/browser | Shipped (#769): `EDITOR_LIBRARY_IMPORT checks=19` |
+| 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Shipped (#769): bounded Library popup |
 | 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
 | 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Open |
 | 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Partial (#760 writes thumbnails; no gallery yet) |
