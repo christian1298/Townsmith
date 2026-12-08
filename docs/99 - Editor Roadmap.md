@@ -42,6 +42,7 @@ tags: [editor, roadmap, phase-7]
 | Marker | Covers |
 |---|---|
 | `EDITOR_SMOKE solid=257 quads=14 surfaces=1 status=ok` | Base editor scene and mesh |
+| `bench_editor_remesh --runs 3` | Full vs chunk-local remesh: ~78.5 ms vs ~0.99 ms median, ~79x speedup (developer machine) |
 | `BLUEPRINT_SMOKE solid=257 props=1 hash=blake3:5c73f3532f7e6608ee61308baf86d66244b9172002e1eb5628a158ca3ac9d098 status=ok` | Blueprint roundtrip |
 | `EDITOR_SELECTION status=ok checks=13 copy=1 cut=1 paste=1` | Selection copy/cut/paste |
 | `EDITOR_SHAPES status=ok checks=16 line=1 box=1 mirror=1` | Line, box, mirror |
