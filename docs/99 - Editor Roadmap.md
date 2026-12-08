@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-08
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -66,6 +66,25 @@ tags: [editor, roadmap, phase-7]
 | `LOCALE_SMOKE en=ok de=ok keys=235 status=ok` | Editor and world strings present |
 | `M0_SMOKE status=ok smokes=15` | Full local M0 aggregate |
 | `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Autosave cost (evidence only; not a gate) |
+
+### CI coverage (2026-12-08)
+
+The `Godot headless smoke` job runs the eight Wave 66 authoring contracts in
+one bounded step (`Run editor contract smokes`, 12-minute step timeout; each
+script keeps its own Godot timeout) after the editor shell smoke:
+
+`smoke_editor_palette`, `smoke_editor_stats`, `smoke_editor_metadata`,
+`smoke_editor_history`, `smoke_editor_onboarding`,
+`smoke_editor_library_save`, `smoke_editor_thumbnail`, and
+`smoke_editor_metrics`.
+
+`smoke_editor.sh` (base scene, room overlay, undo, gamepad, a11y) was already
+in the job, and `smoke_blueprint_browser.sh` still runs in the standalone UI
+loop. These editor contracts remain local-only, outside every CI job:
+`smoke_editor_doors`, `smoke_editor_shapes`, `smoke_editor_grid`,
+`smoke_editor_selection`, `smoke_editor_help`, `smoke_editor_surface`, and
+`smoke_editor_chunk_mesh`. Add them to the same loop when a change needs them
+gated; do not invent a marker to claim coverage.
 
 ## 3. Honest gaps
 
