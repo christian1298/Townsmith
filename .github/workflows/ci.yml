@@ -193,8 +193,8 @@ jobs:
       - name: Run editor contract smokes
         shell: bash
         # Wave 66 authoring contracts (docs/99 §2). The extension and project
-        # import were already done by smoke_godot.sh above, so these are eight
-        # short headless runs: ~60 s cold including the first build, ~20 s warm.
+        # import were already done by smoke_godot.sh above, so these are nine
+        # short headless runs: ~70 s cold including the first build, ~30 s warm.
         # Each script owns its own Godot timeout; this step timeout only guards
         # against a wedged process. Doors, shapes, grid, selection, help,
         # surface, and chunk_mesh stay local-only; blueprint_browser already
@@ -210,7 +210,8 @@ jobs:
             smoke_editor_onboarding \
             smoke_editor_library_save \
             smoke_editor_thumbnail \
-            smoke_editor_metrics; do
+            smoke_editor_metrics \
+            smoke_editor_playtest_session; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

@@ -260,3 +260,9 @@ The save bar now has a **Library** button next to Save/Load. It opens a read-onl
 **New** in the save bar (also `Ctrl+N`) asks for confirmation, then clears the volume and all undo/redo state, restores the default name, empties author/tags, and rebuilds the mesh. The camera and 160×96×160 volume bounds stay put. The reset is destructive and has no undo path, which is why it always goes through the confirmation dialog.
 
 `EDITOR_NEW status=ok checks=10 solids=0` covers the clear, empty history, default name, empty metadata, zero-quad remesh, unchanged bounds, EN/DE dialog strings, and the button a11y bound. `scripts/smoke_editor_new.sh` runs it headless.
+
+## 24. Editor playtest sessions (2026-12-08)
+
+`scripts/editor_playtest_session.sh [output-directory]` launches the editor with `--editor-playtest`, tees the run to `godot.log`, moves `editor_metrics.json` into the session directory, and writes `editor_session.md`: build commit, start/end, wall and editor durations, action counts, detail tags, history depth, and a bug-report skeleton. The default directory is `editor_playtest_sessions/<UTC>/` (gitignored). `--smoke` runs headless for about two seconds with an isolated `XDG_DATA_HOME`, which is how CI checks the wrapper without opening a window.
+
+`EDITOR_PLAYTEST_SESSION status=ok dir=<path> actions=<n> duration_s=<n>` and `EDITOR_PLAYTEST_SESSION_SMOKE status=ok` are the markers; `scripts/smoke_editor_playtest_session.sh` runs the headless check. The wrapper stores the same privacy-safe counters as §21: no coordinates, names, or free text.
