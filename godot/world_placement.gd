@@ -461,6 +461,11 @@ var _save_failed := false
 ## key during a save, pause save over autosave, exit save over a manual save)
 ## returns false instead of starting a second write.
 var _save_in_flight := false
+## Prepared token and target while a background durable write is running.
+var _async_save_token := 0
+var _async_save_target := ""
+var _async_save_show_modal := false
+var _async_save_result: Dictionary = {}
 var _save_indicator_remaining := 0.0
 var _autosave_enabled := false
 var starter_index := -1
@@ -580,6 +585,9 @@ func _ready() -> void:
 	if user_args.has("--autosave-dirty-smoke"):
 		_run_autosave_dirty_smoke()
 		return
+	if user_args.has("--async-save-smoke"):
+		call_deferred("_run_async_save_smoke")
+		return
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
 		return
@@ -637,6 +645,7 @@ func _process(delta: float) -> void:
 		return
 	_tick_campaign_toast(delta)
 	_tick_campaign_intro(delta)
+	_tick_async_save()
 	_tick_save_indicator(delta)
 	_refresh_free_play_hint()
 	if settlement_screen_visible:
@@ -647,7 +656,7 @@ func _process(delta: float) -> void:
 			_autosave_accum = 0.0
 			if core.world_placement_count() > 0:
 				if _autosave_should_write():
-					_save_world(false)
+					_save_world_async(false)
 				else:
 					_autosave_skips += 1
 	if dashboard_visible:
@@ -1020,6 +1029,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_autosave_hitch_smoke")
 	elif args.has("--autosave-dirty-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_autosave_dirty_smoke")
+	elif args.has("--async-save-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_async_save_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -6569,6 +6580,9 @@ func _pause_save_to_slot(slot: int) -> int:
 	return 0
 
 func _save_world(show_success_modal := true) -> bool:
+	# A manual save waits for a running autosave write instead of refusing.
+	if _async_save_token != 0:
+		_join_async_save()
 	if _save_in_flight:
 		return false
 	_save_in_flight = true
@@ -6603,6 +6617,101 @@ func _save_world(show_success_modal := true) -> bool:
 	_update_hud()
 	_save_in_flight = false
 	return ok
+
+
+## Start the durable write on a bridge worker. Serialization stays on the main
+## thread; the ~20 ms fsync/rename no longer blocks a frame.
+func _save_world_async(show_success_modal := false) -> bool:
+	if _save_in_flight or _async_save_token != 0:
+		return false
+	_save_in_flight = true
+	_set_save_state("saving")
+	var result: Dictionary = core.world_save_prepare(save_path)
+	if not bool(result.get("ok", false)):
+		_finish_save_failure(result)
+		return false
+	var token := int(result.get("token", 0))
+	if token == 0 or int(core.world_save_start(token)) != 0:
+		core.world_save_discard(token)
+		_finish_save_failure({"error_code": "save.busy", "error": "save write busy"})
+		return false
+	_async_save_token = token
+	_async_save_target = save_path
+	_async_save_show_modal = show_success_modal
+	_async_save_result = result
+	return true
+
+
+## Poll the worker each frame; commit the success/failure state exactly once.
+func _tick_async_save() -> void:
+	if _async_save_token == 0:
+		return
+	var poll: Dictionary = core.world_save_poll(_async_save_token)
+	var state := str(poll.get("state", "pending"))
+	if state == "pending":
+		return
+	var token := _async_save_token
+	_async_save_token = 0
+	if state == "done":
+		_finish_save_success(_async_save_show_modal)
+	else:
+		_finish_save_failure(poll)
+	core.world_save_discard(token)
+
+
+## Block the call briefly until a pending worker finishes. Used only by manual
+## saves and exit, where the user is already waiting for a durable result.
+func _join_async_save() -> void:
+	var waited := 0
+	while _async_save_token != 0 and waited < 500:
+		_tick_async_save()
+		if _async_save_token == 0:
+			break
+		OS.delay_msec(2)
+		waited += 1
+	if _async_save_token != 0:
+		var token := _async_save_token
+		_async_save_token = 0
+		core.world_save_discard(token)
+		_finish_save_failure({"error_code": "save.timeout", "error": "save write timed out"})
+
+
+func _finish_save_success(show_success_modal: bool) -> void:
+	_save_failed = false
+	_last_save_unix = int(Time.get_unix_time_from_system())
+	_last_save_signature = str(core.world_state_signature())
+	_set_save_state("saved")
+	_touch_slot_meta()
+	if show_success_modal:
+		_set_modal(i18n.t("base.ui.modal.saved", {
+			"placements": core.world_placement_count(),
+			"edits": core.terrain_delta_count(),
+			"sites": int(_async_save_result.get("construction_sites", 0)),
+			"roads": core.road_count(),
+			"lots": core.lot_count(),
+			"settlements": core.settlement_count(),
+			"path": _async_save_target,
+		}), false)
+	_update_hud()
+	_save_in_flight = false
+
+
+func _finish_save_failure(result: Dictionary) -> void:
+	_save_failed = true
+	_set_save_state("failed")
+	_set_modal(
+		i18n.t("base.ui.modal.save_failed", {
+			"error": str(result.get("error_code", result.get("error", ""))),
+		}) + " " + i18n.t("base.ui.save.retry"),
+		true
+	)
+	_update_hud()
+	_save_in_flight = false
+
+
+func _exit_tree() -> void:
+	if _async_save_token != 0:
+		_join_async_save()
 
 
 ## True when the periodic autosave should write: never skip a failed target,
@@ -6776,6 +6885,138 @@ func _run_autosave_hitch_smoke() -> void:
 	var median := (times[4] + times[5]) / 2.0
 	print("AUTOSAVE_HITCH status=ok runs=%d median_ms=%.2f max_ms=%.2f" % [times.size(), median, times[times.size() - 1]])
 	get_tree().quit(0)
+
+
+## Deterministic async-write contract: prepare writes nothing, the worker
+## produces a byte-identical save, a second start is refused while busy, a
+## failed target leaves no primary file, and a later save still works.
+func _run_async_save_smoke() -> void:
+	await get_tree().process_frame
+	# Freeze construction/cohort ticks so the sync comparison sees the same
+	# state the prepared snapshot captured.
+	get_tree().paused = true
+	i18n.set_locale("en")
+	var checks := 0
+	var failure := ""
+	var synced := 0
+	var busy := 0
+	var cleaned := 0
+	if not _ensure_blueprint():
+		failure = "blueprint"
+	var placed: Dictionary = core.world_place_blueprint(
+		SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	checks += 1
+	if failure == "" and not bool(placed.get("ok", false)):
+		failure = "place"
+
+	var async_path := save_path
+	var sync_path := async_path.get_basename() + "_sync.json"
+	for path in [async_path, sync_path]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
+
+	var prepare_started := Time.get_ticks_usec()
+	var prepared: Dictionary = core.world_save_prepare(async_path)
+	var prepare_ms := float(Time.get_ticks_usec() - prepare_started) / 1000.0
+	checks += 1
+	if failure == "" and not bool(prepared.get("ok", false)):
+		failure = "prepare"
+	checks += 1
+	if failure == "" and (
+			not bool(prepared.get("deferred", false))
+			or int(prepared.get("token", 0)) <= 0):
+		failure = "token"
+	checks += 1
+	if failure == "" and FileAccess.file_exists(async_path):
+		failure = "prepared_wrote"
+
+	var token := int(prepared.get("token", 0))
+	var started: int = int(core.world_save_start(token))
+	checks += 1
+	if failure == "" and started != 0:
+		failure = "start"
+	var second: Dictionary = core.world_save_prepare(async_path.get_basename() + "_busy.json")
+	var second_token := int(second.get("token", 0))
+	checks += 1
+	if failure == "" and int(core.world_save_start(second_token)) != 1:
+		failure = "busy"
+	elif failure == "":
+		busy = 1
+		core.world_save_discard(second_token)
+
+	var polls := 0
+	while polls < 600:
+		var poll: Dictionary = core.world_save_poll(token)
+		var state := str(poll.get("state", "pending"))
+		if state != "pending":
+			checks += 1
+			if failure == "" and state != "done":
+				failure = "poll"
+			break
+		polls += 1
+		await get_tree().process_frame
+	if polls >= 600:
+		failure = "timeout"
+	core.world_save_discard(token)
+	checks += 1
+	if failure == "" and not FileAccess.file_exists(async_path):
+		failure = "missing_file"
+
+	var sync_result: Dictionary = core.world_save(sync_path)
+	checks += 1
+	if failure == "" and not bool(sync_result.get("ok", false)):
+		failure = "sync"
+	if failure == "":
+		synced = 1 if FileAccess.get_file_as_string(async_path) 			== FileAccess.get_file_as_string(sync_path) else 0
+	checks += 1
+	if failure == "" and not synced:
+		failure = "bytes"
+
+	var bad_path := save_path.get_basename() + "_bad_async.json"
+	DirAccess.make_dir_recursive_absolute(bad_path)
+	var bad_prepared: Dictionary = core.world_save_prepare(bad_path)
+	var bad_token := int(bad_prepared.get("token", 0))
+	if bad_token > 0:
+		core.world_save_start(bad_token)
+		var bad_polls := 0
+		while bad_polls < 600:
+			var bad_poll: Dictionary = core.world_save_poll(bad_token)
+			var bad_state := str(bad_poll.get("state", "pending"))
+			if bad_state != "pending":
+				checks += 1
+				if failure == "" and bad_state != "failed":
+					failure = "bad_state"
+				break
+			bad_polls += 1
+			await get_tree().process_frame
+		core.world_save_discard(bad_token)
+	checks += 1
+	if failure == "" and (FileAccess.file_exists(bad_path)
+			or FileAccess.file_exists(bad_path + ".tmp")):
+		failure = "bad_partial"
+	elif failure == "":
+		cleaned = 1
+	DirAccess.remove_absolute(bad_path)
+	if FileAccess.file_exists(bad_path + ".tmp"):
+		DirAccess.remove_absolute(bad_path + ".tmp")
+
+	# A normal save after the worker finishes must still work.
+	var after: Dictionary = core.world_save(sync_path)
+	checks += 1
+	if failure == "" and not bool(after.get("ok", false)):
+		failure = "after"
+
+	get_tree().paused = false
+	if failure == "":
+		print("AUTOSAVE_ASYNC status=ok checks=%d synced=%d busy=%d cleaned=%d prepare_ms=%.2f" % [
+			checks, synced, busy, cleaned, prepare_ms])
+		get_tree().quit(0)
+	else:
+		get_tree().paused = false
+		printerr("AUTOSAVE_ASYNC_FAIL %s" % failure)
+		print("AUTOSAVE_ASYNC status=error checks=%d synced=%d busy=%d cleaned=%d prepare_ms=%.2f" % [
+			checks, synced, busy, cleaned, prepare_ms])
+		get_tree().quit(1)
 
 
 func _run_autosave_ui_smoke() -> void:
