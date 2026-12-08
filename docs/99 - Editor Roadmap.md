@@ -117,7 +117,7 @@ Wave 66 closed the authoring loop. #752 added the metadata form (`EDITOR_METADAT
 | 6 | Embed the library browser in the editor | M | Authoring | Standalone browser | Shipped (#769): bounded Library popup |
 | 7 | Authored texture atlas pass | L | Visual | Mesher UVs, palette | Open |
 | 8 | Wider volume / larger-blueprint storage strategy | L | Scale | Volume format | Open |
-| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Partial (#760 writes thumbnails; no gallery yet) |
+| 9 | Thumbnail gallery and repair pass | S | Authoring | Thumbnails | Partial (#770: browser gallery; no repair pass) |
 | 10 | Recorded 30–45 minute human playtest | S | Evidence | Build, checklist | Blocked on a human session |
 
 ## 6. Non-goals for editor v1

@@ -12,14 +12,24 @@ extends Control
 ## Run:
 ##   godot --path godot res://blueprint_browser.tscn
 ##   godot --path godot res://blueprint_browser.tscn -- --root /abs/library
+##   godot --path godot res://blueprint_browser.tscn -- --thumbnails /abs/thumbnails
 ##   godot --headless --path godot res://blueprint_browser.tscn -- --library-browser-smoke
 ##
+## Thumbnails follow the editor rule from `docs/98 - Blueprint Editor Guide.md`
+## §18: `<thumbnails>/<hash-without-blake3>.png`. The thumbnail root defaults to
+## the sibling `thumbnails/` directory of the library root, so `--root` controls
+## both the list and the gallery (the default root and the default thumbnail
+## root are both under `user://blueprints/`). `--thumbnails <absolute path>`
+## points at a non-sibling store, for example the canonical
+## `user://blueprints/thumbnails` when `--root` is an external library.
+##
 ## Headless smoke: saves two small deterministic `.tsbp` packages through the
-## editor bridge, inserts both into a temp library, and needs sorted rows with
-## non-empty names/hashes, the summary count/checksum, selection-driven details,
-## the empty-root state, the missing-root error, a relative-root rejection, and
-## two refreshes that leave the library checksum unchanged. Final marker:
-##   BLUEPRINT_BROWSER status=ok checks=<N> rows=2
+## editor bridge, inserts both into a temp library, writes one fixture PNG, and
+## needs sorted rows with non-empty names/hashes, the summary count/checksum,
+## selection-driven details, one preview and one explicit no-preview state, the
+## empty-root state, the missing-root error, a relative-root rejection, and two
+## refreshes that leave the library checksum unchanged. Final marker:
+##   BLUEPRINT_BROWSER status=ok checks=<N> rows=2 thumbs=1 missing=1
 ##
 ## EN and DE strings live in the local `STRINGS` table, matching the standalone
 ## scene pattern; the smoke asserts key parity, non-empty values, and a German
@@ -33,6 +43,9 @@ const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const DEFAULT_ROOT := "user://blueprints/library"
 const SMOKE_DIR_NAME := "blueprint_browser_smoke"
 const SHORT_HASH_CHARS := 12
+const THUMBNAIL_DIR_NAME := "thumbnails"
+const THUMBNAIL_SIZE := 128
+const ROW_THUMBNAIL_SIZE := 24
 
 ## Screen-reader descriptions are bounded so a long package name or bridge code
 ## cannot flood an assistive-technology announcement.
@@ -76,6 +89,8 @@ const STRINGS := {
 		"details_bytes": "Size: {bytes} B",
 		"details_footprint": "Footprint: {x} × {z} m",
 		"details_bounds": "Bounds: {x} × {y} × {z} m",
+		"preview_none": "No preview available.",
+		"preview_loaded": "Thumbnail loaded.",
 		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
 		"message_loaded": "Loaded {count} blueprints.",
 		"message_empty": "The library is empty.",
@@ -90,6 +105,10 @@ const STRINGS := {
 		"a11y_refresh_desc": "Re-reads the library. Read-only; nothing is inserted, deleted, or saved.",
 		"a11y_list_name": "Blueprint entries",
 		"a11y_list_desc": "Sorted by content hash. Select a package to inspect it.",
+		"a11y_preview_name": "Blueprint preview",
+		"a11y_preview_desc": "Thumbnail of the selected package, or a no-preview state when the image is missing or unreadable.",
+		"a11y_preview_state_name": "Preview state",
+		"a11y_preview_state_desc": "Whether the selected package has a readable thumbnail image.",
 		"a11y_back_name": "Back",
 		"a11y_back_desc": "Closes the browser. Same as pressing Escape.",
 		"a11y_summary_name": "Library summary",
@@ -126,6 +145,8 @@ const STRINGS := {
 		"details_bytes": "Größe: {bytes} B",
 		"details_footprint": "Grundfläche: {x} × {z} m",
 		"details_bounds": "Ausdehnung: {x} × {y} × {z} m",
+		"preview_none": "Keine Vorschau verfügbar.",
+		"preview_loaded": "Miniatur geladen.",
 		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
 		"message_loaded": "{count} Blaupausen geladen.",
 		"message_empty": "Die Bibliothek ist leer.",
@@ -140,6 +161,10 @@ const STRINGS := {
 		"a11y_refresh_desc": "Liest die Bibliothek neu. Schreibgeschützt; nichts wird eingefügt, gelöscht oder gespeichert.",
 		"a11y_list_name": "Blaupausen-Einträge",
 		"a11y_list_desc": "Nach Inhalts-Hash sortiert. Paket auswählen, um es anzusehen.",
+		"a11y_preview_name": "Blaupausen-Vorschau",
+		"a11y_preview_desc": "Miniatur des ausgewählten Pakets oder ein Kein-Vorschau-Zustand, wenn das Bild fehlt oder unlesbar ist.",
+		"a11y_preview_state_name": "Vorschauzustand",
+		"a11y_preview_state_desc": "Ob das ausgewählte Paket eine lesbare Miniatur hat.",
 		"a11y_back_name": "Zurück",
 		"a11y_back_desc": "Schließt den Browser. Entspricht der Escape-Taste.",
 		"a11y_summary_name": "Bibliotheksübersicht",
@@ -161,6 +186,10 @@ var _locale := "en"
 var _locale_override := ""
 var _root_text := DEFAULT_ROOT
 var _root_resolved := ""
+var _thumbnails_text := ""
+var _thumbnail_root := ""
+var _thumbnail_cache: Dictionary = {}
+var _thumbnail_decodes := 0
 
 var _ok := false
 var _error := ""
@@ -186,6 +215,8 @@ var _list: ItemList
 var _list_state_label: Label
 var _details_heading: Label
 var _details_label: Label
+var _preview_rect: TextureRect
+var _preview_state_label: Label
 var _message_label: Label
 
 
@@ -219,6 +250,9 @@ func _parse_args() -> void:
 		elif arg == "--root" and index + 1 < args.size():
 			index += 1
 			_root_text = args[index]
+		elif arg == "--thumbnails" and index + 1 < args.size():
+			index += 1
+			_thumbnails_text = args[index]
 		elif arg == "--locale" and index + 1 < args.size():
 			index += 1
 			_locale_override = args[index]
@@ -233,6 +267,9 @@ func _parse_args() -> void:
 func _refresh() -> void:
 	var resolved := _resolve_root(_root_edit.text)
 	_root_resolved = str(resolved.get("root", ""))
+	_thumbnail_root = _resolve_thumbnail_root(_thumbnails_text, _root_resolved)
+	_thumbnail_cache.clear()
+	_thumbnail_decodes = 0
 	if not bool(resolved.get("ok", false)):
 		_apply_error(str(resolved.get("error", "root_invalid")))
 		_set_message(_t("message_error", {"code": _error}), true)
@@ -280,6 +317,8 @@ func _apply_error(code: String) -> void:
 	_checksum = ""
 	_entries = []
 	_selected_hash = ""
+	_thumbnail_cache.clear()
+	_thumbnail_decodes = 0
 	if _list != null:
 		_list.clear()
 	_update_details()
@@ -303,6 +342,53 @@ func _resolve_root(text: String) -> Dictionary:
 	if trimmed.is_absolute_path():
 		return {"ok": true, "root": trimmed, "error": ""}
 	return {"ok": false, "root": trimmed, "error": "root_not_absolute"}
+
+
+## Thumbnail root rule: a sibling `thumbnails/` directory of the library root,
+## which matches `user://blueprints/library` -> `user://blueprints/thumbnails`.
+## An explicit `--thumbnails` path wins so an external library can still read
+## the canonical store. A relative override silently disables previews: this
+## scene is read-only and never turns a bad preview root into an error.
+func _resolve_thumbnail_root(text: String, library_root: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.is_empty():
+		if library_root.strip_edges().is_empty():
+			return ""
+		return library_root.get_base_dir().path_join(THUMBNAIL_DIR_NAME)
+	if trimmed.begins_with("user://") or trimmed.begins_with("res://"):
+		return ProjectSettings.globalize_path(trimmed)
+	if trimmed.is_absolute_path():
+		return trimmed
+	return ""
+
+
+## Resolve one package's preview file, or an empty path when it cannot exist.
+func _thumbnail_path(hash: String) -> String:
+	if _thumbnail_root.is_empty():
+		return ""
+	var base := hash.trim_prefix(MpPlacementUi.BLUEPRINT_HASH_PREFIX)
+	if base.is_empty():
+		return ""
+	return _thumbnail_root.path_join(base + ".png")
+
+
+## Load a package thumbnail at most once per refresh. A missing or corrupt PNG
+## caches an explicit no-preview result; it never raises or opens a dialog.
+func _thumbnail_for(hash: String) -> Dictionary:
+	if hash.is_empty():
+		return {"ok": false, "texture": null}
+	if _thumbnail_cache.has(hash):
+		return _thumbnail_cache[hash]
+	_thumbnail_decodes += 1
+	var result := {"ok": false, "texture": null}
+	var path := _thumbnail_path(hash)
+	if not path.is_empty() and FileAccess.file_exists(path):
+		var image := Image.new()
+		var error := image.load(path)
+		if error == OK and not image.is_empty():
+			result = {"ok": true, "texture": ImageTexture.create_from_image(image)}
+	_thumbnail_cache[hash] = result
+	return result
 
 
 # --- Browser state ---------------------------------------------------------
@@ -368,10 +454,16 @@ func _rebuild_list() -> void:
 	if _list == null:
 		return
 	_list.clear()
+	_list.fixed_icon_size = Vector2i(ROW_THUMBNAIL_SIZE, ROW_THUMBNAIL_SIZE)
+	_list.icon_mode = ItemList.ICON_MODE_LEFT
 	for entry in _entries:
 		var hash := str(entry.get("hash", ""))
 		_list.add_item(_row_text(entry))
-		_list.set_item_metadata(_list.item_count - 1, hash)
+		var index := _list.item_count - 1
+		_list.set_item_metadata(index, hash)
+		var thumb := _thumbnail_for(hash)
+		if bool(thumb.get("ok", false)):
+			_list.set_item_icon(index, thumb["texture"])
 	if _find_entry(_selected_hash).is_empty():
 		_selected_hash = str(_entries[0].get("hash", "")) if not _entries.is_empty() else ""
 	for index in range(_list.item_count):
@@ -397,7 +489,9 @@ func _update_details() -> void:
 	var entry := _find_entry(_selected_hash)
 	if entry.is_empty():
 		_details_label.text = _t("details_none")
+		_apply_preview("")
 		return
+	_apply_preview(_selected_hash)
 	var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
 	var bounds: Array = entry.get("bounds_m", [0.0, 0.0, 0.0])
 	var parts := PackedStringArray([
@@ -418,6 +512,23 @@ func _update_details() -> void:
 		}),
 	])
 	_details_label.text = "\n".join(parts)
+
+
+## Show the 128px preview for the selected hash, or an explicit no-preview
+## state. The texture comes from the per-refresh cache, so selecting a row
+## never re-decodes an image the list already looked up.
+func _apply_preview(hash: String) -> void:
+	if _preview_rect == null:
+		return
+	var preview := _thumbnail_for(hash)
+	if bool(preview.get("ok", false)):
+		_preview_rect.texture = preview["texture"]
+		_preview_state_label.text = _t("preview_loaded")
+		_preview_state_label.add_theme_color_override("font_color", TEXT_COLOR)
+	else:
+		_preview_rect.texture = null
+		_preview_state_label.text = _t("preview_none")
+		_preview_state_label.add_theme_color_override("font_color", MUTED_COLOR)
 
 
 func _update_summary() -> void:
@@ -539,6 +650,14 @@ func _refresh_accessibility() -> void:
 		return
 	_set_a11y_text(_title_label, _t("a11y_title_name"), _t("a11y_title_desc"))
 	_set_a11y_text(_subtitle_label, _t("a11y_subtitle_name"), _t("a11y_subtitle_desc"))
+	if _preview_rect != null:
+		_preview_rect.accessibility_name = _t("a11y_preview_name")
+		_preview_rect.accessibility_description = _bounded(_t("a11y_preview_desc"))
+	if _preview_state_label != null:
+		_preview_state_label.accessibility_name = _t("a11y_preview_state_name")
+		_preview_state_label.accessibility_description = _bounded(
+			_t("a11y_preview_state_desc")
+		)
 	if _root_edit != null:
 		_root_edit.accessibility_name = _t("a11y_root_name")
 		_root_edit.accessibility_description = _bounded(_t("a11y_root_desc"))
@@ -714,6 +833,27 @@ func _build_details_panel() -> Control:
 	_details_heading.add_theme_font_size_override("font_size", 18)
 	box.add_child(_details_heading)
 
+	_preview_rect = TextureRect.new()
+	_preview_rect.custom_minimum_size = Vector2(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
+	_preview_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_preview_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_preview_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_preview_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_rect.accessibility_name = _t("a11y_preview_name")
+	_preview_rect.accessibility_description = _bounded(_t("a11y_preview_desc"))
+	box.add_child(_preview_rect)
+
+	_preview_state_label = Label.new()
+	_preview_state_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_preview_state_label.add_theme_font_size_override("font_size", 12)
+	_preview_state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_preview_state_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_state_label.accessibility_name = _t("a11y_preview_state_name")
+	_preview_state_label.accessibility_description = _bounded(
+		_t("a11y_preview_state_desc")
+	)
+	box.add_child(_preview_state_label)
+
 	_details_label = Label.new()
 	_details_label.add_theme_color_override("font_color", TEXT_COLOR)
 	_details_label.add_theme_font_size_override("font_size", 14)
@@ -744,6 +884,8 @@ func _on_root_submitted(_text: String) -> void:
 
 func _run_smoke() -> void:
 	var state := {"status": "ok", "checks": 0}
+	var thumbs := 0
+	var missing := 0
 	var base := OS.get_user_data_dir().path_join(SMOKE_DIR_NAME)
 	_remove_tree(base)
 	DirAccess.make_dir_recursive_absolute(base)
@@ -810,6 +952,43 @@ func _run_smoke() -> void:
 		var second: Dictionary = rows[1]
 		_expect(state, str(first["hash"]) < str(second["hash"]), "sorted")
 		_expect(state, str(snap["selected"]) == str(first["hash"]), "auto_selected")
+
+		# One fixture thumbnail for the auto-selected package; the other stays
+		# missing so both preview states are exercised.
+		var selected_hash := str(first["hash"])
+		var thumb_dir := base.path_join(THUMBNAIL_DIR_NAME)
+		DirAccess.make_dir_recursive_absolute(thumb_dir)
+		var image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+		image.fill(Color(0.8, 0.35, 0.2))
+		var thumb_path := thumb_dir.path_join(
+			selected_hash.trim_prefix(MpPlacementUi.BLUEPRINT_HASH_PREFIX) + ".png"
+		)
+		_expect(state, image.save_png(thumb_path) == OK, "thumb_write")
+		_refresh()
+		snap = browser_snapshot()
+		_expect(state, _preview_rect.texture != null, "preview_texture")
+		_expect(
+			state,
+			_preview_state_label.text == _t("preview_loaded"),
+			"preview_text"
+		)
+		_expect(state, _thumbnail_decodes == 2, "preview_cache")
+		var icons := 0
+		for index in range(_list.item_count):
+			if _list.get_item_icon(index) != null:
+				icons += 1
+		_expect(state, icons == 1, "row_icon")
+		thumbs = 1
+		_select_hash(str(second["hash"]))
+		_expect(state, _preview_rect.texture == null, "missing_texture")
+		_expect(
+			state,
+			_preview_state_label.text == _t("preview_none"),
+			"missing_text"
+		)
+		missing = 1
+		_select_hash(str(first["hash"]))
+
 		var first_details := _details_label.text
 		_select_hash(str(second["hash"]))
 		snap = browser_snapshot()
@@ -921,12 +1100,14 @@ func _run_smoke() -> void:
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d" % [checks, output_rows])
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d" % [
+			checks, output_rows, thumbs, missing
+		])
 		get_tree().quit(0)
 		return
 	print(
-		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d"
-		% [status, checks, output_rows]
+		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d"
+		% [status, checks, output_rows, thumbs, missing]
 	)
 	push_error("Blueprint browser smoke failed: " + status)
 	get_tree().quit(1)
