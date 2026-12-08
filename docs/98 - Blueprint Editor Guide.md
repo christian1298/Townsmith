@@ -49,6 +49,7 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Copy / cut / paste selection | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
 | Clear selection | `Esc` (before mouse release) |
 | Locale | `L` (EN/DE) |
+| Back to main menu | **Menu** button or `Ctrl+M` (confirmation) |
 | Close dialog / release mouse | `Esc` |
 
 Gamepad: the palette takes `D-pad`/left stick, `A` selects, `B` cancels, and `X` cycles brushes once the pad focus is on the palette. Movement, look, and placing still need mouse and keyboard in this slice.
