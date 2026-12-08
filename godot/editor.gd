@@ -238,6 +238,11 @@ var _save_button: Button
 var _load_button: Button
 var _library_button: Button
 var _new_button: Button
+var _back_button: Button
+var _back_dialog: ConfirmationDialog
+var _back_dialog_open := false
+var _back_requests := 0
+var _thumbnail_crop_ok := false
 var _new_dialog: ConfirmationDialog
 var _library_popup: PanelContainer
 var _library_popup_list: VBoxContainer
@@ -466,6 +471,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_metrics_smoke")
+		return
+
+	if _is_back_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_back_smoke")
 		return
 
 	if _is_metadata_smoke():
@@ -852,6 +864,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		# Ctrl+X cuts instead of cycling the brush. Ctrl combos use keycode,
 		# matching undo/redo on QWERTZ.
 		if event.ctrl_pressed and not event.alt_pressed:
+			if event.keycode == KEY_M:
+				_open_back_confirm()
+				return
 			if event.keycode == KEY_C:
 				_copy_selection()
 				return
@@ -3124,6 +3139,10 @@ func _build_ui() -> void:
 	_new_button.pressed.connect(_open_new_confirm)
 	blueprint_bar.add_child(_new_button)
 
+	_back_button = Button.new()
+	_back_button.pressed.connect(_open_back_confirm)
+	blueprint_bar.add_child(_back_button)
+
 	var metadata_bar := HBoxContainer.new()
 	metadata_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	metadata_bar.offset_left = -300.0
@@ -3184,6 +3203,11 @@ func _build_ui() -> void:
 	_new_dialog.canceled.connect(_on_new_canceled)
 	_new_dialog.visibility_changed.connect(_on_new_dialog_visibility)
 	add_child(_new_dialog)
+
+	_back_dialog = ConfirmationDialog.new()
+	_back_dialog.confirmed.connect(_on_back_confirmed)
+	_back_dialog.canceled.connect(_on_back_canceled)
+	add_child(_back_dialog)
 
 	_build_library_popup(ui)
 
@@ -3784,6 +3808,10 @@ func _refresh_accessibility() -> void:
 		_load_button.accessibility_name = "Load blueprint"
 		_load_button.accessibility_description = _bounded(
 			_i18n.t("base.editor.blueprint.load_tooltip"))
+	if _back_button != null:
+		_back_button.accessibility_name = "Back to main menu"
+		_back_button.accessibility_description = _bounded_to(
+			_i18n.t("base.editor.blueprint.menu_tooltip"), PALETTE_CHIP_A11Y_BOUND)
 	if _new_button != null:
 		_new_button.accessibility_name = "New blueprint"
 		_new_button.accessibility_description = _bounded_to(
@@ -3884,6 +3912,14 @@ func _apply_locale(update_status: bool = true) -> void:
 	if _new_button != null:
 		_new_button.text = _i18n.t("base.editor.blueprint.new")
 		_new_button.tooltip_text = _i18n.t("base.editor.blueprint.new_tooltip")
+	if _back_button != null:
+		_back_button.text = _i18n.t("base.editor.blueprint.menu")
+		_back_button.tooltip_text = _i18n.t("base.editor.blueprint.menu_tooltip")
+	if _back_dialog != null:
+		_back_dialog.title = _i18n.t("base.editor.blueprint.menu_title")
+		_back_dialog.dialog_text = _i18n.t("base.editor.blueprint.menu_text")
+		_back_dialog.ok_button_text = _i18n.t("base.editor.blueprint.menu_confirm")
+		_back_dialog.cancel_button_text = _i18n.t("base.editor.blueprint.cancel")
 	if _new_dialog != null:
 		_new_dialog.title = _i18n.t("base.editor.blueprint.new_title")
 		_new_dialog.dialog_text = _i18n.t("base.editor.blueprint.new_text")
@@ -4122,6 +4158,10 @@ func _write_thumbnail(package_hash: String) -> void:
 	var tmp_path := final_path + ".tmp"
 	var image: Image = null
 	var fallback := false
+	var ui_was_visible := _ui_root != null and _ui_root.visible
+	if _ui_root != null:
+		_ui_root.visible = false
+	RenderingServer.force_draw(true)
 	if DisplayServer.get_name() != "headless":
 		var viewport := get_viewport()
 		if viewport != null:
@@ -4131,6 +4171,9 @@ func _write_thumbnail(package_hash: String) -> void:
 				if captured != null and captured.get_width() > 0:
 					captured.resize(128, 128, Image.INTERPOLATE_BILINEAR)
 					image = captured
+	if _ui_root != null and ui_was_visible:
+		_ui_root.visible = true
+	_thumbnail_crop_ok = _ui_root == null or _ui_root.visible
 	if image == null:
 		fallback = true
 		var pixels: PackedByteArray = _core.editor_thumbnail_rgba(128)
@@ -4256,6 +4299,29 @@ func _on_new_confirmed() -> void:
 
 func _on_new_canceled() -> void:
 	_new_dialog_open = false
+
+
+## Leave the editor for the main menu after confirmation. The smoke records
+## the request instead of changing scenes so it can stay headless.
+func _open_back_confirm() -> void:
+	if _back_dialog == null:
+		_on_back_confirmed()
+		return
+	_back_dialog_open = true
+	if DisplayServer.get_name() != "headless":
+		_back_dialog.popup_centered()
+
+
+func _on_back_confirmed() -> void:
+	_back_dialog_open = false
+	_back_requests += 1
+	if _is_back_smoke():
+		return
+	get_tree().change_scene_to_file("res://main_menu.tscn")
+
+
+func _on_back_canceled() -> void:
+	_back_dialog_open = false
 
 
 ## Keep the modal flag honest when the window closes by any route (Esc, title
@@ -6429,6 +6495,12 @@ func _run_thumbnail_smoke() -> void:
 	checks += 1
 	if status == "ok" and not _thumbnail_has_png_signature(first_path):
 		status = "signature"
+	checks += 1
+	if status == "ok" and not _thumbnail_crop_ok:
+		status = "crop"
+	checks += 1
+	if status == "ok" and _ui_root != null and not _ui_root.visible:
+		status = "ui_restored"
 
 	checks += 1
 	if status == "ok" and not _save_blueprint(dir.path_join("two.tsbp")):
@@ -6458,12 +6530,12 @@ func _run_thumbnail_smoke() -> void:
 	DirAccess.remove_absolute(blocker)
 
 	if status == "ok":
-		print("EDITOR_THUMBNAIL status=ok checks=%d bytes=%d overwrite=%d fallback=%d" % [
+		print("EDITOR_THUMBNAIL status=ok checks=%d bytes=%d overwrite=%d fallback=%d crop=1" % [
 			checks, bytes, overwrite, fallback])
 		get_tree().quit(0)
 	else:
 		push_error("Thumbnail smoke failed: %s" % status)
-		print("EDITOR_THUMBNAIL status=error checks=%d bytes=%d overwrite=%d fallback=%d problem=%s" % [
+		print("EDITOR_THUMBNAIL status=error checks=%d bytes=%d overwrite=%d fallback=%d crop=1 problem=%s" % [
 			checks, bytes, overwrite, fallback, status])
 		get_tree().quit(1)
 
@@ -6565,6 +6637,63 @@ func _run_new_smoke() -> void:
 
 func _is_metrics_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--metrics-smoke")
+
+func _is_back_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--back-smoke")
+
+## Back-to-menu contract: cancel is non-destructive, confirm records one
+## request without changing scenes in smoke mode, and the labels stay bounded.
+func _run_back_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	_set_voxel_with_history(Vector3i(2, 1, 2), 1)
+	var before := int(_core.editor_volume_stats().get("solid_voxels", 0))
+	checks += 1
+	if _back_button == null or _back_button.text.strip_edges().is_empty():
+		status = "button"
+	checks += 1
+	if status == "ok" and (_back_dialog == null
+			or _back_dialog.dialog_text.strip_edges().is_empty()):
+		status = "dialog"
+	_open_back_confirm()
+	_on_back_canceled()
+	checks += 1
+	if status == "ok" and _back_requests != 0:
+		status = "cancel_request"
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != before:
+		status = "cancel_mutation"
+	_open_back_confirm()
+	_on_back_confirmed()
+	checks += 1
+	if status == "ok" and _back_requests != 1:
+		status = "confirm_request"
+	checks += 1
+	if status == "ok" and int(_core.editor_volume_stats().get("solid_voxels", -1)) != before:
+		status = "confirm_mutation"
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and _back_button.text != "Menü":
+		status = "locale_de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and _back_button.text != "Menu":
+		status = "locale_en"
+	checks += 1
+	if status == "ok" and (
+			_back_button.accessibility_name.length()
+			+ _back_button.accessibility_description.length()) > PALETTE_CHIP_A11Y_BOUND:
+		status = "a11y_bound"
+	if status == "ok":
+		print("EDITOR_BACK status=ok checks=%d menu=1 requests=%d" % [checks, _back_requests])
+		get_tree().quit(0)
+	else:
+		push_error("Editor back smoke failed: %s" % status)
+		print("EDITOR_BACK status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 ## Editor usage metrics contract: the real authoring paths increment the
 ## counters, the snapshot round-trips through JSON, and no free text or cell

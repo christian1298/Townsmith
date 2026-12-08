@@ -60,7 +60,8 @@ tags: [editor, roadmap, phase-7]
 | `BLUEPRINT_BROWSER status=ok checks=97 rows=2 thumbs=1 missing=1 filter=1 keys=1` | Read-only library browser: filter, previews, keyboard |
 | `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
 | `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` | Gamepad Library popup and New confirmation |
-| `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` | Thumbnail capture (#760) |
+| `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` | HUD-free thumbnail capture |
+| `EDITOR_BACK status=ok checks=9 menu=1 requests=1` | Confirmed return to the main menu |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
 | `EDITOR_STATS_WARNINGS status=ok checks=7 warnings=1 cleared=1` | No-room / structure warnings |
 | `EDITOR_METRICS status=ok checks=20 place=2 remove=1 undo=1 redo=1 save=1 load=1` | Opt-in editor usage metrics + last-save summary |
