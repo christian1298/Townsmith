@@ -15,6 +15,10 @@ name = "city_layout"
 path = "src/bin/city_layout.rs"
 
 [[bin]]
+name = "editor_remesh"
+path = "src/bin/editor_remesh.rs"
+
+[[bin]]
 name = "rooms"
 path = "src/bin/rooms.rs"
 
