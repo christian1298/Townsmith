@@ -65,3 +65,15 @@ cargo run -q -p townsmith-content -- list content/mods
   campaign numbers.
 - Mods add content; they do not edit these files. Scripting and override rules
   stay in [[06 - Modding and Resource Packs]].
+
+## Example mod
+
+`examples/mod/tutorial_town/` is a data-only clean-install example. It is kept
+outside `content/mods` so it never changes the shipped pack order. Validate it
+with:
+
+```bash
+./scripts/check_example_mod.sh
+```
+
+Expect `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`.

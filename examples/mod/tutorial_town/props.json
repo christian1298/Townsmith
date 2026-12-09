@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "props": [
+    {
+      "id": "tutorial:kiln",
+      "name_key": "content.prop.kiln",
+      "footprint_m": [1.2, 1.2],
+      "height_m": 1.8,
+      "cost": 240.0,
+      "allowed_rooms": ["tutorial:kiln_room"],
+      "tags": ["kiln", "heat"],
+      "draft": false
+    }
+  ]
+}

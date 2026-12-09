@@ -76,6 +76,8 @@ jobs:
           set -euo pipefail
           python3 scripts/check_content_schema.py
           python3 scripts/check_content_schema.py --self-test
+      - name: Validate the example mod on a clean root
+        run: ./scripts/check_example_mod.sh
       - name: Content loader benchmark smoke
         run: |
           set -euo pipefail

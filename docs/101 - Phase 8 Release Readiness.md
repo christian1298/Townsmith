@@ -89,7 +89,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
 | Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
-| Example mod on a clean install | **Missing** | — | Packaged example + install instructions |
+| Example mod on a clean install | **Ready** | `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`; `examples/mod/` | A released build + store install path |
 | WASM mod sandbox | **Missing** | — | Sandbox runtime |
 | 2-player and 4-player co-op | **Partial** | Loopback, reconnect, interest-view and vote smokes | 24-hour dedicated run with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
@@ -114,7 +114,7 @@ The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
 - [ ] Release candidate passes performance targets on minimum and recommended hardware — **requires the 1M render gate and a minimum-spec capture**.
 - [ ] No known save-corruption or crash-on-load bugs — **goldens, corruption corpus and a clean 24-hour run must all be green**.
 - [ ] A new player completes the tutorial without external help — **requires the recorded human playtest**.
-- [ ] The mod example works on a clean install — **not started**.
+- [x] The mod example works on a clean install — **validated headlessly; store install path still manual**.
 - [ ] A 4-player dedicated server runs 24 hours without intervention — **not started**.
 
 ## 4. Next order

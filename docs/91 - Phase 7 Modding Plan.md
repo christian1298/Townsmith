@@ -190,3 +190,12 @@ D-045 is **Accepted (2026-12-04)**. It defines one opt-in live pack per server w
 5. D-036 compatibility and D-037 migration fixtures stay Proposed; D-044 sandbox stays Proposed.
 
 The live base layer is deliberately empty because built-in content is not expressed as documents; the runtime checksum covers the live pack only.
+
+## Example mod (2026-12-09)
+
+`examples/mod/tutorial_town/` ships one material, one room, and one prop with a
+manifest, kept outside `content/mods` so the shipped pack order is unchanged.
+`./scripts/check_example_mod.sh` copies the root to a temp directory, runs
+`townsmith-content check`/`validate`, and asserts namespaced IDs and prop/room
+references; it prints `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town` and
+runs in the CI content job.
