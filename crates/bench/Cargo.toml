@@ -70,3 +70,7 @@ path = "src/bin/content_merge.rs"
 [[bin]]
 name = "runtime_content"
 path = "src/bin/runtime_content.rs"
+
+[[bin]]
+name = "soak"
+path = "src/bin/soak.rs"
