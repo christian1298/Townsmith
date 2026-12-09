@@ -286,3 +286,9 @@ With a gamepad the confirmation window takes focus on its confirm button when it
 The Library popup has a **Repair** button. It scans the local library, skips packages whose `<hash>.png` already has a valid PNG signature, and regenerates the rest from the saved package through the deterministic bridge render. It writes through `.tmp` + rename and never opens the package into the editor, so the volume, selection, stats, and undo/redo history stay untouched. A package whose preview cannot be rendered counts as failed and the scan continues.
 
 `EDITOR_THUMBNAIL_REPAIR status=ok checks=14 repaired=2 skipped=0` covers the regenerated files, a second run that repairs nothing and leaves bytes unchanged, no volume/history mutation, and EN/DE button text. `scripts/smoke_editor_thumb_repair.sh` runs it headless with an isolated library root.
+
+## 22a. Library deletion (2026-12-09)
+
+The Library popup has a **Delete** button next to Repair, Refresh, and Close. It deletes the package under the highlighted row after a confirmation; Cancel leaves both the package and the volume untouched. Deletion removes only the resolved `.tsbp` file, so shard directories and unrelated files survive, and a repeated delete reports `removed=false` instead of failing. The popup count refreshes immediately.
+
+`EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1` covers the confirmation cancel/accept paths, shard survival, repeat deletion, unchanged volume/history, EN/DE button text, and a11y bounds (`scripts/smoke_editor_library_delete.sh`).

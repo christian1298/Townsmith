@@ -2030,6 +2030,27 @@ impl TownsmithCore {
         }
     }
 
+    /// Remove one stored package from a local blueprint library.
+    ///
+    /// `root_path` must be an absolute existing directory without `..`.
+    /// `hash` must be canonical `blake3:<64 lowercase hex>`. Returns `ok`,
+    /// `removed`, `count`, `total_bytes`, and `checksum`. A valid hash that is
+    /// not stored returns `ok = true` and `removed = false`, as does a target
+    /// that disappears before the unlink. The shard directory and unrelated
+    /// files are untouched. This is local storage only: no world, placement,
+    /// or blueprint checksum changes.
+    #[func]
+    fn blueprint_library_remove(&self, root_path: GString, hash: GString) -> VarDictionary {
+        match blueprint_library_remove_from_args(&root_path.to_string(), &hash.to_string()) {
+            Ok((removed, summary)) => {
+                let mut result = blueprint_library_summary_dictionary(&summary);
+                result.set("removed", removed);
+                result
+            }
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
     /// Resolve a content hash in a local blueprint library.
     ///
     /// `root_path` must be an absolute existing directory without `..`.
@@ -11028,6 +11049,20 @@ fn blueprint_library_resolve_from_args(
         .map_err(|error| blueprint_library_error_pair(&error))
 }
 
+fn blueprint_library_remove_from_args(
+    raw_root: &str,
+    hash: &str,
+) -> Result<(bool, LibrarySummary), (&'static str, String)> {
+    let library = blueprint_library_open(raw_root)?;
+    let removed = library
+        .remove(hash)
+        .map_err(|error| blueprint_library_error_pair(&error))?;
+    let summary = library
+        .summary()
+        .map_err(|error| blueprint_library_error_pair(&error))?;
+    Ok((removed, summary))
+}
+
 pub(crate) fn blueprint_library_summary_dictionary(summary: &LibrarySummary) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -19396,6 +19431,58 @@ mod tests {
         assert_eq!(first.hash, second.hash);
         assert_eq!(first.path, second.path);
         assert_eq!(summary.count, 1);
+    }
+
+    #[test]
+    fn blueprint_library_remove_reports_removed_and_updated_summary() {
+        let dir = TempBlueprintLibrary::new("remove");
+        let root = dir.create_root();
+        let first = dir.package("first.tsbp");
+        let second = dir.package("second.tsbp");
+        let first_hash = write_bridge_package(&first, "local:bridge_first");
+        let second_hash = write_bridge_package(&second, "local:bridge_second");
+        blueprint_library_insert_from_args(&dir.root_str(), &first.to_string_lossy())
+            .expect("first insert");
+        blueprint_library_insert_from_args(&dir.root_str(), &second.to_string_lossy())
+            .expect("second insert");
+
+        let (removed, summary) =
+            blueprint_library_remove_from_args(&dir.root_str(), &first_hash).expect("remove first");
+        assert!(removed);
+        assert_eq!(summary.count, 1);
+        assert!(
+            blueprint_library_resolve_from_args(&dir.root_str(), &first_hash)
+                .expect("resolve")
+                .is_none()
+        );
+        assert!(
+            blueprint_library_resolve_from_args(&dir.root_str(), &second_hash)
+                .expect("resolve")
+                .is_some()
+        );
+        // The shard directory survives the removal of its only package.
+        assert!(root.join(&first_hash[7..9]).is_dir());
+
+        let (removed, summary) =
+            blueprint_library_remove_from_args(&dir.root_str(), &first_hash).expect("remove again");
+        assert!(!removed);
+        assert_eq!(summary.count, 1);
+
+        let (code, _) = blueprint_library_remove_from_args(&dir.root_str(), "not-a-hash")
+            .expect_err("invalid hash");
+        assert_eq!(code, "invalid_blueprint_library_hash");
+    }
+
+    #[test]
+    fn blueprint_library_remove_rejects_a_relative_root() {
+        let dir = TempBlueprintLibrary::new("remove-relative");
+        dir.create_root();
+        let (code, _) = blueprint_library_remove_from_args(
+            "relative-library",
+            "blake3:9f5bcd407d25c5b5204315c873faa1321dfb5dd969c9a22d2322f7502f95a070",
+        )
+        .expect_err("relative root");
+        assert_eq!(code, "invalid_blueprint_library_root");
     }
 
     #[test]

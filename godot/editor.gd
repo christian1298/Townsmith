@@ -252,6 +252,12 @@ var _library_popup_open := false
 ## Highlighted row while the Library popup owns gamepad input. Clamped to the
 ## visible row count on every refresh; the smoke reads it for determinism.
 var _library_selection := 0
+## Package selected for deletion from the Library popup. Empty until a row is
+## focused; the confirmation dialog carries it through accept/cancel.
+var _library_selected_hash := ""
+var _library_delete_dialog: ConfirmationDialog
+var _library_delete_open := false
+var _library_delete_pending := ""
 ## Whether the New confirmation window is waiting for accept/cancel. Kept apart
 ## from `visible` so the headless smoke does not depend on window focus.
 var _new_dialog_open := false
@@ -505,6 +511,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_import_smoke")
+		return
+
+	if _is_library_delete_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_library_delete_smoke")
 		return
 
 	if _is_thumbnail_repair_smoke():
@@ -3207,6 +3220,11 @@ func _build_ui() -> void:
 	_load_dialog.canceled.connect(_restore_mouse_after_dialog)
 	add_child(_load_dialog)
 
+	_library_delete_dialog = ConfirmationDialog.new()
+	_library_delete_dialog.confirmed.connect(_on_library_delete_confirmed)
+	_library_delete_dialog.canceled.connect(_on_library_delete_canceled)
+	add_child(_library_delete_dialog)
+
 	_new_dialog = ConfirmationDialog.new()
 	_new_dialog.confirmed.connect(_on_new_confirmed)
 	_new_dialog.canceled.connect(_on_new_canceled)
@@ -3256,6 +3274,10 @@ func _build_library_popup(parent: Control) -> void:
 	repair.name = "LibraryRepair"
 	repair.pressed.connect(_repair_library_thumbnails)
 	actions.add_child(repair)
+	var delete := Button.new()
+	delete.name = "LibraryDelete"
+	delete.pressed.connect(_open_library_delete_confirm)
+	actions.add_child(delete)
 	var refresh := Button.new()
 	refresh.name = "LibraryRefresh"
 	refresh.pressed.connect(_refresh_library_popup)
@@ -3267,6 +3289,7 @@ func _build_library_popup(parent: Control) -> void:
 	_library_popup.set_meta("refresh", refresh)
 	_library_popup.set_meta("close", close)
 	_library_popup.set_meta("repair", repair)
+	_library_popup.set_meta("delete", delete)
 	_library_popup.set_meta("title", title)
 
 func _toggle_library_popup() -> void:
@@ -3310,6 +3333,13 @@ func _refresh_library_popup() -> void:
 	refresh.text = _i18n.t("base.editor.library.refresh")
 	var repair := _library_popup.get_meta("repair") as Button
 	repair.text = _i18n.t("base.editor.library.repair")
+	var delete := _library_popup.get_meta("delete") as Button
+	delete.text = _i18n.t("base.editor.library.delete")
+	delete.tooltip_text = _i18n.t("base.editor.library.delete_tooltip")
+	delete.accessibility_name = delete.text
+	delete.accessibility_description = _bounded_to(
+		delete.tooltip_text, PALETTE_CHIP_A11Y_BOUND)
+	delete.disabled = _library_selected_hash.is_empty()
 	var close := _library_popup.get_meta("close") as Button
 	close.text = _i18n.t("base.editor.library.close")
 	if not bool(catalog.get("ok", false)):
@@ -3350,8 +3380,77 @@ func _refresh_library_popup() -> void:
 			button.text, PALETTE_CHIP_A11Y_BOUND)
 		button.pressed.connect(_on_library_row_pressed.bind(str(row["hash"])))
 		button.set_meta("hash", str(row["hash"]))
+		button.focus_entered.connect(_select_library_row.bind(str(row["hash"])))
+		button.mouse_entered.connect(_select_library_row.bind(str(row["hash"])))
 		_library_popup_list.add_child(button)
+	if not _library_selected_hash.is_empty():
+		var visible_hashes: Array = []
+		for index in _library_popup_list.get_child_count():
+			visible_hashes.append(str(_library_popup_list.get_child(index).get_meta("hash", "")))
+		if not visible_hashes.has(_library_selected_hash):
+			_library_selected_hash = ""
 	_highlight_library_row()
+
+func _select_library_row(hash: String) -> void:
+	_library_selected_hash = hash
+
+
+## Opens the confirmation for the currently selected row; the button is
+## disabled when no row is selected.
+func _open_library_delete_confirm() -> void:
+	if _library_popup_list == null or _library_popup_list.get_child_count() == 0:
+		return
+	var selected := _library_selected_hash
+	if selected.is_empty():
+		var row: Button = _library_popup_list.get_child(
+			clampi(_library_selection, 0, _library_popup_list.get_child_count() - 1))
+		selected = str(row.get_meta("hash", ""))
+	if selected.is_empty():
+		return
+	_library_delete_pending = selected
+	_library_delete_open = true
+	if _library_delete_dialog != null:
+		_library_delete_dialog.title = _i18n.t("base.editor.library.delete_title")
+		_library_delete_dialog.ok_button_text = _i18n.t("base.editor.library.delete_confirm")
+		_library_delete_dialog.cancel_button_text = _i18n.t("base.editor.library.cancel")
+		_library_delete_dialog.dialog_text = _i18n.t(
+			"base.editor.library.delete_body", [_short_hash(selected)])
+		if DisplayServer.get_name() != "headless":
+			_library_delete_dialog.popup_centered()
+
+
+func _on_library_delete_confirmed() -> void:
+	_library_delete_open = false
+	var pending := _library_delete_pending
+	_library_delete_pending = ""
+	if not pending.is_empty():
+		_delete_library_hash(pending)
+
+
+func _on_library_delete_canceled() -> void:
+	_library_delete_open = false
+	_library_delete_pending = ""
+
+
+## Delete one package, then refresh the popup. Missing packages report
+## `removed=false`; the volume and history are never touched.
+func _delete_library_hash(hash: String) -> bool:
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var result: Dictionary = _core.blueprint_library_remove(root, hash)
+	if not bool(result.get("ok", false)):
+		_library_popup_status.text = _i18n.t("base.editor.library.delete_failed", [
+			_short_hash(hash), str(result.get("error", ""))])
+		return false
+	_library_selected_hash = ""
+	_library_popup_status.text = _i18n.t(
+		"base.editor.library.deleted" if bool(result.get("removed", false))
+		else "base.editor.library.delete_missing",
+		[_short_hash(hash), int(result.get("count", 0))])
+	_refresh_library_popup()
+	return true
+
 
 func _on_library_row_pressed(hash: String) -> void:
 	var root := _library_root
@@ -7069,6 +7168,124 @@ func _is_library_save_smoke() -> bool:
 
 func _is_library_import_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--library-import-smoke")
+
+func _is_library_delete_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--library-delete-smoke")
+
+## Library-delete contract: confirmation cancel keeps both packages, confirm
+## removes one and refreshes the popup, a repeat delete reports `removed=false`,
+## and the volume/history never change.
+func _run_library_delete_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_enabled = true
+
+	var source := ProjectSettings.globalize_path("user://library_delete_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+	_core.editor_fill_box(0, 0, 0, 5, 1, 5, 1)
+	_blueprint_name.text = "Delete One"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("one.tsbp")):
+		status = "save_one"
+	_core.editor_set_voxel(7, 1, 7, 2)
+	_blueprint_name.text = "Delete Two"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("two.tsbp")):
+		status = "save_two"
+
+	_open_library_popup()
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 2:
+		status = "seeded_rows"
+	var solid_before := int(_core.editor_volume_stats().get("solid_voxels", 0))
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	checks += 1
+	if status == "ok" and (_library_popup.get_meta("delete") as Button).text.is_empty():
+		status = "delete_text"
+	var first_row: Button = _library_popup_list.get_child(0)
+	var first_hash := str(first_row.get_meta("hash", "")) if first_row != null else ""
+	checks += 1
+	if status == "ok" and first_hash.is_empty():
+		status = "row_hash"
+
+	_select_library_row(first_hash)
+	_open_library_delete_confirm()
+	checks += 1
+	if status == "ok" and not _library_delete_open:
+		status = "confirm_state"
+	_on_library_delete_canceled()
+	checks += 1
+	if status == "ok" and _library_delete_open:
+		status = "cancel_open"
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 2:
+		status = "cancel_count"
+
+	_open_library_delete_confirm()
+	checks += 1
+	if status == "ok" and _library_delete_pending != first_hash:
+		status = "pending"
+	_on_library_delete_confirmed()
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 1:
+		status = "deleted_count"
+	checks += 1
+	if status == "ok":
+		var resolved: Dictionary = _core.blueprint_library_resolve(root, first_hash)
+		if bool(resolved.get("ok", false)) and bool(resolved.get("exists", false)):
+			status = "file_still_there"
+	checks += 1
+	if status == "ok" and not _library_popup_status.text.contains("1"):
+		status = "status_text"
+
+	checks += 1
+	if status == "ok" and not _delete_library_hash(first_hash):
+		status = "repeat_ok"
+	checks += 1
+	if status == "ok" and not _library_popup_status.text.contains("1"):
+		status = "repeat_text"
+
+	checks += 1
+	var solid_after := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	if status == "ok" and (solid_after != solid_before
+			or _history.size() != history_before or _redo.size() != redo_before):
+		status = "mutation"
+
+	var delete_button := _library_popup.get_meta("delete") as Button
+	var en_delete_text := delete_button.text if delete_button != null else ""
+	checks += 1
+	if status == "ok" and (delete_button == null
+			or delete_button.accessibility_name.is_empty()
+			or delete_button.accessibility_description.is_empty()
+			or delete_button.accessibility_name.length()
+				+ delete_button.accessibility_description.length()
+				> PALETTE_CHIP_A11Y_BOUND):
+		status = "a11y"
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and (delete_button.text.is_empty()
+			or delete_button.text == en_delete_text):
+		status = "locale_de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	_close_library_popup()
+
+	if status == "ok":
+		print("EDITOR_LIBRARY_DELETE status=ok checks=%d deleted=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Library delete smoke failed: %s" % status)
+		print("EDITOR_LIBRARY_DELETE status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 ## Library-import contract: enumerate the local library, load a package through
 ## the normal `_load_blueprint` path, report missing hashes, and keep the
