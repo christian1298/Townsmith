@@ -93,7 +93,11 @@ const STRINGS := {
 		"sort_recent": "Recent",
 		"sort_size": "Size",
 		"details_heading": "Details",
-		"keys_hint": "↑/↓ select · Home/End · Tab filter/list · Enter read-only · Esc back",
+		"copy_hash": "Copy hash",
+		"keys_hint": (
+			"↑/↓ select · Home/End · Tab filter/list · Y or Ctrl+C copy hash · "
+			+ "Enter read-only · Esc back"
+		),
 		"current_row": "Row {index} of {count}: {name}",
 		"current_none": "No visible rows.",
 		"summary": "{count} blueprints · {bytes} B · checksum {checksum}",
@@ -118,6 +122,8 @@ const STRINGS := {
 		"message_empty": "The library is empty.",
 		"message_error": "Could not read the library: {code}",
 		"message_readonly": "Read-only browser: Enter does not load a package.",
+		"message_copied": "Hash copied.",
+		"message_copy_none": "Select a package first.",
 		"a11y_title_name": "Blueprint library",
 		"a11y_title_desc": "Read-only list of packages stored in a local blueprint library.",
 		"a11y_subtitle_name": "About this browser",
@@ -147,7 +153,9 @@ const STRINGS := {
 		"a11y_current_name": "Current blueprint row",
 		"a11y_current_desc": "Position and name of the selected visible row.",
 		"a11y_keys_name": "Keyboard shortcuts",
-		"a11y_keys_desc": "Arrow keys select rows, Home and End jump, Tab switches the filter and list, Escape goes back.",
+		"a11y_keys_desc": "Arrow keys select rows, Home and End jump, Tab switches the filter and list, Y or Control+C copies the selected hash, Escape goes back.",
+		"a11y_copy_name": "Copy hash",
+		"a11y_copy_desc": "Copies the selected package's full content hash to the clipboard. Read-only; the library is never written.",
 	},
 	"de": {
 		"title": "Blaupausen-Bibliothek",
@@ -169,7 +177,11 @@ const STRINGS := {
 		"sort_recent": "Neueste",
 		"sort_size": "Größe",
 		"details_heading": "Details",
-		"keys_hint": "↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Enter liest nicht · Esc zurück",
+		"copy_hash": "Hash kopieren",
+		"keys_hint": (
+			"↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Y oder Strg+C Hash kopieren · "
+			+ "Enter liest nicht · Esc zurück"
+		),
 		"current_row": "Zeile {index} von {count}: {name}",
 		"current_none": "Keine sichtbaren Zeilen.",
 		"summary": "{count} Blaupausen · {bytes} B · Prüfsumme {checksum}",
@@ -194,6 +206,8 @@ const STRINGS := {
 		"message_empty": "Die Bibliothek ist leer.",
 		"message_error": "Bibliothek nicht lesbar: {code}",
 		"message_readonly": "Schreibgeschützter Browser: Enter lädt kein Paket.",
+		"message_copied": "Hash kopiert.",
+		"message_copy_none": "Zuerst ein Paket auswählen.",
 		"a11y_title_name": "Blaupausen-Bibliothek",
 		"a11y_title_desc": "Schreibgeschützte Liste der Pakete in einer lokalen Blaupausen-Bibliothek.",
 		"a11y_subtitle_name": "Über diesen Browser",
@@ -223,7 +237,9 @@ const STRINGS := {
 		"a11y_current_name": "Aktuelle Blaupausenzeile",
 		"a11y_current_desc": "Position und Name der ausgewählten sichtbaren Zeile.",
 		"a11y_keys_name": "Tastenkürzel",
-		"a11y_keys_desc": "Pfeiltasten wählen Zeilen, Pos1 und Ende springen, Tab wechselt Filter und Liste, Escape geht zurück.",
+		"a11y_keys_desc": "Pfeiltasten wählen Zeilen, Pos1 und Ende springen, Tab wechselt Filter und Liste, Y oder Strg+C kopiert den ausgewählten Hash, Escape geht zurück.",
+		"a11y_copy_name": "Hash kopieren",
+		"a11y_copy_desc": "Kopiert den vollständigen Inhalts-Hash des ausgewählten Pakets in die Zwischenablage. Schreibgeschützt; die Bibliothek wird nie geschrieben.",
 	},
 }
 
@@ -252,6 +268,11 @@ var _checksum := ""
 var _entries: Array = []
 var _selected_hash := ""
 var _message_is_error := false
+## Last hash pushed (or, headless, recorded) by the copy action. Kept even when a
+## later copy fails, so "select a package" never erases a real value.
+var _last_copied_hash := ""
+var _copy_requests := 0
+var _last_copy_result: Dictionary = {}
 
 var _title_label: Label
 var _subtitle_label: Label
@@ -275,6 +296,7 @@ var _list: ItemList
 var _list_state_label: Label
 var _details_heading: Label
 var _details_label: Label
+var _copy_button: Button
 var _preview_rect: TextureRect
 var _preview_state_label: Label
 var _message_label: Label
@@ -488,6 +510,8 @@ func browser_snapshot() -> Dictionary:
 		"focus": _focus_region,
 		"leaves": _leave_requests,
 		"current": _current_label.text if _current_label != null else "",
+		"last_copied": _last_copied_hash,
+		"copy_requests": _copy_requests,
 	}
 
 
@@ -653,10 +677,48 @@ func _select_hash(hash: String) -> void:
 	_refresh_accessibility()
 
 
+## Copy the selected package's full `blake3:<hex>` to the OS clipboard.
+##
+## The browser stays read-only: this writes the clipboard and the status line,
+## never the library, a package, or a thumbnail. A headless display server (or
+## one without a clipboard feature) is a no-op-but-record path: the value is
+## still stored in `_last_copied_hash` so tests and assistive technology can
+## assert it, and the success only claims the copy was recorded, not that a
+## clipboard existed. With no selection the call reports a bounded "select a
+## package" status and leaves the previous value untouched.
+func copy_selected_hash() -> Dictionary:
+	_copy_requests += 1
+	var result := {"ok": false, "hash": "", "clipboard": false, "written": false}
+	var entry := _find_entry(_selected_hash)
+	if entry.is_empty():
+		_last_copy_result = result
+		_set_message(_t("message_copy_none"), false)
+		return result
+	var hash := str(entry.get("hash", ""))
+	if hash.is_empty():
+		_last_copy_result = result
+		_set_message(_t("message_copy_none"), false)
+		return result
+	_last_copied_hash = hash
+	var headless := DisplayServer.get_name() == "headless"
+	var has_clipboard := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD)
+	if not headless and has_clipboard:
+		DisplayServer.clipboard_set(hash)
+		result["written"] = true
+	result["clipboard"] = has_clipboard and not headless
+	result["ok"] = true
+	result["hash"] = hash
+	_last_copy_result = result
+	_set_message(_t("message_copied"), false)
+	return result
+
+
 func _update_details() -> void:
 	if _details_label == null:
 		return
 	var entry := _find_entry(_selected_hash)
+	if _copy_button != null:
+		_copy_button.disabled = entry.is_empty()
 	if entry.is_empty():
 		_details_label.text = _t("details_none")
 		_apply_preview("")
@@ -824,6 +886,8 @@ func _apply_static_text() -> void:
 	_entries_heading.text = _t("entries_heading")
 	_entries_hint.text = _t("entries_hint")
 	_details_heading.text = _t("details_heading")
+	if _copy_button != null:
+		_copy_button.text = _t("copy_hash")
 	_keys_hint_label.text = _t("keys_hint")
 	_update_current_row()
 	_refresh_accessibility()
@@ -844,6 +908,10 @@ func _on_refresh_pressed() -> void:
 
 func _on_back_pressed() -> void:
 	_leave()
+
+
+func _on_copy_pressed() -> void:
+	copy_selected_hash()
 
 
 ## Leave the browser: return to the main menu when it opened us, otherwise
@@ -929,6 +997,14 @@ func _handle_key_event(event: InputEvent) -> bool:
 			_move_selection_to(-1)
 		KEY_ENTER, KEY_KP_ENTER:
 			_set_message(_t("message_readonly"), false)
+		KEY_Y:
+			copy_selected_hash()
+		KEY_C:
+			# Ctrl+C is the familiar copy chord; a bare C stays unbound so it
+			# can never collide with a future single-letter shortcut.
+			if not key.ctrl_pressed:
+				return false
+			copy_selected_hash()
 		_:
 			return false
 	return true
@@ -1061,6 +1137,10 @@ func _refresh_accessibility() -> void:
 	_set_a11y_text(_summary_label, _t("a11y_summary_name"), _t("a11y_summary_desc"))
 	_summary_label.accessibility_live = A11Y_LIVE_POLITE
 	_set_a11y_text(_details_label, _t("a11y_details_name"), _t("a11y_details_desc"))
+	if _copy_button != null:
+		_set_a11y_text(
+			_copy_button, _t("a11y_copy_name"), _t("a11y_copy_desc")
+		)
 	_set_a11y_text(_list_state_label, _t("a11y_state_name"), _t("a11y_state_desc"))
 	_list_state_label.accessibility_live = A11Y_LIVE_POLITE
 	_set_a11y_text(_message_label, _t("a11y_message_name"), _t("a11y_message_desc"))
@@ -1279,6 +1359,12 @@ func _build_details_panel() -> Control:
 	_details_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_details_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_child(_details_label)
+
+	_copy_button = Button.new()
+	_copy_button.name = "CopyHash"
+	_copy_button.disabled = true
+	_copy_button.pressed.connect(_on_copy_pressed)
+	box.add_child(_copy_button)
 	return panel
 
 
@@ -1483,6 +1569,29 @@ func _run_smoke() -> void:
 			"list_selection"
 		)
 
+		# Copy the selected full hash. Headless records the value without a
+		# real clipboard write; Y and Ctrl+C use the same path.
+		_expect(state, _copy_button != null and not _copy_button.disabled, "copy_button")
+		_select_hash(str(second["hash"]))
+		_handle_key_event(_smoke_key(KEY_Y))
+		_expect(
+			state,
+			_last_copied_hash == str(second["hash"]) and _copy_requests > 0,
+			"copy_key"
+		)
+		_last_copied_hash = ""
+		_handle_key_event(_smoke_key(KEY_C, true))
+		_expect(state, _last_copied_hash == str(second["hash"]), "copy_ctrl")
+		_expect(state, not bool(_last_copy_result.get("written", true)), "copy_headless")
+		_set_filter("no-such-package")
+		copy_selected_hash()
+		_expect(state, not bool(_last_copy_result.get("ok", true)), "copy_none")
+		_set_filter("")
+		var en_copy := _copy_button.text
+		_set_locale("de")
+		_expect(state, _copy_button.text != en_copy, "copy_de")
+		_set_locale("en")
+
 	# --- Filter: name, short hash, full hash, zero match, clear, selection ---
 	var alpha_hash := ""
 	var beta_hash := ""
@@ -1682,7 +1791,7 @@ func _run_smoke() -> void:
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)
@@ -1750,9 +1859,10 @@ func _remove_tree(path: String) -> void:
 	DirAccess.remove_absolute(path)
 
 
-func _smoke_key(code: int) -> InputEventKey:
+func _smoke_key(code: int, ctrl: bool = false) -> InputEventKey:
 	var event := InputEventKey.new()
 	event.keycode = code
 	event.physical_keycode = code
 	event.pressed = true
+	event.ctrl_pressed = ctrl
 	return event

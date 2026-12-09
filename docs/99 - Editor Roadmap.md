@@ -58,7 +58,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` | Visible undo/redo stack |
 | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` | First-run card |
 | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` | Save-to-library and repeat no-op |
-| `BLUEPRINT_BROWSER status=ok checks=97 rows=2 thumbs=1 missing=1 filter=1 keys=1` | Read-only library browser: filter, previews, keyboard |
+| `BLUEPRINT_BROWSER status=ok checks=107 rows=2 thumbs=1 missing=1 filter=1 keys=1 sort=1 copy=1` | Read-only library browser: filter, previews, keyboard |
 | `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
 | `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` | Gamepad Library popup and New confirmation |
 | `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` | HUD-free thumbnail capture |
