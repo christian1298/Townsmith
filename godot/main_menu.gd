@@ -224,6 +224,10 @@ var _settings_slider: HSlider
 var _settings_mute: CheckButton
 var _settings_window_label: Label
 var _settings_window: OptionButton
+var _settings_vsync_label: Label
+var _settings_vsync: OptionButton
+var _settings_fps_label: Label
+var _settings_fps: OptionButton
 var _settings_save: Button
 var _settings_cancel: Button
 var _settings_status: Label
@@ -231,6 +235,10 @@ var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
 var _window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _open_window_mode := MenuSettings.DEFAULT_WINDOW_MODE
+var _vsync := MenuSettings.DEFAULT_VSYNC
+var _open_vsync := MenuSettings.DEFAULT_VSYNC
+var _fps_cap := MenuSettings.DEFAULT_FPS_CAP
+var _open_fps_cap := MenuSettings.DEFAULT_FPS_CAP
 var _applying_settings := false
 
 var _slots_overlay: Control
@@ -280,6 +288,8 @@ func _ready() -> void:
 	_items = _menu_items()
 	if args.has("--display-smoke"):
 		_settings_path = "user://settings_display_smoke.cfg"
+	if args.has("--vsync-smoke"):
+		_settings_path = "user://settings_vsync_smoke.cfg"
 
 	_i18n = WorldI18n.new()
 	_load_settings()
@@ -295,6 +305,10 @@ func _ready() -> void:
 	if args.has("--display-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_display_smoke")
+		return
+	if args.has("--vsync-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_vsync_smoke")
 		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
@@ -1105,6 +1119,47 @@ func _build_settings_overlay() -> void:
 	_settings_window.focus_entered.connect(_on_overlay_focus.bind(_settings_window))
 	window_row.add_child(_settings_window)
 
+	var vsync_row := HBoxContainer.new()
+	vsync_row.name = "VsyncRow"
+	vsync_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(vsync_row)
+	_settings_vsync_label = Label.new()
+	_settings_vsync_label.name = "VsyncLabel"
+	_settings_vsync_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_vsync_label.add_theme_font_size_override("font_size", 16)
+	_settings_vsync_label.add_theme_color_override("font_color", TEXT_COLOR)
+	vsync_row.add_child(_settings_vsync_label)
+	_settings_vsync = OptionButton.new()
+	_settings_vsync.name = "Vsync"
+	_settings_vsync.focus_mode = Control.FOCUS_ALL
+	_settings_vsync.add_theme_font_size_override("font_size", 16)
+	# Display order is On then Off: index 0 is the default.
+	_settings_vsync.add_item(_i18n.t("base.ui.menu.settings.vsync.on"))
+	_settings_vsync.add_item(_i18n.t("base.ui.menu.settings.vsync.off"))
+	_settings_vsync.item_selected.connect(_on_vsync_selected)
+	_settings_vsync.focus_entered.connect(_on_overlay_focus.bind(_settings_vsync))
+	vsync_row.add_child(_settings_vsync)
+
+	var fps_row := HBoxContainer.new()
+	fps_row.name = "FpsRow"
+	fps_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(fps_row)
+	_settings_fps_label = Label.new()
+	_settings_fps_label.name = "FpsLabel"
+	_settings_fps_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_fps_label.add_theme_font_size_override("font_size", 16)
+	_settings_fps_label.add_theme_color_override("font_color", TEXT_COLOR)
+	fps_row.add_child(_settings_fps_label)
+	_settings_fps = OptionButton.new()
+	_settings_fps.name = "FpsCap"
+	_settings_fps.focus_mode = Control.FOCUS_ALL
+	_settings_fps.add_theme_font_size_override("font_size", 16)
+	for cap in MenuSettings.FPS_CAPS:
+		_settings_fps.add_item(_i18n.t("base.ui.menu.settings.fps_cap." + str(cap)))
+	_settings_fps.item_selected.connect(_on_fps_selected)
+	_settings_fps.focus_entered.connect(_on_overlay_focus.bind(_settings_fps))
+	fps_row.add_child(_settings_fps)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -1134,8 +1189,12 @@ func _build_settings_overlay() -> void:
 	_settings_mute.focus_neighbor_top = _settings_slider.get_path()
 	_settings_mute.focus_neighbor_bottom = _settings_window.get_path()
 	_settings_window.focus_neighbor_top = _settings_mute.get_path()
-	_settings_window.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_window.get_path()
+	_settings_window.focus_neighbor_bottom = _settings_vsync.get_path()
+	_settings_vsync.focus_neighbor_top = _settings_window.get_path()
+	_settings_vsync.focus_neighbor_bottom = _settings_fps.get_path()
+	_settings_fps.focus_neighbor_top = _settings_vsync.get_path()
+	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_fps.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_cancel.focus_neighbor_left = _settings_save.get_path()
 	_settings_cancel.focus_neighbor_right = _settings_save.get_path()
@@ -1211,6 +1270,17 @@ func _apply_locale(locale: String) -> String:
 		for index in MenuSettings.WINDOW_MODES.size():
 			_settings_window.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.window." + str(MenuSettings.WINDOW_MODES[index])))
+	if _settings_vsync_label != null:
+		_settings_vsync_label.text = _i18n.t("base.ui.menu.settings.vsync")
+	if _settings_vsync != null:
+		_settings_vsync.set_item_text(0, _i18n.t("base.ui.menu.settings.vsync.on"))
+		_settings_vsync.set_item_text(1, _i18n.t("base.ui.menu.settings.vsync.off"))
+	if _settings_fps_label != null:
+		_settings_fps_label.text = _i18n.t("base.ui.menu.settings.fps_cap")
+	if _settings_fps != null:
+		for index in MenuSettings.FPS_CAPS.size():
+			_settings_fps.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.fps_cap." + str(MenuSettings.FPS_CAPS[index])))
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
@@ -1310,6 +1380,16 @@ func _refresh_accessibility() -> void:
 		_i18n.t("base.ui.menu.a11y.window_hint")
 	)
 	_a11y_set(
+		_settings_vsync,
+		_settings_vsync_label.text,
+		_i18n.t("base.ui.menu.a11y.vsync_hint")
+	)
+	_a11y_set(
+		_settings_fps,
+		_settings_fps_label.text,
+		_i18n.t("base.ui.menu.a11y.fps_cap_hint")
+	)
+	_a11y_set(
 		_settings_save,
 		_settings_save.text,
 		_i18n.t("base.ui.menu.a11y.save_hint")
@@ -1369,6 +1449,9 @@ func accessibility_snapshot() -> Dictionary:
 			"volume_value": _a11y_entry(_settings_volume_value, "status"),
 			"slider": _a11y_entry(_settings_slider, "slider"),
 			"mute": _a11y_entry(_settings_mute, "checkbox"),
+			"window": _a11y_entry(_settings_window, "option"),
+			"vsync": _a11y_entry(_settings_vsync, "option"),
+			"fps_cap": _a11y_entry(_settings_fps, "option"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -2328,6 +2411,8 @@ func _load_settings() -> void:
 	_window_mode = MenuSettings.apply_window_mode(
 		state.get("window_mode", MenuSettings.DEFAULT_WINDOW_MODE)
 	)
+	_vsync = MenuSettings.apply_vsync(state.get("vsync", MenuSettings.DEFAULT_VSYNC))
+	_fps_cap = MenuSettings.apply_fps_cap(state.get("fps_cap", MenuSettings.DEFAULT_FPS_CAP))
 	MenuSettings.apply(_volume, _muted)
 
 
@@ -2369,16 +2454,43 @@ func _on_window_mode_selected(index: int) -> void:
 	MenuSettings.apply_window_mode(_window_mode)
 
 
+## Index 0 is On, index 1 is Off, matching the item order.
+func _on_vsync_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_vsync = index == 0
+	if _applying_settings:
+		return
+	MenuSettings.apply_vsync(_vsync)
+
+
+func _on_fps_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.FPS_CAPS.size():
+		return
+	_fps_cap = int(MenuSettings.FPS_CAPS[index])
+	if _applying_settings:
+		return
+	MenuSettings.apply_fps_cap(_fps_cap)
+
+
+func _vsync_option_index(enabled: bool) -> int:
+	return 0 if enabled else 1
+
+
 func _open_settings() -> void:
 	if _settings_overlay == null:
 		return
 	_open_volume = _volume
 	_open_muted = _muted
 	_open_window_mode = _window_mode
+	_open_vsync = _vsync
+	_open_fps_cap = _fps_cap
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
+	_settings_vsync.select(_vsync_option_index(_vsync))
+	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
 	_applying_settings = false
 	_settings_status.text = ""
 	_update_volume_value()
@@ -2400,7 +2512,9 @@ func _close_settings() -> void:
 
 
 func _on_settings_save() -> void:
-	var error := MenuSettings.save_to(_settings_path, _volume, _muted, _window_mode)
+	var error := MenuSettings.save_to(
+		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap
+	)
 	if error != OK:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 		_refresh_accessibility()
@@ -2414,8 +2528,12 @@ func _on_settings_cancel() -> void:
 	_volume = _open_volume
 	_muted = _open_muted
 	_window_mode = _open_window_mode
+	_vsync = _open_vsync
+	_fps_cap = _open_fps_cap
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
+	MenuSettings.apply_vsync(_vsync)
+	MenuSettings.apply_fps_cap(_fps_cap)
 	_close_settings()
 
 
@@ -2544,6 +2662,147 @@ func _run_display_smoke() -> void:
 	else:
 		push_error("Display settings smoke failed: %s" % status)
 		print("MENU_DISPLAY status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+## Isolated proof for VSync and the frame cap: defaults, round-trip, the
+## pause-menu audio-only save preserving display values, sanitize on write,
+## headless apply no-ops, UI cycles, Cancel restore, and EN/DE labels.
+func _run_vsync_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	var absolute := ProjectSettings.globalize_path(path)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(absolute)
+
+	var defaults := MenuSettings.load_from(path)
+	checks += 1
+	if (
+		bool(defaults.get("vsync", false)) != MenuSettings.DEFAULT_VSYNC
+		or int(defaults.get("fps_cap", -1)) != MenuSettings.DEFAULT_FPS_CAP
+	):
+		status = "defaults"
+
+	checks += 1
+	if MenuSettings.save_to(path, 60, false, "windowed", false, 144) != OK:
+		status = "save"
+	var loaded := MenuSettings.load_from(path)
+	checks += 1
+	if bool(loaded.get("vsync", true)) != false or int(loaded.get("fps_cap", 0)) != 144:
+		status = "roundtrip"
+
+	# The pause menu saves volume/mute only; the display values must survive.
+	checks += 1
+	if MenuSettings.save_to(path, 40, true) != OK:
+		status = "save_audio_only"
+	var preserved := MenuSettings.load_from(path)
+	checks += 1
+	if (
+		bool(preserved.get("vsync", true)) != false
+		or int(preserved.get("fps_cap", 0)) != 144
+		or str(preserved.get("window_mode", "")) != "windowed"
+	):
+		status = "preserve_display"
+	checks += 1
+	if int(preserved.get("volume", 0)) != 40 or not bool(preserved.get("muted", false)):
+		status = "preserve_audio"
+
+	checks += 1
+	if (
+		MenuSettings.sanitize_vsync("false") != MenuSettings.DEFAULT_VSYNC
+		or MenuSettings.sanitize_vsync(0) != MenuSettings.DEFAULT_VSYNC
+	):
+		status = "sanitize_vsync"
+	checks += 1
+	if (
+		MenuSettings.sanitize_fps_cap(45) != MenuSettings.DEFAULT_FPS_CAP
+		or MenuSettings.sanitize_fps_cap("60") != MenuSettings.DEFAULT_FPS_CAP
+		or MenuSettings.sanitize_fps_cap(NAN) != MenuSettings.DEFAULT_FPS_CAP
+		or MenuSettings.sanitize_fps_cap(60.0) != 60
+	):
+		status = "sanitize_fps_cap"
+	checks += 1
+	if MenuSettings.save_to(path, 40, true, null, null, 45) != OK:
+		status = "save_bad_cap"
+	checks += 1
+	if int(MenuSettings.load_from(path).get("fps_cap", -1)) != MenuSettings.DEFAULT_FPS_CAP:
+		status = "sanitize_file"
+
+	# Headless: the apply step returns the sanitized value without touching
+	# the engine or the window driver.
+	var before_fps := Engine.max_fps
+	checks += 1
+	if (
+		MenuSettings.display_available()
+		or MenuSettings.apply_vsync(false) != false
+		or MenuSettings.apply_fps_cap(144) != 144
+	):
+		status = "headless_apply"
+	checks += 1
+	if Engine.max_fps != before_fps:
+		status = "headless_noop"
+
+	# UI: load the file, open the overlay, cycle both options, cancel restores.
+	_load_settings()
+	_open_settings()
+	var start_vsync := _vsync
+	var start_cap := _fps_cap
+	_settings_vsync.select(1)
+	_on_vsync_selected(1)
+	checks += 1
+	if _vsync != false:
+		status = "ui_vsync"
+	_settings_fps.select(MenuSettings.FPS_CAPS.find(60))
+	_on_fps_selected(MenuSettings.FPS_CAPS.find(60))
+	checks += 1
+	if _fps_cap != 60:
+		status = "ui_fps"
+	_settings_vsync.select(0)
+	_on_vsync_selected(0)
+	checks += 1
+	if _vsync != true:
+		status = "ui_vsync_cycle"
+	var last_cap := int(MenuSettings.FPS_CAPS[MenuSettings.FPS_CAPS.size() - 1])
+	_settings_fps.select(MenuSettings.FPS_CAPS.find(last_cap))
+	_on_fps_selected(MenuSettings.FPS_CAPS.find(last_cap))
+	checks += 1
+	if _fps_cap != last_cap:
+		status = "ui_fps_cycle"
+	_on_settings_cancel()
+	checks += 1
+	if _vsync != start_vsync or _fps_cap != start_cap:
+		status = "cancel_restore"
+
+	# EN/DE: labels and option text resolve from the keyed table.
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if _settings_vsync_label.text != _i18n.t("base.ui.menu.settings.vsync"):
+		status = "de_vsync_label"
+	checks += 1
+	if _settings_vsync.get_item_text(0) != _i18n.t("base.ui.menu.settings.vsync.on"):
+		status = "de_vsync_option"
+	checks += 1
+	if _settings_fps.get_item_text(0) != _i18n.t("base.ui.menu.settings.fps_cap.0"):
+		status = "de_fps_option"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if (
+		_settings_vsync.get_item_text(1) != "Off"
+		or _settings_fps.get_item_text(MenuSettings.FPS_CAPS.find(60)) != "60 FPS"
+	):
+		status = "en_options"
+
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(absolute)
+	if status == "ok":
+		print("MENU_VSYNC status=ok checks=%d vsync=1 cap=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("VSync settings smoke failed: %s" % status)
+		print("MENU_VSYNC status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
@@ -2735,7 +2994,7 @@ func _run_smoke() -> void:
 	var settings_ok := true
 	for part in [
 		"title", "body", "volume_label", "volume_value",
-		"slider", "mute", "save", "cancel", "status",
+		"slider", "mute", "window", "vsync", "fps_cap", "save", "cancel", "status",
 	]:
 		var setting_entry: Dictionary = a11y["settings"][part]
 		if str(setting_entry["name"]).is_empty() or str(setting_entry["description"]).is_empty():
@@ -2744,6 +3003,9 @@ func _run_smoke() -> void:
 	a11y_checks += _smoke_check(
 		str(a11y["settings"]["slider"]["role"]) == "slider"
 		and str(a11y["settings"]["mute"]["role"]) == "checkbox"
+		and str(a11y["settings"]["window"]["role"]) == "option"
+		and str(a11y["settings"]["vsync"]["role"]) == "option"
+		and str(a11y["settings"]["fps_cap"]["role"]) == "option"
 		and str(a11y["settings"]["save"]["role"]) == "button"
 		and str(a11y["settings"]["cancel"]["role"]) == "button"
 		and str(a11y["settings"]["status"]["role"]) == "status",
@@ -2938,6 +3200,12 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.volume",
 		"base.ui.menu.settings.volume_value",
 		"base.ui.menu.settings.mute",
+		"base.ui.menu.settings.vsync",
+		"base.ui.menu.settings.vsync.on",
+		"base.ui.menu.settings.vsync.off",
+		"base.ui.menu.settings.fps_cap",
+		"base.ui.menu.a11y.vsync_hint",
+		"base.ui.menu.a11y.fps_cap_hint",
 		"base.ui.menu.settings.save",
 		"base.ui.menu.settings.cancel",
 		"base.ui.menu.footer",
@@ -2956,6 +3224,8 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.a11y.status",
 		"base.ui.menu.a11y.status_idle",
 	])
+	for cap in MenuSettings.FPS_CAPS:
+		keys.append("base.ui.menu.settings.fps_cap." + str(cap))
 	for item in _items:
 		keys.append(str(item["label"]))
 		keys.append(str(item["hint"]))
