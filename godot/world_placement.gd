@@ -1332,7 +1332,8 @@ func _setup_ui() -> void:
 		_pause_save_now,
 		"res://main_menu.tscn",
 		Callable(),
-		Callable(self, "_pause_save_to_slot")
+		Callable(self, "_pause_save_to_slot"),
+		Callable(self, "_pause_restart_city")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -6688,6 +6689,19 @@ func _pause_save_to_slot(slot: int) -> int:
 	save_path = previous_path
 	return 0
 
+## Pause-menu Restart City. The pause overlay has already dismissed itself and
+## unpaused the tree; this marks a fresh campaign and reloads the world scene.
+## Saved slots stay untouched until the next save, so a restart is recoverable.
+func _pause_restart_city() -> bool:
+	AppState.new_city_requested = true
+	AppState.resume_requested = false
+	var error := get_tree().change_scene_to_file("res://world_placement.tscn")
+	if error != OK:
+		AppState.new_city_requested = false
+		push_error("world: restart failed with error %d" % error)
+		return false
+	return true
+
 func _save_world(show_success_modal := true) -> bool:
 	# A manual save waits for a running autosave write instead of refusing.
 	if _async_save_token != 0:
@@ -7609,6 +7623,29 @@ func _run_pause_smoke() -> void:
 	if pause_menu.save_call_count() != 1:
 		status = "save_calls"
 	checks += 1
+	# Restart City opens a confirmation whose safe default is Cancel.
+	for _step in range(BUTTON_COUNT_GUARD):
+		if pause_menu.focused_id() == "restart":
+			break
+		pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "restart":
+		status = "restart_focus"
+	checks += 1
+	if pause_menu.restart_text().is_empty():
+		status = "restart_text"
+	checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	if not pause_menu.confirm_open() or pause_menu.focused_id() != "confirm_cancel":
+		status = "restart_confirm"
+	checks += 1
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "confirm_restart":
+		status = "restart_confirm_move"
+	checks += 1
+	pause_menu.handle_key(KEY_ESCAPE)
+	if pause_menu.confirm_open() or pause_menu.focused_id() != "restart":
+		status = "restart_cancel"
+	checks += 1
 	if pause_menu.main_menu_target() != "res://main_menu.tscn" or not ResourceLoader.exists("res://main_menu.tscn"):
 		status = "main_menu"
 	checks += 1
@@ -7684,7 +7721,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_slot", "main_menu", "quit", "volume", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

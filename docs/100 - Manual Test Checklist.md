@@ -293,10 +293,11 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | # | Do this | Expected result |
 |---|---|---|
-| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume, Save Now, Save to slot N, Main Menu, Quit, and the audio row. The world freezes (construction progress stops). |
+| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume, Save Now, Restart City, Save to slot N, Main Menu, Quit, and the audio row. The world freezes (construction progress stops). |
 | E-2 | Wait 10–15 s, then Resume. | No time passes while paused; construction resumes from the same progress. There is no auto-resume. |
 | E-3 | While paused, check the audio slider and mute with Left/Right and Enter. | Volume/mute apply immediately; settings persist to `user://settings.cfg`; Esc/Resume still exits the overlay. |
 | E-4 | With the pause overlay open, move to **Main Menu** and activate it. | The game unpauses before the scene change; the menu appears without a frozen world behind it. |
+| E-4b | Reopen pause, choose **Restart City**, then Cancel; repeat and confirm. | Cancel keeps placements, the founding state, and the current city. Confirm reloads a fresh New City campaign at the founding site; saved slots keep the old city until the next save. |
 
 > [!note] D-021 auto-pause is not wired into the M0 world scene
 > M0 has no local server process, and the Architect entry is a read-only inspection view. The shipped single-player pause is the `Esc` overlay (tree pause). The accepted D-021 "entering Architect auto-pauses the server" behavior belongs to the server path; do not report its absence in M0 as a regression. See [[05 - Multiplayer]] and D-021 in [[10 - Decisions]].
