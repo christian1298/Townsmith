@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "materials": [
+    {
+      "id": "tutorial:clay_brick",
+      "name_key": "content.material.clay_brick",
+      "category": "masonry",
+      "density_kg_m3": 1700,
+      "color": [0.66, 0.34, 0.24],
+      "cost_per_litre": 0.11,
+      "tags": ["masonry", "finish"],
+      "draft": false
+    }
+  ]
+}

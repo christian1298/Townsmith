@@ -167,3 +167,8 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Settings.** Persisted window mode (`MENU_DISPLAY checks=13`), VSync/FPS cap (`MENU_VSYNC checks=21`), and UI scale (`MENU_UI_SCALE checks=14 scale=1 cancel=1`). See [[102 - Settings and Accessibility]].
 - **Planning.** [[101 - Phase 8 Release Readiness]] maps the remaining release gates.
 - **Deferred.** Camera sensitivity/invert, a settings reset-defaults action, and deleting a library package from the editor. The recorded human playtest remains the last M0 gate item.
+
+### Wave 70 mod and tooling additions (2026-12-09)
+
+- **Example mod.** `examples/mod/tutorial_town/` is a data-only pack (one material, room, prop) validated on a temporary clean root; `scripts/check_example_mod.sh` prints `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town` and CI runs it in the content job.
+- **Support bundle.** `scripts/collect_logs.sh` gathers environment, settings, save inventory (names/sizes/checksums only), and the latest playtest report; save JSON is opt-in and the script uploads nothing. See [[103 - Troubleshooting and Support Bundles]].

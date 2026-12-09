@@ -1,0 +1,13 @@
+{
+  "format_version": 1,
+  "rooms": [
+    {
+      "id": "tutorial:kiln_room",
+      "name_key": "content.room.kiln_room",
+      "category": "work",
+      "min_area_m2": 8.0,
+      "required_tags": ["kiln"],
+      "draft": false
+    }
+  ]
+}
