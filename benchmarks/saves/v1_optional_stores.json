@@ -1,0 +1,125 @@
+{
+  "format_version": 1,
+  "seed": 6075170416262728020,
+  "tick": 0,
+  "population": 3277,
+  "employed": 1966,
+  "buildings": 131,
+  "paused": false,
+  "economy": {
+    "format_version": 1,
+    "seed": 6075170416262728020,
+    "balance": 100000.0,
+    "tax_per_resident_per_day": 8.0,
+    "business_tax_per_job_per_day": 4.0,
+    "upkeep_per_building_per_day": 5.0,
+    "construction_spent": 0.0,
+    "days_elapsed": 0.0,
+    "bankrupt": false,
+    "loans": []
+  },
+  "roads": {
+    "format_version": 1,
+    "seed": 6075170416262728020,
+    "next_id": 1,
+    "roads": []
+  },
+  "placements": {
+    "format_version": 1,
+    "seed": 6075170416262728020,
+    "next_id": 2,
+    "placements": [
+      {
+        "id": 1,
+        "blueprint_id": "townsmith:golden_house",
+        "blueprint_hash": "blake3:abababababababababababababababababababababababababababababababab",
+        "blueprint_path": "tsbp:blake3:abababababababababababababababababababababababababababababababab",
+        "name": "Golden House",
+        "center": [
+          0.0,
+          40.0,
+          0.0
+        ],
+        "rotation_deg": 0,
+        "footprint_m": [
+          3.2,
+          3.2
+        ],
+        "bounds_m": [
+          3.2,
+          3.2,
+          3.2
+        ],
+        "foundation_m": 0.0,
+        "material_cost": 100.0,
+        "resident_capacity": 2,
+        "job_slots": 1,
+        "solid_voxels": 10
+      }
+    ]
+  },
+  "construction": {
+    "format_version": 1,
+    "crew_capacity": 4,
+    "materials_stock": 1000000,
+    "sites": {
+      "1": {
+        "placement_id": 1,
+        "phase": "survey",
+        "phase_progress": 0.0,
+        "elapsed_s": 0.0,
+        "total_s": 8.0025,
+        "materials_required": 10,
+        "materials_delivered": 0,
+        "crew_required": 1,
+        "crew_assigned": 0,
+        "cost_total": 100.0
+      }
+    }
+  },
+  "players": {
+    "format_version": 1,
+    "seed": 6075170416262728020,
+    "next_id": 3,
+    "players": [
+      {
+        "id": 1,
+        "display_name": "mayor"
+      },
+      {
+        "id": 2,
+        "display_name": "builder"
+      }
+    ]
+  },
+  "settlements": {
+    "format_version": 2,
+    "seed": 6075170416262728020,
+    "next_id": 2,
+    "settlements": [
+      {
+        "id": 1,
+        "name": "Golden Settlement",
+        "owner": "mayor",
+        "center": [
+          4,
+          -4
+        ],
+        "radius_m": 64,
+        "owner_id": 1,
+        "members": [
+          {
+            "player": 1,
+            "role": "owner"
+          },
+          {
+            "player": 2,
+            "role": "builder"
+          }
+        ],
+        "membership_revision": 2,
+        "tax_rate": 7
+      }
+    ]
+  }
+}

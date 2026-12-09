@@ -268,3 +268,18 @@ The edit log stays **excluded from `world.checksum()`**: removing
 `placement_edits` from the same document (same tick and placements) loads to
 the same checksum, and repeated load/save cycles keep both bytes and checksum
 stable.
+
+### 7.4 Committed save compatibility goldens
+
+`benchmarks/saves/` holds six tiny fixtures pinned by
+`crates/server/tests/save_golden.rs`: current v1 base-only, legacy v1 without
+optional stores, v1 with placements/construction/players/settlements, outer v3
+with a live content identity, a future v99 that must fail closed, and truncated
+JSON that must fail closed without touching the file. The test asserts the
+pinned checksum and content identity, a byte-identical in-memory re-save, an
+atomic `save_to`/`load_from` round-trip with no `.tmp`/`.bak` residue, and the
+two negative cases.
+
+`./scripts/check_save_goldens.sh` prints `SAVE_GOLDEN files=4 roundtrip=4
+status=ok`. Regenerate only after an intentional schema change, then bake the
+printed checksums into `GOLDENS`; see `benchmarks/saves/README.md`.
