@@ -37,6 +37,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Stable frame time on minimum hardware | **Missing** | — | Minimum-spec capture, 30 FPS target at 1080p |
 | Memory ceiling | **Partial** | Save/streaming stress harnesses | Peak RSS report on the gate scene |
 | Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness | 24-hour run, four players, no intervention |
+| Deterministic long-session soak | **Ready** | `SOAK days=1 ... drift=0 status=ok`; `scripts/soak_session.sh` | 24-hour real-time run on target hardware |
 
 ### Saves and recovery
 
