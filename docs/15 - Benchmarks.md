@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-05
+updated: 2026-12-09
 tags:
   - townsmith
   - performance
@@ -46,6 +46,20 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 > **Report and live-run screen.** By default it reads the existing Early/Mid/Late summaries and falls back to embedded deterministic fixtures with an "Embedded fixture" label. `--run` (or the **Run Early / Mid / Late** button) executes the existing `benchmark.tscn` scenes sequentially with the matching route, 30 s duration and 3 s warm-up (`--duration`/`--warmup` override), then refreshes each card and the export. Live runs require a display; the headless smoke only checks command assembly, result loading, rating, and export. It is not the 1M/3060 gate. Run `./scripts/smoke_bench_screen.sh` and `./scripts/smoke_bench_live.sh`.
 >
 > Headless structural check (no display needed): `GODOT=/path/to/godot ./scripts/smoke_bench_screen.sh`. It prints `BENCH_SCREEN status=ok scenes=3 rating=...`, `BENCH_SCREEN_GATE render=... cohort=...`, and `BENCH_SCREEN_GATE_EVAL render=... cohort=...`; the smoke covers missing, present/pass, present/fail, python-only fallback, and no-interpreter gate fixtures.
+
+> [!info] Minimum-spec frame probe (evidence capture, not a gate)
+> `./scripts/frame_probe.sh` runs an existing benchmark route and records average FPS plus p50/p95/p99 frame time for a fixed route, with the hardware fields release evidence needs. Defaults: `benchmarks/routes/phase0_city_late.json`, 60 measured seconds, 3 runs. It writes a JSON report and a sibling Markdown summary; `--out` selects the JSON path (default `benchmarks/results/frame_probe/frame_probe_<utc>.json`, which remains gitignored).
+>
+> ```bash
+> ./scripts/frame_probe.sh --route benchmarks/routes/phase0_city_late.json \
+>   --seconds 60 --runs 3 --out benchmarks/results/frame_probe/late.json
+> ```
+>
+> - **Windowed when possible.** A run uses the normal windowed display driver when `DISPLAY` or `WAYLAND_DISPLAY` is set, and goes headless otherwise (or with `--headless`). Headless reports set `"headless": true`, `"representative": false`, and a `null` resolution; they validate the route and report path but are **not** rendering evidence.
+> - **Recorded fields.** Per-run and median `fps_avg`, `fps_min`, `fps_low_1pct`, `frametime_ms_p50/p95/p99`, hitch counts, frames, route id and SHA-256, config, engine, and the build commit plus dirty flag. CPU comes from `/proc/cpuinfo`, GPU/driver from `nvidia-smi` then `lspci`, OS/kernel from `/etc/os-release` and `uname`, and the adapter/window from Godot. **Missing values are `null`; nothing is inferred or invented.**
+> - **Marker.** `FRAME_PROBE status=ok fps=<n> p95_ms=<n> mode=headless|windowed runs=<n> report=<path>`.
+> - **Smoke.** `./scripts/smoke_frame_probe.sh` runs `--smoke` (3 s, one run, headless), validates the JSON shape and positive frame-time fields, and prints `FRAME_PROBE_SMOKE status=ok fps=... p95_ms=...`.
+> - **Not a gate.** It does not alter `benchmark.gd`, routes, or any threshold. A real minimum-spec result still requires the actual minimum-spec machine and a display; a developer-machine or headless run is only harness evidence. See [[101 - Phase 8 Release Readiness]] §2.
 
 > [!info] Phase 3 traffic microbenchmark
 > `cargo run --release -p townsmith-bench --bin traffic` builds a deterministic 64 × 64 road grid (128 roads, 4,096 nodes, 8,064 edges, 129,024 m). On the current developer machine: graph build ~1.9 ms, 1,000 pair queries ~449 ms, 1,000 flow queries ~4.8 ms, and 64 goal fields ~60 ms. This is a microbenchmark, not the 1M/60 FPS gate.
