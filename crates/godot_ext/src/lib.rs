@@ -9214,6 +9214,26 @@ impl TownsmithCore {
         PackedByteArray::from(editor_thumbnail_rgba_from_volume(&state.volume, resolution))
     }
 
+    /// Deterministic RGBA8 top-down preview of a `.tsbp` package.
+    ///
+    /// Loads the package into a throwaway volume, so the editor volume,
+    /// selection, stats, and undo/redo history are untouched. Used by the
+    /// library **Repair** button to regenerate a missing
+    /// `thumbnails/<hash>.png` without opening the blueprint.
+    ///
+    /// `path` must be an absolute `.tsbp` file without `..`; `resolution` is
+    /// clamped to `8..=512` like [`Self::editor_thumbnail_rgba`]. Returns an
+    /// empty array when the path or package cannot be read.
+    ///
+    /// **Main thread only.** Synchronous package load and volume scan.
+    #[func]
+    fn blueprint_thumbnail_rgba(&self, path: GString, resolution: i64) -> PackedByteArray {
+        let Ok(path) = blueprint_path_from_arg(&path.to_string()) else {
+            return PackedByteArray::new();
+        };
+        PackedByteArray::from(blueprint_thumbnail_rgba_from_path(&path, resolution))
+    }
+
     /// Mesh the whole editor volume into one `ArrayMesh` surface.
     ///
     /// Uses packed arrays (`VERTEX`, `NORMAL`, `TEX_UV`, `INDEX`) in one
@@ -14393,6 +14413,18 @@ fn editor_thumbnail_rgba_from_volume(volume: &VoxelVolume, resolution: i64) -> V
     pixels
 }
 
+/// Deterministic RGBA8 preview of a `.tsbp` package without opening it.
+///
+/// The package is loaded into a throwaway volume, so no editor state changes.
+/// An unreadable package returns an empty vector rather than an error: the
+/// repair path counts it as skipped and keeps going.
+fn blueprint_thumbnail_rgba_from_path(path: &Path, resolution: i64) -> Vec<u8> {
+    match load_tsbp(path) {
+        Ok(blueprint) => editor_thumbnail_rgba_from_volume(&blueprint.volume, resolution),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Upload one engine-neutral voxel mesh as a single packed-array surface.
 ///
 /// Vertex colors carry the palette material so placed blueprints can show
@@ -17476,6 +17508,26 @@ mod tests {
             editor_thumbnail_rgba_from_volume(&volume, 1).len(),
             8 * 8 * 4
         );
+    }
+
+    #[test]
+    fn blueprint_thumbnail_from_path_is_deterministic() {
+        let dir = TempBlueprintLibrary::new("thumb-path");
+        let path = dir.package("house.tsbp");
+        write_bridge_package(&path, "local:thumb_repair");
+
+        let first = blueprint_thumbnail_rgba_from_path(&path, 32);
+        let second = blueprint_thumbnail_rgba_from_path(&path, 32);
+        assert_eq!(first.len(), 32 * 32 * 4);
+        assert_eq!(first, second);
+        assert!((0..first.len())
+            .step_by(4)
+            .all(|index| first[index + 3] == 0xff));
+        assert!((0..first.len())
+            .step_by(4)
+            .any(|index| first[index..index + 3] != [0x1e, 0x22, 0x2a]));
+
+        assert!(blueprint_thumbnail_rgba_from_path(&dir.package("missing.tsbp"), 32).is_empty());
     }
 
     #[test]
