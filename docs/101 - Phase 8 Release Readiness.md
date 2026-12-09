@@ -1,0 +1,136 @@
+---
+title: Phase 8 Release Readiness
+project: Townsmith
+status: active
+updated: 2026-12-09
+tags:
+  - townsmith
+  - release
+  - qa
+  - phase8
+---
+
+# 101 — Phase 8 Release Readiness
+
+> [!summary]
+> A checklist for moving from the playable **M0 slice** to a release candidate. It is deliberately strict: each row names the evidence that exists today and the evidence still missing. "Green" here means a committed contract, not a promise.
+
+## 1. How to read this
+
+| Status | Meaning |
+|---|---|
+| **Ready** | A deterministic test or recorded report exists and is linked. |
+| **Partial** | The system works, but the release-level evidence or the last polish slice is missing. |
+| **Missing** | No implementation or no evidence yet. |
+| **External** | Needs a human, hardware, or a service we cannot automate here. |
+
+Do not mark a row ready from a manual impression alone. Link the marker, the doc, or the report.
+
+## 2. Release-candidate matrix
+
+### Performance
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Voxel meshing and chunk remesh | **Ready** | `editor_remesh` bench: full ~78.5 ms, chunk ~0.99 ms; docs/15 | 1M render gate below |
+| 1M population / 250k buildings / 2k agents | **Partial** | Cohort, save, streaming and metropolis harnesses; docs/68 | Recorded RTX 3060-class render result (F1-F4 gate) |
+| Stable frame time on minimum hardware | **Missing** | — | Minimum-spec capture, 30 FPS target at 1080p |
+| Memory ceiling | **Partial** | Save/streaming stress harnesses | Peak RSS report on the gate scene |
+| Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness | 24-hour run, four players, no intervention |
+
+### Saves and recovery
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Atomic world save and backup | **Ready** | `save.rs` matrices, `.tmp`/`.bak` rotation, docs/75 | — |
+| Async durable write off the main thread | **Ready** | `AUTOSAVE_ASYNC checks=13` | — |
+| Dirty-world autosave skip | **Ready** | `AUTOSAVE_DIRTY checks=13` | — |
+| Save compatibility goldens | **Partial** | Golden matrix task in progress (Wave 69) | Committed old/current fixtures and fail-closed negatives |
+| Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora | — |
+| Cross-version migration | **Partial** | Outer envelope v1/v2 and content identity | A released old build to migrate from |
+| Crash reporting and logging | **Partial** | Terminal/log output, `save.too_large` codes | Crash reporter, opt-in telemetry, log bundle command |
+
+### Onboarding and tutorial
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| M0 campaign tutorial | **Ready** | Five derived objectives, `CAMPAIGN_PANEL checks=19` | — |
+| Tutorial skip and replay | **Partial** | Task in progress (Wave 69) | Shipped control + persistence |
+| Editor first-run card | **Ready** | `EDITOR_ONBOARDING checks=22` | — |
+| New-player completion without help | **External** | Manual checklist docs/100 | Recorded 30–45 minute session |
+| In-game help and controls | **Ready** | `CONTROLS_HELP`, `EDITOR_HELP rows=19` | — |
+
+### Settings, input, and accessibility
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Master volume and mute | **Ready** | `PAUSE_MENU_SETTINGS checks=12` | — |
+| Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
+| VSync and FPS cap | **Missing** | — | Persisted options + apply path |
+| Camera sensitivity and invert Y | **Missing** | — | Persisted options + smoke |
+| UI/text scale | **Missing** | — | Scale option and layout checks at 125/150% |
+| Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
+| Colorblind and contrast options | **Missing** | — | Palette/overlay variants |
+| Screen-reader contracts | **Partial** | Menu, campaign, editor, browser, settlement a11y smokes | Full platform screen-reader pass |
+| Gamepad coverage | **Partial** | Editor palette/dialogs, menus, chat, settlement screens | Full pad-only playthrough |
+
+### Localization
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=274 world=808 content=34`; pseudo-locale green | — |
+| Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24` | Visual pass at UI scale and long German strings |
+| Language packs / mod strings | **Partial** | Keyed content tables | Loader for community packs |
+
+### Content, mods, and multiplayer
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
+| Example mod on a clean install | **Missing** | — | Packaged example + install instructions |
+| WASM mod sandbox | **Missing** | — | Sandbox runtime |
+| 2-player and 4-player co-op | **Partial** | Loopback, reconnect, interest-view and vote smokes | 24-hour dedicated run with four real clients |
+| Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
+| Remote transport / TLS / auth | **Partial** | TLS listener and accounts merged | Ban/logout/kick remainder, production cert flow |
+
+### Release operations
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes | — |
+| Reproducible benchmark scenes | **Ready** | docs/15 fixed routes/settings | Minimum-spec hardware run |
+| Store build and packaging | **Missing** | — | Export presets, versioning, signing |
+| Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
+| Marketing trailer and store page | **Missing** | — | — |
+| Privacy and crash-consent copy | **Missing** | — | Localized consent + docs |
+| Rollback plan | **Partial** | Save backups, git history | Published rollback runbook |
+
+## 3. Exit-criteria gate
+
+The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
+
+- [ ] Release candidate passes performance targets on minimum and recommended hardware — **requires the 1M render gate and a minimum-spec capture**.
+- [ ] No known save-corruption or crash-on-load bugs — **goldens, corruption corpus and a clean 24-hour run must all be green**.
+- [ ] A new player completes the tutorial without external help — **requires the recorded human playtest**.
+- [ ] The mod example works on a clean install — **not started**.
+- [ ] A 4-player dedicated server runs 24 hours without intervention — **not started**.
+
+## 4. Next order
+
+1. Record the human playtest (docs/100) and close M0 acceptance.
+2. Finish settings and accessibility: VSync/FPS, sensitivity/invert, UI scale, reset defaults.
+3. Ship the save golden matrix and a migration fixture from a released build.
+4. Build the example mod and the WASM sandbox.
+5. Run the minimum-spec render gate and the 24-hour four-player soak.
+6. Only then start store packaging, Steam integration, and marketing.
+
+## 5. Related
+
+- [[08 - Roadmap]] — Phase 8 goals and exit criteria.
+- [[15 - Benchmarks]] — routes, scenes, and benchmark rules.
+- [[68 - Metropolis Gate]] — the 1M render gate.
+- [[75 - Save Load Stress]] — atomic writes and corruption coverage.
+- [[87 - Dedicated Server Operations]] — server runbook and soak guidance.
+- [[94 - Vertical Slice M0]] — the playable slice this checklist starts from.
+- [[97 - M0 Release Note]] — what M0 ships and its known gaps.
+- [[100 - Manual Test Checklist]] — the human session procedure.
