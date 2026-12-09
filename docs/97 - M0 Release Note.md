@@ -146,3 +146,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - **Evidence.** `scripts/full_playtest_session.sh` captures world+editor in one folder with an index (`FULL_PLAYTEST_SESSION status=ok`, #783); `editor_session.md` explains Session/Actions/Details/last-save (#785); `bench_editor_remesh` measures ~78.5 ms full vs ~0.99 ms chunk-local (~79×) on the developer machine (#786).
 - **Gate.** Master `8618998`: exit 0, **2,424 tests** (2,408 unit/integration + 16 doctests, 93 binaries); the new binary is `editor_remesh`. M0 aggregate: `M0_SMOKE status=ok smokes=16`.
 - **Deferred.** Thumbnail repair/regeneration (missing previews stay an explicit state), authored textures, wider volumes, and the recorded human playtest.
+
+### Tutorial skip and replay (2026-12-09)
+
+`Shift+K` in campaign mode hides the objective panel and suppresses tutorial toasts without touching the derived objectives. Pressing it again restores the panel at the current truthful step and reseeds the toast baseline, so no completion toast re-fires. The preference lives in `user://tutorial_skip.cfg`; plain `K` still cycles services. Marker: `CAMPAIGN_SKIP status=ok checks=9 skip=1 replay=1` (`scripts/smoke_campaign_skip.sh`). Panel pins stay `CAMPAIGN_PANEL checks=19`.
