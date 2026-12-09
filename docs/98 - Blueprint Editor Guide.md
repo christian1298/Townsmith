@@ -280,3 +280,9 @@ With a gamepad the confirmation window takes focus on its confirm button when it
 **Menu** in the save bar (also `Ctrl+M`) asks for confirmation before leaving the editor for the main menu. Cancel keeps the volume untouched; confirm leaves without saving unless you saved first. The button and tooltip are localized and its screen-reader description stays within 160 characters.
 
 `EDITOR_BACK status=ok checks=9 menu=1 requests=1` covers the button/dialog text, cancel being non-destructive, confirm recording exactly one request, EN/DE labels, and the a11y bound. `scripts/smoke_editor_back.sh` runs it headless.
+
+### Repair missing thumbnails (2026-12-09)
+
+The Library popup has a **Repair** button. It scans the local library, skips packages whose `<hash>.png` already has a valid PNG signature, and regenerates the rest from the saved package through the deterministic bridge render. It writes through `.tmp` + rename and never opens the package into the editor, so the volume, selection, stats, and undo/redo history stay untouched. A package whose preview cannot be rendered counts as failed and the scan continues.
+
+`EDITOR_THUMBNAIL_REPAIR status=ok checks=14 repaired=2 skipped=0` covers the regenerated files, a second run that repairs nothing and leaves bytes unchanged, no volume/history mutation, and EN/DE button text. `scripts/smoke_editor_thumb_repair.sh` runs it headless with an isolated library root.

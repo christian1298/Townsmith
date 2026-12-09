@@ -97,6 +97,7 @@ const LIBRARY_CONFIG_PATH := "user://editor_library.cfg"
 const LIBRARY_POPUP_ROWS := 8
 ## PNG previews keyed by package hash, written beside the library.
 const THUMBNAIL_DIR := "user://blueprints/thumbnails"
+const THUMBNAIL_SIZE := 128
 const BLUEPRINT_EXT := "tsbp"
 const ROOM_OVERLAY_HEIGHT_M := 2.8
 const ROOM_SELECTED_COLOR := Color(1.0, 0.9, 0.35)
@@ -271,6 +272,7 @@ var _library_root := ""
 var _last_library_result: Dictionary = {}
 ## Result of the last thumbnail write; exposed for the smoke, never saved.
 var _last_thumbnail_result: Dictionary = {}
+var _last_thumbnail_repair_result: Dictionary = {}
 ## Globalized thumbnail root; the smoke points it at a temp directory.
 var _thumbnail_dir := ""
 var _default_blueprint_name := ""
@@ -503,6 +505,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_import_smoke")
+		return
+
+	if _is_thumbnail_repair_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_thumbnail_repair_smoke")
 		return
 
 	if _is_thumbnail_smoke():
@@ -3243,6 +3252,10 @@ func _build_library_popup(parent: Control) -> void:
 	var actions := HBoxContainer.new()
 	actions.alignment = BoxContainer.ALIGNMENT_END
 	box.add_child(actions)
+	var repair := Button.new()
+	repair.name = "LibraryRepair"
+	repair.pressed.connect(_repair_library_thumbnails)
+	actions.add_child(repair)
 	var refresh := Button.new()
 	refresh.name = "LibraryRefresh"
 	refresh.pressed.connect(_refresh_library_popup)
@@ -3253,6 +3266,7 @@ func _build_library_popup(parent: Control) -> void:
 	actions.add_child(close)
 	_library_popup.set_meta("refresh", refresh)
 	_library_popup.set_meta("close", close)
+	_library_popup.set_meta("repair", repair)
 	_library_popup.set_meta("title", title)
 
 func _toggle_library_popup() -> void:
@@ -3294,6 +3308,8 @@ func _refresh_library_popup() -> void:
 	title.text = _i18n.t("base.editor.library.title")
 	var refresh := _library_popup.get_meta("refresh") as Button
 	refresh.text = _i18n.t("base.editor.library.refresh")
+	var repair := _library_popup.get_meta("repair") as Button
+	repair.text = _i18n.t("base.editor.library.repair")
 	var close := _library_popup.get_meta("close") as Button
 	close.text = _i18n.t("base.editor.library.close")
 	if not bool(catalog.get("ok", false)):
@@ -3925,7 +3941,7 @@ func _apply_locale(update_status: bool = true) -> void:
 		_new_dialog.dialog_text = _i18n.t("base.editor.blueprint.new_text")
 		_new_dialog.ok_button_text = _i18n.t("base.editor.blueprint.new_confirm")
 		_new_dialog.cancel_button_text = _i18n.t("base.editor.blueprint.cancel")
-	if _library_popup != null and _library_popup.visible:
+	if _library_popup != null:
 		_refresh_library_popup()
 	if _save_dialog != null:
 		_save_dialog.title = _i18n.t("base.editor.blueprint.save_title")
@@ -4215,6 +4231,70 @@ func _thumbnail_root() -> String:
 	if _thumbnail_dir.strip_edges().is_empty():
 		_thumbnail_dir = ProjectSettings.globalize_path(THUMBNAIL_DIR)
 	return _thumbnail_dir
+
+## Regenerate every missing library thumbnail from the saved packages. Reads
+## and writes only thumbnail files: the editor volume, selection, stats, and
+## undo history are untouched. A package without a readable preview is counted
+## as `failed` and the loop continues.
+func _repair_library_thumbnails() -> void:
+	_last_thumbnail_repair_result = {}
+	var directory := _thumbnail_root()
+	var directory_error := DirAccess.make_dir_recursive_absolute(directory)
+	if directory_error != OK:
+		_last_thumbnail_repair_result = {"ok": false, "repaired": 0, "skipped": 0, "failed": 0}
+		_status_error("base.editor.status.library_failed", [
+			"thumbnail root: %s" % error_string(directory_error)])
+		return
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var catalog: Dictionary = _core.blueprint_library_entries(root)
+	if not bool(catalog.get("ok", false)):
+		_last_thumbnail_repair_result = {"ok": false, "repaired": 0, "skipped": 0, "failed": 0}
+		_status_error("base.editor.status.library_failed", [
+			str(catalog.get("error", _i18n.t("base.editor.generic.unknown_error")))])
+		return
+	var repaired := 0
+	var skipped := 0
+	var failed := 0
+	for entry in catalog.get("entries", []):
+		var hash := str(entry.get("hash", ""))
+		var base := hash.trim_prefix("blake3:")
+		if base.is_empty():
+			skipped += 1
+			continue
+		var final_path := directory.path_join(base + ".png")
+		if _thumbnail_has_png_signature(final_path):
+			skipped += 1
+			continue
+		var resolved: Dictionary = _core.blueprint_library_resolve(root, hash)
+		if not bool(resolved.get("ok", false)):
+			skipped += 1
+			continue
+		var pixels: PackedByteArray = _core.blueprint_thumbnail_rgba(
+			str(resolved.get("path", "")), THUMBNAIL_SIZE)
+		if pixels.size() != THUMBNAIL_SIZE * THUMBNAIL_SIZE * 4:
+			failed += 1
+			continue
+		var image := Image.create_from_data(
+			THUMBNAIL_SIZE, THUMBNAIL_SIZE, false, Image.FORMAT_RGBA8, pixels)
+		var tmp_path := final_path + ".tmp"
+		if image.save_png(tmp_path) != OK:
+			failed += 1
+			continue
+		if DirAccess.rename_absolute(tmp_path, final_path) != OK:
+			DirAccess.remove_absolute(tmp_path)
+			failed += 1
+			continue
+		repaired += 1
+	_last_thumbnail_repair_result = {
+		"ok": true,
+		"repaired": repaired,
+		"skipped": skipped,
+		"failed": failed,
+	}
+	_status("base.editor.library.repair_done", [repaired, skipped])
+	_refresh_library_popup()
 
 func _on_library_toggled(pressed: bool) -> void:
 	_library_enabled = pressed
@@ -6994,6 +7074,113 @@ func _is_library_import_smoke() -> bool:
 ## the normal `_load_blueprint` path, report missing hashes, and keep the
 ## popup read-only. The script seeds no fixtures; this smoke saves into a temp
 ## `--library-root` first.
+func _is_thumbnail_repair_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--thumbnail-repair-smoke")
+
+## Regenerate missing library thumbnails without touching editor state.
+func _run_thumbnail_repair_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var repaired := 0
+	var skipped := 0
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_enabled = true
+	var source := ProjectSettings.globalize_path("user://thumbnail_repair_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+
+	_core.editor_fill_box(0, 0, 0, 6, 1, 6, 1)
+	_blueprint_name.text = "Repair One"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("one.tsbp")):
+		status = "save_one"
+	_core.editor_set_voxel(8, 1, 8, 2)
+	_blueprint_name.text = "Repair Two"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("two.tsbp")):
+		status = "save_two"
+
+	var catalog: Dictionary = _core.blueprint_library_entries(root)
+	var entries: Array = catalog.get("entries", [])
+	checks += 1
+	if status == "ok" and (not bool(catalog.get("ok", false)) or entries.size() != 2):
+		status = "catalog"
+	var directory := _thumbnail_root()
+	DirAccess.make_dir_recursive_absolute(directory)
+	var paths: Array = []
+	for entry in entries:
+		var base := str(entry.get("hash", "")).trim_prefix("blake3:")
+		var thumb := directory.path_join(base + ".png")
+		if FileAccess.file_exists(thumb):
+			DirAccess.remove_absolute(thumb)
+		paths.append(thumb)
+	checks += 1
+	if status == "ok" and (FileAccess.file_exists(paths[0]) if paths.size() > 0 else true):
+		status = "cleanup"
+
+	var solids_before := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	_repair_library_thumbnails()
+	var result: Dictionary = _last_thumbnail_repair_result.duplicate(true)
+	repaired = int(result.get("repaired", 0))
+	skipped = int(result.get("skipped", 0))
+	checks += 1
+	if status == "ok" and (not bool(result.get("ok", false)) or repaired != 2):
+		status = "repair"
+	checks += 1
+	if status == "ok" and skipped != 0:
+		status = "skipped"
+	for path in paths:
+		checks += 1
+		if status == "ok" and not _thumbnail_has_png_signature(str(path)):
+			status = "signature"
+	checks += 1
+	if status == "ok" and (
+			int(_core.editor_volume_stats().get("solid_voxels", -2)) != solids_before
+			or _history.size() != history_before
+			or _redo.size() != redo_before):
+		status = "mutation"
+
+	var first_bytes := FileAccess.get_file_as_bytes(str(paths[0])) if paths.size() > 0 else PackedByteArray()
+	_repair_library_thumbnails()
+	checks += 1
+	if status == "ok" and int(_last_thumbnail_repair_result.get("repaired", -1)) != 0:
+		status = "second_repair"
+	checks += 1
+	if status == "ok" and int(_last_thumbnail_repair_result.get("skipped", -1)) != 2:
+		status = "second_skipped"
+	checks += 1
+	if status == "ok" and FileAccess.get_file_as_bytes(str(paths[0])) != first_bytes:
+		status = "second_bytes"
+	checks += 1
+	if status == "ok" and _library_popup != null and _library_popup.visible:
+		status = "popup_mutation"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	var repair_button: Button = _library_popup.get_meta("repair") as Button if _library_popup != null else null
+	checks += 1
+	if status == "ok" and (repair_button == null or repair_button.text != _i18n.t(
+			"base.editor.library.repair")):
+		status = "de_repair"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+
+	if status == "ok":
+		print("EDITOR_THUMBNAIL_REPAIR status=ok checks=%d repaired=%d skipped=%d" % [
+			checks, repaired, skipped])
+		get_tree().quit(0)
+	else:
+		push_error("Thumbnail repair smoke failed: %s" % status)
+		print("EDITOR_THUMBNAIL_REPAIR status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 func _run_library_import_smoke() -> void:
 	await get_tree().process_frame
 	var status := "ok"
