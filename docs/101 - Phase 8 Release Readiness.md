@@ -67,7 +67,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | Master volume and mute | **Ready** | `PAUSE_MENU_SETTINGS checks=12` | — |
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
-| VSync and FPS cap | **Missing** | — | Persisted options + apply path |
+| VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Missing** | — | Persisted options + smoke |
 | UI/text scale | **Missing** | — | Scale option and layout checks at 125/150% |
 | Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
