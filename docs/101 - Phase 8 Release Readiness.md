@@ -46,7 +46,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Atomic world save and backup | **Ready** | `save.rs` matrices, `.tmp`/`.bak` rotation, docs/75 | — |
 | Async durable write off the main thread | **Ready** | `AUTOSAVE_ASYNC checks=13` | — |
 | Dirty-world autosave skip | **Ready** | `AUTOSAVE_DIRTY checks=13` | — |
-| Save compatibility goldens | **Partial** | Golden matrix task in progress (Wave 69) | Committed old/current fixtures and fail-closed negatives |
+| Save compatibility goldens | **Ready** | `SAVE_GOLDEN files=4 roundtrip=4 status=ok`; docs/75 §7.4 | A released old build to migrate from |
 | Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora | — |
 | Cross-version migration | **Partial** | Outer envelope v1/v2 and content identity | A released old build to migrate from |
 | Crash reporting and logging | **Partial** | Terminal/log output, `save.too_large` codes | Crash reporter, opt-in telemetry, log bundle command |
@@ -56,7 +56,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
 | M0 campaign tutorial | **Ready** | Five derived objectives, `CAMPAIGN_PANEL checks=19` | — |
-| Tutorial skip and replay | **Partial** | Task in progress (Wave 69) | Shipped control + persistence |
+| Tutorial skip and replay | **Ready** | `CAMPAIGN_SKIP checks=9 skip=1 replay=1` | — |
 | Editor first-run card | **Ready** | `EDITOR_ONBOARDING checks=22` | — |
 | New-player completion without help | **External** | Manual checklist docs/100 | Recorded 30–45 minute session |
 | In-game help and controls | **Ready** | `CONTROLS_HELP`, `EDITOR_HELP rows=19` | — |
@@ -70,6 +70,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Missing** | — | Persisted options + smoke |
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14 scale=1 cancel=1`; 100/125/150% persisted | Visual pass at 150% on minimum hardware |
+| Settings reset to defaults | **Missing** | — | One action + confirmation |
 | Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
 | Colorblind and contrast options | **Missing** | — | Palette/overlay variants |
 | Screen-reader contracts | **Partial** | Menu, campaign, editor, browser, settlement a11y smokes | Full platform screen-reader pass |

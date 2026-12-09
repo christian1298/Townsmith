@@ -1,0 +1,112 @@
+---
+title: Settings and Accessibility
+project: Townsmith
+status: active
+updated: 2026-12-09
+tags:
+  - townsmith
+  - settings
+  - accessibility
+  - ui
+---
+
+# 102 — Settings and Accessibility
+
+> [!summary]
+> Where player settings live, what each one does, and the accessibility contracts that currently ship. Every persisted value is validated on load and has a safe default for old or future files. This is the player-facing companion to [[101 - Phase 8 Release Readiness]].
+
+## 1. Settings file
+
+Settings live in Godot's user data directory:
+
+```text
+user://settings.cfg
+```
+
+On this Linux workstation:
+
+```text
+~/.local/share/godot/app_userdata/Townsmith Phase 0/settings.cfg
+```
+
+The `MenuSettings` helper (`godot/menu_settings.gd`) owns the schema. It writes only the keys it owns, preserves unrelated sections on an audio-only save, and falls back to defaults when a value is missing, out of range, or from a future file version.
+
+```ini
+[settings]
+version=1
+
+[audio]
+master_volume=80
+muted=false
+
+[display]
+window_mode="windowed"
+vsync=true
+fps_cap=0
+ui_scale=1.0
+```
+
+## 2. Display settings
+
+| Setting | Values | Behavior |
+|---|---|---|
+| Window mode | `windowed`, `fullscreen`, `borderless` | Live preview; Save applies and persists; Cancel restores and re-applies; headless runs do not touch the display. |
+| VSync | On / Off | Applies `DisplayServer.window_set_vsync_mode`; persists with the other display settings. |
+| FPS cap | Off / 30 / 60 / 120 / 144 / 240 | Applies `Engine.max_fps`; unknown values sanitize to Off. |
+| UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
+
+The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.
+
+## 3. Audio settings
+
+| Setting | Range | Behavior |
+|---|---|---|
+| Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. |
+| Mute | On / Off | Mutes the Master bus; persists immediately. |
+
+The pause menu exposes the same audio controls and a Save to slot action; it writes the same file.
+
+## 4. Accessibility contracts
+
+These are deterministic headless contracts, not a substitute for a platform screen-reader pass.
+
+| Surface | Marker | What it asserts |
+|---|---|---|
+| Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
+| Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
+| Controls help | `CONTROLS_HELP checks=19 rows=20` | Full keyboard reference and focus trap |
+| Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
+| Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
+| Pause menu | `PAUSE_MENU checks=34` | Row focus, settings, save slot, restart confirmation |
+
+Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. A full pad-only playthrough is still manual.
+
+## 5. What is not shipped yet
+
+- Camera sensitivity and Invert Y are **not** implemented. The editor camera uses a fixed `MOUSE_SENSITIVITY`.
+- There is no **Reset to defaults** button; reset the file or delete it.
+- No key rebinding, colorblind palette, contrast mode, or text-size control beyond UI scale.
+- No full platform screen-reader pass; only the headless a11y contracts above.
+- No per-profile settings; all settings are global for the machine user.
+
+## 6. Testing
+
+```bash
+GODOT=/path/to/godot ./scripts/smoke_display_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_vsync_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
+GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
+GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
+GODOT=/path/to/godot ./scripts/smoke_locale.sh
+GODOT=/path/to/godot ./scripts/smoke_layout.sh
+```
+
+The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
+
+## 7. Related
+
+- [[86 - Front End Shell]] — menus, scene map, slot picker.
+- [[100 - Manual Test Checklist]] — Route F covers UI and accessibility.
+- [[101 - Phase 8 Release Readiness]] — release-level gaps.
+- [[16 - Localization]] — EN/DE strings and number formatting.
+- [[30 - Editor Shell]] — editor focus and a11y model.

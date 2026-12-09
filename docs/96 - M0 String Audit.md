@@ -154,3 +154,7 @@ The totals above describe `76e39b9`. After the grid/ruler and Continue-summary s
 ## 12. Wave 68 totals (2026-12-08)
 
 `LOCALE_CHECK editor=272 world=803 content=34 status=ok`; `PSEUDO_LOCALE editor=272 world=803 content=34 long=13 status=ok`; 0 missing. The editor gained five Back-to-menu keys; the world gained seven slot-copy keys. No new browser filter/keyboard strings beyond the editor table total already counted.
+
+## 13. Wave 69 totals (2026-12-09)
+
+`LOCALE_CHECK editor=274 world=837 content=34 status=ok`; `PSEUDO_LOCALE editor=274 world=837 content=34 long=13 status=ok`; 0 missing. The editor gained the library repair and thumbnail strings; the world gained window mode, VSync/FPS, UI scale, pause restart, and tutorial skip keys. `LOCALE_SMOKE keys=274` matches the editor count. §10–§12 remain the earlier records.
