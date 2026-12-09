@@ -489,6 +489,9 @@ var _campaign_marker_hidden := false
 var campaign_toast: Label
 var campaign_toast_remaining := 0.0
 var _campaign_prev_completed := -1
+## Tutorial skip is a small local preference, not campaign state. The derived
+## objectives keep running underneath; the panel and toasts are just hidden.
+var _tutorial_skipped := false
 var _campaign_prev_population := -1
 var _campaign_done_ids: Dictionary = {}
 var _campaign_first_resident_toasted := false
@@ -534,13 +537,14 @@ func _ready() -> void:
 	var headless := DisplayServer.get_name() == "headless"
 	var campaign_smoke := user_args.has("--campaign-smoke")
 	var campaign_perf_smoke := user_args.has("--campaign-perf-smoke")
+	var tutorial_skip_smoke := user_args.has("--tutorial-skip-smoke")
 	# A New City hand-off is one-shot and only lands on an interactive launch.
 	# Resume wins: loading a save is never a fresh founding, so the curated kit
 	# and marker stay off.
 	var new_city := AppState.new_city_requested \
 		and not user_args.has("--scene-smoke") \
 		and not headless
-	campaign_active = campaign_smoke or campaign_perf_smoke \
+	campaign_active = campaign_smoke or campaign_perf_smoke or tutorial_skip_smoke \
 		or (new_city and not AppState.resume_requested)
 	lifecycle_clock_enabled = not user_args.has("--scene-smoke") \
 		and not campaign_smoke \
@@ -548,6 +552,7 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
+	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
 	_resolve_paths()
@@ -571,6 +576,7 @@ func _ready() -> void:
 		and not campaign_smoke \
 		and not user_args.has("--pause-smoke") \
 		and not user_args.has("--campaign-intro-smoke") \
+		and not user_args.has("--tutorial-skip-smoke") \
 		and not headless
 	if _ensure_blueprint():
 		if not campaign_active or not _select_campaign_starter():
@@ -615,6 +621,9 @@ func _ready() -> void:
 	# excludes resume, `--scene-smoke`, and headless; the smoke never reaches it.
 	if new_city and not AppState.resume_requested:
 		_start_campaign_intro()
+	if user_args.has("--tutorial-skip-smoke"):
+		_run_tutorial_skip_smoke()
+		return
 	if user_args.has("--campaign-intro-smoke"):
 		_run_campaign_intro_smoke()
 		return
@@ -2656,6 +2665,13 @@ func _tick_campaign_toast(delta: float) -> void:
 func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary) -> void:
 	if not campaign_active:
 		return
+	if _tutorial_skipped:
+		if campaign_panel != null:
+			campaign_panel.visible = false
+		if campaign_toast != null:
+			campaign_toast.visible = false
+		_set_campaign_guided_step("")
+		return
 	_set_campaign_guided_step(str(campaign_state.get("current", "")))
 	var completed := int(campaign_state.get("completed", 0))
 	var population := int(campaign_state.get("population", 0))
@@ -2691,6 +2707,47 @@ func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary)
 	_campaign_prev_population = population
 	_campaign_done_ids = done_ids
 
+
+## Shift+K hides the guided panel and suppresses tutorial toasts. Replaying
+## reseeds the toast baseline so the current derived state never fires a fake
+## completion; the objectives themselves are untouched.
+func _toggle_tutorial_skip() -> void:
+	if not campaign_active:
+		return
+	_tutorial_skipped = not _tutorial_skipped
+	_save_tutorial_skip()
+	if _tutorial_skipped:
+		_campaign_prev_completed = -1
+		if campaign_panel != null:
+			campaign_panel.visible = false
+		if campaign_toast != null:
+			campaign_toast.visible = false
+		_set_campaign_guided_step("")
+		_set_modal(i18n.t("base.ui.campaign.skip_on"), false)
+	else:
+		_campaign_prev_completed = -1
+		_campaign_prev_population = 0
+		_campaign_done_ids = {}
+		if campaign_panel != null:
+			campaign_panel.visible = true
+			campaign_panel.refresh(core.tutorial_state(SEED), 0)
+		_refresh_free_play_hint()
+		_set_modal(i18n.t("base.ui.campaign.skip_off"), false)
+
+func _tutorial_skip_path() -> String:
+	return "user://tutorial_skip.cfg"
+
+func _load_tutorial_skip() -> void:
+	var config := ConfigFile.new()
+	if config.load(_tutorial_skip_path()) == OK:
+		_tutorial_skipped = bool(config.get_value("tutorial", "skipped", false))
+
+func _save_tutorial_skip() -> void:
+	var config := ConfigFile.new()
+	config.set_value("tutorial", "skipped", _tutorial_skipped)
+	var error := config.save(_tutorial_skip_path())
+	if error != OK:
+		push_warning("Could not write %s: %s" % [_tutorial_skip_path(), error_string(error)])
 
 func _set_campaign_guided_step(step: String) -> void:
 	if _campaign_guided_selecting:
@@ -2802,6 +2859,58 @@ func _refresh_free_play_hint() -> void:
 	_free_play_hint_state = state
 	campaign_panel.set_free_play_hint(wanted)
 
+
+## Skip/replay contract: the panel hides without touching derived objectives,
+## the preference persists, and replay reseeds the toast baseline quietly.
+func _run_tutorial_skip_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	_tutorial_skipped = false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(_tutorial_skip_path()))
+	if campaign_panel != null:
+		campaign_panel.visible = true
+	checks += 1
+	if campaign_panel == null or not campaign_panel.visible:
+		status = "panel"
+	_toggle_tutorial_skip()
+	checks += 1
+	if not _tutorial_skipped or campaign_panel.visible:
+		status = "skip"
+	checks += 1
+	var config := ConfigFile.new()
+	if config.load(_tutorial_skip_path()) != OK or not bool(config.get_value("tutorial", "skipped", false)):
+		status = "persist"
+	checks += 1
+	var tutorial: Dictionary = core.tutorial_state(SEED)
+	var campaign_state: Dictionary = campaign_panel.refresh(tutorial, 0)
+	_update_campaign_feedback(campaign_state, tutorial)
+	checks += 1
+	if campaign_panel.visible or campaign_toast.visible:
+		status = "suppressed"
+	_toggle_tutorial_skip()
+	checks += 1
+	if _tutorial_skipped or not campaign_panel.visible:
+		status = "replay"
+	checks += 1
+	if _campaign_prev_completed != -1:
+		status = "baseline"
+	checks += 1
+	i18n.set_locale("de")
+	if i18n.t("base.ui.campaign.skip_on") == i18n.t("base.ui.campaign.skip_off"):
+		status = "locale"
+	i18n.set_locale("en")
+	checks += 1
+	if not i18n.t("base.ui.campaign.skip_on").is_empty():
+		pass
+	else:
+		status = "text"
+	if status == "ok":
+		print("CAMPAIGN_SKIP status=ok checks=%d skip=1 replay=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Campaign skip smoke failed: %s" % status)
+		print("CAMPAIGN_SKIP status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 func _run_campaign_intro_smoke() -> void:
 	var checks := 0
