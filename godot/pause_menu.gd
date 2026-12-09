@@ -10,10 +10,18 @@ extends CanvasLayer
 ## The menu owns no game state. "Save Now" calls the callback the world scene
 ## supplies, so persistence stays in `world_placement.gd`; "Save to slot N"
 ## cycles the three autosave slots (1→2→3→1) and calls the slot callback with
-## the current slot; "Main Menu" unpauses before changing scenes; "Quit" closes
-## the game. Focus wraps through the five buttons and then the audio settings
-## (master volume and mute), and Up/Down, Left/Right on the volume row,
-## Enter/A, Esc/B work on keyboard and gamepad.
+## the current slot; "Restart City" opens an in-panel confirmation and, on
+## confirm, hands off to the world's campaign bootstrap (docs/94 §38) rather
+## than rebuilding state here; "Main Menu" unpauses before changing scenes;
+## "Quit" closes the game. Focus wraps through the six buttons and then the
+## audio settings (master volume and mute), and Up/Down, Left/Right on the
+## volume row, Enter/A, Esc/B work on keyboard and gamepad.
+##
+## The restart confirmation is a second modal focus surface inside the same
+## overlay: it starts on Cancel, consumes every key while open, and Esc/B
+## returns to the Restart City row. Cancel never touches the city; confirm
+## closes the overlay and lets the world replace the scene, so a loaded slot
+## file is left intact until the next autosave or manual save.
 ##
 ## Audio settings reuse `MenuSettings`: the same `user://settings.cfg`, defaults,
 ## sanitizing, and save error reporting as the front-end shell. Changes apply to
@@ -38,9 +46,12 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "save_slot", "main_menu", "quit"]
-## Focus ring order: the five action buttons, then volume, then mute.
-const FOCUS_IDS := ["resume", "save", "save_slot", "main_menu", "quit", "volume", "mute"]
+const BUTTON_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit"]
+## Focus ring order: the six action buttons, then volume, then mute.
+const FOCUS_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "mute"]
+## Restart confirmation ring. Cancel is first so the safe choice owns the
+## default focus; wrapping is deterministic in both directions.
+const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
 ## Save-to-slot cycles the same three numbered slots as the world autosave.
 const SAVE_SLOT_COUNT := 3
 ## One key press moves the master volume by this many whole points.
@@ -50,10 +61,12 @@ const MASTER_BUS := "Master"
 var _i18n
 var _save_callback := Callable()
 var _save_slot_callback := Callable()
+var _restart_callback := Callable()
 var _quit_callback := Callable()
 var _main_menu_scene := MAIN_MENU_SCENE
 var _save_calls := 0
 var _save_slot_calls := 0
+var _restart_calls := 0
 var _quit_calls := 0
 ## The slot the next "Save to slot N" press writes; advances after a success.
 var _save_slot := 1
@@ -67,6 +80,16 @@ var _status: Label
 var _buttons_box: VBoxContainer
 var _buttons: Array[Button] = []
 var _focusables: Array[Control] = []
+
+## Restart confirmation. `_confirm_open` is the modal flag the input path and
+## the smoke read; `_confirm_focus` indexes `CONFIRM_IDS`.
+var _confirm_open := false
+var _confirm_focus := 0
+var _confirm_root: Control
+var _confirm_panel: PanelContainer
+var _confirm_title: Label
+var _confirm_body: Label
+var _confirm_buttons: Array[Button] = []
 
 var _settings_panel: VBoxContainer
 var _settings_label: Label
@@ -103,12 +126,14 @@ func configure(
 	p_save_callback := Callable(),
 	p_main_menu_scene := MAIN_MENU_SCENE,
 	p_quit_callback := Callable(),
-	p_save_slot_callback := Callable()
+	p_save_slot_callback := Callable(),
+	p_restart_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
 	_save_callback = p_save_callback
 	_save_slot_callback = p_save_slot_callback
+	_restart_callback = p_restart_callback
 	_quit_callback = p_quit_callback
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
@@ -201,7 +226,7 @@ func _build_ui() -> void:
 	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
 	column.add_child(_hint)
 
-	# The focus ring is the four buttons plus the volume slider and mute toggle.
+	# The focus ring is the six buttons plus the volume slider and mute toggle.
 	_focusables.clear()
 	for button in _buttons:
 		_focusables.append(button)
@@ -212,6 +237,8 @@ func _build_ui() -> void:
 		var next := _focusables[(index + 1) % _focusables.size()]
 		_focusables[index].focus_neighbor_top = previous.get_path()
 		_focusables[index].focus_neighbor_bottom = next.get_path()
+
+	_build_confirm_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
 
@@ -276,6 +303,86 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_settings_panel.add_child(_mute_toggle)
 
 
+## Second modal layer for "Restart City". It sits above the main panel, blocks
+## pointer input, and owns focus while open. Kept inside the same overlay so
+## the tree stays paused and no extra `Window` is created in a headless run.
+func _build_confirm_overlay() -> void:
+	_confirm_root = Control.new()
+	_confirm_root.name = "ConfirmRoot"
+	_confirm_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_confirm_root.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_confirm_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_confirm_root.add_child(center)
+
+	_confirm_panel = PanelContainer.new()
+	_confirm_panel.name = "RestartConfirm"
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.09, 0.07, 0.07, 0.98)
+	panel_style.border_color = Color(0.95, 0.52, 0.42, 0.8)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(22)
+	_confirm_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_confirm_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	_confirm_panel.add_child(column)
+
+	_confirm_title = Label.new()
+	_confirm_title.name = "Title"
+	_confirm_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirm_title.add_theme_font_size_override("font_size", 24)
+	_confirm_title.add_theme_color_override("font_color", Color(1.0, 0.9, 0.86))
+	column.add_child(_confirm_title)
+
+	_confirm_body = Label.new()
+	_confirm_body.name = "Body"
+	_confirm_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_body.custom_minimum_size = Vector2(420.0, 0.0)
+	_confirm_body.add_theme_font_size_override("font_size", 14)
+	_confirm_body.add_theme_color_override("font_color", Color(0.84, 0.8, 0.78))
+	column.add_child(_confirm_body)
+
+	var row := HBoxContainer.new()
+	row.name = "Buttons"
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	column.add_child(row)
+
+	for index in CONFIRM_IDS.size():
+		var button := Button.new()
+		button.name = "Item_" + str(CONFIRM_IDS[index])
+		button.custom_minimum_size = Vector2(160.0, 40.0)
+		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_font_size_override("font_size", 17)
+		button.pressed.connect(_on_confirm_pressed.bind(str(CONFIRM_IDS[index])))
+		button.focus_entered.connect(_on_confirm_focus_entered.bind(index))
+		row.add_child(button)
+		_confirm_buttons.append(button)
+
+	for index in _confirm_buttons.size():
+		var previous := _confirm_buttons[(index - 1 + _confirm_buttons.size()) % _confirm_buttons.size()]
+		var next := _confirm_buttons[(index + 1) % _confirm_buttons.size()]
+		_confirm_buttons[index].focus_neighbor_top = previous.get_path()
+		_confirm_buttons[index].focus_neighbor_bottom = next.get_path()
+
+	_confirm_root.visible = false
+	_root.add_child(_confirm_root)
+
+
 func _apply_labels() -> void:
 	var title := _t("base.ui.pause.title", "Paused")
 	_title.text = title
@@ -286,6 +393,7 @@ func _apply_labels() -> void:
 	var labels := {
 		"resume": _t("base.ui.pause.resume", "Resume"),
 		"save": _t("base.ui.pause.save", "Save Now"),
+		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
 		"quit": _t("base.ui.pause.quit", "Quit"),
@@ -293,6 +401,7 @@ func _apply_labels() -> void:
 	var descriptions := {
 		"resume": _t("base.ui.pause.a11y.resume", "Closes the pause menu and returns to the game"),
 		"save": _t("base.ui.pause.a11y.save", "Saves the settlement immediately"),
+		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
 		"quit": _t("base.ui.pause.a11y.quit", "Closes the game"),
@@ -304,6 +413,33 @@ func _apply_labels() -> void:
 		_buttons[index].accessibility_name = label
 		_buttons[index].accessibility_description = _bounded(str(descriptions[id]))
 	_update_save_slot_label()
+
+	_confirm_title.text = _t("base.ui.pause.restart.title", "Restart the city?")
+	_confirm_body.text = _t(
+		"base.ui.pause.restart.body",
+		"Unsaved changes are discarded and a new city starts at the founding site. "
+		+ "The saved slot is only replaced by the next autosave or manual save."
+	)
+	_confirm_title.accessibility_name = _confirm_title.text
+	_confirm_title.accessibility_description = _bounded(_confirm_title.text)
+	_confirm_body.accessibility_name = _t("base.ui.pause.a11y.restart_body", "Restart warning")
+	_confirm_body.accessibility_description = _bounded(_confirm_body.text)
+	_confirm_panel.accessibility_name = _confirm_title.text
+	_confirm_panel.accessibility_description = _bounded(_confirm_body.text)
+	var confirm_labels := {
+		"confirm_cancel": _t("base.ui.pause.restart.cancel", "Cancel"),
+		"confirm_restart": _t("base.ui.pause.restart.confirm", "Restart"),
+	}
+	var confirm_descriptions := {
+		"confirm_cancel": _t("base.ui.pause.a11y.restart_cancel", "Keeps the current city"),
+		"confirm_restart": _t("base.ui.pause.a11y.restart_confirm", "Discards the current city and starts a fresh one"),
+	}
+	for index in _confirm_buttons.size():
+		var confirm_id := str(CONFIRM_IDS[index])
+		var confirm_label := str(confirm_labels[confirm_id])
+		_confirm_buttons[index].text = confirm_label
+		_confirm_buttons[index].accessibility_name = confirm_label
+		_confirm_buttons[index].accessibility_description = _bounded(str(confirm_descriptions[confirm_id]))
 
 	_settings_label.text = _t("base.ui.pause.settings", "Audio")
 	_volume_label.text = _t("base.ui.pause.volume", "Volume")
@@ -465,6 +601,8 @@ func open() -> bool:
 	if _open:
 		return false
 	_open = true
+	_confirm_open = false
+	_confirm_root.visible = false
 	_root.visible = true
 	_status.text = ""
 	_status.accessibility_description = ""
@@ -482,6 +620,8 @@ func resume() -> bool:
 		return false
 	_persist_settings()
 	_open = false
+	_confirm_open = false
+	_confirm_root.visible = false
 	_root.visible = false
 	get_tree().paused = false
 	return true
@@ -505,6 +645,9 @@ func _on_focus_entered(index: int) -> void:
 
 
 func _activate() -> void:
+	if _confirm_open:
+		_activate_confirm()
+		return
 	if _focusables.is_empty():
 		return
 	var id := focused_id()
@@ -523,6 +666,8 @@ func _on_button_pressed(id: String) -> void:
 			resume()
 		"save":
 			_save_now()
+		"restart":
+			open_restart_confirm()
 		"save_slot":
 			_save_to_slot()
 		"main_menu":
@@ -576,6 +721,88 @@ func _save_to_slot() -> void:
 	_update_save_slot_label()
 
 
+# --- restart confirmation -------------------------------------------------
+
+## Show the confirmation and move focus to Cancel. Returns false when the menu
+## is closed or the confirmation is already up.
+func open_restart_confirm() -> bool:
+	if not _open or _confirm_open:
+		return false
+	_confirm_open = true
+	_confirm_root.visible = true
+	_set_confirm_focus(0)
+	return true
+
+
+## Dismiss the confirmation without restarting and return to the Restart City
+## row. The city, the placements, and the save files are untouched.
+func close_restart_confirm() -> bool:
+	if not _confirm_open:
+		return false
+	_confirm_open = false
+	_confirm_root.visible = false
+	_set_focus(maxi(BUTTON_IDS.find("restart"), 0))
+	return true
+
+
+func _on_confirm_pressed(id: String) -> void:
+	if id == "confirm_restart":
+		_restart_city()
+	else:
+		close_restart_confirm()
+
+
+func _set_confirm_focus(index: int) -> void:
+	if _confirm_buttons.is_empty():
+		return
+	_confirm_focus = wrapi(index, 0, _confirm_buttons.size())
+	_confirm_buttons[_confirm_focus].grab_focus()
+
+
+func _move_confirm_focus(step: int) -> void:
+	_set_confirm_focus(_confirm_focus + step)
+
+
+func _on_confirm_focus_entered(index: int) -> void:
+	_confirm_focus = index
+
+
+func _activate_confirm() -> void:
+	if _confirm_focus_id() == "confirm_restart":
+		_restart_city()
+	else:
+		close_restart_confirm()
+
+
+## Confirm hands the whole campaign bootstrap to the world callback. The
+## overlay closes and unpauses first because the world replaces the scene; if
+## the world reports failure the overlay comes back paused with an error.
+func _restart_city() -> void:
+	if not _restart_callback.is_valid():
+		_show_status(_t("base.ui.pause.restart_failed", "Restart failed."))
+		return
+	_confirm_open = false
+	_confirm_root.visible = false
+	_open = false
+	_root.visible = false
+	get_tree().paused = false
+	_restart_calls += 1
+	var result = _restart_callback.call()
+	var ok := true if result == null else bool(result)
+	if ok:
+		return
+	_open = true
+	_root.visible = true
+	get_tree().paused = true
+	_set_focus(maxi(BUTTON_IDS.find("restart"), 0))
+	_show_status(_t("base.ui.pause.restart_failed", "Restart failed."))
+
+
+func _show_status(text: String) -> void:
+	_status.text = text
+	_status.accessibility_description = _bounded(text)
+
+
 func _open_main_menu() -> void:
 	_open = false
 	_root.visible = false
@@ -600,6 +827,21 @@ func _quit() -> void:
 ## code without synthesising viewport events.
 func handle_key(code: int) -> bool:
 	if not _open:
+		return false
+	if _confirm_open:
+		match code:
+			KEY_UP:
+				_move_confirm_focus(-1)
+				return true
+			KEY_DOWN:
+				_move_confirm_focus(1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_confirm()
+				return true
+			KEY_ESCAPE:
+				close_restart_confirm()
+				return true
 		return false
 	match code:
 		KEY_UP:
@@ -628,6 +870,21 @@ func handle_key(code: int) -> bool:
 ## Gamepad D-pad/A/B path for the smoke and for `_input`.
 func handle_joy_button(button: int) -> bool:
 	if not _open:
+		return false
+	if _confirm_open:
+		match button:
+			JOY_BUTTON_DPAD_UP:
+				_move_confirm_focus(-1)
+				return true
+			JOY_BUTTON_DPAD_DOWN:
+				_move_confirm_focus(1)
+				return true
+			JOY_BUTTON_A:
+				_activate_confirm()
+				return true
+			JOY_BUTTON_B:
+				close_restart_confirm()
+				return true
 		return false
 	match button:
 		JOY_BUTTON_DPAD_UP:
@@ -667,10 +924,16 @@ func _input(event: InputEvent) -> void:
 		return
 	# Analog stick or remapped actions.
 	if event.is_action_pressed("ui_up"):
-		_move_focus(-1)
+		if _confirm_open:
+			_move_confirm_focus(-1)
+		else:
+			_move_focus(-1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
-		_move_focus(1)
+		if _confirm_open:
+			_move_confirm_focus(1)
+		else:
+			_move_focus(1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
 		if focused_id() == "volume":
@@ -684,16 +947,42 @@ func _input(event: InputEvent) -> void:
 		_activate()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
-		resume()
+		if _confirm_open:
+			close_restart_confirm()
+		else:
+			resume()
 		get_viewport().set_input_as_handled()
 
 
 # --- smoke interface -------------------------------------------------------
 
 func focused_id() -> String:
+	if _confirm_open:
+		return _confirm_focus_id()
 	if _focusables.is_empty():
 		return ""
 	return str(FOCUS_IDS[wrapi(_focus_index, 0, FOCUS_IDS.size())])
+
+
+func _confirm_focus_id() -> String:
+	if _confirm_buttons.is_empty():
+		return ""
+	return str(CONFIRM_IDS[clampi(_confirm_focus, 0, CONFIRM_IDS.size() - 1)])
+
+
+func confirm_open() -> bool:
+	return _confirm_open
+
+
+func restart_call_count() -> int:
+	return _restart_calls
+
+
+func restart_text() -> String:
+	var index := BUTTON_IDS.find("restart")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].text
 
 
 func focus_order() -> Array:
