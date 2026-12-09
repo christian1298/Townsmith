@@ -70,6 +70,7 @@ const FOCUS_COLOR := Color(0.42, 0.74, 1.0)
 ## documented in `docs/98 - Blueprint Editor Guide.md` §17.
 const FOCUS_FILTER := "filter"
 const FOCUS_LIST := "list"
+const SORT_MODES := ["hash", "name", "recent", "size"]
 
 const STRINGS := {
 	"en": {
@@ -85,7 +86,12 @@ const STRINGS := {
 		"filter_hint": "Name, id, or hash",
 		"back": "Back (Esc)",
 		"entries_heading": "Entries",
-		"entries_hint": "Sorted by content hash. Select a row to inspect it.",
+		"entries_hint": "Sort and filter the library. Select a row to inspect it.",
+		"sort_label": "Sort",
+		"sort_hash": "Hash",
+		"sort_name": "Name",
+		"sort_recent": "Recent",
+		"sort_size": "Size",
 		"details_heading": "Details",
 		"keys_hint": "↑/↓ select · Home/End · Tab filter/list · Enter read-only · Esc back",
 		"current_row": "Row {index} of {count}: {name}",
@@ -156,7 +162,12 @@ const STRINGS := {
 		"filter_hint": "Name, Kennung oder Hash",
 		"back": "Zurück (Esc)",
 		"entries_heading": "Einträge",
-		"entries_hint": "Nach Inhalts-Hash sortiert. Eintrag auswählen, um ihn anzusehen.",
+		"entries_hint": "Bibliothek sortieren und filtern. Eintrag auswählen, um ihn anzusehen.",
+		"sort_label": "Sortierung",
+		"sort_hash": "Hash",
+		"sort_name": "Name",
+		"sort_recent": "Neueste",
+		"sort_size": "Größe",
 		"details_heading": "Details",
 		"keys_hint": "↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Enter liest nicht · Esc zurück",
 		"current_row": "Zeile {index} von {count}: {name}",
@@ -250,6 +261,8 @@ var _refresh_button: Button
 var _filter_label: Label
 var _filter_edit: LineEdit
 var _filter_row: HBoxContainer
+var _sort_label: Label
+var _sort_button: OptionButton
 var _back_button: Button
 var _current_label: Label
 var _keys_hint_label: Label
@@ -268,6 +281,8 @@ var _message_label: Label
 
 var _focus_region := FOCUS_LIST
 var _leave_requests := 0
+var _sort_mode := "hash"
+var _mtime_by_hash: Dictionary = {}
 
 
 func _ready() -> void:
@@ -345,6 +360,12 @@ func _refresh() -> void:
 			if entry is Dictionary:
 				_entries.append(entry)
 	_entries.sort_custom(_entry_before)
+	_mtime_by_hash.clear()
+	for entry in _entries:
+		var hash := str(entry.get("hash", ""))
+		var base := hash.trim_prefix(MpPlacementUi.BLUEPRINT_HASH_PREFIX)
+		var path := _root_resolved.path_join(base.substr(0, 2)).path_join(base + ".tsbp")
+		_mtime_by_hash[hash] = FileAccess.get_modified_time(path)
 
 	_rebuild_list()
 	_update_summary()
@@ -490,17 +511,39 @@ func _filter_matches(entry: Dictionary) -> bool:
 
 
 func _visible_entries() -> Array:
-	if _filter_text.strip_edges().is_empty():
-		return _entries
 	var visible: Array = []
 	for entry in _entries:
-		if _filter_matches(entry):
+		if _filter_text.strip_edges().is_empty() or _filter_matches(entry):
 			visible.append(entry)
+	visible.sort_custom(_sort_before)
 	return visible
 
 
 func _entry_before(left: Dictionary, right: Dictionary) -> bool:
 	return str(left.get("hash", "")) < str(right.get("hash", ""))
+
+
+## View sort with deterministic ties. Default `hash` keeps the previous order.
+func _sort_before(left: Dictionary, right: Dictionary) -> bool:
+	var left_hash := str(left.get("hash", ""))
+	var right_hash := str(right.get("hash", ""))
+	var left_name := str(left.get("name", "")).to_lower()
+	var right_name := str(right.get("name", "")).to_lower()
+	match _sort_mode:
+		"name":
+			if left_name != right_name:
+				return left_name < right_name
+		"recent":
+			var left_time := int(_mtime_by_hash.get(left_hash, 0))
+			var right_time := int(_mtime_by_hash.get(right_hash, 0))
+			if left_time != right_time:
+				return left_time > right_time
+		"size":
+			var left_bytes := int(left.get("bytes", 0))
+			var right_bytes := int(right.get("bytes", 0))
+			if left_bytes != right_bytes:
+				return left_bytes > right_bytes
+	return left_hash < right_hash
 
 
 func _find_entry(hash: String) -> Dictionary:
@@ -774,6 +817,8 @@ func _apply_static_text() -> void:
 	_root_edit.placeholder_text = _t("root_hint")
 	_refresh_button.text = _t("refresh")
 	_filter_label.text = _t("filter_label")
+	if _sort_label != null:
+		_sort_label.text = _t("sort_label")
 	_filter_edit.placeholder_text = _t("filter_hint")
 	_back_button.text = _t("back")
 	_entries_heading.text = _t("entries_heading")
@@ -988,6 +1033,10 @@ func _refresh_accessibility() -> void:
 		_filter_edit.accessibility_description = _bounded(_t("a11y_filter_desc"))
 		_filter_label.accessibility_name = _t("a11y_filter_name")
 		_filter_label.accessibility_description = _bounded(_t("a11y_filter_desc"))
+	if _sort_button != null:
+		_sort_button.accessibility_name = _t("sort_label")
+		_sort_button.accessibility_description = _bounded(
+			_t("sort_" + _sort_mode))
 	if _current_label != null:
 		_current_label.accessibility_name = _t("a11y_current_name")
 		_current_label.accessibility_description = _bounded(_current_label.text)
@@ -1128,6 +1177,15 @@ func _build_toolbar() -> Control:
 	_filter_edit.text_changed.connect(_on_filter_changed)
 	_filter_edit.gui_input.connect(_on_filter_gui_input)
 	filter_row.add_child(_filter_edit)
+
+	_sort_label = Label.new()
+	filter_row.add_child(_sort_label)
+	_sort_button = OptionButton.new()
+	_sort_button.name = "SortMode"
+	for mode in SORT_MODES:
+		_sort_button.add_item(_t("sort_" + str(mode)))
+	_sort_button.item_selected.connect(_on_sort_selected)
+	filter_row.add_child(_sort_button)
 	return panel
 
 
@@ -1241,6 +1299,17 @@ func _on_root_submitted(_text: String) -> void:
 	_refresh()
 
 
+func _on_sort_selected(index: int) -> void:
+	if index < 0 or index >= SORT_MODES.size():
+		return
+	_sort_mode = str(SORT_MODES[index])
+	_rebuild_list()
+	_update_summary()
+	_update_list_state()
+	_update_message()
+	_refresh_accessibility()
+
+
 func _on_filter_changed(text: String) -> void:
 	if _filter_updating:
 		return
@@ -1344,6 +1413,16 @@ func _run_smoke() -> void:
 	for row in rows:
 		names.append(str((row as Dictionary).get("name", "")))
 	_expect(state, names.has("Smoke Alpha") and names.has("Smoke Beta"), "row_names")
+	_expect(state, _sort_button != null and _sort_button.item_count == SORT_MODES.size(), "sort_options")
+	_expect(state, _sort_button.get_item_text(1) == _t("sort_name"), "sort_label_text")
+	_sort_mode = "name"
+	var by_name := _visible_entries()
+	_expect(state, by_name.size() == 2 and str(by_name[0]["name"]) < str(by_name[1]["name"]), "sort_name")
+	_sort_mode = "size"
+	var by_size := _visible_entries()
+	_expect(state, by_size.size() == 2 and int(by_size[0]["bytes"]) >= int(by_size[1]["bytes"]), "sort_size")
+	_sort_mode = "hash"
+	_sort_button.select(0)
 
 	if rows.size() == 2:
 		var first: Dictionary = rows[0]
@@ -1603,13 +1682,13 @@ func _run_smoke() -> void:
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)
 		return
 	print(
-		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1"
+		"BLUEPRINT_BROWSER status=failed reason=%s checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1"
 		% [status, checks, output_rows, thumbs, missing]
 	)
 	push_error("Blueprint browser smoke failed: " + status)
