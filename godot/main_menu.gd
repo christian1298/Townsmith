@@ -232,6 +232,7 @@ var _settings_fps: OptionButton
 var _settings_ui_scale_label: Label
 var _settings_ui_scale: OptionButton
 var _settings_save: Button
+var _settings_reset: Button
 var _settings_cancel: Button
 var _settings_status: Label
 var _open_volume := MenuSettings.DEFAULT_VOLUME
@@ -311,6 +312,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_ui_scale_smoke.cfg"
 	if args.has("--camera-settings-smoke"):
 		_settings_path = "user://settings_camera_smoke.cfg"
+	if args.has("--reset-defaults-smoke"):
+		_settings_path = "user://settings_reset_smoke.cfg"
 
 	_i18n = WorldI18n.new()
 	_load_settings()
@@ -338,6 +341,10 @@ func _ready() -> void:
 	if args.has("--camera-settings-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_camera_smoke")
+		return
+	if args.has("--reset-defaults-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_reset_smoke")
 		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
@@ -1272,6 +1279,10 @@ func _build_settings_overlay() -> void:
 	buttons_row.add_theme_constant_override("separation", 10)
 	column.add_child(buttons_row)
 
+	_settings_reset = _settings_button("SettingsReset")
+	_settings_reset.pressed.connect(_on_settings_reset)
+	buttons_row.add_child(_settings_reset)
+
 	_settings_cancel = _settings_button("SettingsCancel")
 	_settings_cancel.pressed.connect(_on_settings_cancel)
 	buttons_row.add_child(_settings_cancel)
@@ -1301,11 +1312,15 @@ func _build_settings_overlay() -> void:
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_top = _settings_invert.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
-	_settings_cancel.focus_neighbor_left = _settings_save.get_path()
+	_settings_reset.focus_neighbor_top = _settings_invert.get_path()
+	_settings_reset.focus_neighbor_bottom = _settings_save.get_path()
+	_settings_reset.focus_neighbor_left = _settings_cancel.get_path()
+	_settings_reset.focus_neighbor_right = _settings_save.get_path()
+	_settings_cancel.focus_neighbor_left = _settings_reset.get_path()
 	_settings_cancel.focus_neighbor_right = _settings_save.get_path()
 	_settings_save.focus_neighbor_top = _settings_cancel.get_path()
 	_settings_save.focus_neighbor_bottom = _settings_slider.get_path()
-	_settings_save.focus_neighbor_left = _settings_cancel.get_path()
+	_settings_save.focus_neighbor_left = _settings_reset.get_path()
 	_settings_save.focus_neighbor_right = _settings_cancel.get_path()
 
 
@@ -1400,6 +1415,7 @@ func _apply_locale(locale: String) -> String:
 		_settings_invert.set_item_text(0, _i18n.t("base.ui.menu.settings.invert_y.on"))
 		_settings_invert.set_item_text(1, _i18n.t("base.ui.menu.settings.invert_y.off"))
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
+	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
@@ -2689,6 +2705,39 @@ func _close_settings() -> void:
 	_set_focus(_index_of("settings"))
 
 
+## Reset every setting to its default in the preview. Nothing is persisted
+## until Save; Cancel still restores the values snapshot when the overlay opened.
+func _on_settings_reset() -> void:
+	var defaults := MenuSettings.defaults()
+	_volume = int(defaults["volume"])
+	_muted = bool(defaults["muted"])
+	_window_mode = str(defaults["window_mode"])
+	_vsync = bool(defaults["vsync"])
+	_fps_cap = int(defaults["fps_cap"])
+	_ui_scale = float(defaults["ui_scale"])
+	_sensitivity = float(defaults["sensitivity"])
+	_invert_y = bool(defaults["invert_y"])
+	MenuSettings.apply(_volume, _muted)
+	MenuSettings.apply_window_mode(_window_mode)
+	MenuSettings.apply_vsync(_vsync)
+	MenuSettings.apply_fps_cap(_fps_cap)
+	MenuSettings.apply_ui_scale(_ui_scale)
+	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+	_applying_settings = true
+	_settings_slider.value = _volume
+	_settings_mute.button_pressed = _muted
+	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
+	_settings_vsync.select(_vsync_option_index(_vsync))
+	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
+	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
+	_settings_sensitivity.value = _sensitivity
+	_settings_invert.select(_invert_y_index(_invert_y))
+	_applying_settings = false
+	_update_volume_value()
+	_update_sensitivity_value()
+	_settings_status.text = _i18n.t("base.ui.menu.settings.reset_done")
+
+
 func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
@@ -2987,6 +3036,75 @@ func _run_vsync_smoke() -> void:
 	else:
 		push_error("VSync settings smoke failed: %s" % status)
 		print("MENU_VSYNC status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_reset_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	_volume = 35
+	_muted = true
+	_window_mode = "fullscreen"
+	_vsync = false
+	_fps_cap = 30
+	_ui_scale = 1.25
+	_sensitivity = 2.5
+	_invert_y = true
+	_open_settings()
+	checks += 1
+	if str(_settings_reset.text).is_empty():
+		status = "button_text"
+	_on_settings_reset()
+	var defaults := MenuSettings.defaults()
+	checks += 1
+	if (
+		_volume != int(defaults["volume"])
+		or _muted != bool(defaults["muted"])
+		or _window_mode != str(defaults["window_mode"])
+		or _vsync != bool(defaults["vsync"])
+		or _fps_cap != int(defaults["fps_cap"])
+		or not is_equal_approx(_ui_scale, float(defaults["ui_scale"]))
+		or not is_equal_approx(_sensitivity, float(defaults["sensitivity"]))
+		or _invert_y != bool(defaults["invert_y"])
+	):
+		status = "values"
+	checks += 1
+	if not is_equal_approx(_settings_sensitivity.value, MenuSettings.DEFAULT_SENSITIVITY) 			or _settings_invert.selected != _invert_y_index(MenuSettings.DEFAULT_INVERT_Y):
+		status = "controls"
+	checks += 1
+	if _settings_status.text != _i18n.t("base.ui.menu.settings.reset_done"):
+		status = "status"
+	checks += 1
+	if MenuSettings.look_sensitivity != MenuSettings.DEFAULT_SENSITIVITY:
+		status = "applied"
+
+	_on_settings_cancel()
+	checks += 1
+	if _volume != 35 or _fps_cap != 30 or not is_equal_approx(_sensitivity, 2.5) or not _invert_y:
+		status = "cancel"
+
+	_open_settings()
+	_on_settings_reset()
+	_on_settings_save()
+	checks += 1
+	var saved := MenuSettings.load_from(path)
+	if int(saved["volume"]) != MenuSettings.DEFAULT_VOLUME \
+			or bool(saved["muted"]) != MenuSettings.DEFAULT_MUTED \
+			or str(saved["window_mode"]) != MenuSettings.DEFAULT_WINDOW_MODE \
+			or bool(saved["vsync"]) != MenuSettings.DEFAULT_VSYNC \
+			or int(saved["fps_cap"]) != MenuSettings.DEFAULT_FPS_CAP:
+		status = "saved"
+
+	if status == "ok":
+		print("MENU_RESET status=ok checks=%d reset=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Settings reset smoke failed: %s" % status)
+		print("MENU_RESET status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
