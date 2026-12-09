@@ -686,3 +686,7 @@ Local Ryzen 9 7950X, release build, 2026-12-08:
 ```
 
 A single-run smoke reported `full_ms_median=76.2103`, `chunk_ms_median=0.8944`, `speedup=85.20` with the same quad counts. This is a developer-machine reference, not a CI threshold; times vary with host load, while the quad counts are deterministic.
+
+## Deterministic long-session soak (2026-12-09)
+
+`cargo run -p townsmith-bench --bin soak -- --smoke` advances one game day with a forced save/load checkpoint; the full run defaults to 30 days with a checkpoint every 5, then reports tick count, RSS start/end, stalled construction, `.tmp` residue, and checksum drift. Floats are rounded to three decimals before hashing so JSON round-trip noise is not reported as drift. `scripts/soak_session.sh --smoke` prints `SOAK days=1 ... drift=0 status=ok`; the full script also writes a JSON report under `benchmarks/results/soak/`. A long run is evidence for docs/101, not a frame-rate gate.
