@@ -113,4 +113,13 @@ scale=1 cancel=1` is the contract (`scripts/smoke_ui_scale.sh`).
 ## Pause restart (2026-12-09)
 
 The in-game pause overlay lists Resume, Save Now, **Restart City**, Save to slot N, Main Menu, Quit, and the audio row. Restart City opens a modal confirmation inside the overlay; Cancel is focused first and keeps the current campaign, while Restart reloads `world_placement.tscn` as a fresh New City campaign. The slot files are not modified until the next save. `PAUSE_MENU status=ok checks=34` pins the row, confirmation focus, cancel, and the unchanged audio settings contract.
->>>>>>> 2ee0ae9 (feat(pause): restart the city with confirmation)
+
+## Camera sensitivity and invert (2026-12-09)
+
+Settings persists `[input] sensitivity` (0.25–3.0, step 0.05) and `invert_y` in
+`user://settings.cfg`. The Settings overlay shows a live slider and an On/Off
+row; Save persists both, Cancel restores the snapshot and re-applies it, and
+audio/display-only saves preserve them. The editor/architect camera reads the
+shared `CameraLook` mapping (`godot/camera_look.gd`), so a 1.0x setting matches
+the old fixed feel exactly. `MENU_CAMERA status=ok checks=14 sensitivity=1
+invert=1 cancel=1` is the contract (`scripts/smoke_camera_settings.sh`).

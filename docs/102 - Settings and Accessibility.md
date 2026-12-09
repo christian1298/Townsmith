@@ -54,6 +54,8 @@ ui_scale=1.0
 | VSync | On / Off | Applies `DisplayServer.window_set_vsync_mode`; persists with the other display settings. |
 | FPS cap | Off / 30 / 60 / 120 / 144 / 240 | Applies `Engine.max_fps`; unknown values sanitize to Off. |
 | UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
+| Camera sensitivity | 0.25x–3.0x (step 0.05) | Shared mouse-look multiplier for the editor/architect camera. |
+| Invert Y | On / Off | Flips vertical look only. |
 
 The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.
 
@@ -83,7 +85,6 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 
 ## 5. What is not shipped yet
 
-- Camera sensitivity and Invert Y are **not** implemented. The editor camera uses a fixed `MOUSE_SENSITIVITY`.
 - There is no **Reset to defaults** button; reset the file or delete it.
 - No key rebinding, colorblind palette, contrast mode, or text-size control beyond UI scale.
 - No full platform screen-reader pass; only the headless a11y contracts above.
@@ -95,6 +96,7 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 GODOT=/path/to/godot ./scripts/smoke_display_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_vsync_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
+GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh

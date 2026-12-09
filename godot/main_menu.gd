@@ -103,6 +103,7 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const CameraLook = preload("res://camera_look.gd")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -243,6 +244,15 @@ var _fps_cap := MenuSettings.DEFAULT_FPS_CAP
 var _open_fps_cap := MenuSettings.DEFAULT_FPS_CAP
 var _ui_scale := MenuSettings.DEFAULT_UI_SCALE
 var _open_ui_scale := MenuSettings.DEFAULT_UI_SCALE
+var _sensitivity := MenuSettings.DEFAULT_SENSITIVITY
+var _open_sensitivity := MenuSettings.DEFAULT_SENSITIVITY
+var _invert_y := MenuSettings.DEFAULT_INVERT_Y
+var _open_invert_y := MenuSettings.DEFAULT_INVERT_Y
+var _settings_sensitivity_label: Label
+var _settings_sensitivity: HSlider
+var _settings_sensitivity_value: Label
+var _settings_invert_label: Label
+var _settings_invert: OptionButton
 var _applying_settings := false
 ## Base `font_size` override per control, stored once so repeated scale applies
 ## multiply the original rather than compounding.
@@ -299,6 +309,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_vsync_smoke.cfg"
 	if args.has("--ui-scale-smoke"):
 		_settings_path = "user://settings_ui_scale_smoke.cfg"
+	if args.has("--camera-settings-smoke"):
+		_settings_path = "user://settings_camera_smoke.cfg"
 
 	_i18n = WorldI18n.new()
 	_load_settings()
@@ -322,6 +334,10 @@ func _ready() -> void:
 	if args.has("--ui-scale-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_ui_scale_smoke")
+		return
+	if args.has("--camera-settings-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_camera_smoke")
 		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
@@ -1193,6 +1209,55 @@ func _build_settings_overlay() -> void:
 	_settings_ui_scale.focus_entered.connect(_on_overlay_focus.bind(_settings_ui_scale))
 	ui_scale_row.add_child(_settings_ui_scale)
 
+	var sensitivity_row := HBoxContainer.new()
+	sensitivity_row.name = "SensitivityRow"
+	sensitivity_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(sensitivity_row)
+	_settings_sensitivity_label = Label.new()
+	_settings_sensitivity_label.name = "SensitivityLabel"
+	_settings_sensitivity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_sensitivity_label.add_theme_font_size_override("font_size", 16)
+	_settings_sensitivity_label.add_theme_color_override("font_color", TEXT_COLOR)
+	sensitivity_row.add_child(_settings_sensitivity_label)
+	_settings_sensitivity = HSlider.new()
+	_settings_sensitivity.name = "Sensitivity"
+	_settings_sensitivity.min_value = MenuSettings.SENSITIVITY_MIN
+	_settings_sensitivity.max_value = MenuSettings.SENSITIVITY_MAX
+	_settings_sensitivity.step = MenuSettings.SENSITIVITY_STEP
+	_settings_sensitivity.custom_minimum_size = Vector2(180, 28)
+	_settings_sensitivity.focus_mode = Control.FOCUS_ALL
+	_settings_sensitivity.value_changed.connect(_on_sensitivity_changed)
+	_settings_sensitivity.focus_entered.connect(_on_overlay_focus.bind(_settings_sensitivity))
+	sensitivity_row.add_child(_settings_sensitivity)
+	_settings_sensitivity_value = Label.new()
+	_settings_sensitivity_value.name = "SensitivityValue"
+	_settings_sensitivity_value.custom_minimum_size = Vector2(56, 0)
+	_settings_sensitivity_value.add_theme_font_size_override("font_size", 14)
+	_settings_sensitivity_value.add_theme_color_override("font_color", ACCENT_COLOR)
+	sensitivity_row.add_child(_settings_sensitivity_value)
+
+	var invert_row := HBoxContainer.new()
+	invert_row.name = "InvertYRow"
+	invert_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(invert_row)
+	_settings_invert_label = Label.new()
+	_settings_invert_label.name = "InvertYLabel"
+	_settings_invert_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_invert_label.add_theme_font_size_override("font_size", 16)
+	_settings_invert_label.add_theme_color_override("font_color", TEXT_COLOR)
+	invert_row.add_child(_settings_invert_label)
+	_settings_invert = OptionButton.new()
+	_settings_invert.name = "InvertY"
+	_settings_invert.focus_mode = Control.FOCUS_ALL
+	_settings_invert.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_invert.add_item(_i18n.t(
+			"base.ui.menu.settings.invert_y.on" if enabled else "base.ui.menu.settings.invert_y.off"
+		))
+	_settings_invert.item_selected.connect(_on_invert_y_selected)
+	_settings_invert.focus_entered.connect(_on_overlay_focus.bind(_settings_invert))
+	invert_row.add_child(_settings_invert)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -1228,9 +1293,13 @@ func _build_settings_overlay() -> void:
 	_settings_fps.focus_neighbor_top = _settings_vsync.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_ui_scale.get_path()
 	_settings_ui_scale.focus_neighbor_top = _settings_fps.get_path()
-	_settings_ui_scale.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_ui_scale.focus_neighbor_bottom = _settings_sensitivity.get_path()
+	_settings_sensitivity.focus_neighbor_top = _settings_ui_scale.get_path()
+	_settings_sensitivity.focus_neighbor_bottom = _settings_invert.get_path()
+	_settings_invert.focus_neighbor_top = _settings_sensitivity.get_path()
+	_settings_invert.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_fps.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_invert.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_cancel.focus_neighbor_left = _settings_save.get_path()
 	_settings_cancel.focus_neighbor_right = _settings_save.get_path()
@@ -1323,6 +1392,13 @@ func _apply_locale(locale: String) -> String:
 		for index in MenuSettings.UI_SCALE_PERCENTS.size():
 			_settings_ui_scale.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.ui_scale." + str(MenuSettings.UI_SCALE_PERCENTS[index])))
+	if _settings_sensitivity_label != null:
+		_settings_sensitivity_label.text = _i18n.t("base.ui.menu.settings.sensitivity")
+	if _settings_invert_label != null:
+		_settings_invert_label.text = _i18n.t("base.ui.menu.settings.invert_y")
+	if _settings_invert != null:
+		_settings_invert.set_item_text(0, _i18n.t("base.ui.menu.settings.invert_y.on"))
+		_settings_invert.set_item_text(1, _i18n.t("base.ui.menu.settings.invert_y.off"))
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
@@ -1500,6 +1576,9 @@ func accessibility_snapshot() -> Dictionary:
 			"vsync": _a11y_entry(_settings_vsync, "option"),
 			"fps_cap": _a11y_entry(_settings_fps, "option"),
 			"ui_scale": _a11y_entry(_settings_ui_scale, "option"),
+			"sensitivity": _a11y_entry(_settings_sensitivity, "slider"),
+			"sensitivity_value": _a11y_entry(_settings_sensitivity_value, "status"),
+			"invert_y": _a11y_entry(_settings_invert, "option"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -2462,6 +2541,12 @@ func _load_settings() -> void:
 	_vsync = MenuSettings.apply_vsync(state.get("vsync", MenuSettings.DEFAULT_VSYNC))
 	_fps_cap = MenuSettings.apply_fps_cap(state.get("fps_cap", MenuSettings.DEFAULT_FPS_CAP))
 	_ui_scale = MenuSettings.apply_ui_scale(state.get("ui_scale", MenuSettings.DEFAULT_UI_SCALE))
+	var look := MenuSettings.apply_camera_look(
+		state.get("sensitivity", MenuSettings.DEFAULT_SENSITIVITY),
+		state.get("invert_y", MenuSettings.DEFAULT_INVERT_Y)
+	)
+	_sensitivity = float(look["sensitivity"])
+	_invert_y = bool(look["invert_y"])
 	MenuSettings.apply(_volume, _muted)
 
 
@@ -2531,6 +2616,34 @@ func _on_ui_scale_selected(index: int) -> void:
 	MenuSettings.apply_ui_scale(_ui_scale)
 
 
+func _on_sensitivity_changed(value: float) -> void:
+	_sensitivity = MenuSettings.sanitize_sensitivity(value)
+	_update_sensitivity_value()
+	if _applying_settings:
+		return
+	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+
+
+func _on_invert_y_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_invert_y = index == 0
+	if _applying_settings:
+		return
+	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+
+
+func _update_sensitivity_value() -> void:
+	if _settings_sensitivity_value == null:
+		return
+	_settings_sensitivity_value.text = "%.2fx" % _sensitivity
+	_refresh_accessibility()
+
+
+func _invert_y_index(enabled: bool) -> int:
+	return 0 if enabled else 1
+
+
 func _vsync_option_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
@@ -2544,6 +2657,8 @@ func _open_settings() -> void:
 	_open_vsync = _vsync
 	_open_fps_cap = _fps_cap
 	_open_ui_scale = _ui_scale
+	_open_sensitivity = _sensitivity
+	_open_invert_y = _invert_y
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
@@ -2551,9 +2666,12 @@ func _open_settings() -> void:
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
+	_settings_sensitivity.value = _sensitivity
+	_settings_invert.select(_invert_y_index(_invert_y))
 	_applying_settings = false
 	_settings_status.text = ""
 	_update_volume_value()
+	_update_sensitivity_value()
 	_refresh_accessibility()
 	_settings_overlay.visible = true
 	_set_menu_focusable(false)
@@ -2573,7 +2691,8 @@ func _close_settings() -> void:
 
 func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
-		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale
+		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
+		_sensitivity, _invert_y
 	)
 	if error != OK:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
@@ -2591,11 +2710,14 @@ func _on_settings_cancel() -> void:
 	_vsync = _open_vsync
 	_fps_cap = _open_fps_cap
 	_ui_scale = _open_ui_scale
+	_sensitivity = _open_sensitivity
+	_invert_y = _open_invert_y
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
 	MenuSettings.apply_vsync(_vsync)
 	MenuSettings.apply_fps_cap(_fps_cap)
 	MenuSettings.apply_ui_scale(_ui_scale)
+	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
 	_close_settings()
 
 
@@ -2865,6 +2987,93 @@ func _run_vsync_smoke() -> void:
 	else:
 		push_error("VSync settings smoke failed: %s" % status)
 		print("MENU_VSYNC status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_camera_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	var defaults := MenuSettings.load_from(path)
+	checks += 1
+	if not is_equal_approx(float(defaults.get("sensitivity", -1.0)), MenuSettings.DEFAULT_SENSITIVITY):
+		status = "defaults_sensitivity"
+	checks += 1
+	if bool(defaults.get("invert_y", true)):
+		status = "defaults_invert"
+
+	checks += 1
+	if MenuSettings.save_to(path, 60, false, "windowed", true, 60, 1.0, 1.5, true) != OK:
+		status = "save"
+	var loaded := MenuSettings.load_from(path)
+	checks += 1
+	if not is_equal_approx(float(loaded.get("sensitivity", -1.0)), 1.5) or not bool(loaded.get("invert_y", false)):
+		status = "roundtrip"
+	checks += 1
+	if MenuSettings.save_to(path, 40, true) != OK:
+		status = "audio_save"
+	checks += 1
+	var preserved := MenuSettings.load_from(path)
+	if not is_equal_approx(float(preserved.get("sensitivity", -1.0)), 1.5) or not bool(preserved.get("invert_y", false)):
+		status = "preserve_input"
+
+	checks += 1
+	if (
+		not is_equal_approx(MenuSettings.sanitize_sensitivity(99.0), MenuSettings.SENSITIVITY_MAX)
+		or not is_equal_approx(MenuSettings.sanitize_sensitivity(0.0), MenuSettings.SENSITIVITY_MIN)
+		or not is_equal_approx(MenuSettings.sanitize_sensitivity("bad"), MenuSettings.DEFAULT_SENSITIVITY)
+		or not is_equal_approx(MenuSettings.sanitize_sensitivity(1.02), 1.0)
+	):
+		status = "sanitize"
+
+	MenuSettings.apply_camera_look(1.5, false)
+	var forward := CameraLook.look_delta(Vector2(10.0, 10.0))
+	checks += 1
+	if not is_equal_approx(forward.y, -10.0 * CameraLook.BASE_SENSITIVITY * 1.5):
+		status = "look_scale"
+	MenuSettings.apply_camera_look(1.5, true)
+	var inverted := CameraLook.look_delta(Vector2(10.0, 10.0))
+	checks += 1
+	if not is_equal_approx(inverted.y, -forward.y):
+		status = "look_invert"
+
+	_sensitivity = 2.0
+	_invert_y = true
+	_open_settings()
+	checks += 1
+	if not is_equal_approx(_settings_sensitivity.value, 2.0) or _settings_invert.selected != 0:
+		status = "open_controls"
+	_applying_settings = false
+	_settings_sensitivity.value = 0.5
+	_on_invert_y_selected(1)
+	checks += 1
+	if not is_equal_approx(MenuSettings.look_sensitivity, 0.5) or MenuSettings.look_invert_y:
+		status = "ui_preview"
+	_on_settings_cancel()
+	checks += 1
+	if not is_equal_approx(MenuSettings.look_sensitivity, 2.0) or not MenuSettings.look_invert_y:
+		status = "cancel_restore"
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if not str(_settings_sensitivity_label.text).contains("Maus") or str(_settings_invert_label.text).is_empty():
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if not str(_settings_sensitivity_label.text).contains("sensitivity"):
+		status = "en"
+
+	if status == "ok":
+		print("MENU_CAMERA status=ok checks=%d sensitivity=1 invert=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Camera settings smoke failed: %s" % status)
+		print("MENU_CAMERA status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
