@@ -17,6 +17,10 @@ extends RefCounted
 ##     fps_cap = 0
 ##     ui_scale = 1.0
 ##
+##     [input]
+##     sensitivity = 1.0
+##     invert_y = false
+##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
 ## (100 / unmuted / windowed / vsync on / uncapped / 100% UI scale) and never
@@ -47,9 +51,20 @@ extends RefCounted
 ## is the pure multiplier the menu tree uses; `--ui-scale-smoke` measures the
 ## applied size.
 ##
+## `sensitivity` is the mouse-look multiplier shared by the editor and world
+## cameras (`0.25`..`3.0`, step `0.05`, default `1.0`). Out-of-range numbers
+## clamp, everything is quantized to the slider step, and the wrong type falls
+## back to the default. `invert_y` is a bool (default false) that flips only the
+## vertical look axis. Both are sanitized on load and on write. The statics
+## `look_sensitivity`/`look_invert_y` are the live values the cameras read;
+## `apply_camera_look`/`load_camera_look` update them, so a Save in the menu
+## changes an already loaded camera without a scene reload. Nothing here
+## touches the display, AudioServer, or InputMap, so headless stays a no-op.
+##
 ## The apply steps are the only AudioServer/DisplayServer/Engine dependencies;
 ## the rest is pure and is exercised directly by `--menu-smoke`,
-## `--display-settings-smoke`, `--vsync-smoke`, and `--ui-scale-smoke`.
+## `--display-settings-smoke`, `--vsync-smoke`, `--ui-scale-smoke`, and
+## `--camera-settings-smoke`.
 
 const SETTINGS_PATH := "user://settings.cfg"
 const VERSION := 1
@@ -67,6 +82,17 @@ const DEFAULT_FPS_CAP := 0
 ## Display order is the UI order: 100%, 125%, 150%.
 const UI_SCALE_PERCENTS := [100, 125, 150]
 const DEFAULT_UI_SCALE := 1.0
+## Camera look: 0.25x .. 3.0x in 0.05 steps, 1.0x (the old fixed speed) default.
+const SENSITIVITY_MIN := 0.25
+const SENSITIVITY_MAX := 3.0
+const SENSITIVITY_STEP := 0.05
+const DEFAULT_SENSITIVITY := 1.0
+const DEFAULT_INVERT_Y := false
+## Live values the cameras read. Updated by `apply_camera_look` and
+## `load_camera_look`; never written outside this file.
+static var look_sensitivity := DEFAULT_SENSITIVITY
+static var look_invert_y := DEFAULT_INVERT_Y
+static var _look_loaded := false
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
@@ -145,6 +171,69 @@ static func scale_font_size(base: int, scale: float) -> int:
 	return maxi(1, roundi(float(base) * sanitize_ui_scale(scale)))
 
 
+## Camera look multiplier in `SENSITIVITY_MIN`..`SENSITIVITY_MAX`, quantized
+## to `SENSITIVITY_STEP`. Out-of-range numbers clamp; a non-finite number or
+## the wrong type is the default. Booleans are not numbers here.
+static func sanitize_sensitivity(raw) -> float:
+	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
+		return DEFAULT_SENSITIVITY
+	if typeof(raw) == TYPE_FLOAT and not is_finite(raw):
+		return DEFAULT_SENSITIVITY
+	var value := clampf(float(raw), SENSITIVITY_MIN, SENSITIVITY_MAX)
+	var steps := roundi((value - SENSITIVITY_MIN) / SENSITIVITY_STEP)
+	return clampf(
+		SENSITIVITY_MIN + float(steps) * SENSITIVITY_STEP,
+		SENSITIVITY_MIN,
+		SENSITIVITY_MAX
+	)
+
+
+## Booleans only; strings such as `"true"` are not coerced.
+static func sanitize_invert_y(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_INVERT_Y
+
+
+## A multiplier that is always safe to divide by: the sanitized live value,
+## never zero, never NaN/INF.
+static func safe_look_sensitivity() -> float:
+	var value := look_sensitivity
+	if not is_finite(value) or value <= 0.0:
+		return DEFAULT_SENSITIVITY
+	return clampf(value, SENSITIVITY_MIN, SENSITIVITY_MAX)
+
+
+## Set the live camera-look values and mark them loaded, so a later
+## `ensure_camera_look_loaded` does not overwrite them from disk. Returns the
+## applied pair, which is what the smoke asserts.
+static func apply_camera_look(sensitivity_raw, invert_raw) -> Dictionary:
+	look_sensitivity = sanitize_sensitivity(sensitivity_raw)
+	look_invert_y = sanitize_invert_y(invert_raw)
+	_look_loaded = true
+	return {"sensitivity": look_sensitivity, "invert_y": look_invert_y}
+
+
+## Read `[input]` from `path` into the live values. Called by the menu when it
+## loads settings and by `ensure_camera_look_loaded`.
+static func load_camera_look(path: String = SETTINGS_PATH) -> Dictionary:
+	var state := load_from(path)
+	return apply_camera_look(
+		state.get("sensitivity", DEFAULT_SENSITIVITY),
+		state.get("invert_y", DEFAULT_INVERT_Y)
+	)
+
+
+## Load the camera look once per process. A scene opened directly (the editor,
+## a world scene) never passes through the menu's settings load, so its camera
+## calls this in `_ready`. Missing or broken files fall back to the defaults and
+## never touch the display.
+static func ensure_camera_look_loaded(path: String = SETTINGS_PATH) -> Dictionary:
+	if _look_loaded:
+		return {"sensitivity": safe_look_sensitivity(), "invert_y": look_invert_y}
+	return load_camera_look(path)
+
+
 ## Whether a real display server is attached. The headless driver answers
 ## every window call, so the apply step must not issue one there.
 static func display_available() -> bool:
@@ -216,14 +305,16 @@ static func defaults() -> Dictionary:
 		"vsync": DEFAULT_VSYNC,
 		"fps_cap": DEFAULT_FPS_CAP,
 		"ui_scale": DEFAULT_UI_SCALE,
+		"sensitivity": DEFAULT_SENSITIVITY,
+		"invert_y": DEFAULT_INVERT_Y,
 		"loaded": false,
 	}
 
 
 ## Read `path` and return
-## `{version, volume, muted, window_mode, vsync, fps_cap, loaded}`. `loaded` is
-## true only when the file was read and accepted, so callers can tell a defaults
-## fallback from a real save.
+## `{version, volume, muted, window_mode, vsync, fps_cap, ui_scale,
+## sensitivity, invert_y, loaded}`. `loaded` is true only when the file was
+## read and accepted, so callers can tell a defaults fallback from a real save.
 static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	var result := defaults()
 	if path.is_empty() or not FileAccess.file_exists(path):
@@ -251,16 +342,23 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["ui_scale"] = sanitize_ui_scale(
 		config.get_value("display", "ui_scale", DEFAULT_UI_SCALE)
 	)
+	result["sensitivity"] = sanitize_sensitivity(
+		config.get_value("input", "sensitivity", DEFAULT_SENSITIVITY)
+	)
+	result["invert_y"] = sanitize_invert_y(
+		config.get_value("input", "invert_y", DEFAULT_INVERT_Y)
+	)
 	result["loaded"] = true
 	return result
 
 
-## Write `version`, `master_volume`, `muted`, and every display setting. An
-## omitted (`null`) display argument keeps the value already on disk: the pause
-## menu persists volume/mute only and must not reset VSync, the frame cap, the
-## window mode, or the UI scale. Explicit values are sanitized, so a bad value
-## can never reach the file. Returns the `ConfigFile` error so the caller can
-## keep the overlay open instead of pretending the save worked.
+## Write `version`, `master_volume`, `muted`, and every display/input setting.
+## An omitted (`null`) argument keeps the value already on disk: the pause menu
+## persists volume/mute only and must not reset VSync, the frame cap, the
+## window mode, the UI scale, or the camera look. Explicit values are
+## sanitized, so a bad value can never reach the file. Returns the
+## `ConfigFile` error so the caller can keep the overlay open instead of
+## pretending the save worked.
 static func save_to(
 	path: String,
 	volume: int,
@@ -268,7 +366,9 @@ static func save_to(
 	window_mode = null,
 	vsync = null,
 	fps_cap = null,
-	ui_scale = null
+	ui_scale = null,
+	sensitivity = null,
+	invert_y = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -282,6 +382,10 @@ static func save_to(
 	var vsync_value = existing["vsync"] if vsync == null else vsync
 	var cap_value = existing["fps_cap"] if fps_cap == null else fps_cap
 	var scale_value = existing["ui_scale"] if ui_scale == null else ui_scale
+	var sensitivity_value = (
+		existing["sensitivity"] if sensitivity == null else sensitivity
+	)
+	var invert_value = existing["invert_y"] if invert_y == null else invert_y
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -290,6 +394,8 @@ static func save_to(
 	config.set_value("display", "vsync", sanitize_vsync(vsync_value))
 	config.set_value("display", "fps_cap", sanitize_fps_cap(cap_value))
 	config.set_value("display", "ui_scale", sanitize_ui_scale(scale_value))
+	config.set_value("input", "sensitivity", sanitize_sensitivity(sensitivity_value))
+	config.set_value("input", "invert_y", sanitize_invert_y(invert_value))
 	return config.save(path)
 
 
