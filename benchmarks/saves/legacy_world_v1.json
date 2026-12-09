@@ -1,0 +1,27 @@
+{
+  "format_version": 1,
+  "seed": 6075170416262728020,
+  "tick": 0,
+  "population": 4,
+  "employed": 2,
+  "buildings": 1,
+  "paused": false,
+  "economy": {
+    "format_version": 1,
+    "seed": 6075170416262728020,
+    "balance": 100000.0,
+    "tax_per_resident_per_day": 8.0,
+    "business_tax_per_job_per_day": 4.0,
+    "upkeep_per_building_per_day": 5.0,
+    "construction_spent": 0.0,
+    "days_elapsed": 0.0,
+    "bankrupt": false,
+    "loans": []
+  },
+  "roads": {
+    "format_version": 1,
+    "seed": 6075170416262728020,
+    "next_id": 1,
+    "roads": []
+  }
+}
