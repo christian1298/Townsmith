@@ -228,6 +228,8 @@ var _settings_vsync_label: Label
 var _settings_vsync: OptionButton
 var _settings_fps_label: Label
 var _settings_fps: OptionButton
+var _settings_ui_scale_label: Label
+var _settings_ui_scale: OptionButton
 var _settings_save: Button
 var _settings_cancel: Button
 var _settings_status: Label
@@ -239,7 +241,12 @@ var _vsync := MenuSettings.DEFAULT_VSYNC
 var _open_vsync := MenuSettings.DEFAULT_VSYNC
 var _fps_cap := MenuSettings.DEFAULT_FPS_CAP
 var _open_fps_cap := MenuSettings.DEFAULT_FPS_CAP
+var _ui_scale := MenuSettings.DEFAULT_UI_SCALE
+var _open_ui_scale := MenuSettings.DEFAULT_UI_SCALE
 var _applying_settings := false
+## Base `font_size` override per control, stored once so repeated scale applies
+## multiply the original rather than compounding.
+const UI_FONT_BASE_META := "ui_scale_base_font"
 
 var _slots_overlay: Control
 var _slots_title: Label
@@ -290,6 +297,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_display_smoke.cfg"
 	if args.has("--vsync-smoke"):
 		_settings_path = "user://settings_vsync_smoke.cfg"
+	if args.has("--ui-scale-smoke"):
+		_settings_path = "user://settings_ui_scale_smoke.cfg"
 
 	_i18n = WorldI18n.new()
 	_load_settings()
@@ -309,6 +318,10 @@ func _ready() -> void:
 	if args.has("--vsync-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_vsync_smoke")
+		return
+	if args.has("--ui-scale-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_ui_scale_smoke")
 		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
@@ -1160,6 +1173,26 @@ func _build_settings_overlay() -> void:
 	_settings_fps.focus_entered.connect(_on_overlay_focus.bind(_settings_fps))
 	fps_row.add_child(_settings_fps)
 
+	var ui_scale_row := HBoxContainer.new()
+	ui_scale_row.name = "UiScaleRow"
+	ui_scale_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(ui_scale_row)
+	_settings_ui_scale_label = Label.new()
+	_settings_ui_scale_label.name = "UiScaleLabel"
+	_settings_ui_scale_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_ui_scale_label.add_theme_font_size_override("font_size", 16)
+	_settings_ui_scale_label.add_theme_color_override("font_color", TEXT_COLOR)
+	ui_scale_row.add_child(_settings_ui_scale_label)
+	_settings_ui_scale = OptionButton.new()
+	_settings_ui_scale.name = "UiScale"
+	_settings_ui_scale.focus_mode = Control.FOCUS_ALL
+	_settings_ui_scale.add_theme_font_size_override("font_size", 16)
+	for percent in MenuSettings.UI_SCALE_PERCENTS:
+		_settings_ui_scale.add_item(_i18n.t("base.ui.menu.settings.ui_scale." + str(percent)))
+	_settings_ui_scale.item_selected.connect(_on_ui_scale_selected)
+	_settings_ui_scale.focus_entered.connect(_on_overlay_focus.bind(_settings_ui_scale))
+	ui_scale_row.add_child(_settings_ui_scale)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -1193,6 +1226,9 @@ func _build_settings_overlay() -> void:
 	_settings_vsync.focus_neighbor_top = _settings_window.get_path()
 	_settings_vsync.focus_neighbor_bottom = _settings_fps.get_path()
 	_settings_fps.focus_neighbor_top = _settings_vsync.get_path()
+	_settings_fps.focus_neighbor_bottom = _settings_ui_scale.get_path()
+	_settings_ui_scale.focus_neighbor_top = _settings_fps.get_path()
+	_settings_ui_scale.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_top = _settings_fps.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
@@ -1281,6 +1317,12 @@ func _apply_locale(locale: String) -> String:
 		for index in MenuSettings.FPS_CAPS.size():
 			_settings_fps.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.fps_cap." + str(MenuSettings.FPS_CAPS[index])))
+	if _settings_ui_scale_label != null:
+		_settings_ui_scale_label.text = _i18n.t("base.ui.menu.settings.ui_scale")
+	if _settings_ui_scale != null:
+		for index in MenuSettings.UI_SCALE_PERCENTS.size():
+			_settings_ui_scale.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.ui_scale." + str(MenuSettings.UI_SCALE_PERCENTS[index])))
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
@@ -1390,6 +1432,11 @@ func _refresh_accessibility() -> void:
 		_i18n.t("base.ui.menu.a11y.fps_cap_hint")
 	)
 	_a11y_set(
+		_settings_ui_scale,
+		_settings_ui_scale_label.text,
+		_i18n.t("base.ui.menu.a11y.ui_scale_hint")
+	)
+	_a11y_set(
 		_settings_save,
 		_settings_save.text,
 		_i18n.t("base.ui.menu.a11y.save_hint")
@@ -1452,6 +1499,7 @@ func accessibility_snapshot() -> Dictionary:
 			"window": _a11y_entry(_settings_window, "option"),
 			"vsync": _a11y_entry(_settings_vsync, "option"),
 			"fps_cap": _a11y_entry(_settings_fps, "option"),
+			"ui_scale": _a11y_entry(_settings_ui_scale, "option"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -2413,6 +2461,7 @@ func _load_settings() -> void:
 	)
 	_vsync = MenuSettings.apply_vsync(state.get("vsync", MenuSettings.DEFAULT_VSYNC))
 	_fps_cap = MenuSettings.apply_fps_cap(state.get("fps_cap", MenuSettings.DEFAULT_FPS_CAP))
+	_ui_scale = MenuSettings.apply_ui_scale(state.get("ui_scale", MenuSettings.DEFAULT_UI_SCALE))
 	MenuSettings.apply(_volume, _muted)
 
 
@@ -2473,6 +2522,15 @@ func _on_fps_selected(index: int) -> void:
 	MenuSettings.apply_fps_cap(_fps_cap)
 
 
+func _on_ui_scale_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.UI_SCALE_PERCENTS.size():
+		return
+	_ui_scale = MenuSettings.UI_SCALE_PERCENTS[index] / 100.0
+	if _applying_settings:
+		return
+	MenuSettings.apply_ui_scale(_ui_scale)
+
+
 func _vsync_option_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
@@ -2485,12 +2543,14 @@ func _open_settings() -> void:
 	_open_window_mode = _window_mode
 	_open_vsync = _vsync
 	_open_fps_cap = _fps_cap
+	_open_ui_scale = _ui_scale
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
 	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_settings_vsync.select(_vsync_option_index(_vsync))
 	_settings_fps.select(MenuSettings.FPS_CAPS.find(_fps_cap))
+	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_applying_settings = false
 	_settings_status.text = ""
 	_update_volume_value()
@@ -2513,7 +2573,7 @@ func _close_settings() -> void:
 
 func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
-		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap
+		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale
 	)
 	if error != OK:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
@@ -2530,10 +2590,12 @@ func _on_settings_cancel() -> void:
 	_window_mode = _open_window_mode
 	_vsync = _open_vsync
 	_fps_cap = _open_fps_cap
+	_ui_scale = _open_ui_scale
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
 	MenuSettings.apply_vsync(_vsync)
 	MenuSettings.apply_fps_cap(_fps_cap)
+	MenuSettings.apply_ui_scale(_ui_scale)
 	_close_settings()
 
 
@@ -2803,6 +2865,92 @@ func _run_vsync_smoke() -> void:
 	else:
 		push_error("VSync settings smoke failed: %s" % status)
 		print("MENU_VSYNC status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_ui_scale_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	var absolute := ProjectSettings.globalize_path(path)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(absolute)
+
+	var defaults := MenuSettings.load_from(path)
+	checks += 1
+	if float(defaults.get("ui_scale", -1.0)) != MenuSettings.DEFAULT_UI_SCALE:
+		status = "defaults"
+	checks += 1
+	if MenuSettings.save_to(path, 60, false, "windowed", true, 60, 1.25) != OK:
+		status = "save"
+	var loaded := MenuSettings.load_from(path)
+	checks += 1
+	if not is_equal_approx(float(loaded.get("ui_scale", -1.0)), 1.25):
+		status = "roundtrip"
+	checks += 1
+	if MenuSettings.save_to(path, 40, true) != OK:
+		status = "save_audio_only"
+	checks += 1
+	if not is_equal_approx(float(MenuSettings.load_from(path).get("ui_scale", -1.0)), 1.25):
+		status = "preserve_scale"
+	checks += 1
+	if (
+		not is_equal_approx(MenuSettings.sanitize_ui_scale(1.1), MenuSettings.DEFAULT_UI_SCALE)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale("1.5"), MenuSettings.DEFAULT_UI_SCALE)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale(NAN), MenuSettings.DEFAULT_UI_SCALE)
+		or not is_equal_approx(MenuSettings.sanitize_ui_scale(1.5), 1.5)
+	):
+		status = "sanitize"
+	checks += 1
+	if not is_equal_approx(MenuSettings.apply_ui_scale(1.5), 1.5):
+		status = "apply"
+	checks += 1
+	if not is_equal_approx(get_window().content_scale_factor, 1.5):
+		status = "applied_factor"
+	if MenuSettings.save_to(path, 60, false, "windowed", true, 60, 1.0) != OK:
+		status = "save_default"
+	_load_settings()
+
+	_load_settings()
+	_open_settings()
+	var start_scale := _ui_scale
+	_settings_ui_scale.select(MenuSettings.UI_SCALE_PERCENTS.find(150))
+	_on_ui_scale_selected(MenuSettings.UI_SCALE_PERCENTS.find(150))
+	checks += 1
+	if not is_equal_approx(_ui_scale, 1.5):
+		status = "ui_scale"
+	_settings_ui_scale.select(MenuSettings.UI_SCALE_PERCENTS.find(125))
+	_on_ui_scale_selected(MenuSettings.UI_SCALE_PERCENTS.find(125))
+	checks += 1
+	if not is_equal_approx(_ui_scale, 1.25):
+		status = "ui_scale_cycle"
+	_on_settings_cancel()
+	checks += 1
+	if not is_equal_approx(_ui_scale, start_scale) or not is_equal_approx(get_window().content_scale_factor, start_scale):
+		status = "cancel_restore"
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if _settings_ui_scale_label.text != _i18n.t("base.ui.menu.settings.ui_scale"):
+		status = "de_label"
+	checks += 1
+	if _settings_ui_scale.get_item_text(0) != _i18n.t("base.ui.menu.settings.ui_scale.100"):
+		status = "de_option"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if _settings_ui_scale.get_item_text(2) != "150%":
+		status = "en_option"
+
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(absolute)
+	if status == "ok":
+		print("MENU_UI_SCALE status=ok checks=%d scale=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("UI scale smoke failed: %s" % status)
+		print("MENU_UI_SCALE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
@@ -3204,8 +3352,13 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.vsync.on",
 		"base.ui.menu.settings.vsync.off",
 		"base.ui.menu.settings.fps_cap",
+		"base.ui.menu.settings.ui_scale",
+		"base.ui.menu.settings.ui_scale.100",
+		"base.ui.menu.settings.ui_scale.125",
+		"base.ui.menu.settings.ui_scale.150",
 		"base.ui.menu.a11y.vsync_hint",
 		"base.ui.menu.a11y.fps_cap_hint",
+		"base.ui.menu.a11y.ui_scale_hint",
 		"base.ui.menu.settings.save",
 		"base.ui.menu.settings.cancel",
 		"base.ui.menu.footer",
