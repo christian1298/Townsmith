@@ -33,6 +33,29 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # Committed save-compatibility goldens (docs/75 §7.4): four fixtures must
+      # load, re-save byte-identically, and keep their pinned checksums, and
+      # both negative fixtures must fail closed. `cargo test` above already
+      # built the test binary, so this is a link + 0.4 s run (~10 s warm).
+      - name: Save compatibility goldens
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          ./scripts/check_save_goldens.sh | tee "$RUNNER_TEMP/save-goldens.txt"
+          grep -q 'SAVE_GOLDEN files=4 roundtrip=4 status=ok' "$RUNNER_TEMP/save-goldens.txt"
+      # Deterministic soak smoke: one simulated day of the fixed-seed
+      # city-loop fixture (seed 2026), with a forced save/reload checkpoint and
+      # a checksum-drift assertion. No wall-clock reads, no sleeps, no network,
+      # so a red result means real save corruption rather than noise. The
+      # release build is cold in this job; the 10-minute cap only guards a
+      # wedged process.
+      - name: Deterministic soak smoke
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cargo run -q --release -p townsmith-bench --bin soak -- --smoke \
+            | tee "$RUNNER_TEMP/soak-smoke.txt"
+          grep -qE '^SOAK .*drift=0 status=ok' "$RUNNER_TEMP/soak-smoke.txt"
       # Runtime smokes. Both are headless, deterministic, and need no display,
       # Godot, or extra system packages; the debug server binary is already
       # built by `cargo test`, so each step is a link + run. See docs/82

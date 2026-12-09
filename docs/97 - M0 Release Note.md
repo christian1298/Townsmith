@@ -163,7 +163,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Pause.** Confirmed **Restart City** resets to a fresh campaign; saved slots stay untouched until the next save (`PAUSE_MENU status=ok checks=34`).
 - **Tutorial.** `Shift+K` skips or replays the campaign tutorial with truthful derived state and no duplicate toasts (`CAMPAIGN_SKIP status=ok checks=9 skip=1 replay=1`).
 - **Saves.** Committed compatibility goldens cover v1, legacy, optional stores, v3 content identity, future-version and malformed negatives (`SAVE_GOLDEN files=4 roundtrip=4 status=ok`).
-- **Soak.** `townsmith-bench --bin soak` runs a deterministic mid-city loop with save/reload checkpoints and checksum-drift assertions (`SOAK drift=0`); `scripts/soak_session.sh` writes a local JSON report.
+- **Soak.** `townsmith-bench --bin soak` runs a deterministic mid-city loop with save/reload checkpoints and checksum-drift assertions (`SOAK drift=0`); `scripts/soak_session.sh` writes a local JSON report. CI runs both the save goldens and the soak smoke in the Rust job.
 - **Settings.** Persisted window mode (`MENU_DISPLAY checks=13`), VSync/FPS cap (`MENU_VSYNC checks=21`), and UI scale (`MENU_UI_SCALE checks=14 scale=1 cancel=1`). See [[102 - Settings and Accessibility]].
 - **Planning.** [[101 - Phase 8 Release Readiness]] maps the remaining release gates.
 - **Deferred.** Camera sensitivity/invert, a settings reset-defaults action, and deleting a library package from the editor. The recorded human playtest remains the last M0 gate item.
