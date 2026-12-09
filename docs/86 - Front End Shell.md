@@ -123,3 +123,12 @@ audio/display-only saves preserve them. The editor/architect camera reads the
 shared `CameraLook` mapping (`godot/camera_look.gd`), so a 1.0x setting matches
 the old fixed feel exactly. `MENU_CAMERA status=ok checks=14 sensitivity=1
 invert=1 cancel=1` is the contract (`scripts/smoke_camera_settings.sh`).
+
+## Reset defaults (2026-12-09)
+
+The Settings overlay has a **Reset defaults** button before Cancel. It restores
+every value in the live preview (audio, window, VSync, FPS cap, UI scale,
+camera sensitivity, invert Y) and shows a short confirmation. Nothing is
+written until **Save**; **Cancel** still restores the snapshot taken when the
+overlay opened. `MENU_RESET status=ok checks=7 reset=1 cancel=1` is the contract
+(`scripts/smoke_settings_reset.sh`).

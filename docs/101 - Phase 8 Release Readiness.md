@@ -70,7 +70,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Missing** | — | Persisted options + smoke |
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14 scale=1 cancel=1`; 100/125/150% persisted | Visual pass at 150% on minimum hardware |
-| Settings reset to defaults | **Missing** | — | One action + confirmation |
+| Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
 | Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
 | Colorblind and contrast options | **Missing** | — | Palette/overlay variants |
 | Screen-reader contracts | **Partial** | Menu, campaign, editor, browser, settlement a11y smokes | Full platform screen-reader pass |
