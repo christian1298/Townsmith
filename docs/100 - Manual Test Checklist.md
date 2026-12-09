@@ -325,7 +325,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | # | Do this | Expected result |
 |---|---|---|
 | F-1 | From launch, use only the keyboard: Up/Down, Enter, Esc. | A visible focus ring moves between every menu item; Enter activates; Esc closes Settings or returns focus to New City. No action requires a mouse. |
-| F-2 | Open **Settings**, move focus to volume and mute, change both, then Cancel; repeat and close with **Save**. | Values preview live; Cancel restores the snapshot; Save persists to `user://settings.cfg`. Focus never disappears. |
+| F-2 | Open **Settings**, change volume, mute, and window mode, then Cancel; repeat and close with **Save**. | Volume/mute preview live; window mode switches between windowed/fullscreen/borderless; Cancel restores all three; Save persists to `user://settings.cfg`. Focus never disappears. |
 | F-3 | Enter a world, press `?` (Shift+/) or `F12`. | The controls overlay opens, traps focus, lists Movement/Build/Simulation/System rows, and ignores world input. Esc closes it. It does **not** pause the tree. |
 | F-4 | Press `Esc` for the pause menu and move through every row with the arrow keys (Tab where the control supports it), including the audio slider and mute. | Focus cycles in a predictable order, wraps at the ends, and the ring is always visible. Left/Right adjusts volume; Enter toggles mute; Esc resumes. |
 | F-5 | In the editor, press `?`/`F12`. | The editor help overlay opens (18 verified rows), blocks editing, freezes the camera without pausing the tree, and closes on Esc. |

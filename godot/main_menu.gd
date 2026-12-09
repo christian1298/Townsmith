@@ -222,11 +222,15 @@ var _settings_volume_label: Label
 var _settings_volume_value: Label
 var _settings_slider: HSlider
 var _settings_mute: CheckButton
+var _settings_window_label: Label
+var _settings_window: OptionButton
 var _settings_save: Button
 var _settings_cancel: Button
 var _settings_status: Label
 var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
+var _window_mode := MenuSettings.DEFAULT_WINDOW_MODE
+var _open_window_mode := MenuSettings.DEFAULT_WINDOW_MODE
 var _applying_settings := false
 
 var _slots_overlay: Control
@@ -274,6 +278,8 @@ func _ready() -> void:
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SAVE_DIR)
 	_save_file_path = _compute_save_path(args)
 	_items = _menu_items()
+	if args.has("--display-smoke"):
+		_settings_path = "user://settings_display_smoke.cfg"
 
 	_i18n = WorldI18n.new()
 	_load_settings()
@@ -285,6 +291,10 @@ func _ready() -> void:
 		# Deferred: Godot forbids replacing the current scene from inside its
 		# own _ready, and the deferred call keeps the existing smokes unchanged.
 		call_deferred("_forward_to_main")
+		return
+	if args.has("--display-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_display_smoke")
 		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
@@ -1075,6 +1085,26 @@ func _build_settings_overlay() -> void:
 	_settings_mute.toggled.connect(_on_muted_toggled)
 	column.add_child(_settings_mute)
 
+	var window_row := HBoxContainer.new()
+	window_row.name = "WindowRow"
+	window_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(window_row)
+	_settings_window_label = Label.new()
+	_settings_window_label.name = "WindowLabel"
+	_settings_window_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_window_label.add_theme_font_size_override("font_size", 16)
+	_settings_window_label.add_theme_color_override("font_color", TEXT_COLOR)
+	window_row.add_child(_settings_window_label)
+	_settings_window = OptionButton.new()
+	_settings_window.name = "WindowMode"
+	_settings_window.focus_mode = Control.FOCUS_ALL
+	_settings_window.add_theme_font_size_override("font_size", 16)
+	for mode in MenuSettings.WINDOW_MODES:
+		_settings_window.add_item(_i18n.t("base.ui.menu.settings.window." + str(mode)))
+	_settings_window.item_selected.connect(_on_window_mode_selected)
+	_settings_window.focus_entered.connect(_on_overlay_focus.bind(_settings_window))
+	window_row.add_child(_settings_window)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -1102,8 +1132,10 @@ func _build_settings_overlay() -> void:
 	_settings_slider.focus_neighbor_top = _settings_cancel.get_path()
 	_settings_slider.focus_neighbor_bottom = _settings_mute.get_path()
 	_settings_mute.focus_neighbor_top = _settings_slider.get_path()
-	_settings_mute.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_mute.get_path()
+	_settings_mute.focus_neighbor_bottom = _settings_window.get_path()
+	_settings_window.focus_neighbor_top = _settings_mute.get_path()
+	_settings_window.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_window.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_cancel.focus_neighbor_left = _settings_save.get_path()
 	_settings_cancel.focus_neighbor_right = _settings_save.get_path()
@@ -1173,6 +1205,12 @@ func _apply_locale(locale: String) -> String:
 	_settings_body.text = _i18n.t("base.ui.menu.settings.body")
 	_settings_volume_label.text = _i18n.t("base.ui.menu.settings.volume")
 	_settings_mute.text = _i18n.t("base.ui.menu.settings.mute")
+	if _settings_window_label != null:
+		_settings_window_label.text = _i18n.t("base.ui.menu.settings.window")
+	if _settings_window != null:
+		for index in MenuSettings.WINDOW_MODES.size():
+			_settings_window.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.window." + str(MenuSettings.WINDOW_MODES[index])))
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
@@ -1265,6 +1303,11 @@ func _refresh_accessibility() -> void:
 		_settings_mute,
 		_settings_mute.text,
 		_i18n.t("base.ui.menu.a11y.mute_hint")
+	)
+	_a11y_set(
+		_settings_window,
+		_settings_window_label.text,
+		_i18n.t("base.ui.menu.a11y.window_hint")
 	)
 	_a11y_set(
 		_settings_save,
@@ -2282,6 +2325,9 @@ func _load_settings() -> void:
 	var state := MenuSettings.load_from(_settings_path)
 	_volume = int(state["volume"])
 	_muted = bool(state["muted"])
+	_window_mode = MenuSettings.apply_window_mode(
+		state.get("window_mode", MenuSettings.DEFAULT_WINDOW_MODE)
+	)
 	MenuSettings.apply(_volume, _muted)
 
 
@@ -2314,14 +2360,25 @@ func _on_muted_toggled(pressed: bool) -> void:
 	MenuSettings.apply(_volume, _muted)
 
 
+func _on_window_mode_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.WINDOW_MODES.size():
+		return
+	_window_mode = str(MenuSettings.WINDOW_MODES[index])
+	if _applying_settings:
+		return
+	MenuSettings.apply_window_mode(_window_mode)
+
+
 func _open_settings() -> void:
 	if _settings_overlay == null:
 		return
 	_open_volume = _volume
 	_open_muted = _muted
+	_open_window_mode = _window_mode
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
+	_settings_window.select(MenuSettings.WINDOW_MODES.find(_window_mode))
 	_applying_settings = false
 	_settings_status.text = ""
 	_update_volume_value()
@@ -2343,7 +2400,7 @@ func _close_settings() -> void:
 
 
 func _on_settings_save() -> void:
-	var error := MenuSettings.save_to(_settings_path, _volume, _muted)
+	var error := MenuSettings.save_to(_settings_path, _volume, _muted, _window_mode)
 	if error != OK:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 		_refresh_accessibility()
@@ -2356,7 +2413,9 @@ func _on_settings_save() -> void:
 func _on_settings_cancel() -> void:
 	_volume = _open_volume
 	_muted = _open_muted
+	_window_mode = _open_window_mode
 	MenuSettings.apply(_volume, _muted)
+	MenuSettings.apply_window_mode(_window_mode)
 	_close_settings()
 
 
@@ -2415,6 +2474,78 @@ func _fnv1a32(text: String) -> String:
 
 
 # --- smoke -----------------------------------------------------------------
+
+func _run_display_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var defaults := MenuSettings.load_from(path)
+	checks += 1
+	if str(defaults.get("window_mode", "")) != "windowed":
+		status = "default"
+	checks += 1
+	if MenuSettings.save_to(path, 70, false, "fullscreen") != OK:
+		status = "save"
+	var loaded := MenuSettings.load_from(path)
+	checks += 1
+	if str(loaded.get("window_mode", "")) != "fullscreen":
+		status = "roundtrip"
+	checks += 1
+	if MenuSettings.save_to(path, 70, false, "bogus") != OK:
+		status = "save_bad"
+	checks += 1
+	if str(MenuSettings.load_from(path).get("window_mode", "")) != "windowed":
+		status = "sanitize"
+
+	var before_mode := DisplayServer.window_get_mode()
+	var applied := MenuSettings.apply_window_mode("fullscreen")
+	checks += 1
+	if applied != "fullscreen":
+		status = "apply"
+	checks += 1
+	if DisplayServer.window_get_mode() != before_mode:
+		status = "headless_noop"
+
+	_open_settings()
+	_settings_window.select(1)
+	_on_window_mode_selected(1)
+	checks += 1
+	if _window_mode != "fullscreen":
+		status = "ui_select"
+	_settings_window.select(2)
+	_on_window_mode_selected(2)
+	checks += 1
+	if _window_mode != "borderless":
+		status = "ui_cycle"
+	_on_settings_cancel()
+	checks += 1
+	if _window_mode != "windowed":
+		status = "cancel_restore"
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if _settings_window_label.text != _i18n.t("base.ui.menu.settings.window"):
+		status = "de_label"
+	checks += 1
+	if _settings_window.get_item_text(1) != _i18n.t("base.ui.menu.settings.window.fullscreen"):
+		status = "de_option"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if _settings_window.get_item_text(1) != "Fullscreen":
+		status = "en_option"
+
+	if status == "ok":
+		print("MENU_DISPLAY status=ok checks=%d fullscreen=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Display settings smoke failed: %s" % status)
+		print("MENU_DISPLAY status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 
 func _run_smoke() -> void:
 	var checks := 0
