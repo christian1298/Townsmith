@@ -17,3 +17,4 @@ __pycache__/
 # Local development TLS material (scripts/gen_dev_tls.sh)
 tls-dev/
 /full_playtest_sessions/
+/log_bundles/

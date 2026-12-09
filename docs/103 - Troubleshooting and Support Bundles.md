@@ -1,0 +1,79 @@
+---
+title: Troubleshooting and Support Bundles
+project: Townsmith
+status: active
+updated: 2026-12-09
+tags:
+  - townsmith
+  - support
+  - logs
+  - qa
+---
+
+# 103 — Troubleshooting and Support Bundles
+
+> [!summary]
+> How to capture enough local evidence for a useful bug report without leaking save contents. Use `scripts/collect_logs.sh`, attach the bundle, and include the route step from [[100 - Manual Test Checklist]].
+
+## 1. Before collecting
+
+1. Reproduce the issue once with the current build; note the route step (for example `D-12`) and the in-game time.
+2. Keep the terminal output if the game was started from a shell.
+3. Do **not** attach a save unless the bug involves loading, lost work, or corruption. Saves can contain player names and settlement names.
+
+## 2. Collect a bundle
+
+```bash
+./scripts/collect_logs.sh                 # log_bundles/<UTC>.tar.gz
+./scripts/collect_logs.sh /tmp/my-bug     # explicit directory, still archived
+./scripts/collect_logs.sh /tmp/my-bug --no-archive
+./scripts/collect_logs.sh --log /path/to/godot.log
+./scripts/collect_logs.sh --include-saves # opt-in, warns in PRIVACY.txt
+```
+
+By default the bundle contains:
+
+| File | Contents |
+|---|---|
+| `environment.txt` | Timestamp, host, git commit/branch, Godot version and user-data paths |
+| `settings.cfg` | The persisted player settings, if present |
+| `saves.txt` | Slot names, byte sizes and SHA-256 checksums only |
+| `playtest_sessions/**` | Latest world/editor/full session markdown, log and editor metrics |
+| `README.txt` | What to attach and the privacy reminder |
+
+Save JSON is copied only with `--include-saves`, which writes `PRIVACY.txt`. The script never uploads anything.
+
+On Linux the default user directory is:
+
+```text
+~/.local/share/godot/app_userdata/Townsmith Phase 0/
+```
+
+Override it with `TOWNSMITH_USER_DIR=/path` for a portable or test install.
+
+## 3. What to attach
+
+- The bundle tarball (or the individual `environment.txt`, `saves.txt`, and log).
+- The exact steps and expected/actual behavior from the bug template.
+- A screenshot or short clip for visual issues.
+- The save only when loading is involved; say explicitly that it is attached.
+
+## 4. Common checks
+
+| Symptom | First check |
+|---|---|
+| `Godot not found` | Set `GODOT=/path/to/godot`; `./run.sh` builds the extension for you |
+| Extension fails to load | `./scripts/build_godot_ext.sh debug`, then restart |
+| Missing strings or `!key!` | `./scripts/check_locale.sh`; attach the output |
+| Save fails | `AUTOSAVE_ASYNC` / save status line; `saves.txt` checksums; disk space |
+| Editor thumbnail missing | Library **Repair** (`EDITOR_THUMBNAIL_REPAIR`) |
+| Browser empty | Confirm the library root and `--root`/`--thumbnails` arguments |
+| Performance complaint | Attach the route, resolution, GPU, and a benchmark or frame probe result |
+
+## 5. Related
+
+- [[100 - Manual Test Checklist]] — routes and bug template.
+- [[102 - Settings and Accessibility]] — settings file schema and location.
+- [[75 - Save Load Stress]] — atomic writes and corruption behavior.
+- [[87 - Dedicated Server Operations]] — server logs and runbook.
+- [[101 - Phase 8 Release Readiness]] — crash-reporting gap and release gates.
