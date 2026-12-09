@@ -86,7 +86,7 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 
 ## 5. What is not shipped yet
 
-- No key rebinding, colorblind palette, contrast mode, or text-size control beyond UI scale.
+- No key rebinding, colorblind palette, or contrast mode. UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - No per-profile settings; all settings are global for the machine user.
 
@@ -98,6 +98,7 @@ GODOT=/path/to/godot ./scripts/smoke_vsync_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
