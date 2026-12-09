@@ -240,6 +240,30 @@ impl BlueprintLibrary {
         Ok(Some(canonical))
     }
 
+    /// Remove a stored package by content hash.
+    ///
+    /// A valid hash that is not stored returns `Ok(false)`, as does a missing
+    /// target that disappears between resolution and removal. The shard
+    /// directory and every unrelated file are left untouched, so the same
+    /// bytes can be inserted again under the same address.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlueprintLibraryError::InvalidHash`] for a malformed hash,
+    /// [`BlueprintLibraryError::PathEscape`] or
+    /// [`BlueprintLibraryError::NotAFile`] for an unsafe entry, and
+    /// [`BlueprintLibraryError::Io`] for other filesystem failures.
+    pub fn remove(&self, hash: &str) -> Result<bool, BlueprintLibraryError> {
+        let Some(path) = self.resolve_checked(hash)? else {
+            return Ok(false);
+        };
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(BlueprintLibraryError::Io { path, source }),
+        }
+    }
+
     /// Whether a valid hash resolves to a stored package.
     #[must_use]
     pub fn contains(&self, hash: &str) -> bool {

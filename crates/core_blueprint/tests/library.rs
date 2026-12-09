@@ -190,6 +190,92 @@ fn duplicate_insert_is_a_no_op() {
 }
 
 #[test]
+fn remove_deletes_one_package_and_leaves_the_shard_and_others() {
+    let dir = TempDir::new("remove");
+    let library_root = dir.join("library");
+    fs::create_dir(&library_root).expect("library root");
+    let first = save_package(dir.path(), "first.tsbp", "local:first");
+    let second = save_package(dir.path(), "second.tsbp", "local:second");
+    let library = BlueprintLibrary::new(&library_root).expect("library");
+    let first_insert = library.insert_file(&first.0).expect("first");
+    library.insert_file(&second.0).expect("second");
+    let first_hex = first.1.strip_prefix("blake3:").expect("prefix");
+    let shard = library_root.join(&first_hex[..2]);
+    let unrelated = shard.join("notes.txt");
+    fs::write(&unrelated, b"keep").expect("unrelated file");
+
+    assert!(library.remove(&first.1).expect("remove"));
+    assert!(!library.contains(&first.1));
+    assert!(!first_insert.path.exists());
+    assert!(library.contains(&second.1));
+    assert_eq!(library.summary().expect("summary").count, 1);
+    assert!(shard.is_dir());
+    assert_eq!(fs::read(&unrelated).expect("unrelated"), b"keep");
+    let entries = library.list().expect("list");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].hash, second.1);
+
+    // Removing an already removed package is not an error.
+    assert!(!library.remove(&first.1).expect("second remove"));
+    assert_eq!(library.summary().expect("summary").count, 1);
+
+    // The address is free again: the same bytes re-insert cleanly.
+    let reinsert = library.insert_file(&first.0).expect("reinsert");
+    assert!(reinsert.inserted);
+    assert_eq!(library.summary().expect("summary").count, 2);
+}
+
+#[test]
+fn remove_missing_package_is_false() {
+    let dir = TempDir::new("remove-missing");
+    let library_root = dir.join("library");
+    fs::create_dir(&library_root).expect("library root");
+    let (package, hash) = save_package(dir.path(), "house.tsbp", "local:house");
+    let library = BlueprintLibrary::new(&library_root).expect("library");
+
+    assert!(!library.remove(&hash).expect("remove"));
+    assert!(package.is_file());
+    assert_eq!(library.summary().expect("summary").count, 0);
+}
+
+#[test]
+fn remove_rejects_invalid_hashes() {
+    let dir = TempDir::new("remove-invalid");
+    let library_root = dir.join("library");
+    fs::create_dir(&library_root).expect("library root");
+    let library = BlueprintLibrary::new(&library_root).expect("library");
+
+    for bad in ["", "blake3:", "   ", "house.tsbp", "../house.tsbp"] {
+        assert!(
+            matches!(
+                library.remove(bad),
+                Err(BlueprintLibraryError::InvalidHash { .. })
+            ),
+            "hash {bad:?} must be rejected"
+        );
+    }
+    assert_eq!(library.summary().expect("summary").count, 0);
+}
+
+#[test]
+fn remove_requires_an_absolute_existing_root() {
+    let dir = TempDir::new("remove-root");
+    let library_root = dir.join("library");
+    fs::create_dir(&library_root).expect("library root");
+    let (package, hash) = save_package(dir.path(), "house.tsbp", "local:house");
+    let library = BlueprintLibrary::new(&library_root).expect("library");
+    library.insert_file(&package).expect("insert");
+
+    assert!(matches!(
+        BlueprintLibrary::new("relative-library"),
+        Err(BlueprintLibraryError::InvalidRoot { .. })
+    ));
+    // The rejected root never reaches the stored package.
+    assert!(library.contains(&hash));
+    assert!(library.resolve(&hash).is_some());
+}
+
+#[test]
 fn two_packages_are_stored_sorted_with_totals() {
     let dir = TempDir::new("two");
     let library_root = dir.join("library");
