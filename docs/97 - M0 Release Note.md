@@ -150,3 +150,8 @@ Run one recorded New City session to completion, then tune balance and close M0.
 ### Tutorial skip and replay (2026-12-09)
 
 `Shift+K` in campaign mode hides the objective panel and suppresses tutorial toasts without touching the derived objectives. Pressing it again restores the panel at the current truthful step and reseeds the toast baseline, so no completion toast re-fires. The preference lives in `user://tutorial_skip.cfg`; plain `K` still cycles services. Marker: `CAMPAIGN_SKIP status=ok checks=9 skip=1 replay=1` (`scripts/smoke_campaign_skip.sh`). Panel pins stay `CAMPAIGN_PANEL checks=19`.
+
+### Pause restart (2026-12-09)
+
+The pause menu gained **Restart City** after Save Now. It opens an in-panel confirmation (Cancel is the safe default), then reloads the world scene as a fresh New City campaign at the founding site. Saved slots are untouched until the next save, so the old city remains recoverable. Marker: `PAUSE_MENU status=ok checks=34`; the confirmation and cancel paths are covered by that contract (`PAUSE_MENU_SETTINGS checks=12` unchanged).
+>>>>>>> 25c5e82 (feat(pause): restart the city with confirmation)

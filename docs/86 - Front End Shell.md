@@ -110,3 +110,7 @@ scale together in logical units. The value is live-previewed, saved with the
 other display settings, restored by Cancel, and sanitized to 100% for unknown
 values. Audio-only saves preserve it. `MENU_UI_SCALE status=ok checks=14
 scale=1 cancel=1` is the contract (`scripts/smoke_ui_scale.sh`).
+## Pause restart (2026-12-09)
+
+The in-game pause overlay lists Resume, Save Now, **Restart City**, Save to slot N, Main Menu, Quit, and the audio row. Restart City opens a modal confirmation inside the overlay; Cancel is focused first and keeps the current campaign, while Restart reloads `world_placement.tscn` as a fresh New City campaign. The slot files are not modified until the next save. `PAUSE_MENU status=ok checks=34` pins the row, confirmation focus, cancel, and the unchanged audio settings contract.
+>>>>>>> 2ee0ae9 (feat(pause): restart the city with confirmation)
