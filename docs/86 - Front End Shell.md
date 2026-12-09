@@ -13,7 +13,7 @@ tags:
 # 86 — Front End Shell
 
 > [!abstract] What this is
-> The first player-facing entry scene. It replaces the old “boot straight into the Phase 0 terrain demo” behavior with a small keyboard/gamepad navigable launcher over the existing previews. It is not an account menu: saves are three local slots (see §4.1), and there are no accounts. Settings persist only master volume and mute in `user://settings.cfg`.
+> The first player-facing entry scene. It replaces the old “boot straight into the Phase 0 terrain demo” behavior with a small keyboard/gamepad navigable launcher over the existing previews. It is not an account menu: saves are three local slots (see §4.1), and there are no accounts. Settings persist master volume, mute, and window mode in `user://settings.cfg`.
 
 Related: [[00 - Start Here]], [[02 - Game Design]], [[30 - Editor Shell]], [[44 - Mayor Mode]], [[57 - Dashboard and Advisor]], [[85 - Connected Settlement Surface]].
 
@@ -27,7 +27,7 @@ Related: [[00 - Start Here]], [[02 - Game Design]], [[30 - Editor Shell]], [[44 
 | Blueprint Editor | `editor.tscn` | Existing voxel authoring space |
 | Terrain Preview | `main.tscn` | Phase 0 terrain and city benchmark scene |
 | Multiplayer | `mp_world_client.tscn` | Needs `townsmith-server --listen PORT` |
-| Settings | In-menu overlay | Master volume + mute, persisted locally |
+| Settings | In-menu overlay | Master volume, mute, and window mode (windowed/fullscreen/borderless), persisted locally |
 | Quit | — | Exits the process |
 
 The menu forwards `--smoke`, `--volume-smoke`, and `--world-placement-smoke` to `main.tscn`, so `scripts/smoke_godot.sh` and the existing headless gates keep working unchanged.
@@ -37,7 +37,7 @@ The menu forwards `--smoke`, `--volume-smoke`, and `--world-placement-smoke` to 
 - Up/Down or D-pad: move focus with a visible ring.
 - Enter / south face: activate.
 - Esc / east face: close the settings overlay, or return focus to New City.
-- The Settings overlay edits master volume (0–100) and mute, previews live, saves to `user://settings.cfg`, and restores the snapshot on Cancel. Missing/corrupt/future-version files fall back to 100/unmuted.
+- The Settings overlay edits master volume (0–100), mute, and window mode (windowed/fullscreen/borderless), previews live, saves to `user://settings.cfg`, and restores the snapshot on Cancel. Window mode is a no-op under the headless driver. Missing/corrupt/future-version files fall back to 100/unmuted/windowed.
 
 All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **665** world keys after the chat and settlement accessibility additions (`LOCALE_CHECK editor=111 world=665 content=34 status=ok`).
 
@@ -52,9 +52,10 @@ The script builds the debug extension, imports with one retry, runs the menu twi
 ```text
 MAIN_MENU status=ok buttons=7 focus=new_city checks=N checksum=349ec532
 MAIN_MENU_SETTINGS status=ok volume=37 muted=true checks=9
+MENU_DISPLAY status=ok checks=13 fullscreen=1 cancel=1
 ### Accessibility
 
-The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=349ec532` or the settings marker. Locale keys are 796.
+The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=349ec532` or the settings marker. Locale keys are 808.
 
 MAIN_MENU_SMOKE runs=2 status=ok ...
 MAIN_MENU_FORWARD --smoke chunks=9 status=ok
@@ -88,7 +89,7 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 
 ## 5. Limits
 
-- No continue screen beyond the slot picker, profile, graphics/input settings, or cloud sync.
+- No continue screen beyond the slot picker, profile, resolution/quality/input settings, or cloud sync.
 - Multiplayer opens the debug world client; it does not discover or start a server.
 - The menu is a launcher, not an onboarding flow; tutorial copy and first-run guidance remain Phase 8 work.
 - No mouse-only affordance beyond the buttons themselves; focus is keyboard/gamepad first.
