@@ -101,3 +101,12 @@ When a slot is readable, the menu's Resume hint names it: `Continue “Harbor”
 ## VSync and FPS cap (2026-12-09)
 
 The Settings overlay persists `[display] vsync` and `[display] fps_cap` alongside the window mode. VSync applies through `DisplayServer`; the cap uses `Engine.max_fps`; both are live-previewed, saved together, and restored by Cancel. Headless runs treat both as no-ops. `MENU_VSYNC status=ok checks=21 vsync=1 cap=1 cancel=1` is the contract (`scripts/smoke_vsync_settings.sh`), and the audio-only save path preserves all display values.
+
+## UI scale (2026-12-09)
+
+The Settings overlay persists `[display] ui_scale` at 100/125/150%. Applying it
+sets the root window's `content_scale_factor`, so menus, HUD, and the 3D view
+scale together in logical units. The value is live-previewed, saved with the
+other display settings, restored by Cancel, and sanitized to 100% for unknown
+values. Audio-only saves preserve it. `MENU_UI_SCALE status=ok checks=14
+scale=1 cancel=1` is the contract (`scripts/smoke_ui_scale.sh`).

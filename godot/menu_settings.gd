@@ -15,12 +15,13 @@ extends RefCounted
 ##     window_mode = "windowed"
 ##     vsync = true
 ##     fps_cap = 0
+##     ui_scale = 1.0
 ##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
-## (100 / unmuted / windowed / vsync on / uncapped) and never aborts: the menu
-## is the first scene, so a broken settings file must not be able to block
-## startup.
+## (100 / unmuted / windowed / vsync on / uncapped / 100% UI scale) and never
+## aborts: the menu is the first scene, so a broken settings file must not be
+## able to block startup.
 ##
 ## Volume is a whole number 0..100. Out-of-range numbers clamp; values of the
 ## wrong type fall back to the default instead of being coerced. The engine
@@ -38,9 +39,17 @@ extends RefCounted
 ## non-finite number, or the wrong type falls back to `0`, matching the way a
 ## UI list can never display an unsupported rate.
 ##
+## `ui_scale` is one of `UI_SCALES` (1.0, 1.25, 1.5 = 100/125/150%). A value
+## that does not round to one of `UI_SCALE_PERCENTS`, a non-finite number, or
+## the wrong type falls back to `1.0`. It is deliberately a root-Control font
+## scale, not `Window.content_scale_factor`: content scaling would also enlarge
+## the 3D world viewport, which this setting must not touch. `scale_font_size`
+## is the pure multiplier the menu tree uses; `--ui-scale-smoke` measures the
+## applied size.
+##
 ## The apply steps are the only AudioServer/DisplayServer/Engine dependencies;
 ## the rest is pure and is exercised directly by `--menu-smoke`,
-## `--display-settings-smoke`, and `--vsync-smoke`.
+## `--display-settings-smoke`, `--vsync-smoke`, and `--ui-scale-smoke`.
 
 const SETTINGS_PATH := "user://settings.cfg"
 const VERSION := 1
@@ -55,6 +64,9 @@ const DEFAULT_VSYNC := true
 ## Display order is the UI order; 0 is uncapped and the default.
 const FPS_CAPS := [0, 30, 60, 120, 144, 240]
 const DEFAULT_FPS_CAP := 0
+## Display order is the UI order: 100%, 125%, 150%.
+const UI_SCALE_PERCENTS := [100, 125, 150]
+const DEFAULT_UI_SCALE := 1.0
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
@@ -100,6 +112,37 @@ static func sanitize_fps_cap(raw) -> int:
 		return DEFAULT_FPS_CAP
 	var value := roundi(float(raw))
 	return value if FPS_CAPS.has(value) else DEFAULT_FPS_CAP
+
+
+## One of `UI_SCALE_PERCENTS` (100/125/150). The value is compared as a
+## whole-number percentage, so `1.25` saves and loads without float equality
+## surprises; anything else is `1.0`.
+static func sanitize_ui_scale(raw) -> float:
+	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
+		return DEFAULT_UI_SCALE
+	if typeof(raw) == TYPE_FLOAT and not is_finite(raw):
+		return DEFAULT_UI_SCALE
+	var percent := roundi(float(raw) * 100.0)
+	if not UI_SCALE_PERCENTS.has(percent):
+		return DEFAULT_UI_SCALE
+	return float(percent) / 100.0
+
+
+## Whole-number percentage for the UI and the config file.
+static func ui_scale_percent(scale: float) -> int:
+	return roundi(sanitize_ui_scale(scale) * 100.0)
+
+
+## Option index for `UI_SCALE_PERCENTS`, always valid after sanitizing.
+static func ui_scale_index(scale: float) -> int:
+	return UI_SCALE_PERCENTS.find(ui_scale_percent(scale))
+
+
+## A scaled font size: the base override times the sanitized scale, rounded
+## and floored at 1 px. The menu applies this to every `font_size` override,
+## so a 150% label is measurably larger and never leaves the world viewport.
+static func scale_font_size(base: int, scale: float) -> int:
+	return maxi(1, roundi(float(base) * sanitize_ui_scale(scale)))
 
 
 ## Whether a real display server is attached. The headless driver answers
@@ -152,6 +195,17 @@ static func apply_fps_cap(raw) -> int:
 	return cap
 
 
+## Apply the persisted UI scale to the root window. `content_scale_factor`
+## scales the whole viewport in logical units, so menus, HUD, and 3D framing
+## stay aligned; it is not a per-control font multiplier.
+static func apply_ui_scale(raw) -> float:
+	var scale := sanitize_ui_scale(raw)
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null and tree.root != null:
+		tree.root.content_scale_factor = scale
+	return scale
+
+
 ## Defaults, also used as the fallback for every rejected file.
 static func defaults() -> Dictionary:
 	return {
@@ -161,6 +215,7 @@ static func defaults() -> Dictionary:
 		"window_mode": DEFAULT_WINDOW_MODE,
 		"vsync": DEFAULT_VSYNC,
 		"fps_cap": DEFAULT_FPS_CAP,
+		"ui_scale": DEFAULT_UI_SCALE,
 		"loaded": false,
 	}
 
@@ -193,23 +248,27 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["fps_cap"] = sanitize_fps_cap(
 		config.get_value("display", "fps_cap", DEFAULT_FPS_CAP)
 	)
+	result["ui_scale"] = sanitize_ui_scale(
+		config.get_value("display", "ui_scale", DEFAULT_UI_SCALE)
+	)
 	result["loaded"] = true
 	return result
 
 
 ## Write `version`, `master_volume`, `muted`, and every display setting. An
 ## omitted (`null`) display argument keeps the value already on disk: the pause
-## menu persists volume/mute only and must not reset VSync, the frame cap, or
-## the window mode. Explicit values are sanitized, so a bad value can never
-## reach the file. Returns the `ConfigFile` error so the caller can keep the
-## overlay open instead of pretending the save worked.
+## menu persists volume/mute only and must not reset VSync, the frame cap, the
+## window mode, or the UI scale. Explicit values are sanitized, so a bad value
+## can never reach the file. Returns the `ConfigFile` error so the caller can
+## keep the overlay open instead of pretending the save worked.
 static func save_to(
 	path: String,
 	volume: int,
 	muted: bool,
 	window_mode = null,
 	vsync = null,
-	fps_cap = null
+	fps_cap = null,
+	ui_scale = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -222,6 +281,7 @@ static func save_to(
 	var mode_value = existing["window_mode"] if window_mode == null else window_mode
 	var vsync_value = existing["vsync"] if vsync == null else vsync
 	var cap_value = existing["fps_cap"] if fps_cap == null else fps_cap
+	var scale_value = existing["ui_scale"] if ui_scale == null else ui_scale
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -229,6 +289,7 @@ static func save_to(
 	config.set_value("display", "window_mode", sanitize_window_mode(mode_value))
 	config.set_value("display", "vsync", sanitize_vsync(vsync_value))
 	config.set_value("display", "fps_cap", sanitize_fps_cap(cap_value))
+	config.set_value("display", "ui_scale", sanitize_ui_scale(scale_value))
 	return config.save(path)
 
 
