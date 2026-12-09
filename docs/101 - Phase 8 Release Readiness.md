@@ -99,7 +99,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes | — |
+| CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes, save goldens, deterministic soak smoke | — |
 | Reproducible benchmark scenes | **Ready** | docs/15 fixed routes/settings | Minimum-spec hardware run |
 | Store build and packaging | **Missing** | — | Export presets, versioning, signing |
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
