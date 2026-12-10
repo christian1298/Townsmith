@@ -125,6 +125,7 @@ const MenuSettings = preload("res://menu_settings.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const ColorMode = preload("res://color_mode.gd")
+const MayorCamera = preload("res://mayor_camera.gd")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -290,6 +291,10 @@ var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _open_autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _settings_autosave_label: Label
 var _settings_autosave: OptionButton
+var _reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
+var _open_reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
+var _settings_motion_label: Label
+var _settings_motion: OptionButton
 var _settings_movement_label: Label
 var _settings_movement: OptionButton
 var _movement_scheme := InputBindings.DEFAULT_SCHEME
@@ -378,6 +383,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_color_mode_smoke.cfg"
 	if args.has("--autosave-smoke"):
 		_settings_path = "user://settings_autosave_smoke.cfg"
+	if args.has("--reduced-motion-smoke"):
+		_settings_path = "user://settings_reduced_motion_smoke.cfg"
 	if args.has("--reset-defaults-smoke"):
 		_settings_path = "user://settings_reset_smoke.cfg"
 
@@ -423,6 +430,10 @@ func _ready() -> void:
 	if args.has("--autosave-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_autosave_smoke")
+		return
+	if args.has("--reduced-motion-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_reduced_motion_smoke")
 		return
 	if args.has("--reset-defaults-smoke"):
 		_smoke_mode = true
@@ -1449,6 +1460,28 @@ func _build_settings_overlay() -> void:
 	_settings_autosave.focus_entered.connect(_on_overlay_focus.bind(_settings_autosave))
 	autosave_row.add_child(_settings_autosave)
 
+	var motion_row := HBoxContainer.new()
+	motion_row.name = "ReducedMotionRow"
+	motion_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(motion_row)
+	_settings_motion_label = Label.new()
+	_settings_motion_label.name = "ReducedMotionLabel"
+	_settings_motion_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_motion_label.add_theme_font_size_override("font_size", 16)
+	_settings_motion_label.add_theme_color_override("font_color", TEXT_COLOR)
+	motion_row.add_child(_settings_motion_label)
+	_settings_motion = OptionButton.new()
+	_settings_motion.name = "ReducedMotion"
+	_settings_motion.focus_mode = Control.FOCUS_ALL
+	_settings_motion.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_motion.add_item(_i18n.t(
+			"base.ui.menu.settings.reduced_motion.on" if enabled else "base.ui.menu.settings.reduced_motion.off"
+		))
+	_settings_motion.item_selected.connect(_on_reduced_motion_selected)
+	_settings_motion.focus_entered.connect(_on_overlay_focus.bind(_settings_motion))
+	motion_row.add_child(_settings_motion)
+
 	var movement_row := HBoxContainer.new()
 	movement_row.name = "MovementRow"
 	movement_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1516,8 +1549,10 @@ func _build_settings_overlay() -> void:
 	_settings_color_mode.focus_neighbor_top = _settings_invert.get_path()
 	_settings_color_mode.focus_neighbor_bottom = _settings_autosave.get_path()
 	_settings_autosave.focus_neighbor_top = _settings_color_mode.get_path()
-	_settings_autosave.focus_neighbor_bottom = _settings_movement.get_path()
-	_settings_movement.focus_neighbor_top = _settings_autosave.get_path()
+	_settings_autosave.focus_neighbor_bottom = _settings_motion.get_path()
+	_settings_motion.focus_neighbor_top = _settings_autosave.get_path()
+	_settings_motion.focus_neighbor_bottom = _settings_movement.get_path()
+	_settings_movement.focus_neighbor_top = _settings_motion.get_path()
 	_settings_movement.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_top = _settings_movement.get_path()
@@ -1630,6 +1665,11 @@ func _apply_locale(locale: String) -> String:
 		for index in ColorMode.MODES.size():
 			_settings_color_mode.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.color_mode." + str(ColorMode.MODES[index])))
+	if _settings_motion_label != null:
+		_settings_motion_label.text = _i18n.t("base.ui.menu.settings.reduced_motion")
+	if _settings_motion != null:
+		_settings_motion.set_item_text(0, _i18n.t("base.ui.menu.settings.reduced_motion.on"))
+		_settings_motion.set_item_text(1, _i18n.t("base.ui.menu.settings.reduced_motion.off"))
 	if _settings_autosave_label != null:
 		_settings_autosave_label.text = _i18n.t("base.ui.menu.settings.autosave")
 	if _settings_autosave != null:
@@ -1831,6 +1871,7 @@ func accessibility_snapshot() -> Dictionary:
 			"invert_y": _a11y_entry(_settings_invert, "option"),
 			"color_mode": _a11y_entry(_settings_color_mode, "option"),
 			"autosave": _a11y_entry(_settings_autosave, "option"),
+			"reduced_motion": _a11y_entry(_settings_motion, "option"),
 			"movement": _a11y_entry(_settings_movement, "option"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
@@ -2915,6 +2956,9 @@ func _load_settings() -> void:
 	_autosave_seconds = MenuSettings.apply_autosave(
 		state.get("autosave_seconds", MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
 	)
+	_reduced_motion = MenuSettings.apply_reduced_motion(
+		state.get("reduced_motion", MenuSettings.DEFAULT_REDUCED_MOTION)
+	)
 	_movement_scheme = InputBindings.load_bindings()
 	MenuSettings.apply(_volume, _muted)
 
@@ -3010,6 +3054,18 @@ func _on_color_mode_selected(index: int) -> void:
 		return
 
 
+func _on_reduced_motion_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_reduced_motion = MenuSettings.apply_reduced_motion(index == 0)
+	if _applying_settings:
+		return
+
+
+func _reduced_motion_index(enabled: bool) -> int:
+	return 0 if enabled else 1
+
+
 func _on_autosave_selected(index: int) -> void:
 	if index < 0 or index >= MenuSettings.AUTOSAVE_CHOICES.size():
 		return
@@ -3054,6 +3110,7 @@ func _open_settings() -> void:
 	_open_invert_y = _invert_y
 	_open_color_mode = _color_mode
 	_open_autosave_seconds = _autosave_seconds
+	_open_reduced_motion = _reduced_motion
 	_open_movement_scheme = _movement_scheme
 	_applying_settings = true
 	_settings_slider.value = _volume
@@ -3066,6 +3123,8 @@ func _open_settings() -> void:
 	_settings_invert.select(_invert_y_index(_invert_y))
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
+	_settings_motion.select(_reduced_motion_index(_reduced_motion))
+	_settings_motion.select(_reduced_motion_index(_reduced_motion))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_settings_status.text = ""
@@ -3102,6 +3161,7 @@ func _on_settings_reset() -> void:
 	_invert_y = bool(defaults["invert_y"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_autosave_seconds = MenuSettings.apply_autosave(defaults["autosave_seconds"])
+	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_movement_scheme = InputBindings.reset_defaults()
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
@@ -3130,7 +3190,7 @@ func _on_settings_reset() -> void:
 func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
-		_sensitivity, _invert_y, _color_mode, _autosave_seconds
+		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -3156,6 +3216,7 @@ func _on_settings_cancel() -> void:
 	_invert_y = _open_invert_y
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
+	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
 	_movement_scheme = InputBindings.set_scheme(_open_movement_scheme)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
@@ -3501,6 +3562,95 @@ func _run_reset_smoke() -> void:
 	else:
 		push_error("Settings reset smoke failed: %s" % status)
 		print("MENU_RESET status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_reduced_motion_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	checks += 1
+	if bool(MenuSettings.defaults()["reduced_motion"]) != false:
+		status = "defaults"
+	checks += 1
+	if not MenuSettings.sanitize_reduced_motion(true) or MenuSettings.sanitize_reduced_motion(false):
+		status = "sanitize"
+	checks += 1
+	if MenuSettings.sanitize_reduced_motion(null) != false or MenuSettings.sanitize_reduced_motion("yes") != false:
+		status = "sanitize_default"
+	checks += 1
+	if MenuSettings.save_to(path, 50, false, null, null, null, null, null, null, null, null, true) != OK:
+		status = "save"
+	checks += 1
+	if bool(MenuSettings.load_from(path)["reduced_motion"]) != true:
+		status = "roundtrip"
+	checks += 1
+	if MenuSettings.save_to(path, 50, false, null, null, null, null, null, null, null, null, null) != OK:
+		status = "preserve"
+	checks += 1
+	if bool(MenuSettings.load_from(path)["reduced_motion"]) != true:
+		status = "preserved_value"
+
+	MenuSettings.apply_reduced_motion(false)
+	var camera := MayorCamera.new()
+	camera.set_reduced_motion(true)
+	checks += 1
+	if not camera.reduced_motion:
+		status = "camera"
+	camera.set_reduced_motion(false)
+	checks += 1
+	if camera.reduced_motion:
+		status = "camera_off"
+	camera.free()
+
+	_reduced_motion = false
+	MenuSettings.apply_reduced_motion(false)
+	_open_settings()
+	checks += 1
+	if _settings_motion.selected != 1 or _settings_motion.item_count != 2:
+		status = "open_ui"
+	_applying_settings = false
+	_on_reduced_motion_selected(0)
+	checks += 1
+	if not MenuSettings.reduced_motion or not _reduced_motion:
+		status = "ui_select"
+	_on_settings_cancel()
+	checks += 1
+	if MenuSettings.reduced_motion or _reduced_motion:
+		status = "cancel_restore"
+	_open_settings()
+	_on_settings_reset()
+	checks += 1
+	if MenuSettings.reduced_motion or _settings_motion.selected != 1:
+		status = "reset"
+	checks += 1
+	if not accessibility_snapshot()["settings"].has("reduced_motion"):
+		status = "a11y"
+	_on_settings_cancel()
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if not str(_settings_motion_label.text).contains("Bewegung"):
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if not str(_settings_motion.get_item_text(1)).contains("Off"):
+		status = "en"
+
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	MenuSettings.apply_reduced_motion(false)
+	if status == "ok":
+		print("MENU_REDUCED_MOTION status=ok checks=%d motion=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Reduced motion smoke failed: %s" % status)
+		print("MENU_REDUCED_MOTION status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 

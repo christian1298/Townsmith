@@ -181,3 +181,13 @@ loads, so a change applies to the next load rather than hot-swapping the timer.
 Off disables the periodic write; manual saves are unaffected.
 `MENU_AUTOSAVE status=ok checks=16 choice=1 cancel=1`
 (`scripts/smoke_autosave.sh`).
+
+## Reduced motion (2026-12-10)
+
+Settings offers **Reduced motion** (On/Off, default Off). On snaps the campaign
+intro dolly, the settlement-follow weight, and the Mayor camera easing to their
+final pose instead of interpolating. It persists as
+`[accessibility] reduced_motion` in `settings.cfg`, previews live, restores on
+Cancel, and resets to Off. The menu has no tweens to shorten, so nothing is
+gated there. `MENU_REDUCED_MOTION status=ok checks=16 motion=1 cancel=1`
+(`scripts/smoke_reduced_motion.sh`).

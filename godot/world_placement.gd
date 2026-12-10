@@ -1136,6 +1136,7 @@ func _setup_world() -> void:
 
 	mayor_camera = MayorCamera.new()
 	add_child(mayor_camera)
+	mayor_camera.set_reduced_motion(MenuSettings.ensure_reduced_motion_loaded())
 	mayor_camera.focus(Vector3(FIXTURE_X, 41.0, FIXTURE_Z), 90.0)
 	mayor_camera.current = true
 	camera = mayor_camera
@@ -2824,7 +2825,10 @@ func _start_campaign_intro() -> void:
 func _tick_campaign_intro(delta: float) -> void:
 	if not campaign_intro_active or mayor_camera == null:
 		return
-	_campaign_intro_elapsed += delta
+	if mayor_camera.reduced_motion:
+		_campaign_intro_elapsed = CAMPAIGN_INTRO_SECONDS
+	else:
+		_campaign_intro_elapsed += delta
 	var t := clampf(_campaign_intro_elapsed / CAMPAIGN_INTRO_SECONDS, 0.0, 1.0)
 	var eased := 1.0 - pow(1.0 - t, 3.0)
 	mayor_camera.distance = lerpf(_campaign_intro_from_distance, _campaign_intro_to_distance, eased)
@@ -4200,7 +4204,9 @@ func _update_follow(delta: float) -> void:
 		# so hand control back instead of fighting the existing controls.
 		_stop_follow()
 		return
-	var weight := 1.0 - exp(-FOLLOW_SHARPNESS * maxf(delta, 0.0))
+	var weight := 1.0
+	if not mayor_camera.reduced_motion:
+		weight = 1.0 - exp(-FOLLOW_SHARPNESS * maxf(delta, 0.0))
 	var next: Vector3 = current.lerp(follow_target, weight)
 	if Vector2(
 		next.x - follow_target.x, next.z - follow_target.z
