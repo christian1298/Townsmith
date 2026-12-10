@@ -6718,6 +6718,7 @@ func _save_world(show_success_modal := true) -> bool:
 		_last_save_signature = str(core.world_state_signature())
 		_set_save_state("saved")
 		_touch_slot_meta()
+		_capture_slot_thumbnail()
 		if show_success_modal:
 			_set_modal(i18n.t("base.ui.modal.saved", {
 			"placements": core.world_placement_count(),
@@ -6805,6 +6806,7 @@ func _finish_save_success(show_success_modal: bool) -> void:
 	_last_save_signature = str(core.world_state_signature())
 	_set_save_state("saved")
 	_touch_slot_meta()
+	_capture_slot_thumbnail()
 	if show_success_modal:
 		_set_modal(i18n.t("base.ui.modal.saved", {
 			"placements": core.world_placement_count(),
@@ -7195,6 +7197,31 @@ func _run_autosave_ui_smoke() -> void:
 
 ## Bump the sidecar timestamp only when this slot already has a named meta file.
 ## The editor never creates a name automatically; a plain slot stays unnamed.
+## Optional save preview beside the slot (`slot-1.thumb.png`), shown by the
+## main menu. Best effort: a headless or empty viewport, or a write failure,
+## leaves the save successful and simply omits the image.
+func _capture_slot_thumbnail() -> void:
+	if save_path.is_empty():
+		return
+	var viewport := get_viewport()
+	if viewport == null:
+		return
+	var texture := viewport.get_texture()
+	if texture == null:
+		return
+	var image := texture.get_image()
+	if image == null or image.is_empty():
+		return
+	if image.get_width() > 128 or image.get_height() > 72:
+		image.resize(128, 72, Image.INTERPOLATE_BILINEAR)
+	var path := save_path.get_basename() + ".thumb.png"
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var temp := path + ".tmp"
+	if image.save_png(temp) != OK:
+		return
+	DirAccess.rename_absolute(temp, path)
+
+
 func _touch_slot_meta() -> void:
 	if explicit_save:
 		return

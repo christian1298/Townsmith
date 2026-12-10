@@ -134,6 +134,7 @@ const SLOT_DIR := "slots"
 const SLOT_FILES := ["slot-1.json", "slot-2.json", "slot-3.json"]
 ## Display-only sidecar; the save JSON is never rewritten by rename/delete.
 const SLOT_META_TEMPLATE := "slot-%d.meta.json"
+const SLOT_THUMB_SUFFIX := ".thumb.png"
 ## A name is a short label, not a description: trim it and bound it.
 const SLOT_NAME_MAX := 24
 ## Above this size the sidecar is ignored rather than parsed.
@@ -530,8 +531,13 @@ func _write_slot_meta(slot: int, name: String) -> bool:
 
 ## Remove the save and its sidecar. The legacy `world.json` fallback is left
 ## alone: the picker only owns `slot-N.json`.
+## Optional preview PNG beside a slot, written by the game after a save.
+func _slot_thumb_path(slot: int) -> String:
+	return _slot_save_path(slot).get_basename() + SLOT_THUMB_SUFFIX
+
+
 func _delete_slot_files(slot: int) -> void:
-	for path in [_slot_save_path(slot), _slot_meta_path(slot)]:
+	for path in [_slot_save_path(slot), _slot_meta_path(slot), _slot_thumb_path(slot)]:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
 
@@ -2171,6 +2177,21 @@ func _refresh_slot_rows() -> void:
 			parts.append(_save_date_label(int(entry["modified_unix"])))
 			parts.append(_save_size_label(int(entry["size"])))
 			detail = " · ".join(parts)
+		var thumb_path := _slot_thumb_path(slot)
+		if present and not corrupt and FileAccess.file_exists(thumb_path):
+			var image := Image.load_from_file(thumb_path)
+			if image != null and not image.is_empty():
+				var thumb := TextureRect.new()
+				thumb.name = "SlotThumb%d" % slot
+				thumb.custom_minimum_size = Vector2(64, 36)
+				thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+				thumb.texture = ImageTexture.create_from_image(image)
+				thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				thumb.accessibility_name = _i18n.t(
+					"base.ui.menu.slots.thumb_a11y", {"slot": slot}
+				)
+				row.add_child(thumb)
 		var button := Button.new()
 		button.name = "Slot%d" % slot
 		button.text = _i18n.t("base.ui.menu.slots.row", {"slot": slot, "detail": detail})
@@ -2612,6 +2633,12 @@ func _run_slots_smoke() -> void:
 	if not _write_slot_fixture(_slot_save_path(3), "{not json"):
 		failures.append("slot3_write")
 
+	var thumb_image := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	thumb_image.fill(Color(0.2, 0.6, 0.9))
+	checks += 1
+	if thumb_image.save_png(_slot_thumb_path(1)) != OK:
+		failures.append("thumb_write")
+
 	var states := _slot_states()
 	checks += 1
 	if states.size() != 3:
@@ -2637,6 +2664,13 @@ func _run_slots_smoke() -> void:
 	checks += 1
 	if not (_slot_buttons[3] as Button).disabled:
 		failures.append("corrupt_enabled")
+	var thumb_row := _slot_rows_box.get_node_or_null("SlotRow1")
+	checks += 1
+	if thumb_row == null or thumb_row.get_node_or_null("SlotThumb1") == null:
+		failures.append("thumb_row")
+	checks += 1
+	if thumb_row != null and thumb_row.get_node_or_null("SlotThumb2") != null:
+		failures.append("thumb_absent")
 	checks += 1
 	if (
 		not _slot_rename_buttons.has(1) or not _slot_delete_buttons.has(1)
