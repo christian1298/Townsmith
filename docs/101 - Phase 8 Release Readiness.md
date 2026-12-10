@@ -36,7 +36,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | 1M population / 250k buildings / 2k agents | **Partial** | Cohort, save, streaming and metropolis harnesses; docs/68 | Recorded RTX 3060-class render result (F1-F4 gate) |
 | Stable frame time on minimum hardware | **Partial** | `scripts/frame_probe.sh` + `FRAME_PROBE_SMOKE status=ok`; headless path only | Run the probe on actual minimum-spec hardware with a display; 30 FPS target at 1080p |
 | Memory ceiling | **Partial** | Save/streaming stress harnesses | Peak RSS report on the gate scene |
-| Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness | 24-hour run, four players, no intervention |
+| Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness; `scripts/soak_24h.sh` + smoke; [[104 - Dedicated Server Runbook]] | 24-hour run, four players, no intervention |
 | Deterministic long-session soak | **Ready** | `SOAK days=1 ... drift=0 status=ok`; `scripts/soak_session.sh` | 24-hour real-time run on target hardware |
 
 ### Saves and recovery

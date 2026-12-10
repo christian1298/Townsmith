@@ -393,5 +393,6 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[101 - Phase 8 Release Readiness]] | Release-candidate matrix, evidence, exit-criteria gate, next order | You plan or review release work |
 | [[102 - Settings and Accessibility]] | Settings file schema, display/audio/UI scale, a11y contracts, gaps | You change or test settings |
 | [[103 - Troubleshooting and Support Bundles]] | One-command log/support bundle, privacy rules, common checks | You report or triage a bug |
+| [[104 - Dedicated Server Runbook]] | Start, monitor, back up, soak, and recover a dedicated server | You operate or soak a server |
 | [[94 - Vertical Slice M0]] | First playable slice: New City, starter kit, five-step tutorial, pause/autosave | You work on the first playable campaign flow |
 | [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |
