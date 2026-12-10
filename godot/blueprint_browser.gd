@@ -46,6 +46,15 @@ const SHORT_HASH_CHARS := 12
 const THUMBNAIL_DIR_NAME := "thumbnails"
 const THUMBNAIL_SIZE := 128
 const ROW_THUMBNAIL_SIZE := 24
+## Gallery cards: three per row, a square preview, and a muted placeholder tile
+## for packages without a readable thumbnail (never an error state).
+const GALLERY_COLUMNS := 3
+const GALLERY_CARD_WIDTH := 176
+const GALLERY_CARD_HEIGHT := 196
+const GALLERY_THUMBNAIL_SIZE := 96
+const GALLERY_PLACEHOLDER_COLOR := Color(0.16, 0.18, 0.22)
+const VIEW_LIST := "list"
+const VIEW_GALLERY := "gallery"
 
 ## Screen-reader descriptions are bounded so a long package name or bridge code
 ## cannot flood an assistive-technology announcement.
@@ -92,11 +101,15 @@ const STRINGS := {
 		"sort_name": "Name",
 		"sort_recent": "Recent",
 		"sort_size": "Size",
+		"mode_list": "List",
+		"mode_gallery": "Gallery",
+		"gallery_aria": "Thumbnail cards of the visible blueprints. Select a card to inspect the package.",
+		"gallery_missing": "No preview",
 		"details_heading": "Details",
 		"copy_hash": "Copy hash",
 		"keys_hint": (
 			"↑/↓ select · Home/End · Tab filter/list · Y or Ctrl+C copy hash · "
-			+ "Enter read-only · Esc back"
+			+ "G gallery · Enter read-only · Esc back"
 		),
 		"current_row": "Row {index} of {count}: {name}",
 		"current_none": "No visible rows.",
@@ -180,11 +193,15 @@ const STRINGS := {
 		"sort_name": "Name",
 		"sort_recent": "Neueste",
 		"sort_size": "Größe",
+		"mode_list": "Liste",
+		"mode_gallery": "Galerie",
+		"gallery_aria": "Miniaturkarten der sichtbaren Blaupausen. Karte auswählen, um das Paket anzusehen.",
+		"gallery_missing": "Keine Vorschau",
 		"details_heading": "Details",
 		"copy_hash": "Hash kopieren",
 		"keys_hint": (
 			"↑/↓ Auswahl · Pos1/Ende · Tab Filter/Liste · Y oder Strg+C Hash kopieren · "
-			+ "Enter liest nicht · Esc zurück"
+			+ "G Galerie · Enter liest nicht · Esc zurück"
 		),
 		"current_row": "Zeile {index} von {count}: {name}",
 		"current_none": "Keine sichtbaren Zeilen.",
@@ -292,6 +309,12 @@ var _filter_edit: LineEdit
 var _filter_row: HBoxContainer
 var _sort_label: Label
 var _sort_button: OptionButton
+var _view_button: Button
+var _gallery_scroll: ScrollContainer
+var _gallery: GridContainer
+## Cards keyed by package hash for the current gallery rebuild. Empty in list
+## mode; the cards themselves are freed on every rebuild.
+var _gallery_cards: Dictionary = {}
 var _back_button: Button
 var _current_label: Label
 var _keys_hint_label: Label
@@ -312,6 +335,8 @@ var _message_label: Label
 var _focus_region := FOCUS_LIST
 var _leave_requests := 0
 var _sort_mode := "hash"
+## Session-only view mode. List stays the default; nothing persists to disk.
+var _view_mode := VIEW_LIST
 var _mtime_by_hash: Dictionary = {}
 
 
@@ -398,6 +423,7 @@ func _refresh() -> void:
 		_mtime_by_hash[hash] = FileAccess.get_modified_time(path)
 
 	_rebuild_list()
+	_rebuild_gallery()
 	_update_summary()
 	_update_list_state()
 	_update_message()
@@ -418,6 +444,7 @@ func _apply_error(code: String) -> void:
 	_thumbnail_decodes = 0
 	if _list != null:
 		_list.clear()
+	_clear_gallery()
 	_update_current_row()
 	_update_details()
 	_update_summary()
@@ -648,6 +675,151 @@ func _rebuild_list() -> void:
 	_update_details()
 
 
+## Rebuild the gallery from the visible entries. Gated on the view mode so list
+## mode pays nothing; the thumbnail cache is shared with the list, so a mode
+## toggle never re-decodes a preview. One pass, no per-frame work.
+func _rebuild_gallery() -> void:
+	_clear_gallery()
+	if _gallery == null or _view_mode != VIEW_GALLERY:
+		return
+	_gallery.columns = GALLERY_COLUMNS
+	for entry in _visible_entries():
+		var hash := str(entry.get("hash", ""))
+		var card := _build_gallery_card(entry)
+		_gallery.add_child(card)
+		_gallery_cards[hash] = card
+	_sync_gallery_selection()
+
+
+func _clear_gallery() -> void:
+	_gallery_cards.clear()
+	if _gallery == null:
+		return
+	for child in _gallery.get_children():
+		_gallery.remove_child(child)
+		child.queue_free()
+
+
+## One focusable card per visible package: thumbnail (or the muted no-preview
+## tile), name, short hash, and a `[deps]` marker for packages the library
+## cannot activate. Text and previews come from the per-refresh cache.
+func _build_gallery_card(entry: Dictionary) -> Button:
+	var hash := str(entry.get("hash", ""))
+	var entry_name := str(entry.get("name", ""))
+	var card := Button.new()
+	card.name = "Card"
+	card.toggle_mode = true
+	card.focus_mode = Control.FOCUS_ALL
+	card.custom_minimum_size = Vector2(GALLERY_CARD_WIDTH, GALLERY_CARD_HEIGHT)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.set_meta("hash", hash)
+	card.pressed.connect(_on_card_pressed.bind(hash))
+	var description := _t("gallery_aria")
+	var preview := _thumbnail_for(hash)
+	var has_preview := bool(preview.get("ok", false))
+	if not has_preview:
+		description = "%s · %s" % [description, _t("gallery_missing")]
+	card.accessibility_name = "%s · %s" % [entry_name, _short_hash(hash)]
+	card.accessibility_description = _bounded(description)
+	card.tooltip_text = card.accessibility_name
+	var box := VBoxContainer.new()
+	box.name = "Body"
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.offset_left = 8.0
+	box.offset_top = 8.0
+	box.offset_right = -8.0
+	box.offset_bottom = -8.0
+	box.add_theme_constant_override("separation", 4)
+	card.add_child(box)
+	if has_preview:
+		var thumb := TextureRect.new()
+		thumb.name = "Thumbnail"
+		thumb.texture = preview["texture"]
+		thumb.custom_minimum_size = Vector2(0.0, GALLERY_THUMBNAIL_SIZE)
+		thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		thumb.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(thumb)
+	else:
+		var placeholder := ColorRect.new()
+		placeholder.name = "NoPreview"
+		placeholder.color = GALLERY_PLACEHOLDER_COLOR
+		placeholder.custom_minimum_size = Vector2(0.0, GALLERY_THUMBNAIL_SIZE)
+		placeholder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		placeholder.tooltip_text = _t("gallery_missing")
+		box.add_child(placeholder)
+	var name_label := Label.new()
+	name_label.name = "Name"
+	name_label.text = entry_name
+	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_label.add_theme_font_size_override("font_size", 13)
+	name_label.add_theme_color_override("font_color", TEXT_COLOR)
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(name_label)
+	var hash_label := Label.new()
+	hash_label.name = "ShortHash"
+	hash_label.text = _short_hash(hash)
+	hash_label.add_theme_font_size_override("font_size", 11)
+	hash_label.add_theme_color_override("font_color", MUTED_COLOR)
+	hash_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(hash_label)
+	if not bool(entry.get("resolved", true)):
+		var deps_label := Label.new()
+		deps_label.name = "Deps"
+		deps_label.text = _t("row_deps_suffix").strip_edges()
+		deps_label.add_theme_font_size_override("font_size", 11)
+		deps_label.add_theme_color_override("font_color", ERROR_COLOR)
+		deps_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(deps_label)
+	return card
+
+
+func _on_card_pressed(hash: String) -> void:
+	_select_hash(hash)
+
+
+## Mirror the list selection onto the cards. `set_pressed_no_signal` keeps a
+## rebuild or an arrow-key move from looping back into selection.
+func _sync_gallery_selection() -> void:
+	for raw in _gallery_cards:
+		var card: Button = _gallery_cards[raw]
+		if not is_instance_valid(card):
+			continue
+		card.set_pressed_no_signal(str(raw) == _selected_hash)
+
+
+func _toggle_view_mode() -> void:
+	_set_view_mode(VIEW_GALLERY if _view_mode == VIEW_LIST else VIEW_LIST)
+
+
+## Session-only view switch. List mode restores the unchanged list path; the
+## gallery rebuilds from the same visible entries, so the selection survives a
+## toggle whenever its hash is still visible. Nothing is persisted.
+## Toolbar toggle: the button label names the mode it switches to.
+func _on_view_toggled(pressed: bool) -> void:
+	_set_view_mode(VIEW_GALLERY if pressed else VIEW_LIST)
+
+
+func _set_view_mode(mode: String) -> void:
+	_view_mode = VIEW_GALLERY if mode == VIEW_GALLERY else VIEW_LIST
+	var gallery_on := _view_mode == VIEW_GALLERY
+	if _list != null:
+		_list.visible = not gallery_on
+	if _gallery_scroll != null:
+		_gallery_scroll.visible = gallery_on
+	if _view_button != null:
+		_view_button.set_pressed_no_signal(gallery_on)
+		_view_button.text = _t("mode_list" if gallery_on else "mode_gallery")
+	if gallery_on:
+		_rebuild_gallery()
+	else:
+		_clear_gallery()
+	_sync_gallery_selection()
+	_refresh_accessibility()
+
+
 ## Index of the selected hash among the visible rows, or -1 when the filter
 ## hides it. This is the single source of truth for wrap-around navigation.
 func _selected_visible_index() -> int:
@@ -685,6 +857,7 @@ func _select_hash(hash: String) -> void:
 			break
 	_update_current_row()
 	_update_details()
+	_sync_gallery_selection()
 	_refresh_accessibility()
 
 
@@ -922,6 +1095,10 @@ func _apply_static_text() -> void:
 	if _copy_button != null:
 		_copy_button.text = _t("copy_hash")
 	_keys_hint_label.text = _t("keys_hint")
+	if _view_button != null:
+		_view_button.text = _t(
+			"mode_list" if _view_mode == VIEW_GALLERY else "mode_gallery"
+		)
 	_update_current_row()
 	_refresh_accessibility()
 
@@ -1032,6 +1209,8 @@ func _handle_key_event(event: InputEvent) -> bool:
 			_set_message(_t("message_readonly"), false)
 		KEY_Y:
 			copy_selected_hash()
+		KEY_G:
+			_toggle_view_mode()
 		KEY_C:
 			# Ctrl+C is the familiar copy chord; a bare C stays unbound so it
 			# can never collide with a future single-letter shortcut.
@@ -1101,6 +1280,11 @@ func _focus_list() -> void:
 		return
 	_set_focus_region(FOCUS_LIST)
 	_filter_edit.release_focus()
+	if _view_mode == VIEW_GALLERY and _gallery_cards.has(_selected_hash):
+		var card: Button = _gallery_cards[_selected_hash]
+		if is_instance_valid(card):
+			card.grab_focus()
+			return
 	_list.grab_focus()
 
 
@@ -1142,6 +1326,14 @@ func _refresh_accessibility() -> void:
 		_filter_edit.accessibility_description = _bounded(_t("a11y_filter_desc"))
 		_filter_label.accessibility_name = _t("a11y_filter_name")
 		_filter_label.accessibility_description = _bounded(_t("a11y_filter_desc"))
+	if _view_button != null:
+		_view_button.accessibility_name = _t(
+			"mode_list" if _view_mode == VIEW_GALLERY else "mode_gallery"
+		)
+		_view_button.accessibility_description = _bounded(_t("gallery_aria"))
+	if _gallery != null:
+		_gallery.accessibility_name = _t("gallery_aria")
+		_gallery.accessibility_description = _bounded(_t("a11y_list_desc"))
 	if _sort_button != null:
 		_sort_button.accessibility_name = _t("sort_label")
 		_sort_button.accessibility_description = _bounded(
@@ -1299,6 +1491,11 @@ func _build_toolbar() -> Control:
 		_sort_button.add_item(_t("sort_" + str(mode)))
 	_sort_button.item_selected.connect(_on_sort_selected)
 	filter_row.add_child(_sort_button)
+	_view_button = Button.new()
+	_view_button.name = "ViewMode"
+	_view_button.toggle_mode = true
+	_view_button.toggled.connect(_on_view_toggled)
+	filter_row.add_child(_view_button)
 	return panel
 
 
@@ -1340,6 +1537,22 @@ func _build_list_panel() -> Control:
 	_list.item_selected.connect(_on_list_selected)
 	_list.focus_mode = Control.FOCUS_ALL
 	box.add_child(_list)
+
+	# Gallery mode: the same visible entries as focusable thumbnail cards. The
+	# scroll wrapper shares the list's slot, so only one is visible at a time.
+	_gallery_scroll = ScrollContainer.new()
+	_gallery_scroll.name = "GalleryScroll"
+	_gallery_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gallery_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_gallery_scroll.visible = false
+	box.add_child(_gallery_scroll)
+	_gallery = GridContainer.new()
+	_gallery.name = "Gallery"
+	_gallery.columns = GALLERY_COLUMNS
+	_gallery.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gallery.add_theme_constant_override("h_separation", 10)
+	_gallery.add_theme_constant_override("v_separation", 10)
+	_gallery_scroll.add_child(_gallery)
 
 	_keys_hint_label = Label.new()
 	_keys_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
@@ -1423,6 +1636,7 @@ func _on_sort_selected(index: int) -> void:
 		return
 	_sort_mode = str(SORT_MODES[index])
 	_rebuild_list()
+	_rebuild_gallery()
 	_update_summary()
 	_update_list_state()
 	_update_message()
@@ -1460,6 +1674,7 @@ func _apply_filter() -> void:
 		_filter_edit.text = _filter_text
 		_filter_updating = false
 	_rebuild_list()
+	_rebuild_gallery()
 	_update_summary()
 	_update_list_state()
 	_update_message()
@@ -1892,12 +2107,52 @@ func _run_smoke() -> void:
 	_sort_mode = "hash"
 	_sort_button.select(0)
 
+	# --- Gallery: the same visible entries as thumbnail cards, with the list's
+	# selection and details shared in both directions. ---
+	_set_filter("")
+	_sort_mode = "hash"
+	_sort_button.select(0)
+	_focus_list()
+	_refresh()
+	var decodes_before := _thumbnail_decodes
+	var gallery_before := _selected_hash
+	_handle_key_event(_smoke_key(KEY_G))
+	_expect(state, _view_mode == VIEW_GALLERY, "gallery_mode")
+	_expect(state, _gallery_cards.size() == 3, "gallery_cards")
+	_expect(state, not _list.visible and _gallery_scroll.visible, "gallery_visible")
+	_expect(state, _thumbnail_decodes == decodes_before, "gallery_cache")
+	_expect(state, _selected_hash == gallery_before, "gallery_selection")
+	var cards_with_preview := 0
+	var cards_deps := 0
+	var target_card: Button = null
+	for key in _gallery_cards:
+		var card: Button = _gallery_cards[key]
+		if card.has_node("Body/Thumbnail"):
+			cards_with_preview += 1
+		if card.has_node("Body/Deps"):
+			cards_deps += 1
+		if str(card.get_meta("hash", "")) == deps_hash:
+			target_card = card
+	_expect(state, cards_with_preview == 1, "gallery_thumb")
+	_expect(state, cards_deps == 1, "gallery_deps_badge")
+	_expect(state, target_card != null, "gallery_deps_card")
+	if target_card != null:
+		_on_card_pressed(deps_hash)
+		_expect(state, _selected_hash == deps_hash, "gallery_card_select")
+		_expect(state, _details_label.text.contains("mymod"), "gallery_card_details")
+	_handle_key_event(_smoke_key(KEY_G))
+	_expect(state, _view_mode == VIEW_LIST, "gallery_back_mode")
+	_expect(state, not _gallery_scroll.visible and _list.visible, "gallery_back_visible")
+	_expect(state, _list.item_count == 3, "gallery_back_rows")
+	_expect(state, _selected_hash == deps_hash, "gallery_back_selection")
+	_select_hash(alpha_hash)
+
 	var status := str(state["status"])
 	var checks := int(state["checks"])
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1 deps=1" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)
