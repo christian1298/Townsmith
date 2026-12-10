@@ -189,3 +189,5 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Packaging.** `godot/export_presets.cfg` defines Linux and Windows Desktop presets with an embedded PCK; `scripts/package_build.sh --check` validates presets/templates (`PACKAGE_BUILD status=ok presets=2`) and `--export` writes `build/<platform>/`. A local Linux export produced 72 MiB; signing/store metadata remain external.
 - **Support.** `scripts/crash_report.sh` captures a local report on non-zero exit/signal (`CRASH_REPORT_SMOKE status=ok`), complementing the support bundle and [[103 - Troubleshooting and Support Bundles]].
 - **Save migration.** `benchmarks/saves/migration_v1_min.json` pins an older optional-store shape (`SAVE_MIGRATION migrated=1 roundtrip=1 status=ok`); docs/87 §4 now matches the actual unknown-field behavior.
+
+- **Memory probe.** `scripts/memory_probe.sh --smoke` measures the city scenario in an isolated child (`MEMORY_PROBE scenario=smoke peak_mb=5.8 delta_mb=2.7 status=ok`); save/streaming and VRAM remain follow-ups.
