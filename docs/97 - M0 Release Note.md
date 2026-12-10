@@ -207,3 +207,4 @@ mode=check`); `--export` builds the release extension on demand and writes
 `build/<platform>/`. A local Linux export produced a 72 MiB binary. Signing and
 store metadata remain external.
 - **Support.** `scripts/crash_report.sh` captures a local report on non-zero exit/signal (`CRASH_REPORT_SMOKE status=ok`), complementing the support bundle.
+- **Save migration.** `migration_v1_min.json` pins an older optional-store shape (`SAVE_MIGRATION migrated=1 roundtrip=1 status=ok`) and corrects the docs/87 §4 wording.

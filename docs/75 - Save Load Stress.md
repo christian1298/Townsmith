@@ -283,3 +283,15 @@ two negative cases.
 `./scripts/check_save_goldens.sh` prints `SAVE_GOLDEN files=4 roundtrip=4
 status=ok`. Regenerate only after an intentional schema change, then bake the
 printed checksums into `GOLDENS`; see `benchmarks/saves/README.md`.
+
+### 7.5 Older-shape migration fixture
+
+`benchmarks/saves/migration_v1_min.json` is the current v1 writer output with
+the `settlements` optional store removed, representing a pre-settlement save
+shape. `crates/server/tests/save_migration.rs` proves the missing store loads
+as empty, the other stores/tick/economy survive, the checksum differs from the
+wider document but is stable across re-save/reload, and no `.tmp`/`.bak`
+residue appears. A content-identity fixture with an unknown field fails closed.
+
+`./scripts/check_save_migration.sh` prints `SAVE_MIGRATION
+file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`.
