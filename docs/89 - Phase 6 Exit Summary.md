@@ -150,3 +150,14 @@ No known gap leaves the server trusting client state, accepts a mismatched conte
 - [[87 - Save Schema Freeze]] — the accepted D-043 field freeze and change rules.
 - [[79 - Voxel Edit Sync]] — D-038 model, wire contract, bridge call, and editor limits.
 - [[90 - Network Jitter Benchmarks]] — the deterministic WAN simulation and its assumptions.
+
+## Four-player soak wrapper (2026-12-10)
+
+`scripts/soak_24h.sh --hours 24` starts one authoritative server and four
+headless clients. Clients use the opt-in `MP_CLIENT --soak --hold-seconds N`
+mode: they complete the normal handshake, then hold the connection with a ping
+per second and print `MP_CLIENT_SOAK status=ok`. The wrapper samples server
+RSS, restarts a crashed server at most once per hour, and writes
+`soak_reports/<UTC>/soak_report.json` + `.md`. `--smoke` prints
+`SOAK_24H_SMOKE status=ok clients=4 server=ok`; the real 24-hour run remains
+external.

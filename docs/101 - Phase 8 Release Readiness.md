@@ -91,7 +91,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
 | Example mod on a clean install | **Ready** | `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`; `examples/mod/` | A released build + store install path |
 | WASM mod sandbox | **Missing** | — | Sandbox runtime |
-| 2-player and 4-player co-op | **Partial** | Loopback, reconnect, interest-view and vote smokes | 24-hour dedicated run with four real clients |
+| 2-player and 4-player co-op | **Partial** | Loopback/reconnect/interest/vote smokes; `SOAK_24H_SMOKE` four-client wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
 | Remote transport / TLS / auth | **Partial** | TLS listener and accounts merged | Ban/logout/kick remainder, production cert flow |
 

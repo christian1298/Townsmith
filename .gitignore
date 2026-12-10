@@ -18,3 +18,4 @@ __pycache__/
 tls-dev/
 /full_playtest_sessions/
 /log_bundles/
+/soak_reports/

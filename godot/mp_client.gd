@@ -96,6 +96,7 @@ enum Phase {
 	ROAD_SENT,
 	INTEREST_SENT,
 	INTEREST_VIEW_WAIT,
+	SOAK_HOLD,
 	DISCONNECT_SENT,
 	RECONNECT_CONNECTING,
 	RESUME_WELCOME_WAIT,
@@ -149,6 +150,11 @@ var _ok_ping := false
 var _ok_snapshot := false
 var _ok_reject := false
 var _ok_road := false
+var _soak := false
+var _hold_seconds := 30.0
+var _soak_start_ms := 0
+var _soak_last_ping_ms := 0
+var _soak_pings := 0
 var _ok_interest := false
 var _ok_resumed := false
 var _ok_resume_snapshot := false
@@ -187,6 +193,10 @@ var _content_mismatch_screen
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	_smoke = args.has("--smoke")
+	_soak = args.has("--soak")
+	if _soak:
+		_smoke = true
+		_hold_seconds = maxf(1.0, float(_arg(args, "--hold-seconds", "30")))
 	_reconnect = args.has("--reconnect")
 	_host = _arg(args, "--host", DEFAULT_HOST)
 	_player_name = _arg(args, "--name", DEFAULT_NAME)
@@ -274,7 +284,12 @@ func _process(_delta: float) -> void:
 		return
 
 	_drain()
-	if _finished or _phase == Phase.RECONNECT_CONNECTING or _phase == Phase.REVOKE_CONNECTING:
+	if _finished:
+		return
+	if _phase == Phase.SOAK_HOLD:
+		_soak_tick()
+		return
+	if _phase == Phase.RECONNECT_CONNECTING or _phase == Phase.REVOKE_CONNECTING:
 		# A goodbye in reconnect mode already replaced the peer; the next
 		# poll connects the new socket.
 		return
@@ -597,6 +612,12 @@ func _parse_auth_flag(value: String) -> bool:
 	return true
 
 func _on_pong(message: Dictionary) -> void:
+	if _phase == Phase.SOAK_HOLD:
+		if int(message.get("nonce", -1)) != PING_NONCE:
+			_fail("soak_pong_nonce")
+			return
+		_ok_ping = true
+		return
 	if _phase == Phase.RESUME_PING_WAIT:
 		if int(message.get("nonce", -1)) != PING_NONCE:
 			_fail("resume_pong_nonce")
@@ -829,6 +850,13 @@ func _on_reject(message: Dictionary) -> void:
 		_fail("reject_code_%s" % (code if code != "" else "missing"))
 		return
 	_ok_reject = true
+	if _soak:
+		_set_status("Rejected tax as expected; holding the soak connection.")
+		_phase = Phase.SOAK_HOLD
+		_soak_start_ms = Time.get_ticks_msec()
+		_soak_last_ping_ms = _soak_start_ms
+		_arm_deadline(int((_hold_seconds + 30.0) * 1000.0))
+		return
 	_set_status("Rejected tax as expected; placing a road.")
 	_refresh_ui()
 	if not _send({"type": "place_road", "start": [0, 0], "end": [8, 0]}):
@@ -1115,6 +1143,19 @@ func _flags_text() -> String:
 func _ok_text(ok: bool) -> String:
 	return "ok" if ok else "pending"
 
+func _soak_tick() -> void:
+	var now := Time.get_ticks_msec()
+	if now - _soak_last_ping_ms >= 1000:
+		_soak_last_ping_ms = now
+		_soak_pings += 1
+		if not _send({"type": "ping", "nonce": PING_NONCE}):
+			return
+	if float(now - _soak_start_ms) / 1000.0 >= _hold_seconds:
+		print("MP_CLIENT_SOAK status=ok pings=%d tick=%d checksum=%s session=%s" % [
+			_soak_pings, _last_tick, str(_last_checksum), _session_id])
+		get_tree().quit(0)
+
+
 func _phase_name() -> String:
 	if _tls_enabled and not _tls_ready and (
 		_phase == Phase.CONNECTING
@@ -1141,6 +1182,8 @@ func _phase_name() -> String:
 			return "road_sent"
 		Phase.INTEREST_SENT:
 			return "interest_sent"
+		Phase.SOAK_HOLD:
+			return "soak_hold"
 		Phase.INTEREST_VIEW_WAIT:
 			return "interest_view_wait"
 		Phase.DISCONNECT_SENT:
