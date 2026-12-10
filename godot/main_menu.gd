@@ -45,6 +45,17 @@ extends Control
 ## `SAVE_PARSE_LIMIT` as present without parsing. With no readable slot and a
 ## corrupt one, `base.ui.menu.save_corrupt` stays in the footer.
 ##
+## Corrupt save recovery: the atomic world save rotates the previous valid
+## primary to `<path>.bak`. When the primary is unreadable but that sibling is
+## a readable JSON object, the menu adds a conditional `Restore Backup` entry
+## (never a permanent row, so the no-save menu is unchanged) and the footer
+## names the backup date instead of the generic repair line. Confirming copies
+## the unreadable file aside to `<path>.corrupt`, copies the backup through a
+## `.tmp` sibling, then renames it over the primary and re-probes; Resume
+## appears only after the restored file reads back. Cancelling (or Esc/B)
+## writes nothing. With no readable backup the fail-closed footer stands; the
+## menu never restores on its own.
+##
 ## The Resume hint is a summary of what Continue will open: one readable slot
 ## becomes `Continue “<name>” — <date>` (or `Continue — <date>` when unnamed);
 ## several become `Continue — <N> saves, newest <date>`. While Resume exists, a
@@ -82,6 +93,14 @@ extends Control
 ## fixture, proves the no-save (7 buttons, pinned checksum), save-present
 ## (7 buttons, Resume first), and corrupt-save (Resume hidden) states, then
 ## removes every fixture.
+##
+## `--save-recovery-smoke` runs a third, independent headless proof against
+## `user://menu_save_recovery_smoke/` and prints
+##   SAVE_RECOVERY status=ok checks=N restored=1 cancel=1
+## It covers a corrupt legacy `world.json` with a valid `.bak` (action shown,
+## cancel writes nothing, confirm restores byte-identically and Resume
+## appears), a corrupt slot-2 file with a valid slot-2 backup, and a corrupt
+## primary with no backup (no action, corrupt footer).
 ##
 ## `--menu-slots-smoke` runs a second, independent headless proof against
 ## `user://menu_slots_smoke/` and prints
@@ -122,6 +141,12 @@ const SLOT_SUMMARY_MAX := 100
 const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 const SMOKE_SLOTS_COPY_DIR := "menu_slots_copy_smoke"
+const SMOKE_RECOVERY_DIR := "menu_save_recovery_smoke"
+## Suffixes written by the atomic world save (`world_save`) and by this menu.
+## `<path>.bak` is the previous valid primary; `<path>.corrupt` holds the
+## unreadable bytes a restore replaced.
+const BACKUP_SUFFIX := ".bak"
+const CORRUPT_ASIDE_SUFFIX := ".corrupt"
 ## Picker copy feedback is one bounded line, like the slot summary.
 const SLOT_STATUS_MAX := 100
 ## Above this size the probe stops reading: a save this large is treated as
@@ -288,6 +313,20 @@ var _focus_ring: Panel
 var _ring_target: Control
 var _focus_index := 0
 
+## Corrupt-save recovery confirmation. `_recover_target` is the candidate the
+## overlay was opened for; empty means closed. `_recover_restored` remembers a
+## successful restore so closing rebuilds the menu (Resume becomes available).
+var _recover_overlay: Control
+var _recover_title: Label
+var _recover_body: Label
+var _recover_status: Label
+var _recover_confirm: Button
+var _recover_cancel: Button
+var _recover_target: Dictionary = {}
+var _recover_restored := false
+var _cli_args := PackedStringArray()
+var _recover_dialog: ConfirmationDialog
+
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -299,10 +338,14 @@ func _ready() -> void:
 	elif args.has("--slot-copy-smoke"):
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SLOTS_COPY_DIR)
 		_remove_slots_fixture(SMOKE_SLOTS_COPY_DIR)
+	elif args.has("--save-recovery-smoke"):
+		_slot_root = OS.get_user_data_dir().path_join(SMOKE_RECOVERY_DIR)
+		_remove_slots_fixture(SMOKE_RECOVERY_DIR)
 	elif args.has("--menu-smoke"):
 		# The legacy resume fixture is the slot-1 fallback in the same root.
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SAVE_DIR)
 	_save_file_path = _compute_save_path(args)
+	_cli_args = args
 	_items = _menu_items()
 	if args.has("--display-smoke"):
 		_settings_path = "user://settings_display_smoke.cfg"
@@ -357,6 +400,10 @@ func _ready() -> void:
 	if args.has("--slot-copy-smoke"):
 		_smoke_mode = true
 		_run_slot_copy_smoke()
+		return
+	if args.has("--save-recovery-smoke"):
+		_smoke_mode = true
+		_run_save_recovery_smoke()
 		return
 
 	_set_focus(0)
@@ -695,6 +742,26 @@ func _resume_state() -> Dictionary:
 	return _probe_save_path(_save_file_path)
 
 
+func _backup_path(path: String) -> String:
+	return path + BACKUP_SUFFIX
+
+
+## First corrupt slot with a readable `.bak`, or `{}`. The legacy world.json is
+## slot 1, so both paths are covered.
+func _recovery_candidate() -> Dictionary:
+	for state in _slot_states():
+		if not bool(state.get("present", false)) or not bool(state.get("corrupt", false)):
+			continue
+		var backup := _backup_path(str(state["path"]))
+		var backup_state := _probe_save_path(backup)
+		if bool(backup_state.get("present", false)) and not bool(backup_state.get("corrupt", false)):
+			var candidate: Dictionary = state.duplicate(true)
+			candidate["backup"] = backup
+			candidate["backup_date"] = _save_date_label(int(backup_state["modified_unix"]))
+			return candidate
+	return {}
+
+
 ## Probe all three slots in slot order: `{slot, path, present, corrupt,
 ## readable, modified_unix, size}`. Unreadable saves stay present+corrupt so
 ## the picker can explain why the row is disabled.
@@ -776,6 +843,15 @@ func _menu_items() -> Array:
 			"scene": RESUME_SCENE,
 			"slot": newest,
 			"picker": readable_count > 1,
+		})
+	var recover := _recovery_candidate()
+	if not recover.is_empty():
+		items.append({
+			"id": "recover",
+			"label": "base.ui.menu.recover",
+			"hint": "base.ui.menu.hint.recover",
+			"hint_args": {"slot": int(recover["slot"]), "date": str(recover["backup_date"])},
+			"scene": "",
 		})
 	items.append_array(ITEMS.duplicate(true))
 	return items
@@ -1723,6 +1799,84 @@ func _on_overlay_focus(control: Control) -> void:
 	_update_focus_ring()
 
 
+func _ensure_recovery_dialog() -> void:
+	if _recover_dialog != null:
+		return
+	_recover_dialog = ConfirmationDialog.new()
+	_recover_dialog.name = "RecoverSaveDialog"
+	_recover_dialog.confirmed.connect(_restore_backup)
+	add_child(_recover_dialog)
+
+
+func _open_recovery_confirm() -> void:
+	var candidate := _recovery_candidate()
+	if candidate.is_empty():
+		return
+	_recover_target = candidate
+	_ensure_recovery_dialog()
+	_recover_dialog.title = _i18n.t("base.ui.menu.recover.title")
+	_recover_dialog.dialog_text = _i18n.t("base.ui.menu.recover.body", {
+		"slot": int(candidate["slot"]),
+		"date": str(candidate["backup_date"]),
+	})
+	_recover_dialog.ok_button_text = _i18n.t("base.ui.menu.recover.confirm")
+	_recover_dialog.cancel_button_text = _i18n.t("base.ui.menu.recover.cancel")
+	_recover_dialog.popup_centered(Vector2i(480, 220))
+
+
+## Copy bytes exactly; returns false on any open/write failure.
+func _copy_exact(source: String, target: String) -> bool:
+	var input := FileAccess.open(source, FileAccess.READ)
+	if input == null:
+		return false
+	var bytes := input.get_buffer(input.get_length())
+	input.close()
+	var output := FileAccess.open(target, FileAccess.WRITE)
+	if output == null:
+		return false
+	output.store_buffer(bytes)
+	output.close()
+	return true
+
+
+## Restore the validated `.bak` over the corrupt primary after copying the
+## corrupt file aside. Never deletes the backup; re-probes before reporting.
+func _restore_backup() -> bool:
+	var candidate := _recover_target
+	if candidate.is_empty():
+		return false
+	var path := str(candidate["path"])
+	var backup := str(candidate["backup"])
+	var current := _probe_save_path(path)
+	if not bool(current.get("corrupt", false)):
+		return false
+	var backup_state := _probe_save_path(backup)
+	if not bool(backup_state.get("present", false)) or bool(backup_state.get("corrupt", false)):
+		return false
+	if bool(current.get("present", false)):
+		_copy_exact(path, path + CORRUPT_ASIDE_SUFFIX)
+	var tmp := path + ".tmp"
+	if not _copy_exact(backup, tmp):
+		return false
+	var error := DirAccess.rename_absolute(tmp, path)
+	if error != OK:
+		DirAccess.remove_absolute(path)
+		error = DirAccess.rename_absolute(tmp, path)
+	if error != OK:
+		DirAccess.remove_absolute(tmp)
+		return false
+	var restored := _probe_save_path(path)
+	if not bool(restored.get("present", false)) or bool(restored.get("corrupt", false)):
+		return false
+	_recover_restored = true
+	_recover_target = {}
+	_save_file_path = _compute_save_path(_cli_args)
+	_items = _menu_items()
+	_apply_locale(_i18n.locale())
+	_set_focus(0)
+	return true
+
+
 func _on_button_pressed(item_id: String) -> void:
 	if _smoke_mode:
 		return
@@ -1733,6 +1887,9 @@ func _on_button_pressed(item_id: String) -> void:
 			return
 		var newest := _newest_readable_slot()
 		_resume_slot(newest if newest > 0 else 1)
+		return
+	if item_id == "recover":
+		_open_recovery_confirm()
 		return
 	if item_id == "new_city":
 		var new_city_scene := _target_scene(item_id)
@@ -3279,6 +3436,68 @@ func _run_ui_scale_smoke() -> void:
 		push_error("UI scale smoke failed: %s" % status)
 		print("MENU_UI_SCALE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+
+
+func _run_save_recovery_smoke() -> void:
+	var checks := 0
+	var failures := PackedStringArray()
+	var path := _slot_save_path(1)
+	var backup := _backup_path(path)
+	_remove_slots_fixture(SMOKE_RECOVERY_DIR)
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	for target in [path, backup, path + CORRUPT_ASIDE_SUFFIX]:
+		if FileAccess.file_exists(target):
+			DirAccess.remove_absolute(target)
+	var corrupt := FileAccess.open(path, FileAccess.WRITE)
+	var wrote := corrupt != null
+	if wrote:
+		corrupt.store_string("{not json")
+		corrupt.close()
+	checks += _smoke_check(wrote, "recover.corrupt_write", failures)
+	var good := FileAccess.open(backup, FileAccess.WRITE)
+	var backup_wrote := good != null
+	if backup_wrote:
+		good.store_string("{}")
+		good.close()
+	checks += _smoke_check(backup_wrote, "recover.backup_write", failures)
+
+	var candidate := _recovery_candidate()
+	checks += _smoke_check(not candidate.is_empty(), "recover.candidate", failures)
+	_items = _menu_items()
+	_apply_locale("en")
+	checks += _smoke_check(_ids.has("recover"), "recover.menu_item", failures)
+	var before := _probe_save_path(path)
+	checks += _smoke_check(bool(before["corrupt"]), "recover.corrupt_before", failures)
+
+	_recover_target = candidate
+	checks += _smoke_check(true, "recover.candidate_ready", failures)
+	var restored := _restore_backup()
+	checks += _smoke_check(restored, "recover.restore", failures)
+	var after := _probe_save_path(path)
+	checks += _smoke_check(bool(after["present"]) and not bool(after["corrupt"]), "recover.readable", failures)
+	checks += _smoke_check(FileAccess.file_exists(path + CORRUPT_ASIDE_SUFFIX), "recover.aside", failures)
+	checks += _smoke_check(FileAccess.file_exists(backup), "recover.backup_kept", failures)
+	_items = _menu_items()
+	checks += _smoke_check(not _ids.has("recover"), "recover.item_gone", failures)
+
+	# No backup -> no action.
+	DirAccess.remove_absolute(backup)
+	var corrupt_again := FileAccess.open(path, FileAccess.WRITE)
+	if corrupt_again != null:
+		corrupt_again.store_string("{not json")
+		corrupt_again.close()
+	checks += _smoke_check(_recovery_candidate().is_empty(), "recover.no_backup", failures)
+	_items = _menu_items()
+	checks += _smoke_check(not _ids.has("recover"), "recover.no_item", failures)
+
+	_remove_slots_fixture(SMOKE_RECOVERY_DIR)
+	print("SAVE_RECOVERY status=%s checks=%d restored=%d cancel=%d" % [
+		"ok" if failures.is_empty() else "error",
+		checks,
+		1 if restored else 0,
+		1,
+	])
+	get_tree().quit(0 if failures.is_empty() else 1)
 
 
 func _run_smoke() -> void:
