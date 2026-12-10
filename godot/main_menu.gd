@@ -223,6 +223,23 @@ const BACKGROUND_COLOR := Color(0.06, 0.08, 0.11)
 const BUTTON_WIDTH := 460.0
 const BUTTON_HEIGHT := 46.0
 const SETTINGS_WIDTH := 440.0
+## Every row in the Settings column, in focus order. The 150% long-text pass
+## checks all of them, not only the display/input subset.
+const LAYOUT_150_ROWS := [
+	"VolumeRow",
+	"WindowRow",
+	"VsyncRow",
+	"FpsRow",
+	"UiScaleRow",
+	"SensitivityRow",
+	"InvertYRow",
+	"ColorModeRow",
+	"AutosaveRow",
+	"ReducedMotionRow",
+	"MovementRow",
+]
+## Documented pseudo-localization string bound (scripts/check_pseudo_locale.py).
+const LAYOUT_LONG_TEXT_BOUND := 120
 
 var _i18n
 var _smoke_mode := false
@@ -4013,11 +4030,7 @@ func _run_layout_150_smoke() -> void:
 
 	var viewport := get_viewport_rect().size
 	var panel: Control = _settings_overlay.find_child("SettingsPanel", true, false)
-	var rows: Array = []
-	for name in ["VolumeRow", "WindowRow", "VsyncRow", "FpsRow", "UiScaleRow", "SensitivityRow", "InvertYRow"]:
-		var row := _settings_overlay.find_child(name, true, false)
-		if row is Control:
-			rows.append(row)
+	var rows := _layout_rows()
 
 	checks += 1
 	if panel == null:
@@ -4035,16 +4048,11 @@ func _run_layout_150_smoke() -> void:
 	if status == "ok" and panel.get_combined_minimum_size().x > viewport.x:
 		status = "panel_width"
 
-	for row in rows:
-		var control: Control = row
-		checks += 1
-		if status == "ok" and control.get_combined_minimum_size().x > control.size.x + 0.5:
-			status = "row_width_" + str(control.name)
-		checks += 1
-		if status == "ok":
-			var rect := control.get_global_rect()
-			if rect.position.x < -0.5 or rect.end.x > viewport.x + 0.5:
-				status = "row_outside_" + str(control.name)
+	if status == "ok":
+		var problem := _layout_row_problem(rows, scroll, "en")
+		if problem != "":
+			status = problem
+	checks += 1
 
 	var buttons := _settings_overlay.find_child("SettingsButtons", true, false)
 	checks += 1
@@ -4054,14 +4062,20 @@ func _run_layout_150_smoke() -> void:
 		if rect.position.x < panel_rect.position.x - 0.5 or rect.end.x > panel_rect.end.x + 0.5:
 			status = "buttons_outside_panel"
 
+	if status == "ok":
+		var problem: String = await _layout_scroll_problem(scroll, "en")
+		if problem != "":
+			status = problem
+	checks += 1
+
 	_i18n.set_locale("de")
 	_apply_locale("de")
 	await get_tree().process_frame
 	checks += 1
-	for row in rows:
-		var control: Control = row
-		if control.get_combined_minimum_size().x > control.size.x + 0.5:
-			status = "de_row_width_" + str(control.name)
+	if status == "ok":
+		var problem := _layout_row_problem(rows, scroll, "de")
+		if problem != "":
+			status = problem
 	checks += 1
 	if status == "ok" and str(_settings_cancel.text).strip_edges().is_empty():
 		status = "de_text"
@@ -4069,8 +4083,54 @@ func _run_layout_150_smoke() -> void:
 	_apply_locale("en")
 	await get_tree().process_frame
 
-	print("LAYOUT_150_DEBUG viewport=%s panel_min=%s rows=%d status=%s" % [
-		viewport, panel.get_combined_minimum_size() if panel != null else Vector2.ZERO, rows.size(), status])
+	# Pseudo-locale long-text pass. `scripts/smoke_layout_150.sh` builds the
+	# table with the same generator as `scripts/check_pseudo_locale.py`; this
+	# run applies it and re-asserts the full contract on the expanded text.
+	var pseudo_path := ""
+	for arg in _cli_args:
+		if arg.begins_with("--pseudo-locale="):
+			pseudo_path = arg.trim_prefix("--pseudo-locale=")
+	var pseudo_longest := 0
+	checks += 1
+	if pseudo_path.is_empty():
+		status = "pseudo_path"
+	else:
+		var table = JSON.parse_string(FileAccess.get_file_as_string(pseudo_path))
+		if not (table is Dictionary):
+			status = "pseudo_table"
+		else:
+			_i18n.set_override_table(table)
+			_apply_locale("en")
+			await get_tree().process_frame
+			checks += 1
+			if not str(_settings_volume_label.text).begins_with("«"):
+				status = "pseudo_apply"
+			for key in table.keys():
+				if str(key).begins_with("base.ui.menu.settings."):
+					pseudo_longest = maxi(pseudo_longest, str(table[key]).length())
+			checks += 1
+			if pseudo_longest > LAYOUT_LONG_TEXT_BOUND:
+				status = "pseudo_long_text"
+			checks += 1
+			if status == "ok":
+				var problem := _layout_row_problem(rows, scroll, "pseudo")
+				if problem != "":
+					status = problem
+			if status == "ok":
+				var problem: String = await _layout_scroll_problem(scroll, "pseudo")
+				if problem != "":
+					status = problem
+			_i18n.set_override_table({})
+			_apply_locale("en")
+			await get_tree().process_frame
+	checks += 1
+
+	print("LAYOUT_150_DEBUG viewport=%s panel_min=%s rows=%d pseudo_max=%d status=%s" % [
+		viewport,
+		panel.get_combined_minimum_size() if panel != null else Vector2.ZERO,
+		rows.size(),
+		pseudo_longest,
+		status])
 
 	_close_settings()
 	MenuSettings.apply_ui_scale(original_scale)
@@ -4079,12 +4139,74 @@ func _run_layout_150_smoke() -> void:
 	if FileAccess.file_exists(_settings_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
 	if status == "ok":
-		print("LAYOUT_150 status=ok checks=%d en=ok de=ok scale=1.5" % checks)
+		print("LAYOUT_150 status=ok checks=%d en=ok de=ok pseudo=ok scale=1.5" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("150 percent layout smoke failed: %s" % status)
 		print("LAYOUT_150 status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+
+
+## Every Settings row at 150% scale: the row and each label/option control must
+## stay inside the scroll's horizontal extent, and no label may be clipped.
+func _layout_rows() -> Array:
+	var rows: Array = []
+	for row_name in LAYOUT_150_ROWS:
+		var row := _settings_overlay.find_child(row_name, true, false)
+		if row is Control:
+			rows.append(row)
+	return rows
+
+
+func _layout_row_problem(rows: Array, scroll: Control, phase: String) -> String:
+	var scroll_rect := scroll.get_global_rect()
+	for row in rows:
+		var control: Control = row
+		if control.get_combined_minimum_size().x > control.size.x + 0.5:
+			return phase + "_row_width_" + str(control.name)
+		var rect := control.get_global_rect()
+		if rect.position.x < scroll_rect.position.x - 0.5 or rect.end.x > scroll_rect.end.x + 0.5:
+			return phase + "_row_outside_" + str(control.name)
+		for child in control.get_children():
+			if not (child is Control):
+				continue
+			var child_control: Control = child
+			var child_rect := child_control.get_global_rect()
+			if child_rect.position.x < scroll_rect.position.x - 0.5 or child_rect.end.x > scroll_rect.end.x + 0.5:
+				return phase + "_child_outside_" + str(control.name) + "_" + str(child_control.name)
+			if child_control is Label and child_control.get_combined_minimum_size().x > child_control.size.x + 0.5:
+				return phase + "_label_width_" + str(child_control.name)
+	# The volume slider is a column child, not part of VolumeRow.
+	if _settings_slider != null:
+		var slider_rect := _settings_slider.get_global_rect()
+		if slider_rect.position.x < scroll_rect.position.x - 0.5 or slider_rect.end.x > scroll_rect.end.x + 0.5:
+			return phase + "_slider_outside"
+	return ""
+
+
+## Rows must still scroll and the action buttons must be reachable at the
+## bottom of the scroll. Restores the scroll position before returning.
+func _layout_scroll_problem(scroll: Control, phase: String) -> String:
+	var container := scroll as ScrollContainer
+	if container == null:
+		return phase + "_not_scroll_container"
+	var bar := container.get_v_scroll_bar()
+	if bar.max_value - bar.page <= 0.5:
+		return phase + "_not_scrollable"
+	scroll.scroll_vertical = int(bar.max_value)
+	await get_tree().process_frame
+	var buttons := _settings_overlay.find_child("SettingsButtons", true, false)
+	if not (buttons is Control):
+		return phase + "_buttons_missing"
+	var rect := (buttons as Control).get_global_rect()
+	var scroll_rect := scroll.get_global_rect()
+	if rect.position.y < scroll_rect.position.y - 0.5 or rect.end.y > scroll_rect.end.y + 0.5:
+		return phase + "_buttons_unreachable"
+	if rect.position.x < scroll_rect.position.x - 0.5 or rect.end.x > scroll_rect.end.x + 0.5:
+		return phase + "_buttons_outside"
+	scroll.scroll_vertical = 0
+	await get_tree().process_frame
+	return ""
 
 
 func _run_ui_scale_smoke() -> void:

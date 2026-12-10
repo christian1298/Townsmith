@@ -1904,6 +1904,9 @@ const TABLES := {
 }
 
 var _locale: String = DEFAULT_LOCALE
+## Test-only pseudo-locale table (layout long-text pass). Keys map to the
+## generator output from `scripts/check_pseudo_locale.py`; empty in play.
+var _override_table: Dictionary = {}
 
 
 func _init(locale: String = "") -> void:
@@ -1921,9 +1924,23 @@ func locale() -> String:
 	return _locale
 
 
+## Replace every lookup with a smoke-generated table until cleared. This is a
+## deterministic long-text harness hook, not a player-facing locale.
+func set_override_table(table: Dictionary) -> void:
+	_override_table = table
+
+
+func has_override_table() -> bool:
+	return not _override_table.is_empty()
+
+
 ## Resolve a key in the active locale, then English, then `!key!`.
 func t(key: String, params = {}) -> String:
-	var value := raw(key, _locale)
+	var value := ""
+	if not _override_table.is_empty():
+		value = str(_override_table.get(key, ""))
+	if value == "":
+		value = raw(key, _locale)
 	if value == "":
 		value = raw(key, DEFAULT_LOCALE)
 	if value == "":
