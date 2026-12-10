@@ -104,6 +104,9 @@ over the protocol; nothing is accepted from a client-supplied role.
 | `kick` | `player_id`, optional `reason` | Disconnects that player, revokes their token family, and answers `kick_report`. |
 | `ban` | `account_id` (`local:<id>`), optional `reason` (1–200 chars) | Writes the ban to the ban file **first**, then installs it. The live session is evicted on its next command and a fresh join is refused with `auth.banned`. Answers `ban_report`. |
 | `unban` | `account_id` | Removes the entry, persists, and lets the account join again. A revoked token stays revoked until a fresh login. |
+| `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=… reason="…"` line per ban in account-id order, then `SERVER_BANS status=ok bans=N file=PATH`. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
+| `--ban-add ACCOUNT_ID` | CLI, no listener | Appends one ban to `--bans PATH` (optional `--ban-reason TEXT`), prints `SERVER_BAN_ADD status=ok account=… bans=N path=…`, and exits 0. |
+| `--ban-remove ACCOUNT_ID` | CLI, no listener | Removes one ban from `--bans PATH` and prints `SERVER_BAN_REMOVE status=ok removed=0\|1 bans=N`. Removing an absent ban is a no-op with exit 0 and never rewrites the file. |
 
 Rules and limits:
 
@@ -113,6 +116,13 @@ Rules and limits:
   world checksum and never travels in a save. It is written through `.tmp` +
   atomic rename at mode `0600`; a corrupt or group-readable file fails closed at
   startup.
+- The three CLI modes are offline operator tooling: each runs before any load or
+  bind and exits 0 (success or no-op) or 2 (parse/validation failure). They need
+  no `--accounts` and never print a hash or secret.
+- **A running server holds the ban list in memory.** An out-of-band `--ban-list`/
+  `--ban-add`/`--ban-remove` edit is not seen by a live process until it
+  restarts; served `ban`/`unban` is the live path. Stop the server, or expect to
+  restart it, when you use the CLI.
 - Expiring bans, `created_by`, IP/network bans, and a `list_bans` command are
   not implemented. Removing a line from the file by hand works only after a
   restart; prefer `unban`.

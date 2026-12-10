@@ -818,79 +818,180 @@ fn run_account_add(args: &[String], name: &str) -> ! {
     }
 }
 
+/// Print a moderation-CLI failure and exit 2.
+///
+/// Every operator moderation mode shares this shape so a failed edit is
+/// machine-readable and never leaves a half-written file behind.
+fn ban_cli_error(marker: &str, code: &str, message: &str) -> ! {
+    eprintln!("{marker} status=error code={code} error={message}");
+    std::process::exit(2);
+}
+
+/// Resolve the ban file named by `--bans PATH` for one operator mode.
+fn ban_file_path(args: &[String], marker: &str, flag: &str) -> PathBuf {
+    match key_value_arg(args, "--bans") {
+        Ok(Some(path)) => PathBuf::from(path),
+        Ok(None) => ban_cli_error(
+            marker,
+            ACCOUNT_ARGUMENT_INVALID,
+            &format!("{flag} requires --bans PATH"),
+        ),
+        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+    }
+}
+
+/// Resolve the ban file for `--ban-list`.
+///
+/// `--ban-list PATH` names its own file; a bare `--ban-list` (including
+/// `--ban-list --bans PATH`) falls back to `--bans`, so both spellings listed in
+/// the usage text work and a trailing flag never swallows the next option.
+fn ban_list_path(args: &[String]) -> PathBuf {
+    if let Some(argument) = args
+        .iter()
+        .find(|argument| argument.starts_with("--ban-list="))
+    {
+        ban_cli_error(
+            "SERVER_BANS",
+            ACCOUNT_ARGUMENT_INVALID,
+            &format!(
+                "--ban-list does not accept `=`, pass `--ban-list PATH` instead of `{argument}`"
+            ),
+        );
+    }
+    if let Some(index) = args.iter().position(|argument| argument == "--ban-list") {
+        if let Some(value) = args.get(index + 1) {
+            if !value.starts_with("--") {
+                return PathBuf::from(value);
+            }
+        }
+    }
+    ban_file_path(args, "SERVER_BANS", "--ban-list")
+}
+
+/// `--ban-list [PATH]`: validate the ban file like startup, print one
+/// `BAN account=<id> created_at=<u64> reason="<text>"` line per ban in account
+/// id order, then a `SERVER_BANS status=ok bans=N file=<path>` summary and exit.
+///
+/// This is a read-only list, not a mutation: a missing file reports
+/// `bans=0 file=missing` and exits 0, while a corrupt or insecure file fails
+/// closed with exit 2.
+fn run_ban_list(args: &[String]) -> ! {
+    let path = ban_list_path(args);
+    if !path.exists() {
+        println!("SERVER_BANS status=ok bans=0 file=missing");
+        std::process::exit(0);
+    }
+    let list = match BanList::load(&path) {
+        Ok(list) => list,
+        Err(error) => ban_cli_error("SERVER_BANS", error.code(), error.message()),
+    };
+    // `BanList` keeps a `BTreeMap` keyed by account id, so iteration is already
+    // in the deterministic order the console line promises.
+    for entry in list.iter() {
+        println!(
+            "BAN account={} created_at={} reason={}",
+            entry.account_id,
+            entry.created_at,
+            quote_ban_reason(&entry.reason)
+        );
+    }
+    println!(
+        "SERVER_BANS status=ok bans={} file={}",
+        list.len(),
+        path.display()
+    );
+    std::process::exit(0);
+}
+
+/// `--ban-remove ACCOUNT_ID --bans PATH`: remove one ban and exit.
+///
+/// Removing an account that is not banned is already the requested state: it
+/// prints `removed=0`, never creates or rewrites the file, and exits 0.
+fn run_ban_remove(args: &[String], account: &str) -> ! {
+    const MARKER: &str = "SERVER_BAN_REMOVE";
+    let path = ban_file_path(args, MARKER, "--ban-remove");
+    let Ok(account_id) = AccountId::parse(account) else {
+        ban_cli_error(
+            MARKER,
+            townsmith_server::auth::codes::ACCOUNT_ID_INVALID,
+            "invalid account id",
+        );
+    };
+    let mut list = match BanList::load_or_default(&path) {
+        Ok(list) => list,
+        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+    };
+    let removed = list.remove(&account_id);
+    if removed {
+        if let Err(error) = list.save(&path) {
+            ban_cli_error(MARKER, error.code(), error.message());
+        }
+    }
+    println!(
+        "{MARKER} status=ok removed={} bans={}",
+        u8::from(removed),
+        list.len()
+    );
+    std::process::exit(0);
+}
+
+/// Quote operator text for a one-line console record.
+///
+/// Quotes and backslashes are escaped, and line breaks are spelled out, so one
+/// ban is always exactly one line whatever the operator typed.
+fn quote_ban_reason(reason: &str) -> String {
+    let mut quoted = String::with_capacity(reason.len() + 2);
+    quoted.push('"');
+    for character in reason.chars() {
+        match character {
+            '"' | '\\' => {
+                quoted.push('\\');
+                quoted.push(character);
+            }
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// `--ban-add ACCOUNT_ID --bans PATH [--ban-reason TEXT]`: add one ban,
 /// print a marker, and exit. A missing file starts empty; a corrupt or
 /// insecure existing file is rejected, never overwritten.
 fn run_ban_add(args: &[String], account: &str) -> ! {
-    let path = match key_value_arg(args, "--bans") {
-        Ok(Some(path)) => PathBuf::from(path),
-        Ok(None) => {
-            eprintln!(
-                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error=--ban-add requires --bans PATH"
-            );
-            std::process::exit(2);
-        }
-        Err(message) => {
-            eprintln!(
-                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
-            );
-            std::process::exit(2);
-        }
-    };
+    const MARKER: &str = "SERVER_BAN_ADD";
+    let path = ban_file_path(args, MARKER, "--ban-add");
     let reason = match key_value_arg(args, "--ban-reason") {
         Ok(Some(reason)) => reason,
         Ok(None) => "operator ban".to_string(),
-        Err(message) => {
-            eprintln!(
-                "SERVER_BAN_ADD status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
-            );
-            std::process::exit(2);
-        }
+        Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
     };
     let Ok(account_id) = AccountId::parse(account) else {
-        eprintln!(
-            "SERVER_BAN_ADD status=error code={} error=invalid account id",
-            townsmith_server::auth::codes::ACCOUNT_ID_INVALID
+        ban_cli_error(
+            MARKER,
+            townsmith_server::auth::codes::ACCOUNT_ID_INVALID,
+            "invalid account id",
         );
-        std::process::exit(2);
     };
-    let mut list = if path.exists() {
-        match BanList::load(&path) {
-            Ok(list) => list,
-            Err(error) => {
-                eprintln!(
-                    "SERVER_BAN_ADD status=error code={} error={}",
-                    error.code(),
-                    error.message()
-                );
-                std::process::exit(2);
-            }
-        }
-    } else {
-        BanList::parse(r#"{"format_version":1,"bans":[]}"#).expect("empty ban file")
+    let mut list = match BanList::load_or_default(&path) {
+        Ok(list) => list,
+        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
     };
     if let Err(error) = list.insert(BanEntry {
         account_id: account_id.clone(),
         reason,
         created_at: clock_secs(),
     }) {
-        eprintln!(
-            "SERVER_BAN_ADD status=error code={} error={}",
-            error.code(),
-            error.message()
-        );
-        std::process::exit(2);
+        ban_cli_error(MARKER, error.code(), error.message());
     }
     if let Err(error) = list.save(&path) {
-        eprintln!(
-            "SERVER_BAN_ADD status=error code={} error={}",
-            error.code(),
-            error.message()
-        );
-        std::process::exit(2);
+        ban_cli_error(MARKER, error.code(), error.message());
     }
     println!(
-        "SERVER_BAN_ADD status=ok account={account_id} bans={} path={}",
+        "{MARKER} status=ok account={account_id} bans={} path={}",
         list.len(),
         path.display()
     );
@@ -1094,9 +1195,19 @@ fn print_usage() {
             "  --account-add NAME         Provision one local account into --accounts,\n",
             "  --bans PATH                Operator ban JSON, 0600 on Unix; requires --accounts\n",
             "                             Prints SERVER_BANS status=ok bans=N\n",
+            "  --ban-list [PATH]          Validate the ban file and print one\n",
+            "                             BAN account=… created_at=… reason=\"…\" line\n",
+            "                             per ban, then SERVER_BANS status=ok bans=N\n",
+            "                             file=PATH (file=missing when absent), exit 0.\n",
+            "                             PATH may be omitted: then --bans PATH is used.\n",
+            "                             Corrupt/insecure exits 2; never needs --accounts\n",
             "  --ban-add ACCOUNT_ID       Add one ban to --bans and exit; optional\n",
             "                             --ban-reason TEXT (default \"operator ban\")\n",
             "                             then exit; never serves or prints a hash\n",
+            "  --ban-remove ACCOUNT_ID    Remove one ban from --bans and exit; prints\n",
+            "                             SERVER_BAN_REMOVE status=ok removed=0|1 bans=N\n",
+            "                             Removing an absent ban is a no-op with exit 0\n",
+            "                             and never rewrites the file\n",
             "  --account-password-env VAR Password variable (default\n",
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
             "                             An id is derived from the normalized name\n",
@@ -1121,8 +1232,22 @@ fn main() {
     // other accessor keeps its existing `std::env::args` read.
     let args: Vec<String> = std::env::args().collect();
 
-    // A ban edit is an operator mode too: it writes the ban file and exits
-    // before any smoke, load, or bind runs. It is never a served command.
+    // Ban listing, removal, and addition are operator modes too: each reads or
+    // writes the ban file and exits before any smoke, load, or bind runs. None
+    // is a served command, and none requires --accounts.
+    if args.iter().any(|argument| argument == "--ban-list") {
+        run_ban_list(&args);
+    }
+    match key_value_arg(&args, "--ban-remove") {
+        Ok(Some(account)) => run_ban_remove(&args, &account),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!(
+                "SERVER_BAN_REMOVE status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    }
     match key_value_arg(&args, "--ban-add") {
         Ok(Some(account)) => run_ban_add(&args, &account),
         Ok(None) => {}
@@ -2032,6 +2157,39 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn ban_reason_quoting_stays_on_one_escaped_line() {
+        assert_eq!(quote_ban_reason("operator ban"), r#""operator ban""#);
+        assert_eq!(quote_ban_reason(r#"he said "no""#), r#""he said \"no\"""#);
+        assert_eq!(quote_ban_reason(r"a\b"), r#""a\\b""#);
+        assert_eq!(
+            quote_ban_reason("two\nlines\ttabbed"),
+            r#""two\nlines\ttabbed""#
+        );
+        assert!(
+            !quote_ban_reason("two\nlines").contains('\n'),
+            "one ban is always one console line"
+        );
+    }
+
+    #[test]
+    fn ban_list_path_prefers_its_own_value_then_falls_back_to_bans() {
+        assert_eq!(
+            ban_list_path(&args(&["--ban-list", "/tmp/a.json"])),
+            PathBuf::from("/tmp/a.json")
+        );
+        assert_eq!(
+            ban_list_path(&args(&["--ban-list", "--bans", "/tmp/b.json"])),
+            PathBuf::from("/tmp/b.json"),
+            "a bare --ban-list must not swallow the next flag"
+        );
+        assert_eq!(
+            ban_list_path(&args(&["--bans", "/tmp/b.json", "--ban-list"])),
+            PathBuf::from("/tmp/b.json"),
+            "a trailing --ban-list reuses --bans"
+        );
     }
 
     #[test]

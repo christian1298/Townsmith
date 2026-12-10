@@ -2,7 +2,7 @@
 title: Remote Transport and Authentication
 project: Townsmith
 status: accepted
-updated: 2026-12-05
+updated: 2026-12-10
 tags:
   - townsmith
   - multiplayer
@@ -444,6 +444,6 @@ On success the server revokes every generation of the target's token family, cle
 
 An operator ban file (`--bans PATH`) is process configuration keyed by namespaced `account_id`, never by display name. The JSON is `{"format_version":1,"bans":[{"account_id":"local:...","reason":"...","created_at":0}]}`; unknown fields, duplicate ids, non-namespaced ids, and empty or over-200-character reasons are rejected. The file is written atomically (`.tmp` + rename) with mode `0600` on Unix, and `--bans` requires `--accounts`. On load the server stats the file first and rejects any group/other permission bit with `ban.file_insecure`, the same policy as the account file. Startup prints `SERVER_BANS status=ok bans=N`.
 
-`--ban-add ACCOUNT_ID --bans PATH [--ban-reason TEXT]` inserts one ban and exits without listening, printing `SERVER_BAN_ADD status=ok account=... bans=N`; a missing file starts empty, while a corrupt or insecure existing file is rejected and left untouched. There is no unban CLI in v1; edit the file while the server is stopped.
+`--ban-add ACCOUNT_ID --bans PATH [--ban-reason TEXT]` inserts one ban and exits without listening, printing `SERVER_BAN_ADD status=ok account=... bans=N`; a missing file starts empty, while a corrupt or insecure existing file is rejected and left untouched. `--ban-list [PATH]` validates and lists the file without a listener, and `--ban-remove ACCOUNT_ID --bans PATH` deletes one ban (an absent ban is a `removed=0` no-op). Both need no `--accounts`; a live server keeps its in-memory list, so an out-of-band edit needs a restart unless you use the served `ban`/`unban` path.
 
 A ban is checked in three places. `auth_join` verifies the password first and only then rejects a banned account with `auth.banned`, so an attacker without the credential cannot distinguish a banned account from an unknown one. Installing a ban revokes every live token family for the account, so a later `resume` of an old token (or of a superseded generation) is rejected with `resume.revoked`; lifting the ban does not resurrect the token, and the player must authenticate again. A live session whose account is in the ban list is evicted on its next non-exit command: that command is rejected with `auth.banned`, the rejection is audited, and the listener closes the socket after writing it. `logout` and `disconnect` still run so the session releases its blueprint locks and online roster entry. Admin `kick` remains separate and immediate: it revokes the session family and closes the target's sockets. A banned account never receives a new token. Ban checks are process state; they are not saved, journaled, or included in the world checksum. `crates/server/tests/auth_ban_listen.rs` covers join, resume, and live eviction, and the ban-file unit tests cover format, duplicate, and mode validation.
