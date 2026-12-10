@@ -78,7 +78,7 @@ A future server schema bump requires:
 ## 4. Compatibility rules
 
 - **Additive optional fields only** in v1: `#[serde(default)]` plus `skip_serializing_if` so legacy saves stay byte-identical.
-- **Unknown fields are rejected** by the save structs (deny-unknown-fields policy), so a typo cannot be silently dropped.
+- **Unknown top-level and optional-store fields are ignored on load and stripped on re-save** for forward compatibility; only the nested `content` identity is strict (`deny_unknown_fields`, `save.invalid_json`). The older-shape fixture `benchmarks/saves/migration_v1_min.json` pins this behavior.
 - **No field removal or renaming** without a version bump and ADR.
 - **No semantic reuse**: a field name keeps its meaning for the life of the version.
 - **Checksum inputs are explicit**: adding a field does not change the world checksum unless the ADR says so. The placement edit log is deliberately excluded; accepted edits move the tick, which is included.
