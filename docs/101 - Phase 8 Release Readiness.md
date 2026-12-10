@@ -73,7 +73,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
 | Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
 | Colorblind and contrast options | **Missing** | — | Palette/overlay variants |
-| Screen-reader contracts | **Partial** | Menu, campaign, editor, browser, settlement a11y smokes | Full platform screen-reader pass |
+| Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
 | Gamepad coverage | **Partial** | Editor palette/dialogs, menus, chat, settlement screens | Full pad-only playthrough |
 
 ### Localization
