@@ -320,6 +320,7 @@ The staged cut is in [[49 - Phase 3 Slice Plan]]: city ledger, households/needs,
 
 **Features**
 - Performance pass: meshing, LOD, draw calls, simulation, memory.
+- Packaging: `godot/export_presets.cfg` (Linux/Windows, embedded PCK) and `scripts/package_build.sh --check|--export`; the extension is built on demand for a real export.
 - Tutorial and onboarding.
 - Settings, keybinds, accessibility (colorblind overlays, text size, remapping).
 - Localization polish: English + German, key lint, pseudo-localization, text expansion pass.

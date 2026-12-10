@@ -19,3 +19,6 @@ tls-dev/
 /full_playtest_sessions/
 /log_bundles/
 /soak_reports/
+/build/
+/godot/build/
+>>>>>>> bc79ce5 (build: add export presets and a packaging script)
