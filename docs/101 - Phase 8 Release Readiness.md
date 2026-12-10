@@ -35,7 +35,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Voxel meshing and chunk remesh | **Ready** | `editor_remesh` bench: full ~78.5 ms, chunk ~0.99 ms; docs/15 | 1M render gate below |
 | 1M population / 250k buildings / 2k agents | **Partial** | Cohort, save, streaming and metropolis harnesses; docs/68 | Recorded RTX 3060-class render result (F1-F4 gate) |
 | Stable frame time on minimum hardware | **Partial** | `scripts/frame_probe.sh` + `FRAME_PROBE_SMOKE status=ok`; headless path only | Run the probe on actual minimum-spec hardware with a display; 30 FPS target at 1080p |
-| Memory ceiling | **Partial** | `MEMORY_PROBE scenario=smoke peak_mb=N delta_mb=N status=ok`; `scripts/memory_probe.sh` (city) | Save/streaming scenarios and VRAM on the 1M render gate |
+| Memory ceiling | **Partial** | `MEMORY_PROBE` city/save/streaming in a child process (`scripts/memory_probe.sh --scenario all`); advisory budgets in [[15 - Benchmarks]] | VRAM on the 1M render gate; confirm budgets on target hardware |
 | Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness; `scripts/soak_24h.sh` + smoke; [[104 - Dedicated Server Runbook]] | 24-hour run, four players, no intervention |
 | Deterministic long-session soak | **Ready** | `SOAK days=1 ... drift=0 status=ok`; `scripts/soak_session.sh` | 24-hour real-time run on target hardware |
 

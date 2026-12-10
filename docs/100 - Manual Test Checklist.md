@@ -165,6 +165,7 @@ The M0 aggregate is headless (no display needed). The editor smokes build the de
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_history.sh` | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_library_save.sh` | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_blueprint_browser.sh` | `BLUEPRINT_BROWSER status=ok checks=135 rows=3 thumbs=1 missing=1 filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1` |
+> | `./scripts/memory_probe.sh --scenario all --smoke` | `MEMORY_PROBE_SMOKE status=ok scenarios=3` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_thumbnail.sh` | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_onboarding.sh` | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` |
 

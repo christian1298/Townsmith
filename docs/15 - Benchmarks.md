@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-09
+updated: 2026-12-10
 tags:
   - townsmith
   - performance
@@ -704,3 +704,26 @@ A single-run smoke reported `full_ms_median=76.2103`, `chunk_ms_median=0.8944`, 
 ## Deterministic long-session soak (2026-12-09)
 
 `cargo run -p townsmith-bench --bin soak -- --smoke` advances one game day with a forced save/load checkpoint; the full run defaults to 30 days with a checkpoint every 5, then reports tick count, RSS start/end, stalled construction, `.tmp` residue, and checksum drift. Floats are rounded to three decimals before hashing so JSON round-trip noise is not reported as drift. `scripts/soak_session.sh --smoke` prints `SOAK days=1 ... drift=0 status=ok`; the full script also writes a JSON report under `benchmarks/results/soak/`. A long run is evidence for docs/101, not a frame-rate gate.
+
+## Peak-memory probe (2026-12-10)
+
+`cargo run --release -p townsmith-bench --bin memory -- --scenario <city|save|streaming> [--smoke]`
+measures peak RSS in a fresh child process, so the parent's own allocations never
+contaminate the number. The parent re-emits the child's fields plus the scenario,
+seed, and `status`, and exits non-zero on a harness error.
+
+```text
+MEMORY_PROBE scenario=city      peak_mb=5.05    delta_mb=2.38    status=ok
+MEMORY_PROBE scenario=save      peak_mb=59.18   delta_mb=56.45   status=ok
+MEMORY_PROBE scenario=streaming peak_mb=211.55 delta_mb=208.89  status=ok
+```
+
+The lines above are this workstation's `--smoke` run; the default scenes are much
+larger (city ≈ 330 MB, save ≈ 408 MB with a 179 MB package, streaming ≈ 1.37 GB at
+radius 7). `scripts/memory_probe.sh --scenario all` runs every scenario and can
+emit JSON/Markdown; `scripts/smoke_memory_probe.sh` runs all three in smoke mode
+and prints `MEMORY_PROBE_SMOKE status=ok scenarios=3`.
+
+Reference budgets are **advisory until measured on target hardware**: city ≤ 512 MB,
+save ≤ 640 MB, streaming ≤ 2048 MB. They exist to catch order-of-magnitude
+regressions, not to gate a release; the 1M render gate owns VRAM.
