@@ -254,6 +254,10 @@ var _library_popup: PanelContainer
 var _library_popup_list: VBoxContainer
 var _library_popup_status: Label
 var _library_popup_open := false
+## Per-row catalog facts for the visible popup rows: package hash →
+## `{unresolved: bool, deps: PackedStringArray}`. Rebuilt on every refresh, so
+## pressing a row never re-scans the library to decide whether it is loadable.
+var _library_row_dependencies := {}
 ## Highlighted row while the Library popup owns gamepad input. Clamped to the
 ## visible row count on every refresh; the smoke reads it for determinism.
 var _library_selection := 0
@@ -553,6 +557,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_bulk_smoke")
+		return
+
+	if _is_library_deps_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_library_deps_smoke")
 		return
 
 	if _is_thumbnail_repair_smoke():
@@ -3384,6 +3395,7 @@ func _refresh_library_popup() -> void:
 		return
 	for child in _library_popup_list.get_children():
 		child.free()
+	_library_row_dependencies.clear()
 	var root := _library_root
 	if root.strip_edges().is_empty():
 		root = ProjectSettings.globalize_path(LIBRARY_DIR)
@@ -3431,6 +3443,14 @@ func _refresh_library_popup() -> void:
 			_short_hash(hash),
 			int(entry.get("bytes", 0)),
 		])
+		var dependency_ids := _library_dependency_ids(entry)
+		var unresolved := not bool(entry.get("resolved", true))
+		_library_row_dependencies[hash] = {
+			"unresolved": unresolved,
+			"deps": dependency_ids,
+		}
+		if unresolved:
+			base_text += " " + _i18n.t("base.editor.library.deps_suffix")
 		var button := Button.new()
 		button.name = "LibraryRow%d" % index
 		button.text = (LIBRARY_MARK_PREFIX + base_text
@@ -3438,8 +3458,11 @@ func _refresh_library_popup() -> void:
 		button.tooltip_text = button.text
 		button.accessibility_name = _i18n.t("base.editor.library.row_name", [
 			str(entry.get("name", ""))])
+		var description := button.text
+		if unresolved:
+			description += " " + _i18n.t("base.editor.library.deps_a11y")
 		button.accessibility_description = _bounded_to(
-			button.text, PALETTE_CHIP_A11Y_BOUND)
+			description, PALETTE_CHIP_A11Y_BOUND)
 		button.pressed.connect(_on_library_row_pressed.bind(hash))
 		button.set_meta("hash", hash)
 		button.set_meta("base_text", base_text)
@@ -3461,6 +3484,23 @@ func _refresh_library_popup() -> void:
 
 func _select_library_row(hash: String) -> void:
 	_library_selected_hash = hash
+
+
+## Declared dependency ids for one catalog entry: mods first, then resource
+## packs with a `pack:` prefix so a shared namespace stays distinguishable.
+func _library_dependency_ids(entry: Dictionary) -> String:
+	var names := PackedStringArray()
+	for raw in entry.get("dependencies", []):
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var dependency: Dictionary = raw
+		var dependency_id := str(dependency.get("id", ""))
+		if dependency_id.is_empty():
+			continue
+		if str(dependency.get("kind", "mod")) == "resource_pack":
+			dependency_id = "pack:" + dependency_id
+		names.append(dependency_id)
+	return ", ".join(names)
 
 
 ## Visible row hashes in display order. The popup caps rows at
@@ -3751,6 +3791,12 @@ func _delete_library_batch(targets: Array) -> bool:
 func _on_library_row_pressed(hash: String) -> void:
 	if Input.is_key_pressed(KEY_SHIFT):
 		_library_toggle_mark(hash)
+		return
+	var declaration: Dictionary = _library_row_dependencies.get(hash, {})
+	if bool(declaration.get("unresolved", false)):
+		var deps_text := _bounded_to(str(declaration.get("deps", "")), 80)
+		_library_popup_status.text = _i18n.t(
+			"base.editor.library.deps_blocked", {"deps": deps_text})
 		return
 	var root := _library_root
 	if root.strip_edges().is_empty():
@@ -7468,6 +7514,10 @@ func _is_library_save_smoke() -> bool:
 func _is_library_import_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--library-import-smoke")
 
+
+func _is_library_deps_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--library-deps-smoke")
+
 func _is_library_delete_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--library-delete-smoke")
 
@@ -7700,6 +7750,107 @@ func _run_library_bulk_smoke() -> void:
 	else:
 		push_error("Library bulk smoke failed: %s" % status)
 		print("EDITOR_LIBRARY_BULK status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_library_deps_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var rows := 0
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_enabled = true
+	var source := ProjectSettings.globalize_path("user://library_deps_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+
+	_core.editor_fill_box(0, 0, 0, 5, 1, 5, 1)
+	_blueprint_name.text = "Plain Package"
+	checks += 1
+	if not _save_blueprint(source.path_join("plain.tsbp")):
+		status = "save_plain"
+
+	_core.editor_set_voxel(7, 1, 7, 2)
+	var deps_path := source.path_join("deps.tsbp")
+	var saved: Dictionary = _core.editor_save_blueprint_with_dependencies(
+		deps_path,
+		"local:editor_deps",
+		"Editor Deps",
+		PackedStringArray(["mymod"]),
+		PackedStringArray()
+	)
+	checks += 1
+	if status == "ok" and not bool(saved.get("ok", false)):
+		status = "save_deps"
+	var inserted: Dictionary = _core.blueprint_library_insert_with_dependencies(
+		root, deps_path, PackedStringArray(["mymod"])
+	)
+	checks += 1
+	if status == "ok" and not bool(inserted.get("ok", false)):
+		status = "insert_deps"
+
+	_open_library_popup()
+	rows = _library_popup_list.get_child_count()
+	checks += 1
+	if status == "ok" and rows != 2:
+		status = "rows"
+	var suffix: String = _i18n.t("base.editor.library.deps_suffix")
+	var deps_hash := ""
+	var plain_hash := ""
+	for index in rows:
+		var row: Button = _library_popup_list.get_child(index)
+		var hash := str(row.get_meta("hash", ""))
+		if str(row.text).contains(suffix):
+			deps_hash = hash
+		else:
+			plain_hash = hash
+	checks += 1
+	if status == "ok" and (deps_hash.is_empty() or plain_hash.is_empty()):
+		status = "rows_marked"
+
+	_core.editor_fill_box(0, 0, 0, 12, 3, 12, 3)
+	_flush_dirty_chunks()
+	var before := int(_core.editor_volume_stats().get("solid_voxels", 0))
+	_on_library_row_pressed(deps_hash)
+	checks += 1
+	if status == "ok" and not _library_popup.visible:
+		status = "deps_closed"
+	var after := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	checks += 1
+	if status == "ok" and after != before:
+		status = "deps_mutated"
+	checks += 1
+	if status == "ok" and not _library_popup_status.text.contains("mymod"):
+		status = "deps_status"
+	var en_status: String = _library_popup_status.text
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	_on_library_row_pressed(deps_hash)
+	checks += 1
+	if status == "ok" and _library_popup_status.text == en_status:
+		status = "deps_de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+
+	_on_library_row_pressed(plain_hash)
+	checks += 1
+	if status == "ok" and _library_popup.visible:
+		status = "plain_open"
+	var loaded_solid := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	checks += 1
+	if status == "ok" and (loaded_solid <= 0 or loaded_solid >= before):
+		status = "plain_solid"
+
+	if status == "ok":
+		print("EDITOR_LIBRARY_DEPS status=ok checks=%d rows=2 blocked=1 loaded=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Library dependency smoke failed: %s" % status)
+		print("EDITOR_LIBRARY_DEPS status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 

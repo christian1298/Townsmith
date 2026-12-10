@@ -293,6 +293,17 @@ The Library popup has a **Delete** button next to Repair, Refresh, and Close. It
 
 `EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1` covers the confirmation cancel/accept paths, shard survival, repeat deletion, unchanged volume/history, EN/DE button text, and a11y bounds (`scripts/smoke_editor_library_delete.sh`).
 
+## 22c. Dependency warnings (2026-12-10)
+
+A package that declares mod or resource-pack dependencies is listed but marked
+`[deps]`, and selecting it does **not** load it: the popup status names the
+declared ids (mods first, `pack:` for resource packs) and says it cannot be
+placed yet, leaving the current volume and history untouched. Plain packages
+load exactly as before. This is a display/guard only — the editor never
+resolves or activates a dependency, and the placement path still hides those
+packages. `EDITOR_LIBRARY_DEPS status=ok checks=11 rows=2 blocked=1 loaded=1`
+(`scripts/smoke_editor_library_deps.sh`).
+
 ## 22b. Multi-package delete (2026-12-10)
 
 The editor library popup deletes more than one package at a time. Shift+click or
