@@ -1,5 +1,7 @@
 extends Camera3D
 
+const InputBindings = preload("res://input_bindings.gd")
+
 ## First-person fly camera for the voxel editor shell.
 ##
 ## The editor owns mouse capture and editing; this node only turns relative
@@ -67,13 +69,13 @@ func _process(delta: float) -> void:
 	var forward := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
 	var right := Vector3(cos(_yaw), 0.0, -sin(_yaw))
 	var direction := Vector3.ZERO
-	if Input.is_physical_key_pressed(KEY_W):
+	if Input.is_physical_key_pressed(InputBindings.key_for("forward")):
 		direction += forward
-	if Input.is_physical_key_pressed(KEY_S):
+	if Input.is_physical_key_pressed(InputBindings.key_for("back")):
 		direction -= forward
-	if Input.is_physical_key_pressed(KEY_D):
+	if Input.is_physical_key_pressed(InputBindings.key_for("right")):
 		direction += right
-	if Input.is_physical_key_pressed(KEY_A):
+	if Input.is_physical_key_pressed(InputBindings.key_for("left")):
 		direction -= right
 	if Input.is_physical_key_pressed(KEY_SPACE):
 		direction += Vector3.UP

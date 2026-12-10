@@ -196,3 +196,8 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 
 - **Corrupt-save recovery.** The menu offers an explicit Restore backup action when a corrupt save has a readable `.bak`; it copies the corrupt primary aside, restores atomically, and enables Resume (`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`).
 - **150% layout.** Settings scrolls on small logical screens; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5` covers EN/DE at a 1280×720 window with 1.5 scale.
+
+### Wave 72 movement keys (2026-12-10)
+
+Settings gained a v1 **Movement keys** scheme (WASD or arrows) stored in `user://input_bindings.cfg`, shared by the editor and world cameras (`MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`). Arbitrary per-action rebinding remains open.
+>>>>>>> 5a1d5df (feat(input): add movement key schemes)

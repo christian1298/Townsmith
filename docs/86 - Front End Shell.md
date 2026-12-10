@@ -149,3 +149,13 @@ headless contract sets a 1280×720 window at `content_scale_factor=1.5`
 (logical 853×480), opens Settings in EN and DE, and asserts the scroll and rows
 fit horizontally with reachable buttons. Marker `LAYOUT_150 status=ok checks=21
 en=ok de=ok scale=1.5` (`scripts/smoke_layout_150.sh`).
+
+## Movement key schemes (2026-12-10)
+
+Settings offers a **Movement keys** choice of WASD or arrow keys. It lives in
+`user://input_bindings.cfg` (separate from `settings.cfg`), applies to the
+editor and world cameras, previews live, restores on Cancel, and resets to WASD
+with **Reset defaults**. This is v1: arbitrary per-action rebinding is not
+implemented. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
+(`scripts/smoke_keybinds.sh`).
+>>>>>>> 5a1d5df (feat(input): add movement key schemes)

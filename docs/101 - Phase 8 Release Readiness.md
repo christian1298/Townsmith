@@ -71,7 +71,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Camera sensitivity and invert Y | **Ready** | `MENU_CAMERA checks=14 sensitivity=1 invert=1 cancel=1` | — |
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5`; Settings scrolls at 150% | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
-| Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
+| Key rebinding | **Partial** | WASD/arrow movement scheme, saved separately (`MENU_KEYBINDS checks=11 scheme=1 cancel=1`) | Arbitrary per-action capture, conflict handling across all actions |
 | Colorblind and contrast options | **Missing** | — | Palette/overlay variants |
 | Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
 | Gamepad coverage | **Partial** | Editor palette/dialogs, menus, chat, settlement screens | Full pad-only playthrough |
