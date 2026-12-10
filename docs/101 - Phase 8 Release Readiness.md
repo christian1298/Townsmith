@@ -107,7 +107,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
 | Marketing trailer and store page | **Missing** | — | — |
 | Privacy and crash-consent copy | **Missing** | — | Localized consent + docs |
-| Rollback plan | **Partial** | Save backups, git history | Published rollback runbook |
+| Rollback plan | **Partial** | Atomic `.bak` plus `--save-rotate 0..=10` rolling chain (`save_to_rotating` tests); git history | Published rollback runbook |
 
 ## 3. Exit-criteria gate
 

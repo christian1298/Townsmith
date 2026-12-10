@@ -45,6 +45,7 @@ Optional, only when deliberately enabled:
 ```text
 --accounts /srv/townsmith/accounts.json     # account/token auth
 --bans /srv/townsmith/bans.json             # persistent account bans (requires --accounts)
+--save-rotate 3                             # keep world.json.bak + .bak.1..3 (0..=10)
 --tls-cert /srv/townsmith/cert.pem --tls-key /srv/townsmith/key.pem
 --content-registry /srv/townsmith/content/manifest.json
 --retain-locks                              # keep advisory locks across disconnect
@@ -92,6 +93,24 @@ SOAK_24H_SMOKE status=ok clients=4 server=ok report=<path>
 ```
 
 The report (`soak_report.json` / `.md`) contains duration, rounds, client results, peak RSS, final checksum, and restart events. A real 24-hour run is still **external evidence**; the smoke only proves the harness.
+
+## 5a. Rolling save backups
+
+`--save-rotate N` (0..=10) controls the backup chain beside the primary save:
+
+```text
+world.json          primary, always what a restart loads
+world.json.bak      newest previous generation
+world.json.bak.1    one older
+world.json.bak.N    up to N
+```
+
+- Absent flag → the historical single `.bak`.
+- `0` → no backup file at all (the atomic `.tmp` + rename still protects the write).
+- The new primary is made durable **before** the chain shifts, so a crash during rotation cannot lose the new save. A rotation failure prints `SERVER_SAVE_ROTATE status=error keep=<n> files=<n> error=<…>` but never fails the save.
+- Successful saves print `SERVER_SAVE_ROTATE status=ok keep=<n> files=<n>` after the usual `SERVER_SAVE` line.
+- Loading never reads a numbered backup: recovery is an operator action, not automatic.
+- Budget disk: up to 11 files × the 256 MiB save cap (≈2.75 GiB worst case).
 
 ## 5b. Moderation commands
 

@@ -880,6 +880,12 @@ pub struct ServerWorld {
     /// another player stays blocked until expiry. Locks never survive a
     /// restart: they are not written to [`crate::save::ServerSave`].
     pub retain_locks_on_disconnect: bool,
+    /// Rolling save-backup window (`--save-rotate`), process configuration.
+    ///
+    /// `None` keeps the historical single `.bak` path; `Some(n)` saves through
+    /// [`Self::save_to_rotating`] and keeps `n` numbered backups. Not save data
+    /// and excluded from [`Self::checksum`].
+    pub save_rotate: Option<usize>,
     /// Optional pinned content-registry hash (server config, not save data).
     ///
     /// When set, every `hello` must carry this exact 64-character lowercase
@@ -1032,6 +1038,7 @@ impl ServerWorld {
             placement_edits: BTreeMap::new(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,
+            save_rotate: None,
             interest_center: [0.0, 0.0],
             interest_radius_m: DEFAULT_INTEREST_RADIUS_M as f32,
             paused: false,
@@ -1109,6 +1116,22 @@ impl ServerWorld {
     /// persisted across a server restart.
     pub fn set_retain_locks_on_disconnect(&mut self, retain: bool) {
         self.retain_locks_on_disconnect = retain;
+    }
+
+    /// Configure the rolling save-backup window for this process.
+    ///
+    /// `None` keeps the single `.bak` path. `Some(0)` writes no backup,
+    /// `Some(1)` matches the default, and `Some(n)` keeps `n` numbered
+    /// backups. Process configuration: excluded from the checksum and reset by
+    /// a load.
+    pub fn set_save_rotate(&mut self, keep: Option<usize>) {
+        self.save_rotate = keep;
+    }
+
+    /// The configured rolling save-backup window, if any.
+    #[must_use]
+    pub fn save_rotate(&self) -> Option<usize> {
+        self.save_rotate
     }
 
     /// Pin the content-registry hash required from every `hello`.
@@ -1384,6 +1407,7 @@ impl ServerWorld {
                 .collect(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
             retain_locks_on_disconnect: false,
+            save_rotate: None,
             interest_center: [0.0, 0.0],
             interest_radius_m: DEFAULT_INTEREST_RADIUS_M as f32,
             paused: save.paused,

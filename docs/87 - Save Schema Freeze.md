@@ -2,7 +2,7 @@
 title: Save Schema Freeze
 project: Townsmith
 status: accepted
-updated: 2026-12-06
+updated: 2026-12-10
 tags:
   - townsmith
   - persistence
@@ -98,3 +98,9 @@ See [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Roll
 ### Write-size cap (2026-12-06)
 
 The server write path rejects a serialized document above 256 MiB with `save.too_large` before touching the primary, `.bak`, or `.tmp`; the read path still accepts up to 512 MiB for older saves. The bridge has its own 64 MiB read/write cap and reports the same code. A ten-run `AUTOSAVE_HITCH` probe records median/max save time as evidence only.
+
+## Numbered backups (2026-12-10)
+
+`--save-rotate N` keeps `world.json.bak.1 … .N` beside the primary. The format is
+unchanged: numbered files are byte-identical older generations and are **never**
+loaded automatically. A load reads `world.json`, then `world.json.bak` only.

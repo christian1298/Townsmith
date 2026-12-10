@@ -90,6 +90,29 @@ fn retain_locks_requested(args: &[String]) -> bool {
     args.iter().any(|argument| argument == "--retain-locks")
 }
 
+/// Stable CLI code for an unusable `--save-rotate` value.
+const SAVE_ROTATE_INVALID: &str = "save_rotate.invalid";
+
+/// Read `--save-rotate N` (0..=10) from an explicit argument list.
+///
+/// Absent means `None` (the historical single `.bak`). A malformed or
+/// out-of-range value is a configuration error, not a fallback.
+fn save_rotate_requested(args: &[String]) -> Option<usize> {
+    match key_value_arg(args, "--save-rotate") {
+        Ok(None) => None,
+        Ok(Some(raw)) => match raw.trim().parse::<usize>() {
+            Ok(value) if value <= 10 => Some(value),
+            _ => exit_bad_save_rotate(&format!("--save-rotate expects 0..=10, got {raw:?}")),
+        },
+        Err(message) => exit_bad_save_rotate(&message),
+    }
+}
+
+fn exit_bad_save_rotate(message: &str) -> ! {
+    eprintln!("SERVER_SAVE_ROTATE status=error code={SAVE_ROTATE_INVALID} error={message}");
+    std::process::exit(2);
+}
+
 /// Stable CLI code for an unusable `--lock-lease-ticks` value.
 const LOCK_LEASE_INVALID: &str = "lock_lease.invalid";
 
@@ -1839,6 +1862,10 @@ fn run_listen_mode(port: &str, args: &[String]) {
     // the process, not the save: the flag is not persisted.
     let retain_locks = retain_locks_requested(args);
     world.set_retain_locks_on_disconnect(retain_locks);
+    // Rolling backups are process configuration like retention: applied after
+    // any load, never written into the save, and absent means the single `.bak`.
+    let save_rotate = save_rotate_requested(args);
+    world.set_save_rotate(save_rotate);
     // The lease override is the same kind of process configuration: applied
     // after any load, never written to `ServerSave`, and absent means the
     // built-in default lease.
@@ -2157,6 +2184,19 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn save_rotate_flag_parses_a_bounded_window_only() {
+        assert_eq!(save_rotate_requested(&args(&[])), None);
+        assert_eq!(
+            save_rotate_requested(&args(&["--save-rotate", "0"])),
+            Some(0)
+        );
+        assert_eq!(
+            save_rotate_requested(&args(&["--save-rotate", "10"])),
+            Some(10)
+        );
     }
 
     #[test]
