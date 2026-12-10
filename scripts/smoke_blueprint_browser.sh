@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
-CONTRACT='^BLUEPRINT_BROWSER\ status=ok\ checks=[0-9]+\ rows=3\ thumbs=1\ missing=1\ filter=1\ keys=1\ sort=1\ copy=1\ deps=1$'
+CONTRACT='^BLUEPRINT_BROWSER\ status=ok\ checks=[0-9]+\ rows=3\ thumbs=1\ missing=1\ filter=1\ keys=1\ sort=1\ copy=1\ deps=1\ gallery=1$'
 
 if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 	echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
