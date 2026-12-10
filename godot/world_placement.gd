@@ -49,6 +49,8 @@ const SLOT_FILE_TEMPLATE := "slot-%d.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
 # never touch the developer's save.
+## Fallback cadence when the settings file cannot be read. The live value is
+## `_autosave_interval`, read once at setup from `MenuSettings`.
 const AUTOSAVE_SECONDS := 30.0
 const SAVE_INDICATOR_SECONDS := 12.0
 # Balance-table aliases (docs/94 §20). The names stay so existing call sites do
@@ -452,6 +454,8 @@ var slot_dir := ""
 var selected_slot := 1
 var explicit_save := false
 var _autosave_accum := 0.0
+## Seconds between automatic saves; `0.0` means Off for this session.
+var _autosave_interval := AUTOSAVE_SECONDS
 var _autosave_skips := 0
 var _last_save_signature := ""
 var _save_status_label: Label
@@ -571,7 +575,9 @@ func _ready() -> void:
 	_setup_services()
 	_setup_materialization()
 	_setup_heatmap()
-	_autosave_enabled = not user_args.has("--scene-smoke") \
+	_autosave_interval = MenuSettings.autosave_interval()
+	_autosave_enabled = _autosave_interval > 0.0 \
+		and not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
 		and not campaign_smoke \
 		and not user_args.has("--pause-smoke") \
@@ -659,9 +665,9 @@ func _process(delta: float) -> void:
 	_refresh_free_play_hint()
 	if settlement_screen_visible:
 		return
-	if _autosave_enabled:
+	if _autosave_enabled and _autosave_interval > 0.0:
 		_autosave_accum += delta
-		if _autosave_accum >= AUTOSAVE_SECONDS:
+		if _autosave_accum >= _autosave_interval:
 			_autosave_accum = 0.0
 			if core.world_placement_count() > 0:
 				if _autosave_should_write():
@@ -6920,7 +6926,7 @@ func _run_autosave_dirty_smoke() -> void:
 	if failure == "":
 		_autosave_enabled = true
 		_autosave_accum = 0.0
-		_process(AUTOSAVE_SECONDS)
+		_process(_autosave_interval if _autosave_interval > 0.0 else AUTOSAVE_SECONDS)
 		skipped = _autosave_skips
 	checks += 1
 	if failure == "" and skipped != 1:

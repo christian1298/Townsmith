@@ -24,6 +24,9 @@ extends RefCounted
 ##     [accessibility]
 ##     color_mode = "off"
 ##
+##     [gameplay]
+##     autosave_seconds = 30
+##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
 ## (100 / unmuted / windowed / vsync on / uncapped / 100% UI scale) and never
@@ -71,6 +74,13 @@ extends RefCounted
 ## changes an already loaded camera without a scene reload. Nothing here
 ## touches the display, AudioServer, or InputMap, so headless stays a no-op.
 ##
+## `autosave_seconds` is one of `AUTOSAVE_CHOICES` (`0` = Off, then 30 s,
+## 5 min, 15 min); anything else, including null and the wrong type, falls back
+## to `30`, which is exactly the cadence shipped before this setting existed.
+## It lives in `[gameplay]` and is read once per world load through
+## `ensure_autosave_loaded`; `0` disables the periodic write. Changing it takes
+## effect on the next world load, not in a running session.
+##
 ## The apply steps are the only AudioServer/DisplayServer/Engine dependencies;
 ## the rest is pure and is exercised directly by `--menu-smoke`,
 ## `--display-settings-smoke`, `--vsync-smoke`, `--ui-scale-smoke`, and
@@ -109,6 +119,14 @@ static var _look_loaded := false
 ## and `load_color_mode`; the file path is the only persistence.
 static var color_mode := DEFAULT_COLOR_MODE
 static var _color_mode_loaded := false
+## Autosave cadence in seconds (`0` = Off). Display order is the UI order; the
+## default keeps the shipped 30-second behaviour. The world reads
+## `ensure_autosave_loaded` once at setup, so a change applies to the next load
+## instead of swapping the timer mid-session.
+const AUTOSAVE_CHOICES := [0, 30, 300, 900]
+const DEFAULT_AUTOSAVE_SECONDS := 30
+static var autosave_seconds := DEFAULT_AUTOSAVE_SECONDS
+static var _autosave_loaded := false
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
@@ -239,6 +257,48 @@ static func ensure_color_mode_loaded(path: String = SETTINGS_PATH) -> String:
 	return load_color_mode(path)
 
 
+## One of `AUTOSAVE_CHOICES`; numbers outside the list, other types, and null
+## are the default (30). A float that matches a choice is accepted.
+static func sanitize_autosave(raw) -> int:
+	if typeof(raw) == TYPE_INT or typeof(raw) == TYPE_FLOAT:
+		var value := int(raw)
+		if AUTOSAVE_CHOICES.has(value):
+			return value
+	return DEFAULT_AUTOSAVE_SECONDS
+
+
+## Set the live cadence and mark it loaded. Returns the applied seconds.
+static func apply_autosave(raw) -> int:
+	autosave_seconds = sanitize_autosave(raw)
+	_autosave_loaded = true
+	return autosave_seconds
+
+
+## Read `[gameplay] autosave_seconds` from `path` into the live value.
+static func load_autosave(path: String = SETTINGS_PATH) -> int:
+	var state := load_from(path)
+	return apply_autosave(state.get("autosave_seconds", DEFAULT_AUTOSAVE_SECONDS))
+
+
+## Load the cadence once per process. The world scene calls this at setup so a
+## world opened without the menu still honours the saved choice.
+static func ensure_autosave_loaded(path: String = SETTINGS_PATH) -> int:
+	if _autosave_loaded:
+		return autosave_seconds
+	return load_autosave(path)
+
+
+## The live interval as `float` seconds; `0.0` means Off.
+static func autosave_interval() -> float:
+	return float(sanitize_autosave(ensure_autosave_loaded()))
+
+
+## Index of `seconds` in `AUTOSAVE_CHOICES`, or the default's index.
+static func autosave_index(seconds: int) -> int:
+	var index := AUTOSAVE_CHOICES.find(sanitize_autosave(seconds))
+	return index if index >= 0 else AUTOSAVE_CHOICES.find(DEFAULT_AUTOSAVE_SECONDS)
+
+
 ## A multiplier that is always safe to divide by: the sanitized live value,
 ## never zero, never NaN/INF.
 static func safe_look_sensitivity() -> float:
@@ -352,6 +412,7 @@ static func defaults() -> Dictionary:
 		"sensitivity": DEFAULT_SENSITIVITY,
 		"invert_y": DEFAULT_INVERT_Y,
 		"color_mode": DEFAULT_COLOR_MODE,
+		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"loaded": false,
 	}
 
@@ -396,6 +457,9 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["color_mode"] = sanitize_color_mode(
 		config.get_value("accessibility", "color_mode", DEFAULT_COLOR_MODE)
 	)
+	result["autosave_seconds"] = sanitize_autosave(
+		config.get_value("gameplay", "autosave_seconds", DEFAULT_AUTOSAVE_SECONDS)
+	)
 	result["loaded"] = true
 	return result
 
@@ -417,7 +481,8 @@ static func save_to(
 	ui_scale = null,
 	sensitivity = null,
 	invert_y = null,
-	color_mode = null
+	color_mode = null,
+	autosave_seconds = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -436,6 +501,9 @@ static func save_to(
 	)
 	var invert_value = existing["invert_y"] if invert_y == null else invert_y
 	var color_value = existing["color_mode"] if color_mode == null else color_mode
+	var autosave_value = (
+		existing["autosave_seconds"] if autosave_seconds == null else autosave_seconds
+	)
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -447,6 +515,7 @@ static func save_to(
 	config.set_value("input", "sensitivity", sanitize_sensitivity(sensitivity_value))
 	config.set_value("input", "invert_y", sanitize_invert_y(invert_value))
 	config.set_value("accessibility", "color_mode", sanitize_color_mode(color_value))
+	config.set_value("gameplay", "autosave_seconds", sanitize_autosave(autosave_value))
 	return config.save(path)
 
 

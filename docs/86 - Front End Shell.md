@@ -171,3 +171,13 @@ choice persists as `[accessibility] color_mode` in `settings.cfg`, previews
 live, restores on Cancel, and resets to Off with **Reset defaults**. The 3D
 volume material palette is not remapped yet. `MENU_COLOR_MODE status=ok
 checks=19 mode=1 cancel=1` (`scripts/smoke_color_mode.sh`).
+
+## Autosave interval (2026-12-10)
+
+Settings offers **Autosave**: Off, 30 seconds (default, the cadence shipped
+before the setting existed), 5 minutes, or 15 minutes. It persists as
+`[gameplay] autosave_seconds` in `settings.cfg` and is read once when a world
+loads, so a change applies to the next load rather than hot-swapping the timer.
+Off disables the periodic write; manual saves are unaffected.
+`MENU_AUTOSAVE status=ok checks=16 choice=1 cancel=1`
+(`scripts/smoke_autosave.sh`).
