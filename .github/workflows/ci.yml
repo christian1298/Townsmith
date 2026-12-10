@@ -218,7 +218,7 @@ jobs:
       - name: Run editor contract smokes
         shell: bash
         # Every editor contract (docs/99 §2). The extension and project import
-        # were already done by smoke_godot.sh above, so these are seventeen short
+        # were already done by smoke_godot.sh above, so these are twenty short
         # headless runs: ~33 s measured cold or warm after the import. Each
         # script owns its own Godot timeout; this step timeout only guards
         # against a wedged process. blueprint_browser already runs in the
@@ -234,6 +234,9 @@ jobs:
             smoke_editor_onboarding \
             smoke_editor_gamepad_dialogs \
             smoke_editor_library_save \
+            smoke_editor_library_import \
+            smoke_editor_library_delete \
+            smoke_editor_thumb_repair \
             smoke_editor_thumbnail \
             smoke_editor_metrics \
             smoke_editor_playtest_session \
@@ -247,6 +250,21 @@ jobs:
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
+      - name: Run settings contract smokes
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          for smoke in \
+            smoke_camera_settings \
+            smoke_settings_reset \
+            smoke_display_settings \
+            smoke_vsync_settings \
+            smoke_ui_scale; do
+            echo "== $smoke =="
+            bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
+          done
+
       - name: Run blueprint save/load smoke
         shell: bash
         run: |
