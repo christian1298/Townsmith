@@ -97,6 +97,9 @@ const BLUEPRINT_DIR := "user://blueprints"
 const LIBRARY_DIR := "user://blueprints/library"
 const LIBRARY_CONFIG_PATH := "user://editor_library.cfg"
 const LIBRARY_POPUP_ROWS := 8
+## Row prefix for a marked (multi-selected) package. Latin-1, so the default
+## font and every locale font render it without a fallback glyph.
+const LIBRARY_MARK_PREFIX := "» "
 ## PNG previews keyed by package hash, written beside the library.
 const THUMBNAIL_DIR := "user://blueprints/thumbnails"
 const THUMBNAIL_SIZE := 128
@@ -260,6 +263,16 @@ var _library_selected_hash := ""
 var _library_delete_dialog: ConfirmationDialog
 var _library_delete_open := false
 var _library_delete_pending := ""
+## Multi-select state for the library popup (docs/98 §22b). `_library_marked`
+## holds the hashes with a visible mark; an empty set means the delete button
+## acts on the focused row exactly as the single-row delete did before.
+var _library_marked: Array[String] = []
+## Range anchor for Shift+Up/Down and Shift+click.
+var _library_anchor := ""
+## The hashes the confirmation dialog will remove, in visible row order.
+var _library_delete_batch: Array[String] = []
+## One-shot popup feedback shown above the row count on the next refresh.
+var _library_popup_message := ""
 ## Whether the New confirmation window is waiting for accept/cancel. Kept apart
 ## from `visible` so the headless smoke does not depend on window focus.
 var _new_dialog_open := false
@@ -533,6 +546,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_delete_smoke")
+		return
+
+	if _is_library_bulk_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_library_bulk_smoke")
 		return
 
 	if _is_thumbnail_repair_smoke():
@@ -901,6 +921,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		# Ctrl+X cuts instead of cycling the brush. Ctrl combos use keycode,
 		# matching undo/redo on QWERTZ.
 		if event.ctrl_pressed and not event.alt_pressed:
+			# Ctrl+A marks every visible library row; elsewhere it stays unused.
+			if event.keycode == KEY_A and _library_popup_open:
+				_library_mark_all()
+				return
 			if event.keycode == KEY_M:
 				_open_back_confirm()
 				return
@@ -919,6 +943,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key == KEY_V and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_selection_mode()
 			return
+		# Shift+Up/Down extends the library multi-selection from its anchor.
+		# Plain Up/Down stay free (the popup uses gamepad focus instead).
+		if _library_popup_open and event.shift_pressed and not event.ctrl_pressed:
+			if key == KEY_UP:
+				_library_extend_selection(-1)
+				return
+			if key == KEY_DOWN:
+				_library_extend_selection(1)
+				return
 		if key == KEY_X and not event.ctrl_pressed and not event.alt_pressed:
 			_cycle_brush()
 			return
@@ -1258,6 +1291,14 @@ func _toggle_selection_mode() -> void:
 ## Esc cancels a pending line/box point first, then clears the selection box and
 ## corners. Returns true when it consumed the press; the clipboard survives.
 func _handle_escape() -> bool:
+	# The Library popup is modal-ish: Esc drops the multi-selection first and
+	# closes the popup on a second press, matching the browser's two-step Esc.
+	if _library_popup_open:
+		if not _library_marked.is_empty():
+			_library_clear_marks()
+			return true
+		_close_library_popup()
+		return true
 	if _shape_has_a:
 		_cancel_shape()
 		return true
@@ -3321,11 +3362,17 @@ func _open_library_popup() -> void:
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_library_selection = 0
+	_library_marked.clear()
+	_library_anchor = ""
+	_library_popup_message = ""
 	_refresh_library_popup()
 
 func _close_library_popup() -> void:
 	_library_popup_open = false
 	_library_selection = 0
+	_library_marked.clear()
+	_library_anchor = ""
+	_library_popup_message = ""
 	if _library_popup != null:
 		_library_popup.visible = false
 
@@ -3341,7 +3388,6 @@ func _refresh_library_popup() -> void:
 	if root.strip_edges().is_empty():
 		root = ProjectSettings.globalize_path(LIBRARY_DIR)
 	var catalog: Dictionary = _core.blueprint_library_entries(root)
-	var status_label: Label = _library_popup_status
 	var title := _library_popup.get_meta("title") as Label
 	title.text = _i18n.t("base.editor.library.title")
 	var refresh := _library_popup.get_meta("refresh") as Button
@@ -3349,22 +3395,20 @@ func _refresh_library_popup() -> void:
 	var repair := _library_popup.get_meta("repair") as Button
 	repair.text = _i18n.t("base.editor.library.repair")
 	var delete := _library_popup.get_meta("delete") as Button
-	delete.text = _i18n.t("base.editor.library.delete")
-	delete.tooltip_text = _i18n.t("base.editor.library.delete_tooltip")
-	delete.accessibility_name = delete.text
-	delete.accessibility_description = _bounded_to(
-		delete.tooltip_text, PALETTE_CHIP_A11Y_BOUND)
-	delete.disabled = _library_selected_hash.is_empty()
+	if delete != null:
+		_update_library_delete_button()
 	var close := _library_popup.get_meta("close") as Button
 	close.text = _i18n.t("base.editor.library.close")
 	if not bool(catalog.get("ok", false)):
-		status_label.text = _i18n.t("base.editor.library.error", [
-			str(catalog.get("error", _i18n.t("base.editor.generic.unknown_error")))])
+		_set_library_status(_i18n.t("base.editor.library.error", [
+			str(catalog.get("error", _i18n.t("base.editor.generic.unknown_error")))]))
 		_highlight_library_row()
 		return
 	var entries: Array = catalog.get("entries", [])
 	if entries.is_empty():
-		status_label.text = _i18n.t("base.editor.library.empty")
+		_library_marked.clear()
+		_set_library_status(_i18n.t("base.editor.library.empty"))
+		_update_library_delete_button()
 		_highlight_library_row()
 		return
 	var rows: Array = []
@@ -3377,97 +3421,337 @@ func _refresh_library_popup() -> void:
 	rows.sort_custom(func(left: Dictionary, right: Dictionary) -> bool:
 		return int(left["modified"]) > int(right["modified"]))
 	var shown := mini(rows.size(), LIBRARY_POPUP_ROWS)
-	status_label.text = _i18n.t("base.editor.library.count", [rows.size(), shown])
+	_set_library_status(_i18n.t("base.editor.library.count", [rows.size(), shown]))
 	for index in shown:
 		var row: Dictionary = rows[index]
 		var entry: Dictionary = row["entry"]
-		var button := Button.new()
-		button.name = "LibraryRow%d" % index
-		button.text = _i18n.t("base.editor.library.row", [
+		var hash := str(row["hash"])
+		var base_text: String = _i18n.t("base.editor.library.row", [
 			str(entry.get("name", "")),
-			_short_hash(str(row["hash"])),
+			_short_hash(hash),
 			int(entry.get("bytes", 0)),
 		])
+		var button := Button.new()
+		button.name = "LibraryRow%d" % index
+		button.text = (LIBRARY_MARK_PREFIX + base_text
+			if _library_marked.has(hash) else base_text)
 		button.tooltip_text = button.text
 		button.accessibility_name = _i18n.t("base.editor.library.row_name", [
 			str(entry.get("name", ""))])
 		button.accessibility_description = _bounded_to(
 			button.text, PALETTE_CHIP_A11Y_BOUND)
-		button.pressed.connect(_on_library_row_pressed.bind(str(row["hash"])))
-		button.set_meta("hash", str(row["hash"]))
-		button.focus_entered.connect(_select_library_row.bind(str(row["hash"])))
-		button.mouse_entered.connect(_select_library_row.bind(str(row["hash"])))
+		button.pressed.connect(_on_library_row_pressed.bind(hash))
+		button.set_meta("hash", hash)
+		button.set_meta("base_text", base_text)
+		button.focus_entered.connect(_select_library_row.bind(hash))
+		button.mouse_entered.connect(_select_library_row.bind(hash))
 		_library_popup_list.add_child(button)
+	var visible_hashes := _library_visible_hashes()
 	if not _library_selected_hash.is_empty():
-		var visible_hashes: Array = []
-		for index in _library_popup_list.get_child_count():
-			visible_hashes.append(str(_library_popup_list.get_child(index).get_meta("hash", "")))
 		if not visible_hashes.has(_library_selected_hash):
 			_library_selected_hash = ""
+	var pruned: Array[String] = []
+	for hash in _library_marked:
+		if visible_hashes.has(hash):
+			pruned.append(hash)
+	_library_marked = pruned
+	_update_library_delete_button()
 	_highlight_library_row()
+
 
 func _select_library_row(hash: String) -> void:
 	_library_selected_hash = hash
 
 
-## Opens the confirmation for the currently selected row; the button is
-## disabled when no row is selected.
+## Visible row hashes in display order. The popup caps rows at
+## `LIBRARY_POPUP_ROWS`, so "all visible" never means the whole library.
+func _library_visible_hashes() -> Array:
+	var hashes: Array = []
+	if _library_popup_list == null:
+		return hashes
+	for index in _library_popup_list.get_child_count():
+		hashes.append(str(_library_popup_list.get_child(index).get_meta("hash", "")))
+	return hashes
+
+
+## Rows the delete button will act on: the marks when any are set, otherwise
+## the highlighted row, exactly as the single-row delete behaved before.
+func _library_delete_targets() -> Array:
+	var visible := _library_visible_hashes()
+	var targets: Array = []
+	for hash in visible:
+		if _library_marked.has(str(hash)):
+			targets.append(str(hash))
+	if not targets.is_empty():
+		return targets
+	if not _library_selected_hash.is_empty() and visible.has(_library_selected_hash):
+		targets.append(_library_selected_hash)
+		return targets
+	if visible.is_empty():
+		return targets
+	var index := clampi(_library_selection, 0, visible.size() - 1)
+	var fallback := str(visible[index])
+	if not fallback.is_empty():
+		targets.append(fallback)
+	return targets
+
+
+func _library_delete_count() -> int:
+	return _library_delete_targets().size()
+
+
+## Delete label: plain "Delete" for the single-row case (unchanged text), a
+## visible count once more than one package is marked.
+func _update_library_delete_button() -> void:
+	if _library_popup == null:
+		return
+	var delete := _library_popup.get_meta("delete") as Button
+	if delete == null:
+		return
+	var count := _library_delete_count()
+	delete.text = (_i18n.t("base.editor.library.delete") if count <= 1
+		else _i18n.t("base.editor.library.delete_count", [count]))
+	delete.tooltip_text = _i18n.t("base.editor.library.delete_tooltip")
+	delete.accessibility_name = delete.text
+	delete.accessibility_description = _bounded_to(
+		delete.tooltip_text,
+		maxi(1, PALETTE_CHIP_A11Y_BOUND - delete.accessibility_name.length()))
+	delete.disabled = count == 0
+
+
+## Repaint the marks without rebuilding the list: a `» ` prefix on each marked
+## row plus the count on the delete button.
+func _library_apply_marks() -> void:
+	if _library_popup_list != null:
+		for index in _library_popup_list.get_child_count():
+			var row := _library_popup_list.get_child(index) as Button
+			if row == null:
+				continue
+			var base := str(row.get_meta("base_text", row.text))
+			row.text = (LIBRARY_MARK_PREFIX + base
+				if _library_marked.has(str(row.get_meta("hash", ""))) else base)
+			row.tooltip_text = row.text
+	_update_library_delete_button()
+
+
+func _library_toggle_mark(hash: String) -> void:
+	if hash.is_empty():
+		return
+	if _library_marked.has(hash):
+		_library_marked.erase(hash)
+	else:
+		_library_marked.append(hash)
+	_library_anchor = hash
+	_library_selected_hash = hash
+	_library_apply_marks()
+
+
+func _library_mark_all() -> void:
+	for hash in _library_visible_hashes():
+		var text := str(hash)
+		if not text.is_empty() and not _library_marked.has(text):
+			_library_marked.append(text)
+	_library_apply_marks()
+
+
+func _library_clear_marks() -> void:
+	if _library_marked.is_empty():
+		return
+	_library_marked.clear()
+	_library_anchor = ""
+	_library_apply_marks()
+
+
+## Mark every row between the anchor and `to_hash` inclusive. The anchor is the
+## last row toggled or the start of the previous range, so repeated
+## Shift+Up/Down grows and shrinks the run from one fixed point.
+func _library_mark_range(from_hash: String, to_hash: String) -> void:
+	var visible := _library_visible_hashes()
+	var first := visible.find(from_hash)
+	var last := visible.find(to_hash)
+	if first < 0 or last < 0:
+		return
+	if first > last:
+		var swap := first
+		first = last
+		last = swap
+	for index in range(first, last + 1):
+		var hash := str(visible[index])
+		if not hash.is_empty() and not _library_marked.has(hash):
+			_library_marked.append(hash)
+
+
+## Shift+Up/Down (also used by Shift+click): move the highlight one row without
+## wrapping and extend the marked run from the anchor.
+func _library_extend_selection(step: int) -> bool:
+	var rows := _library_row_count()
+	if rows <= 0:
+		return true
+	var visible := _library_visible_hashes()
+	var anchor := _library_anchor
+	if anchor.is_empty() or not visible.has(anchor):
+		anchor = _library_selected_hash
+	if anchor.is_empty() or not visible.has(anchor):
+		anchor = str(visible[clampi(_library_selection, 0, rows - 1)])
+	_library_anchor = anchor
+	if not _library_marked.has(anchor):
+		_library_marked.append(anchor)
+	_library_selection = clampi(_library_selection + step, 0, rows - 1)
+	var target := str(visible[_library_selection])
+	_library_mark_range(anchor, target)
+	_library_selected_hash = target
+	_library_apply_marks()
+	_highlight_library_row()
+	return true
+
+
+## The row that keeps the highlight after a delete: the nearest surviving row
+## from the first removed index, looking forward before backward.
+func _library_survivor_hash(targets: Array) -> String:
+	var visible := _library_visible_hashes()
+	var first := -1
+	for index in visible.size():
+		if targets.has(str(visible[index])):
+			first = index
+			break
+	if first < 0:
+		return _library_selected_hash
+	for offset in range(1, visible.size() + 1):
+		var forward := first + offset
+		if forward < visible.size() and not targets.has(str(visible[forward])):
+			return str(visible[forward])
+		var back := first - offset
+		if back >= 0 and not targets.has(str(visible[back])):
+			return str(visible[back])
+	return ""
+
+
+## Popup status text. A delete result is held in `_library_popup_message` and
+## shown above the refreshed row count, so a manual Refresh clears it.
+func _set_library_status(base: String) -> void:
+	if _library_popup_status == null:
+		return
+	if _library_popup_message.is_empty():
+		_library_popup_status.text = base
+		return
+	_library_popup_status.text = "%s\n%s" % [_library_popup_message, base]
+	_library_popup_message = ""
+
+
+## Opens the confirmation for the marked rows (or the highlighted row). The
+## dialog names the count and focuses Cancel, so Enter never confirms a bulk
+## delete by accident.
 func _open_library_delete_confirm() -> void:
 	if _library_popup_list == null or _library_popup_list.get_child_count() == 0:
 		return
-	var selected := _library_selected_hash
-	if selected.is_empty():
-		var row: Button = _library_popup_list.get_child(
-			clampi(_library_selection, 0, _library_popup_list.get_child_count() - 1))
-		selected = str(row.get_meta("hash", ""))
-	if selected.is_empty():
+	var targets := _library_delete_targets()
+	if targets.is_empty():
 		return
-	_library_delete_pending = selected
+	_library_delete_batch.clear()
+	for hash in targets:
+		_library_delete_batch.append(str(hash))
+	_library_delete_pending = _library_delete_batch[0]
 	_library_delete_open = true
-	if _library_delete_dialog != null:
-		_library_delete_dialog.title = _i18n.t("base.editor.library.delete_title")
-		_library_delete_dialog.ok_button_text = _i18n.t("base.editor.library.delete_confirm")
-		_library_delete_dialog.cancel_button_text = _i18n.t("base.editor.library.cancel")
-		_library_delete_dialog.dialog_text = _i18n.t(
-			"base.editor.library.delete_body", [_short_hash(selected)])
-		if DisplayServer.get_name() != "headless":
-			_library_delete_dialog.popup_centered()
+	if _library_delete_dialog == null:
+		return
+	var count := _library_delete_batch.size()
+	_library_delete_dialog.title = (_i18n.t("base.editor.library.delete_title") if count <= 1
+		else _i18n.t("base.editor.library.delete_title_count", [count]))
+	_library_delete_dialog.ok_button_text = _i18n.t("base.editor.library.delete_confirm")
+	_library_delete_dialog.cancel_button_text = _i18n.t("base.editor.library.cancel")
+	_library_delete_dialog.dialog_text = (_i18n.t("base.editor.library.delete_body",
+		[_short_hash(_library_delete_pending)]) if count <= 1
+		else _i18n.t("base.editor.library.delete_body_count", [count]))
+	if DisplayServer.get_name() != "headless":
+		_library_delete_dialog.popup_centered()
+		var cancel_button := _library_delete_dialog.get_cancel_button()
+		if cancel_button != null and not cancel_button.has_focus():
+			cancel_button.grab_focus()
 
 
 func _on_library_delete_confirmed() -> void:
 	_library_delete_open = false
-	var pending := _library_delete_pending
 	_library_delete_pending = ""
-	if not pending.is_empty():
-		_delete_library_hash(pending)
+	var batch := _library_delete_batch.duplicate()
+	_library_delete_batch.clear()
+	if not batch.is_empty():
+		_delete_library_batch(batch)
 
 
 func _on_library_delete_canceled() -> void:
 	_library_delete_open = false
 	_library_delete_pending = ""
+	_library_delete_batch.clear()
 
 
 ## Delete one package, then refresh the popup. Missing packages report
 ## `removed=false`; the volume and history are never touched.
 func _delete_library_hash(hash: String) -> bool:
+	return _delete_library_batch([hash])
+
+
+## Delete in row order, stopping at the first bridge error and reporting how
+## many were removed. The popup refreshes to the survivor and the volume,
+## camera, and undo/redo history are never touched.
+func _delete_library_batch(targets: Array) -> bool:
+	if targets.is_empty():
+		return false
 	var root := _library_root
 	if root.strip_edges().is_empty():
 		root = ProjectSettings.globalize_path(LIBRARY_DIR)
-	var result: Dictionary = _core.blueprint_library_remove(root, hash)
-	if not bool(result.get("ok", false)):
-		_library_popup_status.text = _i18n.t("base.editor.library.delete_failed", [
-			_short_hash(hash), str(result.get("error", ""))])
-		return false
-	_library_selected_hash = ""
-	_library_popup_status.text = _i18n.t(
-		"base.editor.library.deleted" if bool(result.get("removed", false))
-		else "base.editor.library.delete_missing",
-		[_short_hash(hash), int(result.get("count", 0))])
+	var survivor := _library_survivor_hash(targets)
+	var removed := 0
+	var remaining := 0
+	var failed_hash := ""
+	var error := ""
+	for hash in targets:
+		var text := str(hash)
+		var result: Dictionary = _core.blueprint_library_remove(root, text)
+		for index in _library_marked.size():
+			if _library_marked[index] == text:
+				_library_marked.remove_at(index)
+				break
+		if not bool(result.get("ok", false)):
+			failed_hash = text
+			error = str(result.get("error", _i18n.t("base.editor.generic.unknown_error")))
+			break
+		if bool(result.get("removed", false)):
+			removed += 1
+		remaining = int(result.get("count", remaining))
+	var count := targets.size()
+	if not failed_hash.is_empty():
+		if count <= 1:
+			_library_popup_message = _i18n.t("base.editor.library.delete_failed", [
+				_short_hash(failed_hash), _bounded_to(error, 60)])
+		else:
+			_library_popup_message = _i18n.t("base.editor.library.delete_partial", [
+				removed, count, _short_hash(failed_hash), _bounded_to(error, 60)])
+	elif count <= 1:
+		_library_popup_message = _i18n.t(
+			"base.editor.library.deleted" if removed > 0
+			else "base.editor.library.delete_missing",
+			[_short_hash(str(targets[0])), remaining])
+	else:
+		_library_popup_message = _i18n.t("base.editor.library.deleted_bulk",
+			[removed, remaining])
+	_library_selected_hash = survivor
+	_library_anchor = ""
 	_refresh_library_popup()
-	return true
+	var visible := _library_visible_hashes()
+	if not survivor.is_empty() and visible.has(survivor):
+		_library_selection = visible.find(survivor)
+	_library_apply_marks()
+	_highlight_library_row()
+	return failed_hash.is_empty()
 
 
+## Shift+click toggles a row's mark; a plain click loads the package exactly as
+## before. The shift state comes from the real input system, so the headless
+## smoke drives `_library_toggle_mark` directly.
 func _on_library_row_pressed(hash: String) -> void:
+	if Input.is_key_pressed(KEY_SHIFT):
+		_library_toggle_mark(hash)
+		return
 	var root := _library_root
 	if root.strip_edges().is_empty():
 		root = ProjectSettings.globalize_path(LIBRARY_DIR)
@@ -7301,6 +7585,123 @@ func _run_library_delete_smoke() -> void:
 		push_error("Library delete smoke failed: %s" % status)
 		print("EDITOR_LIBRARY_DELETE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+
+func _is_library_bulk_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--library-bulk-smoke")
+
+
+## Multi-delete contract: marks drive the delete count, Cancel keeps every
+## package and the marks, confirming removes exactly the marked rows, and the
+## remaining row still deletes as a single package.
+func _run_library_bulk_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_enabled = true
+
+	var source := ProjectSettings.globalize_path("user://library_bulk_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+	for index in 4:
+		_core.editor_fill_box(0, index, 0, 4, 1, 4, 1)
+		_blueprint_name.text = "Bulk %d" % index
+		checks += 1
+		if status == "ok" and not _save_blueprint(source.path_join("bulk_%d.tsbp" % index)):
+			status = "save_%d" % index
+
+	_open_library_popup()
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 4:
+		status = "seeded_rows"
+
+	var hashes := _library_visible_hashes()
+	checks += 1
+	if status == "ok" and hashes.size() != 4:
+		status = "visible_hashes"
+	var delete_button := _library_popup.get_meta("delete") as Button
+	checks += 1
+	if status == "ok" and (delete_button == null or delete_button.text != _i18n.t("base.editor.library.delete")):
+		status = "single_text"
+
+	_library_toggle_mark(str(hashes[0]))
+	_library_toggle_mark(str(hashes[1]))
+	checks += 1
+	if status == "ok" and (_library_delete_count() != 2 or _library_marked.size() != 2):
+		status = "marked_two"
+	checks += 1
+	if status == "ok" and not delete_button.text.contains("2"):
+		status = "count_text"
+
+	var en_count := delete_button.text
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and (delete_button.text == en_count or delete_button.text.is_empty()):
+		status = "locale_de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+
+	_open_library_delete_confirm()
+	checks += 1
+	if status == "ok" and not _library_delete_open:
+		status = "confirm_open"
+	_on_library_delete_canceled()
+	checks += 1
+	if status == "ok" and (_library_delete_open or _library_popup_list.get_child_count() != 4):
+		status = "cancel_keeps"
+	checks += 1
+	if status == "ok" and _library_marked.size() != 2:
+		status = "cancel_marks"
+
+	_open_library_delete_confirm()
+	_on_library_delete_confirmed()
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 2:
+		status = "deleted_two"
+	checks += 1
+	if status == "ok" and not _library_marked.is_empty():
+		status = "marks_cleared"
+	checks += 1
+	var survivors := _library_visible_hashes()
+	if status == "ok":
+		for removed in [str(hashes[0]), str(hashes[1])]:
+			var resolved: Dictionary = _core.blueprint_library_resolve(root, removed)
+			if bool(resolved.get("ok", false)) and bool(resolved.get("exists", false)):
+				status = "removed_still_there"
+		for kept in survivors:
+			var resolved: Dictionary = _core.blueprint_library_resolve(root, str(kept))
+			if not bool(resolved.get("exists", false)):
+				status = "kept_missing"
+	checks += 1
+	if status == "ok" and (survivors.size() != 2 or delete_button.text != _i18n.t("base.editor.library.delete")):
+		status = "single_after_bulk"
+
+	_library_mark_all()
+	checks += 1
+	if status == "ok" and _library_delete_count() != 2:
+		status = "mark_all"
+	_handle_escape()
+	checks += 1
+	if status == "ok" and not _library_marked.is_empty():
+		status = "escape_clears"
+	_handle_escape()
+	checks += 1
+	if status == "ok" and _library_popup.visible:
+		status = "escape_closes"
+
+	if status == "ok":
+		print("EDITOR_LIBRARY_BULK status=ok checks=%d deleted=2 kept=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Library bulk smoke failed: %s" % status)
+		print("EDITOR_LIBRARY_BULK status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 
 ## Library-import contract: enumerate the local library, load a package through
 ## the normal `_load_blueprint` path, report missing hashes, and keep the

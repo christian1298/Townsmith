@@ -236,6 +236,7 @@ jobs:
             smoke_editor_library_save \
             smoke_editor_library_import \
             smoke_editor_library_delete \
+            smoke_editor_library_bulk \
             smoke_editor_thumb_repair \
             smoke_editor_thumbnail \
             smoke_editor_metrics \
