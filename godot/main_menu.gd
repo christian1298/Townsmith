@@ -124,6 +124,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
+const ColorMode = preload("res://color_mode.gd")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -280,6 +281,10 @@ var _settings_sensitivity: HSlider
 var _settings_sensitivity_value: Label
 var _settings_invert_label: Label
 var _settings_invert: OptionButton
+var _color_mode := MenuSettings.DEFAULT_COLOR_MODE
+var _open_color_mode := MenuSettings.DEFAULT_COLOR_MODE
+var _settings_color_mode_label: Label
+var _settings_color_mode: OptionButton
 var _settings_movement_label: Label
 var _settings_movement: OptionButton
 var _movement_scheme := InputBindings.DEFAULT_SCHEME
@@ -364,6 +369,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_camera_smoke.cfg"
 	if args.has("--keybinds-smoke"):
 		_settings_path = "user://settings_keybinds_smoke.cfg"
+	if args.has("--color-mode-smoke"):
+		_settings_path = "user://settings_color_mode_smoke.cfg"
 	if args.has("--reset-defaults-smoke"):
 		_settings_path = "user://settings_reset_smoke.cfg"
 
@@ -401,6 +408,10 @@ func _ready() -> void:
 	if args.has("--keybinds-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_keybinds_smoke")
+		return
+	if args.has("--color-mode-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_color_mode_smoke")
 		return
 	if args.has("--reset-defaults-smoke"):
 		_smoke_mode = true
@@ -1376,6 +1387,30 @@ func _build_settings_overlay() -> void:
 	_settings_invert.focus_entered.connect(_on_overlay_focus.bind(_settings_invert))
 	invert_row.add_child(_settings_invert)
 
+	var color_row := HBoxContainer.new()
+	color_row.name = "ColorModeRow"
+	color_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(color_row)
+	_settings_color_mode_label = Label.new()
+	_settings_color_mode_label.name = "ColorModeLabel"
+	_settings_color_mode_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_color_mode_label.add_theme_font_size_override("font_size", 16)
+	_settings_color_mode_label.add_theme_color_override("font_color", TEXT_COLOR)
+	color_row.add_child(_settings_color_mode_label)
+	_settings_color_mode = OptionButton.new()
+	_settings_color_mode.name = "ColorMode"
+	_settings_color_mode.focus_mode = Control.FOCUS_ALL
+	_settings_color_mode.add_theme_font_size_override("font_size", 16)
+	for mode in ColorMode.MODES:
+		_settings_color_mode.add_item(
+			_i18n.t("base.ui.menu.settings.color_mode." + str(mode))
+		)
+	_settings_color_mode.item_selected.connect(_on_color_mode_selected)
+	_settings_color_mode.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_color_mode)
+	)
+	color_row.add_child(_settings_color_mode)
+
 	var movement_row := HBoxContainer.new()
 	movement_row.name = "MovementRow"
 	movement_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1439,8 +1474,10 @@ func _build_settings_overlay() -> void:
 	_settings_sensitivity.focus_neighbor_top = _settings_ui_scale.get_path()
 	_settings_sensitivity.focus_neighbor_bottom = _settings_invert.get_path()
 	_settings_invert.focus_neighbor_top = _settings_sensitivity.get_path()
-	_settings_invert.focus_neighbor_bottom = _settings_movement.get_path()
-	_settings_movement.focus_neighbor_top = _settings_invert.get_path()
+	_settings_invert.focus_neighbor_bottom = _settings_color_mode.get_path()
+	_settings_color_mode.focus_neighbor_top = _settings_invert.get_path()
+	_settings_color_mode.focus_neighbor_bottom = _settings_movement.get_path()
+	_settings_movement.focus_neighbor_top = _settings_color_mode.get_path()
 	_settings_movement.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_top = _settings_movement.get_path()
@@ -1547,6 +1584,12 @@ func _apply_locale(locale: String) -> String:
 	if _settings_invert != null:
 		_settings_invert.set_item_text(0, _i18n.t("base.ui.menu.settings.invert_y.on"))
 		_settings_invert.set_item_text(1, _i18n.t("base.ui.menu.settings.invert_y.off"))
+	if _settings_color_mode_label != null:
+		_settings_color_mode_label.text = _i18n.t("base.ui.menu.settings.color_mode")
+	if _settings_color_mode != null:
+		for index in ColorMode.MODES.size():
+			_settings_color_mode.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.color_mode." + str(ColorMode.MODES[index])))
 	if _settings_movement_label != null:
 		_settings_movement_label.text = _i18n.t("base.ui.menu.settings.movement")
 	if _settings_movement != null:
@@ -1734,6 +1777,7 @@ func accessibility_snapshot() -> Dictionary:
 			"sensitivity": _a11y_entry(_settings_sensitivity, "slider"),
 			"sensitivity_value": _a11y_entry(_settings_sensitivity_value, "status"),
 			"invert_y": _a11y_entry(_settings_invert, "option"),
+			"color_mode": _a11y_entry(_settings_color_mode, "option"),
 			"movement": _a11y_entry(_settings_movement, "option"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
@@ -2784,6 +2828,9 @@ func _load_settings() -> void:
 	)
 	_sensitivity = float(look["sensitivity"])
 	_invert_y = bool(look["invert_y"])
+	_color_mode = MenuSettings.apply_color_mode(
+		state.get("color_mode", MenuSettings.DEFAULT_COLOR_MODE)
+	)
 	_movement_scheme = InputBindings.load_bindings()
 	MenuSettings.apply(_volume, _muted)
 
@@ -2871,6 +2918,14 @@ func _on_invert_y_selected(index: int) -> void:
 	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
 
 
+func _on_color_mode_selected(index: int) -> void:
+	if index < 0 or index >= ColorMode.MODES.size():
+		return
+	_color_mode = MenuSettings.apply_color_mode(ColorMode.MODES[index])
+	if _applying_settings:
+		return
+
+
 func _update_sensitivity_value() -> void:
 	if _settings_sensitivity_value == null:
 		return
@@ -2905,6 +2960,7 @@ func _open_settings() -> void:
 	_open_ui_scale = _ui_scale
 	_open_sensitivity = _sensitivity
 	_open_invert_y = _invert_y
+	_open_color_mode = _color_mode
 	_open_movement_scheme = _movement_scheme
 	_applying_settings = true
 	_settings_slider.value = _volume
@@ -2915,6 +2971,7 @@ func _open_settings() -> void:
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_settings_sensitivity.value = _sensitivity
 	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_settings_status.text = ""
@@ -2949,6 +3006,7 @@ func _on_settings_reset() -> void:
 	_ui_scale = float(defaults["ui_scale"])
 	_sensitivity = float(defaults["sensitivity"])
 	_invert_y = bool(defaults["invert_y"])
+	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_movement_scheme = InputBindings.reset_defaults()
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
@@ -2965,6 +3023,7 @@ func _on_settings_reset() -> void:
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_settings_sensitivity.value = _sensitivity
 	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_update_volume_value()
@@ -2975,7 +3034,7 @@ func _on_settings_reset() -> void:
 func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
-		_sensitivity, _invert_y
+		_sensitivity, _invert_y, _color_mode
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -2999,6 +3058,7 @@ func _on_settings_cancel() -> void:
 	_ui_scale = _open_ui_scale
 	_sensitivity = _open_sensitivity
 	_invert_y = _open_invert_y
+	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
 	_movement_scheme = InputBindings.set_scheme(_open_movement_scheme)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
@@ -3344,6 +3404,113 @@ func _run_reset_smoke() -> void:
 	else:
 		push_error("Settings reset smoke failed: %s" % status)
 		print("MENU_RESET status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_color_mode_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	checks += 1
+	if str(MenuSettings.defaults()["color_mode"]) != "off":
+		status = "defaults"
+	checks += 1
+	if ColorMode.sanitize("bogus") != "off" or ColorMode.sanitize(null) != "off":
+		status = "sanitize"
+	checks += 1
+	if ColorMode.sanitize(" HIGH_CONTRAST ") != "high_contrast":
+		status = "sanitize_trim"
+	checks += 1
+	if MenuSettings.save_to(path, 50, false, null, null, null, null, null, null, "high_contrast") != OK:
+		status = "save"
+	checks += 1
+	var loaded := MenuSettings.load_from(path)
+	if str(loaded["color_mode"]) != "high_contrast":
+		status = "roundtrip"
+	checks += 1
+	if MenuSettings.save_to(path, 50, false, null, null, null, null, null, null, null) != OK:
+		status = "preserve"
+	checks += 1
+	if str(MenuSettings.load_from(path)["color_mode"]) != "high_contrast":
+		status = "preserved_value"
+
+	var distinct := true
+	for mode in ColorMode.MODES:
+		if not ColorMode.distinct_roles(mode):
+			distinct = false
+	checks += 1
+	if not distinct:
+		status = "semantic_distinct"
+	checks += 1
+	if ColorMode.min_semantic_luminance_delta("high_contrast") <= ColorMode.min_semantic_luminance_delta("off"):
+		status = "contrast_delta"
+
+	var materials_distinct := true
+	for mode in ColorMode.MODES:
+		for first in ColorMode.MATERIAL_IDS:
+			for second in ColorMode.MATERIAL_IDS:
+				if first >= second:
+					continue
+				if ColorMode.editor_material_color(mode, first) == ColorMode.editor_material_color(mode, second):
+					materials_distinct = false
+	checks += 1
+	if not materials_distinct:
+		status = "material_distinct"
+	checks += 1
+	if ColorMode.editor_material_color("high_contrast", 1) == ColorMode.editor_material_color("off", 1):
+		status = "material_contrast"
+	checks += 1
+	if ColorMode.editor_material_color("tritanopia", 4) == ColorMode.editor_material_color("off", 4):
+		status = "material_tritanopia"
+
+	_color_mode = "off"
+	MenuSettings.apply_color_mode("off")
+	_open_settings()
+	checks += 1
+	if _settings_color_mode.selected != 0:
+		status = "open_ui"
+	_applying_settings = false
+	_on_color_mode_selected(1)
+	checks += 1
+	if MenuSettings.color_mode != "high_contrast" or _color_mode != "high_contrast":
+		status = "ui_select"
+	_on_settings_cancel()
+	checks += 1
+	if MenuSettings.color_mode != "off" or _color_mode != "off":
+		status = "cancel_restore"
+	_open_settings()
+	_on_settings_reset()
+	checks += 1
+	if MenuSettings.color_mode != "off" or _settings_color_mode.selected != 0:
+		status = "reset"
+	checks += 1
+	if not accessibility_snapshot()["settings"].has("color_mode"):
+		status = "a11y"
+	_on_settings_cancel()
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if not str(_settings_color_mode_label.text).contains("Farbmodus"):
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if not str(_settings_color_mode.get_item_text(1)).contains("contrast"):
+		status = "en"
+
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	MenuSettings.apply_color_mode("off")
+	if status == "ok":
+		print("MENU_COLOR_MODE status=ok checks=%d mode=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Color mode smoke failed: %s" % status)
+		print("MENU_COLOR_MODE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
