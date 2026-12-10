@@ -260,7 +260,7 @@ fn non_admin_ban_is_rejected_and_nothing_is_written() {
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let address = listener.local_addr().expect("local address");
-    let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(2)));
+    let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(1)));
 
     let mut mayor = Client::connect(address);
     assert!(matches!(
@@ -272,7 +272,7 @@ fn non_admin_ban_is_rejected_and_nothing_is_written() {
         reason: None,
     });
     match mayor.recv() {
-        ServerMessage::Reject { code, .. } => assert_eq!(code, "forbidden"),
+        ServerMessage::Reject { code, .. } => assert_eq!(code, "role.forbidden"),
         other => panic!("expected forbidden, got {other:?}"),
     }
     assert!(!dir.bans_path().exists());
@@ -296,7 +296,7 @@ fn ban_without_a_ban_file_is_rejected() {
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let address = listener.local_addr().expect("local address");
-    let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(2)));
+    let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(1)));
 
     let mut admin = Client::connect(address);
     assert!(matches!(
