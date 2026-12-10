@@ -58,6 +58,7 @@ ui_scale=1.0
 | Invert Y | On / Off | Flips vertical look only. |
 | Movement keys | WASD / Arrow keys | v1 movement scheme shared by the editor and world cameras; stored in `user://input_bindings.cfg`. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
+| Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. Read once per world load, so a change applies on the next load, not mid-session. |
 | Reset defaults | Button | Restores every setting in the preview; Save persists, Cancel still restores the opening snapshot. |
 
 The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.
@@ -90,6 +91,7 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 
 - Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles and the editor accent/ghost/selection colors. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
+- Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the next world load, and manual saves always work.
 - Still open: remapping the voxel material palette used to render the 3D volume, and a per-widget contrast audit. UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - No per-profile settings; all settings are global for the machine user.
@@ -103,6 +105,7 @@ GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
+GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
