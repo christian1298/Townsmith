@@ -2,7 +2,7 @@
 title: Playtest Kit
 project: Townsmith
 status: active
-updated: 2026-12-06
+updated: 2026-12-10
 tags:
   - townsmith
   - playtest
@@ -476,6 +476,35 @@ CAMPAIGN_PERF frames=240 avg_ms=<x.xxx> p95_ms=<x.xxx> status=ok checks=<n>
 ```
 
 It is evidence for a playtest report, not a CI gate: headless timing is not a render measurement and varies by machine.
+
+### Ranking findings (triage)
+
+`scripts/playtest_triage.py` reads one or more Q-101 captures (or a directory)
+and prints a deterministic table grouped by severity, category, and route:
+
+```bash
+./scripts/playtest_triage.py docs/playtest/q101_capture.json
+./scripts/playtest_triage.py docs/playtest/ --fail-on blocker --fail-on major
+./scripts/playtest_triage.py --self-test
+```
+
+Ranking, owner mapping, and normalization:
+
+- Severity normalizes to `blocker` / `major` / `minor` / `note`
+  (`high|critical|blocker`, `medium|major`, `low|minor`, `note|info`). This is
+  a ranking convenience, not a redefinition of the five-point guide in
+  [[100 - Manual Test Checklist]].
+- Category is derived from the issue `area` plus description keywords (first
+  rule wins), with owners `tech`, `perf`, `audio`, `ui`, `content`, or `design`.
+- Rows sort by severity, category, route, then first stage index; the JSON view
+  uses the same order and byte-identical output for unchanged input.
+- `--fail-on` exits 1 when a matching finding exists, so a capture review can
+  gate a build without a human reading the table first.
+
+`PLAYTEST_TRIAGE_SELFTEST status=ok cases=11` covers ordering, counts, owner
+mapping, Markdown/JSON agreement, determinism, malformed input, and the
+fail-on exit codes. Like the summarizer, this is a reading aid: the human
+record in §8 is still the source of truth.
 
 ### Capture smoke
 
