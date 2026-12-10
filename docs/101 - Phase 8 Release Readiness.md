@@ -93,7 +93,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | WASM mod sandbox | **Partial** | Deny-by-default manifest/module validator, no runtime (`MOD_SANDBOX status=ok checks=19 imports=0`) | Execution runtime, host ABI, an ADR for enabling scripts |
 | 2-player and 4-player co-op | **Partial** | Loopback/reconnect/interest/vote smokes; `SOAK_24H_SMOKE` four-client wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
-| Remote transport / TLS / auth | **Partial** | TLS listener and accounts merged | Ban/logout/kick remainder, production cert flow |
+| Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban (`auth_ban_command_listen`) | Expiring bans, IP bans, ban list command, production cert flow |
 
 ### Release operations
 

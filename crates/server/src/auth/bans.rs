@@ -36,11 +36,18 @@
 //! it, then renames it over the target. A crash leaves either the previous
 //! file or the complete new one, never a truncated file.
 //!
+//! # Wire commands
+//!
+//! The listener implements Admin `ban` and `unban` over protocol v1
+//! (`crate::listen`) on top of this file. A served ban is persisted before it
+//! takes effect, so a crash cannot leave a remembered ban that is absent from
+//! disk or a disk ban that was never authorized.
+//!
 //! # Not implemented here
 //!
-//! Expiring bans (`expires_at`), `created_by`, per-IP/network entries, and the
-//! Admin `ban`/`unban`/`list_bans` commands. This module is the operator-file
-//! half only; it has no sockets and no protocol shapes.
+//! Expiring bans (`expires_at`), `created_by`, per-IP/network entries, and an
+//! Admin `list_bans` command. This module is the file half only; it has no
+//! sockets and no protocol shapes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -161,6 +168,37 @@ impl BanList {
         let mut list = Self::parse(&text)?;
         list.path = Some(path.to_path_buf());
         Ok(list)
+    }
+
+    /// Load a ban file, treating a missing file as an empty list at `path`.
+    ///
+    /// This is the served-command path: an operator starts with `--bans
+    /// PATH` before any ban exists, and the first Admin `ban` creates the
+    /// file. An existing file is validated exactly like [`Self::load`], so a
+    /// corrupt or insecure file still fails closed instead of being replaced.
+    pub fn load_or_default(path: &Path) -> Result<Self, AuthError> {
+        match fs::metadata(path) {
+            Ok(metadata) => {
+                ensure_private_mode(path, &metadata, codes::BAN_FILE_INSECURE, "ban file")?;
+                let text = fs::read_to_string(path).map_err(|error| {
+                    AuthError::new(
+                        codes::ACCOUNT_FILE_UNREADABLE,
+                        format!("cannot read ban file: {error}"),
+                    )
+                })?;
+                let mut list = Self::parse(&text)?;
+                list.path = Some(path.to_path_buf());
+                Ok(list)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self {
+                path: Some(path.to_path_buf()),
+                entries: BTreeMap::new(),
+            }),
+            Err(error) => Err(AuthError::new(
+                codes::ACCOUNT_FILE_UNREADABLE,
+                format!("cannot stat ban file: {error}"),
+            )),
+        }
     }
 
     /// Insert one ban, rejecting duplicates and invalid reasons.
@@ -476,6 +514,36 @@ mod tests {
         list.insert(entry("local:aaaa1111", &"r".repeat(MAX_REASON_CHARS), 1))
             .expect("the limit itself is accepted");
         assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn load_or_default_tolerates_a_missing_file_but_not_a_bad_one() {
+        let dir = temp_dir("missing-default");
+        let path = dir.join("bans.json");
+        let list = BanList::load_or_default(&path).expect("missing file is an empty list");
+        assert!(list.is_empty());
+        assert_eq!(list.path(), Some(path.as_path()));
+        assert!(!path.exists(), "loading never creates the file");
+
+        let mut list = list;
+        list.insert(entry("local:aaaa1111", "first ban", 1))
+            .expect("insert");
+        list.save(&path).expect("save");
+        assert_eq!(
+            BanList::load_or_default(&path)
+                .expect("existing file")
+                .len(),
+            1
+        );
+
+        fs::write(&path, b"not json").expect("corrupt file");
+        assert_eq!(
+            BanList::load_or_default(&path)
+                .expect_err("corrupt file fails closed")
+                .code(),
+            codes::ACCOUNT_FILE_INVALID
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

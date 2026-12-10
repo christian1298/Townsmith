@@ -44,6 +44,7 @@ Optional, only when deliberately enabled:
 
 ```text
 --accounts /srv/townsmith/accounts.json     # account/token auth
+--bans /srv/townsmith/bans.json             # persistent account bans (requires --accounts)
 --tls-cert /srv/townsmith/cert.pem --tls-key /srv/townsmith/key.pem
 --content-registry /srv/townsmith/content/manifest.json
 --retain-locks                              # keep advisory locks across disconnect
@@ -92,6 +93,30 @@ SOAK_24H_SMOKE status=ok clients=4 server=ok report=<path>
 
 The report (`soak_report.json` / `.md`) contains duration, rounds, client results, peak RSS, final checksum, and restart events. A real 24-hour run is still **external evidence**; the smoke only proves the harness.
 
+## 5b. Moderation commands
+
+With `--accounts` and `--bans PATH` installed, an **Admin** session can moderate
+over the protocol; nothing is accepted from a client-supplied role.
+
+| Command | Fields | Effect |
+|---|---|---|
+| `logout` | — | Ends the caller's session and revokes every generation of its token; `resume` then fails with `resume.revoked`. |
+| `kick` | `player_id`, optional `reason` | Disconnects that player, revokes their token family, and answers `kick_report`. |
+| `ban` | `account_id` (`local:<id>`), optional `reason` (1–200 chars) | Writes the ban to the ban file **first**, then installs it. The live session is evicted on its next command and a fresh join is refused with `auth.banned`. Answers `ban_report`. |
+| `unban` | `account_id` | Removes the entry, persists, and lets the account join again. A revoked token stays revoked until a fresh login. |
+
+Rules and limits:
+
+- All four require a completed `auth_join`; `kick`/`ban`/`unban` additionally require the `admin` role.
+- `ban` without `--bans`, or on a server without `--accounts`, is rejected with `ban.file_required`.
+- The ban file is process configuration, not save data: it is never part of the
+  world checksum and never travels in a save. It is written through `.tmp` +
+  atomic rename at mode `0600`; a corrupt or group-readable file fails closed at
+  startup.
+- Expiring bans, `created_by`, IP/network bans, and a `list_bans` command are
+  not implemented. Removing a line from the file by hand works only after a
+  restart; prefer `unban`.
+
 ## 6. Incident procedure
 
 1. Stop accepting new clients; keep the process for logs if it is safe.
@@ -102,7 +127,9 @@ The report (`soak_report.json` / `.md`) contains duration, rounds, client result
 
 ## 7. Known gaps
 
-- Auth bans/logout/kick are not complete; treat the current auth path as co-op-friendly, not hostile-internet hardened.
+- Logout, kick, and persisted account bans are implemented, but there are no
+  expiring bans, IP bans, or a raw ban list command; treat the auth path as
+  co-op-friendly rather than hostile-internet hardened.
 - The 24-hour four-player run has not been recorded on release hardware.
 - No external crash reporter; logs and the support bundle are the current evidence path.
 - Steam/transport packaging is covered by [[101 - Phase 8 Release Readiness]].

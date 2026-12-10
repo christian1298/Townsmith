@@ -561,6 +561,12 @@ impl SharedServer {
             Ok(command @ ClientCommand::Kick { .. }) => {
                 return self.handle_kick(connection_id, &command);
             }
+            // D-041 ban/unban are listener state too: they persist a sidecar
+            // file and revoke tokens, so they never reach the world evaluator
+            // or the journal.
+            Ok(command @ (ClientCommand::Ban { .. } | ClientCommand::Unban { .. })) => {
+                return self.handle_ban(connection_id, &command);
+            }
             Ok(command) => {
                 let mut world = self.lock_world()?;
                 // D-041: tokens expire against the real clock; tests inject a
@@ -829,6 +835,118 @@ impl SharedServer {
                 player_id: player_id.get(),
                 disconnected: kicked.len() as u32,
                 reason,
+            }],
+            closed: false,
+            advanced: false,
+            authenticated: false,
+        })
+    }
+
+    /// Ban or unban one account (D-041).
+    ///
+    /// Admin-only listener state: the ban file is persisted first, then the
+    /// installed list is replaced so only a durable ban takes effect. The ban
+    /// is account-keyed, never display-name keyed. A live session is evicted
+    /// on its next command when the executor rejects the banned account.
+    fn handle_ban(&self, connection_id: u64, command: &ClientCommand) -> io::Result<Step> {
+        let (raw_account, reason, banning) = match command {
+            ClientCommand::Ban { account_id, reason } => (account_id.clone(), reason.clone(), true),
+            ClientCommand::Unban { account_id } => (account_id.clone(), None, false),
+            _ => unreachable!("caller only routes ban/unban"),
+        };
+        let account_id = match crate::auth::accounts::AccountId::parse(&raw_account) {
+            Ok(account_id) => account_id,
+            Err(error) => return Ok(reject_step(error.code(), error.message())),
+        };
+
+        let mut world = self.lock_world()?;
+        if !world.session_hello(connection_id) {
+            return Ok(reject_step(
+                crate::auth::codes::AUTH_REQUIRED,
+                "ban requires an authenticated session",
+            ));
+        }
+        if world.session_role(connection_id) != ClientRole::Admin {
+            return Ok(reject_step(
+                crate::world::codes::FORBIDDEN,
+                "ban requires the admin role",
+            ));
+        }
+        let Some(auth) = world.auth_mut() else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "ban requires an operator ban file (--bans PATH)",
+            ));
+        };
+        let Some(path) = auth
+            .bans()
+            .and_then(|list| list.path().map(std::path::Path::to_path_buf))
+        else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "ban requires an operator ban file (--bans PATH)",
+            ));
+        };
+
+        let mut list = auth.bans().cloned().unwrap_or_default();
+        let changed = if banning {
+            let reason_text = reason
+                .unwrap_or_else(|| "banned by an operator".to_string())
+                .trim()
+                .to_string();
+            if reason_text.is_empty()
+                || reason_text.chars().count() > crate::auth::bans::MAX_REASON_CHARS
+            {
+                return Ok(reject_step(
+                    crate::auth::codes::BAN_REASON_INVALID,
+                    "ban reason must be 1-200 characters",
+                ));
+            }
+            if list.contains(&account_id) {
+                false
+            } else {
+                let entry = crate::auth::bans::BanEntry {
+                    account_id: account_id.clone(),
+                    reason: reason_text,
+                    created_at: clock_secs(),
+                };
+                if let Err(error) = list.insert(entry) {
+                    return Ok(reject_step(error.code(), error.message()));
+                }
+                true
+            }
+        } else {
+            list.remove(&account_id)
+        };
+
+        if changed {
+            if let Err(error) = list.save(&path) {
+                return Ok(reject_step(error.code(), error.message()));
+            }
+            let banned = list.len() as u32;
+            auth.set_bans(list);
+            drop(world);
+            return Ok(Step {
+                responses: vec![ServerMessage::BanReport {
+                    account_id: raw_account,
+                    banned: banning,
+                    changed: true,
+                    bans: banned,
+                }],
+                closed: false,
+                advanced: false,
+                authenticated: false,
+            });
+        }
+
+        let banned = auth.bans().map_or(0, |installed| installed.len()) as u32;
+        drop(world);
+        Ok(Step {
+            responses: vec![ServerMessage::BanReport {
+                account_id: raw_account,
+                banned: banning,
+                changed: false,
+                bans: banned,
             }],
             closed: false,
             advanced: false,
