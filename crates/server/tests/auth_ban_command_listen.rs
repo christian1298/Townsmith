@@ -168,7 +168,7 @@ fn admin_ban_persists_evicts_and_unban_restores_join() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(&dir.bans_path())
+            fs::metadata(dir.bans_path())
                 .expect("metadata")
                 .permissions()
                 .mode()
