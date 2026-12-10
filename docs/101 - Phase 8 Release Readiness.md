@@ -90,7 +90,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
 | Example mod on a clean install | **Ready** | `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`; `examples/mod/` | A released build + store install path |
-| WASM mod sandbox | **Missing** | — | Sandbox runtime |
+| WASM mod sandbox | **Partial** | Deny-by-default manifest/module validator, no runtime (`MOD_SANDBOX status=ok checks=19 imports=0`) | Execution runtime, host ABI, an ADR for enabling scripts |
 | 2-player and 4-player co-op | **Partial** | Loopback/reconnect/interest/vote smokes; `SOAK_24H_SMOKE` four-client wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
 | Remote transport / TLS / auth | **Partial** | TLS listener and accounts merged | Ban/logout/kick remainder, production cert flow |
@@ -122,7 +122,7 @@ The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
 1. Record the human playtest (docs/100) and close M0 acceptance.
 2. Finish accessibility: key rebinding, colorblind/contrast, and a full screen-reader pass.
 3. Add a migration fixture produced by a released build; the committed save goldens already pin current formats.
-4. Build the WASM mod sandbox; the data-only example pack now validates on a clean root.
+4. Build the WASM execution runtime/ABI behind its ADR; the validator and a data-only example pack already exist.
 5. Run the minimum-spec render gate and the 24-hour four-player soak.
 6. Build export presets and store packaging, then Steam integration and marketing.
 
