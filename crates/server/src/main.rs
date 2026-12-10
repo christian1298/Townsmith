@@ -1549,7 +1549,9 @@ fn run_listen_mode(port: &str, args: &[String]) {
     }
     let bans = match key_value_arg(args, "--bans") {
         Ok(None) => None,
-        Ok(Some(path)) => match BanList::load(Path::new(&path)) {
+        // A missing file is an empty list at that path: the first served
+        // Admin `ban` creates it. An existing file is still validated strictly.
+        Ok(Some(path)) => match BanList::load_or_default(Path::new(&path)) {
             Ok(list) => Some(list),
             Err(error) => {
                 eprintln!(

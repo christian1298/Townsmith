@@ -744,6 +744,24 @@ pub enum ClientCommand {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// Ban one account (Admin only, D-041). Persisted before it takes effect.
+    ///
+    /// `account_id` is the namespaced identity from the account store
+    /// (`local:<id>`). A live session for that account is evicted immediately,
+    /// every token family is revoked, and the ban survives a restart when the
+    /// server was started with `--bans`.
+    Ban {
+        /// Namespaced account identity.
+        account_id: String,
+        /// Optional operator reason, 1–[`MAX_BAN_REASON_CHARS`] characters.
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Remove one account from the ban list (Admin only, D-041).
+    Unban {
+        /// Namespaced account identity.
+        account_id: String,
+    },
     Disconnect,
 }
 
@@ -786,6 +804,8 @@ impl ClientCommand {
             ClientCommand::ServerStatus => "server_status",
             ClientCommand::Logout => "logout",
             ClientCommand::Kick { .. } => "kick",
+            ClientCommand::Ban { .. } => "ban",
+            ClientCommand::Unban { .. } => "unban",
             ClientCommand::Disconnect => "disconnect",
         }
     }
@@ -1500,6 +1520,21 @@ pub enum ServerMessage {
         /// Reason echoed from the command.
         reason: String,
     },
+    /// Result of an Admin `ban`/`unban` (D-041).
+    ///
+    /// `banned` is the resulting state for the account, `changed` whether the
+    /// list actually moved, and `bans` the size of the persisted list. Nothing
+    /// here is journaled or part of the world checksum.
+    BanReport {
+        /// Namespaced account identity.
+        account_id: String,
+        /// Whether the account is banned after the command.
+        banned: bool,
+        /// Whether this command changed the persisted list.
+        changed: bool,
+        /// Bans currently installed.
+        bans: u32,
+    },
     Goodbye,
 }
 
@@ -1655,6 +1690,8 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "server_status",
         "logout",
         "kick",
+        "ban",
+        "unban",
         "disconnect",
     ];
     if !KNOWN_TAGS.contains(&tag) {
@@ -2140,6 +2177,10 @@ impl Session {
             ClientCommand::SetInterest { .. } => reject(
                 codes::INTEREST_UNAVAILABLE,
                 "interest filtering requires the authoritative executor, not the transport-only session",
+            ),
+            ClientCommand::Ban { .. } | ClientCommand::Unban { .. } => reject(
+                crate::world::codes::FORBIDDEN,
+                "ban requires the shared listener and an authenticated admin",
             ),
             ClientCommand::PlaceBlueprint { .. } => reject(
                 codes::PLACEMENT_UNAVAILABLE,

@@ -517,6 +517,10 @@ pub mod codes {
     pub const ACCOUNT_FILE_INSECURE: &str = "account.file_insecure";
     /// The ban file grants group/other access; it must be `0600`.
     pub const BAN_FILE_INSECURE: &str = "ban.file_insecure";
+    /// A served `ban`/`unban` needs an operator ban file (`--bans PATH`).
+    pub const BAN_FILE_REQUIRED: &str = "ban.file_required";
+    /// A `ban` reason is empty or longer than the documented limit.
+    pub const BAN_REASON_INVALID: &str = "ban.reason_invalid";
     /// The account file is not valid JSON or has the wrong shape.
     pub const ACCOUNT_FILE_INVALID: &str = "account.file_invalid";
     /// The account file uses a format version this server does not read.
@@ -652,6 +656,7 @@ mod tests {
             codes::ACCOUNT_FILE_UNREADABLE,
             codes::ACCOUNT_FILE_INSECURE,
             codes::BAN_FILE_INSECURE,
+            codes::BAN_FILE_REQUIRED,
             codes::ACCOUNT_FILE_INVALID,
             codes::ACCOUNT_FILE_VERSION,
             codes::ACCOUNT_DUPLICATE,
