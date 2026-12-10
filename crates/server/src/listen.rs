@@ -1877,10 +1877,24 @@ impl From<PersistError> for io::Error {
 }
 
 fn persist(world: &ServerWorld, path: &Path, reason: &str) -> Result<SaveReport, PersistError> {
-    let report = world.save_to(path).map_err(|error| PersistError {
-        code: error.code(),
-        message: error.to_string(),
-    })?;
+    let (report, rotation) = match world.save_rotate() {
+        None => (
+            world.save_to(path).map_err(|error| PersistError {
+                code: error.code(),
+                message: error.to_string(),
+            })?,
+            None,
+        ),
+        Some(keep) => {
+            let rotated = world
+                .save_to_rotating(path, keep)
+                .map_err(|error| PersistError {
+                    code: error.code(),
+                    message: error.to_string(),
+                })?;
+            (rotated.save, Some(rotated.rotation))
+        }
+    };
     println!(
         "SERVER_SAVE status=ok action=save reason={reason} path={} bytes={} tick={} checksum={} backup_rotated={}",
         path.display(),
@@ -1889,6 +1903,18 @@ fn persist(world: &ServerWorld, path: &Path, reason: &str) -> Result<SaveReport,
         world.checksum(),
         report.backup_rotated
     );
+    if let Some(rotation) = rotation {
+        match rotation.error {
+            Some(error) => println!(
+                "SERVER_SAVE_ROTATE status=error keep={} files={} error={error}",
+                rotation.keep, rotation.files
+            ),
+            None => println!(
+                "SERVER_SAVE_ROTATE status=ok keep={} files={}",
+                rotation.keep, rotation.files
+            ),
+        }
+    }
     Ok(report)
 }
 

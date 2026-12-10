@@ -10,6 +10,12 @@
 //! to `<path>.bak` first. A load that finds a corrupt primary falls back to the
 //! backup and reports `recovered_from_backup`.
 //!
+//! [`ServerWorld::save_to_rotating`] keeps a longer rolling chain:
+//! `<path>.bak`, `<path>.bak.1` … `<path>.bak.N-1`, newest first. Rotation runs
+//! after the new primary is durable and shifts the existing chain down before
+//! the previous primary replaces `<path>.bak`; files outside the window are
+//! deleted. Load never reads a numbered backup: the chain is recovery-only.
+//!
 //! The D-040 command journal is not part of a save: it is a separate,
 //! operator-owned file (`docs/82 - Journal and Rollback.md`) and this module
 //! neither writes nor reads it. There is no compression, remote storage,
@@ -150,6 +156,12 @@ pub const SAVE_BACKUP_SUFFIX: &str = ".bak";
 
 /// Suffix appended to the save path for the in-flight temp file.
 pub const SAVE_TEMP_SUFFIX: &str = ".tmp";
+
+/// Largest accepted rolling-backup window (`--save-rotate`).
+///
+/// One backup generation is one full save document, so the window is capped to
+/// bound disk use: ten 256 MiB saves are 2.5 GiB beside the primary.
+pub const MAX_SAVE_BACKUPS: usize = 10;
 
 /// Maximum accepted size of one save document, in bytes.
 ///
@@ -464,6 +476,29 @@ pub struct SaveReport {
     pub recovered_from_backup: bool,
 }
 
+/// Outcome of the rolling-backup step of one save.
+///
+/// A rotation failure is reported here and never fails the save: the new
+/// primary is already durable when rotation starts.
+#[derive(Debug)]
+pub struct SaveRotation {
+    /// Configured backup window. `1` is [`ServerWorld::save_to`] behaviour.
+    pub keep: usize,
+    /// Number of backup files present beside the primary after the save.
+    pub files: usize,
+    /// First rotation error, if the chain could not be shifted completely.
+    pub error: Option<io::Error>,
+}
+
+/// Result of [`ServerWorld::save_to_rotating`].
+#[derive(Debug)]
+pub struct RotatingSaveReport {
+    /// Primary save result.
+    pub save: SaveReport,
+    /// Rolling-backup result.
+    pub rotation: SaveRotation,
+}
+
 /// A world restored from disk.
 #[derive(Debug, Clone)]
 pub struct LoadedWorld {
@@ -732,11 +767,46 @@ impl ServerWorld {
         self.save_to_with_limit(path, MAX_SAVE_WRITE_BYTES)
     }
 
+    /// Atomically save to `path` and keep `keep` rolling backups.
+    ///
+    /// `keep` is the total number of backup files, newest first:
+    /// `world.json.bak`, `world.json.bak.1` … `world.json.bak.(keep-1)`.
+    /// `keep == 1` is exactly [`Self::save_to`]. `keep == 0` keeps no backup
+    /// but still writes through `.tmp` and rename.
+    ///
+    /// With `keep >= 2` the new primary is made durable first, then the chain
+    /// is shifted down and the oldest file outside the window is deleted, and
+    /// only then does the previous primary replace `.bak`. A rotation failure
+    /// is returned in [`SaveRotation::error`] and never fails the save.
+    pub fn save_to_rotating(
+        &self,
+        path: impl AsRef<Path>,
+        keep: usize,
+    ) -> Result<RotatingSaveReport, SaveError> {
+        if keep > MAX_SAVE_BACKUPS {
+            return Err(SaveError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("backup window {keep} exceeds {MAX_SAVE_BACKUPS}"),
+            )));
+        }
+        self.save_with_rotation(path, MAX_SAVE_WRITE_BYTES, keep)
+    }
+
     fn save_to_with_limit(
         &self,
         path: impl AsRef<Path>,
         limit: u64,
     ) -> Result<SaveReport, SaveError> {
+        self.save_with_rotation(path, limit, 1)
+            .map(|report| report.save)
+    }
+
+    fn save_with_rotation(
+        &self,
+        path: impl AsRef<Path>,
+        limit: u64,
+        keep: usize,
+    ) -> Result<RotatingSaveReport, SaveError> {
         let path = path.as_ref();
         let json = self.to_save_json_pretty()?;
         let bytes = json.as_bytes();
@@ -747,36 +817,72 @@ impl ServerWorld {
             });
         }
 
+        // Read and validate the previous primary before touching the save
+        // path. One open handle is both the regular-file check and the read: a
+        // replace between `is_file()` and `fs::read` cannot swap the bytes that
+        // are validated and rotated. A missing or non-regular path has no
+        // previous save to rotate.
+        let previous = previous_primary(path, bytes)?;
+
+        // `keep == 1` is the historical single-backup path: copy the previous
+        // primary to `.bak` first, then rename the new document into place.
+        if keep == 1 {
+            let mut backup_rotated = false;
+            if let Some(existing) = &previous {
+                write_atomic(&backup_path(path), existing)?;
+                backup_rotated = true;
+            }
+            write_atomic(path, bytes)?;
+            return Ok(RotatingSaveReport {
+                save: SaveReport {
+                    bytes: bytes.len() as u64,
+                    backup_rotated,
+                    recovered_from_backup: false,
+                },
+                rotation: SaveRotation {
+                    keep,
+                    files: backup_chain(path).len(),
+                    error: None,
+                },
+            });
+        }
+
+        // `keep == 0` and `keep >= 2` write the new primary first, so a crash
+        // during rotation can never lose the new save.
+        write_atomic(path, bytes)?;
+        let mut rotation = SaveRotation {
+            keep,
+            files: 0,
+            error: None,
+        };
         let mut backup_rotated = false;
-        // One open handle is both the regular-file check and the read: a
-        // replace between `is_file()` and `fs::read` cannot swap the bytes
-        // that are validated and rotated. A missing or non-regular path has
-        // no previous save to rotate.
-        match fs::OpenOptions::new().read(true).open(path) {
-            Ok(existing_file) => {
-                if existing_file.metadata()?.is_file() {
-                    let mut existing = Vec::new();
-                    existing_file
-                        .take(MAX_SAVE_BYTES.saturating_add(1))
-                        .read_to_end(&mut existing)?;
-                    if existing.len() as u64 <= MAX_SAVE_BYTES
-                        && existing != bytes
-                        && is_valid_save(&existing)
-                    {
-                        write_atomic(&backup_path(path), &existing)?;
-                        backup_rotated = true;
+        if keep == 0 {
+            if let Err(error) = rotate_backups(path, 0) {
+                rotation.error = Some(error);
+            }
+        } else if let Some(existing) = &previous {
+            if let Err(error) = rotate_backups(path, keep) {
+                rotation.error = Some(error);
+            }
+            // Keep the most recent previous generation in `.bak` even when
+            // the shift failed, so recovery is never worse than today.
+            match write_atomic(&backup_path(path), existing) {
+                Ok(()) => backup_rotated = true,
+                Err(error) => {
+                    if rotation.error.is_none() {
+                        rotation.error = Some(io::Error::other(error.to_string()));
                     }
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(SaveError::Io(error)),
         }
-
-        write_atomic(path, bytes)?;
-        Ok(SaveReport {
-            bytes: bytes.len() as u64,
-            backup_rotated,
-            recovered_from_backup: false,
+        rotation.files = backup_chain(path).len();
+        Ok(RotatingSaveReport {
+            save: SaveReport {
+                bytes: bytes.len() as u64,
+                backup_rotated,
+                recovered_from_backup: false,
+            },
+            rotation,
         })
     }
 
@@ -862,6 +968,169 @@ fn appended(path: &Path, suffix: &str) -> PathBuf {
     let mut name = file_name.to_owned();
     name.push(suffix);
     path.with_file_name(name)
+}
+
+/// Path of one numbered rolling backup, `<path>.bak.<index>`.
+#[must_use]
+pub fn numbered_backup_path(path: &Path, index: usize) -> PathBuf {
+    appended(path, &format!("{SAVE_BACKUP_SUFFIX}.{index}"))
+}
+
+/// Every rolling backup beside `path`, newest first.
+///
+/// The chain is `<path>.bak`, `<path>.bak.1` … in descending save age. Missing
+/// or unreadable directories yield an empty chain.
+#[must_use]
+pub fn backup_chain(path: &Path) -> Vec<PathBuf> {
+    let mut numbered = numbered_backups(path);
+    numbered.sort_by_key(|backup| backup.index);
+    let mut chain: Vec<PathBuf> = numbered.into_iter().map(|backup| backup.path).collect();
+    let backup = backup_path(path);
+    if backup.is_file() {
+        chain.insert(0, backup);
+    }
+    chain
+}
+
+/// Shift `<path>.bak` → `<path>.bak.1` → … down one slot and delete the file
+/// outside the `keep` window.
+///
+/// `keep` is the total number of backups, including `<path>.bak`. `keep == 1`
+/// moves nothing (today's single backup); `keep == 0` deletes every backup.
+/// The caller writes the newest generation to `<path>.bak` afterwards. This
+/// touches only backup files, never the primary or `.tmp`. Returns the number
+/// of files moved or deleted.
+pub fn rotate_backups(path: &Path, keep: usize) -> io::Result<usize> {
+    if keep > MAX_SAVE_BACKUPS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("backup window {keep} exceeds {MAX_SAVE_BACKUPS}"),
+        ));
+    }
+
+    let backup = backup_path(path);
+    let numbered = numbered_backups(path);
+    let mut touched = 0;
+
+    if keep == 0 {
+        if backup.is_file() {
+            fs::remove_file(&backup)?;
+            touched += 1;
+        }
+        for entry in numbered {
+            fs::remove_file(&entry.path)?;
+            touched += 1;
+        }
+        return Ok(touched);
+    }
+
+    // Drop files outside the window first, so the widest slot is free.
+    for entry in &numbered {
+        if entry.index == 0 || entry.index >= keep {
+            fs::remove_file(&entry.path)?;
+            touched += 1;
+        }
+    }
+
+    // Shift from the oldest in-window slot down: `.bak.(keep-2)` replaces
+    // `.bak.(keep-1)`, which drops the oldest generation.
+    for target in (2..keep).rev() {
+        let source = numbered_backup_path(path, target - 1);
+        if source.is_file() {
+            replace_rename(&source, &numbered_backup_path(path, target))?;
+            touched += 1;
+        }
+    }
+    if backup.is_file() {
+        replace_rename(&backup, &numbered_backup_path(path, 1))?;
+        touched += 1;
+    }
+    Ok(touched)
+}
+
+struct NumberedBackup {
+    index: usize,
+    path: PathBuf,
+}
+
+fn numbered_backups(path: &Path) -> Vec<NumberedBackup> {
+    let Some(file_name) = path.file_name() else {
+        return Vec::new();
+    };
+    let mut prefix = file_name.to_owned();
+    prefix.push(SAVE_BACKUP_SUFFIX);
+    prefix.push(".");
+    let prefix = prefix.to_string_lossy().into_owned();
+    let Ok(entries) = fs::read_dir(sibling_directory(path)) else {
+        return Vec::new();
+    };
+    let mut backups = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix(prefix.as_str()) else {
+            continue;
+        };
+        if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(index) = rest.parse::<usize>() else {
+            continue;
+        };
+        backups.push(NumberedBackup {
+            index,
+            path: entry.path(),
+        });
+    }
+    backups
+}
+
+fn sibling_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Rename over an existing file. Unix replaces the destination atomically;
+/// Windows needs the destination removed first.
+fn replace_rename(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists
+                || error.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            fs::remove_file(to)?;
+            fs::rename(from, to)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Read and validate the previous primary. A missing, non-regular, oversized,
+/// corrupt, or byte-identical file has no previous generation to keep.
+fn previous_primary(path: &Path, bytes: &[u8]) -> Result<Option<Vec<u8>>, SaveError> {
+    match fs::OpenOptions::new().read(true).open(path) {
+        Ok(existing_file) => {
+            if !existing_file.metadata()?.is_file() {
+                return Ok(None);
+            }
+            let mut existing = Vec::new();
+            existing_file
+                .take(MAX_SAVE_BYTES.saturating_add(1))
+                .read_to_end(&mut existing)?;
+            if existing.len() as u64 <= MAX_SAVE_BYTES
+                && existing != bytes
+                && is_valid_save(&existing)
+            {
+                Ok(Some(existing))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(SaveError::Io(error)),
+    }
 }
 
 fn is_valid_save(bytes: &[u8]) -> bool {
@@ -1241,6 +1510,146 @@ mod tests {
 
         let backup = ServerWorld::load_from(backup_path(&path)).expect("backup load");
         assert_eq!(backup.world.tick, 0);
+    }
+
+    /// Save one generation and return the exact bytes written to the primary.
+    fn save_generation(world: &mut ServerWorld, path: &Path, keep: usize) -> Vec<u8> {
+        let expected = world.to_save_json_pretty().expect("serialize").into_bytes();
+        let report = world.save_to_rotating(path, keep).expect("rotating save");
+        assert!(
+            report.rotation.error.is_none(),
+            "rotation: {:?}",
+            report.rotation.error
+        );
+        expected
+    }
+
+    #[test]
+    fn rotate_zero_keeps_no_backup() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        save_generation(&mut world, &path, 1);
+        world.advance_day(DAY_SECONDS);
+        save_generation(&mut world, &path, 1);
+        assert!(backup_path(&path).is_file());
+
+        world.advance_day(DAY_SECONDS);
+        let expected = save_generation(&mut world, &path, 0);
+        assert_eq!(fs::read(&path).expect("primary"), expected);
+        assert!(!backup_path(&path).exists());
+        assert_eq!(rotate_backups(&path, 0).expect("repeat"), 0);
+        assert!(backup_chain(&path).is_empty());
+        assert_eq!(ServerWorld::load_from(&path).expect("load").world.tick, 2);
+    }
+
+    #[test]
+    fn rotate_one_matches_the_default_single_backup() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        let first = save_generation(&mut world, &path, 1);
+        world.advance_day(DAY_SECONDS);
+        let second = save_generation(&mut world, &path, 1);
+
+        assert_eq!(fs::read(&path).expect("primary"), second);
+        assert_eq!(fs::read(backup_path(&path)).expect("backup"), first);
+        assert!(!numbered_backup_path(&path, 1).exists());
+        assert!(!temp_path(&path).exists());
+        assert_eq!(backup_chain(&path).len(), 1);
+    }
+
+    #[test]
+    fn rotate_three_shifts_and_drops_the_oldest() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        let mut generations = Vec::new();
+        for day in 0..5 {
+            if day > 0 {
+                world.advance_day(DAY_SECONDS);
+            }
+            generations.push(save_generation(&mut world, &path, 3));
+        }
+
+        assert_eq!(fs::read(&path).expect("primary"), generations[4]);
+        assert_eq!(fs::read(backup_path(&path)).expect(".bak"), generations[3]);
+        assert_eq!(
+            fs::read(numbered_backup_path(&path, 1)).expect(".bak.1"),
+            generations[2]
+        );
+        assert_eq!(
+            fs::read(numbered_backup_path(&path, 2)).expect(".bak.2"),
+            generations[1]
+        );
+        assert!(!numbered_backup_path(&path, 3).exists());
+        assert_eq!(backup_chain(&path).len(), 3);
+    }
+
+    #[test]
+    fn four_saves_with_two_backups_pin_each_generation() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        let mut generations = Vec::new();
+        for day in 0..4 {
+            if day > 0 {
+                world.advance_day(DAY_SECONDS);
+            }
+            generations.push(save_generation(&mut world, &path, 2));
+        }
+
+        assert_eq!(fs::read(&path).expect("primary"), generations[3]);
+        assert_eq!(fs::read(backup_path(&path)).expect(".bak"), generations[2]);
+        assert_eq!(
+            fs::read(numbered_backup_path(&path, 1)).expect(".bak.1"),
+            generations[1]
+        );
+        assert!(!numbered_backup_path(&path, 2).exists());
+        assert_eq!(backup_chain(&path).len(), 2);
+        assert_eq!(ServerWorld::load_from(&path).expect("load").world.tick, 3);
+        assert_eq!(
+            ServerWorld::load_from(backup_path(&path))
+                .expect("load .bak")
+                .world
+                .tick,
+            2
+        );
+    }
+
+    #[test]
+    fn rotating_a_missing_backup_is_a_noop() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        assert_eq!(rotate_backups(&path, 3).expect("rotate"), 0);
+        assert!(!backup_path(&path).exists());
+        assert!(backup_chain(&path).is_empty());
+    }
+
+    #[test]
+    fn rotation_error_does_not_delete_the_new_save() {
+        let dir = TempDir::new();
+        let path = dir.join("world.json");
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        save_generation(&mut world, &path, 1);
+        world.advance_day(DAY_SECONDS);
+        save_generation(&mut world, &path, 1);
+
+        // A directory in an out-of-window slot cannot be removed, so the
+        // rotation fails without touching the primary.
+        fs::create_dir(numbered_backup_path(&path, 2)).expect("blocking directory");
+
+        world.advance_day(DAY_SECONDS);
+        let expected = world.to_save_json_pretty().expect("serialize").into_bytes();
+        let report = world
+            .save_to_rotating(&path, 2)
+            .expect("save still succeeds");
+        assert!(
+            report.rotation.error.is_some(),
+            "rotation reports the error"
+        );
+        assert_eq!(fs::read(&path).expect("primary"), expected);
+        assert_eq!(ServerWorld::load_from(&path).expect("load").world.tick, 2);
     }
 
     #[test]
