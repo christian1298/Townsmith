@@ -192,12 +192,9 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 
 - **Memory probe.** `scripts/memory_probe.sh --smoke` measures the city scenario in an isolated child (`MEMORY_PROBE scenario=smoke peak_mb=5.8 delta_mb=2.7 status=ok`); save/streaming and VRAM remain follow-ups.
 
-### Wave 72 recovery and layout (2026-12-10)
+### Wave 72 save recovery, layout, and movement keys (2026-12-10)
 
-- **Corrupt-save recovery.** The menu offers an explicit Restore backup action when a corrupt save has a readable `.bak`; it copies the corrupt primary aside, restores atomically, and enables Resume (`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`).
-- **150% layout.** Settings scrolls on small logical screens; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5` covers EN/DE at a 1280×720 window with 1.5 scale.
-
-### Wave 72 movement keys (2026-12-10)
-
-Settings gained a v1 **Movement keys** scheme (WASD or arrows) stored in `user://input_bindings.cfg`, shared by the editor and world cameras (`MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`). Arbitrary per-action rebinding remains open.
->>>>>>> 5a1d5df (feat(input): add movement key schemes)
+- **Corrupt-save recovery.** The menu offers an explicit Restore backup action when a corrupt save has a readable `.bak`; it keeps the bad primary as `.corrupt`, restores atomically, and enables Resume (`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`).
+- **Small-screen layout.** Settings scrolls vertically; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5` covers EN/DE at a 1280×720 window with 1.5 scale.
+- **Movement keys.** WASD or arrow schemes persist in `user://input_bindings.cfg`, apply to the editor and Mayor cameras, and reset with the other settings (`MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`).
+- **Deferred.** Colorblind/contrast modes, slot thumbnails, texture atlas, dependency-aware browsing/editor warnings, auth bans/kick, reconnect stress, per-profile settings, browser gallery/bulk delete, playtest triage, long-text pass, 1M dry-run, WASM host ABI, and the recorded human playtest.
