@@ -194,10 +194,11 @@ impl AuthState {
         let newly_banned: Vec<AccountId> = bans
             .iter()
             .filter(|entry| {
+                let now = self.now_secs;
                 !self
                     .bans
                     .as_ref()
-                    .is_some_and(|previous| previous.contains(&entry.account_id))
+                    .is_some_and(|previous| previous.is_banned(&entry.account_id, now))
             })
             .map(|entry| entry.account_id.clone())
             .collect();
@@ -288,7 +289,7 @@ impl AuthState {
                     if self
                         .bans
                         .as_ref()
-                        .is_some_and(|bans| bans.contains(&record.account_id))
+                        .is_some_and(|bans| bans.is_banned(&record.account_id, now))
                     {
                         self.counters.banned_attempt =
                             self.counters.banned_attempt.saturating_add(1);

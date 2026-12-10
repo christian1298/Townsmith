@@ -567,6 +567,9 @@ impl SharedServer {
             Ok(command @ (ClientCommand::Ban { .. } | ClientCommand::Unban { .. })) => {
                 return self.handle_ban(connection_id, &command);
             }
+            Ok(ClientCommand::ListBans) => {
+                return self.handle_list_bans(connection_id);
+            }
             Ok(command) => {
                 let mut world = self.lock_world()?;
                 // D-041: tokens expire against the real clock; tests inject a
@@ -849,11 +852,21 @@ impl SharedServer {
     /// is account-keyed, never display-name keyed. A live session is evicted
     /// on its next command when the executor rejects the banned account.
     fn handle_ban(&self, connection_id: u64, command: &ClientCommand) -> io::Result<Step> {
-        let (raw_account, reason, banning) = match command {
-            ClientCommand::Ban { account_id, reason } => (account_id.clone(), reason.clone(), true),
-            ClientCommand::Unban { account_id } => (account_id.clone(), None, false),
+        let (raw_account, reason, banning, duration_minutes) = match command {
+            ClientCommand::Ban {
+                account_id,
+                reason,
+                duration_minutes,
+            } => (account_id.clone(), reason.clone(), true, *duration_minutes),
+            ClientCommand::Unban { account_id } => (account_id.clone(), None, false, None),
             _ => unreachable!("caller only routes ban/unban"),
         };
+        if duration_minutes.is_some_and(|minutes| !(1..=525_600).contains(&minutes)) {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_REASON_INVALID,
+                "ban duration must be 1-525600 minutes",
+            ));
+        }
         let account_id = match crate::auth::accounts::AccountId::parse(&raw_account) {
             Ok(account_id) => account_id,
             Err(error) => return Ok(reject_step(error.code(), error.message())),
@@ -905,12 +918,14 @@ impl SharedServer {
             if list.contains(&account_id) {
                 false
             } else {
+                let now = clock_secs();
                 let entry = crate::auth::bans::BanEntry {
                     account_id: account_id.clone(),
                     reason: reason_text,
-                    created_at: clock_secs(),
+                    created_at: now,
+                    expires_at: duration_minutes.map(|minutes| now + u64::from(minutes) * 60),
                 };
-                if let Err(error) = list.insert(entry) {
+                if let Err(error) = list.insert_at(entry, now) {
                     return Ok(reject_step(error.code(), error.message()));
                 }
                 true
@@ -924,6 +939,10 @@ impl SharedServer {
                 return Ok(reject_step(error.code(), error.message()));
             }
             let banned = list.len() as u32;
+            let expires_at = list
+                .iter()
+                .find(|entry| entry.account_id == account_id)
+                .and_then(|entry| entry.expires_at);
             auth.set_bans(list);
             drop(world);
             return Ok(Step {
@@ -932,6 +951,7 @@ impl SharedServer {
                     banned: banning,
                     changed: true,
                     bans: banned,
+                    expires_at,
                 }],
                 closed: false,
                 advanced: false,
@@ -940,6 +960,12 @@ impl SharedServer {
         }
 
         let banned = auth.bans().map_or(0, |installed| installed.len()) as u32;
+        let expires_at = auth.bans().and_then(|installed| {
+            installed
+                .iter()
+                .find(|entry| entry.account_id == account_id)
+                .and_then(|entry| entry.expires_at)
+        });
         drop(world);
         Ok(Step {
             responses: vec![ServerMessage::BanReport {
@@ -947,7 +973,65 @@ impl SharedServer {
                 banned: banning,
                 changed: false,
                 bans: banned,
+                expires_at,
             }],
+            closed: false,
+            advanced: false,
+            authenticated: false,
+        })
+    }
+
+    /// List installed bans (Admin only), pruning expired entries first.
+    ///
+    /// Read-only apart from expiry pruning: when a prune removes anything the
+    /// shortened list is persisted before it is reported, so the file and the
+    /// live registry stay in step.
+    fn handle_list_bans(&self, connection_id: u64) -> io::Result<Step> {
+        let mut world = self.lock_world()?;
+        if !world.session_hello(connection_id) {
+            return Ok(reject_step(
+                crate::auth::codes::AUTH_REQUIRED,
+                "list_bans requires an authenticated session",
+            ));
+        }
+        if world.session_role(connection_id) != ClientRole::Admin {
+            return Ok(reject_step(
+                crate::world::codes::FORBIDDEN,
+                "list_bans requires the admin role",
+            ));
+        }
+        let Some(auth) = world.auth_mut() else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "list_bans requires an operator ban file (--bans PATH)",
+            ));
+        };
+        let mut list = auth.bans().cloned().unwrap_or_default();
+        let now = clock_secs();
+        let removed = list.prune_expired(now);
+        if !removed.is_empty() {
+            if let Some(path) = list.path().map(std::path::Path::to_path_buf) {
+                if let Err(error) = list.save(&path) {
+                    return Ok(reject_step(error.code(), error.message()));
+                }
+            }
+            auth.set_bans(list);
+        }
+
+        let installed = auth.bans().cloned().unwrap_or_default();
+        let mut bans = Vec::new();
+        for entry in installed.iter() {
+            bans.push(crate::protocol::BanListEntry {
+                account_id: entry.account_id.to_string(),
+                reason: entry.reason.clone(),
+                created_at: entry.created_at,
+                expires_at: entry.expires_at,
+            });
+        }
+        let count = bans.len() as u32;
+        drop(world);
+        Ok(Step {
+            responses: vec![ServerMessage::BanListReport { bans, count }],
             closed: false,
             advanced: false,
             authenticated: false,

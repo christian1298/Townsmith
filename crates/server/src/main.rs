@@ -912,10 +912,13 @@ fn run_ban_list(args: &[String]) -> ! {
     // in the deterministic order the console line promises.
     for entry in list.iter() {
         println!(
-            "BAN account={} created_at={} reason={}",
+            "BAN account={} created_at={} reason={} expires_at={}",
             entry.account_id,
             entry.created_at,
-            quote_ban_reason(&entry.reason)
+            quote_ban_reason(&entry.reason),
+            entry
+                .expires_at
+                .map_or_else(|| "never".to_string(), |value| value.to_string())
         );
     }
     println!(
@@ -999,15 +1002,32 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
             "invalid account id",
         );
     };
+    let minutes = match key_value_arg(args, "--ban-minutes") {
+        Ok(None) => None,
+        Ok(Some(raw)) => match raw.parse::<u64>() {
+            Ok(value) if (1..=525_600).contains(&value) => Some(value),
+            _ => ban_cli_error(
+                MARKER,
+                ACCOUNT_ARGUMENT_INVALID,
+                "--ban-minutes must be 1..=525600",
+            ),
+        },
+        Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    let now = clock_secs();
     let mut list = match BanList::load_or_default(&path) {
         Ok(list) => list,
         Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
     };
-    if let Err(error) = list.insert(BanEntry {
-        account_id: account_id.clone(),
-        reason,
-        created_at: clock_secs(),
-    }) {
+    if let Err(error) = list.insert_at(
+        BanEntry {
+            account_id: account_id.clone(),
+            reason,
+            created_at: now,
+            expires_at: minutes.map(|value| now + value * 60),
+        },
+        now,
+    ) {
         ban_cli_error(MARKER, error.code(), error.message());
     }
     if let Err(error) = list.save(&path) {
@@ -1226,7 +1246,8 @@ fn print_usage() {
             "                             Corrupt/insecure exits 2; never needs --accounts\n",
             "  --ban-add ACCOUNT_ID       Add one ban to --bans and exit; optional\n",
             "                             --ban-reason TEXT (default \"operator ban\")\n",
-            "                             then exit; never serves or prints a hash\n",
+            "                             and --ban-minutes N (1..=525600, default\n",
+            "                             permanent); never serves or prints a hash\n",
             "  --ban-remove ACCOUNT_ID    Remove one ban from --bans and exit; prints\n",
             "                             SERVER_BAN_REMOVE status=ok removed=0|1 bans=N\n",
             "                             Removing an absent ban is a no-op with exit 0\n",

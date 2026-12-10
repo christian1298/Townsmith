@@ -9,7 +9,8 @@
 //!     {
 //!       "account_id": "local:0f8c8f6d1c2b4a1e9d3c5b7a9e0f1234",
 //!       "reason": "operator ban",
-//!       "created_at": 1796000000
+//!       "created_at": 1796000000,
+//!       "expires_at": 1796003600
 //!     }
 //!   ]
 //! }
@@ -29,6 +30,9 @@
 //!   operator editing the file sees the mistake.
 //! - A ban is checked only after a password or token verifies, so an
 //!   unauthenticated caller cannot use `auth.banned` to enumerate accounts.
+//! - `expires_at` is optional. A record without it is permanent. An entry whose
+//!   `expires_at` has passed no longer rejects a join even before
+//!   [`BanList::prune_expired`] removes it from the file.
 //!
 //! # Persistence
 //!
@@ -45,9 +49,8 @@
 //!
 //! # Not implemented here
 //!
-//! Expiring bans (`expires_at`), `created_by`, per-IP/network entries, and an
-//! Admin `list_bans` command. This module is the file half only; it has no
-//! sockets and no protocol shapes.
+//! `created_by` and per-IP/network entries. This module is the file half only;
+//! it has no sockets and no protocol shapes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -74,6 +77,12 @@ pub struct BanEntry {
     pub reason: String,
     /// Ban time, seconds since the Unix epoch (server clock).
     pub created_at: u64,
+    /// Optional expiry, seconds since the Unix epoch. `None` is permanent.
+    ///
+    /// Omitted from the file when absent, so a list written before expiring
+    /// bans existed re-saves byte-identically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 /// The ban file document, ready to serialize.
@@ -100,6 +109,9 @@ struct RawBanEntry {
     account_id: AccountId,
     reason: String,
     created_at: u64,
+    /// Additive in ban format v1: an old file without it is permanent.
+    #[serde(default)]
+    expires_at: Option<u64>,
 }
 
 /// A validated ban list loaded from one file.
@@ -139,6 +151,7 @@ impl BanList {
                 account_id: raw_entry.account_id,
                 reason: raw_entry.reason,
                 created_at: raw_entry.created_at,
+                expires_at: raw_entry.expires_at,
             })?;
         }
         Ok(list)
@@ -203,7 +216,19 @@ impl BanList {
 
     /// Insert one ban, rejecting duplicates and invalid reasons.
     pub fn insert(&mut self, entry: BanEntry) -> Result<(), AuthError> {
+        self.insert_at(entry, 0)
+    }
+
+    /// Insert one ban, rejecting duplicates, invalid reasons, and an expiry
+    /// that is not strictly after `now`.
+    pub fn insert_at(&mut self, entry: BanEntry, now: u64) -> Result<(), AuthError> {
         validate_reason(&entry.reason)?;
+        if entry.expires_at.is_some_and(|expires_at| expires_at <= now) {
+            return Err(AuthError::new(
+                codes::ACCOUNT_FILE_INVALID,
+                "ban expiry must be in the future",
+            ));
+        }
         if self.entries.contains_key(&entry.account_id) {
             return Err(AuthError::new(
                 codes::ACCOUNT_FILE_INVALID,
@@ -219,10 +244,38 @@ impl BanList {
         self.entries.remove(account_id).is_some()
     }
 
-    /// True when `account_id` is banned.
+    /// True when `account_id` has a record, expired or not.
     #[must_use]
     pub fn contains(&self, account_id: &AccountId) -> bool {
         self.entries.contains_key(account_id)
+    }
+
+    /// True when `account_id` is banned at `now`.
+    ///
+    /// An entry whose `expires_at` is at or before `now` no longer rejects a
+    /// join, even if it has not been pruned from the file yet.
+    #[must_use]
+    pub fn is_banned(&self, account_id: &AccountId, now: u64) -> bool {
+        self.entries
+            .get(account_id)
+            .is_some_and(|entry| entry.expires_at.is_none_or(|expires_at| expires_at > now))
+    }
+
+    /// Remove every entry that expired at or before `now`.
+    ///
+    /// Returns the removed ids in account-id order. The caller persists the
+    /// list when the result is non-empty; pruning never touches live entries.
+    pub fn prune_expired(&mut self, now: u64) -> Vec<AccountId> {
+        let expired: Vec<AccountId> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.expires_at.is_some_and(|expires_at| expires_at <= now))
+            .map(|(account_id, _)| account_id.clone())
+            .collect();
+        for account_id in &expired {
+            self.entries.remove(account_id);
+        }
+        expired
     }
 
     /// Number of bans.
@@ -352,6 +405,7 @@ mod tests {
 
     fn entry(account: &str, reason: &str, created_at: u64) -> BanEntry {
         BanEntry {
+            expires_at: None,
             account_id: id(account),
             reason: reason.to_owned(),
             created_at,
@@ -377,6 +431,61 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    #[test]
+    fn legacy_file_without_expiry_resaves_byte_identically() {
+        let text = r#"{"format_version":1,"bans":[{"account_id":"local:abc","reason":"r","created_at":10}]}"#;
+        let list = BanList::parse(text).expect("legacy file");
+        assert_eq!(list.len(), 1);
+        assert!(list.iter().next().expect("entry").expires_at.is_none());
+        // `skip_serializing_if` keeps the absent field absent.
+        let rendered = list.to_json().expect("serialize");
+        assert!(!rendered.contains("expires_at"), "{rendered}");
+        let reparsed = BanList::parse(&rendered).expect("reparse");
+        assert_eq!(reparsed.len(), 1);
+        assert_eq!(
+            reparsed.iter().next().expect("entry").created_at,
+            10,
+            "the legacy fields survive the round-trip"
+        );
+    }
+
+    #[test]
+    fn insert_at_rejects_a_past_expiry_and_accepts_a_future_one() {
+        let mut list = BanList::default();
+        let mut past = entry("local:abc", "r", 10);
+        past.expires_at = Some(10);
+        assert!(list.insert_at(past, 10).is_err());
+        assert!(list.is_empty());
+
+        let mut future = entry("local:abc", "r", 10);
+        future.expires_at = Some(70);
+        list.insert_at(future, 10).expect("future expiry");
+        assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn is_banned_honours_expiry_and_prune_removes_only_expired() {
+        let now = 1_000;
+        let mut alive = entry("local:abc", "r", 10);
+        alive.expires_at = Some(now + 60);
+        let mut dead = entry("local:def", "r", 10);
+        dead.expires_at = Some(now);
+        let permanent = entry("local:ghi", "r", 10);
+        let mut list = list_with(&[alive, dead, permanent]);
+
+        assert!(list.is_banned(&id("local:abc"), now));
+        assert!(!list.is_banned(&id("local:def"), now));
+        assert!(list.is_banned(&id("local:ghi"), now));
+        // Raw membership still sees the expired record until it is pruned.
+        assert!(list.contains(&id("local:def")));
+
+        let removed = list.prune_expired(now);
+        assert_eq!(removed, vec![id("local:def")]);
+        assert_eq!(list.len(), 2);
+        assert!(!list.contains(&id("local:def")));
+        assert!(list.prune_expired(now).is_empty());
     }
 
     #[test]

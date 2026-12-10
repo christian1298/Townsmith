@@ -2388,13 +2388,14 @@ impl ServerWorld {
         // session's locks, roster entry, and resume window are cleaned up.
         // The rejection is audited like any other command and the listener
         // closes the socket after writing it.
+        let auth_now = self.auth.as_ref().map_or(0, |auth| auth.now_secs());
         let banned = self.hello
             && !matches!(command, ClientCommand::Disconnect | ClientCommand::Logout)
             && self.account.as_ref().is_some_and(|account| {
                 self.auth
                     .as_ref()
                     .and_then(AuthState::bans)
-                    .is_some_and(|bans| bans.contains(account))
+                    .is_some_and(|bans| bans.is_banned(account, auth_now))
             });
         if banned {
             self.closed = true;
@@ -2610,10 +2611,12 @@ impl ServerWorld {
                 codes::FORBIDDEN,
                 "kick requires the shared listener and an authenticated admin",
             ),
-            ClientCommand::Ban { .. } | ClientCommand::Unban { .. } => reject_with(
-                codes::FORBIDDEN,
-                "ban requires the shared listener and an authenticated admin",
-            ),
+            ClientCommand::Ban { .. } | ClientCommand::Unban { .. } | ClientCommand::ListBans => {
+                reject_with(
+                    codes::FORBIDDEN,
+                    "ban requires the shared listener and an authenticated admin",
+                )
+            }
             ClientCommand::Logout => {
                 if !self.hello {
                     return reject_with(
@@ -2982,11 +2985,12 @@ impl ServerWorld {
                 )
             }
         };
+        let auth_now = self.auth.as_ref().map_or(0, |auth| auth.now_secs());
         if self
             .auth
             .as_ref()
             .and_then(AuthState::bans)
-            .is_some_and(|bans| bans.contains(&claims.account_id))
+            .is_some_and(|bans| bans.is_banned(&claims.account_id, auth_now))
         {
             if let Some(auth) = self.auth.as_mut() {
                 auth.note_banned_attempt();
@@ -6289,6 +6293,7 @@ mod tests {
                 .expect("account id"),
             reason: "test".to_string(),
             created_at: 1_700_000_000,
+            expires_at: None,
         })
         .expect("insert ban");
         world.auth_mut().expect("auth").set_bans(bans);

@@ -756,12 +756,20 @@ pub enum ClientCommand {
         /// Optional operator reason, 1–[`MAX_BAN_REASON_CHARS`] characters.
         #[serde(default)]
         reason: Option<String>,
+        /// Optional lifetime in minutes (1..=525_600). `None` is permanent.
+        #[serde(default)]
+        duration_minutes: Option<u32>,
     },
     /// Remove one account from the ban list (Admin only, D-041).
     Unban {
         /// Namespaced account identity.
         account_id: String,
     },
+    /// List installed bans (Admin only, D-041).
+    ///
+    /// Read-only and never journaled. Entries are sorted by account id;
+    /// expired entries are pruned before the list is reported.
+    ListBans,
     Disconnect,
 }
 
@@ -806,9 +814,24 @@ impl ClientCommand {
             ClientCommand::Kick { .. } => "kick",
             ClientCommand::Ban { .. } => "ban",
             ClientCommand::Unban { .. } => "unban",
+            ClientCommand::ListBans => "list_bans",
             ClientCommand::Disconnect => "disconnect",
         }
     }
+}
+
+/// One installed ban in a [`ServerMessage::BanListReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BanListEntry {
+    /// Namespaced account identity.
+    pub account_id: String,
+    /// Operator reason; never sent to a kicked client.
+    pub reason: String,
+    /// Ban time, seconds since the Unix epoch.
+    pub created_at: u64,
+    /// Expiry, seconds since the Unix epoch; `None` is permanent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 /// Time control actions accepted in v0.
@@ -1534,6 +1557,16 @@ pub enum ServerMessage {
         changed: bool,
         /// Bans currently installed.
         bans: u32,
+        /// Expiry in seconds since the Unix epoch; `None` is permanent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<u64>,
+    },
+    /// Sorted ban registry snapshot (Admin only, D-041).
+    BanListReport {
+        /// Every installed ban, ascending by account id.
+        bans: Vec<BanListEntry>,
+        /// Number of entries; equals `bans.len()`.
+        count: u32,
     },
     Goodbye,
 }
@@ -1692,6 +1725,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "kick",
         "ban",
         "unban",
+        "list_bans",
         "disconnect",
     ];
     if !KNOWN_TAGS.contains(&tag) {
@@ -2178,7 +2212,9 @@ impl Session {
                 codes::INTEREST_UNAVAILABLE,
                 "interest filtering requires the authoritative executor, not the transport-only session",
             ),
-            ClientCommand::Ban { .. } | ClientCommand::Unban { .. } => reject(
+            ClientCommand::Ban { .. }
+            | ClientCommand::Unban { .. }
+            | ClientCommand::ListBans => reject(
                 crate::world::codes::FORBIDDEN,
                 "ban requires the shared listener and an authenticated admin",
             ),
