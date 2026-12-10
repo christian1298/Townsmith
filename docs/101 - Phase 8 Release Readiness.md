@@ -68,7 +68,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Master volume and mute | **Ready** | `PAUSE_MENU_SETTINGS checks=12` | — |
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
-| Camera sensitivity and invert Y | **Missing** | — | Persisted options + smoke |
+| Camera sensitivity and invert Y | **Ready** | `MENU_CAMERA checks=14 sensitivity=1 invert=1 cancel=1` | — |
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14 scale=1 cancel=1`; 100/125/150% persisted | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
 | Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
@@ -120,11 +120,11 @@ The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
 ## 4. Next order
 
 1. Record the human playtest (docs/100) and close M0 acceptance.
-2. Finish settings and accessibility: VSync/FPS, sensitivity/invert, UI scale, reset defaults.
-3. Ship the save golden matrix and a migration fixture from a released build.
-4. Build the example mod and the WASM sandbox.
+2. Finish accessibility: key rebinding, colorblind/contrast, and a full screen-reader pass.
+3. Add a migration fixture produced by a released build; the committed save goldens already pin current formats.
+4. Build the WASM mod sandbox; the data-only example pack now validates on a clean root.
 5. Run the minimum-spec render gate and the 24-hour four-player soak.
-6. Only then start store packaging, Steam integration, and marketing.
+6. Build export presets and store packaging, then Steam integration and marketing.
 
 ## 5. Related
 

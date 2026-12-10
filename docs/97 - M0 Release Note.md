@@ -101,7 +101,6 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - Editor guide: [[98 - Blueprint Editor Guide]] documents the verified controls, materials, brushes, remesh, limits, and troubleshooting.
 - Authoring: optional package metadata (`name`/`author`/`tags`, #729), an in-editor controls overlay on `?`/F12 (`EDITOR_HELP checks=8 rows=19`, #730), rectangular selection copy/cut/paste on `V` (`EDITOR_SELECTION checks=13 copy=1 cut=1 paste=1`, #731), and line/box/mirror tools (`EDITOR_SHAPES checks=16`, #734).
 - Saves: `Saved HH:MM · slot N` HUD indicator, pause-menu `Save to slot` cycling 1→2→3, sticky failure with R/Enter retry; `AUTOSAVE_UI status=ok checks=7 retry=ok`; M0 has sixteen smokes. Server writes above 256 MiB fail with `save.too_large` before touching `.tmp`/`.bak`; the bridge uses the same code for its 64 MiB cap.
->>>>>>> f425a7d (feat(editor): configure door hinge and axis)
 - Autosave cost: `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` (evidence only). The ~20 ms median is a real hitch. Unchanged worlds now skip the write (`AUTOSAVE_DIRTY status=ok checks=13 skipped=1 saved=1`), but an actively simulating city still writes on the 30 s cadence, so async save remains a later slice.
 - Saves: named slots with `slots/slot-N.meta.json`, rename, confirmed delete, and **Duplicate** (`C`) in the picker (`MAIN_MENU_SLOTS checks=39`, `MAIN_MENU_SLOTS_COPY checks=18 copied=1 full=1`), plus `Saved HH:MM` and sticky retry (`AUTOSAVE_UI checks=6`). The save JSON is never rewritten by rename/delete; duplicate copies it byte-for-byte into a free slot.
 - Grid and ruler: `G` toggles a 160×160 m drafting sheet (1 m cells, 8 m majors, 42 labels) with a 10 Hz cell/height readout. Marker: `EDITOR_GRID status=ok checks=15 lines=644 labels=42` (#738).
@@ -154,7 +153,6 @@ Run one recorded New City session to completion, then tune balance and close M0.
 ### Pause restart (2026-12-09)
 
 The pause menu gained **Restart City** after Save Now. It opens an in-panel confirmation (Cancel is the safe default), then reloads the world scene as a fresh New City campaign at the founding site. Saved slots are untouched until the next save, so the old city remains recoverable. Marker: `PAUSE_MENU status=ok checks=34`; the confirmation and cancel paths are covered by that contract (`PAUSE_MENU_SETTINGS checks=12` unchanged).
->>>>>>> 25c5e82 (feat(pause): restart the city with confirmation)
 
 ### Wave 69 settings and release-readiness wave (2026-12-09)
 
@@ -172,3 +170,13 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 
 - **Example mod.** `examples/mod/tutorial_town/` is a data-only pack (one material, room, prop) validated on a temporary clean root; `scripts/check_example_mod.sh` prints `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town` and CI runs it in the content job.
 - **Support bundle.** `scripts/collect_logs.sh` gathers environment, settings, save inventory (names/sizes/checksums only), and the latest playtest report; save JSON is opt-in and the script uploads nothing. See [[103 - Troubleshooting and Support Bundles]].
+
+### Wave 70 settings and evidence wave (2026-12-09)
+
+- **Settings.** Camera sensitivity (0.25–3.0) and Invert Y persist and apply through the shared `CameraLook` mapping (`MENU_CAMERA status=ok checks=14`). A **Reset defaults** action restores every value live without saving until Save (`MENU_RESET status=ok checks=7 reset=1 cancel=1`).
+- **Support.** `scripts/collect_logs.sh` builds a local bundle with environment, settings, save-slot inventory, and latest playtest markdown/log; save JSON is opt-in and warned. See [[103 - Troubleshooting and Support Bundles]].
+- **Editor library.** Delete a package with confirmation from the Library popup; count and files update, volume/history untouched (`EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1`).
+- **Example mod.** A data-only `tutorial:town` pack validates on a clean root with one material, room, and prop (`MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`).
+- **Saves and soak.** Committed save goldens now run in CI (`SAVE_GOLDEN files=4 roundtrip=4`), and the deterministic soak smoke runs there too (`SOAK drift=0`).
+- **Performance.** `scripts/frame_probe.sh` records per-run and median FPS plus p50/p95/p99 frame times, hitches, route hash, and hardware; the headless smoke is evidence plumbing, not a hardware result.
+- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and browser dependency inspection (blocked by the deny-all blueprint dependency load path).

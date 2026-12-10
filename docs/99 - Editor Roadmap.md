@@ -62,6 +62,8 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_LIBRARY_IMPORT status=ok checks=19 rows=2 loaded=1` | In-editor library popup and package import |
 | `EDITOR_GAMEPAD_DIALOGS status=ok checks=20 library=1 new=1 cancel=1` | Gamepad Library popup and New confirmation |
 | `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` | HUD-free thumbnail capture |
+| `EDITOR_THUMBNAIL_REPAIR status=ok checks=14 repaired=2 skipped=0` | Regenerate missing previews from packages |
+| `EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1` | Delete a library package with confirmation |
 | `EDITOR_BACK status=ok checks=9 menu=1 requests=1` | Confirmed return to the main menu |
 | `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1` | Duplicate save slot from the picker |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
@@ -159,3 +161,7 @@ The save, browser, and evidence wave added: all sixteen editor contracts in CI (
 ## 9. 2026-12-09 Wave 69 status
 
 Wave 69 closed the thumbnail and browser gaps and added release evidence. #790 regenerates missing previews (`EDITOR_THUMBNAIL_REPAIR checks=14`); #791 adds deterministic sorting (`BLUEPRINT_BROWSER checks=101`); #797 copies the full hash (`checks=107`); #788 already made captures UI-free (`EDITOR_THUMBNAIL checks=13 crop=1`). #795 adds a confirmed Restart City (`PAUSE_MENU checks=34`). The save layer gained committed compatibility goldens (`SAVE_GOLDEN files=4 roundtrip=4`) and a deterministic mid-city soak (`SOAK drift=0`). Settings gained window mode, VSync/FPS, and UI scale; see [[102 - Settings and Accessibility]]. Remaining editor gaps: authored textures, wider volumes, deleting a library package from the editor, and the recorded human playtest. Locale: editor 274 / world 837 / content 34, 0 missing. Gate on `469f3d7`: exit 0, **2,436 tests** (2,420 unit/integration + 16 doctests, 95 binaries).
+
+## 10. 2026-12-09 Wave 70 status
+
+Wave 70 added release evidence and the last authoring library action. The Library popup can delete a package with confirmation (`EDITOR_LIBRARY_DELETE checks=17`) while import and thumbnail repair stay unchanged. The standalone browser remains read-only; dependency inspection is deferred because `load_tsbp` is deny-all on declared dependencies, so such packages cannot even be listed without a new inspection load path. Remaining editor gaps: authored textures, wider volumes, dependency-aware browsing, and the recorded human playtest. Locale: editor 283 / world 845 / content 34, 0 missing.
