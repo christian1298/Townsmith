@@ -117,6 +117,17 @@ Rules and limits:
   not implemented. Removing a line from the file by hand works only after a
   restart; prefer `unban`.
 
+### Reconnect stress
+
+`crates/server/tests/four_client_reconnect.rs` covers the session boundary in one deterministic test: four clients join, all four disconnect and resume inside the grace window, every resume rotates the token, a second resume rotation is stable, a superseded token replay revokes the family, a client past the 300-tick grace window is refused (`resume.expired` or `resume.unknown`), and a fresh join still succeeds. It injects the auth clock and advances ticks with commands, so it never sleeps.
+
+```bash
+./scripts/smoke_reconnect_stress.sh          # 3 runs, ~50 s
+RECONNECT_STRESS clients=4 rounds=3 status=ok
+```
+
+The repetitions catch ordering leaks rather than timing. Two limits are deliberate: the grace window is tick-based, and idle peers may be closed by outbound-queue backpressure during a long tick advance (the test treats that as expected and only pins "no resurrection" plus "a fresh join succeeds").
+
 ## 6. Incident procedure
 
 1. Stop accepting new clients; keep the process for logs if it is safe.
