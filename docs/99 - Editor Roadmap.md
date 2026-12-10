@@ -17,7 +17,7 @@ tags: [editor, roadmap, phase-7]
 |---|---|
 | Camera | 2 m/s fly speed (Shift 3×), captured-mouse look, Space/Ctrl height |
 | Materials | Timber, stone, roof, glass, door on 1–5; bed/stove/toilet/desk on 6–9 |
-| Brushes | `1×1×1`, `1×2×1 (door)`, `2×1×1`, plus line (128-cell cap) and box (32³ cap) on `X` |
+| Brushes | `1×1×1`, `1×2×1 (door)`, `2×1×1`, plus line (128-cell cap) and box (32³ cap) on `X`; `Shift+L` is a footprint line tool (`EDITOR_LINE checks=11 cells=12 undo=1 cap=1`), `L` stays the locale toggle |
 | Doors | Door brush creates a `DoorSpec`; `E` toggles open/closed with an atomic blocked check; `Y` flips the hinge, `Shift+Y` cycles axis auto→X→Z; undo/redo restores the entity |
 | Selection | `V` box select, `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, 32³ cap, air-only paste |
 | Mirror | `M` mirrors X, `Shift+M` mirrors Z; mirrored cells join the same undo batch |

@@ -104,23 +104,28 @@ Headless contract: `godot --headless --path godot res://editor.tscn -- --selecti
 
 ## 6. Line, box, and mirror
 
-The last two `X` modes draw fills with the active material. **Right click** sets the first point: the line start or box corner A. The next right click writes the shape. A wireframe ghost follows the crosshair while the first point is set; **left click** or **`Esc`** cancels the pending point before the volume is touched (left click otherwise removes as usual). `Esc` cancels the shape before the selection and mouse-release handling.
+The last two `X` modes draw fills with the active material. **Right click** sets the first point: the line start or box corner A. The next right click writes the shape. A wireframe ghost follows the crosshair while the first point is set; **left click** or **`Esc`** cancels the pending point before the volume is touched (left click otherwise removes as usual). `Esc` cancels the shape before the selection and mouse-release handling. **`Shift+L`** opens the **line tool**: it keeps the brush that was active as the per-step footprint and anchors/commits with left click or `Enter`; plain `L` stays the locale toggle (D-022).
 
 | Action | Key / mouse |
 |---|---|
 | Cycle `1×1×1` → `1×2×1 (door)` → `2×1×1` → `line` → `box` | `X` |
 | Set the first point / complete the shape | right click |
-| Cancel the pending first point | left click or `Esc` |
+| Line tool on/off (footprint fill) | `Shift+L` |
+| Set the first point / complete (line tool; right click also works) | left click or `Enter` |
+| Cancel the pending first point | `Esc` (left click outside the line tool) |
 | Toggle mirror X | `M` |
 | Toggle mirror Z | `Shift+M` |
 
 - **Line** uses a Bresenham-style 3D walk between the two cells, both endpoints included. It is capped at **128 cells**; a longer span is rejected and keeps the first point so the next click can land closer.
+- **Line tool** (`Shift+L`) fills the line with the active brush's footprint at every step: a `2×1×1` brush over the six line cells from `(1,0,1)` to `(1,0,6)` writes 12 solids. The footprint is never rotated (each step stays axis-aligned), is clamped to the volume, and is deduplicated, so a footprint at the volume edge cannot write a cell twice. The 128-cell cap counts line cells; an over-cap span reports the count and the cap and keeps the anchor. A run that writes nothing (every covered cell already holds the material) is a no-op with the rejected status, not a silent success. The whole line is **one undo batch** and redo reapplies it; solid counts, stats, and the chunk-local remesh follow the normal shape path.
 - **Box** fills the axis-aligned box between A and B. B is pulled toward A to at most **32 cells per axis** (the same one-chunk cap as selection) and the box is clamped to the volume. A 32³ box is 32,768 cells.
 - Shapes **replace** the cells they cover (unlike brush placement, which refuses occupied cells). Each completed shape is **one undo batch** and dirties only the chunks whose cells changed.
 - **Mirroring** duplicates placement and shape writes across the volume centre plane: X maps `x → 159 − x`, Z maps `z → 159 − z`. With both on, a cell becomes four images. Mirrored cells are clamped to the volume and duplicates are skipped. The mirror map joins the same undo batch and dirty chunk set as the originating write.
 - Mirroring is write-only in this slice: removal, prop placement, and door entities are not mirrored.
 
 Headless contract: `godot --headless --path godot res://editor.tscn -- --shapes-smoke` prints `EDITOR_SHAPES status=ok checks=N line=1 box=1 mirror=1`. It covers the line cell count and cap, the box fill volume and 32³ cap, mirror duplication on one and both planes, one-batch undo/redo, and the dirty chunk count. `scripts/smoke_editor_shapes.sh` wraps that marker.
+
+Headless contract for the line tool: `godot --headless --path godot res://editor.tscn -- --line-smoke` prints `EDITOR_LINE status=ok checks=N cells=12 undo=1 cap=1`. It covers the footprint fill, the anchor that writes nothing, one undo batch plus redo, `Esc` cancelling the anchor, the 128-cell cap and its bounded status, the empty-run no-op, the single-cell line on `X`, and EN/DE status strings. `scripts/smoke_editor_line.sh` wraps that marker.
 
 ## 7. Saving and remeshing
 
