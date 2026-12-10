@@ -190,7 +190,7 @@ hour, and writes a JSON/Markdown report. The short smoke prints
 `SOAK_24H_SMOKE status=ok clients=4 server=ok`; a real 24-hour run on target
 hardware remains external.
 
-### Wave 71 sandbox validation (2026-12-10)
+### Wave 71 release evidence (2026-12-10)
 
 The mod sandbox gained a deny-by-default manifest and module validator with no
 runtime dependency (`MOD_SANDBOX status=ok checks=19 imports=0`). It validates
@@ -206,3 +206,4 @@ template availability (`PACKAGE_BUILD status=ok presets=2 templates=yes
 mode=check`); `--export` builds the release extension on demand and writes
 `build/<platform>/`. A local Linux export produced a 72 MiB binary. Signing and
 store metadata remain external.
+- **Support.** `scripts/crash_report.sh` captures a local report on non-zero exit/signal (`CRASH_REPORT_SMOKE status=ok`), complementing the support bundle.
