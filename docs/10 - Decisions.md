@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-10
 tags:
   - townsmith
   - adr
@@ -63,6 +63,7 @@ tags:
 | D-043 | Freeze the Phase 6 server save schema | Accepted | 2026-12-02 | [[75 - Save Load Stress]], [[79 - Voxel Edit Sync]], [[82 - Journal and Rollback]], [[87 - Save Schema Freeze]] |
 | D-044 | WASM is the only untrusted behavior sandbox in v1 | Proposed | 2026-12-03 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-045 | One opt-in live content pack per server world, saved as outer v3 | Accepted | 2026-12-04 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
+| D-046 | Sandboxed script host ABI v0 is a small, deterministic, capability-free call set | Proposed | 2026-12-10 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 
 ---
 
@@ -2607,10 +2608,61 @@ Accept before the server applies any content document to a world, before a save 
 
 ---
 
+## D-046 — Sandboxed script host ABI v0 is a small, deterministic, capability-free call set
+
+**Status:** Proposed · **Date:** 2026-12-10 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]]
+
+### Context
+
+D-044 makes WASM the only untrusted behavior sandbox and keeps it proposed: `mod_sandbox` validates a manifest and module header, and `ALLOWED_HOST_IMPORTS` is deliberately empty. Content scripts therefore have no host surface, which is safe but also means no behaviour can be expressed beyond pure computation. Before implementing a runtime, the host-call shape needs a decision, because it fixes replay determinism, save compatibility, and how far a mod can reach into the simulation.
+
+### Decision
+
+1. **ABI v0 is exactly five calls**, named and shaped in `crates/core_city/src/mod_abi.rs`: `env.log`, `env.get_tick`, `env.read_definition`, `env.emit_event`, `env.rng_next`.
+2. **No ambient capabilities.** There is no filesystem, network, clock, process, or random-device call. `rng_next` draws from one host-seeded stream per script instance, so a fixed world seed replays identically.
+3. **Pointer discipline.** Every byte-copying call takes `(ptr, len)` into the module's own linear memory plus an explicit output capacity, and returns a length or a negative error code. The host never dereferences a module pointer directly.
+4. **Bounded.** Each call has a per-call byte budget (`MAX_CALL_BYTES`, 4096), a module may declare at most eight imports, and the existing fuel/memory limits still apply.
+5. **The ABI is specification-only until a runtime lands.** `mod_sandbox::ALLOWED_HOST_IMPORTS` stays empty. A future change enables a call only together with its implementation, tests, and the same opt-in posture as D-044.
+6. **Stable codes.** Rejections use `abi.unknown_import`, `abi.too_many_imports`, and `abi.duplicate_import`; they are diagnostic only and never reach a player.
+
+### Consequences
+
+**Positive**
+
+- The capability surface is small enough to review line by line, and it excludes every ambient channel by construction.
+- Seeded RNG plus tick-addressed reads keep headless replay and cohort validation deterministic.
+- Explicit capacities avoid a class of host-overrun bugs before any interpreter exists.
+
+**Negative**
+
+- Five calls cannot express much: no storage, no cross-mod calls, no UI, no asset access. A richer ABI needs a new decision.
+- Determinism depends on the host seeding and on `read_definition` returning a canonical, content-versioned view; a later content change must version that view.
+
+**Neutral**
+
+- Nothing is enabled by this ADR. It records the shape a runtime must implement and the limits it must honour.
+
+### Alternatives considered
+
+- **Expose a general `env.call(name, bytes)` dispatcher.** Rejected: one wide entry point defeats per-call review and budgeting.
+- **Start with filesystem-backed config reads.** Rejected: it makes replay depend on host state and breaks save portability.
+- **Non-deterministic RNG from the OS.** Rejected: it breaks cohort-vs-individual validation and headless goldens.
+
+### Open questions
+
+- **Q-134:** which content kinds may `read_definition` return, and how is that view versioned when a live pack changes?
+- **Q-135:** does `emit_event` need a bounded queue per tick, and what happens on overflow?
+
+### Review trigger
+
+Accept before any runtime or interpreter dependency is added, before `ALLOWED_HOST_IMPORTS` becomes non-empty, or before a script is allowed to run on the authoritative server. Revisit if a mod needs persistence, assets, or cross-mod calls.
+
+---
+
 ## How to add a decision
 
 1. Copy the format above.
-2. Use the next ID (`D-046`, …).
+2. Use the next ID (`D-047`, …).
 3. Set status to `Proposed` until the team accepts it.
 4. Record the context, the decision, the consequences (positive, negative, neutral), alternatives, and a review trigger.
 5. Link the affected docs and questions.

@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-05
+updated: 2026-12-10
 tags:
   - townsmith
   - modding
@@ -546,6 +546,8 @@ Language packs are a separate, lightweight mod type. They add or override transl
 | **3. Native** | GDExtension / native library | Trusted only | Performance-critical or deeply integrated mods; single-player or self-hosted |
 
 **v1 recommendation:** Tier 1 + Tier 2. Ship data-first modding first, then a sandboxed scripting layer. Native mods are supported only as an explicit "trusted" opt-in and are never auto-downloaded.
+
+The proposed host surface is frozen as a specification in `crates/core_city/src/mod_abi.rs` ([[10 - Decisions|D-046]]): five calls (`log`, `get_tick`, `read_definition`, `emit_event`, `rng_next`), no ambient capabilities, explicit byte budgets, and a host-seeded RNG so replay stays deterministic. `mod_sandbox` still allows **zero** imports until a runtime lands with the same opt-in posture as D-044.
 
 ### Why sandboxed scripting?
 

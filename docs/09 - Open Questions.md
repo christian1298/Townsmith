@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-10
 tags:
   - townsmith
   - questions
@@ -553,3 +553,5 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred) |
 | Q-132 | Per-IP handshake-attempt budget (D-041 follow-up) |
 | Q-133 | M0 smoke aggregate versus CI step-list parity |
+| Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (D-046) |
+| Q-135 | Per-tick `emit_event` queue bound and overflow behaviour (D-046) |
