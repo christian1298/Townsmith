@@ -123,6 +123,7 @@ extends Control
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const CameraLook = preload("res://camera_look.gd")
+const InputBindings = preload("res://input_bindings.gd")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -279,6 +280,10 @@ var _settings_sensitivity: HSlider
 var _settings_sensitivity_value: Label
 var _settings_invert_label: Label
 var _settings_invert: OptionButton
+var _settings_movement_label: Label
+var _settings_movement: OptionButton
+var _movement_scheme := InputBindings.DEFAULT_SCHEME
+var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _applying_settings := false
 ## Base `font_size` override per control, stored once so repeated scale applies
 ## multiply the original rather than compounding.
@@ -357,6 +362,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_ui_scale_layout_smoke.cfg"
 	if args.has("--camera-settings-smoke"):
 		_settings_path = "user://settings_camera_smoke.cfg"
+	if args.has("--keybinds-smoke"):
+		_settings_path = "user://settings_keybinds_smoke.cfg"
 	if args.has("--reset-defaults-smoke"):
 		_settings_path = "user://settings_reset_smoke.cfg"
 
@@ -390,6 +397,10 @@ func _ready() -> void:
 	if args.has("--camera-settings-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_camera_smoke")
+		return
+	if args.has("--keybinds-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_keybinds_smoke")
 		return
 	if args.has("--reset-defaults-smoke"):
 		_smoke_mode = true
@@ -1365,6 +1376,26 @@ func _build_settings_overlay() -> void:
 	_settings_invert.focus_entered.connect(_on_overlay_focus.bind(_settings_invert))
 	invert_row.add_child(_settings_invert)
 
+	var movement_row := HBoxContainer.new()
+	movement_row.name = "MovementRow"
+	movement_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(movement_row)
+	_settings_movement_label = Label.new()
+	_settings_movement_label.name = "MovementLabel"
+	_settings_movement_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_movement_label.add_theme_font_size_override("font_size", 16)
+	_settings_movement_label.add_theme_color_override("font_color", TEXT_COLOR)
+	movement_row.add_child(_settings_movement_label)
+	_settings_movement = OptionButton.new()
+	_settings_movement.name = "MovementScheme"
+	_settings_movement.focus_mode = Control.FOCUS_ALL
+	_settings_movement.add_theme_font_size_override("font_size", 16)
+	for scheme in InputBindings.SCHEMES:
+		_settings_movement.add_item(_i18n.t("base.ui.menu.settings.movement." + str(scheme)))
+	_settings_movement.item_selected.connect(_on_movement_selected)
+	_settings_movement.focus_entered.connect(_on_overlay_focus.bind(_settings_movement))
+	movement_row.add_child(_settings_movement)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -1408,9 +1439,11 @@ func _build_settings_overlay() -> void:
 	_settings_sensitivity.focus_neighbor_top = _settings_ui_scale.get_path()
 	_settings_sensitivity.focus_neighbor_bottom = _settings_invert.get_path()
 	_settings_invert.focus_neighbor_top = _settings_sensitivity.get_path()
-	_settings_invert.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_invert.focus_neighbor_bottom = _settings_movement.get_path()
+	_settings_movement.focus_neighbor_top = _settings_invert.get_path()
+	_settings_movement.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_invert.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_movement.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_reset.focus_neighbor_top = _settings_invert.get_path()
 	_settings_reset.focus_neighbor_bottom = _settings_save.get_path()
@@ -1514,6 +1547,12 @@ func _apply_locale(locale: String) -> String:
 	if _settings_invert != null:
 		_settings_invert.set_item_text(0, _i18n.t("base.ui.menu.settings.invert_y.on"))
 		_settings_invert.set_item_text(1, _i18n.t("base.ui.menu.settings.invert_y.off"))
+	if _settings_movement_label != null:
+		_settings_movement_label.text = _i18n.t("base.ui.menu.settings.movement")
+	if _settings_movement != null:
+		for index in InputBindings.SCHEMES.size():
+			_settings_movement.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.movement." + str(InputBindings.SCHEMES[index])))
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
@@ -1695,6 +1734,7 @@ func accessibility_snapshot() -> Dictionary:
 			"sensitivity": _a11y_entry(_settings_sensitivity, "slider"),
 			"sensitivity_value": _a11y_entry(_settings_sensitivity_value, "status"),
 			"invert_y": _a11y_entry(_settings_invert, "option"),
+			"movement": _a11y_entry(_settings_movement, "option"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -2744,6 +2784,7 @@ func _load_settings() -> void:
 	)
 	_sensitivity = float(look["sensitivity"])
 	_invert_y = bool(look["invert_y"])
+	_movement_scheme = InputBindings.load_bindings()
 	MenuSettings.apply(_volume, _muted)
 
 
@@ -2841,6 +2882,14 @@ func _invert_y_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
 
+func _on_movement_selected(index: int) -> void:
+	if index < 0 or index >= InputBindings.SCHEMES.size():
+		return
+	_movement_scheme = InputBindings.set_scheme(InputBindings.SCHEMES[index])
+	if _applying_settings:
+		return
+
+
 func _vsync_option_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
@@ -2856,6 +2905,7 @@ func _open_settings() -> void:
 	_open_ui_scale = _ui_scale
 	_open_sensitivity = _sensitivity
 	_open_invert_y = _invert_y
+	_open_movement_scheme = _movement_scheme
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
@@ -2865,6 +2915,7 @@ func _open_settings() -> void:
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_settings_sensitivity.value = _sensitivity
 	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_settings_status.text = ""
 	_update_volume_value()
@@ -2898,6 +2949,7 @@ func _on_settings_reset() -> void:
 	_ui_scale = float(defaults["ui_scale"])
 	_sensitivity = float(defaults["sensitivity"])
 	_invert_y = bool(defaults["invert_y"])
+	_movement_scheme = InputBindings.reset_defaults()
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
 	MenuSettings.apply_vsync(_vsync)
@@ -2913,6 +2965,7 @@ func _on_settings_reset() -> void:
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_settings_sensitivity.value = _sensitivity
 	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_update_volume_value()
 	_update_sensitivity_value()
@@ -2924,6 +2977,10 @@ func _on_settings_save() -> void:
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y
 	)
+	if error == OK:
+		var binding_error := InputBindings.save_bindings()
+		if binding_error != OK:
+			error = binding_error
 	if error != OK:
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
 		_refresh_accessibility()
@@ -2942,6 +2999,7 @@ func _on_settings_cancel() -> void:
 	_ui_scale = _open_ui_scale
 	_sensitivity = _open_sensitivity
 	_invert_y = _open_invert_y
+	_movement_scheme = InputBindings.set_scheme(_open_movement_scheme)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
 	MenuSettings.apply_vsync(_vsync)
@@ -3286,6 +3344,69 @@ func _run_reset_smoke() -> void:
 	else:
 		push_error("Settings reset smoke failed: %s" % status)
 		print("MENU_RESET status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_keybinds_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := InputBindings.PATH
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	checks += 1
+	if InputBindings.load_bindings(path) != "wasd" or InputBindings.key_for("forward") != KEY_W:
+		status = "defaults"
+	checks += 1
+	if InputBindings.set_scheme("arrows") != "arrows" or InputBindings.key_for("forward") != KEY_UP:
+		status = "set"
+	checks += 1
+	if InputBindings.save_bindings(path) != OK:
+		status = "save"
+	checks += 1
+	if InputBindings.load_bindings(path) != "arrows":
+		status = "roundtrip"
+	checks += 1
+	if InputBindings.sanitize_scheme("bogus") != "wasd" or InputBindings.sanitize_scheme(null) != "wasd":
+		status = "sanitize"
+	checks += 1
+	if InputBindings.reset_defaults() != "wasd" or InputBindings.key_for("left") != KEY_A:
+		status = "reset"
+
+	_movement_scheme = "wasd"
+	_open_settings()
+	checks += 1
+	if _settings_movement.selected != 0 or not str(_settings_movement_label.text).contains("Movement"):
+		status = "open_ui"
+	_applying_settings = false
+	_on_movement_selected(1)
+	checks += 1
+	if InputBindings.scheme() != "arrows" or InputBindings.key_for("back") != KEY_DOWN:
+		status = "ui_select"
+	_on_settings_cancel()
+	checks += 1
+	if InputBindings.scheme() != "wasd":
+		status = "cancel_restore"
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if not str(_settings_movement_label.text).contains("Bewegung"):
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if not str(_settings_movement.get_item_text(1)).contains("Arrow"):
+		status = "en"
+
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if status == "ok":
+		print("MENU_KEYBINDS status=ok checks=%d scheme=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Keybinds smoke failed: %s" % status)
+		print("MENU_KEYBINDS status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
