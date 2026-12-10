@@ -149,6 +149,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_palette.sh` | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_doors.sh` | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` and `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` |
+| `./scripts/smoke_playtest_triage.sh` | `PLAYTEST_TRIAGE_SELFTEST status=ok cases=11` and `PLAYTEST_TRIAGE_SMOKE status=ok` |
 
 > [!warning] Marker drift is a finding
 > These counts and checksums are pins for the current build. A different number means either your checkout differs from the tested commit or a contract regressed. Check `git rev-parse --short HEAD` first; do not "fix" the doc to match a local run.
