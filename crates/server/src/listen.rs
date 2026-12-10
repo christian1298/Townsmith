@@ -951,7 +951,7 @@ impl SharedServer {
                     banned: banning,
                     changed: true,
                     bans: banned,
-                    expires_at: expires_at,
+                    expires_at,
                 }],
                 closed: false,
                 advanced: false,
