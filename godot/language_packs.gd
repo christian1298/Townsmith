@@ -1,0 +1,198 @@
+extends RefCounted
+
+## Data-only loader for community language packs (docs/16 §11, D-022).
+##
+## A pack is one JSON file in `user://languages/`:
+##
+##     {
+##       "code": "fr",
+##       "name": "Français",
+##       "version": 1,
+##       "keys": {
+##         "base.ui.menu.title": "Villeforge"
+##       }
+##     }
+##
+## This file is pure: it never touches the scene tree, the locale table, the
+## settings file, or the filesystem outside the pack directory. `WorldI18n`
+## owns the resolved tables and the active locale; this module only turns
+## files into validated data.
+##
+## Rules:
+## - `code` matches `^[a-z]{2,3}(_[A-Z]{2})?$` and is not `en` or `de`;
+## - `name` is optional (defaults to the code), a string of 1..64 visible chars;
+## - `version` is optional; a non-number is ignored and becomes 1;
+## - `keys` is a non-empty object of string key to non-empty string value;
+## - unknown top-level fields are ignored, so later pack revisions stay
+##   loadable by an older client;
+## - at most `MAX_PACKS` packs are accepted per directory;
+## - a file above `MAX_FILE_BYTES` is not read at all;
+## - control characters (except tab and newline) are rejected;
+## - packs are sorted by code; skipped files by file name.
+##
+## Reason codes: `invalid_json`, `invalid_code`, `invalid_keys`,
+## `invalid_value`, `duplicate_code`, `too_many_packs`, `unreadable`.
+##
+## The loader is deliberately deterministic: directory order, UTF-8 bytes, and
+## the duplicate winner (first file name wins) never depend on the filesystem.
+
+const DEFAULT_DIR := "user://languages"
+const MAX_PACKS := 16
+const MAX_KEYS := 5000
+const MAX_FILE_BYTES := 524288
+const MAX_VALUE_LENGTH := 200
+const MAX_KEY_LENGTH := 120
+const MAX_NAME_LENGTH := 64
+const DEFAULT_VERSION := 1
+const RESERVED_CODES := ["en", "de"]
+
+## Test-only override used by `--language-pack-smoke`. Empty means
+## `DEFAULT_DIR`. `WorldI18n.set_language_pack_dir` uses its own instance
+## copy, so a smoke never leaks into another scene.
+static var _dir_override := ""
+
+
+static func set_dir_override(dir: String) -> void:
+	_dir_override = dir.strip_edges()
+
+
+static func pack_dir() -> String:
+	return _dir_override if not _dir_override.is_empty() else DEFAULT_DIR
+
+
+## Read every `*.json` in `dir` (default: `pack_dir()`). Returns
+## `{packs: [{code, name, keys}], skipped: [{file, reason}]}`; both arrays are
+## sorted. A missing directory is an empty result, not an error: a fresh
+## installation simply has no packs.
+static func load_all(dir: String = "") -> Dictionary:
+	var trimmed := dir.strip_edges()
+	var root := trimmed if not trimmed.is_empty() else pack_dir()
+	var packs: Array = []
+	var skipped: Array = []
+	for file_name in _json_files(root):
+		if packs.size() >= MAX_PACKS:
+			skipped.append({"file": file_name, "reason": "too_many_packs"})
+			continue
+		var outcome := _read_pack(root.path_join(file_name))
+		if outcome.has("reason"):
+			skipped.append({"file": file_name, "reason": str(outcome["reason"])})
+			continue
+		var pack: Dictionary = outcome["pack"]
+		if _has_code(packs, str(pack["code"])):
+			skipped.append({"file": file_name, "reason": "duplicate_code"})
+			continue
+		packs.append(pack)
+	packs.sort_custom(func(a, b): return str(a["code"]) < str(b["code"]))
+	skipped.sort_custom(func(a, b): return str(a["file"]) < str(b["file"]))
+	return {"packs": packs, "skipped": skipped}
+
+
+## Whether `code` is a well-formed pack code: two or three lowercase letters,
+## optionally followed by `_` and two uppercase region letters.
+static func valid_code(code: String) -> bool:
+	var parts := code.split("_")
+	if parts.size() < 1 or parts.size() > 2:
+		return false
+	var primary := parts[0]
+	if primary.length() < 2 or primary.length() > 3:
+		return false
+	for index in primary.length():
+		if primary[index] < "a" or primary[index] > "z":
+			return false
+	if parts.size() == 2:
+		var region := parts[1]
+		if region.length() != 2:
+			return false
+		for index in region.length():
+			if region[index] < "A" or region[index] > "Z":
+				return false
+	return true
+
+
+static func _json_files(root: String) -> PackedStringArray:
+	var dir := DirAccess.open(root)
+	if dir == null:
+		return PackedStringArray()
+	var files := PackedStringArray()
+	for file_name in dir.get_files():
+		if str(file_name).to_lower().ends_with(".json"):
+			files.append(str(file_name))
+	files.sort()
+	return files
+
+
+static func _read_pack(path: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {"reason": "unreadable"}
+	# Refuse before reading: a pack is a small table, not a data blob.
+	if file.get_length() > MAX_FILE_BYTES:
+		file.close()
+		return {"reason": "unreadable"}
+	var text := file.get_as_text()
+	file.close()
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {"reason": "invalid_json"}
+	var data: Dictionary = parsed
+
+	var raw_code = data.get("code", null)
+	if typeof(raw_code) != TYPE_STRING:
+		return {"reason": "invalid_code"}
+	var code := str(raw_code)
+	if not valid_code(code) or RESERVED_CODES.has(code):
+		return {"reason": "invalid_code"}
+
+	var name := code
+	if data.has("name"):
+		var raw_name = data["name"]
+		if typeof(raw_name) != TYPE_STRING:
+			return {"reason": "invalid_value"}
+		name = str(raw_name).strip_edges()
+		if name.is_empty() or name.length() > MAX_NAME_LENGTH or _has_control(name):
+			return {"reason": "invalid_value"}
+
+	var version := DEFAULT_VERSION
+	var raw_version = data.get("version", DEFAULT_VERSION)
+	if typeof(raw_version) == TYPE_INT or typeof(raw_version) == TYPE_FLOAT:
+		version = int(raw_version)
+
+	var raw_keys = data.get("keys", null)
+	if typeof(raw_keys) != TYPE_DICTIONARY:
+		return {"reason": "invalid_keys"}
+	var source: Dictionary = raw_keys
+	if source.is_empty() or source.size() > MAX_KEYS:
+		return {"reason": "invalid_keys"}
+	var keys := {}
+	for raw_key in source.keys():
+		if typeof(raw_key) != TYPE_STRING:
+			return {"reason": "invalid_keys"}
+		var key := str(raw_key)
+		if key.is_empty() or key.length() > MAX_KEY_LENGTH or _has_control(key):
+			return {"reason": "invalid_keys"}
+		var raw_value = source[raw_key]
+		if typeof(raw_value) != TYPE_STRING:
+			return {"reason": "invalid_value"}
+		var value := str(raw_value)
+		if value.is_empty() or value.length() > MAX_VALUE_LENGTH or _has_control(value):
+			return {"reason": "invalid_value"}
+		keys[key] = value
+	return {"pack": {"code": code, "name": name, "version": version, "keys": keys}}
+
+
+static func _has_code(packs: Array, code: String) -> bool:
+	for pack in packs:
+		if str(pack["code"]) == code:
+			return true
+	return false
+
+
+## C0 controls and DEL are rejected; tab and newline stay, so a pack value can
+## still wrap a hint across two lines.
+static func _has_control(text: String) -> bool:
+	for index in text.length():
+		var code := text.unicode_at(index)
+		if code < 32 or code == 127:
+			if code != 9 and code != 10:
+				return true
+	return false

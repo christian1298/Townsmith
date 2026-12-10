@@ -226,6 +226,7 @@ const SETTINGS_WIDTH := 440.0
 ## Every row in the Settings column, in focus order. The 150% long-text pass
 ## checks all of them, not only the display/input subset.
 const LAYOUT_150_ROWS := [
+	"LanguageRow",
 	"VolumeRow",
 	"WindowRow",
 	"VsyncRow",
@@ -314,6 +315,12 @@ var _settings_motion_label: Label
 var _settings_motion: OptionButton
 var _settings_movement_label: Label
 var _settings_movement: OptionButton
+var _settings_language_label: Label
+var _settings_language: OptionButton
+var _language := MenuSettings.DEFAULT_LANGUAGE
+var _open_language := MenuSettings.DEFAULT_LANGUAGE
+## Locale codes in the language row order, parallel to the OptionButton items.
+var _language_codes := PackedStringArray()
 var _movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _applying_settings := false
@@ -398,6 +405,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_keybinds_smoke.cfg"
 	if args.has("--color-mode-smoke"):
 		_settings_path = "user://settings_color_mode_smoke.cfg"
+	if args.has("--language-pack-smoke"):
+		_settings_path = "user://settings_language_pack_smoke.cfg"
 	if args.has("--autosave-smoke"):
 		_settings_path = "user://settings_autosave_smoke.cfg"
 	if args.has("--reduced-motion-smoke"):
@@ -443,6 +452,10 @@ func _ready() -> void:
 	if args.has("--color-mode-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_color_mode_smoke")
+		return
+	if args.has("--language-pack-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_language_pack_smoke")
 		return
 	if args.has("--autosave-smoke"):
 		_smoke_mode = true
@@ -1257,6 +1270,24 @@ func _build_settings_overlay() -> void:
 	_settings_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_body)
 
+	var language_row := HBoxContainer.new()
+	language_row.name = "LanguageRow"
+	language_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(language_row)
+	_settings_language_label = Label.new()
+	_settings_language_label.name = "LanguageLabel"
+	_settings_language_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_language_label.add_theme_font_size_override("font_size", 16)
+	_settings_language_label.add_theme_color_override("font_color", TEXT_COLOR)
+	language_row.add_child(_settings_language_label)
+	_settings_language = OptionButton.new()
+	_settings_language.name = "Language"
+	_settings_language.focus_mode = Control.FOCUS_ALL
+	_settings_language.add_theme_font_size_override("font_size", 16)
+	_settings_language.item_selected.connect(_on_language_selected)
+	_settings_language.focus_entered.connect(_on_overlay_focus.bind(_settings_language))
+	language_row.add_child(_settings_language)
+
 	var volume_row := HBoxContainer.new()
 	volume_row.name = "VolumeRow"
 	volume_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1676,6 +1707,10 @@ func _apply_locale(locale: String) -> String:
 	if _settings_invert != null:
 		_settings_invert.set_item_text(0, _i18n.t("base.ui.menu.settings.invert_y.on"))
 		_settings_invert.set_item_text(1, _i18n.t("base.ui.menu.settings.invert_y.off"))
+	if _settings_language_label != null:
+		_settings_language_label.text = _i18n.t("base.ui.menu.settings.language")
+	if _settings_language != null:
+		_rebuild_language_options()
 	if _settings_color_mode_label != null:
 		_settings_color_mode_label.text = _i18n.t("base.ui.menu.settings.color_mode")
 	if _settings_color_mode != null:
@@ -1885,6 +1920,7 @@ func accessibility_snapshot() -> Dictionary:
 			"ui_scale": _a11y_entry(_settings_ui_scale, "option"),
 			"sensitivity": _a11y_entry(_settings_sensitivity, "slider"),
 			"sensitivity_value": _a11y_entry(_settings_sensitivity_value, "status"),
+			"language": _a11y_entry(_settings_language, "option"),
 			"invert_y": _a11y_entry(_settings_invert, "option"),
 			"color_mode": _a11y_entry(_settings_color_mode, "option"),
 			"autosave": _a11y_entry(_settings_autosave, "option"),
@@ -2970,6 +3006,8 @@ func _load_settings() -> void:
 	_color_mode = MenuSettings.apply_color_mode(
 		state.get("color_mode", MenuSettings.DEFAULT_COLOR_MODE)
 	)
+	_language = MenuSettings.sanitize_language(state.get("language", MenuSettings.DEFAULT_LANGUAGE))
+	_i18n.set_locale(_language)
 	_autosave_seconds = MenuSettings.apply_autosave(
 		state.get("autosave_seconds", MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
 	)
@@ -3110,6 +3148,28 @@ func _on_movement_selected(index: int) -> void:
 		return
 
 
+func _rebuild_language_options() -> void:
+	if _settings_language == null:
+		return
+	_language_codes = _i18n.available_locales()
+	_applying_settings = true
+	_settings_language.clear()
+	for code in _language_codes:
+		_settings_language.add_item(_i18n.language_name(code))
+	var index := _language_codes.find(_language)
+	if index < 0:
+		index = 0
+	_settings_language.select(index)
+	_applying_settings = false
+
+
+func _on_language_selected(index: int) -> void:
+	if index < 0 or index >= _language_codes.size() or _applying_settings:
+		return
+	_language = _i18n.set_locale(_language_codes[index])
+	_apply_locale(_language)
+
+
 func _vsync_option_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
@@ -3129,6 +3189,8 @@ func _open_settings() -> void:
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
 	_open_movement_scheme = _movement_scheme
+	_open_language = _language
+	_rebuild_language_options()
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
@@ -3180,6 +3242,7 @@ func _on_settings_reset() -> void:
 	_autosave_seconds = MenuSettings.apply_autosave(defaults["autosave_seconds"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_movement_scheme = InputBindings.reset_defaults()
+	_language = _i18n.set_locale(MenuSettings.DEFAULT_LANGUAGE)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
 	MenuSettings.apply_vsync(_vsync)
@@ -3201,13 +3264,15 @@ func _on_settings_reset() -> void:
 	_applying_settings = false
 	_update_volume_value()
 	_update_sensitivity_value()
+	_apply_locale(_language)
 	_settings_status.text = _i18n.t("base.ui.menu.settings.reset_done")
 
 
 func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
-		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion
+		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
+		_language
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -3235,6 +3300,7 @@ func _on_settings_cancel() -> void:
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
 	_movement_scheme = InputBindings.set_scheme(_open_movement_scheme)
+	_language = _i18n.set_locale(_open_language)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
 	MenuSettings.apply_vsync(_vsync)
@@ -3860,6 +3926,95 @@ func _run_color_mode_smoke() -> void:
 	else:
 		push_error("Color mode smoke failed: %s" % status)
 		print("MENU_COLOR_MODE status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_language_pack_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := _settings_path
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	var base := OS.get_user_data_dir().path_join("langpack_smoke")
+	DirAccess.make_dir_recursive_absolute(base)
+	var good := {
+		"code": "fr",
+		"name": "Français",
+		"version": 1,
+		"keys": {"base.ui.menu.title": "Villeforge", "base.ui.menu.settings.language": "Langue"},
+	}
+	var file := FileAccess.open(base.path_join("fr.json"), FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(good))
+		file.close()
+	var bad := FileAccess.open(base.path_join("bad.json"), FileAccess.WRITE)
+	if bad != null:
+		bad.store_string("{ this is not json")
+		bad.close()
+
+	WorldI18n.set_language_pack_dir(base)
+	checks += 1
+	if WorldI18n.pack_count() != 1 or not _i18n.available_locales().has("fr"):
+		status = "discover"
+	checks += 1
+	if WorldI18n.skipped_packs().size() != 1:
+		status = "skipped"
+	checks += 1
+	if _i18n.set_locale("fr") != "fr" or _i18n.t("base.ui.menu.title") != "Villeforge":
+		status = "apply"
+	checks += 1
+	var english_save := WorldI18n.new("en").t("base.ui.menu.settings.save")
+	if _i18n.t("base.ui.menu.settings.save") != english_save:
+		status = "fallback"
+	checks += 1
+	if _i18n.set_locale("zz") != "en":
+		status = "unknown"
+
+	checks += 1
+	if MenuSettings.save_to(path, 50, false, null, null, null, null, null, null, null, null, null, "fr") != OK:
+		status = "save"
+	checks += 1
+	if str(MenuSettings.load_from(path).get("language", "")) != "fr":
+		status = "roundtrip"
+
+	_language = "fr"
+	_i18n.set_locale("fr")
+	_open_settings()
+	checks += 1
+	if _settings_language.get_item_count() != 3 or _settings_language.selected != 2:
+		status = "ui_row"
+	_applying_settings = false
+	_on_language_selected(0)
+	checks += 1
+	if _i18n.locale() != "en":
+		status = "ui_apply"
+	_on_settings_cancel()
+	checks += 1
+	if _i18n.locale() != "fr":
+		status = "cancel_restore"
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if not str(_settings_language_label.text).contains("Sprache"):
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+
+	WorldI18n.set_language_pack_dir("")
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(base.path_join("fr.json")))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(base.path_join("bad.json")))
+	if status == "ok":
+		print("LANGUAGE_PACK status=ok checks=%d packs=1 fallback=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Language pack smoke failed: %s" % status)
+		print("LANGUAGE_PACK status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 

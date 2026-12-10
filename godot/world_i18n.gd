@@ -908,6 +908,7 @@ const TABLES := {
 		"base.ui.menu.settings.ui_scale.150": "150%",
 		"base.ui.menu.settings.sensitivity": "Mouse sensitivity",
 		"base.ui.menu.settings.invert_y": "Invert Y",
+		"base.ui.menu.settings.language": "Language",
 		"base.ui.menu.settings.invert_y.on": "On",
 		"base.ui.menu.settings.invert_y.off": "Off",
 		"base.ui.menu.settings.movement": "Movement keys",
@@ -932,6 +933,7 @@ const TABLES := {
 		"base.ui.menu.a11y.ui_scale_hint": "Scales the whole window; 100 percent is the default",
 		"base.ui.menu.a11y.sensitivity_hint": "Mouse look multiplier from 0.25 to 3.0",
 		"base.ui.menu.a11y.invert_y_hint": "Flips vertical look; Off keeps normal movement",
+		"base.ui.menu.a11y.language_hint": "Chooses the interface language; installed packs appear here",
 		"base.ui.menu.a11y.movement_hint": "Chooses WASD or arrow keys for camera movement",
 		"base.ui.menu.a11y.color_mode_hint": "High contrast or a colorblind palette for UI and editor colors",
 		"base.ui.menu.a11y.autosave_hint": "How often the world autosaves; Off disables automatic saves",
@@ -1843,6 +1845,7 @@ const TABLES := {
 		"base.ui.menu.settings.ui_scale.150": "150 %",
 		"base.ui.menu.settings.sensitivity": "Maus-Empfindlichkeit",
 		"base.ui.menu.settings.invert_y": "Y invertieren",
+		"base.ui.menu.settings.language": "Sprache",
 		"base.ui.menu.settings.invert_y.on": "Ein",
 		"base.ui.menu.settings.invert_y.off": "Aus",
 		"base.ui.menu.settings.movement": "Bewegungstasten",
@@ -1867,6 +1870,7 @@ const TABLES := {
 		"base.ui.menu.a11y.ui_scale_hint": "Skaliert das gesamte Fenster; 100 Prozent ist die Vorgabe",
 		"base.ui.menu.a11y.sensitivity_hint": "Maus-Blick-Multiplikator von 0,25 bis 3,0",
 		"base.ui.menu.a11y.invert_y_hint": "Dreht den vertikalen Blick um; Aus bleibt normal",
+		"base.ui.menu.a11y.language_hint": "Wählt die Oberflächensprache; installierte Pakete erscheinen hier",
 		"base.ui.menu.a11y.movement_hint": "Wählt WASD oder Pfeiltasten für die Kamerabewegung",
 		"base.ui.menu.a11y.color_mode_hint": "Hoher Kontrast oder eine Farbsehschwäche-Palette für Oberfläche und Editor",
 		"base.ui.menu.a11y.autosave_hint": "Wie oft die Welt automatisch speichert; Aus deaktiviert automatische Speicherungen",
@@ -1903,6 +1907,17 @@ const TABLES := {
 	},
 }
 
+const LanguagePacks = preload("res://language_packs.gd")
+
+## Built-in display names, deliberately outside `TABLES` so the gated
+## editor/world key counts do not move when a pack is loaded.
+const LANGUAGE_NAMES := {"en": "English", "de": "Deutsch"}
+
+static var _packs: Array = []
+static var _skipped_packs: Array = []
+static var _pack_codes: PackedStringArray = PackedStringArray()
+static var _pack_dir: String = ""
+
 var _locale: String = DEFAULT_LOCALE
 ## Test-only pseudo-locale table (layout long-text pass). Keys map to the
 ## generator output from `scripts/check_pseudo_locale.py`; empty in play.
@@ -1916,8 +1931,86 @@ func _init(locale: String = "") -> void:
 ## Switch the active locale. Codes such as `de_DE` map to their language and
 ## unsupported locales fall back to English. Returns the resolved locale.
 func set_locale(locale: String) -> String:
+	var value := locale.strip_edges().to_lower().replace("-", "_")
+	if _pack_codes.has(value):
+		_locale = value
+		return _locale
 	_locale = _resolve_locale(locale)
 	return _locale
+
+
+## Point discovery at `dir` (test override) and reload immediately.
+static func set_language_pack_dir(dir: String) -> void:
+	_pack_dir = dir
+	reload_language_packs()
+
+
+## Rescan the pack directory. Deterministic: packs are sorted by code and a
+## malformed file is skipped with a reason code, never an error.
+static func reload_language_packs() -> void:
+	var result: Dictionary = LanguagePacks.load_all(_pack_dir)
+	_packs = result.get("packs", [])
+	_skipped_packs = result.get("skipped", [])
+	_pack_codes = PackedStringArray()
+	for pack in _packs:
+		_pack_codes.append(str((pack as Dictionary).get("code", "")))
+
+
+## EN, DE, then loaded packs in code order.
+static func available_locales() -> PackedStringArray:
+	var codes := PackedStringArray(["en", "de"])
+	for code in _pack_codes:
+		if code != "en" and code != "de":
+			codes.append(code)
+	return codes
+
+
+static func pack_count() -> int:
+	return _packs.size()
+
+
+static func skipped_packs() -> Array:
+	return _skipped_packs.duplicate(true)
+
+
+static func language_name(code: String) -> String:
+	if LANGUAGE_NAMES.has(code):
+		return str(LANGUAGE_NAMES[code])
+	for pack in _packs:
+		var entry: Dictionary = pack
+		if str(entry.get("code", "")) == code:
+			return str(entry.get("name", code))
+	return str(code)
+
+
+## Keys a pack supplies that English does not (diagnostics only).
+func missing_key_count(locale: String = "") -> int:
+	var code := locale if not locale.is_empty() else _locale
+	var pack := _pack_for(code)
+	if pack.is_empty():
+		return 0
+	var keys: Dictionary = pack.get("keys", {})
+	var english: Dictionary = TABLES.get("en", {})
+	var missing := 0
+	for key in keys.keys():
+		if not english.has(key):
+			missing += 1
+	return missing
+
+
+static func _pack_for(code: String) -> Dictionary:
+	for pack in _packs:
+		var entry: Dictionary = pack
+		if str(entry.get("code", "")) == code:
+			return entry
+	return {}
+
+
+static func _pack_table(code: String) -> Dictionary:
+	var pack := _pack_for(code)
+	if pack.is_empty():
+		return {}
+	return pack.get("keys", {})
 
 
 func locale() -> String:
@@ -1982,12 +2075,16 @@ func format_float(value = 0.0, decimals: int = 0) -> String:
 func raw(key: String, locale: String = "") -> String:
 	var code := locale if not locale.is_empty() else _locale
 	var table: Dictionary = TABLES.get(code, {})
+	if table.is_empty() and _pack_codes.has(code):
+		table = _pack_table(code)
 	return str(table.get(key, ""))
 
 
 func has_key(key: String, locale: String = "") -> bool:
 	var code := locale if not locale.is_empty() else _locale
 	var table: Dictionary = TABLES.get(code, {})
+	if table.is_empty() and _pack_codes.has(code):
+		table = _pack_table(code)
 	return table.has(key)
 
 
@@ -2011,6 +2108,8 @@ func advisor_detail(code: String, fallback: String, params = {}) -> String:
 func keys(locale: String = "") -> PackedStringArray:
 	var code := locale if not locale.is_empty() else _locale
 	var table: Dictionary = TABLES.get(code, {})
+	if table.is_empty() and _pack_codes.has(code):
+		table = _pack_table(code)
 	var result := PackedStringArray()
 	for key in table.keys():
 		result.append(str(key))
@@ -2036,6 +2135,8 @@ static func _resolve_locale(code: String) -> String:
 		value = OS.get_locale().strip_edges().to_lower().replace("-", "_")
 	var language := value.get_slice("_", 0)
 	if SUPPORTED_LOCALES.has(language):
+		return language
+	if _pack_codes.has(language):
 		return language
 	return DEFAULT_LOCALE
 
