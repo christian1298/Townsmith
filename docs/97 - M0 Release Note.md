@@ -191,3 +191,8 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Save migration.** `benchmarks/saves/migration_v1_min.json` pins an older optional-store shape (`SAVE_MIGRATION migrated=1 roundtrip=1 status=ok`); docs/87 §4 now matches the actual unknown-field behavior.
 
 - **Memory probe.** `scripts/memory_probe.sh --smoke` measures the city scenario in an isolated child (`MEMORY_PROBE scenario=smoke peak_mb=5.8 delta_mb=2.7 status=ok`); save/streaming and VRAM remain follow-ups.
+
+### Wave 72 recovery and layout (2026-12-10)
+
+- **Corrupt-save recovery.** The menu offers an explicit Restore backup action when a corrupt save has a readable `.bak`; it copies the corrupt primary aside, restores atomically, and enables Resume (`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`).
+- **150% layout.** Settings scrolls on small logical screens; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5` covers EN/DE at a 1280×720 window with 1.5 scale.

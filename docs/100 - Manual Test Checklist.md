@@ -339,7 +339,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | F-5 | In the editor, press `?`/`F12`. | The editor help overlay opens (18 verified rows), blocks editing, freezes the camera without pausing the tree, and closes on Esc. |
 | F-6 | Switch to German in the editor with `L`. For the menu/world, relaunch with the OS locale set to German (on Linux, `LANG=de_DE.UTF-8 ./run.sh` is the usual way). | All player-facing text is German, not mixed EN/DE; no label is clipped or overlapping; numbers use German separators (for example `1.234,5`). |
 | F-7 | Check the objective panel, toasts, autosave indicator, dashboard, citizen panel, pause menu, and controls help in both locales. | Every surface is translated; fallback is English only for a genuinely missing key; no raw `base.ui.*` key or `!key!` appears. |
-| F-8 | Resize the window or play at a different resolution (optional). | HUD/panel text remains readable and inside the viewport; focus ring remains visible. |
+| F-8 | Resize the window or play at a different resolution (optional), and test at 150% UI scale on a small window. | HUD/panel text remains readable and inside the viewport; the Settings overlay scrolls and every row remains reachable; focus ring remains visible. |
 
 > [!note] Screen-reader semantics are headless contracts
 > The project asserts accessibility names/descriptions in `MAIN_MENU_A11Y`, `CAMPAIGN_PANEL_A11Y`, `CONTROLS_HELP`, `BLUEPRINT_EDITOR_A11Y`, and related smokes. A manual tester can check **visible focus and keyboard reachability**; full screen-reader output needs a platform screen reader and is a separate pass. Do not mark F as failed only because you did not run a screen reader.

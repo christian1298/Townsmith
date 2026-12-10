@@ -69,7 +69,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Ready** | `MENU_CAMERA checks=14 sensitivity=1 invert=1 cancel=1` | — |
-| UI/text scale | **Ready** | `MENU_UI_SCALE checks=14 scale=1 cancel=1`; 100/125/150% persisted | Visual pass at 150% on minimum hardware |
+| UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5`; Settings scrolls at 150% | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
 | Key rebinding | **Missing** | — | Remap file, conflict handling, reset |
 | Colorblind and contrast options | **Missing** | — | Palette/overlay variants |

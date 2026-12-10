@@ -260,7 +260,8 @@ jobs:
             smoke_settings_reset \
             smoke_display_settings \
             smoke_vsync_settings \
-            smoke_ui_scale; do
+            smoke_ui_scale \
+            smoke_layout_150; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

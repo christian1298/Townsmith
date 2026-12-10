@@ -140,3 +140,12 @@ row after Resume; the normal seven-button menu and its `349ec532` checksum are
 unchanged when no recovery is available. Confirming copies the unreadable file
 to `.corrupt`, restores the backup atomically, and re-probes before Resume.
 `SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`.
+
+## 150% layout contract (2026-12-10)
+
+The Settings overlay lives inside a vertical ScrollContainer, so the seven
+display/input rows stay reachable when the logical viewport is small. The
+headless contract sets a 1280×720 window at `content_scale_factor=1.5`
+(logical 853×480), opens Settings in EN and DE, and asserts the scroll and rows
+fit horizontally with reachable buttons. Marker `LAYOUT_150 status=ok checks=21
+en=ok de=ok scale=1.5` (`scripts/smoke_layout_150.sh`).

@@ -353,6 +353,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_vsync_smoke.cfg"
 	if args.has("--ui-scale-smoke"):
 		_settings_path = "user://settings_ui_scale_smoke.cfg"
+	if args.has("--ui-scale-layout-smoke"):
+		_settings_path = "user://settings_ui_scale_layout_smoke.cfg"
 	if args.has("--camera-settings-smoke"):
 		_settings_path = "user://settings_camera_smoke.cfg"
 	if args.has("--reset-defaults-smoke"):
@@ -380,6 +382,10 @@ func _ready() -> void:
 	if args.has("--ui-scale-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_ui_scale_smoke")
+		return
+	if args.has("--ui-scale-layout-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_layout_150_smoke")
 		return
 	if args.has("--camera-settings-smoke"):
 		_smoke_mode = true
@@ -1134,13 +1140,31 @@ func _build_settings_overlay() -> void:
 	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_settings_overlay.add_child(dim)
 
-	var center := CenterContainer.new()
+	var center := MarginContainer.new()
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.add_theme_constant_override("margin_left", 24)
+	center.add_theme_constant_override("margin_top", 24)
+	center.add_theme_constant_override("margin_right", 24)
+	center.add_theme_constant_override("margin_bottom", 24)
 	_settings_overlay.add_child(center)
 
+	# A tall Settings column (seven+ rows, 150% UI scale) must scroll rather
+	# than run past the viewport on small logical screens.
+	var scroll := ScrollContainer.new()
+	scroll.name = "SettingsScroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_child(scroll)
+
 	var panel := PanelContainer.new()
+	panel.name = "SettingsPanel"
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	panel.add_theme_stylebox_override("panel", _panel_style())
-	center.add_child(panel)
+	scroll.add_child(panel)
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 28)
@@ -3349,6 +3373,97 @@ func _run_camera_smoke() -> void:
 	else:
 		push_error("Camera settings smoke failed: %s" % status)
 		print("MENU_CAMERA status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_layout_150_smoke() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var window := get_window()
+	var original_size := window.size
+	var original_scale := float(window.content_scale_factor)
+	window.size = Vector2i(1280, 720)
+	MenuSettings.apply_ui_scale(1.5)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_open_settings()
+	await get_tree().process_frame
+
+	var viewport := get_viewport_rect().size
+	var panel: Control = _settings_overlay.find_child("SettingsPanel", true, false)
+	var rows: Array = []
+	for name in ["VolumeRow", "WindowRow", "VsyncRow", "FpsRow", "UiScaleRow", "SensitivityRow", "InvertYRow"]:
+		var row := _settings_overlay.find_child(name, true, false)
+		if row is Control:
+			rows.append(row)
+
+	checks += 1
+	if panel == null:
+		status = "panel"
+	var scroll: Control = _settings_overlay.find_child("SettingsScroll", true, false)
+	checks += 1
+	if status == "ok" and scroll == null:
+		status = "scroll"
+	checks += 1
+	if status == "ok":
+		var scroll_rect := scroll.get_global_rect()
+		if scroll_rect.end.y > viewport.y + 0.5 or scroll_rect.end.x > viewport.x + 0.5:
+			status = "scroll_outside"
+	checks += 1
+	if status == "ok" and panel.get_combined_minimum_size().x > viewport.x:
+		status = "panel_width"
+
+	for row in rows:
+		var control: Control = row
+		checks += 1
+		if status == "ok" and control.get_combined_minimum_size().x > control.size.x + 0.5:
+			status = "row_width_" + str(control.name)
+		checks += 1
+		if status == "ok":
+			var rect := control.get_global_rect()
+			if rect.position.x < -0.5 or rect.end.x > viewport.x + 0.5:
+				status = "row_outside_" + str(control.name)
+
+	var buttons := _settings_overlay.find_child("SettingsButtons", true, false)
+	checks += 1
+	if status == "ok" and buttons is Control:
+		var rect := (buttons as Control).get_global_rect()
+		var panel_rect := panel.get_global_rect()
+		if rect.position.x < panel_rect.position.x - 0.5 or rect.end.x > panel_rect.end.x + 0.5:
+			status = "buttons_outside_panel"
+
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	await get_tree().process_frame
+	checks += 1
+	for row in rows:
+		var control: Control = row
+		if control.get_combined_minimum_size().x > control.size.x + 0.5:
+			status = "de_row_width_" + str(control.name)
+	checks += 1
+	if status == "ok" and str(_settings_cancel.text).strip_edges().is_empty():
+		status = "de_text"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	await get_tree().process_frame
+
+	print("LAYOUT_150_DEBUG viewport=%s panel_min=%s rows=%d status=%s" % [
+		viewport, panel.get_combined_minimum_size() if panel != null else Vector2.ZERO, rows.size(), status])
+
+	_close_settings()
+	MenuSettings.apply_ui_scale(original_scale)
+	window.size = original_size
+	await get_tree().process_frame
+	if FileAccess.file_exists(_settings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
+	if status == "ok":
+		print("LAYOUT_150 status=ok checks=%d en=ok de=ok scale=1.5" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("150 percent layout smoke failed: %s" % status)
+		print("LAYOUT_150 status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
