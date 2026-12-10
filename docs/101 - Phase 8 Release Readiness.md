@@ -69,8 +69,9 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Ready** | `MENU_CAMERA checks=14 sensitivity=1 invert=1 cancel=1` | — |
-| UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5`; Settings scrolls at 150% | Visual pass at 150% on minimum hardware |
+| UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=14 en=ok de=ok pseudo=ok scale=1.5` covers all 11 rows in EN, DE, and long pseudo text | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
+| Autosave cadence | **Ready** | Off/30 s/5 min/15 min, saved as `[gameplay] autosave_seconds` (`MENU_AUTOSAVE checks=16`); a running world picks the next change up on load | Hot-swap mid-session |
 | Key rebinding | **Partial** | WASD/arrow movement scheme, saved separately (`MENU_KEYBINDS checks=11 scheme=1 cancel=1`) | Arbitrary per-action capture, conflict handling across all actions |
 | Reduced motion | **Partial** | Campaign intro, settlement follow, and camera easing snap when On (`MENU_REDUCED_MOTION checks=16`) | UI has no tweens today; future animation must opt in |
 | Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accent colors (`MENU_COLOR_MODE checks=19`) | Voxel material palette remap, per-widget contrast audit |
@@ -81,8 +82,8 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=274 world=808 content=34`; pseudo-locale green | — |
-| Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24` | Visual pass at UI scale and long German strings |
+| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=291 world=873 content=34`; pseudo-locale green | — |
+| Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
 | Language packs / mod strings | **Partial** | Keyed content tables | Loader for community packs |
 
 ### Content, mods, and multiplayer
@@ -91,10 +92,10 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
 | Example mod on a clean install | **Ready** | `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`; `examples/mod/` | A released build + store install path |
-| WASM mod sandbox | **Partial** | Deny-by-default manifest/module validator, no runtime (`MOD_SANDBOX status=ok checks=19 imports=0`) | Execution runtime, host ABI, an ADR for enabling scripts |
-| 2-player and 4-player co-op | **Partial** | Loopback/reconnect/interest/vote smokes; `SOAK_24H_SMOKE` four-client wrapper | 24-hour run on target hardware with four real clients |
+| WASM mod sandbox | **Partial** | Deny-by-default validator (`MOD_SANDBOX checks=19 imports=0`); host ABI v0 specified with **D-046 (Proposed)** and `crates/core_city/src/mod_abi.rs` (6 tests) | Accepted ADR, execution runtime, import activation |
+| 2-player and 4-player co-op | **Partial** | Loopback/interest/vote smokes; `RECONNECT_STRESS clients=4 rounds=3`; `SOAK_24H_SMOKE` wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
-| Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban (`auth_ban_command_listen`) | Expiring bans, IP bans, ban list command, production cert flow |
+| Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban, `--ban-list`/`--ban-remove` CLI (`auth_ban_command_listen`, `ban_cli`) | Expiring bans, IP bans, production cert flow |
 
 ### Release operations
 

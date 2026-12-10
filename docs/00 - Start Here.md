@@ -2,7 +2,7 @@
 title: Start Here
 project: Townsmith
 status: active
-updated: 2026-12-09
+updated: 2026-12-10
 tags:
   - townsmith
   - moc
@@ -65,6 +65,10 @@ One sentence: *Minecraft's build-anywhere authorship, Cities: Skylines' manageme
 
 > [!note] Wave 64 (2026-12-06)
 > Save-flow and door-history wave. The pause menu can save to a chosen slot (cycle 1→2→3, status `Saved slot N`, HUD `Saved HH:MM · slot N`), restoring the previous slot if the save fails (`PAUSE_SAVE_SLOT checks=4`, #744). Editor undo/redo now restores door entities, not just their voxels, via a door delta in each history entry (`EDITOR_DOOR_REDO checks=11 undo=1 redo=1`, #745). The editor roadmap/guide gained the save-cap and autosave-cost evidence (#743). Wave 64 locale: editor 181 / world 794 keys, 0 missing. Wave 64 gate: exit 0, **2,420 tests** (**2,404 unit/integration + 16 doctests**, 92 binaries) on master `f4aba1b`. Remaining: palette chips/stats, metadata form, thumbnail/library save, undo history panel, first-run card, editor a11y, recorded human playtest.
+
+> [!note] Wave 73 (2026-12-10)
+> Accessibility, evidence, and authoring-polish wave. Settings gained colorblind/high-contrast modes (`MENU_COLOR_MODE checks=19`), reduced motion (`MENU_REDUCED_MOTION checks=16`), and an autosave cadence of Off/30 s/5 min/15 min (`MENU_AUTOSAVE checks=16`); the 150% layout contract now runs all eleven rows in EN, DE, and long pseudo text (`LAYOUT_150 checks=14 en=ok de=ok pseudo=ok`). Saves gained slot previews (`MAIN_MENU_SLOTS checks=42`). The browser lists declared dependencies (`BLUEPRINT_BROWSER checks=135 ... deps=1 gallery=1`) and has a thumbnail gallery; the editor marks dependent packages `[deps]`, refuses to load them (`EDITOR_LIBRARY_DEPS checks=11`), and deletes multiple library packages at once (`EDITOR_LIBRARY_BULK checks=20`). The server gained admin `ban`/`unban` plus `--ban-list`/`--ban-remove`, and a four-client reconnect stress (`RECONNECT_STRESS clients=4 rounds=3`). Evidence gained a 1M gate dry run (`ONE_M_DRYRUN steps=4 render_gate=0`) and a playtest triage script. The sandbox host ABI v0 is specified (D-046, Proposed; no execution). Gate on `9465f25`: exit 0, **2,488 tests** across 92 test targets; `M0_SMOKE status=ok smokes=16`; locale editor 291 / world 873 / content 34.
+> Deferred: per-profile settings (settings are machine-global by design), save population/age metadata (rows show date and size), a real texture **array** (needs mesher/shader work), the 1M render gate on target hardware, and the recorded human playtest.
 
 > [!note] Wave 72 (2026-12-10)
 > Save-recovery and layout wave. The main menu now offers a confirmed **Restore backup** when a slot is corrupt and a readable `.bak` exists (`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`). The Settings overlay gained a scroll container and a 150% layout contract at a 1280×720 logical viewport (`LAYOUT_150 status=ok checks=21 en=ok de=ok`). Movement keys can switch between WASD and arrow schemes, persisted in `user://input_bindings.cfg`, with reset and camera wiring (`MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`). Locale: editor 283 / world 855 / content 34, 0 missing. Deferred: colorblind/contrast modes, slot thumbnails, texture atlas, dependency-aware browsing and editor warnings, auth bans/kick, reconnect stress, per-profile settings, browser gallery/bulk delete, playtest triage, long-text pass, 1M dry-run, WASM host ABI, and the recorded human playtest.

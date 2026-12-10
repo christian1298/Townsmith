@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-10
 tags: [release, m0, vertical-slice]
 ---
 
@@ -198,3 +198,14 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Small-screen layout.** Settings scrolls vertically; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5` covers EN/DE at a 1280×720 window with 1.5 scale.
 - **Movement keys.** WASD or arrow schemes persist in `user://input_bindings.cfg`, apply to the editor and Mayor cameras, and reset with the other settings (`MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`).
 - **Deferred.** Colorblind/contrast modes, slot thumbnails, texture atlas, dependency-aware browsing/editor warnings, auth bans/kick, reconnect stress, per-profile settings, browser gallery/bulk delete, playtest triage, long-text pass, 1M dry-run, WASM host ABI, and the recorded human playtest.
+
+### Wave 73 accessibility, evidence, and authoring polish (2026-12-10)
+
+- **Accessibility.** Colorblind/high-contrast modes (`MENU_COLOR_MODE checks=19`), reduced motion that snaps the campaign intro, settlement follow, and camera easing (`MENU_REDUCED_MOTION checks=16`), an autosave cadence setting (`MENU_AUTOSAVE checks=16`), and a 150% layout contract that now covers all eleven Settings rows in EN, DE, and long pseudo text (`LAYOUT_150 checks=14 en=ok de=ok pseudo=ok`).
+- **Saves.** Each slot can show a preview (`MAIN_MENU_SLOTS checks=42`); the image is best-effort and never blocks a save.
+- **Browser and editor.** The browser lists declared dependencies with an explicit unresolved state and offers a thumbnail gallery (`BLUEPRINT_BROWSER checks=135 ... deps=1 gallery=1`). The editor marks dependent packages `[deps]`, refuses to load them (`EDITOR_LIBRARY_DEPS checks=11`), and deletes multiple packages at once (`EDITOR_LIBRARY_BULK checks=20`).
+- **Server.** Admin `ban`/`unban` persist to the ban sidecar before taking effect; `--ban-list`/`--ban-remove` manage it offline; a four-client reconnect stress covers rotation, replay revocation, and grace expiry (`RECONNECT_STRESS clients=4 rounds=3`).
+- **Evidence.** 1M gate dry run (`ONE_M_DRYRUN steps=4 render_inputs=0 render_gate=0`) and a playtest triage script (`PLAYTEST_TRIAGE_SELFTEST cases=11`).
+- **Mods.** Host ABI v0 is specified in `crates/core_city/src/mod_abi.rs` with **D-046 (Proposed)**; the sandbox still executes nothing.
+- **Gate.** `./scripts/check.sh` on `9465f25`: exit 0, **2,488 tests** across 92 test targets. `M0_SMOKE status=ok smokes=16`; locale editor 291 / world 873 / content 34; pseudo-locale green.
+- **Deferred.** Per-profile settings, save population/age metadata, a texture array, the 1M render gate on target hardware, and the recorded human playtest.
