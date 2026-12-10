@@ -112,6 +112,7 @@ fn banned_account_is_rejected_at_join() {
             .expect("account id"),
         reason: "test ban".to_string(),
         created_at: now,
+        expires_at: None,
     })
     .expect("ban");
 
@@ -184,6 +185,7 @@ fn ban_revokes_tokens_and_requires_a_fresh_login() {
             .expect("account id"),
         reason: "test ban".to_string(),
         created_at: now,
+        expires_at: None,
     })
     .expect("ban");
     world.auth_mut().expect("auth").set_bans(bans);
@@ -253,6 +255,7 @@ fn ban_evicts_a_live_session_on_its_next_command() {
             .expect("account id"),
         reason: "test ban".to_string(),
         created_at: now,
+        expires_at: None,
     })
     .expect("ban");
     world.auth_mut().expect("auth").set_bans(bans);
@@ -299,4 +302,31 @@ fn sweep_auth_tokens_drops_records_past_the_ttl() {
     world.set_auth_now(now + 86_400 + 1);
     assert_eq!(world.sweep_auth_tokens(), 1);
     assert!(world.auth.as_ref().expect("auth").tokens().is_empty());
+}
+
+#[test]
+fn expired_ban_no_longer_rejects_a_join() {
+    let now = now_secs();
+    let (store, mayor_id, _) = account_store(now);
+    let mut bans = empty_bans();
+    bans.insert(BanEntry {
+        account_id: townsmith_server::auth::accounts::AccountId::parse(&mayor_id)
+            .expect("account id"),
+        reason: "temporary".to_string(),
+        created_at: now.saturating_sub(120),
+        expires_at: Some(now.saturating_sub(60)),
+    })
+    .expect("ban");
+
+    let mut world = ServerWorld::new(townsmith_server::protocol::LOOPBACK_SEED);
+    world.enable_auth(store, now);
+    world.auth_mut().expect("auth").set_bans(bans);
+    assert!(matches!(
+        world.apply(&ClientCommand::AuthJoin {
+            account: "bob".to_string(),
+            credential: PASSWORD.to_string(),
+        }),
+        ServerMessage::AuthJoined { .. }
+    ));
+    assert!(world.hello_accepted());
 }

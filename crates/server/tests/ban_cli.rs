@@ -103,8 +103,13 @@ fn add_list_remove_round_trip_is_idempotent() {
         lines[0]
     );
     assert!(
-        lines[0].ends_with(r#"reason="griefing \"spawn\"""#),
+        lines[0].contains(r#"reason="griefing \"spawn\"""#),
         "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].ends_with("expires_at=never"),
+        "a permanent ban says so: {}",
         lines[0]
     );
     assert_eq!(

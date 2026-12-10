@@ -145,6 +145,7 @@ fn admin_ban_persists_evicts_and_unban_restores_join() {
     admin.send(&ClientCommand::Ban {
         account_id: mayor_id.clone(),
         reason: Some("griefing spray".to_string()),
+        duration_minutes: None,
     });
     match admin.recv() {
         ServerMessage::BanReport {
@@ -152,6 +153,7 @@ fn admin_ban_persists_evicts_and_unban_restores_join() {
             banned,
             changed,
             bans,
+            ..
         } => {
             assert_eq!(account_id, mayor_id);
             assert!(banned);
@@ -195,6 +197,7 @@ fn admin_ban_persists_evicts_and_unban_restores_join() {
     admin.send(&ClientCommand::Ban {
         account_id: mayor_id.clone(),
         reason: None,
+        duration_minutes: None,
     });
     match admin.recv() {
         ServerMessage::BanReport {
@@ -270,6 +273,7 @@ fn non_admin_ban_is_rejected_and_nothing_is_written() {
     mayor.send(&ClientCommand::Ban {
         account_id: mayor_id,
         reason: None,
+        duration_minutes: None,
     });
     match mayor.recv() {
         ServerMessage::Reject { code, .. } => assert_eq!(code, "role.forbidden"),
@@ -306,6 +310,7 @@ fn ban_without_a_ban_file_is_rejected() {
     admin.send(&ClientCommand::Ban {
         account_id: mayor_id,
         reason: None,
+        duration_minutes: None,
     });
     match admin.recv() {
         ServerMessage::Reject { code, .. } => assert_eq!(code, "ban.file_required"),
@@ -313,6 +318,80 @@ fn ban_without_a_ban_file_is_rejected() {
     }
 
     drop(admin);
+    server
+        .join()
+        .expect("server thread")
+        .expect("listener result");
+}
+
+#[test]
+fn admin_can_list_bans_and_duration_is_reported() {
+    let dir = TempDir::new("list");
+    let now = now_secs();
+    let (store, mayor_id) = account_store(now);
+    let bans = BanList::load_or_default(&dir.bans_path()).expect("ban file");
+
+    let mut world = ServerWorld::with_role(
+        townsmith_server::protocol::LOOPBACK_SEED,
+        ClientRole::Viewer,
+    );
+    world.enable_auth(store, now);
+    world.auth_mut().expect("auth").set_bans(bans);
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let address = listener.local_addr().expect("local address");
+    let server = thread::spawn(move || run_listen(listener, world, listen_config(), Some(2)));
+
+    let mut admin = Client::connect(address);
+    assert!(matches!(
+        admin.join("alice"),
+        ServerMessage::AuthJoined { .. }
+    ));
+    let mut mayor = Client::connect(address);
+    assert!(matches!(
+        mayor.join("bob"),
+        ServerMessage::AuthJoined { .. }
+    ));
+
+    admin.send(&ClientCommand::Ban {
+        account_id: mayor_id.clone(),
+        reason: Some("one minute".to_string()),
+        duration_minutes: Some(1),
+    });
+    let expires_at = match admin.recv() {
+        ServerMessage::BanReport {
+            expires_at,
+            banned,
+            changed,
+            ..
+        } => {
+            assert!(banned && changed);
+            expires_at.expect("a duration produces an expiry")
+        }
+        other => panic!("expected ban_report, got {other:?}"),
+    };
+    assert!(expires_at >= now + 60 && expires_at <= now + 120);
+
+    admin.send(&ClientCommand::ListBans);
+    match admin.recv() {
+        ServerMessage::BanListReport { bans, count } => {
+            assert_eq!(count, 1);
+            assert_eq!(bans.len(), 1);
+            assert_eq!(bans[0].account_id, mayor_id);
+            assert_eq!(bans[0].reason, "one minute");
+            assert_eq!(bans[0].expires_at, Some(expires_at));
+        }
+        other => panic!("expected ban_list_report, got {other:?}"),
+    }
+
+    mayor.send(&ClientCommand::ListBans);
+    match mayor.recv() {
+        ServerMessage::Reject { code, .. } => assert_eq!(code, "role.forbidden"),
+        other => panic!("expected role.forbidden, got {other:?}"),
+    }
+
+    drop(admin);
+    drop(mayor);
     server
         .join()
         .expect("server thread")
