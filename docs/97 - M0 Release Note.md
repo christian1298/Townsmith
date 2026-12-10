@@ -180,3 +180,13 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Saves and soak.** Committed save goldens now run in CI (`SAVE_GOLDEN files=4 roundtrip=4`), and the deterministic soak smoke runs there too (`SOAK drift=0`).
 - **Performance.** `scripts/frame_probe.sh` records per-run and median FPS plus p50/p95/p99 frame times, hitches, route hash, and hardware; the headless smoke is evidence plumbing, not a hardware result.
 - **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and browser dependency inspection (blocked by the deny-all blueprint dependency load path).
+
+### Wave 71 four-player soak (2026-12-10)
+
+`scripts/soak_24h.sh` starts one server and four headless clients, with an
+opt-in `MP_CLIENT --soak --hold-seconds` mode that keeps the connection alive
+with heartbeats. It samples RSS, restarts a crashed server at most once per
+hour, and writes a JSON/Markdown report. The short smoke prints
+`SOAK_24H_SMOKE status=ok clients=4 server=ok`; a real 24-hour run on target
+hardware remains external.
+>>>>>>> 0f64794 (test(server): add a four-player soak wrapper)
