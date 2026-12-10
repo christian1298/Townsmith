@@ -1,6 +1,7 @@
 extends Camera3D
 
 const InputBindings = preload("res://input_bindings.gd")
+const MenuSettings = preload("res://menu_settings.gd")
 
 ## RTS-style Mayor Mode camera.
 ##
@@ -20,9 +21,19 @@ var target := Vector3.ZERO
 var yaw_deg := 0.0
 var pitch_deg := 55.0
 var distance := 80.0
+## When true, scene-driven moves (the campaign intro, settlement follow) snap
+## to their final pose instead of interpolating. The persisted Accessibility
+## setting is loaded once in `_ready`; `set_reduced_motion` lets the owning
+## scene opt in without touching the file.
+var reduced_motion := false
 
 func _ready() -> void:
+	if not reduced_motion:
+		reduced_motion = MenuSettings.ensure_reduced_motion_loaded()
 	refresh()
+
+func set_reduced_motion(enabled: bool) -> void:
+	reduced_motion = enabled
 
 func focus(point: Vector3, new_distance: float = -1.0) -> void:
 	target = point

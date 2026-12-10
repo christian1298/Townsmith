@@ -23,6 +23,7 @@ extends RefCounted
 ##
 ##     [accessibility]
 ##     color_mode = "off"
+##     reduced_motion = false
 ##
 ##     [gameplay]
 ##     autosave_seconds = 30
@@ -56,6 +57,11 @@ extends RefCounted
 ## the 3D world viewport, which this setting must not touch. `scale_font_size`
 ## is the pure multiplier the menu tree uses; `--ui-scale-smoke` measures the
 ## applied size.
+##
+## `reduced_motion` is a bool (default false, so the shipped camera and
+## overlay motion is unchanged). When true, camera smoothing and the campaign
+## intro snap to their final pose instead of interpolating; the world scene
+## reads `ensure_reduced_motion_loaded` once at setup.
 ##
 ## `color_mode` is one of `ColorMode.MODES` (`off`, `high_contrast`,
 ## `protanopia`, `deuteranopia`, `tritanopia`). Unknown strings, wrong types,
@@ -110,6 +116,9 @@ const SENSITIVITY_STEP := 0.05
 const DEFAULT_SENSITIVITY := 1.0
 const DEFAULT_INVERT_Y := false
 const DEFAULT_COLOR_MODE := ColorMode.DEFAULT_MODE
+## Reduced motion is off by default, so a missing file keeps the shipped
+## interpolation. The live value is `reduced_motion`.
+const DEFAULT_REDUCED_MOTION := false
 ## Live values the cameras read. Updated by `apply_camera_look` and
 ## `load_camera_look`; never written outside this file.
 static var look_sensitivity := DEFAULT_SENSITIVITY
@@ -119,6 +128,10 @@ static var _look_loaded := false
 ## and `load_color_mode`; the file path is the only persistence.
 static var color_mode := DEFAULT_COLOR_MODE
 static var _color_mode_loaded := false
+## Live reduced-motion flag read by the cameras. Updated by
+## `apply_reduced_motion` and `load_reduced_motion`; never written elsewhere.
+static var reduced_motion := DEFAULT_REDUCED_MOTION
+static var _reduced_motion_loaded := false
 ## Autosave cadence in seconds (`0` = Off). Display order is the UI order; the
 ## default keeps the shipped 30-second behaviour. The world reads
 ## `ensure_autosave_loaded` once at setup, so a change applies to the next load
@@ -255,6 +268,37 @@ static func ensure_color_mode_loaded(path: String = SETTINGS_PATH) -> String:
 	if _color_mode_loaded:
 		return color_mode
 	return load_color_mode(path)
+
+
+## Booleans only; strings such as `"true"` are not coerced. Default false.
+static func sanitize_reduced_motion(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_REDUCED_MOTION
+
+
+## Set the live flag and mark it loaded. Returns the applied value, which is
+## what the menu preview, the camera setup, and the smoke assert.
+static func apply_reduced_motion(raw) -> bool:
+	reduced_motion = sanitize_reduced_motion(raw)
+	_reduced_motion_loaded = true
+	return reduced_motion
+
+
+## Read `[accessibility] reduced_motion` from `path` into the live value.
+static func load_reduced_motion(path: String = SETTINGS_PATH) -> bool:
+	var state := load_from(path)
+	return apply_reduced_motion(
+		state.get("reduced_motion", DEFAULT_REDUCED_MOTION)
+	)
+
+
+## Load the flag once per process. A world or editor scene opened directly
+## never passes through the menu's settings load, so it calls this at setup.
+static func ensure_reduced_motion_loaded(path: String = SETTINGS_PATH) -> bool:
+	if _reduced_motion_loaded:
+		return reduced_motion
+	return load_reduced_motion(path)
 
 
 ## One of `AUTOSAVE_CHOICES`; numbers outside the list, other types, and null
@@ -412,6 +456,7 @@ static func defaults() -> Dictionary:
 		"sensitivity": DEFAULT_SENSITIVITY,
 		"invert_y": DEFAULT_INVERT_Y,
 		"color_mode": DEFAULT_COLOR_MODE,
+		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"loaded": false,
 	}
@@ -457,6 +502,9 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["color_mode"] = sanitize_color_mode(
 		config.get_value("accessibility", "color_mode", DEFAULT_COLOR_MODE)
 	)
+	result["reduced_motion"] = sanitize_reduced_motion(
+		config.get_value("accessibility", "reduced_motion", DEFAULT_REDUCED_MOTION)
+	)
 	result["autosave_seconds"] = sanitize_autosave(
 		config.get_value("gameplay", "autosave_seconds", DEFAULT_AUTOSAVE_SECONDS)
 	)
@@ -482,7 +530,8 @@ static func save_to(
 	sensitivity = null,
 	invert_y = null,
 	color_mode = null,
-	autosave_seconds = null
+	autosave_seconds = null,
+	reduced_motion = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -504,6 +553,9 @@ static func save_to(
 	var autosave_value = (
 		existing["autosave_seconds"] if autosave_seconds == null else autosave_seconds
 	)
+	var reduced_motion_value = (
+		existing["reduced_motion"] if reduced_motion == null else reduced_motion
+	)
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -515,6 +567,9 @@ static func save_to(
 	config.set_value("input", "sensitivity", sanitize_sensitivity(sensitivity_value))
 	config.set_value("input", "invert_y", sanitize_invert_y(invert_value))
 	config.set_value("accessibility", "color_mode", sanitize_color_mode(color_value))
+	config.set_value(
+		"accessibility", "reduced_motion", sanitize_reduced_motion(reduced_motion_value)
+	)
 	config.set_value("gameplay", "autosave_seconds", sanitize_autosave(autosave_value))
 	return config.save(path)
 
