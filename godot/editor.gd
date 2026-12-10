@@ -282,6 +282,11 @@ var _library_popup_message := ""
 var _new_dialog_open := false
 var _active_material := 1
 var _active_brush := 0
+## Line tool (`Shift+L`): while on, `_active_brush` is `SHAPE_LINE` and every
+## step of the line fills `_line_footprint`, the brush that was active when the
+## tool opened. The line cap and undo/redo path are the existing shape ones.
+var _line_mode := false
+var _line_footprint := 0
 var _remesh_pending := false
 var _remesh_due_msec := 0
 var _blueprint_name: LineEdit
@@ -592,6 +597,9 @@ func _ready() -> void:
 		return
 	if _is_shapes_smoke():
 		_run_shapes_smoke()
+		return
+	if _is_line_smoke():
+		_run_line_smoke()
 		return
 	if _is_chunk_mesh_smoke():
 		_run_chunk_mesh_smoke()
@@ -975,7 +983,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			_configure_door(event.shift_pressed)
 			return
 		if key == KEY_L and not event.ctrl_pressed and not event.alt_pressed:
-			_toggle_locale()
+			# Plain `L` is the locale toggle (D-022); `Shift+L` opens the line
+			# tool so the documented language key keeps working.
+			if event.shift_pressed:
+				_toggle_line_mode()
+			else:
+				_toggle_locale()
+			return
+		# Enter sets the first point / completes a pending shape without the
+		# mouse, mirroring the right click. Esc cancels.
+		if (key == KEY_ENTER or key == KEY_KP_ENTER) and _is_shape_mode() \
+				and not event.ctrl_pressed and not event.alt_pressed:
+			_shape_point_under_crosshair()
 			return
 		# Mirror planes are free keys: M toggles X, Shift+M toggles Z.
 		if key == KEY_M and not event.ctrl_pressed and not event.alt_pressed:
@@ -1036,9 +1055,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _selection_mode:
 				return
 			if _is_shape_mode():
-				# A pending first point cancels before the remove fallback, so a
-				# stray left click cannot erase the volume while drawing.
-				if _shape_has_a:
+				# The line tool anchors and commits with the left button (the
+				# right button still works); a pending point outside the tool
+				# cancels before the remove fallback, so a stray left click
+				# cannot erase the volume while drawing.
+				if _line_mode:
+					_shape_point_under_crosshair()
+				elif _shape_has_a:
 					_cancel_shape()
 				else:
 					_remove_under_crosshair()
@@ -1527,12 +1550,15 @@ func _paste_clipboard_at(origin: Vector3i) -> Dictionary:
 ## Apply one voxel edit and record it for undo/redo.
 ## Cells covered by the active brush, anchored at the hit cell and growing
 ## toward +X/+Y/+Z. A door is the 1x2x1 brush; the material stays player-chosen.
-func _brush_cells(origin: Vector3i) -> Array:
-	if _active_brush >= BRUSHES.size():
+## `brush` selects the footprint explicitly (the line tool keeps the last brush
+## while `_active_brush` is the line shape); `-1` follows the active brush.
+func _brush_cells(origin: Vector3i, brush: int = -1) -> Array:
+	var id: int = _active_brush if brush < 0 else brush
+	if id >= BRUSHES.size():
 		# A fill shape owns its own cell list; a single-cell brush is the
 		# fallback for remove (mirroring is a write-only feature).
 		return [origin]
-	var size: Vector3i = BRUSHES[_active_brush]["size"]
+	var size: Vector3i = BRUSHES[id]["size"]
 	var cells: Array = []
 	for dy in size.y:
 		for dz in size.z:
@@ -1698,8 +1724,34 @@ func _is_shape_mode() -> bool:
 	return _active_brush == SHAPE_LINE or _active_brush == SHAPE_BOX
 
 
+## `Shift+L` toggles the line tool: the line fills the last brush's footprint
+## at every step instead of one cell. Plain `L` stays the locale toggle
+## (D-022), so the tool does not steal it. Leaving the tool restores the brush
+## that was active when it opened; `X` also leaves it.
+func _toggle_line_mode() -> void:
+	_clear_shape_state()
+	if _line_mode:
+		_line_mode = false
+		_active_brush = _line_footprint if _line_footprint < BRUSHES.size() else 0
+		_line_footprint = 0
+	else:
+		_line_footprint = _active_brush if _active_brush < BRUSHES.size() else 0
+		_line_mode = true
+		_active_brush = SHAPE_LINE
+	if _metrics != null:
+		_metrics.record("tool", "line" if _line_mode else "brush")
+	_update_palette_label()
+	_status("base.editor.status.shape_selected",
+		[_shape_name(), _mirror_label()])
+
+
 ## Localized name of the active X-cycle mode, shown on the status line.
 func _shape_name() -> String:
+	if _line_mode and _active_brush == SHAPE_LINE:
+		return "%s %s" % [
+			_i18n.t("base.editor.shape.name.line"),
+			str(BRUSHES[_line_footprint]["name"]),
+		]
 	match _active_brush:
 		0:
 			return _i18n.t("base.editor.shape.name.single")
@@ -1798,6 +1850,21 @@ func _line_cells(a: Vector3i, b: Vector3i) -> Array:
 	return cells
 
 
+## Line cells plus the footprint of `footprint` (a `BRUSHES` id) anchored at
+## every step, clamped to the volume and deduplicated. The order follows the
+## Bresenham path, and the footprint order inside a cell, so both the voxel
+## writes and the undo batch are deterministic. A footprint is never rotated:
+## each step stays axis-aligned, matching a normal brush placement.
+func _line_fill_cells(a: Vector3i, b: Vector3i, footprint: int) -> Array:
+	var out: Array = []
+	var seen := {}
+	var max_cell := _volume_voxels - Vector3i.ONE
+	for cell in _line_cells(a, b):
+		for foot in _brush_cells(cell, footprint):
+			_append_unique_cell(out, seen, foot.clamp(Vector3i.ZERO, max_cell))
+	return out
+
+
 ## Corner B pulled toward A to at most `BOX_CAP` cells per axis and clamped
 ## into the volume. `end` is the effective corner; `lo`/`size` drive the fill.
 func _box_bounds(a: Vector3i, b: Vector3i) -> Dictionary:
@@ -1849,10 +1916,14 @@ func _shape_set_point(cell: Vector3i) -> bool:
 	var message_key := "base.editor.status.line_done"
 	var message_params: Array = []
 	if _active_brush == SHAPE_LINE:
-		shape_cells = _line_cells(_shape_a, clamped)
-		if shape_cells.size() > LINE_CAP:
+		var line_cells := _line_cells(_shape_a, clamped)
+		if line_cells.size() > LINE_CAP:
 			_status_error("base.editor.status.line_too_long",
-				[shape_cells.size(), LINE_CAP])
+				[line_cells.size(), LINE_CAP])
+			return false
+		shape_cells = _line_fill_cells(_shape_a, clamped, _line_footprint)
+		if shape_cells.is_empty():
+			_status_error("base.editor.status.shape_rejected")
 			return false
 		message_params = [shape_cells.size()]
 	else:
@@ -1861,7 +1932,13 @@ func _shape_set_point(cell: Vector3i) -> bool:
 		var size: Vector3i = bounds["size"]
 		message_key = "base.editor.status.box_done"
 		message_params = [size.x, size.y, size.z, shape_cells.size()]
+	var history_before := _history.size()
 	if not _apply_brush(_mirror_expand(shape_cells), _active_material):
+		_status_error("base.editor.status.shape_rejected")
+		return false
+	if _history.size() == history_before:
+		# Every covered cell already held the target material: a no-op, not a
+		# silent success. The first point stays so a closer end can be picked.
 		_status_error("base.editor.status.shape_rejected")
 		return false
 	_clear_shape_state()
@@ -2395,6 +2472,9 @@ func _run_door_config_smoke() -> void:
 
 
 func _cycle_brush() -> void:
+	if _line_mode:
+		_line_mode = false
+		_line_footprint = 0
 	_active_brush = (_active_brush + 1) % SHAPE_COUNT
 	if _metrics != null:
 		_metrics.record("brush", _shape_name())
@@ -6134,6 +6214,168 @@ func _run_shapes_smoke() -> void:
 	_clear_shape_state()
 	print("EDITOR_SHAPES status=%s checks=%d line=%d box=%d mirror=%d" % [
 		status, checks, line_ok, box_ok, mirror_ok])
+	get_tree().quit(0 if status == "ok" else 1)
+
+func _is_line_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--line-smoke")
+
+## Solid count in the line smoke window (x 0–3, y 0–2, z 0–8).
+func _line_solid_count() -> int:
+	var count := 0
+	for y in 3:
+		for z in 9:
+			for x in 4:
+				if int(_core.editor_get_voxel(x, y, z)) != 0:
+					count += 1
+	return count
+
+## Headless contract for the line tool (`Shift+L`, docs/98).
+##
+## Covers the footprint fill (a 2-cell brush stepped over six line cells), the
+## anchor that writes nothing, one undo batch plus redo, Esc cancelling the
+## anchor, the 128-cell cap with its bounded status, the empty-run no-op, the
+## single-cell line on `X`, and EN/DE status strings.
+func _run_line_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var written_cells := 0
+	var undo_ok := 0
+	var cap_ok := 0
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+	_dirty_chunks.clear()
+	_active_material = 1
+	_active_prop = -1
+	_mirror_x = false
+	_mirror_z = false
+	_line_mode = false
+	_line_footprint = 0
+	_active_brush = 2
+	_clear_shape_state()
+
+	checks += 1
+	_toggle_line_mode()
+	if not _line_mode or _line_footprint != 2 or _active_brush != SHAPE_LINE:
+		status = "toggle"
+	elif not _shape_name().contains(str(BRUSHES[2]["name"])):
+		status = "toggle_name"
+
+	checks += 1
+	if status == "ok" and not _shape_set_point(Vector3i(1, 0, 1)):
+		status = "anchor"
+	elif status == "ok" and (not _shape_has_a
+			or _line_solid_count() != 0 or not _history.is_empty()):
+		status = "anchor_state"
+
+	checks += 1
+	if status == "ok" and not _shape_set_point(Vector3i(1, 0, 6)):
+		status = "commit"
+
+	checks += 1
+	if status == "ok":
+		var solids := _line_solid_count()
+		written_cells = solids
+		if solids != 12:
+			status = "fill"
+		elif _history.size() != 1 or _shape_has_a:
+			status = "batch"
+		elif int(_core.editor_get_voxel(1, 0, 1)) != 1 \
+				or int(_core.editor_get_voxel(2, 0, 6)) != 1 \
+				or int(_core.editor_get_voxel(3, 0, 6)) != 0:
+			status = "shape"
+
+	checks += 1
+	if status == "ok":
+		_undo_last()
+		if _line_solid_count() != 0:
+			status = "undo"
+
+	checks += 1
+	if status == "ok":
+		_redo_last()
+		if _line_solid_count() != 12:
+			status = "redo"
+		else:
+			undo_ok = 1
+
+	checks += 1
+	if status == "ok":
+		var before := _history.size()
+		if not _shape_set_point(Vector3i(1, 0, 1)):
+			status = "noop_anchor"
+		elif _shape_set_point(Vector3i(1, 0, 6)):
+			status = "noop_accepted"
+		elif not _status_is_error \
+				or _i18n.t("base.editor.status.shape_rejected").length() > 200:
+			status = "noop_status"
+		elif _history.size() != before or not _shape_has_a:
+			status = "noop_state"
+		else:
+			_cancel_shape()
+
+	checks += 1
+	if status == "ok":
+		var before := _history.size()
+		if not _shape_set_point(Vector3i(1, 0, 10)):
+			status = "esc_anchor"
+		elif not _handle_escape():
+			status = "esc"
+		elif _shape_has_a or _history.size() != before \
+				or _line_solid_count() != 12:
+			status = "esc_state"
+
+	checks += 1
+	if status == "ok":
+		if not _shape_set_point(Vector3i(1, 0, 10)):
+			status = "cap_anchor"
+		elif _shape_set_point(Vector3i(140, 0, 10)):
+			status = "cap_accepted"
+		elif not _shape_has_a or not _status_is_error:
+			status = "cap_state"
+		elif _i18n.t("base.editor.status.line_too_long",
+				[140, LINE_CAP]).length() > 200:
+			status = "cap_bound"
+		elif _line_solid_count() != 12 or _history.size() != 1:
+			status = "cap_write"
+		else:
+			cap_ok = 1
+			_cancel_shape()
+
+	checks += 1
+	if status == "ok":
+		_toggle_line_mode()
+		_active_brush = SHAPE_LINE
+		if _line_mode:
+			status = "toggle_off"
+		elif not _shape_set_point(Vector3i(1, 5, 1)) \
+				or not _shape_set_point(Vector3i(1, 5, 3)):
+			status = "single"
+		elif int(_core.editor_get_voxel(1, 5, 2)) != 1 \
+				or int(_core.editor_get_voxel(2, 5, 2)) != 0:
+			status = "single_fill"
+
+	checks += 1
+	if status == "ok":
+		var en_a: String = _i18n.t("base.editor.status.line_a", ["1, 0, 1", "line", "off"])
+		var en_done: String = _i18n.t("base.editor.status.line_done", [12, "line", "off"])
+		var en_cap: String = _i18n.t("base.editor.status.line_too_long", [140, LINE_CAP])
+		_i18n.set_locale("de")
+		var de_a: String = _i18n.t("base.editor.status.line_a", ["1, 0, 1", "Linie", "aus"])
+		var de_done: String = _i18n.t("base.editor.status.line_done", [12, "Linie", "aus"])
+		var de_cap: String = _i18n.t("base.editor.status.line_too_long", [140, LINE_CAP])
+		if en_a == de_a or en_done == de_done or en_cap == de_cap:
+			status = "locale"
+		elif en_a.is_empty() or de_done.is_empty() or en_cap.length() > 200:
+			status = "locale_bounds"
+		_i18n.set_locale("en")
+
+	_line_mode = false
+	_line_footprint = 0
+	_active_brush = 0
+	_clear_shape_state()
+	print("EDITOR_LINE status=%s checks=%d cells=%d undo=%d cap=%d" % [
+		status, checks, written_cells, undo_ok, cap_ok])
 	get_tree().quit(0 if status == "ok" else 1)
 
 ## Headless contract for rectangular selection.

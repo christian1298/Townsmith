@@ -244,6 +244,7 @@ jobs:
             smoke_editor_playtest_session \
             smoke_editor_doors \
             smoke_editor_shapes \
+            smoke_editor_line \
             smoke_editor_grid \
             smoke_editor_selection \
             smoke_editor_help \
