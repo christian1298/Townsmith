@@ -22,8 +22,9 @@ pub mod package;
 
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
 pub use dependencies::{
-    validate as validate_dependencies, validate_with as validate_dependencies_with,
-    DependencyIssue, DependencyKind, DependencyReason,
+    declared as declared_dependencies, validate as validate_dependencies,
+    validate_with as validate_dependencies_with, DeclaredDependencies, DependencyIssue,
+    DependencyKind, DependencyReason,
 };
 pub use error::BlueprintError;
 pub use format::{decode_voxels, encode_voxels, DecodedVoxels};
@@ -41,7 +42,7 @@ pub use metadata::{
     FORMAT_VERSION,
 };
 pub use package::{
-    load_tsbp, load_tsbp_with_dependencies, load_tsbp_with_dependency_issues,
+    inspect_archive, load_tsbp, load_tsbp_with_dependencies, load_tsbp_with_dependency_issues,
     load_tsbp_with_dependency_provider, load_tsbp_with_dependency_provider_issues, save_tsbp,
-    save_tsbp_with_hash, Blueprint, BlueprintDependencyError,
+    save_tsbp_with_hash, Blueprint, BlueprintDependencyError, PackageInspection,
 };

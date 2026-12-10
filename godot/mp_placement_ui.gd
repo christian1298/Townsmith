@@ -61,7 +61,14 @@ static func canonical_rotation(rotation_deg: int) -> int:
 ## Load and normalize the local catalog. `core` is the instantiated bridge; the
 ## caller owns it. The result is `{ok, error, entries, count, entry_count,
 ## total_bytes, checksum, skipped}` and carries no path or raw message.
-static func load_catalog(core: Object, library_root: String) -> Dictionary:
+##
+## A package that only declares dependencies is returned with `resolved =
+## false`. Placement keeps its previous behavior by hiding those entries and
+## counting them in `skipped`; a read-only browser passes `include_unresolved =
+## true` to list them.
+static func load_catalog(
+	core: Object, library_root: String, include_unresolved := false
+) -> Dictionary:
 	if core == null:
 		return _catalog_error("core_missing")
 	if library_root.strip_edges().is_empty():
@@ -86,14 +93,19 @@ static func load_catalog(core: Object, library_root: String) -> Dictionary:
 	var entries_raw: Variant = catalog.get("entries", null)
 	if typeof(entries_raw) != TYPE_ARRAY:
 		return _catalog_error("catalog_entries")
+	if int(catalog.get("entry_count", -1)) != entries_raw.size():
+		return _catalog_error("catalog_entry_count")
 	var entries: Array = []
+	var hidden := 0
 	for index in range(entries_raw.size()):
 		var normalized := normalize_entry(entries_raw[index], index)
 		if not bool(normalized.get("ok", false)):
 			return normalized
-		entries.append(normalized["entry"])
-	if int(catalog.get("entry_count", -1)) != entries.size():
-		return _catalog_error("catalog_entry_count")
+		var entry: Dictionary = normalized["entry"]
+		if not include_unresolved and not bool(entry.get("resolved", true)):
+			hidden += 1
+			continue
+		entries.append(entry)
 	return {
 		"ok": true,
 		"error": "",
@@ -102,12 +114,16 @@ static func load_catalog(core: Object, library_root: String) -> Dictionary:
 		"entry_count": entries.size(),
 		"total_bytes": total_bytes,
 		"checksum": checksum,
-		"skipped": skipped,
+		"skipped": skipped + hidden,
+		"unresolved": hidden,
 	}
 
-## Normalize one bridge entry into
-## `{hash, id, name, bytes, bounds_m: Array, footprint_m: Array}`. `bounds_m` is
+## Normalize one bridge entry into `{hash, id, name, bytes, bounds_m: Array,
+## footprint_m: Array, dependencies: Array, resolved: bool}`. `bounds_m` is
 ## `[x, y, z]` and `footprint_m` is `[x, z]`, both finite-positive metres.
+## `dependencies` holds `{kind, id}` with kind `mod` or `resource_pack`, sorted
+## by the bridge. A bridge that predates the field yields `[]` and
+## `resolved = true`.
 static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 	if typeof(raw) != TYPE_DICTIONARY:
 		return _entry_error(index, "type")
@@ -132,6 +148,27 @@ static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 	var footprint := _finite_array(entry.get("footprint_m", null), 2)
 	if footprint.is_empty() or not _all_positive(footprint):
 		return _entry_error(index, "footprint")
+	var dependencies: Array = []
+	var raw_dependencies: Variant = entry.get("dependencies", [])
+	if typeof(raw_dependencies) != TYPE_ARRAY:
+		return _entry_error(index, "dependencies")
+	for raw_dependency in raw_dependencies:
+		if typeof(raw_dependency) != TYPE_DICTIONARY:
+			return _entry_error(index, "dependency_type")
+		var dependency: Dictionary = raw_dependency
+		var kind := str(dependency.get("kind", ""))
+		var dependency_id := str(dependency.get("id", ""))
+		if (
+			(kind != "mod" and kind != "resource_pack")
+			or dependency_id.is_empty()
+			or dependency_id.length() > 128
+			or dependency_id.contains(" ")
+		):
+			return _entry_error(index, "dependency")
+		dependencies.append({"kind": kind, "id": dependency_id})
+	var resolved := true
+	if entry.has("resolved"):
+		resolved = bool(entry.get("resolved"))
 	return {
 		"ok": true,
 		"error": "",
@@ -142,6 +179,8 @@ static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 			"bytes": bytes,
 			"bounds_m": [float(bounds[0]), float(bounds[1]), float(bounds[2])],
 			"footprint_m": [float(footprint[0]), float(footprint[1])],
+			"dependencies": dependencies,
+			"resolved": resolved,
 		},
 	}
 
