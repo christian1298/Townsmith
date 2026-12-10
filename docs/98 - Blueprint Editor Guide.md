@@ -292,3 +292,15 @@ The Library popup has a **Repair** button. It scans the local library, skips pac
 The Library popup has a **Delete** button next to Repair, Refresh, and Close. It deletes the package under the highlighted row after a confirmation; Cancel leaves both the package and the volume untouched. Deletion removes only the resolved `.tsbp` file, so shard directories and unrelated files survive, and a repeated delete reports `removed=false` instead of failing. The popup count refreshes immediately.
 
 `EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1` covers the confirmation cancel/accept paths, shard survival, repeat deletion, unchanged volume/history, EN/DE button text, and a11y bounds (`scripts/smoke_editor_library_delete.sh`).
+
+## 22b. Multi-package delete (2026-12-10)
+
+The editor library popup deletes more than one package at a time. Shift+click or
+Shift+Up/Down marks a run, **Ctrl+A** marks every visible row, and the delete
+button shows the count (`Delete (3)`); a single row keeps the plain **Delete**
+label and the old behaviour. The confirmation names the count with Cancel
+focused, deleting stops on the first bridge error and reports how many were
+removed, marks are pruned to surviving rows, and Esc clears the marks first and
+closes the popup second. The read-only browser is unchanged.
+`EDITOR_LIBRARY_BULK status=ok checks=20 deleted=2 kept=1 cancel=1`
+(`scripts/smoke_editor_library_bulk.sh`).
