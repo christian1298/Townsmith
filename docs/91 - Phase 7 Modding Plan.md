@@ -199,3 +199,16 @@ manifest, kept outside `content/mods` so the shipped pack order is unchanged.
 `townsmith-content check`/`validate`, and asserts namespaced IDs and prop/room
 references; it prints `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town` and
 runs in the CI content job.
+
+## Sandbox validator v1 (2026-12-10)
+
+`crates/core_city/src/mod_sandbox.rs` adds the deny-by-default contract for
+future script mods without adding a runtime: a `sandbox.json` manifest (format
+1, relative `.wasm` path, allowed exports, 1–1024 memory pages, 1–50M fuel,
+empty host-import allow-list) and a header/section validator for the module
+itself. It rejects path escapes, symlinks, oversized modules (8 MiB), bad magic,
+unexpected sections, imports, and unknown exports with stable `sandbox.*` codes.
+No code is executed or downloaded in v1.
+
+`./scripts/check_mod_sandbox.sh` prints `MOD_SANDBOX status=ok checks=19
+imports=0` and fails if a WASM runtime dependency appears in `Cargo.lock`.

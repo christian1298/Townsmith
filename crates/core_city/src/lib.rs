@@ -47,6 +47,7 @@ pub mod library;
 pub mod lot;
 pub mod manifest;
 pub mod metrics;
+pub mod mod_sandbox;
 pub mod movement;
 pub mod named;
 pub mod pack;
