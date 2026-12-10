@@ -2,7 +2,7 @@
 title: Metropolis Gate
 project: Townsmith
 status: proposed
-updated: 2026-12-05
+updated: 2026-12-10
 tags:
   - townsmith
   - phase-5
@@ -892,6 +892,24 @@ cargo run --release -p townsmith-bench --bin streaming_scale > /tmp/streaming_sc
 
 > [!warning] A passing evaluator is necessary but not sufficient
 > The evaluator only reads a JSON. It cannot prove the file was produced on the reference rig, verify the save/content/route/settings hashes, run C1/C2, or replace the signed report. A `status=pass` means "this file is internally complete and inside the §5/§8 numbers", nothing more. The gate passes only with the recorded C1 and C2 runs and the §10.2 sign-off.
+
+### 8.5 Non-render dry run (2026-12-10)
+
+`scripts/bench_1m_dryrun.sh` (wrapped by `scripts/smoke_1m_dryrun.sh`) proves the
+non-render half of the gate wiring without a display or a recorded result:
+
+```bash
+./scripts/smoke_1m_dryrun.sh
+# ONE_M_DRYRUN status=ok steps=4 render_inputs=0 render_gate=0
+```
+
+It runs the cohort, save, and streaming harnesses, assembles a gate document in
+a temp directory, and asserts the document is `scene=late_metropolis_v1`,
+`status=insufficient`, has all render fields null and no `render` provenance
+input, and that `check_metropolis_gate.py` reports `insufficient` rather than a
+pass. It never writes under `benchmarks/results/`, never invents FPS/VRAM/draw
+calls, and closes none of G-01/G-03/G-07/G-08/G-11: the render run, C1/C2, and
+the §10.2 sign-off are still required.
 
 ## 9. Fallback tiers
 
