@@ -75,6 +75,56 @@ pub struct DependencyIssue {
     pub reason: DependencyReason,
 }
 
+/// Dependencies a package declares, normalized for display.
+///
+/// Built by [`declared`]: ids are trimmed, empty entries and the always-present
+/// `base` namespace are dropped, and the remainder is sorted and deduplicated.
+/// This never resolves anything; it is the read-only view a browser shows next
+/// to a package that cannot be activated yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredDependencies {
+    /// Required mod ids, sorted and deduplicated.
+    pub mods: Vec<String>,
+    /// Required resource pack ids, sorted and deduplicated.
+    pub resource_packs: Vec<String>,
+}
+
+impl DeclaredDependencies {
+    /// `true` when the package declares no mods and no resource packs.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mods.is_empty() && self.resource_packs.is_empty()
+    }
+
+    /// Total declared ids across both kinds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.mods.len() + self.resource_packs.len()
+    }
+}
+
+/// Normalize declared dependencies for read-only display.
+///
+/// The rules are the same as [`validate`]: trim, drop empty entries and `base`.
+/// Unlike [`validate`], malformed ids are kept as declared so a browser can
+/// show exactly what the package asks for instead of hiding it.
+#[must_use]
+pub fn declared(dependencies: &Dependencies) -> DeclaredDependencies {
+    fn normalize_all(ids: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter_map(|id| normalize(id).map(str::to_string))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+    DeclaredDependencies {
+        mods: normalize_all(&dependencies.mods),
+        resource_packs: normalize_all(&dependencies.resource_packs),
+    }
+}
+
 /// Validate the declared dependencies against the active content ids.
 ///
 /// Active IDs are trimmed; empty entries and `base` are ignored. A required

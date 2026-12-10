@@ -114,6 +114,10 @@ const STRINGS := {
 		"details_bytes": "Size: {bytes} B",
 		"details_footprint": "Footprint: {x} × {z} m",
 		"details_bounds": "Bounds: {x} × {y} × {z} m",
+		"details_deps": "Dependencies: {deps}",
+		"details_deps_none": "Dependencies: none",
+		"details_deps_unresolved": "Unresolved: this package cannot be activated yet.",
+		"row_deps_suffix": " [deps]",
 		"preview_none": "No preview available.",
 		"preview_loaded": "Thumbnail loaded.",
 		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
@@ -198,6 +202,10 @@ const STRINGS := {
 		"details_bytes": "Größe: {bytes} B",
 		"details_footprint": "Grundfläche: {x} × {z} m",
 		"details_bounds": "Ausdehnung: {x} × {y} × {z} m",
+		"details_deps": "Abhängigkeiten: {deps}",
+		"details_deps_none": "Abhängigkeiten: keine",
+		"details_deps_unresolved": "Ungelöst: Dieses Paket kann noch nicht aktiviert werden.",
+		"row_deps_suffix": " [Abhäng.]",
 		"preview_none": "Keine Vorschau verfügbar.",
 		"preview_loaded": "Miniatur geladen.",
 		"row": "{name}  ·  {hash}  ·  {bytes} B  ·  {footprint} m",
@@ -362,7 +370,7 @@ func _refresh() -> void:
 		_apply_error(str(resolved.get("error", "root_invalid")))
 		_set_message(_t("message_error", {"code": _error}), true)
 		return
-	var catalog: Dictionary = MpPlacementUi.load_catalog(_core, _root_resolved)
+	var catalog: Dictionary = MpPlacementUi.load_catalog(_core, _root_resolved, true)
 	if not bool(catalog.get("ok", false)):
 		_apply_error(str(catalog.get("error", "catalog_failed")))
 		_set_message(_t("message_error", {"code": _error}), true)
@@ -581,7 +589,7 @@ func _find_entry(hash: String) -> Dictionary:
 
 func _row_text(entry: Dictionary) -> String:
 	var footprint: Array = entry.get("footprint_m", [0.0, 0.0])
-	return _t("row", {
+	var text := _t("row", {
 		"name": str(entry.get("name", "")),
 		"hash": _short_hash(str(entry.get("hash", ""))),
 		"bytes": _i18n.format_int(int(entry.get("bytes", 0))),
@@ -590,6 +598,9 @@ func _row_text(entry: Dictionary) -> String:
 			_i18n.format_float(float(footprint[1]), 1),
 		],
 	})
+	if not bool(entry.get("resolved", true)):
+		text += _t("row_deps_suffix")
+	return text
 
 
 func _short_hash(hash: String) -> String:
@@ -742,8 +753,30 @@ func _update_details() -> void:
 			"y": _i18n.format_float(float(bounds[1]), 1),
 			"z": _i18n.format_float(float(bounds[2]), 1),
 		}),
+		_dependencies_text(entry),
 	])
+	if not bool(entry.get("resolved", true)):
+		parts.append(_t("details_deps_unresolved"))
 	_details_label.text = "\n".join(parts)
+
+
+## Details line for declared dependencies: the ids the package asks for, or an
+## explicit "none". Packs are prefixed so a mod and a pack sharing a namespace
+## stay distinguishable.
+func _dependencies_text(entry: Dictionary) -> String:
+	var declared: Array = entry.get("dependencies", [])
+	var names := PackedStringArray()
+	for raw in declared:
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var dependency: Dictionary = raw
+		var dependency_id := str(dependency.get("id", ""))
+		if str(dependency.get("kind", "mod")) == "resource_pack":
+			dependency_id = "pack:" + dependency_id
+		names.append(dependency_id)
+	if names.is_empty():
+		return _t("details_deps_none")
+	return _t("details_deps", {"deps": ", ".join(names)})
 
 
 ## Show the 128px preview for the selected hash, or an explicit no-preview
@@ -1786,12 +1819,85 @@ func _run_smoke() -> void:
 	_set_locale("en")
 	_expect(state, not de_hint.is_empty() and de_hint != _keys_hint_label.text, "keys_hint_de")
 
+	# --- Declared dependencies: a package the library cannot activate is still
+	# listed, its declaration is explicit, and a plain package stays resolved.
+	var deps_path := base.path_join("smoke_deps.tsbp")
+	var save_deps: Dictionary = _core.editor_save_blueprint_with_dependencies(
+		deps_path,
+		"local:browser_smoke_deps",
+		"Smoke Deps",
+		PackedStringArray(["mymod"]),
+		PackedStringArray()
+	)
+	_expect(state, bool(save_deps.get("ok", false)), "save_deps")
+	var insert_deps: Dictionary = _core.blueprint_library_insert_with_dependencies(
+		library_root, deps_path, PackedStringArray(["mymod"])
+	)
+	_expect(state, bool(insert_deps.get("ok", false)), "insert_deps")
+
+	_set_filter("")
+	_refresh()
+	snap = browser_snapshot()
+	_expect(state, int(snap["count"]) == 3, "deps_count")
+	_expect(state, (snap["rows"] as Array).size() == 3, "deps_rows")
+
+	var deps_hash := ""
+	var deps_declared := -1
+	var deps_resolved := true
+	var plain_resolved := true
+	var plain_empty := true
+	for entry in _entries:
+		var is_deps := str(entry.get("id", "")) == "local:browser_smoke_deps"
+		if is_deps:
+			deps_hash = str(entry.get("hash", ""))
+			deps_declared = (entry.get("dependencies", []) as Array).size()
+			deps_resolved = bool(entry.get("resolved", true))
+		else:
+			if not bool(entry.get("resolved", false)):
+				plain_resolved = false
+			if not (entry.get("dependencies", []) as Array).is_empty():
+				plain_empty = false
+	_expect(state, not deps_hash.is_empty(), "deps_listed")
+	_expect(state, deps_declared == 1, "deps_declared")
+	_expect(state, not deps_resolved, "deps_unresolved")
+	_expect(state, plain_resolved, "deps_plain_resolved")
+	_expect(state, plain_empty, "deps_plain_empty")
+	_expect(
+		state,
+		_row_text(_find_entry(deps_hash)).contains(_t("row_deps_suffix")),
+		"deps_row_suffix"
+	)
+	_select_hash(deps_hash)
+	_expect(state, _details_label.text.contains("mymod"), "deps_details")
+	_expect(
+		state,
+		_details_label.text.contains(_t("details_deps_unresolved")),
+		"deps_details_unresolved"
+	)
+	_select_hash(alpha_hash)
+	_expect(
+		state,
+		_details_label.text.contains(_t("details_deps_none")),
+		"deps_details_none"
+	)
+	_set_locale("de")
+	_select_hash(deps_hash)
+	_expect(
+		state,
+		_details_label.text.contains(str(STRINGS["de"]["details_deps_unresolved"])),
+		"deps_details_de"
+	)
+	_set_locale("en")
+	_select_hash(alpha_hash)
+	_sort_mode = "hash"
+	_sort_button.select(0)
+
 	var status := str(state["status"])
 	var checks := int(state["checks"])
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1 deps=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)

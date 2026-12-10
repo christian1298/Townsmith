@@ -5,7 +5,7 @@
 //! module only reads metadata from already-stored packages; it never inserts,
 //! rewrites, downloads, or mutates a library or world.
 
-use core_blueprint::{load_tsbp, BlueprintLibrary, BlueprintLibraryError, LibrarySummary};
+use core_blueprint::{inspect_archive, BlueprintLibrary, BlueprintLibraryError, LibrarySummary};
 use godot::prelude::*;
 
 use super::{
@@ -27,6 +27,21 @@ pub(crate) struct PlacementLibraryEntry {
     pub bounds_m: [f32; 3],
     /// Ground footprint `[x, z]` in metres, before rotation.
     pub footprint_m: [f32; 2],
+    /// Dependencies the package declares, mods first then resource packs.
+    pub dependencies: Vec<PlacementDependency>,
+    /// `true` when the package declares nothing to resolve. A declaring
+    /// package is always `false` here: the catalog reports its dependencies but
+    /// cannot activate them.
+    pub resolved: bool,
+}
+
+/// One declared dependency of a catalog entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacementDependency {
+    /// Stable kind label: `mod` or `resource_pack`.
+    pub kind: &'static str,
+    /// Declared content id.
+    pub id: String,
 }
 
 /// Catalog plus summary and skipped-entry count.
@@ -40,12 +55,15 @@ pub(crate) struct PlacementLibraryCatalog {
     pub skipped: usize,
 }
 
-/// Enumerate every stored package and load its metadata.
+/// Enumerate every stored package and read its metadata without resolving
+/// dependencies.
 ///
 /// Entries are sorted by canonical hash. A package whose bytes fail the
-/// existing loader, whose stored hash disagrees with its metadata, or whose
+/// existing validator, whose stored hash disagrees with its metadata, or whose
 /// bounds are missing/non-finite/non-positive is skipped rather than failing
-/// the whole catalog. The library itself is opened and summarized by the
+/// the whole catalog. A package that only declares dependencies is *not*
+/// skipped: its declaration is reported with `resolved: false` so a read-only
+/// browser can show it. The library itself is opened and summarized by the
 /// caller, so root validation and stable error codes stay in one place.
 pub(crate) fn collect_catalog(
     library: &BlueprintLibrary,
@@ -57,13 +75,14 @@ pub(crate) fn collect_catalog(
     let mut catalog = Vec::with_capacity(entries.len());
     let mut skipped = 0usize;
     for entry in entries {
-        let package = match load_tsbp(&entry.path) {
-            Ok(package) => package,
+        let inspection = match inspect_archive(&entry.path) {
+            Ok(inspection) => inspection,
             Err(_) => {
                 skipped += 1;
                 continue;
             }
         };
+        let package = &inspection.blueprint;
         if package.metadata.content_hash != entry.hash {
             skipped += 1;
             continue;
@@ -76,13 +95,32 @@ pub(crate) fn collect_catalog(
             skipped += 1;
             continue;
         }
+        let mut dependencies = Vec::new();
+        dependencies.extend(
+            inspection
+                .dependencies
+                .mods
+                .iter()
+                .map(|id| PlacementDependency {
+                    kind: "mod",
+                    id: id.clone(),
+                }),
+        );
+        dependencies.extend(inspection.dependencies.resource_packs.iter().map(|id| {
+            PlacementDependency {
+                kind: "resource_pack",
+                id: id.clone(),
+            }
+        }));
         catalog.push(PlacementLibraryEntry {
             hash: entry.hash,
-            id: package.metadata.id,
-            name: package.metadata.name,
+            id: package.metadata.id.clone(),
+            name: package.metadata.name.clone(),
             bytes: entry.bytes,
             bounds_m: bounds,
             footprint_m: [bounds[0], bounds[2]],
+            resolved: inspection.dependencies.is_empty(),
+            dependencies,
         });
     }
 
@@ -118,6 +156,15 @@ pub(crate) fn blueprint_library_entries_from_arg(
             footprint.push(value);
         }
         item.set("footprint_m", &footprint);
+        let mut dependencies = VarArray::new();
+        for dependency in &entry.dependencies {
+            let mut declared = VarDictionary::new();
+            declared.set("kind", &GString::from(dependency.kind));
+            declared.set("id", &GString::from(dependency.id.as_str()));
+            dependencies.push(&declared);
+        }
+        item.set("dependencies", &dependencies);
+        item.set("resolved", entry.resolved);
         array.push(&item);
     }
 
@@ -137,7 +184,7 @@ pub(crate) fn blueprint_library_entries_from_arg(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_blueprint::{save_tsbp_with_hash, Blueprint, BlueprintMetadata};
+    use core_blueprint::{save_tsbp_with_hash, Blueprint, BlueprintMetadata, Dependencies};
     use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -178,6 +225,68 @@ mod tests {
             .expect("fill box");
         let blueprint = Blueprint::new(BlueprintMetadata::new(id, "UI House"), volume);
         save_tsbp_with_hash(path, &blueprint).expect("save package");
+    }
+
+    fn write_dependency_package(path: &Path, id: &str, mods: &[&str]) {
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(1, 1, 1).expect("config")).expect("volume");
+        volume
+            .fill_box(VolumePos::new(0, 0, 0), VolumePos::new(4, 1, 3), 1)
+            .expect("fill box");
+        let mut metadata = BlueprintMetadata::new(id, "UI Deps Box");
+        metadata.dependencies = Dependencies {
+            mods: mods.iter().map(|id| (*id).to_string()).collect(),
+            ..Dependencies::default()
+        };
+        let blueprint = Blueprint::new(metadata, volume);
+        save_tsbp_with_hash(path, &blueprint).expect("save dependency package");
+    }
+
+    #[test]
+    fn catalog_reports_declared_dependencies_as_unresolved() {
+        let temp = TempDir::new();
+        let root = temp.path().join("library");
+        fs::create_dir_all(&root).expect("root");
+        let library = BlueprintLibrary::new(&root).expect("library");
+
+        write_package(&temp.path().join("plain.tsbp"), "base:plain", 4);
+        library
+            .insert_file(&temp.path().join("plain.tsbp"))
+            .expect("insert plain");
+
+        // Deny-all insertion rejects a declarer, so the library is seeded with
+        // an explicit active mod id; the catalog then reports it unresolved.
+        write_dependency_package(&temp.path().join("deps.tsbp"), "local:deps", &["mymod"]);
+        library
+            .insert_file_with_dependencies(&temp.path().join("deps.tsbp"), &["mymod"])
+            .expect("insert dependency package");
+
+        let catalog = collect_catalog(&library).expect("catalog");
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(catalog.skipped, 0);
+
+        let declared = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == "local:deps")
+            .expect("dependency entry is listed, not skipped");
+        assert_eq!(
+            declared.dependencies,
+            vec![PlacementDependency {
+                kind: "mod",
+                id: "mymod".to_string(),
+            }]
+        );
+        assert!(!declared.resolved);
+        assert!(!declared.dependencies.is_empty());
+
+        let plain = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == "base:plain")
+            .expect("plain entry");
+        assert!(plain.dependencies.is_empty());
+        assert!(plain.resolved);
     }
 
     #[test]

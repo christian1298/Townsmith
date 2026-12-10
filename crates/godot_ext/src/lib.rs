@@ -27,8 +27,8 @@ use godot::prelude::*;
 
 use core_blueprint::{
     load_tsbp, load_tsbp_with_dependency_issues, save_tsbp_with_hash, Blueprint, BlueprintError,
-    BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, DependencyReason,
-    LibraryInsert, LibrarySummary, PackageMetadata, PropRecord, RoomRecord,
+    BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, Dependencies,
+    DependencyReason, LibraryInsert, LibrarySummary, PackageMetadata, PropRecord, RoomRecord,
 };
 use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{
@@ -1987,9 +1987,11 @@ impl TownsmithCore {
     /// `root_path` follows [`Self::blueprint_library_summary`]. The result is
     /// read-only and stateless: `ok`, library summary fields, `entry_count`,
     /// `skipped`, and `entries[{hash, id, name, bytes, bounds_m,
-    /// footprint_m}]`, sorted by hash. A package that cannot be revalidated is
-    /// skipped, not returned as a partially trusted entry. No world,
-    /// placement, or blueprint checksum changes.
+    /// footprint_m, dependencies[{kind, id}], resolved}]`, sorted by hash. A
+    /// package that cannot be revalidated is skipped, not returned as a
+    /// partially trusted entry. A package that only *declares* dependencies is
+    /// listed with `resolved = false`; the catalog never resolves them. No
+    /// world, placement, or blueprint checksum changes.
     #[func]
     fn blueprint_library_entries(&self, root_path: GString) -> VarDictionary {
         match placement_ui::blueprint_library_entries_from_arg(&root_path.to_string()) {
@@ -2016,6 +2018,48 @@ impl TownsmithCore {
     #[func]
     fn blueprint_library_insert(&self, root_path: GString, tsbp_path: GString) -> VarDictionary {
         match blueprint_library_insert_from_args(&root_path.to_string(), &tsbp_path.to_string()) {
+            Ok((insert, summary)) => {
+                let mut result = blueprint_library_summary_dictionary(&summary);
+                result.set("hash", &GString::from(insert.hash.as_str()));
+                result.set(
+                    "path",
+                    &GString::from(insert.path.to_string_lossy().as_ref()),
+                );
+                result.set("inserted", insert.inserted);
+                result
+            }
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Insert one local `.tsbp` package that declares dependencies.
+    ///
+    /// Authoring and smoke-test only. Validation is the existing
+    /// [`BlueprintLibrary::insert_file_with_dependencies`] path: declared mods
+    /// must appear in `active_ids`, and resource packs still fail closed
+    /// because there is no resource-pack registry. Unlike the deny-all
+    /// [`Self::blueprint_library_insert`], this lets a browser fixture contain
+    /// a package whose dependency the catalog reports as unresolved.
+    ///
+    /// Returns the same fields as `blueprint_library_insert`.
+    #[func]
+    fn blueprint_library_insert_with_dependencies(
+        &self,
+        root_path: GString,
+        tsbp_path: GString,
+        active_ids: PackedStringArray,
+    ) -> VarDictionary {
+        let active: Vec<String> = active_ids
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let refs: Vec<&str> = active.iter().map(String::as_str).collect();
+        match blueprint_library_insert_with_dependencies_from_args(
+            &root_path.to_string(),
+            &tsbp_path.to_string(),
+            &refs,
+        ) {
             Ok((insert, summary)) => {
                 let mut result = blueprint_library_summary_dictionary(&summary);
                 result.set("hash", &GString::from(insert.hash.as_str()));
@@ -9586,7 +9630,7 @@ impl TownsmithCore {
     /// **Main thread only.**
     #[func]
     fn editor_save_blueprint(&self, path: GString, id: GString, name: GString) -> VarDictionary {
-        self.save_editor_blueprint(path, id, name, None)
+        self.save_editor_blueprint(path, id, name, None, None)
     }
 
     /// Save the current editor volume with curated package metadata.
@@ -9627,7 +9671,7 @@ impl TownsmithCore {
         }
         package_metadata.tags = tags;
         if package_metadata.is_empty() {
-            let mut result = self.save_editor_blueprint(path, id, name, None);
+            let mut result = self.save_editor_blueprint(path, id, name, None, None);
             result.set(
                 "package_metadata",
                 &package_metadata_payload(None).to_variant(),
@@ -9642,12 +9686,55 @@ impl TownsmithCore {
             result.set("error_code", error.code());
             return result;
         }
-        let mut result = self.save_editor_blueprint(path, id, name, Some(package_metadata.clone()));
+        let mut result =
+            self.save_editor_blueprint(path, id, name, Some(package_metadata.clone()), None);
         result.set(
             "package_metadata",
             &package_metadata_payload(Some(&package_metadata)).to_variant(),
         );
         result
+    }
+
+    /// Save the current editor volume with declared dependencies.
+    ///
+    /// Authoring and smoke-test only: the resulting package is a normal,
+    /// hash-checked v1 `.tsbp` whose `dependencies.mods` and
+    /// `dependencies.resource_packs` are the supplied ids. Blank ids are
+    /// dropped by the package normalizer, so an all-blank call is identical to
+    /// [`Self::editor_save_blueprint`]. The editor never resolves the declared
+    /// ids; insertion and placement still enforce their own rules.
+    ///
+    /// Returns the same fields as `editor_save_blueprint`.
+    ///
+    /// **Main thread only.**
+    #[func]
+    fn editor_save_blueprint_with_dependencies(
+        &self,
+        path: GString,
+        id: GString,
+        name: GString,
+        mod_ids: PackedStringArray,
+        resource_pack_ids: PackedStringArray,
+    ) -> VarDictionary {
+        let dependencies = Dependencies {
+            mods: mod_ids
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .filter(|id| !id.trim().is_empty())
+                .collect(),
+            resource_packs: resource_pack_ids
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .filter(|id| !id.trim().is_empty())
+                .collect(),
+            ..Dependencies::default()
+        };
+        if dependencies.mods.is_empty() && dependencies.resource_packs.is_empty() {
+            return self.save_editor_blueprint(path, id, name, None, None);
+        }
+        self.save_editor_blueprint(path, id, name, None, Some(dependencies))
     }
 
     /// Shared save body for the plain and metadata-aware editor saves.
@@ -9657,6 +9744,7 @@ impl TownsmithCore {
         id: GString,
         name: GString,
         package_metadata: Option<PackageMetadata>,
+        dependencies: Option<Dependencies>,
     ) -> VarDictionary {
         let mut result = VarDictionary::new();
         let path = match blueprint_path_from_arg(&path.to_string()) {
@@ -9717,6 +9805,12 @@ impl TownsmithCore {
         );
         if let Some(package_metadata) = package_metadata {
             blueprint.set_package_metadata(Some(package_metadata));
+        }
+        // The save path recomputes the content hash from the final metadata, so
+        // declaring dependencies here still produces a valid, hash-checked
+        // package instead of a stale hash.
+        if let Some(dependencies) = dependencies {
+            blueprint.metadata.dependencies = dependencies;
         }
         let hash = match save_tsbp_with_hash(&path, &blueprint) {
             Ok(hash) => hash,
@@ -11033,6 +11127,23 @@ fn blueprint_library_insert_from_args(
         .map_err(|message| ("invalid_blueprint_path", message))?;
     let insert = library
         .insert_file(&package)
+        .map_err(|error| blueprint_library_error_pair(&error))?;
+    let summary = library
+        .summary()
+        .map_err(|error| blueprint_library_error_pair(&error))?;
+    Ok((insert, summary))
+}
+
+fn blueprint_library_insert_with_dependencies_from_args(
+    raw_root: &str,
+    raw_package: &str,
+    active_ids: &[&str],
+) -> Result<(LibraryInsert, LibrarySummary), (&'static str, String)> {
+    let library = blueprint_library_open(raw_root)?;
+    let package = blueprint_path_from_arg(raw_package)
+        .map_err(|message| ("invalid_blueprint_path", message))?;
+    let insert = library
+        .insert_file_with_dependencies(&package, active_ids)
         .map_err(|error| blueprint_library_error_pair(&error))?;
     let summary = library
         .summary()

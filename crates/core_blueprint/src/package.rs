@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use core_voxel::volume::VoxelVolume;
 
-use crate::dependencies::{self, DependencyIssue, DependencyKind, DependencyReason};
+use crate::dependencies::{
+    self, DeclaredDependencies, DependencyIssue, DependencyKind, DependencyReason,
+};
 use crate::error::BlueprintError;
 use crate::format::{decode_voxels, encode_voxels};
 use crate::hash::compute_hash;
@@ -146,7 +148,7 @@ fn write_package(path: &Path, json: &[u8], voxels: &[u8]) -> Result<(), Blueprin
 /// [`load_tsbp_with_dependencies`] when the active content ids are known.
 pub fn load_tsbp(path: &Path) -> Result<Blueprint, BlueprintError> {
     let archive = open_package_archive(path)?;
-    load_archive(archive, None, None, &mut Vec::new())
+    load_archive(archive, DependencyCheck::DenyAll, None, &mut Vec::new())
 }
 
 /// Open and size-check a `.tsbp` file before zip parsing.
@@ -276,8 +278,14 @@ pub fn load_tsbp_with_dependency_provider_issues(
     provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
 ) -> Result<Blueprint, BlueprintDependencyError> {
     let mut issues = Vec::new();
-    let loaded = open_package_archive(path)
-        .and_then(|archive| load_archive(archive, Some(active_ids), provider, &mut issues));
+    let loaded = open_package_archive(path).and_then(|archive| {
+        load_archive(
+            archive,
+            DependencyCheck::Active(active_ids),
+            provider,
+            &mut issues,
+        )
+    });
     loaded.map_err(|error| BlueprintDependencyError { error, issues })
 }
 
@@ -289,7 +297,7 @@ pub fn load_tsbp_with_dependency_provider_issues(
 /// input.
 pub(crate) fn load_tsbp_bytes(bytes: &[u8]) -> Result<Blueprint, BlueprintError> {
     let archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-    load_archive(archive, None, None, &mut Vec::new())
+    load_archive(archive, DependencyCheck::DenyAll, None, &mut Vec::new())
 }
 
 /// Load and verify a `.tsbp` package from bytes, resolving dependencies
@@ -301,13 +309,69 @@ pub(crate) fn load_tsbp_bytes_with_dependencies(
     active_ids: &[&str],
 ) -> Result<Blueprint, BlueprintError> {
     let archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-    load_archive(archive, Some(active_ids), None, &mut Vec::new())
+    load_archive(
+        archive,
+        DependencyCheck::Active(active_ids),
+        None,
+        &mut Vec::new(),
+    )
+}
+
+/// How a package load treats the dependencies its metadata declares.
+///
+/// The variant only selects the dependency step; every other check (entry
+/// whitelist, metadata, voxels, bounds, hash) is identical for all of them.
+#[derive(Clone, Copy)]
+enum DependencyCheck<'a> {
+    /// Fail when any dependency outside `base` is declared.
+    DenyAll,
+    /// Resolve declared dependencies against these active content ids.
+    Active(&'a [&'a str]),
+    /// Keep every other check but do not resolve dependencies.
+    ///
+    /// Used by read-only consumers (the blueprint browser) that list packages
+    /// it cannot activate yet and report the declared ids instead.
+    Inspect,
+}
+
+/// A verified package plus the dependencies it declares, without resolving them.
+///
+/// Produced by [`inspect_archive`]. The embedded [`Blueprint`] passed every
+/// validation a normal load performs, so the hash, bounds, and voxel stream are
+/// trustworthy; only the dependency check was skipped.
+#[derive(Debug, Clone)]
+pub struct PackageInspection {
+    /// The validated package.
+    pub blueprint: Blueprint,
+    /// Declared dependencies, sorted and deduplicated.
+    pub dependencies: DeclaredDependencies,
+}
+
+/// Open and validate a `.tsbp` package without resolving its dependencies.
+///
+/// This is the read-only counterpart of [`load_tsbp`]. It enforces the same
+/// container cap, entry whitelist, duplicate check, metadata, voxel, bounds,
+/// solid-count, and hash rules, and then returns the package together with the
+/// dependencies it declares instead of failing on them.
+///
+/// # Errors
+///
+/// Returns the same [`BlueprintError`] values as [`load_tsbp`] for every
+/// validation failure. It never returns [`BlueprintError::MissingDependency`].
+pub fn inspect_archive(path: &Path) -> Result<PackageInspection, BlueprintError> {
+    let mut issues = Vec::new();
+    let blueprint = open_package_archive(path)
+        .and_then(|archive| load_archive(archive, DependencyCheck::Inspect, None, &mut issues))?;
+    Ok(PackageInspection {
+        dependencies: dependencies::declared(&blueprint.metadata.dependencies),
+        blueprint,
+    })
 }
 
 #[allow(clippy::type_complexity)]
 fn load_archive<R: Read + Seek>(
     mut archive: zip::ZipArchive<R>,
-    active_ids: Option<&[&str]>,
+    check: DependencyCheck<'_>,
     provider: Option<&dyn Fn(&str, DependencyKind) -> bool>,
     issues: &mut Vec<DependencyIssue>,
 ) -> Result<Blueprint, BlueprintError> {
@@ -389,13 +453,13 @@ fn load_archive<R: Read + Seek>(
         });
     }
 
-    match active_ids {
+    match check {
         // Deny-all: no active ids means every declared dependency except the
         // always-present `base` namespace (and blank entries) is missing, and
         // the provider is never consulted. Delegate the check to `validate` so
         // this path agrees with the active-id loaders about `base`, and so a
         // reported failure always carries the non-empty issue list.
-        None => {
+        DependencyCheck::DenyAll => {
             if let Err(unsatisfied) = dependencies::validate(&metadata.dependencies, &[]) {
                 *issues = unsatisfied;
                 return Err(BlueprintError::MissingDependency(describe_issues(
@@ -403,7 +467,7 @@ fn load_archive<R: Read + Seek>(
                 )));
             }
         }
-        Some(active) => {
+        DependencyCheck::Active(active) => {
             if let Err(unsatisfied) =
                 dependencies::validate_with(&metadata.dependencies, active, provider)
             {
@@ -413,6 +477,9 @@ fn load_archive<R: Read + Seek>(
                 )));
             }
         }
+        // Read-only inspection: the declaration is reported, not resolved, and
+        // every other check above has already passed.
+        DependencyCheck::Inspect => {}
     }
 
     Ok(Blueprint {
@@ -562,8 +629,59 @@ mod tests {
     fn load_deny_all(bytes: &[u8]) -> (Result<Blueprint, BlueprintError>, Vec<DependencyIssue>) {
         let archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut issues = Vec::new();
-        let loaded = load_archive(archive, None, None, &mut issues);
+        let loaded = load_archive(archive, DependencyCheck::DenyAll, None, &mut issues);
         (loaded, issues)
+    }
+
+    #[test]
+    fn inspect_reports_declared_dependencies_without_resolving_them() {
+        let dir = std::env::temp_dir().join(format!("tsbp-inspect-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("declared.tsbp");
+
+        let mut volume = VoxelVolume::new(VolumeConfig::new(1, 1, 1).unwrap()).unwrap();
+        volume.set_voxel(VolumePos::new(0, 0, 0), 1).unwrap();
+        let mut metadata = BlueprintMetadata::new("local:declared", "Declared");
+        metadata.dependencies = Dependencies {
+            mods: vec![
+                "mymod".to_string(),
+                " base ".to_string(),
+                "".to_string(),
+                "mymod".to_string(),
+            ],
+            resource_packs: vec!["mypack:hud".to_string()],
+            ..Dependencies::default()
+        };
+        save_tsbp(&path, &Blueprint::new(metadata, volume)).unwrap();
+
+        let inspection = inspect_archive(&path).unwrap();
+        assert_eq!(inspection.dependencies.mods, vec!["mymod".to_string()]);
+        assert_eq!(
+            inspection.dependencies.resource_packs,
+            vec!["mypack:hud".to_string()]
+        );
+        assert_eq!(inspection.dependencies.len(), 2);
+        assert!(!inspection.dependencies.is_empty());
+        assert_eq!(inspection.blueprint.metadata.id, "local:declared");
+
+        // The read-only path does not weaken any other loader.
+        assert!(matches!(
+            load_tsbp(&path).unwrap_err(),
+            BlueprintError::MissingDependency(_)
+        ));
+        assert!(load_tsbp_with_dependencies(&path, &["mymod"]).is_err());
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn inspect_still_rejects_a_corrupt_package() {
+        let dir = std::env::temp_dir().join(format!("tsbp-inspect-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("broken.tsbp");
+        fs::write(&path, b"not a zip").unwrap();
+        assert!(inspect_archive(&path).is_err());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
