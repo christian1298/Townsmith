@@ -445,8 +445,8 @@ fn save_report(smoke: bool) -> Result<serde_json::Value, String> {
     drop(json);
     drop(envelope);
 
-    let encoded = fs::read_to_string(&path)
-        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let encoded =
+        fs::read_to_string(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
     let parsed: MemorySave =
         serde_json::from_str(&encoded).map_err(|error| format!("parse save: {error}"))?;
     drop(encoded);
@@ -501,14 +501,17 @@ fn temp_save_path() -> PathBuf {
 /// budget. This mirrors the streaming harness's inner loop without its
 /// building-record layer.
 fn streaming_report(smoke: bool) -> Result<serde_json::Value, String> {
-    let scene = if smoke { &STREAM_SMOKE } else { &STREAM_DEFAULT };
+    let scene = if smoke {
+        &STREAM_SMOKE
+    } else {
+        &STREAM_DEFAULT
+    };
 
     let start_mb = read_vm_mb("VmRSS:").unwrap_or(0.0);
     let started = Instant::now();
 
     let generator = WorldGenerator::new(SEED);
-    let mut resident: BTreeMap<WorldChunkCoord, (WorldChunk, TerrainMesh, usize)> =
-        BTreeMap::new();
+    let mut resident: BTreeMap<WorldChunkCoord, (WorldChunk, TerrainMesh, usize)> = BTreeMap::new();
     let mut checksum = 0xcbf2_9ce4_8422_2325_u64;
     let mut chunks_requested = 0usize;
     let mut chunks_generated = 0usize;
@@ -564,7 +567,9 @@ fn streaming_report(smoke: bool) -> Result<serde_json::Value, String> {
             if generated_this_step >= scene.budget || resident.len() >= scene.cap {
                 continue;
             }
-            let chunk = generator.generate(coord).map_err(|error| error.to_string())?;
+            let chunk = generator
+                .generate(coord)
+                .map_err(|error| error.to_string())?;
             checksum = fnv_u64(checksum, chunk.coord().x as u64);
             checksum = fnv_u64(checksum, chunk.coord().z as u64);
             let mesh = build_mesh(&generator, &chunk, lod_step);
