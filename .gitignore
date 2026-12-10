@@ -19,6 +19,10 @@ tls-dev/
 /full_playtest_sessions/
 /log_bundles/
 /soak_reports/
+<<<<<<< HEAD
 /build/
 /godot/build/
->>>>>>> bc79ce5 (build: add export presets and a packaging script)
+=======
+/crash_reports/
+>>>>>>> 03c32de (ops: add an opt-in local crash report wrapper)
+>>>>>>> be994f1 (ops: add an opt-in local crash report wrapper)

@@ -70,7 +70,19 @@ Override it with `TOWNSMITH_USER_DIR=/path` for a portable or test install.
 | Browser empty | Confirm the library root and `--root`/`--thumbnails` arguments |
 | Performance complaint | Attach the route, resolution, GPU, and a benchmark or frame probe result |
 
-## 5. Related
+## 5. Crash wrapper
+
+`scripts/crash_report.sh` wraps a Godot launch and captures a local report only when the process exits non-zero or by signal:
+
+```bash
+./scripts/crash_report.sh --path godot res://world_placement.tscn
+./scripts/crash_report.sh -- --playtest
+./scripts/smoke_crash_report.sh
+```
+
+On success it prints `CRASH_REPORT status=clean path=<log>` and creates no report directory. On failure it prints `CRASH_REPORT status=captured path=<dir> exit=N` and writes `report.md`, `godot.log`, and `environment.txt` under `crash_reports/crash_<UTC>/` (gitignored). The wrapper is local-only: no network, no automatic upload, and no save copying. Attach the report directory to a bug report after reviewing it.
+
+## 6. Related
 
 - [[100 - Manual Test Checklist]] — routes and bug template.
 - [[102 - Settings and Accessibility]] — settings file schema and location.
