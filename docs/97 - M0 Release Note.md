@@ -181,30 +181,11 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Performance.** `scripts/frame_probe.sh` records per-run and median FPS plus p50/p95/p99 frame times, hitches, route hash, and hardware; the headless smoke is evidence plumbing, not a hardware result.
 - **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and browser dependency inspection (blocked by the deny-all blueprint dependency load path).
 
-### Wave 71 four-player soak (2026-12-10)
+### Wave 71 release-operations evidence (2026-12-10)
 
-`scripts/soak_24h.sh` starts one server and four headless clients, with an
-opt-in `MP_CLIENT --soak --hold-seconds` mode that keeps the connection alive
-with heartbeats. It samples RSS, restarts a crashed server at most once per
-hour, and writes a JSON/Markdown report. The short smoke prints
-`SOAK_24H_SMOKE status=ok clients=4 server=ok`; a real 24-hour run on target
-hardware remains external.
-
-### Wave 71 release evidence (2026-12-10)
-
-The mod sandbox gained a deny-by-default manifest and module validator with no
-runtime dependency (`MOD_SANDBOX status=ok checks=19 imports=0`). It validates
-the WASM header/sections and metadata only; execution remains disabled and
-needs its own ADR. See [[91 - Phase 7 Modding Plan]].
-
-
-### Wave 71 packaging evidence (2026-12-10)
-
-`godot/export_presets.cfg` defines Linux and Windows Desktop presets with an
-embedded PCK. `scripts/package_build.sh --check` validates the presets and
-template availability (`PACKAGE_BUILD status=ok presets=2 templates=yes
-mode=check`); `--export` builds the release extension on demand and writes
-`build/<platform>/`. A local Linux export produced a 72 MiB binary. Signing and
-store metadata remain external.
-- **Support.** `scripts/crash_report.sh` captures a local report on non-zero exit/signal (`CRASH_REPORT_SMOKE status=ok`), complementing the support bundle.
-- **Save migration.** `migration_v1_min.json` pins an older optional-store shape (`SAVE_MIGRATION migrated=1 roundtrip=1 status=ok`) and corrects the docs/87 §4 wording.
+- **Four-player soak.** `scripts/soak_24h.sh` starts one server and four headless hold-mode clients, samples RSS, restarts a crashed server at most once per hour, and writes a JSON/Markdown report. `SOAK_24H_SMOKE status=ok clients=4 server=ok`; a real 24-hour run on target hardware remains external.
+- **Runbook.** [[104 - Dedicated Server Runbook]] covers pre-flight, start flags, monitoring, backups, soak, and incident recovery.
+- **Mod sandbox.** A deny-by-default `sandbox.json`/WASM header validator ships with no runtime dependency (`MOD_SANDBOX status=ok checks=19 imports=0`); execution remains disabled and needs its own ADR.
+- **Packaging.** `godot/export_presets.cfg` defines Linux and Windows Desktop presets with an embedded PCK; `scripts/package_build.sh --check` validates presets/templates (`PACKAGE_BUILD status=ok presets=2`) and `--export` writes `build/<platform>/`. A local Linux export produced 72 MiB; signing/store metadata remain external.
+- **Support.** `scripts/crash_report.sh` captures a local report on non-zero exit/signal (`CRASH_REPORT_SMOKE status=ok`), complementing the support bundle and [[103 - Troubleshooting and Support Bundles]].
+- **Save migration.** `benchmarks/saves/migration_v1_min.json` pins an older optional-store shape (`SAVE_MIGRATION migrated=1 roundtrip=1 status=ok`); docs/87 §4 now matches the actual unknown-field behavior.
