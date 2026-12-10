@@ -189,7 +189,6 @@ with heartbeats. It samples RSS, restarts a crashed server at most once per
 hour, and writes a JSON/Markdown report. The short smoke prints
 `SOAK_24H_SMOKE status=ok clients=4 server=ok`; a real 24-hour run on target
 hardware remains external.
->>>>>>> 0f64794 (test(server): add a four-player soak wrapper)
 
 ### Wave 71 sandbox validation (2026-12-10)
 
@@ -197,5 +196,3 @@ The mod sandbox gained a deny-by-default manifest and module validator with no
 runtime dependency (`MOD_SANDBOX status=ok checks=19 imports=0`). It validates
 the WASM header/sections and metadata only; execution remains disabled and
 needs its own ADR. See [[91 - Phase 7 Modding Plan]].
->>>>>>> ea18360 (feat(mods): add a deny-by-default sandbox validator)
->>>>>>> 2ea83ea (feat(mods): add a deny-by-default sandbox validator)
