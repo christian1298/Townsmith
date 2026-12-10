@@ -21,6 +21,9 @@ extends RefCounted
 ##     sensitivity = 1.0
 ##     invert_y = false
 ##
+##     [accessibility]
+##     color_mode = "off"
+##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
 ## (100 / unmuted / windowed / vsync on / uncapped / 100% UI scale) and never
@@ -51,6 +54,13 @@ extends RefCounted
 ## is the pure multiplier the menu tree uses; `--ui-scale-smoke` measures the
 ## applied size.
 ##
+## `color_mode` is one of `ColorMode.MODES` (`off`, `high_contrast`,
+## `protanopia`, `deuteranopia`, `tritanopia`). Unknown strings, wrong types,
+## and null sanitize to `off`; the live value is `color_mode`, applied through
+## `apply_color_mode` so the editor and menu read the same choice without a
+## scene reload. It lives in `[accessibility]` and an audio-only save preserves
+## it, like every other setting.
+##
 ## `sensitivity` is the mouse-look multiplier shared by the editor and world
 ## cameras (`0.25`..`3.0`, step `0.05`, default `1.0`). Out-of-range numbers
 ## clamp, everything is quantized to the slider step, and the wrong type falls
@@ -67,6 +77,7 @@ extends RefCounted
 ## `--camera-settings-smoke`.
 
 const SETTINGS_PATH := "user://settings.cfg"
+const ColorMode = preload("res://color_mode.gd")
 const VERSION := 1
 const DEFAULT_VOLUME := 100
 const DEFAULT_MUTED := false
@@ -88,11 +99,16 @@ const SENSITIVITY_MAX := 3.0
 const SENSITIVITY_STEP := 0.05
 const DEFAULT_SENSITIVITY := 1.0
 const DEFAULT_INVERT_Y := false
+const DEFAULT_COLOR_MODE := ColorMode.DEFAULT_MODE
 ## Live values the cameras read. Updated by `apply_camera_look` and
 ## `load_camera_look`; never written outside this file.
 static var look_sensitivity := DEFAULT_SENSITIVITY
 static var look_invert_y := DEFAULT_INVERT_Y
 static var _look_loaded := false
+## Live color mode read by the editor and menu. Updated by `apply_color_mode`
+## and `load_color_mode`; the file path is the only persistence.
+static var color_mode := DEFAULT_COLOR_MODE
+static var _color_mode_loaded := false
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
@@ -193,6 +209,34 @@ static func sanitize_invert_y(raw) -> bool:
 	if typeof(raw) == TYPE_BOOL:
 		return raw
 	return DEFAULT_INVERT_Y
+
+
+## One of `ColorMode.MODES`; null, wrong types, and unknown tokens are `off`.
+static func sanitize_color_mode(raw) -> String:
+	return ColorMode.sanitize(raw)
+
+
+## Set the live color mode and mark it loaded, so a later
+## `ensure_color_mode_loaded` does not overwrite it from disk. Returns the
+## applied mode, which is what the menu preview and the smoke assert.
+static func apply_color_mode(raw) -> String:
+	color_mode = sanitize_color_mode(raw)
+	_color_mode_loaded = true
+	return color_mode
+
+
+## Read `[accessibility] color_mode` from `path` into the live value.
+static func load_color_mode(path: String = SETTINGS_PATH) -> String:
+	var state := load_from(path)
+	return apply_color_mode(state.get("color_mode", DEFAULT_COLOR_MODE))
+
+
+## Load the color mode once per process. A scene opened directly (the editor)
+## never passes through the menu's settings load, so it calls this in `_ready`.
+static func ensure_color_mode_loaded(path: String = SETTINGS_PATH) -> String:
+	if _color_mode_loaded:
+		return color_mode
+	return load_color_mode(path)
 
 
 ## A multiplier that is always safe to divide by: the sanitized live value,
@@ -307,6 +351,7 @@ static func defaults() -> Dictionary:
 		"ui_scale": DEFAULT_UI_SCALE,
 		"sensitivity": DEFAULT_SENSITIVITY,
 		"invert_y": DEFAULT_INVERT_Y,
+		"color_mode": DEFAULT_COLOR_MODE,
 		"loaded": false,
 	}
 
@@ -348,6 +393,9 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["invert_y"] = sanitize_invert_y(
 		config.get_value("input", "invert_y", DEFAULT_INVERT_Y)
 	)
+	result["color_mode"] = sanitize_color_mode(
+		config.get_value("accessibility", "color_mode", DEFAULT_COLOR_MODE)
+	)
 	result["loaded"] = true
 	return result
 
@@ -368,7 +416,8 @@ static func save_to(
 	fps_cap = null,
 	ui_scale = null,
 	sensitivity = null,
-	invert_y = null
+	invert_y = null,
+	color_mode = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -386,6 +435,7 @@ static func save_to(
 		existing["sensitivity"] if sensitivity == null else sensitivity
 	)
 	var invert_value = existing["invert_y"] if invert_y == null else invert_y
+	var color_value = existing["color_mode"] if color_mode == null else color_mode
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -396,6 +446,7 @@ static func save_to(
 	config.set_value("display", "ui_scale", sanitize_ui_scale(scale_value))
 	config.set_value("input", "sensitivity", sanitize_sensitivity(sensitivity_value))
 	config.set_value("input", "invert_y", sanitize_invert_y(invert_value))
+	config.set_value("accessibility", "color_mode", sanitize_color_mode(color_value))
 	return config.save(path)
 
 

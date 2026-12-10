@@ -31,6 +31,8 @@ const EditorHelpScene = preload("res://editor_help.tscn")
 const EditorOnboardingScene = preload("res://editor_onboarding.tscn")
 const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
+const EditorColorMode = preload("res://color_mode.gd")
+const EditorMenuSettings = preload("res://menu_settings.gd")
 ## Procedural world-space detail for the voxel volume (docs/94 §31). One
 ## shader is shared by every chunk; each chunk gets its own material so a
 ## future hover/selection tint stays scoped to one chunk.
@@ -362,6 +364,19 @@ var _grid_on := false
 var _cell_readout: Label
 var _readout_cell := Vector3i(-1, -1, -1)
 var _readout_due_msec := 0
+
+## Editor accent color for the active accessibility mode. `off` returns the
+## shipped constant unchanged, so every existing editor contract is untouched.
+func _mode_color(base: Color, role: String) -> Color:
+	var mode := EditorMenuSettings.ensure_color_mode_loaded()
+	if mode == "off":
+		return base
+	return EditorColorMode.semantic(mode, role)
+
+
+func _palette_active_color() -> Color:
+	return _mode_color(PALETTE_CHIP_ACTIVE_COLOR, "selection")
+
 
 func _ready() -> void:
 	_i18n = EditorI18n.new()
@@ -756,7 +771,7 @@ func _highlight_library_row() -> void:
 		if not on:
 			row.remove_theme_color_override("font_color")
 			continue
-		row.add_theme_color_override("font_color", PALETTE_CHIP_ACTIVE_COLOR)
+		row.add_theme_color_override("font_color", _palette_active_color())
 		if not row.has_focus():
 			row.grab_focus()
 
@@ -1327,7 +1342,7 @@ func _update_selection_box() -> void:
 	var lo: Vector3i = bounds["lo"]
 	var size: Vector3i = bounds["size"]
 	var material := StandardMaterial3D.new()
-	material.albedo_color = SELECTION_COLOR
+	material.albedo_color = _mode_color(SELECTION_COLOR, "selection")
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var mesh := ImmediateMesh.new()
@@ -1833,7 +1848,7 @@ func _update_shape_ghost() -> void:
 	if bool(target.get("ok", false)):
 		end = target["cell"]
 	var material := StandardMaterial3D.new()
-	material.albedo_color = SHAPE_GHOST_COLOR
+	material.albedo_color = _mode_color(SHAPE_GHOST_COLOR, "accent")
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var mesh := ImmediateMesh.new()
@@ -2593,7 +2608,7 @@ func _rebuild_room_overlay() -> void:
 			continue
 		var kind := str(room.get("type", "room"))
 		var selected := index == _selected_room
-		var color := ROOM_SELECTED_COLOR if selected else _room_color(kind)
+		var color := _mode_color(ROOM_SELECTED_COLOR, "selection") if selected else _room_color(kind)
 		var alpha := 0.45 if selected else 0.22
 		var width := bounds[2] - bounds[0]
 		var depth := bounds[3] - bounds[1]
@@ -3609,10 +3624,10 @@ func _apply_palette_chip_style(chip: Label, active: bool) -> void:
 	box.content_margin_right = 6.0
 	if active:
 		box.border_width_left = PALETTE_CHIP_ACTIVE_BORDER
-		box.border_color = PALETTE_CHIP_ACTIVE_COLOR
+		box.border_color = _palette_active_color()
 	chip.add_theme_stylebox_override("normal", box)
 	chip.add_theme_color_override("font_color",
-		PALETTE_CHIP_ACTIVE_COLOR if active else PALETTE_CHIP_IDLE_COLOR)
+		_palette_active_color() if active else PALETTE_CHIP_IDLE_COLOR)
 
 func _palette_entry_name(key: String) -> String:
 	if key.begins_with("material:"):
@@ -3654,7 +3669,7 @@ func _palette_chip_is_active(index: int) -> bool:
 	var flat := box as StyleBoxFlat
 	return flat.border_width_left == PALETTE_CHIP_ACTIVE_BORDER \
 		and flat.bg_color.is_equal_approx(PALETTE_CHIP_ACTIVE_BG) \
-		and chip.get_theme_color("font_color").is_equal_approx(PALETTE_CHIP_ACTIVE_COLOR)
+		and chip.get_theme_color("font_color").is_equal_approx(_palette_active_color())
 
 ## Numbers of the chips currently drawn as active, in palette order.
 func _active_palette_numbers() -> Array:

@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-10
 tags:
   - townsmith
   - qa
@@ -333,6 +333,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | F-2 | Open **Settings**, change volume, mute, and window mode, then Cancel; repeat and close with **Save**. | Volume/mute preview live; window mode switches between windowed/fullscreen/borderless; Cancel restores all three; Save persists to `user://settings.cfg`. Focus never disappears. |
 | F-3 | Enter a world, press `?` (Shift+/) or `F12`. | The controls overlay opens, traps focus, lists Movement/Build/Simulation/System rows, and ignores world input. Esc closes it. It does **not** pause the tree. |
 | F-4c | In **Settings**, move the sensitivity slider and toggle Invert Y, then Cancel; repeat and Save. | Look speed previews live, Cancel restores both values, Save persists them, and a restart keeps the saved feel. |
+| F-4f | In **Settings**, cycle **Color mode** through High contrast and one colorblind mode, then Cancel; repeat and Save, and restart. | Accent, warning, and selection colors change immediately and stay distinguishable; Cancel restores Off; Save keeps the mode after restart. |
 | F-4e | In **Settings**, switch **Movement keys** between WASD and Arrow keys, then Cancel; repeat and Save, restart, and move the camera. | Preview applies immediately; Cancel restores; Save persists across restart; both editor and world cameras use the chosen keys. |
 | F-4d | In **Settings**, change several values, press **Reset defaults**, then Cancel; repeat and Save. | The preview returns to defaults, Save persists them, Cancel restores the opening values, and the reset is not persisted on its own. |
 | F-4 | Press `Esc` for the pause menu and move through every row with the arrow keys (Tab where the control supports it), including the audio slider and mute. | Focus cycles in a predictable order, wraps at the ends, and the ring is always visible. Left/Right adjusts volume; Enter toggles mute; Esc resumes. |

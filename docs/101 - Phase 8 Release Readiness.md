@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-09
+updated: 2026-12-10
 tags:
   - townsmith
   - release
@@ -72,7 +72,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5`; Settings scrolls at 150% | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
 | Key rebinding | **Partial** | WASD/arrow movement scheme, saved separately (`MENU_KEYBINDS checks=11 scheme=1 cancel=1`) | Arbitrary per-action capture, conflict handling across all actions |
-| Colorblind and contrast options | **Missing** | — | Palette/overlay variants |
+| Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accent colors (`MENU_COLOR_MODE checks=19`) | Voxel material palette remap, per-widget contrast audit |
 | Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
 | Gamepad coverage | **Partial** | Editor palette/dialogs, menus, chat, settlement screens | Full pad-only playthrough |
 

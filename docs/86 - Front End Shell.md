@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-07
+updated: 2026-12-10
 tags:
   - townsmith
   - ui
@@ -159,3 +159,14 @@ with **Reset defaults**. This is v1: arbitrary per-action rebinding is not
 implemented. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
 (`scripts/smoke_keybinds.sh`).
 >>>>>>> 5a1d5df (feat(input): add movement key schemes)
+
+## Color modes (2026-12-10)
+
+Settings offers a **Color mode** choice: Off, High contrast, Protanopia,
+Deuteranopia, or Tritanopia. `off` returns the shipped menu and editor colors
+unchanged; the other modes swap the five semantic roles (accent, error,
+success, warning, selection) and the editor accent/ghost/selection tones. The
+choice persists as `[accessibility] color_mode` in `settings.cfg`, previews
+live, restores on Cancel, and resets to Off with **Reset defaults**. The 3D
+volume material palette is not remapped yet. `MENU_COLOR_MODE status=ok
+checks=19 mode=1 cancel=1` (`scripts/smoke_color_mode.sh`).
