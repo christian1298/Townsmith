@@ -116,6 +116,8 @@ const SENSITIVITY_STEP := 0.05
 const DEFAULT_SENSITIVITY := 1.0
 const DEFAULT_INVERT_Y := false
 const DEFAULT_COLOR_MODE := ColorMode.DEFAULT_MODE
+## Locale code persisted in `[ui] language`; packs are validated at apply time.
+const DEFAULT_LANGUAGE := "en"
 ## Reduced motion is off by default, so a missing file keeps the shipped
 ## interpolation. The live value is `reduced_motion`.
 const DEFAULT_REDUCED_MOTION := false
@@ -243,6 +245,23 @@ static func sanitize_invert_y(raw) -> bool:
 
 
 ## One of `ColorMode.MODES`; null, wrong types, and unknown tokens are `off`.
+## Lowercase locale code; anything malformed falls back to `en`. Whether the
+## code is actually available (built-in or an installed pack) is decided by
+## `WorldI18n.set_locale`, which falls back to `en` for an unknown code.
+static func sanitize_language(raw) -> String:
+	if raw == null or (typeof(raw) != TYPE_STRING and typeof(raw) != TYPE_STRING_NAME):
+		return DEFAULT_LANGUAGE
+	var value := str(raw).strip_edges().to_lower().replace("-", "_")
+	if value.is_empty() or value.length() > 16:
+		return DEFAULT_LANGUAGE
+	for index in value.length():
+		var code := value.unicode_at(index)
+		var ok := (code >= 97 and code <= 122) or (code >= 48 and code <= 57) or code == 95
+		if not ok:
+			return DEFAULT_LANGUAGE
+	return value
+
+
 static func sanitize_color_mode(raw) -> String:
 	return ColorMode.sanitize(raw)
 
@@ -456,6 +475,7 @@ static func defaults() -> Dictionary:
 		"sensitivity": DEFAULT_SENSITIVITY,
 		"invert_y": DEFAULT_INVERT_Y,
 		"color_mode": DEFAULT_COLOR_MODE,
+		"language": DEFAULT_LANGUAGE,
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"loaded": false,
@@ -502,6 +522,9 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["color_mode"] = sanitize_color_mode(
 		config.get_value("accessibility", "color_mode", DEFAULT_COLOR_MODE)
 	)
+	result["language"] = sanitize_language(
+		config.get_value("ui", "language", DEFAULT_LANGUAGE)
+	)
 	result["reduced_motion"] = sanitize_reduced_motion(
 		config.get_value("accessibility", "reduced_motion", DEFAULT_REDUCED_MOTION)
 	)
@@ -531,7 +554,8 @@ static func save_to(
 	invert_y = null,
 	color_mode = null,
 	autosave_seconds = null,
-	reduced_motion = null
+	reduced_motion = null,
+	language = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -550,6 +574,7 @@ static func save_to(
 	)
 	var invert_value = existing["invert_y"] if invert_y == null else invert_y
 	var color_value = existing["color_mode"] if color_mode == null else color_mode
+	var language_value = existing["language"] if language == null else language
 	var autosave_value = (
 		existing["autosave_seconds"] if autosave_seconds == null else autosave_seconds
 	)
@@ -567,6 +592,7 @@ static func save_to(
 	config.set_value("input", "sensitivity", sanitize_sensitivity(sensitivity_value))
 	config.set_value("input", "invert_y", sanitize_invert_y(invert_value))
 	config.set_value("accessibility", "color_mode", sanitize_color_mode(color_value))
+	config.set_value("ui", "language", sanitize_language(language_value))
 	config.set_value(
 		"accessibility", "reduced_motion", sanitize_reduced_motion(reduced_motion_value)
 	)

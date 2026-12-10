@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: proposed
-updated: 2026-12-05
+updated: 2026-12-10
 tags:
   - townsmith
   - localization
@@ -182,6 +182,41 @@ Content data references keys, not display names:
 - Missing keys fall back to English; the UI can show a subtle “missing translation” marker in developer mode.
 - Server manifests record language-pack hashes so clients can detect mismatches for modded content.
 - Developer-only scenes (the voxel editor and the read-only mod manager) stay English-only until they become player-facing. Keys are not added ahead of a consuming surface; the 2026-12-04 mod-manager localization attempt was reverted for that reason. This is a recorded audit exemption (GD-03, 2026-12 audit); non-English locales intentionally fall back to the English labels in these developer scenes.
+
+## 11b. Community language packs (2026-12-10)
+
+D-022 promised moddable language packs; v1 ships the data-only loader.
+
+**Path:** `user://languages/<code>.json` (max 16 packs, 5000 keys, 512 KiB per
+file). `en` and `de` are reserved and always win.
+
+```json
+{
+  "code": "fr",
+  "name": "Français",
+  "version": 1,
+  "keys": {
+    "base.ui.menu.title": "Villeforge"
+  }
+}
+```
+
+- `code` must match `^[a-z]{2,3}(_[A-Z]{2})?$`; `name` is optional (defaults to
+  the code) and bounded to 64 visible characters; `version` is advisory.
+- Values are single strings, at most 200 characters, with no control characters
+  (tab and newline allowed). Unknown top-level fields are ignored so a newer
+  pack stays loadable.
+- A malformed pack is skipped with a reason code (`invalid_json`,
+  `invalid_code`, `invalid_keys`, `invalid_value`, `duplicate_code`,
+  `too_many_packs`, `unreadable`) and never blocks the game.
+- Discovered packs appear after EN/DE in the Settings **Language** row. A key a
+  pack omits falls back to the built-in English string, so a partial pack is
+  safe. The chosen code persists in `[ui] language`.
+- Packs are data only: no scripts, no fonts, no layout direction. RTL and
+  per-pack fonts remain open. Number/date separators stay EN/DE-only.
+- `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
+  (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
+  fallback, a malformed skip, the UI row, Cancel, and persistence.
 
 ## 12. Testing and CI
 

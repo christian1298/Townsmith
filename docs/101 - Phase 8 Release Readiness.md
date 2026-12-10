@@ -84,7 +84,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=291 world=873 content=34`; pseudo-locale green | — |
 | Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
-| Language packs / mod strings | **Partial** | Keyed content tables | Loader for community packs |
+| Language packs / mod strings | **Partial** | `user://languages/*.json` data packs, EN fallback per key (`LANGUAGE_PACK packs=1 fallback=1`) | RTL layouts, per-pack fonts, pack-supplied number formats |
 
 ### Content, mods, and multiplayer
 
