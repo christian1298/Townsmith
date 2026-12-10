@@ -97,6 +97,9 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 - Still open: remapping the voxel material palette used to render the 3D volume, and a per-widget contrast audit. UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - No per-profile settings; all settings are global for the machine user.
+- The 150% layout contract also runs a pseudo long-text pass, so a translated
+  string that grows past the 120-character bound fails the contract instead of
+  silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
 
 ## 6. Testing
 
@@ -107,6 +110,7 @@ GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
+GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh

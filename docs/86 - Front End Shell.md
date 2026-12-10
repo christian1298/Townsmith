@@ -144,12 +144,14 @@ to `.corrupt`, restores the backup atomically, and re-probes before Resume.
 
 ## 150% layout contract (2026-12-10)
 
-The Settings overlay lives inside a vertical ScrollContainer, so the seven
-display/input rows stay reachable when the logical viewport is small. The
-headless contract sets a 1280×720 window at `content_scale_factor=1.5`
-(logical 853×480), opens Settings in EN and DE, and asserts the scroll and rows
-fit horizontally with reachable buttons. Marker `LAYOUT_150 status=ok checks=21
-en=ok de=ok scale=1.5` (`scripts/smoke_layout_150.sh`).
+The Settings overlay lives inside a vertical ScrollContainer, so all eleven
+rows stay reachable when the logical viewport is small. The headless contract
+sets a 1280×720 window at `content_scale_factor=1.5` (logical 853×480) and
+runs the same row/scroll/button checks three times: EN, DE, and a **pseudo
+long-text** pass built from `scripts/check_pseudo_locale.py` (no second
+generator). It also asserts the longest settings string stays within 120
+characters. Marker `LAYOUT_150 status=ok checks=14 en=ok de=ok pseudo=ok
+scale=1.5` (`scripts/smoke_layout_150.sh`).
 
 ## Movement key schemes (2026-12-10)
 
