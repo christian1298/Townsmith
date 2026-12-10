@@ -101,7 +101,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes, save goldens, deterministic soak smoke | — |
 | Reproducible benchmark scenes | **Ready** | docs/15 fixed routes/settings | Minimum-spec hardware run |
-| Store build and packaging | **Missing** | — | Export presets, versioning, signing |
+| Store build and packaging | **Partial** | Linux/Windows export presets + `PACKAGE_BUILD status=ok`; local 72 MiB Linux export verified | Version stamping, signing, store metadata, CI templates |
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
 | Marketing trailer and store page | **Missing** | — | — |
 | Privacy and crash-consent copy | **Missing** | — | Localized consent + docs |

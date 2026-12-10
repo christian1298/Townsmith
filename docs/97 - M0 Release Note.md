@@ -196,3 +196,13 @@ The mod sandbox gained a deny-by-default manifest and module validator with no
 runtime dependency (`MOD_SANDBOX status=ok checks=19 imports=0`). It validates
 the WASM header/sections and metadata only; execution remains disabled and
 needs its own ADR. See [[91 - Phase 7 Modding Plan]].
+
+
+### Wave 71 packaging evidence (2026-12-10)
+
+`godot/export_presets.cfg` defines Linux and Windows Desktop presets with an
+embedded PCK. `scripts/package_build.sh --check` validates the presets and
+template availability (`PACKAGE_BUILD status=ok presets=2 templates=yes
+mode=check`); `--export` builds the release extension on demand and writes
+`build/<platform>/`. A local Linux export produced a 72 MiB binary. Signing and
+store metadata remain external.
