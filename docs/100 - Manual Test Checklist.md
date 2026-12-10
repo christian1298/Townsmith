@@ -285,6 +285,9 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 |---|---|---|
 |  |  |  |
 
+| C-12 | Corrupt a throwaway save (never your only save), keep its `.bak`, and relaunch. | The menu offers **Restore Backup** instead of only the corrupt-save message. Cancel changes nothing; Restore makes the slot readable again and Resume returns. |
+| C-13 | Corrupt a throwaway save with no `.bak`. | No Restore action appears; the fail-closed message stays. |
+
 ### Route E — Pause and time control
 
 **Timebox:** 5–10 minutes. **Start:** a campaign for single-player; add a local server only for the multiplayer block.

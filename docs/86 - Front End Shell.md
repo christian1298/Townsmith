@@ -132,3 +132,11 @@ camera sensitivity, invert Y) and shows a short confirmation. Nothing is
 written until **Save**; **Cancel** still restores the snapshot taken when the
 overlay opened. `MENU_RESET status=ok checks=7 reset=1 cancel=1` is the contract
 (`scripts/smoke_settings_reset.sh`).
+
+## Corrupt-save recovery (2026-12-10)
+
+A corrupt slot with a readable `<path>.bak` adds a conditional **Restore Backup**
+row after Resume; the normal seven-button menu and its `349ec532` checksum are
+unchanged when no recovery is available. Confirming copies the unreadable file
+to `.corrupt`, restores the backup atomically, and re-probes before Resume.
+`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`.

@@ -47,7 +47,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Async durable write off the main thread | **Ready** | `AUTOSAVE_ASYNC checks=13` | — |
 | Dirty-world autosave skip | **Ready** | `AUTOSAVE_DIRTY checks=13` | — |
 | Save compatibility goldens | **Ready** | `SAVE_GOLDEN files=4 roundtrip=4 status=ok`; docs/75 §7.4 | A released old build to migrate from |
-| Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora | — |
+| Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora; menu backup restore (`SAVE_RECOVERY checks=13`) | — |
 | Cross-version migration | **Partial** | `SAVE_MIGRATION file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`; docs/75 §7.5 | A released old build to migrate from |
 | Crash reporting and logging | **Partial** | `scripts/collect_logs.sh` support bundle; `scripts/crash_report.sh` local capture (`CRASH_REPORT_SMOKE status=ok`) | Opt-in telemetry/consent and platform crash upload |
 

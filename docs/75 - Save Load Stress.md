@@ -295,3 +295,16 @@ residue appears. A content-identity fixture with an unknown field fails closed.
 
 `./scripts/check_save_migration.sh` prints `SAVE_MIGRATION
 file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`.
+
+### 7.6 Menu-level backup recovery
+
+When a slot (or the legacy `world.json` fallback) is present but unreadable and a
+valid `<path>.bak` exists, the main menu adds a conditional **Restore Backup**
+action. It never restores automatically: confirming copies the corrupt file to
+`<path>.corrupt`, copies the validated backup through `.tmp` and an atomic
+rename, then re-probes before enabling Resume. The `.bak` itself is kept.
+
+`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1` covers cancel keeping
+state, byte-identical restore, the aside copy, backup retention, Resume
+reappearing, a second corrupt slot, and the no-backup case;
+`scripts/smoke_save_recovery.sh` runs it headless.
