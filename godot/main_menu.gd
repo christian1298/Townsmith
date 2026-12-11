@@ -135,6 +135,7 @@ const SLOT_DIR := "slots"
 const SLOT_FILES := ["slot-1.json", "slot-2.json", "slot-3.json"]
 ## Display-only sidecar; the save JSON is never rewritten by rename/delete.
 const SLOT_META_TEMPLATE := "slot-%d.meta.json"
+const SLOT_INFO_TEMPLATE := "slot-%d.info.json"
 const SLOT_THUMB_SUFFIX := ".thumb.png"
 ## A name is a short label, not a description: trim it and bound it.
 const SLOT_NAME_MAX := 24
@@ -583,6 +584,44 @@ func _write_slot_meta(slot: int, name: String) -> bool:
 ## Remove the save and its sidecar. The legacy `world.json` fallback is left
 ## alone: the picker only owns `slot-N.json`.
 ## Optional preview PNG beside a slot, written by the game after a save.
+func _slot_info_path(slot: int) -> String:
+	return _slot_root_dir().path_join(
+		SLOT_DIR
+	).path_join(SLOT_INFO_TEMPLATE % clampi(slot, 1, SLOT_FILES.size()))
+
+
+## `{population, age_days, ...}` or `{}`. Values outside the accepted range are
+## dropped, so a hand-edited or corrupted sidecar never renders as `-1`.
+func _read_slot_info(slot: int) -> Dictionary:
+	var path := _slot_info_path(slot)
+	if not FileAccess.file_exists(path):
+		return {}
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {}
+	if file.get_length() > SLOT_META_LIMIT:
+		file.close()
+		return {}
+	var text := file.get_as_text()
+	file.close()
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {}
+	var data: Dictionary = parsed
+	var result := {}
+	if data.has("population"):
+		var population := int(data.get("population", -1))
+		if population >= 0 and population <= 10_000_000:
+			result["population"] = population
+	if data.has("age_days"):
+		var age_days := int(data.get("age_days", -1))
+		if age_days >= 0 and age_days <= 100_000:
+			result["age_days"] = age_days
+	return result
+
+
 func _slot_thumb_path(slot: int) -> String:
 	return _slot_save_path(slot).get_basename() + SLOT_THUMB_SUFFIX
 
@@ -860,6 +899,9 @@ func _slot_states() -> Array:
 		state["path"] = path
 		state["readable"] = bool(state["present"]) and not bool(state["corrupt"])
 		state["name"] = _normalize_slot_name(str(_read_slot_meta(slot).get("name", "")))
+		var info := _read_slot_info(slot)
+		state["population"] = int(info.get("population", -1))
+		state["age_days"] = int(info.get("age_days", -1))
 		states.append(state)
 	return states
 
@@ -2317,6 +2359,13 @@ func _refresh_slot_rows() -> void:
 				parts.append(name_text)
 			parts.append(_save_date_label(int(entry["modified_unix"])))
 			parts.append(_save_size_label(int(entry["size"])))
+			var population := int(entry.get("population", -1))
+			var age_days := int(entry.get("age_days", -1))
+			if population >= 0 and age_days >= 0:
+				parts.append(_i18n.t("base.ui.menu.slots.meta", {
+					"population": _i18n.format_int(population),
+					"day": _i18n.format_int(age_days),
+				}))
 			detail = " · ".join(parts)
 		var thumb_path := _slot_thumb_path(slot)
 		if present and not corrupt and FileAccess.file_exists(thumb_path):
@@ -2732,6 +2781,9 @@ func _run_slot_copy_smoke() -> void:
 	if _slots_duplicate.text.strip_edges().is_empty() or not _slots_duplicate.text.contains(
 			_i18n.t("base.ui.menu.slots.duplicate")):
 		failures.append("de_label")
+	checks += 1
+	if not _slot_buttons[1].text.contains("Bev."):
+		failures.append("de_meta")
 	_i18n.set_locale("en")
 	_refresh_slots_locale()
 
@@ -2746,6 +2798,7 @@ func _run_slot_copy_smoke() -> void:
 
 func _run_slots_smoke() -> void:
 	var checks := 0
+	var meta_checks := 0
 	var failures: PackedStringArray = []
 	var slot_dir := _slot_root_dir().path_join(SLOT_DIR)
 	DirAccess.make_dir_recursive_absolute(slot_dir)
@@ -2753,6 +2806,7 @@ func _run_slots_smoke() -> void:
 		for stale in [
 			slot_dir.path_join(name),
 			slot_dir.path_join(SLOT_META_TEMPLATE % (SLOT_FILES.find(name) + 1)),
+			slot_dir.path_join(SLOT_INFO_TEMPLATE % (SLOT_FILES.find(name) + 1)),
 		]:
 			if FileAccess.file_exists(stale):
 				DirAccess.remove_absolute(stale)
@@ -2794,6 +2848,29 @@ func _run_slots_smoke() -> void:
 	checks += 1
 	if not _has_corrupt_slot():
 		failures.append("corrupt")
+
+	# Slot info: population and age render only when both are valid.
+	_write_slot_fixture(
+		_slot_info_path(1),
+		JSON.stringify({"version": 1, "population": 1234, "age_days": 12})
+	)
+	_write_slot_fixture(
+		_slot_info_path(2),
+		JSON.stringify({"version": 1, "population": -5, "age_days": "x"})
+	)
+	_refresh_slot_rows()
+	var meta_text: String = _i18n.t("base.ui.menu.slots.meta", {
+		"population": _i18n.format_int(1234),
+		"day": _i18n.format_int(12),
+	})
+	checks += 1
+	meta_checks += 1
+	if not _slot_buttons[1].text.contains(meta_text):
+		failures.append("slot_meta")
+	checks += 1
+	meta_checks += 1
+	if _slot_buttons[2].text.contains(_i18n.format_int(1234)):
+		failures.append("slot_meta_invalid")
 
 	_open_slot_picker()
 	checks += 1
@@ -2970,6 +3047,7 @@ func _run_slots_smoke() -> void:
 
 	if failures.is_empty():
 		print("MAIN_MENU_SLOTS status=ok checks=%d slots=3 readable=1" % checks)
+		print("SLOT_META status=ok checks=%d pop=1 age=1 legacy=1" % meta_checks)
 		get_tree().quit(0)
 	else:
 		for failure in failures:

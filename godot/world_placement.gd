@@ -45,6 +45,8 @@ const DEFAULT_SAVE := "world.json"
 const SLOT_DIR := "slots"
 const SLOT_META_TEMPLATE := "slot-%d.meta.json"
 const SLOT_META_LIMIT := 4096
+## Display-only sibling of the name sidecar; written on every slot save.
+const SLOT_INFO_TEMPLATE := "slot-%d.info.json"
 const SLOT_FILE_TEMPLATE := "slot-%d.json"
 # The campaign autosaves every 30 s once at least one placement exists, so a
 # crash or a quit without F5 keeps the settlement. Smokes and headless runs
@@ -432,6 +434,8 @@ var citizen_refresh_accum := 0.0
 var lifecycle_clock_enabled := true
 var lifecycle_accum_days := 0.0
 var lifecycle_days_total := 0
+## Monotonic simulated seconds, advanced only by `_advance_construction`.
+var _game_seconds := 0.0
 var lifecycle_deaths_total := 0
 var lifecycle_last_error := ""
 var lifecycle_last_result: Dictionary = {}
@@ -1081,6 +1085,10 @@ func slot_path(slot: int) -> String:
 
 func slot_meta_path(slot: int) -> String:
 	return slot_dir.path_join(SLOT_META_TEMPLATE % AppState.clamp_slot(slot))
+
+
+func slot_info_path(slot: int) -> String:
+	return slot_dir.path_join(SLOT_INFO_TEMPLATE % AppState.clamp_slot(slot))
 
 
 func _legacy_save_path() -> String:
@@ -6582,6 +6590,7 @@ func _tick_named_lifecycle(days: float) -> Dictionary:
 func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	if seconds <= 0.0:
 		return {}
+	_game_seconds += seconds
 	core.construction_set_trades(SEED)
 	if construction_clock_mode == "campaign_days" and construction_clock_seconds_per_day > 0.0:
 		campaign_clock_days += seconds / construction_clock_seconds_per_day
@@ -6818,6 +6827,7 @@ func _finish_save_success(show_success_modal: bool) -> void:
 	_last_save_signature = str(core.world_state_signature())
 	_set_save_state("saved")
 	_touch_slot_meta()
+	_touch_slot_info()
 	_capture_slot_thumbnail()
 	if show_success_modal:
 		_set_modal(i18n.t("base.ui.modal.saved", {
@@ -7254,6 +7264,35 @@ func _touch_slot_meta() -> void:
 	if file == null:
 		return
 	file.store_string(JSON.stringify(data))
+	file.close()
+
+
+## Sidecar for the picker: population and simulated age, separate from the
+## player's name so an unnamed slot still gets numbers and rename/delete keep
+## their current semantics. Best effort: a write failure never fails the save.
+func _touch_slot_info() -> void:
+	if explicit_save:
+		return
+	var slot := slot_index()
+	if slot <= 0:
+		return
+	var population := -1
+	if core != null:
+		var summary: Dictionary = core.city_summary()
+		if bool(summary.get("ok", true)):
+			population = maxi(0, int(summary.get("population", 0)))
+	var age_days := maxi(0, floori(_game_seconds / LIFECYCLE_SECONDS_PER_DAY))
+	var info := {
+		"version": 1,
+		"age_days": age_days,
+		"updated_unix": int(Time.get_unix_time_from_system()),
+	}
+	if population >= 0:
+		info["population"] = population
+	var file := FileAccess.open(slot_info_path(slot), FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(JSON.stringify(info))
 	file.close()
 
 

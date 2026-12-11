@@ -8,7 +8,7 @@ if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 	exit 2
 fi
 run() {
-	"$GODOT_BIN" --headless --path "$ROOT/godot" res://main_menu.tscn -- --menu-slots-smoke 2>&1
+	timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://main_menu.tscn -- --menu-slots-smoke 2>&1
 }
 FIRST="$(run)"
 SECOND="$(run)"
@@ -19,6 +19,10 @@ if ! grep -qE '^MAIN_MENU_SUMMARY status=ok checks=[0-9]+ named=1 multi=1$' <<<"
 fi
 if ! grep -qE '^MAIN_MENU_SLOTS status=ok checks=[0-9]+ slots=3 readable=1$' <<<"$FIRST"; then
 	echo "Main-menu slot picker contract mismatch" >&2
+	exit 1
+fi
+if ! grep -qE '^SLOT_META status=ok checks=[0-9]+ pop=1 age=1 legacy=1$' <<<"$FIRST"; then
+	echo "Slot metadata contract mismatch: $(grep -E '^SLOT_META ' <<<"$FIRST" || echo 'no marker')" >&2
 	exit 1
 fi
 FIRST_LINE="$(grep -E '^MAIN_MENU_SLOTS ' <<<"$FIRST")"
