@@ -115,6 +115,10 @@ const MAX_HISTORY := 500
 ## Rectangular selection is capped at 32 voxels per axis, matching one chunk.
 const SELECTION_CAP := 32
 const SELECTION_COLOR := Color(1.0, 0.86, 0.2)
+## Solid budget for the editor volume, mirroring the blueprint layer's
+## `MAX_SOLID_VOXELS` intent. A paste that would push the volume above it is
+## refused before the first write, so the stamp is atomic.
+const SOLID_CAP := 2_000_000
 
 ## `X` cycles the three brushes and then the two fill shapes. A line is a
 ## straight 3D run between two points; a box is the axis-aligned fill between
@@ -339,6 +343,8 @@ var _selection_a := Vector3i.ZERO
 var _selection_b := Vector3i.ZERO
 var _selection_box: MeshInstance3D
 var _clipboard_cells: Array = []
+var _clipboard_doors: Array = []
+var _clipboard_props: Array = []
 
 ## Line/box state: the pending first point and its wireframe ghost. Left click
 ## or Esc cancels it; the second right click writes the shape and clears it.
@@ -594,6 +600,9 @@ func _ready() -> void:
 	_build_shell()
 	if _is_selection_smoke():
 		_run_selection_smoke()
+		return
+	if _is_clipboard_smoke():
+		_run_clipboard_smoke()
 		return
 	if _is_shapes_smoke():
 		_run_shapes_smoke()
@@ -946,6 +955,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if event.keycode == KEY_M:
 				_open_back_confirm()
+				return
+			if event.keycode == KEY_C and event.shift_pressed:
+				_begin_selection_at_crosshair()
 				return
 			if event.keycode == KEY_C:
 				_copy_selection()
@@ -1370,6 +1382,29 @@ func _selection_corner_under_crosshair() -> void:
 	_set_selection_corner(hit["cell"])
 
 
+## `Ctrl+Shift+C` entry: turn selection mode on if needed and set the next
+## corner at the crosshair, so a region can be picked without leaving `X`.
+func _begin_selection_at_crosshair() -> bool:
+	if _camera == null:
+		_status_error("base.editor.status.selection_no_cell")
+		return false
+	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
+	if not bool(hit.get("hit", false)):
+		_status_error("base.editor.status.selection_no_cell")
+		return false
+	_begin_selection_corner(hit["cell"])
+	return true
+
+
+## Enter selection mode and set the next corner at `cell`. A finished box
+## starts over at this cell instead of extending it.
+func _begin_selection_corner(cell: Vector3i) -> void:
+	if not _selection_mode:
+		_selection_mode = true
+		_clear_selection_state()
+	_set_selection_corner(cell)
+
+
 ## Clamp a corner to the volume, cap the box at `SELECTION_CAP` cells per axis
 ## by pulling B toward A, and draw the wireframe once both corners exist. A
 ## third click starts a new A.
@@ -1432,17 +1467,29 @@ func _update_selection_box() -> void:
 	_selection_box = instance
 
 
-## Copy every non-air cell in the box. Offsets are relative to corner A so
-## paste can place that same corner at the crosshair.
+## True when nothing was copied: no voxels, doors, or props.
+func _clipboard_is_empty() -> bool:
+	return _clipboard_cells.is_empty() and _clipboard_doors.is_empty() \
+		and _clipboard_props.is_empty()
+
+
+## Copy every non-air cell, door, and prop whose cell lies in the box. Offsets
+## are relative to corner A so paste can place that same corner at the
+## crosshair. A door is recorded once by origin and carries its two cells; an
+## empty region clears the buffer and reports it.
 func _copy_selection() -> bool:
 	if not (_selection_has_a and _selection_has_b):
 		_status_error("base.editor.status.selection_required")
 		return false
 	var bounds := _selection_bounds()
 	var lo: Vector3i = bounds["lo"]
+	var hi: Vector3i = bounds["hi"]
 	var size: Vector3i = bounds["size"]
 	var anchor := _selection_a
 	_clipboard_cells.clear()
+	_clipboard_doors.clear()
+	_clipboard_props.clear()
+	var door_origins := {}
 	for dy in size.y:
 		for dz in size.z:
 			for dx in size.x:
@@ -1453,35 +1500,102 @@ func _copy_selection() -> bool:
 						"offset": cell - anchor,
 						"material": material,
 					})
+				var door := _door_snapshot(cell)
+				if door.is_empty():
+					continue
+				var door_origin: Vector3i = door["origin"]
+				if door_origin.x < lo.x or door_origin.x > hi.x \
+						or door_origin.y < lo.y or door_origin.y > hi.y \
+						or door_origin.z < lo.z or door_origin.z > hi.z:
+					continue
+				if door_origins.has(door_origin):
+					continue
+				door_origins[door_origin] = true
+				var leaf_offsets: Array = []
+				for leaf in door.get("cells", []):
+					leaf_offsets.append(Vector3i(leaf) - anchor)
+				_clipboard_doors.append({
+					"offset": door_origin - anchor,
+					"axis": str(door.get("axis", "x")),
+					"hinge": str(door.get("hinge", "left")),
+					"state": str(door.get("state", "closed")),
+					"cells": leaf_offsets,
+				})
+	for prop in _core.editor_props().get("props", []):
+		var prop_cell := Vector3i(int(prop.get("x", 0)), int(prop.get("y", 0)),
+			int(prop.get("z", 0)))
+		if prop_cell.x < lo.x or prop_cell.x > hi.x \
+				or prop_cell.y < lo.y or prop_cell.y > hi.y \
+				or prop_cell.z < lo.z or prop_cell.z > hi.z:
+			continue
+		_clipboard_props.append({
+			"offset": prop_cell - anchor,
+			"kind": int(prop.get("kind", 0)),
+			"rotation": float(prop.get("rotation", 0.0)),
+		})
+	if _clipboard_is_empty():
+		_status("base.editor.status.selection_empty")
+		return true
 	_status("base.editor.status.selection_copied", [_clipboard_cells.size()])
 	return true
 
 
-## Copy, then clear every solid cell in the box as one undo batch.
+## Copy, then clear every solid cell in the box plus its doors and props as one
+## undo batch.
 func _cut_selection() -> bool:
 	if not _copy_selection():
 		return false
-	if _clipboard_cells.is_empty():
-		_status("base.editor.status.selection_empty")
+	if _clipboard_is_empty():
 		return false
 	var anchor := _selection_a
 	var cells: Array = []
 	for entry in _clipboard_cells:
 		var offset: Vector3i = entry["offset"]
 		cells.append(anchor + offset)
-	if not _apply_brush(cells, 0):
+	var door_deltas: Array = []
+	for door in _clipboard_doors:
+		var offset: Vector3i = door["offset"]
+		var origin := anchor + offset
+		var before := _door_snapshot(origin)
+		if before.is_empty():
+			continue
+		door_deltas.append({
+			"origin": origin,
+			"before": _door_spec_fields(before),
+			"after": {},
+		})
+	var prop_deltas: Array = []
+	for prop in _clipboard_props:
+		var offset: Vector3i = prop["offset"]
+		prop_deltas.append({
+			"origin": anchor + offset,
+			"before": {
+				"kind": int(prop["kind"]),
+				"rotation": float(prop["rotation"]),
+			},
+			"after": {},
+		})
+	if not _apply_brush(cells, 0, door_deltas, prop_deltas):
 		_status_error("base.editor.status.selection_cut_failed")
 		return false
+	for delta in door_deltas:
+		var origin: Vector3i = delta["origin"]
+		_core.editor_forget_door(origin.x, origin.y, origin.z)
+	for prop in _clipboard_props:
+		var offset: Vector3i = prop["offset"]
+		var cell := anchor + offset
+		_core.editor_remove_prop_at(cell.x, cell.y, cell.z)
+	if not prop_deltas.is_empty():
+		_refresh_prop_nodes()
 	_on_edit_applied(_i18n.t("base.editor.status.selection_cut", [
 		_clipboard_cells.size()]))
 	return true
 
 
-## Paste at the crosshair placement cell with corner A there. Out-of-bounds
-## and occupied destinations are skipped; paste only writes into air. One undo
-## batch, and only receiving chunks are dirtied.
+## Paste at the crosshair placement cell with corner A there. Out-of-bounds,
+## occupied, and over-cap destinations are skipped or refused; one undo batch.
 func _paste_clipboard() -> bool:
-	if _clipboard_cells.is_empty():
+	if _clipboard_is_empty():
 		_status_error("base.editor.status.selection_clipboard_empty")
 		return false
 	var target := _crosshair_place_cell()
@@ -1509,38 +1623,160 @@ func _crosshair_place_cell() -> Dictionary:
 	return {"ok": true, "cell": cell}
 
 
-## Apply the clipboard with corner A at `origin`. Returns `{ok, pasted,
-## skipped}` and records exactly one undo batch.
-func _paste_clipboard_at(origin: Vector3i) -> Dictionary:
-	if _clipboard_cells.is_empty():
-		return {"ok": false, "pasted": 0, "skipped": 0, "error": "empty"}
-	var batch: Array = []
-	var dirty: Array = []
+## Seal the clipboard into the volume with corner A at `origin`.
+##
+## The stamp is planned before the first write: out-of-bounds and occupied
+## destinations are skipped per cell, a door lands only when both closed cells
+## fit and are empty (its copied leaf cells never travel as loose voxels), a
+## prop lands only on an empty cell, and the whole stamp is refused when it
+## would push the volume above `SOLID_CAP` (or `solid_cap`). Returns
+## `{ok, pasted, skipped, doors, props, error}` and records one undo entry.
+func _paste_clipboard_at(origin: Vector3i, solid_cap: int = -1) -> Dictionary:
+	var empty := {
+		"ok": false, "pasted": 0, "skipped": 0, "doors": 0, "props": 0,
+	}
+	if _clipboard_is_empty():
+		empty["error"] = "empty"
+		return empty
 	var skipped := 0
+	var door_offsets := {}
+	var door_plan: Array = []
+	for door in _clipboard_doors:
+		var offset: Vector3i = door["offset"]
+		for leaf in door.get("cells", []):
+			door_offsets[Vector3i(leaf)] = true
+		door_offsets[offset] = true
+		door_offsets[offset + Vector3i(0, 1, 0)] = true
+		var lower := origin + offset
+		var upper := lower + Vector3i(0, 1, 0)
+		if not _cell_in_bounds(lower) or not _cell_in_bounds(upper):
+			skipped += 1
+			continue
+		if int(_core.editor_get_voxel(lower.x, lower.y, lower.z)) != 0 \
+				or int(_core.editor_get_voxel(upper.x, upper.y, upper.z)) != 0:
+			skipped += 1
+			continue
+		door_plan.append(door)
+	var voxel_plan: Array = []
+	var planned := {}
 	for entry in _clipboard_cells:
 		var offset: Vector3i = entry["offset"]
-		var material := int(entry["material"])
+		if door_offsets.has(offset):
+			continue
 		var destination := origin + offset
 		if not _cell_in_bounds(destination):
 			skipped += 1
 			continue
-		if int(_core.editor_get_voxel(destination.x, destination.y, destination.z)) != 0:
+		if int(_core.editor_get_voxel(
+				destination.x, destination.y, destination.z)) != 0:
 			skipped += 1
 			continue
-		if not _core.editor_set_voxel(destination.x, destination.y, destination.z, material):
-			for change in batch:
-				_core.editor_set_voxel(change["x"], change["y"], change["z"], change["old"])
-			return {"ok": false, "pasted": 0, "skipped": skipped, "error": "set_failed"}
+		voxel_plan.append({
+			"cell": destination,
+			"material": int(entry["material"]),
+		})
+		planned[destination] = true
+	var prop_plan: Array = []
+	for prop in _clipboard_props:
+		var offset: Vector3i = prop["offset"]
+		var destination := origin + offset
+		if not _cell_in_bounds(destination):
+			skipped += 1
+			continue
+		if planned.has(destination) \
+				or _has_prop_at(destination) \
+				or int(_core.editor_get_voxel(
+					destination.x, destination.y, destination.z)) != 0:
+			skipped += 1
+			continue
+		prop_plan.append({
+			"cell": destination,
+			"kind": int(prop["kind"]),
+			"rotation": float(prop["rotation"]),
+		})
+		planned[destination] = true
+	var added := voxel_plan.size() + door_plan.size() * 2
+	var cap := SOLID_CAP if solid_cap < 0 else solid_cap
+	if int(_core.editor_volume_stats().get("solid_voxels", 0)) + added > cap:
+		empty["skipped"] = skipped
+		empty["error"] = "solid_cap"
+		return empty
+	if voxel_plan.is_empty() and door_plan.is_empty() and prop_plan.is_empty():
+		empty["skipped"] = skipped
+		empty["error"] = "blocked"
+		return empty
+	var batch: Array = []
+	var dirty: Array = []
+	var door_deltas: Array = []
+	var prop_deltas: Array = []
+	for item in voxel_plan:
+		var cell: Vector3i = item["cell"]
+		var material := int(item["material"])
+		if not _core.editor_set_voxel(cell.x, cell.y, cell.z, material):
+			_rollback_paste(batch, door_deltas, prop_deltas)
+			empty["skipped"] = skipped
+			empty["error"] = "set_failed"
+			return empty
 		batch.append({
-			"x": destination.x, "y": destination.y, "z": destination.z,
+			"x": cell.x, "y": cell.y, "z": cell.z,
 			"old": 0, "new": material,
 		})
-		dirty.append(destination)
-	if batch.is_empty():
-		return {"ok": false, "pasted": 0, "skipped": skipped, "error": "blocked"}
-	_push_batch(batch)
+		dirty.append(cell)
+	for door in door_plan:
+		var offset: Vector3i = door["offset"]
+		var lower := origin + offset
+		var upper := lower + Vector3i(0, 1, 0)
+		var before := _door_snapshot(lower)
+		var result: Dictionary = _core.editor_place_door(
+			lower.x, lower.y, lower.z, str(door["axis"]), str(door["hinge"]))
+		if not bool(result.get("ok", false)):
+			_rollback_paste(batch, door_deltas, prop_deltas)
+			empty["skipped"] = skipped
+			empty["error"] = "door_failed"
+			return empty
+		door_deltas.append(_door_delta(before, _door_snapshot(lower), lower))
+		batch.append({"x": lower.x, "y": lower.y, "z": lower.z, "old": 0, "new": DOOR_MATERIAL})
+		batch.append({"x": upper.x, "y": upper.y, "z": upper.z, "old": 0, "new": DOOR_MATERIAL})
+		dirty.append(lower)
+		dirty.append(upper)
+	for prop in prop_plan:
+		var cell: Vector3i = prop["cell"]
+		var kind := int(prop["kind"])
+		var rotation := float(prop["rotation"])
+		if not _core.editor_place_prop(kind, cell.x, cell.y, cell.z, rotation):
+			_rollback_paste(batch, door_deltas, prop_deltas)
+			empty["skipped"] = skipped
+			empty["error"] = "prop_failed"
+			return empty
+		prop_deltas.append({
+			"origin": cell,
+			"before": {},
+			"after": {"kind": kind, "rotation": rotation},
+		})
+	_push_batch(batch, door_deltas, prop_deltas)
 	_mark_dirty_chunks(dirty)
-	return {"ok": true, "pasted": batch.size(), "skipped": skipped}
+	if not prop_deltas.is_empty():
+		_refresh_prop_nodes()
+	return {
+		"ok": true,
+		"pasted": batch.size(),
+		"skipped": skipped,
+		"doors": door_deltas.size(),
+		"props": prop_deltas.size(),
+	}
+
+
+## Undo a half-applied paste in reverse order: props, doors, then voxels.
+func _rollback_paste(voxels: Array, doors: Array, props: Array) -> void:
+	for delta in props:
+		var origin: Vector3i = delta["origin"]
+		_core.editor_remove_prop_at(origin.x, origin.y, origin.z)
+	for delta in doors:
+		var origin: Vector3i = delta["origin"]
+		_core.editor_forget_door(origin.x, origin.y, origin.z)
+	for change in voxels:
+		_core.editor_set_voxel(change["x"], change["y"], change["z"],
+			int(change.get("old", 0)))
 
 
 ## Mark the mesh stale and push the rebuild deadline out.
@@ -2516,7 +2752,8 @@ func _cycle_brush() -> void:
 	_update_palette_label()
 
 ## Apply one brush as a single undo/redo batch; roll back on a mid-batch failure.
-func _apply_brush(cells: Array, material: int) -> bool:
+func _apply_brush(cells: Array, material: int, doors: Array = [],
+		props: Array = []) -> bool:
 	var batch: Array = []
 	for cell in cells:
 		var old := int(_core.editor_get_voxel(cell.x, cell.y, cell.z))
@@ -2527,8 +2764,8 @@ func _apply_brush(cells: Array, material: int) -> bool:
 				_core.editor_set_voxel(change["x"], change["y"], change["z"], change["old"])
 			return false
 		batch.append({"x": cell.x, "y": cell.y, "z": cell.z, "old": old, "new": material})
-	if not batch.is_empty():
-		_push_batch(batch)
+	if not batch.is_empty() or not doors.is_empty() or not props.is_empty():
+		_push_batch(batch, doors, props)
 		var dirty_cells: Array = []
 		for change in batch:
 			dirty_cells.append(Vector3i(int(change["x"]), int(change["y"]), int(change["z"])))
@@ -2539,8 +2776,8 @@ func _apply_brush(cells: Array, material: int) -> bool:
 ##
 ## `doors` is a list of `{"origin", "before", "after"}` deltas built by
 ## `_door_delta`; plain voxel edits pass none and keep the prune-only path.
-func _push_batch(batch: Array, doors: Array = []) -> void:
-	if batch.is_empty():
+func _push_batch(batch: Array, doors: Array = [], props: Array = []) -> void:
+	if batch.is_empty() and doors.is_empty() and props.is_empty():
 		return
 	if _metrics != null:
 		for change in batch:
@@ -2561,7 +2798,7 @@ func _push_batch(batch: Array, doors: Array = []) -> void:
 				_metrics.record("door_remove")
 			elif str(before.get("state", "")) != str(after.get("state", "")):
 				_metrics.record("door_%s" % str(after.get("state", "toggle")))
-	_history.append({"voxels": batch, "doors": doors})
+	_history.append({"voxels": batch, "doors": doors, "props": props})
 	_redo.clear()
 	if _history.size() > MAX_HISTORY:
 		_history.pop_front()
@@ -2600,6 +2837,18 @@ func _apply_door_deltas(deltas: Array, side: String) -> void:
 				str(spec.get("axis", "x")), str(spec.get("hinge", "left")),
 				str(spec.get("state", "closed")))
 
+## Restore or remove the props an undo entry changed. `side` is `"before"` for
+## undo and `"after"` for redo; an empty spec means the cell had no prop.
+func _apply_prop_deltas(deltas: Array, side: String) -> void:
+	for delta in deltas:
+		var origin: Vector3i = delta["origin"]
+		var spec: Dictionary = delta.get(side, {})
+		if spec.is_empty():
+			_core.editor_remove_prop_at(origin.x, origin.y, origin.z)
+		else:
+			_core.editor_place_prop(int(spec.get("kind", 0)), origin.x, origin.y,
+				origin.z, float(spec.get("rotation", 0.0)))
+
 func _undo_last() -> void:
 	if _history.is_empty():
 		_status("base.editor.status.nothing_to_undo")
@@ -2612,6 +2861,9 @@ func _undo_last() -> void:
 				Vector3i(change["x"], change["y"], change["z"])])
 			return
 	_apply_door_deltas(entry.get("doors", []), "before")
+	_apply_prop_deltas(entry.get("props", []), "before")
+	if not entry.get("props", []).is_empty():
+		_refresh_prop_nodes()
 	_redo.append(entry)
 	_refresh_history_panel()
 	if _metrics != null:
@@ -2630,6 +2882,9 @@ func _redo_last() -> void:
 				Vector3i(change["x"], change["y"], change["z"])])
 			return
 	_apply_door_deltas(entry.get("doors", []), "after")
+	_apply_prop_deltas(entry.get("props", []), "after")
+	if not entry.get("props", []).is_empty():
+		_refresh_prop_nodes()
 	_history.append(entry)
 	# Undo/redo conserve the total history size, so the cap still holds.
 	_refresh_history_panel()
@@ -6048,6 +6303,9 @@ func _is_locale_smoke() -> bool:
 func _is_selection_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--selection-smoke")
 
+func _is_clipboard_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--clipboard-smoke")
+
 func _is_shapes_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--shapes-smoke")
 
@@ -6245,6 +6503,109 @@ func _run_shapes_smoke() -> void:
 	print("EDITOR_SHAPES status=%s checks=%d line=%d box=%d mirror=%d" % [
 		status, checks, line_ok, box_ok, mirror_ok])
 	get_tree().quit(0 if status == "ok" else 1)
+
+## True when the prop list holds an entry at `cell`.
+func _has_prop_at(cell: Vector3i) -> bool:
+	for prop in _core.editor_props().get("props", []):
+		if Vector3i(int(prop.get("x", -1)), int(prop.get("y", -1)),
+				int(prop.get("z", -1))) == cell:
+			return true
+	return false
+
+
+## Headless contract for copy/paste (`Ctrl+C` / `Ctrl+V`, docs/98).
+##
+## Seeds an L-shape plus a door and a prop, copies the region, pastes it five
+## cells away, and checks the solid/door/prop counts, the atomic solid cap, the
+## blocked destination, one-entry undo and redo, and an empty copy.
+func _run_clipboard_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	_core.editor_clear()
+	_history.clear()
+	_redo.clear()
+	_clear_selection_state()
+	for cell in [
+		Vector3i(10, 1, 10), Vector3i(11, 1, 10),
+		Vector3i(11, 1, 11), Vector3i(12, 1, 11),
+	]:
+		_core.editor_set_voxel(cell.x, cell.y, cell.z, 1)
+	var door_placed: Dictionary = _core.editor_place_door(14, 1, 10, "x", "left")
+	_core.editor_place_prop(0, 10, 1, 11, 0.0)
+
+	checks += 1
+	if not bool(door_placed.get("ok", false)) \
+			or int(_core.editor_volume_stats().get("solid_voxels", -1)) != 6:
+		status = "seed"
+
+	checks += 1
+	if str(_core.editor_door_at(14, 1, 10).get("state", "")) != "closed":
+		status = "seed_door"
+
+	_set_selection_corner(Vector3i(10, 1, 10))
+	_set_selection_corner(Vector3i(14, 2, 11))
+	checks += 1
+	if not _copy_selection() or _clipboard_cells.size() != 6 \
+			or _clipboard_doors.size() != 1 or _clipboard_props.size() != 1:
+		status = "copy"
+
+	checks += 1
+	var pasted: Dictionary = _paste_clipboard_at(Vector3i(10, 1, 15))
+	if not bool(pasted.get("ok", false)) or int(pasted.get("pasted", 0)) != 6 \
+			or int(pasted.get("skipped", 0)) != 0 \
+			or int(pasted.get("doors", 0)) != 1 \
+			or int(pasted.get("props", 0)) != 1:
+		status = "paste"
+
+	checks += 1
+	if int(_core.editor_volume_stats().get("solid_voxels", -1)) != 12:
+		status = "paste_solids"
+
+	checks += 1
+	if _core.editor_door_at(14, 1, 15).is_empty():
+		status = "paste_door"
+
+	checks += 1
+	if not _has_prop_at(Vector3i(10, 1, 16)):
+		status = "paste_prop"
+
+	checks += 1
+	var capped: Dictionary = _paste_clipboard_at(
+		Vector3i(10, 1, 30),
+		int(_core.editor_volume_stats().get("solid_voxels", 0)) + 1,
+	)
+	if bool(capped.get("ok", true)) or str(capped.get("error", "")) != "solid_cap":
+		status = "cap"
+
+	checks += 1
+	var blocked: Dictionary = _paste_clipboard_at(Vector3i(10, 1, 15))
+	if bool(blocked.get("ok", true)) or int(blocked.get("skipped", 0)) != 6:
+		status = "blocked"
+
+	checks += 1
+	_undo_last()
+	if int(_core.editor_volume_stats().get("solid_voxels", -1)) != 6:
+		status = "undo"
+
+	checks += 1
+	_redo_last()
+	if int(_core.editor_volume_stats().get("solid_voxels", -1)) != 12:
+		status = "redo"
+
+	_clear_selection_state()
+	_set_selection_corner(Vector3i(0, 0, 0))
+	_set_selection_corner(Vector3i(1, 1, 1))
+	checks += 1
+	if not _copy_selection() or not _clipboard_is_empty():
+		status = "empty"
+
+	if status != "ok":
+		print("EDITOR_CLIPBOARD status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+		return
+	print("EDITOR_CLIPBOARD status=ok checks=%d copied=6 pasted=6 undo=1" % checks)
+	get_tree().quit(0)
+
 
 func _is_line_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--line-smoke")

@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -168,4 +168,4 @@ Wave 69 closed the thumbnail and browser gaps and added release evidence. #790 r
 
 ## 10. 2026-12-09 Wave 70 status
 
-Wave 70 added release evidence and the last authoring library action. The Library popup can delete a package with confirmation (`EDITOR_LIBRARY_DELETE checks=17`) while import and thumbnail repair stay unchanged. The standalone browser is read-only and now lists packages that declare dependencies: `inspect_archive` validates the package but reports the declaration instead of failing it, and the details pane marks the package unresolved (`BLUEPRINT_BROWSER ... rows=3 ... deps=1`). Resolving or activating those dependencies remains open. Remaining editor gaps: authored textures, wider volumes, dependency activation, and the recorded human playtest. Locale: editor 283 / world 845 / content 34, 0 missing.
+Wave 70 added release evidence and the last authoring library action. The Library popup can delete a package with confirmation (`EDITOR_LIBRARY_DELETE checks=17`) while import and thumbnail repair stay unchanged. The standalone browser is read-only and now lists packages that declare dependencies: `inspect_archive` validates the package but reports the declaration instead of failing it, and the details pane marks the package unresolved (`BLUEPRINT_BROWSER ... rows=3 ... deps=1`). Resolving or activating those dependencies remains open. Copy/paste now carries voxels, doors, and props with one undo entry (`EDITOR_CLIPBOARD`); mirroring already shipped in the shape tool. Remaining editor gaps: authored textures, wider volumes, dependency activation, and the recorded human playtest. Locale: editor 283 / world 845 / content 34, 0 missing.

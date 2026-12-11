@@ -102,6 +102,8 @@ Each corner is clamped to the 160 × 96 × 160 voxel volume. The box is capped a
 
 Headless contract: `godot --headless --path godot res://editor.tscn -- --selection-smoke` prints `EDITOR_SELECTION status=ok checks=N copy=1 cut=1 paste=1`. `scripts/smoke_editor_selection.sh` wraps that marker.
 
+Paste carries doors and props as well as voxels: a door is re-created only when its two cells fit and are empty, a prop only on an empty destination cell, and an existing identical prop is not duplicated. The whole stamp is one undo entry and is refused atomically above the solid cap. `EDITOR_CLIPBOARD status=ok checks=12 copied=6 pasted=6 undo=1` (`scripts/smoke_editor_clipboard.sh`).
+
 ## 6. Line, box, and mirror
 
 The last two `X` modes draw fills with the active material. **Right click** sets the first point: the line start or box corner A. The next right click writes the shape. A wireframe ghost follows the crosshair while the first point is set; **left click** or **`Esc`** cancels the pending point before the volume is touched (left click otherwise removes as usual). `Esc` cancels the shape before the selection and mouse-release handling. **`Shift+L`** opens the **line tool**: it keeps the brush that was active as the per-step footprint and anchors/commits with left click or `Enter`; plain `L` stays the locale toggle (D-022).
