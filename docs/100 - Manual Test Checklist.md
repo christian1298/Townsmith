@@ -232,8 +232,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 ### Route C — Saves, autosave, three slots, rename/delete, reload
 
-> [!note] Slot previews
-> After a successful save the game writes `slots/slot-N.thumb.png` (128×72). The slot picker shows it as a 64×36 row thumbnail. A headless or empty viewport omits the file without failing the save, and deleting a slot removes its preview with the save and sidecar.
+> [!note] Slot previews and stats
+> After a successful save the game writes `slots/slot-N.thumb.png` (128×72) and `slots/slot-N.info.json` (`{population, age_days}`). The picker shows the thumbnail as a 64×36 row image and appends `Pop <n> · Day <n>` when both values are valid. A headless or empty viewport omits the thumbnail without failing the save, a malformed info sidecar just drops the numbers, and deleting a slot removes both with the save and name sidecar.
 
 
 **Timebox:** 10–15 minutes. **Start:** a campaign with at least one placement (autosave arms only after a placement).

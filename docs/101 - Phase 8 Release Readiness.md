@@ -72,6 +72,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=14 en=ok de=ok pseudo=ok scale=1.5` covers all 11 rows in EN, DE, and long pseudo text | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
 | Autosave cadence | **Ready** | Off/30 s/5 min/15 min, saved as `[gameplay] autosave_seconds` (`MENU_AUTOSAVE checks=16`); a running world picks the next change up on load | Hot-swap mid-session |
+| Slot readability | **Partial** | Thumbnail, population, and simulated-day sidecars on the picker (`MAIN_MENU_SLOTS`, `SLOT_META`) | Save-list sorting by population/day |
 | Key rebinding | **Partial** | WASD/arrow movement scheme, saved separately (`MENU_KEYBINDS checks=11 scheme=1 cancel=1`) | Arbitrary per-action capture, conflict handling across all actions |
 | Reduced motion | **Partial** | Campaign intro, settlement follow, and camera easing snap when On (`MENU_REDUCED_MOTION checks=16`) | UI has no tweens today; future animation must opt in |
 | Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accent colors (`MENU_COLOR_MODE checks=19`) | Voxel material palette remap, per-widget contrast audit |
