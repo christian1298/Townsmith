@@ -38,7 +38,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^CHAT_PANEL status=ok cases=23 checks=280 checksum=06986775$'
+CONTRACT='^CHAT_PANEL status=ok cases=23 checks=338 checksum=06986775$'
 CATCHUP_CONTRACT='^MP_CHAT_CATCHUP status=ok added=[1-9][0-9]* skipped=[1-9][0-9]* last_seq=[0-9]+ unread=[0-9]+$'
 # Focus checks run after every render stage, so the 23 render cases and their
 # checksum stay at the pre-focus baseline; the focus block adds 47 checks.
@@ -55,6 +55,7 @@ VK_CONTRACT='^CHAT_PANEL_VK status=ok checks=28$'
 # badge announcement, EN/DE switching, and missing-key leaks. The render
 # checksum stays 06986775 because no render case or state is added before it.
 A11Y_CONTRACT='^CHAT_PANEL_A11Y status=ok checks=39$'
+MUTE_CONTRACT='^CHAT_MUTE status=ok checks=[0-9]+ hidden=1 unread=1 restore=1$'
 
 run_usage_probe() {
 	local log="$1"
@@ -97,7 +98,7 @@ run_smoke() {
 		exit 1
 	fi
 
-	grep -E '^(CHAT_PANEL|MP_CHAT_CATCHUP)' "$log" || true
+	grep -E '^(CHAT_PANEL|MP_CHAT_CATCHUP|CHAT_MUTE)' "$log" || true
 }
 
 run_usage_probe "$SMOKE_DIR/usage.log"
@@ -180,6 +181,16 @@ if [[ -z "$CATCHUP_LINE" ]]; then
 fi
 if [[ ! "$CATCHUP_LINE" =~ $CATCHUP_CONTRACT ]]; then
 	echo "Chat panel smoke catch-up contract mismatch: $CATCHUP_LINE" >&2
+	exit 1
+fi
+
+MUTE_LINE="$(grep '^CHAT_MUTE status=' <<<"$FIRST" | tail -1 || true)"
+if [[ -z "$MUTE_LINE" ]]; then
+	echo "Chat panel smoke failed: no ignore-list marker" >&2
+	exit 1
+fi
+if [[ ! "$MUTE_LINE" =~ $MUTE_CONTRACT ]]; then
+	echo "Chat panel smoke ignore-list contract mismatch: $MUTE_LINE" >&2
 	exit 1
 fi
 
