@@ -543,6 +543,20 @@ fn validate_metadata(metadata: &BlueprintMetadata) -> Result<(), BlueprintError>
                 prop.id
             )));
         }
+        if let Some(door) = &prop.door {
+            if door.axis != "x" && door.axis != "z" {
+                return Err(BlueprintError::Format(format!(
+                    "prop {} has an invalid door axis",
+                    prop.id
+                )));
+            }
+            if door.hinge != "left" && door.hinge != "right" {
+                return Err(BlueprintError::Format(format!(
+                    "prop {} has an invalid door hinge",
+                    prop.id
+                )));
+            }
+        }
     }
     if !metadata.stats.material_cost.is_finite() || metadata.stats.material_cost < 0.0 {
         return Err(BlueprintError::Format(

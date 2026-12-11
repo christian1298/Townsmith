@@ -2311,11 +2311,41 @@ func _run_door_smoke() -> void:
 	var at: Dictionary = _core.editor_door_at(10, 10, 10)
 	if str(at.get("state", "")) != "closed":
 		status = "state"
+
+	# A door and its open state must survive `.tsbp` save/load.
+	_core.editor_clear()
+	var placed_roundtrip: Dictionary = _core.editor_place_door(12, 10, 12, "x", "left")
+	if not bool(placed_roundtrip.get("ok", false)):
+		status = "roundtrip_place"
+	var opened_roundtrip: Dictionary = _core.editor_toggle_door(12, 10, 12)
+	if not bool(opened_roundtrip.get("ok", false)):
+		status = "roundtrip_open"
+	var door_path := ProjectSettings.globalize_path("user://door_roundtrip.tsbp")
+	var saved: Dictionary = _core.editor_save_blueprint(
+		door_path, "local:door_roundtrip", "Door roundtrip"
+	)
+	checks += 1
+	if not bool(saved.get("ok", false)):
+		status = "roundtrip_save"
+	_core.editor_clear()
+	var loaded: Dictionary = _core.editor_load_blueprint(door_path)
+	checks += 1
+	if not bool(loaded.get("ok", false)) or int(loaded.get("doors", 0)) != 1:
+		status = "roundtrip_load"
+	checks += 1
+	# An open door occupies the swung cell pair; the lookup accepts either cell.
+	var roundtrip_state := str(_core.editor_door_at(12, 10, 12).get("state", ""))
+	if roundtrip_state != "open":
+		roundtrip_state = str(_core.editor_door_at(12, 10, 11).get("state", ""))
+	if roundtrip_state != "open":
+		status = "roundtrip_state"
+	DirAccess.remove_absolute(door_path)
+
 	if status != "ok":
 		print("EDITOR_DOOR status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 		return
-	print("EDITOR_DOOR status=ok checks=%d open=1 closed=1 blocked=1" % checks)
+	print("EDITOR_DOOR status=ok checks=%d open=1 closed=1 blocked=1 roundtrip=1" % checks)
 	get_tree().quit(0 if _run_door_redo_smoke() else 1)
 
 

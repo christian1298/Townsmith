@@ -78,6 +78,31 @@ pub enum DoorHinge {
     Right,
 }
 
+impl DoorHinge {
+    /// Stable data-first tag, used by save and network encoding.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    /// Decode a stable tag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DoorError::InvalidHinge`] when `tag` is neither `left` nor
+    /// `right`.
+    pub fn from_tag(tag: &str) -> Result<Self, DoorError> {
+        match tag {
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            _ => Err(DoorError::InvalidHinge),
+        }
+    }
+}
+
 /// Whether the leaf currently blocks the closed footprint or the open swing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DoorState {
@@ -97,6 +122,8 @@ pub enum DoorError {
     OutOfBounds,
     /// A serialized axis tag was neither `x` nor `z`.
     InvalidAxis,
+    /// A serialized hinge tag was neither `left` nor `right`.
+    InvalidHinge,
 }
 
 impl DoorError {
@@ -106,6 +133,7 @@ impl DoorError {
         match self {
             Self::OutOfBounds => "door.out_of_bounds",
             Self::InvalidAxis => "door.invalid_axis",
+            Self::InvalidHinge => "door.invalid_hinge",
         }
     }
 }
@@ -115,6 +143,7 @@ impl fmt::Display for DoorError {
         match self {
             Self::OutOfBounds => write!(f, "door: origin or swing is outside the target bounds"),
             Self::InvalidAxis => write!(f, "door: axis must be x or z"),
+            Self::InvalidHinge => write!(f, "door: hinge must be left or right"),
         }
     }
 }
@@ -348,11 +377,17 @@ mod tests {
     fn error_codes_and_axis_tags_are_stable() {
         assert_eq!(DoorError::OutOfBounds.code(), "door.out_of_bounds");
         assert_eq!(DoorError::InvalidAxis.code(), "door.invalid_axis");
+        assert_eq!(DoorError::InvalidHinge.code(), "door.invalid_hinge");
         assert_eq!(DoorAxis::X.tag(), "x");
         assert_eq!(DoorAxis::Z.tag(), "z");
         assert_eq!(DoorAxis::from_tag("x"), Ok(DoorAxis::X));
         assert_eq!(DoorAxis::from_tag("z"), Ok(DoorAxis::Z));
         assert_eq!(DoorAxis::from_tag("y"), Err(DoorError::InvalidAxis));
+        assert_eq!(DoorHinge::Left.tag(), "left");
+        assert_eq!(DoorHinge::Right.tag(), "right");
+        assert_eq!(DoorHinge::from_tag("left"), Ok(DoorHinge::Left));
+        assert_eq!(DoorHinge::from_tag("right"), Ok(DoorHinge::Right));
+        assert_eq!(DoorHinge::from_tag("east"), Err(DoorError::InvalidHinge));
         assert_eq!(
             DoorError::InvalidAxis.to_string(),
             "door: axis must be x or z"

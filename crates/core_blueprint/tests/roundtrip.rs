@@ -127,6 +127,7 @@ fn rejects_non_finite_metadata_on_save() {
         id: "base:bad".to_string(),
         position: [f32::NAN, 0.0, 0.0],
         rotation: 0.0,
+        door: None,
     });
     assert!(matches!(
         save_tsbp(&path, &blueprint),
