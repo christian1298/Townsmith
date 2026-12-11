@@ -29,7 +29,8 @@ extends Control
 ## selection-driven details, one preview and one explicit no-preview state, the
 ## empty-root state, the missing-root error, a relative-root rejection, and two
 ## refreshes that leave the library checksum unchanged. Final marker:
-##   BLUEPRINT_BROWSER status=ok checks=<N> rows=2 thumbs=1 missing=1
+##   BLUEPRINT_BROWSER status=ok checks=<N> rows=3 thumbs=1 missing=1
+##   filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1 depsort=1
 ##
 ## EN and DE strings live in the local `STRINGS` table, matching the standalone
 ## scene pattern; the smoke asserts key parity, non-empty values, and a German
@@ -79,7 +80,7 @@ const FOCUS_COLOR := Color(0.42, 0.74, 1.0)
 ## documented in `docs/98 - Blueprint Editor Guide.md` §17.
 const FOCUS_FILTER := "filter"
 const FOCUS_LIST := "list"
-const SORT_MODES := ["hash", "name", "recent", "size"]
+const SORT_MODES := ["hash", "name", "recent", "size", "deps"]
 
 const STRINGS := {
 	"en": {
@@ -101,6 +102,7 @@ const STRINGS := {
 		"sort_name": "Name",
 		"sort_recent": "Recent",
 		"sort_size": "Size",
+		"sort_deps": "Dependencies",
 		"mode_list": "List",
 		"mode_gallery": "Gallery",
 		"gallery_aria": "Thumbnail cards of the visible blueprints. Select a card to inspect the package.",
@@ -193,6 +195,7 @@ const STRINGS := {
 		"sort_name": "Name",
 		"sort_recent": "Neueste",
 		"sort_size": "Größe",
+		"sort_deps": "Abhängigkeiten",
 		"mode_list": "Liste",
 		"mode_gallery": "Galerie",
 		"gallery_aria": "Miniaturkarten der sichtbaren Blaupausen. Karte auswählen, um das Paket anzusehen.",
@@ -602,6 +605,14 @@ func _sort_before(left: Dictionary, right: Dictionary) -> bool:
 			var right_bytes := int(right.get("bytes", 0))
 			if left_bytes != right_bytes:
 				return left_bytes > right_bytes
+		"deps":
+			# Resolved packages group first; only `resolved` decides the group,
+			# so a package whose declared dependencies did resolve is not
+			# special. Within a group the hash tiebreak below applies.
+			var left_resolved := bool(left.get("resolved", true))
+			var right_resolved := bool(right.get("resolved", true))
+			if left_resolved != right_resolved:
+				return left_resolved
 	return left_hash < right_hash
 
 
@@ -2147,12 +2158,97 @@ func _run_smoke() -> void:
 	_expect(state, _selected_hash == deps_hash, "gallery_back_selection")
 	_select_hash(alpha_hash)
 
+	# --- Dependencies sort: resolved packages group first, unresolved last, and
+	# the existing hash tiebreak still orders each group. The selection, its
+	# details, the gallery order, and the previous Hash order all survive the
+	# switch. ---
+	_expect(state, _sort_button.get_item_text(4) == _t("sort_deps"), "depsort_label")
+	_expect(
+		state,
+		not str(STRINGS["de"]["sort_deps"]).is_empty()
+		and str(STRINGS["de"]["sort_deps"]) != str(STRINGS["en"]["sort_deps"]),
+		"depsort_label_de"
+	)
+	var hash_order := _visible_entries()
+	var hash_first := str((hash_order[0] as Dictionary).get("hash", ""))
+	_select_hash(deps_hash)
+	_on_sort_selected(4)
+	_expect(state, _sort_mode == "deps", "depsort_mode")
+	var deps_order := _visible_entries()
+	_expect(state, deps_order.size() == 3, "depsort_rows")
+	var groups_ok := true
+	var tiebreak_ok := true
+	for index in range(1, deps_order.size()):
+		var entry: Dictionary = deps_order[index]
+		var prev: Dictionary = deps_order[index - 1]
+		var entry_resolved := bool(entry.get("resolved", true))
+		var prev_resolved := bool(prev.get("resolved", true))
+		if not prev_resolved and entry_resolved:
+			groups_ok = false
+		if entry_resolved == prev_resolved:
+			if str(entry.get("hash", "")) < str(prev.get("hash", "")):
+				tiebreak_ok = false
+	_expect(state, groups_ok, "depsort_groups")
+	_expect(state, tiebreak_ok, "depsort_hash_tiebreak")
+	_expect(
+		state,
+		bool((deps_order[0] as Dictionary).get("resolved", true)),
+		"depsort_resolved_first"
+	)
+	_expect(
+		state,
+		not bool((deps_order[deps_order.size() - 1] as Dictionary).get("resolved", true)),
+		"depsort_unresolved_last"
+	)
+	_expect(state, _selected_hash == deps_hash, "depsort_selection")
+	_expect(state, _selected_visible_index() == 2, "depsort_selection_index")
+	_expect(state, _details_label.text.contains("mymod"), "depsort_details")
+	_expect(
+		state,
+		_details_label.text.contains(_t("details_deps_unresolved")),
+		"depsort_details_unresolved"
+	)
+	_focus_list()
+	_handle_key_event(_smoke_key(KEY_G))
+	_expect(state, _view_mode == VIEW_GALLERY, "depsort_gallery_mode")
+	var card_order_ok := _gallery.get_child_count() == _list.item_count
+	if card_order_ok:
+		var card_index := 0
+		for child in _gallery.get_children():
+			if str(child.get_meta("hash", "")) != str(
+				_list.get_item_metadata(card_index)
+			):
+				card_order_ok = false
+				break
+			card_index += 1
+	_expect(state, card_order_ok, "depsort_gallery_order")
+	_handle_key_event(_smoke_key(KEY_G))
+	_expect(state, _view_mode == VIEW_LIST, "depsort_gallery_back")
+	_on_sort_selected(0)
+	_expect(state, _sort_mode == "hash", "depsort_back_mode")
+	var restored := _visible_entries()
+	var restored_ok := restored.size() == hash_order.size()
+	if restored_ok:
+		for index in range(restored.size()):
+			if str(restored[index].get("hash", "")) != str(
+				hash_order[index].get("hash", "")
+			):
+				restored_ok = false
+				break
+	_expect(state, restored_ok, "depsort_hash_restore")
+	_expect(
+		state,
+		str((_visible_entries()[0] as Dictionary).get("hash", "")) == hash_first,
+		"depsort_hash_first"
+	)
+	_expect(state, _selected_hash == deps_hash, "depsort_back_selection")
+
 	var status := str(state["status"])
 	var checks := int(state["checks"])
 	var output_rows := _entries.size()
 	_remove_tree(base)
 	if status == "ok":
-		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1" % [
+		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1 depsort=1" % [
 			checks, output_rows, thumbs, missing
 		])
 		get_tree().quit(0)
