@@ -15,6 +15,11 @@ extends PanelContainer
 ## commands, `_error_code`, and `snapshot()` keys stay locale-independent.
 ## Player names and message bodies are never translated.
 ##
+## A local ignore list (`/ignore <name>`, `/unignore <name>`) hides matching
+## incoming lines from the visible transcript only. Entries, `last_seq`, and the
+## unread count still advance, and no wire command is sent: the list is per-panel
+## session state and is never persisted. Unknown slash commands stay chat text.
+##
 ## Run:
 ##   godot --path godot res://chat_panel.tscn
 ##   godot --headless --path godot res://chat_panel.tscn -- --smoke
@@ -31,6 +36,11 @@ const MAX_CHAT_CHARS := 280
 const MAX_LINES := 64
 ## Unread counts above this render as "99+" in the header badge.
 const UNREAD_DISPLAY_MAX := 99
+## Local ignore list bounds. Names are trimmed, compared case-insensitively, and
+## stored with the casing first entered. The list never leaves this panel.
+const MAX_IGNORE_NAME := 32
+const MAX_IGNORED := 100
+const IGNORE_COMMANDS := ["ignore", "unignore"]
 const DEFAULT_LOCALE := "en"
 const SUPPORTED_LOCALES := ["en", "de"]
 
@@ -125,6 +135,9 @@ var last_seq := 0
 
 var _i18n = WorldI18n.new(DEFAULT_LOCALE)
 var _entries: Dictionary = {}
+## Ignored display names, insertion-ordered. Display-only filter state: it never
+## edits `_entries`, `last_seq`, the unread count, or anything on the wire.
+var _ignored: Array = []
 var _status_text := ""
 var _error_code := ""
 var _error_detail := ""
@@ -156,6 +169,7 @@ var _vk_clears := 0
 
 var _box: VBoxContainer
 var _title: Label
+var _ignore_label: Label
 var _badge: Label
 var _transcript: RichTextLabel
 var _status_label: Label
@@ -362,8 +376,21 @@ func apply_chat_catchup(entries: Array, last_seq: int) -> Dictionary:
 ## draft sets the matching error line, returns focus to the control that asked
 ## (`"send"` or the draft), and emits nothing. A successful send clears the
 ## draft and returns focus to it.
+##
+## `/ignore` and `/unignore` are handled locally: they clear the draft, return
+## focus, confirm on the status line, and emit nothing. Any other text (including
+## unknown slash commands) keeps the normal send path.
 func submit(text: String, origin: String = "draft") -> Dictionary:
 	var had_focus := _smoke_mode or _focus_id != ""
+	var local := _local_command(text)
+	if not local.is_empty():
+		if _draft_edit != null:
+			_draft_edit.text = ""
+			_refresh_counter()
+		_sync_virtual_keyboard(false)
+		if had_focus:
+			_set_focus("draft", true)
+		return _run_local_command(local)
 	var result := draft(text)
 	if not bool(result.get("ok", false)):
 		set_error(str(result.get("code", "chat.invalid")), str(result.get("message", "")))
@@ -384,13 +411,64 @@ func submit(text: String, origin: String = "draft") -> Dictionary:
 	return result
 
 
-## Transcript lines in ascending `seq` order.
+## Add a name to the local ignore list. Case-insensitive and trimmed; names are
+## capped at `MAX_IGNORE_NAME` characters and the list at `MAX_IGNORED`.
+## Returns whether a new name was stored: a duplicate, an empty/over-long name,
+## a control character, or a full list returns false and changes nothing.
+func ignore_player(name: String) -> bool:
+	var stored := _add_ignore(name)
+	_refresh_ignore()
+	_refresh()
+	return stored
+
+
+## Remove a name from the local ignore list (case-insensitive). Returns whether
+## a name was removed; an unknown name changes nothing.
+func unignore_player(name: String) -> bool:
+	var removed := _remove_ignore(name)
+	_refresh_ignore()
+	_refresh()
+	return removed
+
+
+## Drop every ignored name. Session state only; no wire command is emitted.
+func clear_ignores() -> void:
+	if _ignored.is_empty():
+		return
+	_ignored.clear()
+	_refresh_ignore()
+	_refresh()
+
+
+## Whether inbound lines from `name` are currently hidden (case-insensitive).
+func is_ignored(name: String) -> bool:
+	return _find_ignored(name) >= 0
+
+
+## Ignored display names in the order they were added.
+func ignored_names() -> Array:
+	return _ignored.duplicate()
+
+
+func ignored_count() -> int:
+	return _ignored.size()
+
+
+## Stored entries currently hidden by the ignore list. They stay in `_entries`
+## and keep advancing `last_seq`, so the unread/stale accounting stays honest.
+func hidden_line_count() -> int:
+	var hidden := 0
+	for entry in _entries.values():
+		if _is_hidden_entry(entry):
+			hidden += 1
+	return hidden
+
+
+## Transcript lines in ascending `seq` order. Ignored players' lines are omitted
+## here (and only here): the store, `last_seq`, and the unread count are intact.
 func transcript_lines() -> Array:
-	var sequences := _entries.keys()
-	sequences.sort()
 	var lines: Array = []
-	for seq in sequences:
-		var entry: Dictionary = _entries[seq]
+	for entry in _visible_entries():
 		lines.append("#%d %s: %s" % [int(entry["seq"]), str(entry["player"]), str(entry["text"])])
 	return lines
 
@@ -411,6 +489,9 @@ func snapshot() -> Dictionary:
 		"status_line": _status_line(),
 		"error_code": _error_code,
 		"error_line": _error_line(),
+		"ignored_count": _ignored.size(),
+		"ignored": _ignored.duplicate(),
+		"hidden": _entries.size() - lines.size(),
 		"render": render,
 		"render_checksum": _fnv32(render),
 	}
@@ -576,7 +657,7 @@ func _gamepad_accept() -> bool:
 ## Page the transcript only while it owns focus. Direction: older pages up,
 ## newer pages down; 0 is the newest page and the offset clamps at both ends.
 func _page_transcript(older: bool) -> bool:
-	if _focus_id != "transcript" or _entries.is_empty():
+	if _focus_id != "transcript" or _visible_entries().is_empty():
 		return false
 	var max_page := _transcript_max_page()
 	_transcript_page = clampi(
@@ -587,9 +668,10 @@ func _page_transcript(older: bool) -> bool:
 
 
 func _transcript_max_page() -> int:
-	if _entries.size() <= TRANSCRIPT_PAGE_LINES:
+	var visible := _visible_entries().size()
+	if visible <= TRANSCRIPT_PAGE_LINES:
 		return 0
-	return int(ceil(float(_entries.size()) / float(TRANSCRIPT_PAGE_LINES))) - 1
+	return int(ceil(float(visible) / float(TRANSCRIPT_PAGE_LINES))) - 1
 
 
 func _apply_transcript_page() -> void:
@@ -602,7 +684,7 @@ func _apply_transcript_page() -> void:
 	if not _transcript.is_inside_tree():
 		return
 	var first_line := maxi(
-		0, _entries.size() - (_transcript_page + 1) * TRANSCRIPT_PAGE_LINES
+		0, _visible_entries().size() - (_transcript_page + 1) * TRANSCRIPT_PAGE_LINES
 	)
 	_transcript.scroll_to_line(first_line)
 
@@ -831,6 +913,15 @@ func _build_ui() -> void:
 	_title.add_theme_font_size_override("font_size", 16)
 	_box.add_child(_title)
 
+	# Display-only ignore indicator ("Ignored: N"). It is not a focus stop and
+	# never blocks the transcript or the badge.
+	_ignore_label = Label.new()
+	_ignore_label.name = "IgnoreIndicator"
+	_ignore_label.visible = false
+	_ignore_label.add_theme_font_size_override("font_size", 11)
+	_ignore_label.add_theme_color_override("font_color", Color(0.74, 0.64, 0.88))
+	_box.add_child(_ignore_label)
+
 	_transcript = RichTextLabel.new()
 	_transcript.name = "Transcript"
 	_transcript.bbcode_enabled = false
@@ -937,6 +1028,7 @@ func _build_ui() -> void:
 	_wire_focus_targets()
 	_refresh_labels()
 	_refresh_unread()
+	_refresh_ignore()
 	_update_focus_ring()
 
 
@@ -978,6 +1070,7 @@ func _refresh_labels() -> void:
 		_help_label.text = _i18n.t("base.ui.chat.help")
 	if _gamepad_label != null:
 		_gamepad_label.text = _gamepad_footer_text()
+	_refresh_ignore()
 	_refresh_counter()
 	_refresh()
 	_refresh_accessibility()
@@ -1057,9 +1150,16 @@ func _refresh() -> void:
 		return
 	var lines := transcript_lines()
 	_transcript_page = mini(_transcript_page, _transcript_max_page())
-	_transcript.text = (
-		_i18n.t("base.ui.chat.empty_log") if lines.is_empty() else "\n".join(lines)
-	)
+	if not lines.is_empty():
+		_transcript.text = "\n".join(lines)
+	elif _entries.is_empty():
+		_transcript.text = _i18n.t("base.ui.chat.empty_log")
+	else:
+		# Everything in the store is hidden by the ignore list: say so rather
+		# than claiming the log is empty.
+		_transcript.text = _i18n.t(
+			"base.ui.chat.ignored_count", {"count": _ignored.size()}
+		)
 	if _transcript_page > 0:
 		_apply_transcript_page()
 	else:
@@ -1254,6 +1354,131 @@ func _has_control_character(text: String) -> bool:
 		if code <= 0x1f or (code >= 0x7f and code <= 0x9f):
 			return true
 	return false
+
+
+## Parse `/ignore` and `/unignore`. Returns `{verb, name}` (name may be empty for
+## the listing form) or `{}` for any other text, including unknown slash
+## commands, which keep the normal chat behavior.
+func _local_command(text: String) -> Dictionary:
+	var trimmed := text.strip_edges()
+	if not trimmed.begins_with("/"):
+		return {}
+	var body := trimmed.substr(1)
+	var space := body.find(" ")
+	var verb := body.to_lower() if space < 0 else body.substr(0, space).to_lower()
+	if not IGNORE_COMMANDS.has(verb):
+		return {}
+	var name := "" if space < 0 else body.substr(space + 1).strip_edges()
+	return {"verb": verb, "name": name}
+
+
+## Apply a parsed local command. Every path confirms on the status line and
+## emits nothing.
+func _run_local_command(parsed: Dictionary) -> Dictionary:
+	var name := str(parsed.get("name", ""))
+	if name.is_empty():
+		_show_ignore_list()
+		return {"ok": true, "local": true}
+	if str(parsed.get("verb", "")) == "ignore":
+		var existing := _find_ignored(name)
+		if existing >= 0:
+			set_status(_i18n.t("base.ui.chat.ignore_added", {"name": str(_ignored[existing])}))
+		elif _normalize_ignore_name(name) == "":
+			set_status(_i18n.t("base.ui.chat.ignore_invalid", {"max": MAX_IGNORE_NAME}))
+		elif _ignored.size() >= MAX_IGNORED:
+			set_status(_i18n.t("base.ui.chat.ignore_full", {"max": MAX_IGNORED}))
+		else:
+			_add_ignore(name)
+			set_status(_i18n.t("base.ui.chat.ignore_added", {"name": _normalize_ignore_name(name)}))
+	else:
+		var index := _find_ignored(name)
+		if index < 0:
+			set_status(_i18n.t("base.ui.chat.ignore_unknown", {"name": name}))
+		else:
+			var removed := str(_ignored[index])
+			_remove_ignore(name)
+			set_status(_i18n.t("base.ui.chat.ignore_removed", {"name": removed}))
+	_refresh_ignore()
+	_refresh()
+	return {"ok": true, "local": true}
+
+
+## Bare `/ignore` / `/unignore`: list the current names (or an em dash when the
+## list is empty, so the line stays locale-neutral).
+func _show_ignore_list() -> void:
+	var names := "—"
+	if not _ignored.is_empty():
+		names = ", ".join(_ignored)
+	set_status(
+		_i18n.t(
+			"base.ui.chat.ignore_list",
+			{"count": _ignored.size(), "names": names}
+		)
+	)
+
+
+## Trimmed, bounded, control-free display form; "" when the name is unusable.
+func _normalize_ignore_name(name: String) -> String:
+	var trimmed := name.strip_edges()
+	if trimmed.is_empty() or trimmed.length() > MAX_IGNORE_NAME:
+		return ""
+	if _has_control_character(trimmed):
+		return ""
+	return trimmed
+
+
+func _add_ignore(name: String) -> bool:
+	var stored := _normalize_ignore_name(name)
+	if stored == "" or _ignored.size() >= MAX_IGNORED:
+		return false
+	if _find_ignored(stored) >= 0:
+		return false
+	_ignored.append(stored)
+	return true
+
+
+func _remove_ignore(name: String) -> bool:
+	var index := _find_ignored(name)
+	if index < 0:
+		return false
+	_ignored.remove_at(index)
+	return true
+
+
+func _find_ignored(name: String) -> int:
+	var needle := name.strip_edges().to_lower()
+	if needle.is_empty():
+		return -1
+	for index in _ignored.size():
+		if str(_ignored[index]).to_lower() == needle:
+			return index
+	return -1
+
+
+func _is_hidden_entry(entry: Dictionary) -> bool:
+	if _ignored.is_empty():
+		return false
+	return _find_ignored(str(entry.get("player", ""))) >= 0
+
+
+## Stored entries in ascending `seq` order with the ignored players filtered out.
+func _visible_entries() -> Array:
+	var visible: Array = []
+	for entry in _entries.values():
+		if not _is_hidden_entry(entry):
+			visible.append(entry)
+	visible.sort_custom(_entry_seq_before)
+	return visible
+
+
+func _refresh_ignore() -> void:
+	if _ignore_label == null:
+		return
+	var count := _ignored.size()
+	_ignore_label.visible = count > 0
+	_ignore_label.text = (
+		"" if count == 0 else _i18n.t("base.ui.chat.ignored_count", {"count": count})
+	)
 
 
 func _merge_catchup(entries, last_seq: int) -> Dictionary:
@@ -2069,6 +2294,187 @@ func _run_smoke() -> void:
 	else:
 		print("CHAT_PANEL_A11Y status=fail checks=%d errors=%d" % [
 			_checks - a11y_checks_before, _failures - a11y_failures,
+		])
+
+	# --- Local ignore list (client-only; no wire command, no server change) ---
+	# Runs after every render stage and after the accessibility block, so the 23
+	# CHAT_PANEL cases, their checksum, and the A11Y counts do not move.
+	var mute_failures := _failures
+	var mute_checks_before := _checks
+	clear_ignores()
+	set_log([])
+	set_unread(0)
+	set_status("")
+	_draft_edit.text = ""
+	_refresh_counter()
+
+	var commands_before_mute := _commands.size()
+	var added_result := submit("/ignore bob")
+	_check(bool(added_result.get("ok", false)), "mute.add.ok", JSON.stringify(added_result))
+	_check(bool(added_result.get("local", false)), "mute.add.local", JSON.stringify(added_result))
+	_check(_commands.size() == commands_before_mute, "mute.add.no_command", str(_commands.size()))
+	_check(ignored_count() == 1, "mute.add.count", str(ignored_count()))
+	_check(is_ignored("BOB"), "mute.add.case_insensitive")
+	_check(str(snapshot()["status"]) == "Ignoring bob", "mute.add.status", str(snapshot()["status"]))
+	_check(_ignore_label != null and _ignore_label.visible, "mute.add.indicator")
+	_check(
+		_ignore_label != null and _ignore_label.text == "Ignored: 1",
+		"mute.add.indicator_text",
+		_ignore_label.text if _ignore_label != null else ""
+	)
+
+	# Dedup keeps the first casing; trimming accepts padded input.
+	submit("/ignore BOB")
+	_check(ignored_count() == 1, "mute.dedup.count", str(ignored_count()))
+	_check(str(ignored_names()[0]) == "bob", "mute.dedup.casing", JSON.stringify(ignored_names()))
+	submit("/ignore   carol  ")
+	_check(ignored_count() == 2 and is_ignored("carol"), "mute.trim", JSON.stringify(ignored_names()))
+	submit("/unignore carol")
+	_check(ignored_count() == 1 and not is_ignored("carol"), "mute.trim_remove", JSON.stringify(ignored_names()))
+
+	# A bob line is hidden; a carol line still renders.
+	_check(
+		append_entry({"seq": 1, "tick": 1, "player_id": 2, "player": "bob", "text": "hidden line"}),
+		"mute.hidden.appended"
+	)
+	_check(
+		append_entry({"seq": 2, "tick": 2, "player_id": 3, "player": "carol", "text": "visible line"}),
+		"mute.visible.appended"
+	)
+	var mute_hidden := snapshot()
+	var hidden_ok := (
+		int(mute_hidden["line_count"]) == 1
+		and int(mute_hidden["hidden"]) == 1
+		and not str(mute_hidden["transcript"]).contains("hidden line")
+	)
+	_check(str(mute_hidden["lines"][0]).contains("carol: visible line"), "mute.visible.line", str(mute_hidden["lines"][0]))
+	_check(hidden_ok, "mute.hidden.filtered", JSON.stringify(mute_hidden))
+	_check(
+		_transcript != null and not _transcript.text.contains("hidden line"),
+		"mute.hidden.not_rendered",
+		_transcript.text if _transcript != null else ""
+	)
+
+	# Hidden lines still count: catch-up adds one bob line, which raises the
+	# unread badge and `last_seq` without adding a visible line.
+	var muted_catchup := apply_chat_catchup([
+		{"seq": 3, "tick": 3, "player_id": 2, "player": "bob", "text": "hidden catch-up"},
+	], 2)
+	_check(int(muted_catchup.get("added", -1)) == 1, "mute.unread.added", JSON.stringify(muted_catchup))
+	var unread_ok := int(snapshot()["unread"]) == 1
+	_check(unread_ok, "mute.unread.count", str(snapshot()["unread"]))
+	_check(badge_text() == "1" and badge_visible(), "mute.unread.badge", badge_text())
+	_check(int(snapshot()["line_count"]) == 1, "mute.unread.line_count", str(snapshot()["line_count"]))
+	_check(int(snapshot()["last_seq"]) == 3, "mute.unread.last_seq", str(snapshot()["last_seq"]))
+
+	# Unignore restores both hidden lines and keeps the unread count.
+	submit("/unignore bob")
+	var mute_restored := snapshot()
+	var restore_ok := (
+		not is_ignored("bob")
+		and int(mute_restored["line_count"]) == 3
+		and int(mute_restored["hidden"]) == 0
+		and str(mute_restored["transcript"]).contains("hidden line")
+		and str(mute_restored["transcript"]).contains("hidden catch-up")
+	)
+	_check(restore_ok, "mute.restore", JSON.stringify(mute_restored))
+	_check(int(mute_restored["unread"]) == 1, "mute.restore.unread", str(mute_restored["unread"]))
+	_check(not _ignore_label.visible, "mute.restore.indicator")
+	_check(
+		str(mute_restored["status"]) == "No longer ignoring bob",
+		"mute.restore.status",
+		str(mute_restored["status"])
+	)
+
+	# Unknown names confirm without changing the list; bare commands list it.
+	submit("/unignore zed")
+	_check(str(snapshot()["status"]) == "Not ignoring zed", "mute.unknown.status", str(snapshot()["status"]))
+	_check(ignored_count() == 0, "mute.unknown.count", str(ignored_count()))
+	submit("/ignore")
+	_check(str(snapshot()["status"]) == "Ignore list (0): —", "mute.list.empty", str(snapshot()["status"]))
+	submit("/ignore bob")
+	submit("/ignore")
+	_check(str(snapshot()["status"]) == "Ignore list (1): bob", "mute.list.one", str(snapshot()["status"]))
+
+	# Bounds: empty/over-long/control names are rejected, and 100 names is the cap.
+	clear_ignores()
+	_check(not ignore_player(""), "mute.bounds.empty")
+	_check(not ignore_player("x".repeat(MAX_IGNORE_NAME + 1)), "mute.bounds.too_long")
+	_check(not ignore_player("bad\u0007name"), "mute.bounds.control")
+	for index in MAX_IGNORED:
+		ignore_player("p%03d" % index)
+	_check(ignored_count() == MAX_IGNORED, "mute.bounds.full", str(ignored_count()))
+	_check(not ignore_player("overflow"), "mute.bounds.rejects")
+	_check(ignored_count() == MAX_IGNORED, "mute.bounds.unchanged", str(ignored_count()))
+	submit("/ignore overflow")
+	_check(ignored_count() == MAX_IGNORED, "mute.bounds.command_unchanged", str(ignored_count()))
+	_check(str(snapshot()["status"]).contains("full"), "mute.bounds.status", str(snapshot()["status"]))
+	clear_ignores()
+
+	# Unknown slash commands still go to the wire as chat text.
+	_draft_edit.text = ""
+	_refresh_counter()
+	var commands_before_unknown := _commands.size()
+	submit("/hello")
+	_check(_commands.size() == commands_before_unknown + 1, "mute.unknown_command.sent", str(_commands.size()))
+	_check(
+		_same_command(_commands[-1], {"type": "chat", "text": "/hello"}),
+		"mute.unknown_command.payload",
+		JSON.stringify(_commands[-1])
+	)
+	_commands.pop_back()
+
+	# The five ignore strings exist in EN and DE and are not the same text.
+	var mute_keys := [
+		["base.ui.chat.ignore_added", {"name": "bob"}],
+		["base.ui.chat.ignore_removed", {"name": "bob"}],
+		["base.ui.chat.ignore_list", {"count": 1, "names": "bob"}],
+		["base.ui.chat.ignore_unknown", {"name": "bob"}],
+		["base.ui.chat.ignored_count", {"count": 1}],
+	]
+	var en_labels: Array = []
+	for pair in mute_keys:
+		en_labels.append(_i18n.t(str(pair[0]), pair[1]))
+	_check(set_locale("de") == "de", "mute.locale.de")
+	var de_labels: Array = []
+	for pair in mute_keys:
+		de_labels.append(_i18n.t(str(pair[0]), pair[1]))
+	for index in en_labels.size():
+		_check(
+			not str(en_labels[index]).begins_with("!base.ui."),
+			"mute.locale.en.%d" % index,
+			str(en_labels[index])
+		)
+		_check(
+			not str(de_labels[index]).begins_with("!base.ui."),
+			"mute.locale.de.%d" % index,
+			str(de_labels[index])
+		)
+		_check(
+			str(en_labels[index]) != str(de_labels[index]),
+			"mute.locale.diff.%d" % index,
+			str(de_labels[index])
+		)
+	submit("/ignore bob")
+	_check(
+		_ignore_label != null and _ignore_label.text == "Ignoriert: 1",
+		"mute.locale.indicator",
+		_ignore_label.text if _ignore_label != null else ""
+	)
+	_check(set_locale("en") == "en", "mute.locale.en_restored")
+	clear_ignores()
+	set_status("")
+	set_unread(0)
+
+	var mute_checks := _checks - mute_checks_before
+	if _failures == mute_failures and hidden_ok and unread_ok and restore_ok:
+		print("CHAT_MUTE status=ok checks=%d hidden=1 unread=1 restore=1" % mute_checks)
+	else:
+		print("CHAT_MUTE status=fail checks=%d hidden=%d unread=%d restore=%d" % [
+			mute_checks,
+			1 if hidden_ok else 0,
+			1 if unread_ok else 0,
+			1 if restore_ok else 0,
 		])
 
 	var checksum := _fnv32("\n".join(_stages))

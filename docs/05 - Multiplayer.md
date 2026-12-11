@@ -2,7 +2,7 @@
 title: Multiplayer
 project: Townsmith
 status: proposed
-updated: 2026-12-02
+updated: 2026-12-11
 tags:
   - townsmith
   - multiplayer
@@ -877,3 +877,20 @@ before the normal `MP_WORLD_CLIENT_DONE` line. `scripts/smoke_mp_world_tls.sh` m
 **Reconnect/resume is out of scope.** `godot/mp_client.gd --reconnect` already covers the `resume {session_id, last_tick}` wire path and its `MP_CLIENT_RECONNECT` golden. This scene is a one-shot render probe with its own phase machine, so duplicating the resume path would add no render coverage; it does not replay, predict, or fake authoritative state.
 
 **Limits.** Debug-only: the server remains authoritative, and the client only draws the received payload. No prediction, interpolation, reconciliation, terrain/chunk/entity/agent streaming, delta snapshots, interest prioritisation, region activation, blueprint/voxel rendering, production camera controls, or gameplay UI. Building records are placement-backed when a non-empty authoritative placement store exists and synthetic fixtures otherwise, render hints rather than authoritative simulation state. The opt-in placement paths are debug integrations (single hash or catalog/ghost UI), not a production placement flow; package upload/fetch and per-settlement permissions remain out of scope. This is **not** the multiplayer UI, the production render path, the 1M render gate, or a benchmark; it does not change the server, protocol, or `ServerSave`.
+
+## Local ignore list (2026-12-11)
+
+The chat panel can hide one player's lines without asking the server. `/ignore NAME`
+and `/unignore NAME` are handled locally: they clear the draft, confirm on the
+status line, and send **no** wire command, so the world, chat sequence, and
+checksums are untouched. Names are trimmed, compared case-insensitively, unique,
+capped at 32 characters and 100 entries, and reject control characters. Hidden
+entries still consume the retained sequence and still count as unread; the
+transcript paging, screen-reader description, and `Ignored: N` indicator all
+follow the visible set. The list is session-only — it is not persisted, not sent
+to other players, and does not follow a display-name change.
+
+`CHAT_MUTE status=ok checks=58 hidden=1 unread=1 restore=1` covers add/remove,
+case folding, duplicate and bound rejection, hidden-vs-visible rendering, unread
+accounting, restore, the local-command no-op, unknown slash commands still
+sending, and EN/DE labels.
