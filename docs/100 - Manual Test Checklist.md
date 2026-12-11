@@ -198,6 +198,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | A-12 | Keep placing cottages until population reaches 10 (three starter cottages at 4 residents each is enough). | The `Settlement founded — free play unlocked.` toast appears once; the panel gains a persistent free-play hint. Resuming the save does not replay old toasts. |
 | A-13 | Continue playing for a minute after completion. | The world remains interactive, the free-play hint stays visible (hidden behind a modal/pause), and no objective re-fires. |
 
+| `./target/release/townsmith-server --verify-save PATH` | `SERVER_VERIFY status=ok version=… content=… checksum=… bytes=…` |
+
 **Pass / Fail / Notes:**
 
 | Pass | Fail | Notes |

@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 tags:
   - townsmith
   - server
@@ -111,6 +111,26 @@ world.json.bak.N    up to N
 - Successful saves print `SERVER_SAVE_ROTATE status=ok keep=<n> files=<n>` after the usual `SERVER_SAVE` line.
 - Loading never reads a numbered backup: recovery is an operator action, not automatic.
 - Budget disk: up to 11 files × the 256 MiB save cap (≈2.75 GiB worst case).
+
+### Verify a backup before restoring
+
+```bash
+./townsmith-server --verify-save /srv/townsmith/world.json.bak.1
+```
+
+`--verify-save` reads the named file **directly** (no `.bak` fallback), runs
+every loader check, recomputes the world checksum, and writes nothing. It
+prints:
+
+```text
+SERVER_VERIFY status=ok version=1 content=base placements=0 roads=0 citizens=3277 buildings=131 tick=0 checksum=<hex> bytes=576
+```
+
+An invalid file prints `SERVER_VERIFY status=error path=… code=save.* error=…`
+and exits 1. Because saves do not store a checksum field, the printed checksum
+is recomputed from the restored state: compare it with the checksum the server
+logged when that save was written. Verification also accepts any file in the
+rotation chain (same format) and stops before any listener is opened.
 
 ## 5b. Moderation commands
 

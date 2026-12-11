@@ -1140,7 +1140,7 @@ fn is_valid_save(bytes: &[u8]) -> bool {
         .is_some()
 }
 
-fn read_save(path: &Path) -> Result<(ServerWorld, u64), SaveError> {
+fn read_save_bytes(path: &Path) -> Result<Vec<u8>, SaveError> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1166,6 +1166,11 @@ fn read_save(path: &Path) -> Result<(ServerWorld, u64), SaveError> {
             MAX_SAVE_BYTES / (1024 * 1024)
         )));
     }
+    Ok(bytes)
+}
+
+fn read_save(path: &Path) -> Result<(ServerWorld, u64), SaveError> {
+    let bytes = read_save_bytes(path)?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         SaveError::InvalidJson(format!(
             "not valid UTF-8 at byte {}: {error}",
@@ -1174,6 +1179,74 @@ fn read_save(path: &Path) -> Result<(ServerWorld, u64), SaveError> {
     })?;
     let world = ServerWorld::from_save_json(text)?;
     Ok((world, bytes.len() as u64))
+}
+
+/// Result of [`verify_save`], a read-only integrity check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifyReport {
+    /// Save format version from the document.
+    pub version: u16,
+    /// `base` for an outer v1/v2 save, `pack` when a content identity is present.
+    pub content: &'static str,
+    /// Placement records in the restored store.
+    pub placements: usize,
+    /// Road records.
+    pub roads: usize,
+    /// Static population count.
+    pub citizens: u32,
+    /// Static completed-building count.
+    pub buildings: u32,
+    /// Restored tick.
+    pub tick: u64,
+    /// Recomputed world checksum.
+    pub checksum: String,
+    /// File size in bytes.
+    pub bytes: u64,
+}
+
+/// Validate a save file without starting a listener or writing anything.
+///
+/// The file is read directly: no `.bak` fallback, so a corrupt primary is
+/// reported instead of masked. Every loader check (schema, versions, stores,
+/// counts) runs, and the world checksum is recomputed from the restored state.
+///
+/// # Errors
+///
+/// Returns the same [`SaveError`] values as a normal load.
+pub fn verify_save(path: impl AsRef<Path>) -> Result<VerifyReport, SaveError> {
+    let path = path.as_ref();
+    let bytes = read_save_bytes(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        SaveError::InvalidJson(format!(
+            "not valid UTF-8 at byte {}: {error}",
+            error.valid_up_to()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let version = value
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u16;
+    let content = if value.get("content").is_some() {
+        "pack"
+    } else {
+        "base"
+    };
+    let world = ServerWorld::from_save_json(text)?;
+    Ok(VerifyReport {
+        version,
+        content,
+        placements: world
+            .placements
+            .as_ref()
+            .map_or(0, |store| store.placements.len()),
+        roads: world.roads.roads.len(),
+        citizens: world.population,
+        buildings: world.buildings,
+        tick: world.tick,
+        checksum: world.checksum(),
+        bytes: bytes.len() as u64,
+    })
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {

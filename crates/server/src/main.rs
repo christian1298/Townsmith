@@ -1576,6 +1576,35 @@ fn main() {
         }
     }
 
+    if let Some(path) = arg_value("--verify-save") {
+        let path = PathBuf::from(path);
+        match townsmith_server::save::verify_save(&path) {
+            Ok(report) => {
+                println!(
+                    "SERVER_VERIFY status=ok version={} content={} placements={} roads={} citizens={} buildings={} tick={} checksum={} bytes={}",
+                    report.version,
+                    report.content,
+                    report.placements,
+                    report.roads,
+                    report.citizens,
+                    report.buildings,
+                    report.tick,
+                    report.checksum,
+                    report.bytes
+                );
+            }
+            Err(error) => {
+                eprintln!(
+                    "SERVER_VERIFY status=error path={} code={} error={error}",
+                    path.display(),
+                    error.code()
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Some(path) = arg_value("--load") {
         let path = PathBuf::from(path);
         match ServerWorld::load_from(&path) {
