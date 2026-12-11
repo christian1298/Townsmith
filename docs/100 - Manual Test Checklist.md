@@ -149,6 +149,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_palette.sh` | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_doors.sh` | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` and `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` |
+| `cargo run -p townsmith-content -- validate content/mods` | `CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=…` + two `PACK` lines |
 | `./scripts/smoke_playtest_triage.sh` | `PLAYTEST_TRIAGE_SELFTEST status=ok cases=11` and `PLAYTEST_TRIAGE_SMOKE status=ok` |
 
 > [!warning] Marker drift is a finding

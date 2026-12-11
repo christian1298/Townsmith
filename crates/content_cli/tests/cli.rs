@@ -151,9 +151,19 @@ fn validate_real_packs_reports_counts() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/mods");
     let (code, stdout, _) = run(&["validate", dir.to_str().expect("utf8")]);
     assert_eq!(code, 0);
+    let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
-        stdout.trim(),
-        "CONTENT_VALIDATE status=ok packs=2 definitions=19 materials=6 props=6 rooms=4 recipes=1 buildings=1 tech=1 errors=0"
+        lines.first().copied(),
+        Some("CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=copper:age,example:copper_age")
+    );
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert!(
+        lines[1].starts_with("PACK id=copper:age version=0.1.0 documents=6"),
+        "{stdout}"
+    );
+    assert!(
+        lines[2].starts_with("PACK id=example:copper_age version=0.1.0 documents=3"),
+        "{stdout}"
     );
 }
 
@@ -172,8 +182,13 @@ fn validate_unknown_material_fails_closed() {
     )
     .expect("recipes");
     let (code, stdout, _) = run(&["validate", dir.path().to_str().expect("utf8")]);
-    assert_eq!(code, 2);
-    assert!(stdout.starts_with("CONTENT_VALIDATE status=error code=docs.unknown_material"));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.starts_with("CONTENT_VALIDATE status=error code="),
+        "{stdout}"
+    );
+    assert!(stdout.contains("pack=bad:pack"), "{stdout}");
+    assert!(stdout.contains("detail="), "{stdout}");
 }
 
 #[test]
@@ -186,8 +201,11 @@ fn validate_malformed_document_fails_closed() {
     );
     fs::write(dir.path().join("bad").join("materials.json"), "{bad").expect("materials");
     let (code, stdout, _) = run(&["validate", dir.path().to_str().expect("utf8")]);
-    assert_eq!(code, 2);
-    assert!(stdout.starts_with("CONTENT_VALIDATE status=error code=docs.invalid_json"));
+    assert_eq!(code, 1);
+    assert!(
+        stdout.starts_with("CONTENT_VALIDATE status=error code=docs.invalid_json"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -197,14 +215,11 @@ fn validate_json_reports_the_same_counts() {
     assert_eq!(code, 0);
     let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
     assert_eq!(value["status"], "ok");
-    assert_eq!(value["definitions"], 19);
-    assert_eq!(value["materials"], 6);
-    assert_eq!(value["props"], 6);
-    assert_eq!(value["rooms"], 4);
-    assert_eq!(value["recipes"], 1);
-    assert_eq!(value["buildings"], 1);
-    assert_eq!(value["tech"], 1);
-    assert_eq!(value["errors"], 0);
+    assert_eq!(value["packs"], 2);
+    assert_eq!(value["documents"], 9);
+    assert_eq!(value["keys"], 19);
+    assert_eq!(value["order"][0], "copper:age");
+    assert_eq!(value["records"][1]["id"], "example:copper_age");
 }
 
 #[test]

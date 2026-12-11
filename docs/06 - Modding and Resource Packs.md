@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 tags:
   - townsmith
   - modding
@@ -337,7 +337,15 @@ cargo run -p townsmith-content -- check content/mods
 cargo run -p townsmith-content -- list content/mods --json
 ```
 
-`validate` goes one step further: it discovers, orders, merges every pack's typed content documents (`materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`), and validates cross-document references. It prints `CONTENT_VALIDATE status=ok packs=N definitions=M materials=… props=… rooms=… recipes=… buildings=… tech=… errors=0`, or `CONTENT_VALIDATE status=error code=docs.*|content.* message=…` with exit code 2. `--json` emits the same fields as one object. `resolve` discovers, orders, merges, and builds the runtime definition set (all six kinds), then prints `CONTENT_RESOLVE status=ok packs=N definitions=… materials=… props=… rooms=… recipes=… buildings=… tech=… checksum=blake3:…`; this is the same checksum shape a D-045 save records. `check` discovers packs, resolves the load order, and prints `CONTENT_CHECK status=ok packs=N order=id,id` (or `CONTENT_CHECK status=error code=content.* message=...` with exit code 2). `list` prints one `CONTENT_PACK id=... version=... namespace=... requires=... provides=...` line per pack in load order, then `CONTENT_LIST status=ok packs=N`. All commands accept `--json` and emit a single object with `status`, `packs`, `order`, and, for `list`, `records`; errors emit `status: "error"`, `code`, and `message`. Invalid invocations print `CONTENT_CLI status=error code=usage` to stderr and exit 2. Five integration tests cover valid order/list, JSON, missing dependency, duplicate namespace, and usage errors.
+`validate` goes one step further: it discovers, orders, merges every pack's typed content documents (`materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`), and validates cross-document references. It accepts a positional content root, `--root DIR`, or repeatable `--pack DIR` (validated offline; nothing is written, cached, downloaded, or executed). On success it prints a block:
+
+```text
+CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=copper:age,example:copper_age
+PACK id=copper:age version=0.1.0 documents=6
+PACK id=example:copper_age version=0.1.0 documents=3
+```
+
+On failure it prints one `CONTENT_VALIDATE status=error code=docs.*|content.* pack=<id|-> detail=<one line>` and exits 1; malformed arguments exit 2. `--json` emits one object with `status`, `packs`, `documents`, `keys`, `order`, and `records`, or `status: "error"`, `code`, `pack`, and `detail`. `resolve` discovers, orders, merges, and builds the runtime definition set (all six kinds), then prints `CONTENT_RESOLVE status=ok packs=N definitions=… materials=… props=… rooms=… recipes=… buildings=… tech=… checksum=blake3:…`; this is the same checksum shape a D-045 save records. `check` discovers packs, resolves the load order, and prints `CONTENT_CHECK status=ok packs=N order=id,id` (or `CONTENT_CHECK status=error code=content.* message=...` with exit code 2). `list` prints one `CONTENT_PACK id=... version=... namespace=... requires=... provides=...` line per pack in load order, then `CONTENT_LIST status=ok packs=N`. All commands accept `--json` and emit a single object with `status`, `packs`, `order`, and, for `list`, `records`; errors emit `status: "error"`, `code`, and `message`. Invalid invocations print `CONTENT_CLI status=error code=usage` to stderr and exit 2. Five integration tests cover valid order/list, JSON, missing dependency, duplicate namespace, and usage errors.
 
 ### Server content-pack check (2026-12-04)
 
@@ -372,7 +380,7 @@ cargo run -q -p townsmith-content -- list content/mods
 ./scripts/check_content_schema.py
 ```
 
-Expected: `CONTENT_CHECK status=ok packs=2 order=copper:age,example:copper_age`, `CONTENT_VALIDATE status=ok packs=2 definitions=19 materials=6 props=6 rooms=4 recipes=1 buildings=1 tech=1 errors=0`, and `CONTENT_SCHEMA files=4 entries=41 status=ok`. `check content/mods/copper-age` also exits 0, but it treats the path as a mods root and reports `packs=0`; use `content/mods` to validate the pack.
+Expected: `CONTENT_CHECK status=ok packs=2 order=copper:age,example:copper_age`, `CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=copper:age,example:copper_age` plus two `PACK` lines, and `CONTENT_SCHEMA files=4 entries=41 status=ok`. `check content/mods/copper-age` also exits 0, but it treats the path as a mods root and reports `packs=0`; use `content/mods` to validate the pack.
 
 This is a schema/loader fixture, not the full §12 example. It now covers all six document kinds; applying merged content to a live world remains open ([[91 - Phase 7 Modding Plan]] slices 3–6).
 
