@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 tags: [editor, player-guide]
 ---
 
@@ -101,6 +101,8 @@ Each corner is clamped to the 160 × 96 × 160 voxel volume. The box is capped a
 - `Esc` clears the box and corners but keeps selection mode and the clipboard; `V` exits selection mode. The buffer is not saved into `.tsbp` packages or across sessions.
 
 Headless contract: `godot --headless --path godot res://editor.tscn -- --selection-smoke` prints `EDITOR_SELECTION status=ok checks=N copy=1 cut=1 paste=1`. `scripts/smoke_editor_selection.sh` wraps that marker.
+
+Paste carries doors and props as well as voxels: a door is re-created only when its two cells fit and are empty, a prop only on an empty destination cell, and an existing identical prop is not duplicated. The whole stamp is one undo entry and is refused atomically above the solid cap. `EDITOR_CLIPBOARD status=ok checks=12 copied=6 pasted=6 undo=1` (`scripts/smoke_editor_clipboard.sh`).
 
 ## 6. Line, box, and mirror
 
