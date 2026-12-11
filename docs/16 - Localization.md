@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: proposed
-updated: 2026-12-10
+updated: 2026-12-11
 tags:
   - townsmith
   - localization
@@ -223,7 +223,8 @@ file). `en` and `de` are reserved and always win.
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=111 world=708 content=34 long=13 status=ok`.
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=291 world=883 content=34 long=13 status=ok`.
+- **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.
 - **No hard-coded strings:** a lint/review rule for GDScript/Rust UI code.
