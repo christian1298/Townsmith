@@ -2,7 +2,7 @@
 title: Blueprint Editor Guide
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 tags: [editor, player-guide]
 ---
 
@@ -77,7 +77,7 @@ The mesher writes per-material vertex colours; the editor renders them through a
 `X` cycles the five modes in that order. A brush placement validates every covered cell and applies atomically; removal clears every solid cell the brush covers. Each brush or shape action is one undo batch.
 
 > [!note]
-> The door brush creates a real `DoorSpec`: two voxels tall with a hinge and swing state. Aim at it and press `E` to open or close it; blocked swing cells leave it closed with `door.blocked`. Undo/redo restores the entity with its state, and a plain voxel edit that orphans it prunes the stale entity. The next door uses the hinge/axis shown in the palette line: `Y` toggles the hinge and `Shift+Y` cycles auto → x → z; auto follows the camera. `EDITOR_DOOR_CONFIG status=ok checks=9 hinge=1 axis=1` covers both fields and their placement.
+> The door brush creates a real `DoorSpec`: two voxels tall with a hinge and swing state. Aim at it and press `E` to open or close it; blocked swing cells leave it closed with `door.blocked`. Undo/redo restores the entity with its state, and a plain voxel edit that orphans it prunes the stale entity. The next door uses the hinge/axis shown in the palette line: `Y` toggles the hinge and `Shift+Y` cycles auto → x → z; auto follows the camera. `EDITOR_DOOR_CONFIG status=ok checks=9 hinge=1 axis=1` covers both fields and their placement. A door and its open/closed state survive `.tsbp` save and load at a constant solid count; the round-trip is covered by `EDITOR_DOOR status=ok checks=11 open=1 closed=1 blocked=1 roundtrip=1`.
 
 ## 5. Selection
 

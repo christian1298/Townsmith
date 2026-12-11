@@ -38,8 +38,8 @@ pub use limits::{
     MAX_SOLID_VOXELS, MAX_VOLUME_VOXELS, MAX_VOXEL_STREAM_BYTES,
 };
 pub use metadata::{
-    BlueprintMetadata, BlueprintStats, Dependencies, PackageMetadata, PropRecord, RoomRecord,
-    FORMAT_VERSION,
+    BlueprintMetadata, BlueprintStats, Dependencies, DoorProp, PackageMetadata, PropRecord,
+    RoomRecord, FORMAT_VERSION,
 };
 pub use package::{
     inspect_archive, load_tsbp, load_tsbp_with_dependencies, load_tsbp_with_dependency_issues,

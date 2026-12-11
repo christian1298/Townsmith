@@ -28,7 +28,8 @@ use godot::prelude::*;
 use core_blueprint::{
     load_tsbp, load_tsbp_with_dependency_issues, save_tsbp_with_hash, Blueprint, BlueprintError,
     BlueprintLibrary, BlueprintLibraryError, BlueprintMetadata, BlueprintStats, Dependencies,
-    DependencyReason, LibraryInsert, LibrarySummary, PackageMetadata, PropRecord, RoomRecord,
+    DependencyReason, DoorProp, LibraryInsert, LibrarySummary, PackageMetadata, PropRecord,
+    RoomRecord,
 };
 use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{
@@ -259,6 +260,7 @@ fn blueprint_from_editor_volume(
     name: String,
     volume: VoxelVolume,
     props: &[EditorProp],
+    doors: &[DoorSpec],
     structure: StructuralSystem,
     ground_system: Option<StructuralSystem>,
     max_span_m: f32,
@@ -301,20 +303,45 @@ fn blueprint_from_editor_volume(
         spec.foundation_depth_m = depth;
     }
     metadata.structure = Some(spec);
-    let mut ordered: Vec<&EditorProp> = props.iter().collect();
-    ordered.sort_by_key(|prop| (prop.cell[1], prop.cell[2], prop.cell[0]));
-    metadata.props = ordered
-        .into_iter()
-        .map(|prop| PropRecord {
-            id: prop_id(prop.kind).to_string(),
-            position: [
-                (prop.cell[0] as f32 + 0.5) * VOXEL_SIZE_M,
-                prop.cell[1] as f32 * VOXEL_SIZE_M,
-                (prop.cell[2] as f32 + 0.5) * VOXEL_SIZE_M,
-            ],
-            rotation: prop.rotation,
+    let mut records: Vec<([u32; 3], PropRecord)> = props
+        .iter()
+        .map(|prop| {
+            (
+                prop.cell,
+                PropRecord {
+                    id: prop_id(prop.kind).to_string(),
+                    position: [
+                        (prop.cell[0] as f32 + 0.5) * VOXEL_SIZE_M,
+                        prop.cell[1] as f32 * VOXEL_SIZE_M,
+                        (prop.cell[2] as f32 + 0.5) * VOXEL_SIZE_M,
+                    ],
+                    rotation: prop.rotation,
+                    door: None,
+                },
+            )
         })
         .collect();
+    records.extend(doors.iter().map(|spec| {
+        (
+            spec.origin,
+            PropRecord {
+                id: "base:door".to_string(),
+                position: [
+                    (spec.origin[0] as f32 + 0.5) * VOXEL_SIZE_M,
+                    spec.origin[1] as f32 * VOXEL_SIZE_M,
+                    (spec.origin[2] as f32 + 0.5) * VOXEL_SIZE_M,
+                ],
+                rotation: 0.0,
+                door: Some(DoorProp {
+                    axis: spec.axis.tag().to_string(),
+                    hinge: spec.hinge.tag().to_string(),
+                    open: spec.state == DoorState::Open,
+                }),
+            },
+        )
+    }));
+    records.sort_by_key(|(cell, _)| (cell[1], cell[2], cell[0]));
+    metadata.props = records.into_iter().map(|(_, record)| record).collect();
     Blueprint::new(metadata, volume)
 }
 
@@ -9773,7 +9800,15 @@ impl TownsmithCore {
             return result;
         }
 
-        let (volume, props, structure, ground_system, structure_span_m, structure_foundation_m) = {
+        let (
+            volume,
+            props,
+            doors,
+            structure,
+            ground_system,
+            structure_span_m,
+            structure_foundation_m,
+        ) = {
             let guard = self
                 .editor
                 .lock()
@@ -9786,6 +9821,7 @@ impl TownsmithCore {
             (
                 state.volume.clone(),
                 state.props.clone(),
+                state.doors.values().copied().collect::<Vec<_>>(),
                 state.structure,
                 state.ground_system,
                 state.structure_span_m,
@@ -9798,6 +9834,7 @@ impl TownsmithCore {
             name,
             volume,
             &props,
+            &doors,
             structure,
             ground_system,
             structure_span_m,
@@ -9899,6 +9936,9 @@ impl TownsmithCore {
             .props
             .iter()
             .filter_map(|prop| {
+                if prop.door.is_some() {
+                    return None;
+                }
                 let kind = prop_kind_from_id(&prop.id)?;
                 let x = (prop.position[0] / VOXEL_SIZE_M).floor();
                 let y = (prop.position[1] / VOXEL_SIZE_M).floor();
@@ -9920,9 +9960,45 @@ impl TownsmithCore {
                 })
             })
             .collect();
+        let mut doors = std::collections::BTreeMap::new();
+        for record in &blueprint.metadata.props {
+            let Some(door) = record.door.as_ref() else {
+                continue;
+            };
+            let (Ok(axis), Ok(hinge)) = (
+                core_voxel::door::DoorAxis::from_tag(&door.axis),
+                core_voxel::door::DoorHinge::from_tag(&door.hinge),
+            ) else {
+                continue;
+            };
+            let x = (record.position[0] / VOXEL_SIZE_M).floor();
+            let y = (record.position[1] / VOXEL_SIZE_M).floor();
+            let z = (record.position[2] / VOXEL_SIZE_M).floor();
+            if x < 0.0 || y < 0.0 || z < 0.0 {
+                continue;
+            }
+            let spec = core_voxel::door::DoorSpec {
+                origin: [x as u32, y as u32, z as u32],
+                axis,
+                hinge,
+                state: if door.open {
+                    core_voxel::door::DoorState::Open
+                } else {
+                    core_voxel::door::DoorState::Closed
+                },
+            };
+            if spec
+                .validate([dims[0] as u32, dims[1] as u32, dims[2] as u32])
+                .is_ok()
+            {
+                doors.insert(spec.origin, spec);
+            }
+        }
+        state.doors = doors;
         let mut seen = std::collections::HashSet::new();
         state.props.retain(|prop| seen.insert(prop.cell));
         let loaded_props = state.props.len();
+        let loaded_doors = state.doors.len();
         let mut guard = self
             .editor
             .lock()
@@ -9937,6 +10013,7 @@ impl TownsmithCore {
         result.set("bounds", &bounds.to_variant());
         result.set("rooms", rooms);
         result.set("props", loaded_props as i64);
+        result.set("doors", loaded_doors as i64);
         result.set("name", name);
         result.set("id", id);
         result.set("package_metadata", &package_metadata.to_variant());
@@ -16884,6 +16961,7 @@ mod tests {
             "Composite".to_string(),
             room_demo::acceptance_house(),
             &[],
+            &[],
             StructuralSystem::TimberFrame,
             Some(StructuralSystem::LoadBearingStone),
             6.0,
@@ -16964,6 +17042,7 @@ mod tests {
             "Test Room".to_string(),
             volume,
             &props,
+            &[],
             StructuralSystem::TimberFrame,
             None,
             0.0,

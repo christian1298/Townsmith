@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-11
 tags:
   - townsmith
   - qa

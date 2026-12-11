@@ -219,6 +219,27 @@ pub struct RoomRecord {
     pub windows: u32,
 }
 
+/// Serialized door state carried by a [`PropRecord`] with id `base:door`.
+///
+/// The origin cell is the record's `position`, floored to a 10 cm cell. The
+/// closed footprint is the origin plus the cell above it; [`axis`] and
+/// [`hinge`] use the stable tags from `core_voxel::door`. Packages written
+/// before doors were serialized omit the parent field entirely, so they stay
+/// byte-identical.
+///
+/// [`axis`]: Self::axis
+/// [`hinge`]: Self::hinge
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoorProp {
+    /// Closed leaf axis: `x` or `z`.
+    pub axis: String,
+    /// Swing side: `left` or `right`.
+    pub hinge: String,
+    /// Whether the leaf currently occupies the open swing cells.
+    #[serde(default)]
+    pub open: bool,
+}
+
 /// One functional prop placed in a blueprint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropRecord {
@@ -229,6 +250,9 @@ pub struct PropRecord {
     /// Rotation in degrees around Y.
     #[serde(default)]
     pub rotation: f32,
+    /// Door entity state; `Some` only for `base:door` records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorProp>,
 }
 
 /// Gameplay statistics derived from the blueprint.
