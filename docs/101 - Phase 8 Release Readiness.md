@@ -57,6 +57,12 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Crash reporting and logging | **Partial** | `scripts/collect_logs.sh` support bundle; `scripts/crash_report.sh` local capture gated by `[privacy] crash_reports` (`CRASH_REPORT_SMOKE status=ok`; `CRASH_CONSENT skipped=1 reason=off`) | Platform crash upload, opt-in telemetry, and a native first-crash dialog remain external |
 | In-game bug report bundle | **Ready** | Pause **Report a problem** writes a bounded, atomic, redacted folder under `user://reports/<timestamp>/` with `manifest.json`, an optional screenshot, and consent-gated `save.json`/`log.txt`; Off still allows a manifest-only bundle, Ask prompts once per bundle, Always includes both; two unchanged-world bundles have byte-identical manifests apart from the timestamp (`BUG_BUNDLE status=ok checks=118 write=1 manifest=1 redact=1 consent=1 bounds=1 pad=1 stable=1`); [[107 - Privacy and Crash Consent]] §8 | A native folder picker and an upload/share path remain external; the screenshot is local only |
 
+### City economy
+
+| Item | Status | Evidence | Missing |
+|---|---|---|---|
+| District per-zone tax rates | **Ready** | Three residential/commercial/industrial rows in the district policy editor, bounded `50–150%` of the base rate with pending old → new display, explicit Confirm/Cancel, a live monthly-income projection using the treasury arithmetic, and a visible clamp reason. Rates scale the resident and business tax sides separately and round-trip through the world save; neutral policies omit `zone_rates` so base saves stay byte-identical (`TAX_SLIDERS status=ok checks=38 res=1 com=1 ind=1 clamp=1 cancel=1 persist=1 projection=1 pad=1`; `scripts/smoke_tax_sliders.sh`); docs/02 §5, docs/100 B-11a | In-game dashboard rows (the standalone developer editor is the only UI today); recorded human pass |
+
 ### Onboarding and tutorial
 
 |---|---|---|---|

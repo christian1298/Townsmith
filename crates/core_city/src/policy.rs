@@ -37,6 +37,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::economy::{MAX_POLICY_TAX_WEIGHT, MIN_POLICY_TAX_WEIGHT};
 use crate::placement::MAX_WORLD_COORD_M;
 
 /// Current district-policy save format.
@@ -65,6 +66,118 @@ pub const MAX_DISTRICT_TAX_MULTIPLIER: f32 = 4.0;
 
 /// Largest accepted service-funding multiplier.
 pub const MAX_DISTRICT_SERVICE_FUNDING: f32 = 2.0;
+
+/// Smallest accepted per-zone tax rate, in whole percent of the base rate.
+pub const MIN_DISTRICT_ZONE_TAX_RATE: u16 = 50;
+
+/// Largest accepted per-zone tax rate, in whole percent of the base rate.
+pub const MAX_DISTRICT_ZONE_TAX_RATE: u16 = 150;
+
+/// Neutral per-zone tax rate: 100% of the base rate.
+pub const DEFAULT_DISTRICT_ZONE_TAX_RATE: u16 = 100;
+
+const fn default_zone_tax_rate() -> u16 {
+    DEFAULT_DISTRICT_ZONE_TAX_RATE
+}
+
+/// Clamp a computed multiplier into the D-030 weight bounds.
+fn clamp_tax_multiplier(value: f64) -> f32 {
+    value.clamp(MIN_POLICY_TAX_WEIGHT, MAX_POLICY_TAX_WEIGHT) as f32
+}
+
+/// Apply one zone percentage to a policy multiplier and clamp the result.
+fn zone_tax_multiplier(multiplier: f32, rate: u16) -> f32 {
+    clamp_tax_multiplier(f64::from(multiplier) * f64::from(rate) / 100.0)
+}
+
+fn deserialize_zone_tax_rate<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u16::deserialize(deserializer)?;
+    Ok(value.clamp(MIN_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE))
+}
+
+/// Per-zone tax rates as whole percentages of the policy's base rate.
+///
+/// Each field is `50..=150`. `100` is neutral; the whole object is omitted
+/// from the save when every field is neutral, so a district without overrides
+/// keeps the previous JSON bytes and checksum. Invalid hand-edited values are
+/// clamped on load rather than failing the world save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneTaxRates {
+    /// Residential rate, `50..=150`.
+    #[serde(
+        default = "default_zone_tax_rate",
+        deserialize_with = "deserialize_zone_tax_rate"
+    )]
+    pub residential: u16,
+    /// Commercial rate, `50..=150`.
+    #[serde(
+        default = "default_zone_tax_rate",
+        deserialize_with = "deserialize_zone_tax_rate"
+    )]
+    pub commercial: u16,
+    /// Industrial rate, `50..=150`.
+    #[serde(
+        default = "default_zone_tax_rate",
+        deserialize_with = "deserialize_zone_tax_rate"
+    )]
+    pub industrial: u16,
+}
+
+impl ZoneTaxRates {
+    /// Neutral rates: every zone is `100%`.
+    pub const NEUTRAL: Self = Self {
+        residential: DEFAULT_DISTRICT_ZONE_TAX_RATE,
+        commercial: DEFAULT_DISTRICT_ZONE_TAX_RATE,
+        industrial: DEFAULT_DISTRICT_ZONE_TAX_RATE,
+    };
+
+    /// Clamp every field into the accepted range.
+    #[must_use]
+    pub fn clamped(self) -> Self {
+        Self {
+            residential: self
+                .residential
+                .clamp(MIN_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE),
+            commercial: self
+                .commercial
+                .clamp(MIN_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE),
+            industrial: self
+                .industrial
+                .clamp(MIN_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE),
+        }
+    }
+
+    /// Whether every rate is neutral and the object can be omitted from a save.
+    #[must_use]
+    pub const fn is_neutral(self) -> bool {
+        self.residential == DEFAULT_DISTRICT_ZONE_TAX_RATE
+            && self.commercial == DEFAULT_DISTRICT_ZONE_TAX_RATE
+            && self.industrial == DEFAULT_DISTRICT_ZONE_TAX_RATE
+    }
+
+    /// Rate for one stored zone name.
+    #[must_use]
+    pub const fn rate(self, zone: crate::lot::Zone) -> u16 {
+        match zone {
+            crate::lot::Zone::Residential => self.residential,
+            crate::lot::Zone::Commercial => self.commercial,
+            crate::lot::Zone::Industrial => self.industrial,
+        }
+    }
+}
+
+impl Default for ZoneTaxRates {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
+}
+
+fn zone_rates_are_neutral(rates: &ZoneTaxRates) -> bool {
+    rates.is_neutral()
+}
 
 /// Longest accepted district name, in trimmed characters.
 pub const MAX_DISTRICT_POLICY_NAME_CHARS: usize = 64;
@@ -103,6 +216,10 @@ pub struct DistrictPolicy {
     /// Service-funding multiplier, `0.0..=2.0`. Applied to civic service
     /// upkeep by D-031.
     pub service_funding: f32,
+    /// Per-zone rates as percentages of the base rate. Omitted from JSON when
+    /// all three are neutral, so a pre-zone save keeps its bytes and checksum.
+    #[serde(default, skip_serializing_if = "zone_rates_are_neutral")]
+    pub zone_rates: ZoneTaxRates,
     /// Whether construction is allowed inside the circle. Enforced for
     /// blueprint placement by the bridge.
     pub construction_allowed: bool,
@@ -127,6 +244,27 @@ impl DistrictPolicy {
         let dz = f64::from(point[1]) - f64::from(self.center[1]);
         let radius = f64::from(self.radius_m);
         dx * dx + dz * dz <= radius * radius
+    }
+
+    /// Effective resident tax multiplier including the residential rate.
+    ///
+    /// `tax_multiplier * residential / 100`, clamped to the D-030 bounds
+    /// `0.25..=4.0`. Neutral zone rates return exactly `tax_multiplier`.
+    #[must_use]
+    pub fn resident_tax_multiplier(&self) -> f32 {
+        zone_tax_multiplier(self.tax_multiplier, self.zone_rates.residential)
+    }
+
+    /// Effective business tax multiplier including the commercial and
+    /// industrial rates.
+    ///
+    /// The aggregate ledger has one business term, so the two work rates
+    /// contribute equally: `tax_multiplier * (commercial + industrial) / 200`.
+    #[must_use]
+    pub fn business_tax_multiplier(&self) -> f32 {
+        let average =
+            (f64::from(self.zone_rates.commercial) + f64::from(self.zone_rates.industrial)) / 200.0;
+        clamp_tax_multiplier(f64::from(self.tax_multiplier) * average)
     }
 
     /// Whether two policy circles intersect or touch.
@@ -275,6 +413,13 @@ pub enum DistrictPolicyError {
         /// Rejected funding.
         value: f32,
     },
+    /// A per-zone tax rate is outside `50..=150`.
+    InvalidZoneTaxRate {
+        /// Zone name.
+        zone: &'static str,
+        /// Rejected rate.
+        value: u16,
+    },
     /// The trimmed name is empty.
     EmptyName,
     /// The name is longer than [`MAX_DISTRICT_POLICY_NAME_CHARS`].
@@ -350,6 +495,7 @@ impl DistrictPolicyError {
             Self::InvalidRadius { .. } => "invalid_radius",
             Self::InvalidTaxMultiplier { .. } => "invalid_tax_multiplier",
             Self::InvalidServiceFunding { .. } => "invalid_service_funding",
+            Self::InvalidZoneTaxRate { .. } => "invalid_zone_tax_rate",
             Self::EmptyName => "empty_name",
             Self::NameTooLong { .. } => "name_too_long",
             Self::InvalidName => "invalid_name",
@@ -389,6 +535,10 @@ impl fmt::Display for DistrictPolicyError {
             Self::InvalidServiceFunding { value } => write!(
                 formatter,
                 "district service funding {value} is outside 0..={MAX_DISTRICT_SERVICE_FUNDING}"
+            ),
+            Self::InvalidZoneTaxRate { zone, value } => write!(
+                formatter,
+                "district {zone} tax rate {value}% is outside {MIN_DISTRICT_ZONE_TAX_RATE}..={MAX_DISTRICT_ZONE_TAX_RATE}"
             ),
             Self::EmptyName => formatter.write_str("district name is empty"),
             Self::NameTooLong { limit } => {
@@ -742,7 +892,7 @@ impl DistrictPolicyStore {
         &mut self,
         request: &DistrictPolicyRequest,
     ) -> Result<DistrictPolicy, DistrictPolicyError> {
-        let policy = policy_from_request(0, request)?;
+        let policy = policy_from_request(0, request, ZoneTaxRates::NEUTRAL)?;
         if self.policies.len() >= MAX_DISTRICT_POLICIES {
             return Err(DistrictPolicyError::Full);
         }
@@ -772,8 +922,39 @@ impl DistrictPolicyStore {
         let Some(previous) = self.policies.get(&id) else {
             return Err(DistrictPolicyError::NotFound { id });
         };
-        let policy = policy_from_request(id, request)?;
+        let policy = policy_from_request(id, request, previous.zone_rates)?;
         self.index.remove(previous);
+        self.index.insert(&policy);
+        self.policies.insert(id, policy.clone());
+        Ok(policy)
+    }
+
+    /// Replace the per-zone tax rates of one policy and return the stored
+    /// record.
+    ///
+    /// Every rate is clamped into
+    /// [`MIN_DISTRICT_ZONE_TAX_RATE`]..=[`MAX_DISTRICT_ZONE_TAX_RATE`] before
+    /// validation, matching the hand-edited-save rule. The id and every other
+    /// field stay unchanged. A missing id returns
+    /// [`DistrictPolicyError::NotFound`] without mutating the registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DistrictPolicyError::NotFound`] when `id` is absent, or the
+    /// same record validation error as [`Self::update`] if the existing policy
+    /// is malformed.
+    pub fn set_zone_tax_rates(
+        &mut self,
+        id: u64,
+        rates: ZoneTaxRates,
+    ) -> Result<DistrictPolicy, DistrictPolicyError> {
+        let Some(previous) = self.policies.get(&id).cloned() else {
+            return Err(DistrictPolicyError::NotFound { id });
+        };
+        let mut policy = previous.clone();
+        policy.zone_rates = rates.clamped();
+        validate_policy(&policy)?;
+        self.index.remove(&previous);
         self.index.insert(&policy);
         self.policies.insert(id, policy.clone());
         Ok(policy)
@@ -946,6 +1127,7 @@ impl DistrictPolicyStore {
 fn policy_from_request(
     id: u64,
     request: &DistrictPolicyRequest,
+    zone_rates: ZoneTaxRates,
 ) -> Result<DistrictPolicy, DistrictPolicyError> {
     let policy = DistrictPolicy {
         id,
@@ -954,6 +1136,7 @@ fn policy_from_request(
         radius_m: request.radius_m,
         tax_multiplier: request.tax_multiplier,
         service_funding: request.service_funding,
+        zone_rates: zone_rates.clamped(),
         construction_allowed: request.construction_allowed,
         blueprint_allowlist: request.blueprint_allowlist.clone(),
     };
@@ -995,6 +1178,15 @@ fn validate_policy(policy: &DistrictPolicy) -> Result<(), DistrictPolicyError> {
             value: policy.service_funding,
         });
     }
+    for (zone, value) in [
+        ("residential", policy.zone_rates.residential),
+        ("commercial", policy.zone_rates.commercial),
+        ("industrial", policy.zone_rates.industrial),
+    ] {
+        if !(MIN_DISTRICT_ZONE_TAX_RATE..=MAX_DISTRICT_ZONE_TAX_RATE).contains(&value) {
+            return Err(DistrictPolicyError::InvalidZoneTaxRate { zone, value });
+        }
+    }
 
     if policy.name != policy.name.trim() {
         return Err(DistrictPolicyError::InvalidName);
@@ -1034,6 +1226,7 @@ fn record_reason(error: &DistrictPolicyError) -> &'static str {
         DistrictPolicyError::InvalidRadius { .. } => "invalid radius",
         DistrictPolicyError::InvalidTaxMultiplier { .. } => "invalid tax multiplier",
         DistrictPolicyError::InvalidServiceFunding { .. } => "invalid service funding",
+        DistrictPolicyError::InvalidZoneTaxRate { .. } => "invalid zone tax rate",
         DistrictPolicyError::EmptyName => "empty name",
         DistrictPolicyError::NameTooLong { .. } => "name too long",
         DistrictPolicyError::InvalidName => "invalid name",
@@ -2120,6 +2313,7 @@ mod tests {
             radius_m: 64.0,
             tax_multiplier: 1.0,
             service_funding: 1.0,
+            zone_rates: ZoneTaxRates::NEUTRAL,
             construction_allowed,
             blueprint_allowlist: allowlist.iter().map(|id| (*id).to_string()).collect(),
         }
@@ -2240,5 +2434,74 @@ mod tests {
             assert_eq!(policy_placement_denial(policy, "townsmith:other"), None);
             assert!(policy_allows_placement(policy, "townsmith:other"));
         }
+    }
+
+    #[test]
+    fn neutral_zone_rates_keep_the_policy_save_byte_identical() {
+        let (store, policy) = store_with_one();
+        assert_eq!(policy.zone_rates, ZoneTaxRates::NEUTRAL);
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("zone_rates"), "{json}");
+
+        // A policy record written before the zone fields existed has exactly
+        // this shape; loading and re-saving it preserves the bytes and checksum.
+        let loaded = DistrictPolicyStore::from_json(&json).expect("load");
+        assert_eq!(loaded, store);
+        assert_eq!(loaded.checksum(), store.checksum());
+        assert_eq!(loaded.to_json_pretty().expect("json"), json);
+    }
+
+    #[test]
+    fn set_zone_tax_rates_clamps_and_round_trips() {
+        let (mut store, _) = store_with_one();
+        let checksum = store.checksum();
+        let stored = store
+            .set_zone_tax_rates(
+                1,
+                ZoneTaxRates {
+                    residential: 0,
+                    commercial: 175,
+                    industrial: 120,
+                },
+            )
+            .expect("set");
+        assert_eq!(stored.zone_rates.residential, MIN_DISTRICT_ZONE_TAX_RATE);
+        assert_eq!(stored.zone_rates.commercial, MAX_DISTRICT_ZONE_TAX_RATE);
+        assert_eq!(stored.zone_rates.industrial, 120);
+        assert_ne!(store.checksum(), checksum);
+
+        let json = store.to_json_pretty().expect("json");
+        assert!(json.contains("\"zone_rates\""));
+        let loaded = DistrictPolicyStore::from_json(&json).expect("load");
+        assert_eq!(loaded.get(1).expect("policy").zone_rates, stored.zone_rates);
+        assert_eq!(loaded.checksum(), store.checksum());
+
+        assert_eq!(
+            store.set_zone_tax_rates(9, ZoneTaxRates::NEUTRAL),
+            Err(DistrictPolicyError::NotFound { id: 9 })
+        );
+
+        let mut changed = request("Riverside", 100.0, 100.0, 64.0);
+        changed.tax_multiplier = 3.0;
+        let updated = store.update(1, &changed).expect("update");
+        assert_eq!(updated.zone_rates, stored.zone_rates);
+    }
+
+    #[test]
+    fn hand_edited_zone_rates_clamp_on_load() {
+        let (store, _) = store_with_one();
+        let json = store.to_json_pretty().expect("json");
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        value["policies"]["1"]["zone_rates"] = serde_json::json!({
+            "residential": 999,
+            "commercial": 10,
+            "industrial": 101,
+        });
+        let edited = serde_json::to_string_pretty(&value).expect("edited");
+        let loaded = DistrictPolicyStore::from_json(&edited).expect("load");
+        let rates = loaded.get(1).expect("policy").zone_rates;
+        assert_eq!(rates.residential, MAX_DISTRICT_ZONE_TAX_RATE);
+        assert_eq!(rates.commercial, MIN_DISTRICT_ZONE_TAX_RATE);
+        assert_eq!(rates.industrial, 101);
     }
 }

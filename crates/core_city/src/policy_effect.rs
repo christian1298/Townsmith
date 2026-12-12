@@ -39,13 +39,43 @@
 
 use std::collections::BTreeSet;
 
-use crate::policy::{DistrictPolicy, DistrictPolicyStore};
+use crate::economy::{
+    DEFAULT_BUSINESS_TAX_PER_JOB_PER_DAY, DEFAULT_TAX_PER_RESIDENT_PER_DAY, MAX_POLICY_TAX_WEIGHT,
+    MIN_POLICY_TAX_WEIGHT,
+};
+use crate::policy::{DistrictPolicy, DistrictPolicyStore, ZoneTaxRates};
 
 /// Largest base rate the effect helpers accept, per game day.
 ///
 /// This mirrors the `0..=100` clamp in `Economy::set_taxes`; callers do not
 /// need an economy instance to use the effect layer.
 pub const MAX_POLICY_EFFECT_BASE_RATE: f64 = 100.0;
+
+/// Game days used by the read-only monthly income projection.
+///
+/// The economy has no calendar month; 30 days is the same display convention
+/// used by the budget readouts. The projection is transient and never charged.
+pub const DAYS_PER_MONTH: f64 = 30.0;
+
+/// Projected monthly tax income for one district policy and tax base.
+///
+/// Reuses [`DistrictPolicyEffect`] and the economy's default resident and
+/// business rates, so the projection follows exactly the same arithmetic as
+/// `Economy::tick_with_policy_taxes`: residents are scaled by
+/// [`DistrictPolicyEffect::resident_tax_multiplier`] and employed jobs by
+/// [`DistrictPolicyEffect::business_tax_multiplier`]. The result is unrounded
+/// and never read or written by the treasury.
+#[must_use]
+pub fn projected_monthly_income(policy: &DistrictPolicy, residents: u64, employed: u64) -> f64 {
+    let effect = DistrictPolicyEffect::from_policy(
+        policy,
+        DEFAULT_TAX_PER_RESIDENT_PER_DAY,
+        DEFAULT_BUSINESS_TAX_PER_JOB_PER_DAY,
+    );
+    (residents as f64 * effect.resident_tax_rate_per_day
+        + employed as f64 * effect.business_tax_rate_per_day)
+        * DAYS_PER_MONTH
+}
 
 /// One resolved district-policy effect for a query point.
 ///
@@ -62,6 +92,8 @@ pub struct DistrictPolicyEffect {
     pub tax_multiplier: f32,
     /// Service-funding multiplier copied from the policy, `0.0..=2.0`.
     pub service_funding: f32,
+    /// Per-zone rates copied from the policy. Neutral when absent.
+    pub zone_rates: ZoneTaxRates,
     /// Whether construction is nominally allowed at the query point.
     pub construction_allowed: bool,
     /// Blueprint ids allowed at the query point. Empty means unrestricted.
@@ -91,13 +123,44 @@ impl DistrictPolicyEffect {
             name: policy.name.clone(),
             tax_multiplier: policy.tax_multiplier,
             service_funding: policy.service_funding,
+            zone_rates: policy.zone_rates,
             construction_allowed: policy.construction_allowed,
             blueprint_allowlist: policy.blueprint_allowlist.clone(),
             base_resident_rate,
             base_business_rate,
-            resident_tax_rate_per_day: apply_multiplier(base_resident_rate, policy.tax_multiplier),
-            business_tax_rate_per_day: apply_multiplier(base_business_rate, policy.tax_multiplier),
+            resident_tax_rate_per_day: apply_multiplier(
+                base_resident_rate,
+                policy.resident_tax_multiplier(),
+            ),
+            business_tax_rate_per_day: apply_multiplier(
+                base_business_rate,
+                policy.business_tax_multiplier(),
+            ),
         }
+    }
+
+    /// Effective resident tax multiplier including the residential rate.
+    ///
+    /// `tax_multiplier * residential / 100`, clamped to the D-030 weight
+    /// bounds. Neutral zone rates give exactly `tax_multiplier`.
+    #[must_use]
+    pub fn resident_tax_multiplier(&self) -> f32 {
+        clamp_effect_multiplier(
+            f64::from(self.tax_multiplier) * f64::from(self.zone_rates.residential) / 100.0,
+        )
+    }
+
+    /// Effective business tax multiplier including the commercial and
+    /// industrial rates.
+    ///
+    /// The aggregate city ledger has one business term, so the two work rates
+    /// contribute equally: `tax_multiplier * (commercial + industrial) / 200`.
+    /// Neutral zone rates give exactly `tax_multiplier`.
+    #[must_use]
+    pub fn business_tax_multiplier(&self) -> f32 {
+        let average =
+            (f64::from(self.zone_rates.commercial) + f64::from(self.zone_rates.industrial)) / 200.0;
+        clamp_effect_multiplier(f64::from(self.tax_multiplier) * average)
     }
 
     /// Apply this district's tax multiplier to a resident base rate.
@@ -107,15 +170,15 @@ impl DistrictPolicyEffect {
     /// The result is finite and non-negative and is not rounded.
     #[must_use]
     pub fn resident_tax_rate(&self, base_rate: f64) -> f64 {
-        apply_multiplier(base_rate, self.tax_multiplier)
+        apply_multiplier(base_rate, self.resident_tax_multiplier())
     }
 
-    /// Apply this district's tax multiplier to a business base rate.
+    /// Apply this district's effective business multiplier to a base rate.
     ///
     /// The result is finite and non-negative and is not rounded.
     #[must_use]
     pub fn business_tax_rate(&self, base_rate: f64) -> f64 {
-        apply_multiplier(base_rate, self.tax_multiplier)
+        apply_multiplier(base_rate, self.business_tax_multiplier())
     }
 
     /// Whether `blueprint_id` may be placed at the query point.
@@ -159,6 +222,11 @@ pub fn apply_multiplier(base_rate: f64, multiplier: f32) -> f64 {
         1.0
     };
     base * factor
+}
+
+/// Clamp a computed zone multiplier into the D-030 weight bounds.
+fn clamp_effect_multiplier(value: f64) -> f32 {
+    value.clamp(MIN_POLICY_TAX_WEIGHT, MAX_POLICY_TAX_WEIGHT) as f32
 }
 
 impl DistrictPolicyStore {
@@ -444,5 +512,77 @@ mod tests {
         // Querying an effect does not touch the registry or its checksum.
         assert_eq!(store, before);
         assert_eq!(store.checksum(), before.checksum());
+    }
+
+    #[test]
+    fn zone_rates_scale_the_matching_tax_side() {
+        let (mut store, _) = store_with_one();
+        let rates = ZoneTaxRates {
+            residential: 150,
+            commercial: 140,
+            industrial: 60,
+        };
+        let policy = store.set_zone_tax_rates(1, rates).expect("rates");
+        let effect = store.effect_at([0.0, 0.0], 8.0, 4.0).expect("effect");
+        assert_eq!(effect.resident_tax_multiplier(), 1.5);
+        assert_eq!(effect.business_tax_multiplier(), 1.0);
+        assert_eq!(effect.resident_tax_rate_per_day, 12.0);
+        assert_eq!(effect.business_tax_rate_per_day, 4.0);
+
+        let clamped = DistrictPolicyEffect::from_policy(
+            &DistrictPolicy {
+                tax_multiplier: 4.0,
+                zone_rates: ZoneTaxRates {
+                    residential: 150,
+                    ..ZoneTaxRates::NEUTRAL
+                },
+                ..policy.clone()
+            },
+            8.0,
+            4.0,
+        );
+        assert_eq!(
+            clamped.resident_tax_multiplier(),
+            MAX_POLICY_TAX_WEIGHT as f32
+        );
+        assert_eq!(clamped.resident_tax_rate_per_day, 32.0);
+    }
+
+    #[test]
+    fn projected_monthly_income_uses_the_effect_arithmetic() {
+        let (mut store, _) = store_with_one();
+        let policy = store
+            .set_zone_tax_rates(1, ZoneTaxRates::NEUTRAL)
+            .expect("rates");
+        // (1,000 residents × 8 + 500 jobs × 4) × 30 days.
+        assert_eq!(projected_monthly_income(&policy, 1_000, 500), 300_000.0);
+
+        let policy = store
+            .set_zone_tax_rates(
+                1,
+                ZoneTaxRates {
+                    residential: 150,
+                    commercial: 120,
+                    industrial: 80,
+                },
+            )
+            .expect("rates");
+        // Resident: 1,000 × 8 × 1.5 = 12,000/day.
+        // Business: 500 × 4 × 1.0 = 2,000/day.
+        assert_eq!(projected_monthly_income(&policy, 1_000, 500), 420_000.0);
+
+        let policy = store
+            .set_zone_tax_rates(
+                1,
+                ZoneTaxRates {
+                    residential: 50,
+                    commercial: 150,
+                    industrial: 150,
+                },
+            )
+            .expect("rates");
+        // Resident: 1,000 × 8 × 0.5 = 4,000/day.
+        // Business: 500 × 4 × 1.5 = 3,000/day.
+        assert_eq!(projected_monthly_income(&policy, 1_000, 500), 210_000.0);
     }
 }

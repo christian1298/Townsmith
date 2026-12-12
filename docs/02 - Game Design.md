@@ -358,7 +358,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 ### Economy
 
 - **Treasury:** income (taxes, trade, fees) minus expenses (upkeep, loans, construction).
-- **Taxes:** residential/commercial/industrial/office rates; happiness and growth effects.
+- **Taxes:** residential/commercial/industrial/office rates; districts set per-zone rates at 50–150% of the base rate, with a live monthly-income projection and explicit Confirm/Cancel; happiness and growth effects.
 - **Trade:** import/export at the map edge; prices fluctuate; contracts later.
 - **Loans:** bonds with interest; bankruptcy triggers emergency measures, not a game-over screen.
 - **Construction:** project budget committed at placement; materials/wages draw down as work progresses; financing later.
