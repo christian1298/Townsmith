@@ -85,10 +85,11 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=324 world=918 content=34`; pseudo-locale green | — |
+| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=324 world=960 content=34`; pseudo-locale green | — |
 | Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
 | Content pack validation | **Ready** | `townsmith-content validate` runs the shared `core_city` loader/registry path; `parity_matches_the_runtime_registry` pins packs, per-kind documents, id set, order, and checksum; `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` (`scripts/smoke_content_parity.sh`) | Live-pack adoption: placement costs and simulation still do not consume pack definitions (Phase 7 remainder) |
-| Language packs / mod strings | **Partial** | `user://languages/*.json` data packs, EN fallback per key (`LANGUAGE_PACK packs=1 fallback=1`) | RTL layouts, per-pack fonts, pack-supplied number formats |
+| Language packs / mod strings | **Partial** | `user://languages/*.json` data packs, EN fallback per key (`LANGUAGE_PACK packs=1 fallback=1`) | Full RTL layouts, per-pack fonts, pack-supplied number formats |
+| Right-to-left groundwork | **Partial** | `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`); `LanguagePacks.direction()` closed table + pack `direction` override; `PSEUDO_LOCALE_RTL ... dir=rtl`; main-menu root/overlay mirroring | RTL translations, per-pack fonts (Arabic/Hebrew coverage), world HUD/dashboard/editor mirroring, recorded RTL visual pass |
 
 ### Content, mods, and multiplayer
 

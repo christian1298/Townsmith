@@ -2,7 +2,7 @@
 title: Localization
 project: Townsmith
 status: proposed
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - localization
@@ -35,7 +35,7 @@ Server and bridge rejection codes stay raw (`settlement.*`, `player.*`, `content
 ## 2. Non-goals for v1
 
 - Full voiceover in every language.
-- Right-to-left UI support at launch.
+- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu mirroring, and smoke are groundwork only (see §11c); RTL translations, per-pack fonts, and world/editor HUD mirroring remain later work.
 - Machine-translated launch text. German should be reviewed by a fluent speaker.
 - Translating server logs, console commands, IDs, or player chat.
 
@@ -163,7 +163,7 @@ Content data references keys, not display names:
 - Use a font fallback chain; do not ship a font that silently drops glyphs.
 - Test UI at 100%, 125%, and 150% text scale.
 - Avoid fixed-width buttons for labels; use wrapping and flexible layouts.
-- Right-to-left support is a later architecture concern; keep text flow direction abstracted.
+- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); full RTL translation and per-pack fonts are still open.
 
 ## 10. Multiplayer
 
@@ -212,11 +212,65 @@ file). `en` and `de` are reserved and always win.
 - Discovered packs appear after EN/DE in the Settings **Language** row. A key a
   pack omits falls back to the built-in English string, so a partial pack is
   safe. The chosen code persists in `[ui] language`.
-- Packs are data only: no scripts, no fonts, no layout direction. RTL and
-  per-pack fonts remain open. Number/date separators stay EN/DE-only.
+- Packs are data only: no scripts, no fonts. Layout direction is one optional
+  `direction` field (`ltr` / `rtl`, §11c); RTL translations and per-pack fonts
+  remain open. Number/date separators stay EN/DE-only.
 - `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
   (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
   fallback, a malformed skip, the UI row, Cancel, and persistence.
+
+## 11c. Right-to-left groundwork (2026-12-12)
+
+This slice makes direction a first-class, testable concern without claiming a
+full RTL launch.
+
+**Resolver.** `LanguagePacks.direction(locale, packs = [])` returns `ltr` or
+`rtl`. The closed table is `ar`, `he`, `fa`, `ur`, with every region form
+inheriting the script (`ar_SA`, `he_IL`, `fa_IR`, `ur_PK`, ...). A pack may
+ship an explicit `direction` field, which wins over the table in either
+direction (`he` + `"direction": "ltr"`, or `fr` + `"direction": "rtl"`); an
+unknown value is rejected with the existing `invalid_value` skip reason.
+Unknown locales and the empty string resolve to `ltr`.
+`WorldI18n.direction()` / `WorldI18n.direction_for(locale)` resolve against the
+currently discovered packs.
+
+**Godot application.** `godot/ui_direction.gd` maps the resolved direction to
+`Control.layout_direction` and applies it to a root. `main_menu.gd` calls it on
+every locale change for:
+
+- the menu root (`main_menu`);
+- the Settings overlay root;
+- the slot-picker overlay root;
+- the corrupt-save recovery overlay root.
+
+Containers, option buttons, wrapped labels, and focus navigation inherit the
+root direction, so the menu and its overlays mirror as a unit. Child anchored
+controls are mirrored by the engine; the main-menu focus ring is positioned
+from the focused control's rect and follows automatically.
+`UiDirection.mirror_anchors()` remains the explicit fallback for a
+hand-positioned control that stays outside an RTL root (the smoke unit-checks
+it on a detached probe).
+
+**Covered by the smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1
+fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) asserts the resolver above,
+the pack override, RTL layout direction on the covered roots, automatic
+mirroring of a representative top-left panel and bottom-right status line, and
+no clipping in the Language, Volume, UI scale, and Mouse sensitivity rows at
+100% and 150% scale.
+
+**Still LTR-only.** The world HUD, dashboard, citizen panel, pause menu,
+settlement screen, chat panel, blueprint editor HUD/help/onboarding, benchmark
+and report screens, and every 3D label keep `layout_direction = ltr` in this
+slice. They also need RTL translation review, per-pack fonts with the required
+Arabic/Hebrew glyph coverage, and a manual RTL pass before any of them can be
+called mirrored.
+
+**Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` is the layout proxy:
+words are reversed, vowels accented, the visible text is still padded to the
+same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
+PDI`). Placeholders survive byte-identically and their set is still checked
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34
+long=13 dir=rtl status=ok`; the default LTR marker is unchanged.
 
 ## 12. Testing and CI
 

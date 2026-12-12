@@ -2203,6 +2203,18 @@ func locale() -> String:
 	return _locale
 
 
+## Direction of the active locale, driven by the loaded packs and the
+## `LanguagePacks` closed table (`ar`, `he`, `fa`, `ur` + regions -> rtl).
+func direction() -> String:
+	return direction_for(_locale)
+
+
+## Direction of `locale`, using the currently discovered packs. Unknown codes
+## resolve to `ltr`; a pack `direction` field wins when present.
+static func direction_for(locale: String) -> String:
+	return LanguagePacks.direction(locale, _packs)
+
+
 ## Replace every lookup with a smoke-generated table until cleared. This is a
 ## deterministic long-text harness hook, not a player-facing locale.
 func set_override_table(table: Dictionary) -> void:

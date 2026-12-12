@@ -17,6 +17,12 @@ For every English key it generates a pseudo-localized string:
 - a pseudo string longer than ``--max-length`` fails unless its key is in the
   explicit ``LONG_ALLOWLIST`` below.
 
+``--rtl`` generates the right-to-left variant used by the RTL layout smoke:
+words are reversed and the result is wrapped in bidi controls
+(RLI + RLM ... PDI) so missing direction handling is visible. Placeholders
+survive byte-identically; in RTL mode their *set* is compared because word
+reversal may move them.
+
 It also re-asserts the structural checks a German review depends on: EN/DE
 key parity (both directions), no duplicate keys, no empty values, and
 placeholder parity. The pseudo locale is not a translation; it is a
@@ -24,6 +30,7 @@ structural/layout proxy only.
 
 Usage:
     scripts/check_pseudo_locale.py
+    scripts/check_pseudo_locale.py --rtl
     scripts/check_pseudo_locale.py --max-length 140
     scripts/check_pseudo_locale.py --report build/pseudo_locale.json
     scripts/check_pseudo_locale.py --self-test
@@ -32,6 +39,7 @@ Success prints one summary line and a JSON report is written only when
 ``--report PATH`` is passed:
 
     PSEUDO_LOCALE editor=111 world=211 content=34 long=10 status=ok
+    PSEUDO_LOCALE_RTL editor=111 world=211 content=34 long=10 dir=rtl status=ok
 
 ``status=failed`` exits 1 and prints the issues on stderr. Bad arguments exit
 2. ``--self-test`` writes no repository files and checks the generator and the
@@ -62,6 +70,15 @@ MARK_START = "«"
 MARK_STOP = "»"
 FILLER = "·"
 PLACEHOLDER_RE = re.compile(r"\{[A-Za-z0-9_]+\}")
+
+# Bidi controls for the pseudo-RTL variant. RLI opens a right-to-left isolate,
+# RLM is the explicit right-to-left mark, and PDI closes the isolate. They are
+# zero-width, so the visible marker set is still « ».
+BIDI_RLI = "\u2067"
+BIDI_PDI = "\u2069"
+BIDI_RLM = "\u200f"
+RTL_PREFIX = BIDI_RLI + BIDI_RLM
+RTL_SUFFIX = BIDI_PDI
 
 # Accents only vowels; placeholders are protected before this table is used.
 ACCENTS = str.maketrans(
@@ -201,6 +218,34 @@ def pseudo(text: str) -> str:
     return MARK_START + body + MARK_STOP
 
 
+def _reverse_words(text: str) -> str:
+    """Reverse whitespace-separated words without touching placeholders."""
+    words = text.split()
+    if len(words) < 2:
+        return text
+    return " ".join(reversed(words))
+
+
+def pseudo_rtl(text: str) -> str:
+    """Return the bidi pseudo-RTL form of an English string.
+
+    Visible text is reversed word by word, accented and padded to the same
+    130% target as the LTR generator, then wrapped in ``RLI RLM « ... » PDI``.
+    Placeholders stay byte-identical; their order may move with the words.
+    """
+    body = _reverse_words(accent_segments(text))
+    target = max(len(text) + len(MARK_START) + len(MARK_STOP), math.ceil(len(text) * 1.3))
+    pad = target - len(body) - len(MARK_START) - len(MARK_STOP)
+    if pad > 0:
+        body += FILLER * pad
+    return RTL_PREFIX + MARK_START + body + MARK_STOP + RTL_SUFFIX
+
+
+def visible_length(text: str) -> int:
+    """Length ignoring the three zero-width bidi controls."""
+    return len(text) - text.count(BIDI_RLI) - text.count(BIDI_PDI) - text.count(BIDI_RLM)
+
+
 def key_set(rows: Iterable[Tuple[str, str]]) -> Set[str]:
     return {key for key, _ in rows}
 
@@ -218,6 +263,7 @@ def audit_table(
     de_parsed: bool,
     max_length: int,
     allowlist: Dict[str, str],
+    rtl: bool = False,
 ) -> TableResult:
     result = TableResult(name=name, file=str(file.relative_to(ROOT)))
     result.en = len(en_rows)
@@ -264,26 +310,43 @@ def audit_table(
                 )
 
     if en_parsed:
+        generator = pseudo_rtl if rtl else pseudo
         long_keys: Set[str] = set()
         for key, value in en_rows:
-            generated = pseudo(value)
-            if not generated.startswith(MARK_START) or not generated.endswith(MARK_STOP):
+            generated = generator(value)
+            if rtl:
+                marker_ok = generated.startswith(RTL_PREFIX + MARK_START) and generated.endswith(
+                    MARK_STOP + RTL_SUFFIX
+                )
+            else:
+                marker_ok = generated.startswith(MARK_START) and generated.endswith(MARK_STOP)
+            if not marker_ok:
                 result.issues.append("pseudo marker missing: %s" % key)
-            if split_placeholders(generated) != split_placeholders(value):
+            en_placeholders = split_placeholders(value)
+            pseudo_placeholders = split_placeholders(generated)
+            # RTL word reversal may move a placeholder; the set still has to
+            # match exactly, and every token has to survive byte-identically.
+            placeholders_ok = (
+                sorted(set(pseudo_placeholders)) == sorted(set(en_placeholders))
+                if rtl
+                else pseudo_placeholders == en_placeholders
+            )
+            if not placeholders_ok:
                 result.issues.append(
                     "pseudo placeholder mismatch: %s en=(%s) pseudo=(%s)"
                     % (
                         key,
-                        ",".join(split_placeholders(value)),
-                        ",".join(split_placeholders(generated)),
+                        ",".join(en_placeholders),
+                        ",".join(pseudo_placeholders),
                     )
                 )
-            if len(generated) > max_length:
+            measured = visible_length(generated) if rtl else len(generated)
+            if measured > max_length:
                 long_keys.add(key)
                 if key not in allowlist:
                     result.issues.append(
                         "pseudo too long: %s len=%d max=%d"
-                        % (key, len(generated), max_length)
+                        % (key, measured, max_length)
                     )
         result.long = len(long_keys)
         ordered: List[str] = []
@@ -298,7 +361,7 @@ def audit_table(
 
 
 def load_tables(
-    max_length: int, allowlist: Dict[str, str]
+    max_length: int, allowlist: Dict[str, str], rtl: bool = False
 ) -> Tuple[List[TableResult], List[str]]:
     results: List[TableResult] = []
     all_en_keys: Set[str] = set()
@@ -346,6 +409,7 @@ def load_tables(
             de_parsed,
             max_length,
             allowlist,
+            rtl,
         )
         if parse_error is not None:
             result.issues.append(
@@ -368,11 +432,13 @@ def build_report(
     results: Sequence[TableResult],
     issues: Sequence[str],
     max_length: int,
+    rtl: bool = False,
 ) -> Dict[str, object]:
     counts = {result.name: result.en for result in results}
     counts["long"] = sum(result.long for result in results)
     return {
         "status": "ok" if not issues else "failed",
+        "direction": "rtl" if rtl else "ltr",
         "max_length": max_length,
         "marker": MARK_START + MARK_STOP,
         "counts": counts,
@@ -521,6 +587,46 @@ def self_test() -> int:
     )
     check(result.long == 2, "long_count", "long count wrong")
 
+    # 7. The RTL variant reverses words, keeps bidi controls, and preserves the
+    #    placeholder set and the visible length target.
+    rtl_text = pseudo_rtl("No roads")
+    check(
+        rtl_text.startswith(RTL_PREFIX + MARK_START) and rtl_text.endswith(MARK_STOP + RTL_SUFFIX),
+        "rtl_marker",
+        "RTL bidi markers missing",
+    )
+    check("róáds Nó" in rtl_text, "rtl_reverse", "RTL word order not reversed")
+    rtl_placeholder = pseudo_rtl("Hello {name}, {0} left")
+    check(
+        sorted(set(split_placeholders(rtl_placeholder)))
+        == sorted(set(split_placeholders("Hello {name}, {0} left"))),
+        "rtl_placeholder",
+        "RTL placeholder set changed",
+    )
+    sample = "Place a voxel first"
+    target = max(len(sample) + 2, math.ceil(len(sample) * 1.3))
+    check(
+        visible_length(pseudo_rtl(sample)) == target,
+        "rtl_length",
+        "RTL visible length mismatch",
+    )
+    result = audit_table(
+        "fixture",
+        ROOT / "fixture.gd",
+        [("a", "Only EN")],
+        [("b", "Only DE")],
+        True,
+        True,
+        DEFAULT_MAX_LENGTH,
+        {},
+        True,
+    )
+    check(
+        has_issue(result, "pseudo marker missing: a") is False,
+        "rtl_audit_ok",
+        "RTL audit rejected a valid string",
+    )
+
     print("PSEUDO_SELF_TEST cases=%d status=ok" % cases)
     return 0
 
@@ -543,6 +649,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="write a deterministic JSON report to PATH",
     )
     parser.add_argument(
+        "--rtl",
+        action="store_true",
+        help="generate the bidi pseudo-RTL variant (reversed words, RLI/RLM/PDI)",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="check the generator and audit failure paths without touching the repo",
@@ -554,27 +665,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.self_test:
         return self_test()
 
-    results, issues = load_tables(args.max_length, LONG_ALLOWLIST)
+    results, issues = load_tables(args.max_length, LONG_ALLOWLIST, args.rtl)
     counts = {result.name: result.en for result in results}
     long_count = sum(result.long for result in results)
-    summary = "PSEUDO_LOCALE editor=%d world=%d content=%d long=%d status=%s" % (
+    prefix = "PSEUDO_LOCALE_RTL" if args.rtl else "PSEUDO_LOCALE"
+    suffix = " dir=rtl" if args.rtl else ""
+    summary = "%s editor=%d world=%d content=%d long=%d%s status=%s" % (
+        prefix,
         counts.get("editor", 0),
         counts.get("world", 0),
         counts.get("content", 0),
         long_count,
+        suffix,
         "ok" if not issues else "failed",
     )
     print(summary)
 
     if issues:
-        print("PSEUDO_LOCALE status=failed", file=sys.stderr)
+        print("%s status=failed" % prefix, file=sys.stderr)
         for issue in issues:
             print("  " + issue, file=sys.stderr)
 
     if args.report:
         report_path = Path(args.report)
         try:
-            write_report(report_path, build_report(results, issues, args.max_length))
+            write_report(
+                report_path,
+                build_report(results, issues, args.max_length, args.rtl),
+            )
         except OSError as error:
             print("PSEUDO_LOCALE report error: %s" % error, file=sys.stderr)
             return 2

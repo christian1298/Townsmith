@@ -304,6 +304,7 @@ jobs:
             smoke_vsync_settings \
             smoke_ui_scale \
             smoke_layout_150 \
+            smoke_rtl_layout \
             smoke_keybinds \
             smoke_color_mode \
             smoke_contrast_audit \

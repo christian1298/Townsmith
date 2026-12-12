@@ -157,6 +157,10 @@ The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated
   string that grows past the 120-character bound fails the contract instead of
   silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
+- Right-to-left is groundwork only: `LanguagePacks.direction()` and the menu
+  root/overlay mirroring are covered by `RTL_LAYOUT ... dir=1 mirror=1
+  fallback=1 pseudo=1`, but there are no RTL translations or per-pack fonts yet
+  and the world/editor HUDs stay LTR (docs/16 §11c).
 
 ## 6. Testing
 
@@ -169,6 +173,7 @@ GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
+GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
