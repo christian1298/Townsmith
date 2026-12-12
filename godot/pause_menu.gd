@@ -45,7 +45,17 @@ extends CanvasLayer
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
+<<<<<<< HEAD
 const ContrastAudit = preload("res://contrast_audit.gd")
+=======
+const UiMotion = preload("res://ui_motion.gd")
+
+## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
+## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
+const OPEN_SECONDS := 0.12
+const CLOSE_SECONDS := 0.10
+const DIALOG_SECONDS := 0.10
+>>>>>>> b757477 (feat(a11y): honour reduced motion in UI transitions)
 
 const MAIN_MENU_SCENE := "res://main_menu.tscn"
 const BUTTON_WIDTH := 320.0
@@ -160,6 +170,16 @@ var _settings_dirty := false
 var _settings_saves := 0
 var _settings_save_failures := 0
 var _updating_settings_ui := false
+
+## Transitions owned by this overlay. Kept so a reopen cancels an in-flight
+## close (and vice versa) instead of leaving the root at a partial alpha.
+var _open_tween: Tween = null
+var _panel_tween: Tween = null
+var _close_tween: Tween = null
+var _dialog_tween: Tween = null
+var _dialog_panel_tween: Tween = null
+var _save_as_tween: Tween = null
+var _save_as_panel_tween: Tween = null
 
 
 func _ready() -> void:
@@ -494,6 +514,8 @@ func _build_confirm_overlay() -> void:
 		row.add_child(button)
 		_confirm_buttons.append(button)
 
+	# Paths resolve only once the overlay is in the tree (`_root` receives it
+	# above), so wire the ring after the add.
 	for index in _confirm_buttons.size():
 		var previous := _confirm_buttons[(index - 1 + _confirm_buttons.size()) % _confirm_buttons.size()]
 		var next := _confirm_buttons[(index + 1) % _confirm_buttons.size()]
@@ -501,7 +523,6 @@ func _build_confirm_overlay() -> void:
 		_confirm_buttons[index].focus_neighbor_bottom = next.get_path()
 
 	_confirm_root.visible = false
-
 
 ## Third modal layer for "Save As…". Kept inside the same overlay so the tree
 ## stays paused and no extra `Window` is created in a headless run. The root is
@@ -1176,42 +1197,77 @@ func is_open() -> bool:
 
 
 ## Show the overlay and pause the tree. Returns false when it was already open.
+## Focus is claimed before the transition starts, so keyboard and gamepad users
+## can act immediately and never wait for a tween to finish.
 func open() -> bool:
 	if _open:
 		return false
+	if _close_tween != null:
+		UiMotion.cancel(_close_tween, _root, 1.0)
+		_close_tween = null
 	_open = true
 	_confirm_open = false
 	_confirm_root.visible = false
+	_cancel_dialog_motion()
 	_save_as_open = false
 	_save_as_confirm = false
+	_cancel_save_as_motion()
 	_save_as_root.visible = false
 	_save_as_confirm_panel.visible = false
 	_root.visible = true
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
 	_status.accessibility_description = _bounded(_status.text)
 	_update_save_slot_label()
 	_load_settings()
 	get_tree().paused = true
 	_set_focus(0)
+	_open_tween = UiMotion.fade_in(_root, OPEN_SECONDS)
+	_panel_tween = UiMotion.slide_in(_panel, Vector2(0.0, 12.0), OPEN_SECONDS)
 	return true
 
 
 ## Hide the overlay and unpause the tree. Flushes a pending slider value that
-## never reached `drag_ended`.
+## never reached `drag_ended`. The close transition keeps input blocked only
+## for its short span; Reduced motion hides in the same frame.
 func resume() -> bool:
 	if not _open:
 		return false
 	_persist_settings()
 	_open = false
 	_confirm_open = false
+	_cancel_dialog_motion()
 	_confirm_root.visible = false
 	_save_as_open = false
 	_save_as_confirm = false
+	_cancel_save_as_motion()
 	_save_as_root.visible = false
 	_save_as_confirm_panel.visible = false
-	_root.visible = false
+	_confirm_root.modulate.a = 1.0
 	get_tree().paused = false
+	if _open_tween != null:
+		UiMotion.cancel(_open_tween, _root, 1.0)
+		_open_tween = null
+	if _panel_tween != null:
+		UiMotion.cancel(_panel_tween, _panel, 1.0)
+		_panel_tween = null
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_close_tween = UiMotion.fade_out(_root, CLOSE_SECONDS)
+	if _close_tween == null:
+		_root.visible = false
+	else:
+		_close_tween.finished.connect(_on_close_finished, CONNECT_ONE_SHOT)
 	return true
+
+
+## The fade-out finished naturally: hide the overlay but leave the final alpha
+## at 0.0 so the next open starts from a clean slate.
+func _on_close_finished() -> void:
+	_close_tween = null
+	if _open:
+		return
+	_root.visible = false
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
 # --- focus and actions -----------------------------------------------------
@@ -1333,9 +1389,13 @@ func open_save_as() -> bool:
 	_save_as_name.text = _save_as_slot_name(target) if _save_as_slot_occupied(target) else ""
 	_save_as_status.text = ""
 	_save_as_root.visible = true
+	_save_as_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_save_as_open = true
 	_update_save_as_confirm_text()
 	_set_save_as_focus("slot_" + str(target))
+	_cancel_save_as_motion()
+	_save_as_tween = UiMotion.fade_in(_save_as_root, DIALOG_SECONDS)
+	_save_as_panel_tween = UiMotion.slide_in(_save_as_panel, Vector2(0.0, 10.0), DIALOG_SECONDS)
 	return true
 
 
@@ -1346,7 +1406,9 @@ func close_save_as() -> bool:
 		return false
 	_save_as_open = false
 	_save_as_confirm = false
+	_cancel_save_as_motion()
 	_save_as_root.visible = false
+	_save_as_root.modulate.a = 1.0
 	_save_as_confirm_panel.visible = false
 	_set_focus(maxi(BUTTON_IDS.find("save_as"), 0))
 	return true
@@ -1591,13 +1653,18 @@ func _handle_save_as_joy(button: int) -> bool:
 # --- restart confirmation -------------------------------------------------
 
 ## Show the confirmation and move focus to Cancel. Returns false when the menu
-## is closed or the confirmation is already up.
+## is closed or the confirmation is already up. Focus is claimed before the
+## fade/slide starts.
 func open_restart_confirm() -> bool:
 	if not _open or _confirm_open or _save_as_open:
 		return false
 	_confirm_open = true
 	_confirm_root.visible = true
+	_confirm_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_set_confirm_focus(0)
+	_cancel_dialog_motion()
+	_dialog_tween = UiMotion.fade_in(_confirm_root, DIALOG_SECONDS)
+	_dialog_panel_tween = UiMotion.slide_in(_confirm_panel, Vector2(0.0, 10.0), DIALOG_SECONDS)
 	return true
 
 
@@ -1607,9 +1674,31 @@ func close_restart_confirm() -> bool:
 	if not _confirm_open:
 		return false
 	_confirm_open = false
+	_cancel_dialog_motion()
 	_confirm_root.visible = false
+	_confirm_root.modulate.a = 1.0
 	_set_focus(maxi(BUTTON_IDS.find("restart"), 0))
 	return true
+
+
+## Cancel both Save As transitions and restore the modal's resting pose.
+func _cancel_save_as_motion() -> void:
+	if _save_as_tween != null:
+		UiMotion.cancel(_save_as_tween, _save_as_root, 1.0)
+		_save_as_tween = null
+	if _save_as_panel_tween != null:
+		UiMotion.cancel(_save_as_panel_tween, _save_as_panel, 1.0)
+		_save_as_panel_tween = null
+
+
+## Cancel both dialog transitions and restore the modal's resting pose.
+func _cancel_dialog_motion() -> void:
+	if _dialog_tween != null:
+		UiMotion.cancel(_dialog_tween, _confirm_root, 1.0)
+		_dialog_tween = null
+	if _dialog_panel_tween != null:
+		UiMotion.cancel(_dialog_panel_tween, _confirm_panel, 1.0)
+		_dialog_panel_tween = null
 
 
 func _on_confirm_pressed(id: String) -> void:
@@ -1649,8 +1738,11 @@ func _restart_city() -> void:
 		_show_status(_t("base.ui.pause.restart_failed", "Restart failed."))
 		return
 	_confirm_open = false
+	_cancel_dialog_motion()
 	_confirm_root.visible = false
+	_confirm_root.modulate.a = 1.0
 	_open = false
+	_cancel_open_motion()
 	_root.visible = false
 	get_tree().paused = false
 	_restart_calls += 1
@@ -1672,12 +1764,29 @@ func _show_status(text: String) -> void:
 
 func _open_main_menu() -> void:
 	_open = false
+	_cancel_open_motion()
 	_root.visible = false
 	get_tree().paused = false
 	var error := get_tree().change_scene_to_file(_main_menu_scene)
 	if error != OK:
 		push_error("pause_menu: could not open %s (error %d)" % [_main_menu_scene, error])
 		get_tree().quit(1)
+
+
+## Cancel any live open/close/panel transition and leave the overlay hidden
+## at rest. Used when the scene changes underneath the menu.
+func _cancel_open_motion() -> void:
+	if _open_tween != null:
+		UiMotion.cancel(_open_tween, _root, 1.0)
+		_open_tween = null
+	if _panel_tween != null:
+		UiMotion.cancel(_panel_tween, _panel, 1.0)
+		_panel_tween = null
+	if _close_tween != null:
+		UiMotion.cancel(_close_tween, _root, 1.0)
+		_close_tween = null
+	_cancel_save_as_motion()
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
 func _quit() -> void:

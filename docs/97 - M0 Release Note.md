@@ -290,3 +290,9 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 ### Slot preview repair (2026-12-12)
 
 The slot picker gained a focusable **Repair previews** action and a pure `repair_previews(dir)` scan in `godot/save_slots.gd`. Missing images are generated as 128×72 RGBA PNGs from stable save facts (slot number, population, age, and a SHA-256 digest of the save bytes); an unreadable PNG is copied to `<thumb>.corrupt` and regenerated; a valid PNG keeps its exact bytes; a slot with no save is skipped. No viewport or clock is involved, so the same save and facts produce byte-identical output, and a second scan repairs nothing. The picker reports `Repaired 2 previews · replaced 1 corrupt` in its status line without closing or blocking. Marker: `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` (`scripts/smoke_thumb_repair.sh`, two identical runs).
+
+### Wave 76 reduced-motion UI transitions (2026-12-12)
+
+Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
+
+- **Deferred.** A visual pass on target hardware; future animation must opt in through `UiMotion`. The main menu itself stays unanimated.

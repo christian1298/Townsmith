@@ -193,9 +193,12 @@ Settings offers **Reduced motion** (On/Off, default Off). On snaps the campaign
 intro dolly, the settlement-follow weight, and the Mayor camera easing to their
 final pose instead of interpolating. It persists as
 `[accessibility] reduced_motion` in `settings.cfg`, previews live, restores on
-Cancel, and resets to Off. The menu has no tweens to shorten, so nothing is
-gated there. `MENU_REDUCED_MOTION status=ok checks=16 motion=1 cancel=1`
-(`scripts/smoke_reduced_motion.sh`).
+Cancel, and resets to Off. UI transitions opt in through `godot/ui_motion.gd`:
+the pause menu, its Save As and restart dialogs, and the campaign panel reveal
+are instant when On and capped at 150 ms when Off. The main menu itself stays unanimated.
+`MENU_REDUCED_MOTION status=ok checks=16 motion=1 cancel=1`
+`REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1`
+(`scripts/smoke_reduced_motion.sh`, `scripts/smoke_reduced_motion_ui.sh`).
 
 ## Movement key capture (2026-12-12)
 

@@ -61,7 +61,7 @@ crash_reports="ask"
 | Invert Y | On / Off | Flips vertical look only. |
 | Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in `user://input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
-| Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
+| Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The pause menu exposes the same row. |
 | Save slot sort | Name / Population / Age | Picker display order; stored as `[gameplay] slot_sort`. Population and Age sort descending, missing or invalid stats go last, ties fall back to slot number, and a hand-edited unknown value falls back to Name. Display-only: it never rewrites a save or sidecar. |
@@ -114,6 +114,7 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
 
+<<<<<<< HEAD
 ### 4.1 Widget contrast audit
 
 `godot/contrast_audit.gd` is the single source for the audited tones. The widgets read the same constants, and `AUDIT_ROWS` lists each foreground/background pair with its text size and large-text flag. `audit_rows(mode)` resolves the mode-dependent accents, then `contrast_audit_smoke.gd` evaluates the table in `off`, `high_contrast`, `protanopia`, `deuteranopia`, and `tritanopia`.
@@ -144,6 +145,21 @@ Thresholds are WCAG 2.1 AA: **4.5:1** for normal text and **3:1** for large text
 | Editor accent | `editor_accent(mode)` / `EDITOR_PANEL_BG` | 13 px | 5.43 | 4.5 |
 
 The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.5, 0.58)` scored 4.12:1. It is now `FOOTER_COLOR` `(0.55, 0.61, 0.69)` at 5.90:1. Every other pair already passed, so `off` otherwise keeps the shipped look. Settings value/status accents now follow the colour mode (`menu_accent`), which is why that row moves; `off` still uses the shipped gold. A visual pass on target hardware remains manual evidence, not a headless contract.
+=======
+### UI motion
+
+All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `duration()` is the single gate: it returns `0.0` when **Reduced motion** is On and otherwise clamps the request to 150 ms. `fade_in`, `fade_out`, and `slide_in` apply the final state in the calling frame with no Tween under reduced motion. `cancel()` kills a live tween and writes its target alpha (and resting position), so a control is never stranded at a partial fade; starting a second transition on the same control cancels the first.
+
+| Surface | Helper | Span | Reduced motion |
+|---|---|---|---|
+| Pause menu open/close | `fade_in`/`fade_out` + `slide_in` | 120 ms open, 100 ms close | Instant; Resume is focused before the tween starts |
+| Pause restart dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
+| Save As dialog | `fade_in` + `slide_in` | 100 ms | Instant; the selected slot row is focused before the tween starts |
+| Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
+
+The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off.
+
+>>>>>>> b757477 (feat(a11y): honour reduced motion in UI transitions)
 
 ## 5. What is not shipped yet
 
@@ -151,7 +167,12 @@ The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
 - Reduced motion covers the two eased surfaces that exist today (campaign intro dolly and settlement-follow weight); the menu has no tweens to shorten, and benchmark camera routes are measurement harnesses and stay deterministic.
+<<<<<<< HEAD
 - Still open: a visual contrast pass on target hardware and authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
+=======
+- Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
+- Still open: authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
+>>>>>>> b757477 (feat(a11y): honour reduced motion in UI transitions)
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - No per-profile settings; all settings are global for the machine user.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated
@@ -170,6 +191,7 @@ GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
+GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
