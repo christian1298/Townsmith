@@ -292,7 +292,8 @@ jobs:
             smoke_keybinds \
             smoke_color_mode \
             smoke_autosave \
-            smoke_reduced_motion; do
+            smoke_reduced_motion \
+            smoke_privacy_consent; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

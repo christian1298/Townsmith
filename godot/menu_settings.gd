@@ -29,6 +29,9 @@ extends RefCounted
 ##     autosave_seconds = 30
 ##     slot_sort = "name"
 ##
+##     [privacy]
+##     crash_reports = "ask"
+##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
 ## (100 / unmuted / windowed / vsync on / uncapped / 100% UI scale) and never
@@ -96,6 +99,14 @@ extends RefCounted
 ## `save_slot_sort` writes only this key so choosing a sort does not disturb
 ## unsaved Settings previews.
 ##
+## `crash_reports` is one of `PrivacyConsent.MODES` (`off`, `ask`, `always`)
+## and lives in `[privacy]`. `ask` is the default: the crash wrapper may write
+## a local report, and the consent copy is shown in Settings and in the report.
+## `off` suppresses every automatic capture, and `always` captures without the
+## prompt. There is no upload path in this slice; the live value and the
+## predicate live in `privacy_consent.gd` so the menu, the smoke, and
+## `scripts/crash_report.sh` share one definition.
+##
 ## The apply steps are the only AudioServer/DisplayServer/Engine dependencies;
 ## the rest is pure and is exercised directly by `--menu-smoke`,
 ## `--display-settings-smoke`, `--vsync-smoke`, `--ui-scale-smoke`, and
@@ -103,6 +114,7 @@ extends RefCounted
 
 const SETTINGS_PATH := "user://settings.cfg"
 const ColorMode = preload("res://color_mode.gd")
+const PrivacyConsent = preload("res://privacy_consent.gd")
 const VERSION := 1
 const DEFAULT_VOLUME := 100
 const DEFAULT_MUTED := false
@@ -156,6 +168,13 @@ static var _autosave_loaded := false
 ## Missing values sort last, and ties fall back to slot order.
 const SLOT_SORTS := ["name", "population", "age"]
 const DEFAULT_SLOT_SORT := "name"
+## Crash-report consent: one of `CRASH_REPORT_MODES`; `ask` is the default.
+## `off` writes nothing, `ask` and `always` allow a local report, and no mode
+## uploads anything. The menu and the crash wrapper share this value.
+const CRASH_REPORT_MODES := PrivacyConsent.MODES
+const DEFAULT_CRASH_REPORTS := PrivacyConsent.DEFAULT_MODE
+static var crash_reports := DEFAULT_CRASH_REPORTS
+static var _crash_reports_loaded := false
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
@@ -404,6 +423,51 @@ static func autosave_index(seconds: int) -> int:
 	return index if index >= 0 else AUTOSAVE_CHOICES.find(DEFAULT_AUTOSAVE_SECONDS)
 
 
+## One of `PrivacyConsent.MODES`; null, wrong types, and unknown tokens are
+## `ask`. The write path sanitizes too, so a bad value can never reach the file.
+static func sanitize_crash_reports(raw) -> String:
+	return PrivacyConsent.sanitize(raw)
+
+
+## Set the live consent mode and mark it loaded. Returns the applied value.
+static func apply_crash_reports(raw) -> String:
+	crash_reports = sanitize_crash_reports(raw)
+	_crash_reports_loaded = true
+	return crash_reports
+
+
+## Read `[privacy] crash_reports` from `path` into the live value.
+static func load_crash_reports(path: String = SETTINGS_PATH) -> String:
+	var state := load_from(path)
+	return apply_crash_reports(
+		state.get("crash_reports", DEFAULT_CRASH_REPORTS)
+	)
+
+
+## Load the consent mode once per process. The menu's settings load and the
+## standalone smoke call this; the wrapper reads the same key via
+## `scripts/privacy_consent.sh`.
+static func ensure_crash_reports_loaded(path: String = SETTINGS_PATH) -> String:
+	if _crash_reports_loaded:
+		return crash_reports
+	return load_crash_reports(path)
+
+
+## Whether a local crash report may be written for the live value.
+static func crash_capture_enabled(mode = null) -> bool:
+	return PrivacyConsent.capture_enabled(crash_reports if mode == null else mode)
+
+
+## Whether the consent copy should be surfaced for the live value.
+static func crash_should_prompt(mode = null) -> bool:
+	return PrivacyConsent.should_prompt(crash_reports if mode == null else mode)
+
+
+## OptionButton index for the mode; always valid after sanitizing.
+static func crash_reports_index(mode) -> int:
+	return PrivacyConsent.mode_index(mode)
+
+
 ## A multiplier that is always safe to divide by: the sanitized live value,
 ## never zero, never NaN/INF.
 static func safe_look_sensitivity() -> float:
@@ -521,14 +585,17 @@ static func defaults() -> Dictionary:
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"slot_sort": DEFAULT_SLOT_SORT,
+		"crash_reports": DEFAULT_CRASH_REPORTS,
 		"loaded": false,
 	}
 
 
 ## Read `path` and return
 ## `{version, volume, muted, window_mode, vsync, fps_cap, ui_scale,
-## sensitivity, invert_y, loaded}`. `loaded` is true only when the file was
-## read and accepted, so callers can tell a defaults fallback from a real save.
+## sensitivity, invert_y, color_mode, language, reduced_motion,
+## autosave_seconds, crash_reports, loaded}`. `loaded` is true only when the
+## file was read and accepted, so callers can tell a defaults fallback from a
+## real save.
 static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	var result := defaults()
 	if path.is_empty() or not FileAccess.file_exists(path):
@@ -577,6 +644,9 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["slot_sort"] = sanitize_slot_sort(
 		config.get_value("gameplay", "slot_sort", DEFAULT_SLOT_SORT)
 	)
+	result["crash_reports"] = sanitize_crash_reports(
+		config.get_value("privacy", "crash_reports", DEFAULT_CRASH_REPORTS)
+	)
 	result["loaded"] = true
 	return result
 
@@ -602,7 +672,8 @@ static func save_to(
 	autosave_seconds = null,
 	reduced_motion = null,
 	language = null,
-	slot_sort = null
+	slot_sort = null,
+	crash_reports = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -629,6 +700,9 @@ static func save_to(
 		existing["reduced_motion"] if reduced_motion == null else reduced_motion
 	)
 	var slot_sort_value = existing["slot_sort"] if slot_sort == null else slot_sort
+	var crash_reports_value = (
+		existing["crash_reports"] if crash_reports == null else crash_reports
+	)
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -646,6 +720,9 @@ static func save_to(
 	)
 	config.set_value("gameplay", "autosave_seconds", sanitize_autosave(autosave_value))
 	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))
+	config.set_value(
+		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)
+	)
 	return config.save(path)
 
 

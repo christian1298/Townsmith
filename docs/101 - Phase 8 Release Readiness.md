@@ -50,7 +50,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Save compatibility goldens | **Ready** | `SAVE_GOLDEN files=4 roundtrip=4 status=ok`; docs/75 §7.4 | A released old build to migrate from |
 | Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora; menu backup restore (`SAVE_RECOVERY checks=13`) | — |
 | Cross-version migration | **Partial** | `SAVE_MIGRATION file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`; docs/75 §7.5 | A released old build to migrate from |
-| Crash reporting and logging | **Partial** | `scripts/collect_logs.sh` support bundle; `scripts/crash_report.sh` local capture (`CRASH_REPORT_SMOKE status=ok`) | Opt-in telemetry/consent and platform crash upload |
+| Crash reporting and logging | **Partial** | `scripts/collect_logs.sh` support bundle; `scripts/crash_report.sh` local capture gated by `[privacy] crash_reports` (`CRASH_REPORT_SMOKE status=ok`; `CRASH_CONSENT skipped=1 reason=off`) | Platform crash upload, opt-in telemetry, and a native first-crash dialog remain external |
 
 ### Onboarding and tutorial
 
@@ -84,7 +84,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=291 world=873 content=34`; pseudo-locale green | — |
+| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=324 world=918 content=34`; pseudo-locale green | — |
 | Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
 | Content pack validation | **Ready** | `townsmith-content validate` runs the shared `core_city` loader/registry path; `parity_matches_the_runtime_registry` pins packs, per-kind documents, id set, order, and checksum; `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` (`scripts/smoke_content_parity.sh`) | Live-pack adoption: placement costs and simulation still do not consume pack definitions (Phase 7 remainder) |
 | Language packs / mod strings | **Partial** | `user://languages/*.json` data packs, EN fallback per key (`LANGUAGE_PACK packs=1 fallback=1`) | RTL layouts, per-pack fonts, pack-supplied number formats |
@@ -109,7 +109,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Store build and packaging | **Partial** | Linux/Windows export presets + `PACKAGE_BUILD status=ok`; reproducible `manifest.json` beside `version.json` (`PACKAGE_MANIFEST status=ok ... target=dryrun`) with `PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1`; local 72 MiB Linux export verified | Code signing, store metadata, CI templates, and license/NOTICE choice ([[09 - Open Questions]] Q-136) |
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
 | Marketing trailer and store page | **Missing** | — | — |
-| Privacy and crash-consent copy | **Missing** | — | Localized consent + docs |
+| Privacy and crash-consent copy | **Partial** | `[privacy] crash_reports` off/ask/always with EN/DE Settings copy and local-only reports (`PRIVACY_CONSENT status=ok default=ask off=1 ask=1 persist=1 capture=1`); [[107 - Privacy and Crash Consent]] | Platform crash upload, a native first-crash dialog, and localized store-policy copy remain external |
 | Rollback plan | **Partial** | Atomic `.bak`, `--save-rotate 0..=10` chain, `--verify-save` (`SERVER_VERIFY`), and `scripts/rollback_check.sh` chain inventory (`ROLLBACK_CHECK status=ok`); [[106 - Rollback Runbook]] | Live restore drill on a staging server |
 
 ## 3. Exit-criteria gate
@@ -141,3 +141,4 @@ The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
 - [[94 - Vertical Slice M0]] — the playable slice this checklist starts from.
 - [[97 - M0 Release Note]] — what M0 ships and its known gaps.
 - [[100 - Manual Test Checklist]] — the human session procedure.
+- [[107 - Privacy and Crash Consent]] — consent modes, local-only evidence, deletion, and the store-submission checklist.
