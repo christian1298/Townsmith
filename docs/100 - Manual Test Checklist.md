@@ -228,6 +228,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-9 | Right-click a completed home and press `F2`. | The citizen panel lists households, residents, employed/unemployed state, commute and income/day, and food/water/rest percentages. |
 | B-10 | Press `F1` and inspect Population, Jobs, Needs, and Construction sections. | Housing/vacancy, jobs/employed, happiness/needs, and construction counts are consistent with the HUD and citizen panel. Numbers format per locale. |
 | B-11 | Use `L` to borrow (optional) or `T` to cycle tax policy, then reopen the dashboard. | The treasury balance and income/upkeep lines change coherently; no NaN, negative overflow, or stale value. |
+| B-12 | Press `F1` and inspect the **Demand & capacity** section; focus it with Tab/arrow keys or the D-pad. | Housing, jobs, and utilities show live demand vs capacity with units, a Short/Balanced/Over capacity text label, and `—` instead of a number when data is unavailable. The section uses the same gold focus ring as the build strip. |
 
 **Pass / Fail / Notes:**
 

@@ -1,0 +1,553 @@
+extends VBoxContainer
+
+## Compact "Demand & capacity" section for the F1 city dashboard.
+##
+## The rows read only the values the bridge already exposes:
+## - `city_summary()`: population, housing_capacity, jobs, employed, unemployed;
+## - `utilities_state()`: water/power demand, capacity, served, open.
+##
+## The section does not run a second simulation. A row's status is a direct
+## comparison of the demand the simulation reports with the capacity the
+## simulation reports: demand above capacity is **Short**, equal is
+## **Balanced**, and capacity above demand is **Over capacity**. A value the
+## bridge does not have (no world, no utility store, no consumers) renders as
+## the explicit `—` state instead of a fabricated zero.
+##
+## Layout is built once in `_init()`. `refresh()` only rewrites text and
+## accessibility properties, so the dashboard's 0.5 s cadence allocates no
+## nodes. The three row headers are focusable buttons that reuse the build
+## strip's gold focus ring and are wired into a vertical focus ring.
+
+const WorldI18n = preload("res://world_i18n.gd")
+
+const ROW_HOUSING := "housing"
+const ROW_JOBS := "jobs"
+const ROW_UTILITIES := "utilities"
+const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES]
+
+const STATE_SHORT := "short"
+const STATE_BALANCED := "balanced"
+const STATE_OVER := "over"
+const STATE_UNAVAILABLE := "unavailable"
+
+## Float guard for demand/capacity equality. Utilities store f64 demand where
+## power adds 0.25 per resident plus one per worker, so exact integer equality
+## is not reliable for that row.
+const EPSILON := 0.000_001
+
+const A11Y_NAME_LIMIT := 80
+const A11Y_DESCRIPTION_LIMIT := 240
+
+const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
+const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
+const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+
+var _i18n
+var _title: Label
+var _rows: Array[Button] = []
+var _details: Array[Label] = []
+var _by_key: Dictionary = {}
+var _statuses: Dictionary = {}
+var _texts: Dictionary = {}
+var _a11y_names: Dictionary = {}
+var _a11y_descriptions: Dictionary = {}
+
+
+func _init() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+	add_theme_constant_override("separation", 3)
+
+	_title = Label.new()
+	_title.name = "DemandTitle"
+	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title.focus_mode = Control.FOCUS_NONE
+	add_child(_title)
+
+	for key in ROW_KEYS:
+		var row := VBoxContainer.new()
+		row.name = "%sRow" % key.capitalize()
+		row.add_theme_constant_override("separation", 0)
+		add_child(row)
+
+		var header := Button.new()
+		header.name = "%sHeader" % key.capitalize()
+		header.focus_mode = Control.FOCUS_ALL
+		header.flat = true
+		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		header.custom_minimum_size = Vector2(0.0, 22.0)
+		header.add_theme_font_size_override("font_size", 13)
+		header.add_theme_color_override("font_color", TEXT_COLOR)
+		header.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		header.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+		header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+		header.add_theme_stylebox_override("focus", _make_focus_ring())
+		header.pressed.connect(_on_row_pressed.bind(key))
+		row.add_child(header)
+
+		var detail := Label.new()
+		detail.name = "%sDetail" % key.capitalize()
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		detail.add_theme_font_size_override("font_size", 12)
+		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		detail.focus_mode = Control.FOCUS_NONE
+		row.add_child(detail)
+
+		_rows.append(header)
+		_details.append(detail)
+		_by_key[key] = {"row": row, "header": header, "detail": detail, "button_index": _rows.size() - 1}
+		_statuses[key] = STATE_UNAVAILABLE
+		_texts[key] = ""
+		_a11y_names[key] = ""
+		_a11y_descriptions[key] = ""
+
+
+func _ready() -> void:
+	# Paths are only absolute once the section is inside the dashboard tree.
+	_wire_focus_ring()
+
+
+func configure(i18n) -> void:
+	_i18n = i18n
+	_title.text = _t("base.ui.demand.title", "Demand & capacity")
+	_title.accessibility_name = _t("base.ui.demand.a11y.name", "Demand and capacity")
+	if _i18n != null:
+		for key in ROW_KEYS:
+			var entry: Dictionary = _by_key[key]
+			var header: Button = entry["header"]
+			header.accessibility_name = _empty_a11y_name(key)
+	_refresh_titles()
+
+
+## Rewrite the three rows from live bridge dictionaries. Returns the status of
+## each row for callers and the smoke. Unknown or zeroed data stays `—`.
+func refresh(city: Dictionary, utilities: Dictionary) -> Dictionary:
+	_refresh_titles()
+	_refresh_housing(city)
+	_refresh_jobs(city)
+	_refresh_utilities(utilities)
+	return {
+		"ok": true,
+		ROW_HOUSING: _statuses[ROW_HOUSING],
+		ROW_JOBS: _statuses[ROW_JOBS],
+		ROW_UTILITIES: _statuses[ROW_UTILITIES],
+	}
+
+
+func row_text(key: String) -> String:
+	return str(_texts.get(key, ""))
+
+
+func row_detail_text(key: String) -> String:
+	var entry: Dictionary = _by_key.get(key, {})
+	if entry.is_empty():
+		return ""
+	return str((entry["detail"] as Label).text)
+
+
+func status_for(key: String) -> String:
+	return str(_statuses.get(key, STATE_UNAVAILABLE))
+
+
+func row_a11y_name(key: String) -> String:
+	return str(_a11y_names.get(key, ""))
+
+
+func row_a11y_description(key: String) -> String:
+	return str(_a11y_descriptions.get(key, ""))
+
+
+func rows() -> Array[Button]:
+	return _rows.duplicate()
+
+
+func focus_first() -> bool:
+	if _rows.is_empty():
+		return false
+	_rows[0].grab_focus()
+	return has_row_focus()
+
+
+func has_row_focus() -> bool:
+	for row in _rows:
+		if row.has_focus():
+			return true
+	return false
+
+
+func focused_index() -> int:
+	for index in _rows.size():
+		if _rows[index].has_focus():
+			return index
+	return -1
+
+
+func move_focus(step: int) -> int:
+	if _rows.is_empty():
+		return -1
+	var index := focused_index()
+	if index < 0:
+		index = 0 if step >= 0 else _rows.size() - 1
+	else:
+		index = posmod(index + step, _rows.size())
+	_rows[index].grab_focus()
+	return index
+
+
+## Handle the four pad actions the section owns. The host closes the dashboard
+## on `ui_cancel`; the section leaves it unhandled so the normal back gesture
+## still works. Other pad actions fall through to the world build loop.
+func handle_pad(action: String) -> bool:
+	match action:
+		"ui_up":
+			move_focus(-1)
+			return true
+		"ui_down":
+			move_focus(1)
+			return true
+		"ui_accept":
+			return has_row_focus()
+	return false
+
+
+func focus_style_present() -> bool:
+	if _rows.is_empty():
+		return false
+	return _rows[0].has_theme_stylebox_override("focus")
+
+
+func focus_neighbors_ok() -> bool:
+	if _rows.size() < 2:
+		return false
+	for index in _rows.size():
+		var row := _rows[index]
+		if row.focus_neighbor_top.is_empty() or row.focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func _on_row_pressed(key: String) -> void:
+	var entry: Dictionary = _by_key.get(key, {})
+	if entry.is_empty():
+		return
+	(entry["header"] as Button).grab_focus()
+
+
+func _wire_focus_ring() -> void:
+	for index in _rows.size():
+		var previous := _rows[(index - 1 + _rows.size()) % _rows.size()]
+		var next := _rows[(index + 1) % _rows.size()]
+		_rows[index].focus_neighbor_top = previous.get_path()
+		_rows[index].focus_neighbor_bottom = next.get_path()
+
+
+func _make_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = FOCUS_FILL
+	ring.border_color = FOCUS_BORDER
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
+
+
+func _refresh_titles() -> void:
+	if _i18n == null:
+		return
+	_title.text = _t("base.ui.demand.title", "Demand & capacity")
+	_title.accessibility_name = _t("base.ui.demand.a11y.name", "Demand and capacity")
+	for key in ROW_KEYS:
+		var header: Button = _by_key[key]["header"]
+		header.accessibility_name = _empty_a11y_name(key)
+
+
+func _refresh_housing(city: Dictionary) -> void:
+	var demand := int(city.get("population", 0))
+	var capacity := int(city.get("housing_capacity", 0))
+	var available := bool(city.get("ok", false)) and (demand > 0 or capacity > 0)
+	if not available:
+		_set_unavailable(ROW_HOUSING, "Housing", "Housing demand")
+		return
+	var state := _classify(float(demand), float(capacity))
+	var gap: String
+	if state == STATE_SHORT:
+		gap = _t("base.ui.demand.housing.short", "{gap} short", {
+			"gap": _fmt_float(float(demand - capacity)),
+		})
+	elif state == STATE_BALANCED:
+		gap = _t("base.ui.demand.housing.none_vacant", "no vacancy")
+	else:
+		gap = _t("base.ui.demand.housing.vacant", "{gap} vacant", {
+			"gap": _fmt_float(float(capacity - demand)),
+		})
+	var detail := _t(
+		"base.ui.demand.housing.line",
+		"{demand} residents / {capacity} homes · {gap}",
+		{
+			"demand": _fmt_int(demand),
+			"capacity": _fmt_int(capacity),
+			"gap": gap,
+		}
+	)
+	_set_row(
+		ROW_HOUSING,
+		_t("base.ui.demand.row.housing", "Housing"),
+		state,
+		detail,
+		_t("base.ui.demand.unit.housing", "Unit: residents needing a home versus completed housing slots.")
+	)
+
+
+func _refresh_jobs(city: Dictionary) -> void:
+	var filled := int(city.get("employed", 0))
+	var capacity := int(city.get("jobs", 0))
+	var unemployed := int(city.get("unemployed", 0))
+	var workers := filled + unemployed
+	var available := bool(city.get("ok", false)) and (capacity > 0 or workers > 0)
+	if not available:
+		_set_unavailable(ROW_JOBS, "Jobs", "Jobs demand")
+		return
+	var state := _classify(float(workers), float(capacity))
+	var vacant := maxi(capacity - filled, 0)
+	var detail := _t(
+		"base.ui.demand.jobs.line",
+		"{filled} filled / {capacity} jobs · {vacant} vacant · {unemployed} unemployed",
+		{
+			"filled": _fmt_int(filled),
+			"capacity": _fmt_int(capacity),
+			"vacant": _fmt_int(vacant),
+			"unemployed": _fmt_int(unemployed),
+		}
+	)
+	_set_row(
+		ROW_JOBS,
+		_t("base.ui.demand.row.jobs", "Jobs"),
+		state,
+		detail,
+		_t("base.ui.demand.unit.jobs", "Unit: workers seeking work versus completed job slots.")
+	)
+
+
+func _refresh_utilities(utilities: Dictionary) -> void:
+	var open := bool(utilities.get("ok", false)) and bool(utilities.get("open", false))
+	var kinds: Array[String] = []
+	if open and (_float(utilities, "water_demand") > 0.0 or _float(utilities, "water_capacity") > 0.0):
+		kinds.append("water")
+	if open and (_float(utilities, "power_demand") > 0.0 or _float(utilities, "power_capacity") > 0.0):
+		kinds.append("power")
+	if kinds.is_empty():
+		_set_unavailable(ROW_UTILITIES, "Utilities", "Utility capacity")
+		return
+	var states: Array[String] = []
+	var segments: Array[String] = []
+	for kind in kinds:
+		var demand := _float(utilities, "%s_demand" % kind)
+		var capacity := _float(utilities, "%s_capacity" % kind)
+		var served := _float(utilities, "%s_served" % kind)
+		var state := _classify_service(demand, capacity, served)
+		states.append(state)
+		var headroom := capacity - demand
+		var headroom_text: String
+		if headroom >= -EPSILON:
+			headroom_text = _t("base.ui.demand.headroom.spare", "{value} headroom", {
+				"value": _fmt_float(maxf(headroom, 0.0)),
+			})
+		else:
+			headroom_text = _t("base.ui.demand.headroom.short", "{value} short", {
+				"value": _fmt_float(-headroom),
+			})
+		var served_pct := 100.0
+		if demand > EPSILON:
+			served_pct = clampf(served / demand, 0.0, 1.0) * 100.0
+		segments.append(_t(
+			"base.ui.demand.utilities.%s" % kind,
+			"%s {demand} / {capacity} · {headroom} · {served}%% served" % kind.capitalize(),
+			{
+				"demand": _fmt_float(demand),
+				"capacity": _fmt_float(capacity),
+				"headroom": headroom_text,
+				"served": _fmt_float(served_pct),
+			}
+		))
+	var state := _combine_states(states)
+	var detail := _t(
+		"base.ui.demand.utilities.line",
+		"{segments}",
+		{"segments": " · ".join(segments)}
+	)
+	_set_row(
+		ROW_UTILITIES,
+		_t("base.ui.demand.row.utilities", "Utilities"),
+		state,
+		detail,
+		_t(
+			"base.ui.demand.unit.utilities",
+			"Unit: demand units versus installed site capacity; headroom is capacity minus demand."
+		)
+	)
+
+
+func _set_row(key: String, title: String, state: String, detail: String, unit: String) -> void:
+	var entry: Dictionary = _by_key[key]
+	var header: Button = entry["header"]
+	var status := _status_label(state)
+	var header_text := "%s · %s · %s" % [title, status, _unit_short(key)]
+	header.text = header_text
+	(entry["detail"] as Label).text = detail
+	_statuses[key] = state
+	_texts[key] = header_text
+	var a11y_label := _a11y_label(key, title)
+	var name := _t(
+		"base.ui.demand.a11y.row_name",
+		"{label}: {status}",
+		{"label": a11y_label, "status": status}
+	)
+	var description := _t(
+		"base.ui.demand.a11y.row",
+		"{label}: {status}. {detail}. {unit}",
+		{"label": a11y_label, "status": status, "detail": detail, "unit": unit}
+	)
+	_a11y_names[key] = _clip(name, A11Y_NAME_LIMIT)
+	_a11y_descriptions[key] = _clip(description, A11Y_DESCRIPTION_LIMIT)
+	header.accessibility_name = _a11y_names[key]
+	header.accessibility_description = _a11y_descriptions[key]
+
+
+func _set_unavailable(key: String, fallback_title: String, fallback_label: String) -> void:
+	var entry: Dictionary = _by_key[key]
+	var header: Button = entry["header"]
+	var title := _t("base.ui.demand.row.%s" % key, fallback_title)
+	var dash := "—"
+	header.text = "%s · %s · %s" % [title, dash, _unit_short(key)]
+	(entry["detail"] as Label).text = dash
+	_statuses[key] = STATE_UNAVAILABLE
+	_texts[key] = header.text
+	var label := _t("base.ui.demand.a11y.%s" % key, fallback_label)
+	var name := _t(
+		"base.ui.demand.a11y.row_name",
+		"{label}: {status}",
+		{"label": label, "status": dash}
+	)
+	var description := _t(
+		"base.ui.demand.a11y.row_unavailable",
+		"{label}: not available. {unit}",
+		{
+			"label": label,
+			"unit": _t(
+				"base.ui.demand.unit.%s" % ("utilities" if key == ROW_UTILITIES else key),
+				""
+			),
+		}
+	)
+	_a11y_names[key] = _clip(name, A11Y_NAME_LIMIT)
+	_a11y_descriptions[key] = _clip(description, A11Y_DESCRIPTION_LIMIT)
+	header.accessibility_name = _a11y_names[key]
+	header.accessibility_description = _a11y_descriptions[key]
+
+
+func _empty_a11y_name(key: String) -> String:
+	var fallback := "Housing demand"
+	if key == ROW_JOBS:
+		fallback = "Jobs demand"
+	elif key == ROW_UTILITIES:
+		fallback = "Utility capacity"
+	return _t("base.ui.demand.a11y.%s" % key, fallback)
+
+
+func _a11y_label(key: String, fallback: String) -> String:
+	return _t("base.ui.demand.a11y.%s" % key, fallback)
+
+
+func _unit_short(key: String) -> String:
+	var fallback := "demand vs capacity"
+	if key == ROW_HOUSING:
+		fallback = "residents vs homes"
+	elif key == ROW_JOBS:
+		fallback = "workers vs jobs"
+	return _t("base.ui.demand.unit_short.%s" % key, fallback)
+
+
+func _status_label(state: String) -> String:
+	match state:
+		STATE_SHORT:
+			return _t("base.ui.demand.status.short", "Short")
+		STATE_BALANCED:
+			return _t("base.ui.demand.status.balanced", "Balanced")
+		STATE_OVER:
+			return _t("base.ui.demand.status.over", "Over capacity")
+	return "—"
+
+
+func _classify(demand: float, capacity: float) -> String:
+	if demand > capacity + EPSILON:
+		return STATE_SHORT
+	if absf(demand - capacity) <= EPSILON:
+		return STATE_BALANCED
+	return STATE_OVER
+
+
+func _classify_service(demand: float, capacity: float, served: float) -> String:
+	if demand > EPSILON and served + EPSILON < demand:
+		return STATE_SHORT
+	return _classify(demand, capacity)
+
+
+func _combine_states(states: Array[String]) -> String:
+	if states.has(STATE_SHORT):
+		return STATE_SHORT
+	if states.has(STATE_BALANCED):
+		return STATE_BALANCED
+	if states.has(STATE_OVER):
+		return STATE_OVER
+	return STATE_UNAVAILABLE
+
+
+func _float(source: Dictionary, key: String) -> float:
+	var value = source.get(key, 0.0)
+	if value is float:
+		return value if is_finite(value) else 0.0
+	if value is int:
+		return float(value)
+	if value is String and value.is_valid_float():
+		return float(value)
+	return 0.0
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null:
+		return _i18n.format_int(value)
+	return str(value)
+
+
+func _fmt_float(value: float) -> String:
+	if not is_finite(value):
+		return "—"
+	if absf(value - roundf(value)) <= 0.0005:
+		return _fmt_int(int(roundf(value)))
+	if _i18n != null:
+		return _i18n.format_float(value, 1)
+	return "%.1f" % value
+
+
+func _t(key: String, fallback: String, params := {}) -> String:
+	if _i18n != null:
+		return _i18n.t(key, params)
+	if params.is_empty():
+		return fallback
+	var text := fallback
+	for name in params:
+		text = text.replace("{%s}" % name, str(params[name]))
+	return text
+
+
+func _clip(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > limit:
+		clipped = clipped.substr(0, limit)
+	return clipped

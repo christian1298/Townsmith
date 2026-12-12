@@ -18,6 +18,7 @@ const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
+const DemandPanel = preload("res://demand_panel.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const SaveSlots = preload("res://save_slots.gd")
@@ -46,6 +47,9 @@ const GAMEPAD_ACTIONS := [
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
+## Pad actions the dashboard's Demand & capacity rows own while focused. Other
+## actions fall through to the normal build/pause dispatcher.
+const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -389,6 +393,7 @@ var dashboard_panel: PanelContainer
 var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
+var demand_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 # Off-screen, zero-alpha Label proxies that expose the settlement dashboard
@@ -1353,6 +1358,10 @@ func _setup_ui() -> void:
 	dashboard_title.text = i18n.t("base.ui.dashboard.title")
 	dashboard_title.add_theme_font_size_override("font_size", 20)
 	dashboard_box.add_child(dashboard_title)
+	demand_panel = DemandPanel.new()
+	demand_panel.name = "DemandPanel"
+	demand_panel.configure(i18n)
+	dashboard_box.add_child(demand_panel)
 	dashboard_text = RichTextLabel.new()
 	dashboard_text.name = "DashboardText"
 	dashboard_text.bbcode_enabled = true
@@ -1702,6 +1711,12 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
+			and DEMAND_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		else:
+			handled = demand_panel.handle_pad(action)
 	else:
 		match action:
 			"ui_up":
@@ -4868,6 +4883,10 @@ func _toggle_dashboard() -> bool:
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+		if demand_panel != null:
+			demand_panel.focus_first()
+	else:
+		_ensure_focus_owner()
 	return dashboard_visible
 
 ## Builds one hidden Label proxy. Kept explicit so the three nodes share the
@@ -5009,6 +5028,8 @@ func _update_dashboard() -> void:
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
+	if demand_panel != null:
+		demand_panel.refresh(city, utilities)
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
