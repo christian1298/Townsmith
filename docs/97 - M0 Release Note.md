@@ -297,26 +297,22 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 
 - **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
 
-### Wave 78 save integrity report (2026-12-12)
+### Wave 78 quit-to-main-menu confirmation (2026-12-12)
 
-`townsmith-server --verify-all --save PATH [--json]` walks the primary, `.bak`,
-and `.bak.1`…`.bak.10` files using the same discovery rule as
-`scripts/rollback_check.sh`, hashes each with SHA-256, and reuses the existing
-`--verify-save` loader checks. The verdict is `ok` when the primary verifies,
-`degraded` when only a backup does, and `failed` when none do; exit codes are
-0/1/2 and usage is 3. It is read-only — no write, rename, or delete — and
-dispatches before `--listen`. Marker: `SERVER_VERIFY_ALL status=degraded
-files=3 primary=error newest=world.json.bak checksum=<sha256>`. The JSON form
-adds the newest-first per-file array (`generation`, `role`, `path`, `bytes`,
-`sha256`, `verify`, optional `error`). `scripts/smoke_verify_all.sh` covers ok,
-degraded, failed, JSON, usage, and the no-modification invariant:
-`VERIFY_ALL_SMOKE status=ok ok=1 degraded=1 failed=1 json=1`.
+**Main Menu** in the Esc overlay no longer changes scenes on the first press. It opens a Cancel-first modal in the same overlay, so the tree pause state is unchanged while the player decides. The body reads **Unsaved changes will be lost** when the world's existing dirty flag (`_autosave_should_write()`, the save-signature comparison the autosave skip already uses) reports a difference from the last save; a clean world gets plain copy. Confirm calls the main-menu path exactly once, closes the overlay, and unpauses before the scene change; it never auto-saves. Cancel, Esc, or pad B returns focus to the **Main Menu** row. The dialog uses the same 100 ms `UiMotion` fade/slide as the restart confirmation and settles instantly under Reduced motion. Contract: `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` (`scripts/smoke_quit_confirm.sh`).
 
-- **Deferred.** A scheduled/background chain audit and off-host comparison
-  remain operator concerns; this slice reports only local files.
+- **Deferred.** Quit-to-desktop still closes immediately; only the in-world **Main Menu** row asks first. Unsaved-copy text is deliberately short and does not list what changed.
 
 ### Wave 76 reduced-motion UI transitions (2026-12-12)
 
 Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
 
 - **Deferred.** A visual pass on target hardware; future animation must opt in through `UiMotion`. The main menu itself stays unanimated.
+
+### Wave 78 right-to-left groundwork (2026-12-12)
+
+- **Resolver.** `LanguagePacks.direction(locale, packs)` returns `ltr`/`rtl` from the closed `ar`/`he`/`fa`/`ur` table (regions included). A pack `direction` field wins in either direction and an invalid value is skipped; unknown locales are ltr. `WorldI18n.direction()` resolves against the discovered packs.
+- **Godot.** `godot/ui_direction.gd` applies `Control.layout_direction` to the main-menu root and its Settings, slot-picker, and recovery overlay roots on every locale change; child containers, labels, option buttons, and anchored panels mirror with it. `UiDirection.mirror_anchors()` is the fallback for controls outside an RTL root.
+- **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
+- **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
+- **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
