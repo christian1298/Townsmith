@@ -262,6 +262,7 @@ jobs:
             smoke_editor_selection \
             smoke_editor_help \
             smoke_editor_surface \
+            smoke_voxel_texture_array \
             smoke_editor_chunk_mesh; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

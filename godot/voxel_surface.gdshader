@@ -1,17 +1,25 @@
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
 
-// Procedural voxel surface detail (docs/94 §31).
+// Procedural voxel surface detail (docs/94 §31) plus the per-material texture
+// array (docs/03 §6, docs/101).
 //
-// The editor and blueprint volume meshes carry one vertex colour per material
-// and no useful UVs, so this shader rebuilds detail from world position and
-// normal instead of sampling a texture atlas. It is deliberately cheap: three
-// triplanar taps (one per axis), each using `fract` cells and one hash. Detail
-// only modulates the vertex colour; it never replaces it.
+// The editor and blueprint volume meshes carry one vertex colour per material,
+// no useful per-face UVs, and a per-vertex layer selector in UV2. This shader
+// samples the material tile at voxel scale, then rebuilds detail from world
+// position and normal for grain and mortar. The array is nearest-filtered so a
+// 16-pixel tile stays crisp on a 10 cm face; it is sampled as linear data, not
+// sRGB, because the mesh vertex colours it replaces are linear too.
+//
+// `UV2.x` is the layer index (an integer float), written by `editor.gd` when a
+// chunk mesh is built. A mesh without UV2 samples layer 0.
 
-// Multiplied into the vertex colour. Default is neutral; a caller may tint a
+uniform sampler2DArray atlas : filter_nearest, repeat_enable;
+// Multiplied into the sampled tile. Default is neutral; a caller may tint a
 // whole surface (hover, selection, construction state) without editing colours.
 uniform vec3 tint : source_color = vec3(1.0);
+// Tiles per metre. 10 gives exactly one tile per 10 cm voxel face.
+uniform float uv_scale = 10.0;
 // Cells per metre. 6 gives ~17 cm brick-ish cells on a 10 cm voxel grid.
 uniform float detail_scale = 6.0;
 // How strongly per-cell grain varies. 0 disables grain, 1 is full contrast.
@@ -56,7 +64,9 @@ void fragment() {
 		+ cell_detail(world_pos.xz * detail_scale) * weight.y
 		+ cell_detail(world_pos.xy * detail_scale) * weight.z;
 
-	ALBEDO = COLOR.rgb * tint * detail;
+	vec3 tile = texture(atlas, vec3(UV * uv_scale, floor(UV2.x + 0.5))).rgb;
+
+	ALBEDO = tile * tint * detail;
 	ROUGHNESS = 1.0;
 	METALLIC = 0.0;
 	SPECULAR = 0.25;

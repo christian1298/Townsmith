@@ -449,7 +449,7 @@ Use one block per defect. Put the route step in the title so duplicates are obvi
 
 | Area | Status in this build | What to do |
 |---|---|---|
-| **Textures / atlas** | Surfaces use a procedural triplanar grain/mortar shader over per-material vertex colours. There is no authored texture atlas or per-material texture. | Do not report flat/procedural surfaces as missing art. Report a broken shader only if `EDITOR_SURFACE` fails or surfaces render magenta/untextured. |
+| **Textures / atlas** | Surfaces use a procedural per-material texture array (16×16 tiles built in code from the palette) plus a triplanar grain/mortar shader. There is no authored art. | Do not report flat/procedural surfaces as missing art. Report a broken shader only if `EDITOR_SURFACE` or `VOXEL_TEXTURE_ARRAY` fails, or surfaces render magenta/untextured. |
 | **Thumbnail repair** | Thumbnails are written on save and shown by the browser; a save whose thumbnail failed has no repair/regenerate action, only the explicit missing state. | Report a wrong/blank thumbnail, not the absent repair button. |
 | **Async save** | The world autosave is synchronous; a ten-save probe records a ~20 ms median hitch (`AUTOSAVE_HITCH`). The profile shows serialization is 0.3–0.4 ms and the durable write 19–45 ms; the thread split is still open. | Expect a one-frame hitch every ~30 s. Report a freeze over ~1 s, a failed write, or a lost save — not the expected ~20 ms. |
 | **Recorded human playtest** | Still the only open M0 acceptance item. This checklist is how to produce that evidence. | Complete one 30–45 minute New City session, capture it, and attach the JSON/markdown/log. |
