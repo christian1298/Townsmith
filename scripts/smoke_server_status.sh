@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Smoke for the operator `--status` command and listener heartbeat (docs/104).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SERVER="${TOWNSMITH_SERVER:-$ROOT/target/debug/townsmith-server}"
+
+if [[ ! -x "$SERVER" ]]; then
+	cargo build -q -p townsmith-server --manifest-path "$ROOT/Cargo.toml"
+	SERVER="$ROOT/target/debug/townsmith-server"
+fi
+
+DIR="$(mktemp -d)"
+PID=""
+cleanup() {
+	if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
+		kill -TERM "$PID" 2>/dev/null || true
+		wait "$PID" 2>/dev/null || true
+	fi
+	rm -rf "$DIR"
+}
+trap cleanup EXIT
+
+SAVE="$DIR/world.json"
+STATUS="$DIR/status.json"
+LOG="$DIR/server.log"
+
+"$SERVER" --listen 0 --save "$SAVE" --status-file "$STATUS" >"$LOG" 2>&1 &
+PID=$!
+
+for _ in $(seq 1 200); do
+	if grep -q '^SERVER_LISTEN status=ok address=' "$LOG" && [[ -s "$STATUS" ]]; then
+		break
+	fi
+	if ! kill -0 "$PID" 2>/dev/null; then
+		echo "server exited before binding:" >&2
+		cat "$LOG" >&2
+		exit 1
+	fi
+	sleep 0.05
+done
+
+if ! grep -q '^SERVER_LISTEN status=ok address=' "$LOG"; then
+	echo "server did not print SERVER_LISTEN:" >&2
+	cat "$LOG" >&2
+	exit 1
+fi
+if [[ ! -s "$STATUS" ]]; then
+	echo "heartbeat was not written: $STATUS" >&2
+	cat "$LOG" >&2
+	exit 1
+fi
+
+set +e
+OK_OUT="$("$SERVER" --status --status-file "$STATUS")"
+OK_CODE=$?
+set -e
+if [[ $OK_CODE -ne 0 ]]; then
+	echo "fresh status exited $OK_CODE: $OK_OUT" >&2
+	exit 1
+fi
+if [[ "$OK_OUT" != SERVER_STATUS\ status=ok\ * ]]; then
+	echo "fresh status marker mismatch: $OK_OUT" >&2
+	exit 1
+fi
+if [[ "$OK_OUT" != *" tick="*" day="*" clients="*" agents="*" cohorts="*" population="*" tps="*" save="* ]]; then
+	echo "fresh status is missing fields: $OK_OUT" >&2
+	exit 1
+fi
+
+JSON_OUT="$("$SERVER" --status --json --status-file "$STATUS")"
+python3 - "$JSON_OUT" <<'PY'
+import json
+import sys
+
+data = json.loads(sys.argv[1])
+required = [
+    "status", "version", "commit", "tick", "day", "clients", "agents",
+    "cohorts", "population", "tps", "save", "uptime", "bytes",
+    "last_save_unix",
+]
+missing = [key for key in required if key not in data]
+if missing:
+    raise SystemExit(f"json missing keys: {missing}")
+if data["status"] != "ok":
+    raise SystemExit(f"json status is {data['status']!r}")
+for key in ("tick", "day", "clients", "agents", "cohorts", "population", "uptime"):
+    if not isinstance(data[key], int):
+        raise SystemExit(f"{key} is not an integer: {data[key]!r}")
+if not isinstance(data["tps"], (int, float)):
+    raise SystemExit(f"tps is not numeric: {data['tps']!r}")
+if not isinstance(data["save"], str) or not data["save"]:
+    raise SystemExit(f"save is not a name: {data['save']!r}")
+PY
+
+MISSING_OUT="$(mktemp)"
+set +e
+"$SERVER" --status --status-file "$DIR/missing.json" >"$MISSING_OUT"
+MISSING_CODE=$?
+set -e
+if [[ $MISSING_CODE -ne 1 ]]; then
+	echo "missing heartbeat must exit 1, got $MISSING_CODE" >&2
+	cat "$MISSING_OUT" >&2
+	rm -f "$MISSING_OUT"
+	exit 1
+fi
+if ! grep -q '^SERVER_STATUS status=partial ' "$MISSING_OUT"; then
+	echo "missing heartbeat must be partial:" >&2
+	cat "$MISSING_OUT" >&2
+	rm -f "$MISSING_OUT"
+	exit 1
+fi
+rm -f "$MISSING_OUT"
+
+kill -TERM "$PID" 2>/dev/null || true
+wait "$PID" 2>/dev/null || true
+PID=""
+
+# Age the surviving heartbeat past the freshness window.
+touch -d '1 minute ago' "$STATUS"
+
+set +e
+STALE_OUT="$("$SERVER" --status --status-file "$STATUS")"
+STALE_CODE=$?
+set -e
+if [[ $STALE_CODE -ne 1 ]]; then
+	echo "stale heartbeat must exit 1, got $STALE_CODE: $STALE_OUT" >&2
+	exit 1
+fi
+if [[ "$STALE_OUT" != SERVER_STATUS\ status=partial\ * ]]; then
+	echo "stale heartbeat marker mismatch: $STALE_OUT" >&2
+	exit 1
+fi
+
+set +e
+"$SERVER" --status=1 >/dev/null 2>&1
+USAGE_CODE=$?
+set -e
+if [[ $USAGE_CODE -ne 2 ]]; then
+	echo "usage error must exit 2, got $USAGE_CODE" >&2
+	exit 1
+fi
+
+echo 'SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1'

@@ -38,6 +38,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Stable frame time on minimum hardware | **Partial** | `scripts/frame_probe.sh` + `FRAME_PROBE_SMOKE status=ok`; baseline compare via `scripts/frame_gate.sh` / `frame_compare.py` (`FRAME_GATE_SMOKE pass=1 fail=1`); headless path only | Run the probe on actual minimum-spec hardware with a display; 30 FPS target at 1080p |
 | Memory ceiling | **Partial** | `MEMORY_PROBE` city/save/streaming in a child process (`scripts/memory_probe.sh --scenario all`); advisory budgets in [[15 - Benchmarks]] | VRAM on the 1M render gate; confirm budgets on target hardware |
 | Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness; `scripts/soak_24h.sh` + smoke; [[104 - Dedicated Server Runbook]] | 24-hour run, four players, no intervention |
+| Live server process status | **Ready** | `townsmith-server --status [--json]` reads the listener heartbeat without connecting: version/commit, tick/day, clients, agents/cohorts, population, measured `tps`, save name/bytes/last-save time, and uptime; unknown fields are `null`/`-` and exit 1 is `partial` (`scripts/smoke_server_status.sh`: `SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1`); [[104 - Dedicated Server Runbook]] §2a | PID liveness probing and a long-run `tps` trend are follow-ups |
 | Deterministic long-session soak | **Ready** | `SOAK days=1 ... drift=0 status=ok`; `scripts/soak_session.sh` | 24-hour real-time run on target hardware |
 
 ### Saves and recovery

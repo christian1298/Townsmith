@@ -29,12 +29,15 @@ use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
 use townsmith_server::journal_cli;
-use townsmith_server::listen::{run_listen, run_rollback_smoke, run_save_load_smoke, ListenConfig};
+use townsmith_server::listen::{
+    run_listen_with_heartbeat, run_rollback_smoke, run_save_load_smoke, ListenConfig,
+};
 use townsmith_server::load_smoke;
 use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
 use townsmith_server::save::{ContentIdentity, LoadedWorld};
 use townsmith_server::settlement_smoke::run_settlement_smoke;
+use townsmith_server::status::{self, BuildIdentity};
 use townsmith_server::tls::{codes as tls_codes, TlsConfig};
 use townsmith_server::vote::run_time_vote_loopback;
 use townsmith_server::world::{
@@ -92,6 +95,9 @@ fn retain_locks_requested(args: &[String]) -> bool {
 
 /// Stable CLI code for an unusable `--save-rotate` value.
 const SAVE_ROTATE_INVALID: &str = "save_rotate.invalid";
+
+/// Stable CLI code for a malformed `--status`/`--status-file` option.
+const STATUS_ARGUMENT_INVALID: &str = "status.argument_invalid";
 
 /// Read `--save-rotate N` (0..=10) from an explicit argument list.
 ///
@@ -1366,6 +1372,7 @@ fn print_usage() {
             "Usage:\n",
             "  townsmith-server --listen PORT [options]\n",
             "  townsmith-server --version\n",
+            "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
             "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
@@ -1377,6 +1384,17 @@ fn print_usage() {
             "                             commit, and dirty flag, then exit 0. Never\n",
             "                             loads a save, binds a listener, or reads env\n",
             "                             files; TOWNSMITH_VERSION/COMMIT/DIRTY override\n",
+            "\n",
+            "Operational status:\n",
+            "  --status                   Read the listener heartbeat and print one\n",
+            "                             SERVER_STATUS line; --json prints the same\n",
+            "                             fields plus uptime, bytes, last_save_unix.\n",
+            "                             Exit 0 ok, 1 partial, 2 usage. Never binds,\n",
+            "                             connects, loads a world, or writes a file.\n",
+            "  --status-file PATH         Heartbeat file for --status or --listen\n",
+            "                             (default: <save>.status.json, else\n",
+            "                             townsmith-server.status.json in the temp dir)\n",
+            "  --json                     With --status: emit JSON instead of the line\n",
             "\n",
             "Rollback smoke (D-040):\n",
             "  --rollback-smoke           Serve one Admin session on an ephemeral port\n",
@@ -1507,6 +1525,17 @@ fn main() {
     // One parsed argument list for the modes that need explicit values; every
     // other accessor keeps its existing `std::env::args` read.
     let args: Vec<String> = std::env::args().collect();
+
+    // `--status` is a one-shot read of the heartbeat file. It is dispatched
+    // before every smoke, load, and bind path so one argument set never starts
+    // a listener, and it never connects to one either.
+    if args.iter().any(|argument| argument == "--status")
+        || args
+            .iter()
+            .any(|argument| argument.starts_with("--status="))
+    {
+        run_status(&args);
+    }
 
     // Ban listing, removal, and addition are operator modes too: each reads or
     // writes the ban file and exits before any smoke, load, or bind runs. None
@@ -1934,6 +1963,25 @@ fn run_listen_mode(port: &str, args: &[String]) {
     let save_path = arg_value("--save")
         .map(PathBuf::from)
         .or_else(|| load_path.clone());
+    // The optional heartbeat lives beside the save by default, or at
+    // `--status-file PATH`. It is observation only and never part of a save.
+    let status_override = match key_value_arg(args, "--status-file") {
+        Ok(value) => value,
+        Err(message) => {
+            eprintln!("SERVER_LISTEN status=error code={STATUS_ARGUMENT_INVALID} error={message}");
+            std::process::exit(2);
+        }
+    };
+    let status_path = status::resolve_path(
+        status_override.as_deref().map(Path::new),
+        save_path.as_deref(),
+    );
+    let (status_version, status_commit, _) = build_identity();
+    let heartbeat = Some(status::HeartbeatConfig {
+        path: status_path.clone(),
+        version: status_version,
+        commit: status_commit,
+    });
     let seed = parse_u64_arg("--seed", LOOPBACK_SEED);
     let role_name = arg_value("--role").unwrap_or_else(|| "mayor".to_string());
     let Some(role) = ClientRole::parse(&role_name) else {
@@ -2286,7 +2334,8 @@ fn run_listen_mode(port: &str, args: &[String]) {
         tls,
         journal_boundary_entries,
     };
-    match run_listen(listener, world, config, max_sessions) {
+    println!("SERVER_STATUS_FILE path={}", status_path.display());
+    match run_listen_with_heartbeat(listener, world, config, max_sessions, heartbeat) {
         Ok(report) => println!(
             "SERVER_LISTEN status=ok sessions={} commands={} saves={} tick={} checksum={}",
             report.sessions, report.commands, report.saves, report.tick, report.checksum
@@ -2429,6 +2478,50 @@ fn print_load(path: &Path, loaded: &LoadedWorld) {
         loaded.world.checksum(),
         loaded.report.recovered_from_backup
     );
+}
+
+/// Print a `--status` usage error and exit 2.
+fn status_usage_error(message: &str) -> ! {
+    eprintln!("SERVER_STATUS status=error code={STATUS_ARGUMENT_INVALID} error={message}");
+    std::process::exit(2)
+}
+
+/// `--status [--json] [--status-file PATH] [--save PATH]`: read one
+/// operational snapshot and exit.
+///
+/// Exit 0 is a complete fresh snapshot, 1 is partial (missing, stale, corrupt,
+/// or unknown fields), and 2 is a usage error. This mode only reads a file: it
+/// never binds, connects, locks, loads a world, or writes anything.
+fn run_status(args: &[String]) -> ! {
+    if let Some(argument) = args
+        .iter()
+        .find(|argument| argument.starts_with("--status="))
+    {
+        status_usage_error(&format!("--status is a presence flag, got `{argument}`"));
+    }
+    let explicit = match key_value_arg(args, "--status-file") {
+        Ok(value) => value,
+        Err(message) => status_usage_error(&message),
+    };
+    let save = args
+        .iter()
+        .position(|argument| argument == "--save")
+        .and_then(|index| args.get(index + 1))
+        .map(PathBuf::from);
+    let path = status::resolve_path(explicit.as_deref().map(Path::new), save.as_deref());
+
+    let (version, commit, _) = build_identity();
+    let identity = BuildIdentity { version, commit };
+    let snapshot = status::read_snapshot(&path, &identity, status::clock_secs());
+    if has_flag("--json") {
+        println!("{}", snapshot.json());
+    } else {
+        println!("{}", snapshot.marker());
+    }
+    std::process::exit(match snapshot.status {
+        status::Status::Ok => 0,
+        status::Status::Partial => 1,
+    });
 }
 
 fn run_harness() {
