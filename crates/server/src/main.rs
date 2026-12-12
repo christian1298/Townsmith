@@ -34,7 +34,9 @@ use townsmith_server::listen::{
     run_listen_with_heartbeat, run_rollback_smoke, run_save_load_smoke, ListenConfig,
 };
 use townsmith_server::load_smoke;
-use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
+use townsmith_server::placement::{
+    run_dep_activation_smoke, run_placement_smoke, write_placement_fixture,
+};
 use townsmith_server::pricing_smoke::run_live_pack_pricing_smoke;
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
 use townsmith_server::save::{ContentIdentity, LoadedWorld};
@@ -1442,7 +1444,8 @@ fn print_usage() {
             "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --bans-smoke | --live-pricing-smoke | --resume-smoke\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --bans-smoke | --live-pricing-smoke |\n",
+            "                 --dep-activation-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
             "\n",
@@ -1931,6 +1934,26 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("LIVE_PACK_PRICING status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--dep-activation-smoke") {
+        match run_dep_activation_smoke() {
+            Ok(report) => println!(
+                "DEP_ACTIVATION status=ok order={} cycle={} atomic={} persist={} base={} missing={} sequence={}",
+                u8::from(report.order),
+                u8::from(report.cycle),
+                u8::from(report.atomic),
+                u8::from(report.persist),
+                u8::from(report.base),
+                u8::from(report.missing),
+                report.order_ids.join(",")
+            ),
+            Err(error) => {
+                eprintln!("DEP_ACTIVATION status=error error={error}");
                 std::process::exit(1);
             }
         }
@@ -2541,7 +2564,10 @@ fn configure_placement(world: &mut ServerWorld) {
             std::process::exit(2);
         }
         if let Err(error) = world.set_blueprint_library(path) {
-            eprintln!("SERVER_LISTEN status=error error=blueprint library: {error}");
+            eprintln!(
+                "SERVER_LISTEN status=error code={} error=blueprint library: {error}",
+                error.code()
+            );
             std::process::exit(1);
         }
     }

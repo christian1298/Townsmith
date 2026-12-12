@@ -23,8 +23,10 @@ pub mod metadata;
 pub mod package;
 
 pub use activation::{
-    preview_activation, ActivationDefinition, ActivationPackage, ActivationPreview, ActiveRegistry,
-    Blocker, BlockerCode, LibraryIndex, LibraryPackage, SavedPackage, KIND_BLUEPRINT,
+    activate_with_dependencies, preview_activation, verify_activated, ActivatedEntry,
+    ActivatedPackage, ActivationDefinition, ActivationError, ActivationPackage, ActivationPreview,
+    ActiveRegistry, Blocker, BlockerCode, LibraryIndex, LibraryPackage, SavedPackage,
+    KIND_BLUEPRINT,
 };
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
 pub use cost::{

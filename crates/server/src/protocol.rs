@@ -199,6 +199,11 @@ pub mod codes {
     pub const PLACEMENT_PACKAGE_MISSING: &str = "PLACEMENT_PACKAGE_MISSING";
     /// The stored package failed `.tsbp` validation or metadata checks.
     pub const PLACEMENT_PACKAGE_INVALID: &str = "PLACEMENT_PACKAGE_INVALID";
+
+    /// A placed package's dependency activation was refused (cycle, duplicate,
+    /// conflict, or content mismatch). No definition, placement, or funds
+    /// changed.
+    pub const PLACEMENT_ACTIVATION_BLOCKED: &str = "PLACEMENT_ACTIVATION_BLOCKED";
     /// The stored package declares a mod or resource pack that is not active
     /// on this server. This is the bridge-compatible code; the message lists
     /// the sorted missing IDs and never a filesystem path.

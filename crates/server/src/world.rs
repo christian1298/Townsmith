@@ -28,9 +28,11 @@ use std::path::PathBuf;
 use std::thread;
 
 use core_blueprint::{
-    estimate_material_cost, load_tsbp_with_dependency_issues,
-    load_tsbp_with_dependency_provider_issues, BlueprintLibrary, BlueprintLibraryError,
-    DependencyKind, MaterialPrice, MaterialPriceTable,
+    activate_with_dependencies, estimate_material_cost, inspect_archive,
+    load_tsbp_with_dependency_issues, load_tsbp_with_dependency_provider_issues, verify_activated,
+    ActivatedEntry, ActivationDefinition, ActivationPackage, ActiveRegistry, BlueprintLibrary,
+    BlueprintLibraryError, DependencyKind, LibraryIndex, LibraryPackage, MaterialPrice,
+    MaterialPriceTable, SavedPackage,
 };
 use core_city::construction::{
     first_construction_payment, settle_first_installment, ConstructionError, ConstructionStore,
@@ -281,6 +283,28 @@ fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// Stable checksum of the persisted activation set.
+///
+/// Entries are already dependency-first and each package's definitions are
+/// normalized, so insertion order is part of the identity. Fields are
+/// length-prefixed to avoid ambiguous concatenations.
+fn activation_checksum(entries: &[ActivatedEntry]) -> u64 {
+    let mut hash = FNV_OFFSET;
+    for entry in entries {
+        for text in [&entry.id, &entry.content_hash] {
+            hash = fnv_update(hash, &(text.len() as u64).to_le_bytes());
+            hash = fnv_update(hash, text.as_bytes());
+        }
+        for definition in &entry.definitions {
+            for text in [&definition.kind, &definition.id, &definition.content_hash] {
+                hash = fnv_update(hash, &(text.len() as u64).to_le_bytes());
+                hash = fnv_update(hash, text.as_bytes());
+            }
+        }
     }
     hash
 }
@@ -921,6 +945,16 @@ pub struct ServerWorld {
     /// [`Self::active_content_ids`]. Excluded from [`Self::checksum`] and from
     /// [`crate::save::ServerSave`]; [`Self::restore`] starts with `None`.
     pub active_content_registry: Option<ContentRegistryManifest>,
+    /// Activated package definitions from dependency-aware placement.
+    ///
+    /// Dependency-first and persists in [`crate::save::ServerSave::activation`]
+    /// only while non-empty; a base-only world keeps the field absent and its
+    /// restores the set, and configuring a blueprint library verifies every
+    /// recorded package is still present (`activate.missing` fails closed). The
+    /// ids are mirrored into the process content selection so later dependency
+    /// checks resolve them, but the set itself is stored separately because
+    /// `active_content_ids` is not save data.
+    pub activated_packages: Vec<ActivatedEntry>,
     /// Per-session interest viewport centre `[x, z]` in metres.
     ///
     /// View state only: excluded from [`Self::checksum`] and not saved.
@@ -1044,6 +1078,7 @@ impl ServerWorld {
             runtime_content: None,
             active_content_ids: vec!["base".to_string()],
             active_content_registry: None,
+            activated_packages: Vec::new(),
             blueprint_locks: BTreeMap::new(),
             placement_edits: BTreeMap::new(),
             lock_lease_ticks: DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS,
@@ -1245,8 +1280,133 @@ impl ServerWorld {
     /// library untouched.
     pub fn set_blueprint_library(&mut self, root: PathBuf) -> Result<(), BlueprintLibraryError> {
         let library = BlueprintLibrary::new(root)?;
+        self.verify_activation_in(&library)?;
         self.blueprint_library = Some(library);
         Ok(())
+    }
+
+    /// Check the saved activation set against the configured library.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlueprintLibraryError::ActivationMissing`] with code
+    /// `activate.missing` naming the first recorded package or definition the
+    /// library no longer provides, and library I/O errors when the catalog
+    /// cannot be read.
+    pub fn verify_activation_set(&self) -> Result<(), BlueprintLibraryError> {
+        let Some(library) = self.blueprint_library.as_ref() else {
+            return Ok(());
+        };
+        self.verify_activation_in(library)
+    }
+
+    fn verify_activation_in(
+        &self,
+        library: &BlueprintLibrary,
+    ) -> Result<(), BlueprintLibraryError> {
+        if self.activated_packages.is_empty() {
+            return Ok(());
+        }
+        let index = self.activation_library_index(library)?;
+        verify_activated(&self.activated_packages, &index).map_err(|error| match error {
+            core_blueprint::ActivationError::Missing { id } => {
+                BlueprintLibraryError::ActivationMissing { id }
+            }
+        })
+    }
+
+    /// World context for activation preview and dependency resolution.
+    fn activation_context(&self) -> ActiveRegistry {
+        let mut mods = Vec::new();
+        let mut resource_packs = Vec::new();
+        for id in &self.active_content_ids {
+            if id == "base" {
+                continue;
+            }
+            let is_pack = self
+                .active_content_registry
+                .as_ref()
+                .and_then(|manifest| manifest.exact_entry(id).ok().flatten())
+                .is_some_and(|entry| entry.kind == ContentRegistryKind::ResourcePack);
+            if is_pack {
+                resource_packs.push(id.clone());
+            } else {
+                mods.push(id.clone());
+            }
+        }
+        if let Some(content) = &self.content {
+            if !mods.contains(&content.pack_id) {
+                mods.push(content.pack_id.clone());
+            }
+        }
+        for entry in &self.activated_packages {
+            if !mods.contains(&entry.id) {
+                mods.push(entry.id.clone());
+            }
+        }
+        mods.sort();
+        mods.dedup();
+        resource_packs.sort();
+        resource_packs.dedup();
+
+        let definitions = self
+            .activated_packages
+            .iter()
+            .flat_map(|entry| entry.definitions.iter().cloned())
+            .collect();
+        let saved_packages = self
+            .activated_packages
+            .iter()
+            .map(|entry| SavedPackage {
+                id: entry.id.clone(),
+                content_hash: entry.content_hash.clone(),
+            })
+            .collect();
+        ActiveRegistry {
+            mods,
+            resource_packs,
+            definitions,
+            saved_packages,
+        }
+    }
+
+    /// Read the configured library into the pure activation index.
+    ///
+    /// Unreadable package bytes are omitted, matching [`inspect_archive`]'s
+    /// read-only contract; a recorded activation package that becomes
+    /// unreadable therefore fails closed as missing.
+    fn activation_library_index(
+        &self,
+        library: &BlueprintLibrary,
+    ) -> Result<LibraryIndex, BlueprintLibraryError> {
+        let mut packages = Vec::new();
+        for entry in library.list()? {
+            let Ok(inspection) = inspect_archive(&entry.path) else {
+                continue;
+            };
+            let metadata = &inspection.blueprint.metadata;
+            if metadata.id.trim().is_empty() {
+                continue;
+            }
+            packages.push(LibraryPackage::with_dependencies(
+                metadata.id.clone(),
+                entry.hash.clone(),
+                metadata.dependencies.clone(),
+                vec![ActivationDefinition::blueprint(
+                    metadata.id.clone(),
+                    entry.hash.clone(),
+                )],
+            ));
+        }
+        packages.sort_by(|left, right| {
+            left.id
+                .cmp(&right.id)
+                .then_with(|| left.content_hash.cmp(&right.content_hash))
+        });
+        Ok(LibraryIndex {
+            packages,
+            active: self.activation_context(),
+        })
     }
 
     /// Drop the configured blueprint library.
@@ -1403,6 +1563,16 @@ impl ServerWorld {
             Some(players) => players,
             None => PlayerRegistry::new(save.seed),
         };
+        let activated_packages = save
+            .activation
+            .map(crate::save::ActivationSave::into_entries)
+            .unwrap_or_default();
+        let mut active_content_ids = vec!["base".to_string()];
+        for entry in &activated_packages {
+            active_content_ids.push(entry.id.clone());
+        }
+        active_content_ids.sort();
+        active_content_ids.dedup();
         let mut world = Self {
             seed: save.seed,
             tick: save.tick,
@@ -1423,8 +1593,9 @@ impl ServerWorld {
             content_hash: None,
             content: save.content,
             runtime_content: None,
-            active_content_ids: vec!["base".to_string()],
+            active_content_ids,
             active_content_registry: None,
+            activated_packages,
             blueprint_locks: BTreeMap::new(),
             placement_edits: save
                 .placement_edits
@@ -2148,6 +2319,12 @@ impl ServerWorld {
         // membership changes reach the checksum through `settlements` only.
         if let Some(settlements) = &self.settlements {
             hash = fnv_update(hash, &settlements.checksum().to_le_bytes());
+        }
+        if !self.activated_packages.is_empty() {
+            hash = fnv_update(
+                hash,
+                &activation_checksum(&self.activated_packages).to_le_bytes(),
+            );
         }
         hash
     }
@@ -3464,8 +3641,25 @@ impl ServerWorld {
             .content
             .as_ref()
             .map(|content| content.pack_id.as_str());
+        // Resolve the library into the pure activation context before loading:
+        // a package already stored in the library satisfies a declaration and
+        // is registered with the placement instead of being reported missing.
+        let activation_index = match self.activation_library_index(library) {
+            Ok(index) => index,
+            Err(_) => {
+                return reject_with(
+                    crate::protocol::codes::PLACEMENT_PACKAGE_INVALID,
+                    format!("blueprint library for package {hash} could not be read"),
+                )
+            }
+        };
         let mut active_ids: Vec<&str> =
             self.active_content_ids.iter().map(String::as_str).collect();
+        for package in &activation_index.packages {
+            if !active_ids.contains(&package.id.as_str()) {
+                active_ids.push(package.id.as_str());
+            }
+        }
         if let Some(pack_id) = live_pack_id {
             if !active_ids.contains(&pack_id) {
                 active_ids.push(pack_id);
@@ -3535,6 +3729,54 @@ impl ServerWorld {
                 format!("blueprint package {hash} is inconsistent: {message}"),
             );
         }
+        // Dependency-aware activation: only a package that declares content
+        // runs the resolver, so a dependency-free placement keeps the previous
+        // save shape (and byte-identical JSON) exactly.
+        let declares_dependencies = metadata
+            .dependencies
+            .mods
+            .iter()
+            .chain(metadata.dependencies.resource_packs.iter())
+            .any(|id| {
+                let id = id.trim();
+                !id.is_empty() && id != "base"
+            });
+        let activation = if declares_dependencies {
+            let activation_package = ActivationPackage::readable(
+                metadata.id.clone(),
+                metadata.content_hash.clone(),
+                metadata.dependencies.clone(),
+                vec![ActivationDefinition::blueprint(
+                    metadata.id.clone(),
+                    metadata.content_hash.clone(),
+                )],
+            );
+            let activated = activate_with_dependencies(&activation_package, &activation_index);
+            if !activated.is_activated() {
+                let blocker = activated
+                    .blockers
+                    .first()
+                    .expect("a refused activation always has a blocker");
+                let code = if blocker.code == core_blueprint::BlockerCode::DependencyMissing {
+                    crate::protocol::codes::BLUEPRINT_MISSING_DEPENDENCY
+                } else {
+                    crate::protocol::codes::PLACEMENT_ACTIVATION_BLOCKED
+                };
+                return reject_with(
+                    code,
+                    format!(
+                        "blueprint package {hash} activation failed: {} `{}` ({})",
+                        blocker.code.as_str(),
+                        blocker.id,
+                        blocker.detail
+                    ),
+                );
+            }
+            Some(activated)
+        } else {
+            None
+        };
+
         // A live pack owns placement prices. Recompute from the voxel counts
         // and the registry; never charge the package's authored number when a
         // pack is active. Base-only worlds keep the authored cost byte-for-byte.
@@ -3694,6 +3936,25 @@ impl ServerWorld {
                 crate::protocol::codes::PLACEMENT_INSUFFICIENT_FUNDS,
                 "the treasury changed while placing; construction was cancelled",
             );
+        }
+
+        if let Some(activated) = activation {
+            for entry in activated.entries {
+                if !self
+                    .activated_packages
+                    .iter()
+                    .any(|existing| existing.id == entry.id)
+                {
+                    self.activated_packages.push(entry);
+                }
+            }
+            for entry in &self.activated_packages {
+                if !self.active_content_ids.contains(&entry.id) {
+                    self.active_content_ids.push(entry.id.clone());
+                }
+            }
+            self.active_content_ids.sort();
+            self.active_content_ids.dedup();
         }
 
         self.tick = self.tick.saturating_add(1);

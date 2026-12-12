@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use core_blueprint::{save_tsbp_with_hash, BlueprintLibrary, BlueprintMetadata};
+use core_blueprint::{save_tsbp_with_hash, BlueprintLibrary, BlueprintMetadata, Dependencies};
 use core_city::policy::{DistrictPolicyRequest, DistrictPolicyStore};
 use core_voxel::volume::{VolumeConfig, VolumePos, VoxelVolume};
 
@@ -70,6 +70,25 @@ pub struct PlacementSmokeReport {
     pub reload: bool,
     /// Final world checksum after the reload.
     pub checksum: String,
+}
+
+/// Outcome of [`run_dep_activation_smoke`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepActivationSmokeReport {
+    /// Dependencies activate before the requested package, deterministically.
+    pub order: bool,
+    /// A dependency cycle is refused.
+    pub cycle: bool,
+    /// A refused activation leaves funds, placements, and definitions alone.
+    pub atomic: bool,
+    /// The activation set survives save/load and changes the checksum.
+    pub persist: bool,
+    /// A base-only world still omits the activation field.
+    pub base: bool,
+    /// A missing recorded package fails closed with `activate.missing`.
+    pub missing: bool,
+    /// Activation order recorded by the accepted placement.
+    pub order_ids: Vec<String>,
 }
 
 struct TempDir(PathBuf);
@@ -207,6 +226,40 @@ fn seed_library(library_root: &Path) -> Result<String, String> {
         BlueprintLibrary::new(library_root).map_err(|error| format!("open library: {error}"))?;
     library
         .insert_file(&package)
+        .map_err(|error| format!("insert package: {error}"))?;
+    Ok(hash)
+}
+
+/// Write one tiny dependency package and insert it into `library_root`.
+fn seed_dependency_package(
+    library_root: &Path,
+    file_name: &str,
+    id: &str,
+    dependencies: Dependencies,
+    material_cost: f64,
+    active_ids: &[&str],
+) -> Result<String, String> {
+    let mut volume = VoxelVolume::new(
+        VolumeConfig::new(1, 1, 1).map_err(|error| format!("volume config: {error}"))?,
+    )
+    .map_err(|error| format!("volume: {error}"))?;
+    volume
+        .fill_box(VolumePos::new(0, 0, 0), VolumePos::new(32, 16, 32), 1)
+        .map_err(|error| format!("fill: {error}"))?;
+
+    let mut metadata = BlueprintMetadata::new(id, format!("Activation {id}"));
+    metadata.stats.resident_capacity = 1;
+    metadata.stats.material_cost = material_cost;
+    metadata.dependencies = dependencies;
+    let blueprint = core_blueprint::Blueprint::new(metadata, volume);
+
+    let package = library_root.join(file_name);
+    let hash = save_tsbp_with_hash(&package, &blueprint)
+        .map_err(|error| format!("save package: {error}"))?;
+    let library =
+        BlueprintLibrary::new(library_root).map_err(|error| format!("open library: {error}"))?;
+    library
+        .insert_file_with_dependencies(&package, active_ids)
         .map_err(|error| format!("insert package: {error}"))?;
     Ok(hash)
 }
@@ -420,6 +473,181 @@ pub fn run_placement_smoke() -> Result<PlacementSmokeReport, String> {
     })
 }
 
+/// Run the deterministic dependency-activation smoke.
+///
+/// The smoke writes one dependency package, one package that declares it, and
+/// a two-package cycle into a temporary content-addressed library. It drives
+/// the authoritative placement path through accepted activation, cycle
+/// refusal without mutation, save/load persistence, a base-only save, and a
+/// library that is missing a recorded activation package.
+///
+/// # Errors
+///
+/// Returns a human-readable failure for the first broken expectation or
+/// filesystem error. Every temporary directory is removed on the way out.
+pub fn run_dep_activation_smoke() -> Result<DepActivationSmokeReport, String> {
+    let library_dir = TempDir::new("dep-library")?;
+    let empty_library_dir = TempDir::new("dep-empty-library")?;
+    let save_dir = TempDir::new("dep-save")?;
+    let base_save_dir = TempDir::new("dep-base-save")?;
+
+    const DEP_ID: &str = "activation_dep";
+    const HOUSE_ID: &str = "activation_house";
+    const CYCLE_A_ID: &str = "activation_cyclea";
+    const CYCLE_B_ID: &str = "activation_cycleb";
+
+    let mut only_dep = Dependencies::default();
+    only_dep.mods.push(DEP_ID.to_string());
+    let mut cycle_a = Dependencies::default();
+    cycle_a.mods.push(CYCLE_B_ID.to_string());
+    let mut cycle_b = Dependencies::default();
+    cycle_b.mods.push(CYCLE_A_ID.to_string());
+
+    let active_ids = [DEP_ID, HOUSE_ID, CYCLE_A_ID, CYCLE_B_ID];
+    let _ = seed_dependency_package(
+        library_dir.path(),
+        "activation_dep.tsbp",
+        DEP_ID,
+        Dependencies::default(),
+        100.0,
+        &active_ids,
+    )?;
+    let house_hash = seed_dependency_package(
+        library_dir.path(),
+        "activation_house.tsbp",
+        HOUSE_ID,
+        only_dep,
+        100.0,
+        &active_ids,
+    )?;
+    let cycle_a_hash = seed_dependency_package(
+        library_dir.path(),
+        "activation_cycle_a.tsbp",
+        CYCLE_A_ID,
+        cycle_a,
+        100.0,
+        &active_ids,
+    )?;
+    let _ = seed_dependency_package(
+        library_dir.path(),
+        "activation_cycle_b.tsbp",
+        CYCLE_B_ID,
+        cycle_b,
+        100.0,
+        &active_ids,
+    )?;
+
+    let mut world = ServerWorld::with_role(PLACEMENT_SMOKE_SEED, ClientRole::Mayor);
+    world
+        .set_blueprint_library(library_dir.path().to_path_buf())
+        .map_err(|error| format!("configure library: {error}"))?;
+    match world.apply(&hello()) {
+        ServerMessage::Welcome { .. } => {}
+        other => return Err(format!("hello was rejected: {other:?}")),
+    }
+
+    let placed = world.apply(&place(&house_hash, [0.0, 0.0]));
+    if placement_result(&placed).is_none() {
+        return Err(format!("dependent placement was rejected: {placed:?}"));
+    }
+    let order_ids: Vec<String> = world
+        .activated_packages
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+    let order = order_ids == vec![DEP_ID.to_string(), HOUSE_ID.to_string()]
+        && world.active_content_ids.iter().any(|id| id == DEP_ID)
+        && world.active_content_ids.iter().any(|id| id == HOUSE_ID);
+    if !order {
+        return Err(format!(
+            "activation order was not dependency-first: {order_ids:?}"
+        ));
+    }
+
+    let funds_before = world.economy.balance;
+    let tick_before = world.tick;
+    let checksum_before = world.checksum();
+    let placements_before = world
+        .placements
+        .as_ref()
+        .map_or(0, |store| store.placements.len());
+    let activation_before = world.activated_packages.clone();
+
+    let cycle = world.apply(&place(&cycle_a_hash, [64.0, 0.0]));
+    let refused =
+        rejection_code(&cycle) == Some(crate::protocol::codes::PLACEMENT_ACTIVATION_BLOCKED);
+    let atomic = refused
+        && world.economy.balance == funds_before
+        && world.tick == tick_before
+        && world.checksum() == checksum_before
+        && world
+            .placements
+            .as_ref()
+            .map_or(0, |store| store.placements.len())
+            == placements_before
+        && world.activated_packages == activation_before;
+    if !atomic {
+        return Err(format!(
+            "cyclic activation was not refused atomically: {cycle:?}"
+        ));
+    }
+
+    let save_path = save_dir.path().join("world.json");
+    world
+        .save_to(&save_path)
+        .map_err(|error| format!("save: {error}"))?;
+    let save_json =
+        std::fs::read_to_string(&save_path).map_err(|error| format!("read save: {error}"))?;
+    let loaded = ServerWorld::load_from(&save_path).map_err(|error| format!("load: {error}"))?;
+    let loaded_world = loaded.world;
+    let persist = loaded_world.activated_packages == activation_before
+        && loaded_world.checksum() == checksum_before
+        && save_json.contains("\"activation\"")
+        && save_json.contains("activation_dep");
+    if !persist {
+        return Err("the activation set did not survive save/load".to_string());
+    }
+
+    let base_path = base_save_dir.path().join("world.json");
+    let base_world = ServerWorld::with_role(PLACEMENT_SMOKE_SEED, ClientRole::Mayor);
+    base_world
+        .save_to(&base_path)
+        .map_err(|error| format!("base save: {error}"))?;
+    let base_json =
+        std::fs::read_to_string(&base_path).map_err(|error| format!("read base save: {error}"))?;
+    let base =
+        !base_json.contains("\"activation\"") && !base_json.contains("\"activated_packages\"");
+    if !base {
+        return Err("a base-only save carried an activation field".to_string());
+    }
+
+    let mut loaded_world = loaded_world;
+    let missing_error = loaded_world
+        .set_blueprint_library(empty_library_dir.path().to_path_buf())
+        .expect_err("missing activation package must fail closed");
+    let missing = missing_error.code() == "activate.missing"
+        && missing_error.to_string().contains(DEP_ID)
+        && loaded_world.blueprint_library.is_none();
+    if !missing {
+        return Err(format!(
+            "missing activation package did not fail closed: {missing_error}"
+        ));
+    }
+    loaded_world
+        .set_blueprint_library(library_dir.path().to_path_buf())
+        .map_err(|error| format!("reconfigure library: {error}"))?;
+
+    Ok(DepActivationSmokeReport {
+        order,
+        cycle: refused,
+        atomic,
+        persist,
+        base,
+        missing,
+        order_ids,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +662,19 @@ mod tests {
         let second = run_placement_smoke().expect("second smoke");
         // The record stores a content-addressed reference, so two runs in
         // different temp library roots report the identical checksum.
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn dep_activation_smoke_is_deterministic() {
+        let first = run_dep_activation_smoke().expect("first smoke");
+        assert!(first.order && first.cycle && first.atomic);
+        assert!(first.persist && first.base && first.missing);
+        assert_eq!(
+            first.order_ids,
+            vec!["activation_dep".to_string(), "activation_house".to_string()]
+        );
+        let second = run_dep_activation_smoke().expect("second smoke");
         assert_eq!(first, second);
     }
 

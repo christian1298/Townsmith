@@ -11173,6 +11173,7 @@ fn blueprint_library_error_code(error: &BlueprintLibraryError) -> &'static str {
             "blueprint_library_missing_file"
         }
         BlueprintLibraryError::Io { .. } => "blueprint_library_io",
+        BlueprintLibraryError::ActivationMissing { .. } => "activate_missing",
     }
 }
 

@@ -208,6 +208,7 @@ pub(crate) fn collect_catalog(
                 )
             })
             .collect(),
+        ..LibraryIndex::default()
     };
     let active = ActiveRegistry::default();
     for entry in &mut catalog {

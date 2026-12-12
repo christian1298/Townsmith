@@ -390,7 +390,7 @@ fn satisfied(
 }
 
 /// Exact id equality or namespace equality (`mymod` vs `mymod:pack`).
-fn matches_id(active: &str, required: &str) -> bool {
+pub(crate) fn matches_id(active: &str, required: &str) -> bool {
     active == required || namespace(active) == namespace(required)
 }
 
