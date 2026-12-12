@@ -39,6 +39,7 @@ pub mod content_docs;
 pub mod content_loader;
 pub mod content_merge;
 pub mod content_registry;
+pub mod content_validate;
 pub mod district;
 pub mod economy;
 pub mod industry;
@@ -109,6 +110,9 @@ pub use content_registry::{
     BASE_CONTENT_ID, CONTENT_CHECKSUM_HEX_LEN, CONTENT_CHECKSUM_PREFIX, CONTENT_REGISTRY_FILE_NAME,
     CONTENT_REGISTRY_FORMAT_VERSION, MAX_CONTENT_ID_BYTES, MAX_CONTENT_REGISTRY_BYTES,
     MAX_CONTENT_REGISTRY_ENTRIES,
+};
+pub use content_validate::{
+    validate_content_tree, ContentPackSummary, ContentTree, ContentTreeError,
 };
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
 pub use district::{

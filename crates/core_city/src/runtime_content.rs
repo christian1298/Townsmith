@@ -101,6 +101,25 @@ impl DefinitionCounts {
     pub const fn total(&self) -> usize {
         self.materials + self.props + self.rooms + self.recipes + self.buildings + self.tech
     }
+
+    /// Number of non-empty document files (kinds) this set covers, 0–6.
+    ///
+    /// This is the CLI's `documents` count: a pack that ships only
+    /// `materials.json` contributes one document, not its material count.
+    #[must_use]
+    pub fn document_files(&self) -> usize {
+        [
+            self.materials,
+            self.props,
+            self.rooms,
+            self.recipes,
+            self.buildings,
+            self.tech,
+        ]
+        .into_iter()
+        .filter(|count| *count > 0)
+        .count()
+    }
 }
 
 /// Base plus live content, indexed by namespaced ID.
@@ -187,6 +206,22 @@ impl RuntimeContent {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.definition_counts().total() == 0
+    }
+
+    /// Sorted, deduplicated namespaced IDs across every kind.
+    ///
+    /// Two kinds may define the same ID; the set lists it once. This is the
+    /// identity set a caller can diff against the runtime registry.
+    #[must_use]
+    pub fn definition_ids(&self) -> Vec<String> {
+        let mut ids: BTreeSet<&String> = BTreeSet::new();
+        ids.extend(self.materials.keys());
+        ids.extend(self.props.keys());
+        ids.extend(self.rooms.keys());
+        ids.extend(self.recipes.keys());
+        ids.extend(self.buildings.keys());
+        ids.extend(self.tech.keys());
+        ids.into_iter().cloned().collect()
     }
 
     /// Material with `id`, from either source.

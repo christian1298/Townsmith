@@ -86,7 +86,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=291 world=873 content=34`; pseudo-locale green | — |
 | Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
-| Content pack validation | **Partial** | `townsmith-content validate` reports packs/documents/keys/order and fails with a stable code | Loader/registry parity and live-pack adoption |
+| Content pack validation | **Ready** | `townsmith-content validate` runs the shared `core_city` loader/registry path; `parity_matches_the_runtime_registry` pins packs, per-kind documents, id set, order, and checksum; `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` (`scripts/smoke_content_parity.sh`) | Live-pack adoption: placement costs and simulation still do not consume pack definitions (Phase 7 remainder) |
 | Language packs / mod strings | **Partial** | `user://languages/*.json` data packs, EN fallback per key (`LANGUAGE_PACK packs=1 fallback=1`) | RTL layouts, per-pack fonts, pack-supplied number formats |
 
 ### Content, mods, and multiplayer
