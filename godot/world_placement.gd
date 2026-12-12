@@ -19,6 +19,8 @@ const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
+const SaveSlots = preload("res://save_slots.gd")
+const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const BUTTON_COUNT_GUARD := 8
 
@@ -657,6 +659,9 @@ func _ready() -> void:
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
 		return
+	if user_args.has("--save-as-smoke"):
+		SaveAsSmoke.new().run(self)
+		return
 	if user_args.has("--controls-help-smoke"):
 		_run_controls_help_smoke()
 		return
@@ -1109,16 +1114,36 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_autosave_dirty_smoke")
 	elif args.has("--async-save-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_async_save_smoke")
+	elif args.has("--save-as-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_save_as_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
 	DirAccess.make_dir_recursive_absolute(slot_dir)
-	if args.has("--scene-smoke") or args.has("--resume-smoke") or args.has("--slot-smoke"):
-		# Keep the smokes deterministic across local reruns.
-		for name in [DEFAULT_BLUEPRINT, DEFAULT_SAVE, SLOT_FILE_TEMPLATE % 1, SLOT_FILE_TEMPLATE % 2, SLOT_FILE_TEMPLATE % 3]:
+	if args.has("--scene-smoke") or args.has("--resume-smoke") \
+			or args.has("--slot-smoke") or args.has("--save-as-smoke"):
+		# Keep the smokes deterministic across local reruns. Save As also owns
+		# the name/info sidecars and previews, so clear every slot artefact.
+		var stale_names := [
+			DEFAULT_BLUEPRINT,
+			DEFAULT_SAVE,
+			SLOT_FILE_TEMPLATE % 1,
+			SLOT_FILE_TEMPLATE % 2,
+			SLOT_FILE_TEMPLATE % 3,
+		]
+		if args.has("--save-as-smoke"):
+			for slot in range(1, AppState.SLOT_COUNT + 1):
+				stale_names.append(SLOT_META_TEMPLATE % slot)
+				stale_names.append(SLOT_INFO_TEMPLATE % slot)
+		for name in stale_names:
 			for stale in [user_dir.path_join(name), slot_dir.path_join(name)]:
 				if FileAccess.file_exists(stale):
 					DirAccess.remove_absolute(stale)
+		if args.has("--save-as-smoke"):
+			for slot in range(1, AppState.SLOT_COUNT + 1):
+				var thumb := SaveSlots.thumb_path(user_dir, slot)
+				if FileAccess.file_exists(thumb):
+					DirAccess.remove_absolute(thumb)
 	var slot_arg := _arg_value("--slot")
 	if slot_arg != "":
 		AppState.set_slot(int(slot_arg))
@@ -1415,7 +1440,9 @@ func _setup_ui() -> void:
 		"res://main_menu.tscn",
 		Callable(),
 		Callable(self, "_pause_save_to_slot"),
-		Callable(self, "_pause_restart_city")
+		Callable(self, "_pause_restart_city"),
+		Callable(self, "_pause_save_as"),
+		Callable(self, "_pause_slot_states")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -7209,6 +7236,45 @@ func _pause_save_to_slot(slot: int) -> int:
 	save_path = previous_path
 	return 0
 
+## Pause-menu Save As. The dialog chose the slot and name; the world owns the
+## same durable write, name sidecar, population/day sidecar, and thumbnail as
+## every other save. The chosen slot becomes current so the next quick Save
+## writes here instead of advancing the cycle.
+func _pause_save_as(slot: int, name: String) -> int:
+	if explicit_save:
+		return 0
+	var target := AppState.clamp_slot(slot)
+	var previous := selected_slot
+	var previous_path := save_path
+	_select_slot(target)
+	if not _save_world(false, true):
+		AppState.set_slot(previous)
+		_select_slot(previous)
+		save_path = previous_path
+		return 0
+	SaveSlots.write_meta(world_root, target, name)
+	_touch_slot_info()
+	return target
+
+
+## Snapshot for the Save As dialog: occupancy plus the name and population/day
+## sidecars. Present but unreadable saves still count as occupied.
+func _pause_slot_states() -> Array:
+	var states: Array = []
+	for slot in range(1, AppState.SLOT_COUNT + 1):
+		var present := SaveSlots.is_occupied(world_root, slot)
+		var meta := SaveSlots.read_meta(world_root, slot)
+		var info := SaveSlots.read_info(world_root, slot)
+		states.append({
+			"slot": slot,
+			"present": present,
+			"name": SaveSlots.normalize_name(str(meta.get("name", ""))),
+			"population": int(info.get("population", -1)),
+			"age_days": int(info.get("age_days", -1)),
+		})
+	return states
+
+
 ## Pause-menu Restart City. The pause overlay has already dismissed itself and
 ## unpaused the tree; this marks a fresh campaign and reloads the world scene.
 ## Saved slots stay untouched until the next save, so a restart is recoverable.
@@ -7222,7 +7288,7 @@ func _pause_restart_city() -> bool:
 		return false
 	return true
 
-func _save_world(show_success_modal := true) -> bool:
+func _save_world(show_success_modal := true, allow_thumbnail_fallback := false) -> bool:
 	# A manual save waits for a running autosave write instead of refusing.
 	if _async_save_token != 0:
 		_join_async_save()
@@ -7238,7 +7304,7 @@ func _save_world(show_success_modal := true) -> bool:
 		_last_save_signature = str(core.world_state_signature())
 		_set_save_state("saved")
 		_touch_slot_meta()
-		_capture_slot_thumbnail()
+		_capture_slot_thumbnail(allow_thumbnail_fallback)
 		if show_success_modal:
 			_set_modal(i18n.t("base.ui.modal.saved", {
 			"placements": core.world_placement_count(),
@@ -7735,25 +7801,28 @@ func _run_autosave_ui_smoke() -> void:
 ## Optional save preview beside the slot (`slot-1.thumb.png`), shown by the
 ## main menu. Best effort: a headless or empty viewport, or a write failure,
 ## leaves the save successful and simply omits the image.
-func _capture_slot_thumbnail() -> void:
+func _capture_slot_thumbnail(allow_fallback := false) -> void:
 	if save_path.is_empty():
 		return
-	# The dummy headless renderer returns a texture whose image cannot be read;
-	# the thumbnail is optional, so skip it rather than logging a render error.
-	if DisplayServer.get_name() == "headless":
-		return
-	var viewport := get_viewport()
-	if viewport == null:
-		return
-	var texture := viewport.get_texture()
-	if texture == null:
-		return
-	var image := texture.get_image()
-	if image == null or image.is_empty():
-		return
-	if image.get_width() > 128 or image.get_height() > 72:
-		image.resize(128, 72, Image.INTERPOLATE_BILINEAR)
 	var path := save_path.get_basename() + ".thumb.png"
+	var image: Image = null
+	# A headless run has no framebuffer; skip the capture error entirely when a
+	# fallback is acceptable. A headed empty viewport still takes the same path.
+	if DisplayServer.get_name() != "headless":
+		var viewport := get_viewport()
+		if viewport != null:
+			var texture := viewport.get_texture()
+			if texture != null:
+				image = texture.get_image()
+	if image == null or image.is_empty():
+		if not allow_fallback:
+			return
+		# Save As always leaves a preview so the picker has a row image even
+		# when the viewport cannot be read (headless, hidden window).
+		image = Image.create(128, 72, false, Image.FORMAT_RGBA8)
+		image.fill(Color(0.07, 0.09, 0.13, 1.0))
+	elif image.get_width() > 128 or image.get_height() > 72:
+		image.resize(128, 72, Image.INTERPOLATE_BILINEAR)
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	var temp := path + ".tmp"
 	if image.save_png(temp) != OK:
@@ -8400,7 +8469,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

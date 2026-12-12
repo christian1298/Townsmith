@@ -29,6 +29,7 @@ readonly NAMES=(
 	resume
 	world_scene
 	pause_menu
+	save_as
 	controls_help
 	playtest_capture
 	autosave_ui
