@@ -77,6 +77,7 @@ const GROUPS := [
 		"title_key": "base.ui.controls.group.system",
 		"rows": [
 			["? / F12", "base.ui.controls.row.help"],
+			["F11 / Back", "base.ui.controls.row.first_hour"],
 			["Ctrl+1..4 / Shift+1..4", "base.ui.controls.row.camera_presets"],
 			["M", "base.ui.controls.row.mayor"],
 		],

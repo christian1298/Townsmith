@@ -90,6 +90,33 @@ The objective source of truth is the existing derived tutorial, not a new saved 
 
 This keeps one checklist: a sandbox save can become a campaign save and vice versa, and no objective progress can diverge from the city.
 
+## 6a. First-hour guide
+
+New City also opens a compact, non-modal **first-hour guide** in the top-right
+corner. It is deliberately narrower than the five-step settlement tutorial: it
+teaches the exact controls for the first road and first hut, then hands back to
+the settlement objectives. Resume never opens it.
+
+| Step | Live state that completes it | Control the card names |
+|---|---|---|
+| Place a road | `core.road_count() > 0` | `G`, then click a start and end cell |
+| Place a hut blueprint | a curated residential starter (`base:cottage`, `base:tent`, …) is selected | `B` until the Cottage is selected |
+| Commit the construction | that starter has a real placement/construction site | click a cell, or `A` on a pad |
+| Wait for it to finish | the site reports `complete` | wait, or `C` if crew-stalled |
+| Reach 5 residents | the household/city summary reports population ≥ 5 | wait, and place another hut if the first is full |
+
+The card advances itself on false → true edges and shows one short
+confirmation toast per step. It is collapsible, never pauses the tree, and only
+its own panel stops pointer input. **Skip guide** writes a per-profile
+`first_hour.cfg` dismissal, so a later New City on the same profile stays
+quiet. `F11` (or pad **Back**) focuses the card; Tab/D-pad moves between
+Collapse and Skip; Esc/B releases focus without dismissing.
+
+If the selected hut's 3% first installment is above the treasury balance, the
+card names the real way forward: `L` for the emergency loan when one is
+available, and the cheaper available starter (the Tent) when one exists.
+Otherwise it says to save up from taxes and jobs. It is never a dead end.
+
 ## 7. Non-goals
 
 No new ages, no 300-citizen target, no multiplayer, no mod-authored objectives, no tutorial cinematics, no art pass beyond readable placeholders, no new save schema version, no changes to the deterministic benchmark scenes.
