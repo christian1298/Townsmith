@@ -210,13 +210,17 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Gate.** `./scripts/check.sh` on `9465f25`: exit 0, **2,488 tests** across 92 test targets. `M0_SMOKE status=ok smokes=16`; locale editor 291 / world 873 / content 34; pseudo-locale green.
 - **Deferred.** Per-profile settings, save population/age metadata, the 1M render gate on target hardware, and the recorded human playtest.
 
-### Wave 75 movement key capture (2026-12-12)
+### Wave 75 build, ops, and authoring (2026-12-12)
 
-Settings gained per-action **Rebind movement keys** capture on top of the WASD/arrow schemes: forward, back, left, and right in order, with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults (`MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`).
-
-### Wave 75 first-run objective card (2026-12-12)
-
-The editor shows a dismissible first-run objective card (place a blueprint, build it, move a resident in) driven by real counters and persisted in `user://onboarding.cfg` (`OBJECTIVE_CARD status=ok checks=26 rows=3 dismiss=1 reopen=1`).
+- **Build identity.** `scripts/version.sh` reports `version`/`commit`/`dirty`; `townsmith-server --version` prints `SERVER_VERSION`; Godot builds emit `BUILD_INFO`; packages write `version.json` and print `PACKAGE_VERSION` (`VERSION_SMOKE status=ok`).
+- **Rollback.** `scripts/rollback_check.sh` inventories the primary, `.bak`, and rotated backups newest-first, verifies each, and names the newest restorable save (`ROLLBACK_CHECK status=ok current=ok verified=1`); [[106 - Rollback Runbook]] covers the restore drill.
+- **Server stats.** `townsmith-server --stats --save PATH [--json]` loads a save read-only and prints counts, population, and checksum without a listener or writes (`SERVER_STATS status=ok version=1 content=base ... checksum=…`).
+- **Library export.** The editor's library popup exports a package and its thumbnail to `user://exports` (or `--export-dir`), with a replace confirmation and byte-identical output (`EDITOR_LIBRARY_EXPORT checks=16 exported=1 replace=1 cancel=1`).
+- **Pause menu.** Every pause control has bounded a11y text, a closed Tab/D-pad ring, and a polite open announcement; a disabled Settings row explains that full settings live in the main menu (`PAUSE_MENU checks=41 a11y=1 focus=1 pad=1`).
+- **Movement key capture.** Settings gained per-action **Rebind movement keys** capture on top of the WASD/arrow schemes: forward, back, left, right, with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults (`MENU_KEYCAPTURE checks=17 captured=1 conflict=1 cancel=1`).
+- **Grid snap.** The editor has a `Shift+G` snap toggle with 10 cm / 50 cm / 1 m steps, persisted in `user://editor_prefs.cfg`, applied to the cursor, shape points, and ghost (`GRID_SNAP checks=13 snap=1 off=1 persist=1`).
+- **First-run objectives.** A dismissible objective card (place a blueprint, build it, move a resident in) reads real counters and persists in `user://onboarding.cfg` (`OBJECTIVE_CARD checks=26 rows=3 dismiss=1 reopen=1`).
+- **Deferred.** Dependency activation, gamepad-only playthrough, restart/resume soak, crash consent, palette remap, and the recorded human playtest.
 
 ### Wave 76 voxel texture array (2026-12-12)
 
