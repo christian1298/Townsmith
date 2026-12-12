@@ -317,7 +317,8 @@ jobs:
             smoke_toast_a11y \
             smoke_bulldoze \
             smoke_toast_prefs \
-            smoke_save_thumb; do
+            smoke_save_thumb \
+            smoke_photo_mode; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

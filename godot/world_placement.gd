@@ -23,6 +23,7 @@ const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const TimeControlsScene = preload("res://time_controls.tscn")
+const PhotoMode = preload("res://photo_mode.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -59,6 +60,10 @@ const GAMEPAD_ACTIONS := [
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
+## L3 (left-stick click) is the only standard pad button no build action owns.
+## Photo mode consumes it before the build dispatcher, so a pad player can
+## enter and leave the view without a keyboard.
+const PHOTO_PAD_BUTTON := JOY_BUTTON_LEFT_STICK
 ## Drag-run preview. One MultiMesh holds every cell of the current run; the
 ## cursor move only rewrites transforms and colours. `MAX_ROAD_PREVIEW_CELLS`
 ## matches `core_city::road::MAX_ROAD_LENGTH_M`, so the bridge's longest legal
@@ -468,6 +473,7 @@ var foundation_material: StandardMaterial3D
 var construction_material: StandardMaterial3D
 
 var hud: Label
+var hud_panel: PanelContainer
 var campaign_panel: PanelContainer
 ## Non-modal first-hour guide (docs/94). The world owns its live state and
 ## supplies it through `_refresh_first_hour_guide`; the card owns presentation,
@@ -522,6 +528,9 @@ var time_controls_accum := 0.0
 ## Focus-loss auto-pause is a single-player contract. Headless smokes and the
 ## paused overlay's own tree pause stay out of it.
 var focus_auto_pause_enabled := false
+## P / L3 view-only mode (docs/102). It hides the HUD and freezes the sim; the
+## shell keeps the camera live and refuses editing through `_editing_blocked`.
+var photo_mode
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -752,6 +761,7 @@ func _ready() -> void:
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
+	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
 	_setup_traffic()
 	_setup_lots()
@@ -793,6 +803,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--pause-smoke"):
 		_run_pause_smoke()
+		return
+	if user_args.has("--photo-smoke"):
+		call_deferred("_run_photo_smoke")
 		return
 	if user_args.has("--save-as-smoke"):
 		SaveAsSmoke.new().run(self)
@@ -867,6 +880,17 @@ func _process(delta: float) -> void:
 	# a direct call (the smoke checks construction and autosave do not advance).
 	if get_tree().paused:
 		return
+	# Photo mode freezes the simulation clock by not advancing any simulated
+	# delta. Presentation-only feedback (the hint, the screenshot toast) still
+	# ticks, and the camera keeps its own `_process`, so the view stays free.
+	if photo_mode != null and photo_mode.is_active():
+		photo_mode.tick(delta)
+		_tick_campaign_toast(delta)
+		_tick_toast_a11y(delta)
+		# A durable save in flight is IO, not simulation: let it finish.
+		_tick_async_save()
+		_tick_save_indicator(delta)
+		return
 	# The 3D world has no implicit focus owner. If a modal closed or a pointer
 	# click released focus, reclaim it for pad users without touching any other
 	# keyboard/mouse path (a rename field and the pause overlay are skipped).
@@ -927,16 +951,19 @@ func _process(delta: float) -> void:
 			_refresh_heatmap()
 	else:
 		heatmap_refresh_accum = 0.0
+	# Photo mode is a design freeze like D-021 pause: the sim does not tick.
+	# Outside both, the HUD rate multiplies the frame delta.
 	var sim_delta := 0.0
-	if not time_paused:
+	var photo_active: bool = photo_mode != null and photo_mode.is_active()
+	if not time_paused and not photo_active:
 		sim_delta = delta * float(time_rate)
 	if sim_delta > 0.0:
 		if lifecycle_clock_enabled:
 			_advance_lifecycle_clock(sim_delta)
 		construction_tick_accum += sim_delta
 	else:
-		# A paused clock is a design freeze: drop any partial tick instead of
-		# banking it for a burst when the player resumes.
+		# A paused clock drops any partial tick instead of banking it for a
+		# burst when the player resumes.
 		construction_tick_accum = 0.0
 	# A long frame stall must not silently vanish into `fmod`. Clamp the backlog
 	# to exactly what one frame can consume, then step it; the remainder of a
@@ -1023,6 +1050,18 @@ func _unhandled_input(event: InputEvent) -> void:
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
 		return
+	# Photo mode owns its three keys and swallows every build/edit path. Camera
+	# movement is polled by the camera node, so falling through here (without
+	# marking the event handled) keeps orbit/pan/zoom live.
+	if photo_mode != null and photo_mode.is_active():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.physical_keycode == KEY_F12:
+				_capture_photo_screenshot()
+			elif event.physical_keycode == KEY_P and not event.shift_pressed:
+				_exit_photo_mode()
+			elif event.physical_keycode == KEY_ESCAPE:
+				_exit_photo_mode()
+		return
 	# Any movement input cancels the opening fly-in before the normal binding
 	# runs, so the very first key or wheel press hands control back immediately.
 	if campaign_intro_active and _campaign_intro_event_cancels(event):
@@ -1063,6 +1102,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		# toggle: the card stays visible and the world keeps running.
 		if event.physical_keycode == KEY_F11:
 			_focus_first_hour_guide()
+			return
+		# P is free in the world unless the dashboard is open, where it keeps
+		# its policy-create/remove chord. Photo mode is a view state: it hides
+		# the HUD, freezes the sim, and leaves the camera live.
+		if event.physical_keycode == KEY_P and not event.shift_pressed \
+				and not event.ctrl_pressed and not dashboard_visible:
+			_toggle_photo_mode()
 			return
 		# Shift+X is a two-press release; Shift+Delete is a two-press member
 		# removal. Every other key cancels a pending arm before its normal
@@ -1336,6 +1382,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_resume_smoke")
 	elif args.has("--controls-help-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("controls_help_smoke")
+	elif args.has("--photo-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_photo_smoke")
 	elif args.has("--slot-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_slots_smoke")
 	elif args.has("--autosave-ui-smoke"):
@@ -1612,6 +1660,7 @@ func _setup_ui() -> void:
 	ui_layer = layer
 	add_child(layer)
 	var panel := PanelContainer.new()
+	hud_panel = panel
 	panel.position = Vector2(16.0, 16.0)
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
 	var panel_style := StyleBoxFlat.new()
@@ -1869,6 +1918,10 @@ func _setup_ui() -> void:
 	perf_hud.name = "PerfHud"
 	add_child(perf_hud)
 	perf_hud.configure(self)
+	_setup_photo_mode()
+
+
+
 
 	# Visible D-021 time controls. Bottom centre, above the pad build strip and
 	# clear of the left citizen panel and right dashboard. It never grabs focus
@@ -1888,6 +1941,43 @@ func _setup_ui() -> void:
 	time_controls.pause_requested.connect(_on_time_pause_requested)
 	time_controls.rate_requested.connect(_on_time_rate_requested)
 	time_controls.vote_requested.connect(_on_time_vote_requested)
+
+
+## Photo mode owns its own CanvasLayer and a11y live region (docs/102 §4). The
+## world supplies the surfaces to hide and the screenshot hook; the module
+## records each visibility flag on entry so exit restores exactly that state.
+func _setup_photo_mode() -> void:
+	photo_mode = PhotoMode.new()
+	photo_mode.setup(
+		self,
+		i18n,
+		_photo_hud_items(),
+		[],
+		[campaign_toast],
+		perf_hud
+	)
+
+
+## The HUD surfaces photo mode hides and restores. The smoke reads the same
+## list, so a newly added panel cannot silently stay visible.
+func _photo_hud_items() -> Array:
+	return [
+		hud_panel,
+		_build_pad,
+		bulldoze_button,
+		campaign_panel,
+		campaign_toast,
+		dashboard_panel,
+		citizen_panel,
+		settlement_rename_panel,
+		_library_picker_root,
+		_save_status_label,
+	]
+
+## 3D overlays that would pollute a photo: the placement ghost, the selection
+## box, and the bulldoze outline.
+func _photo_world_items() -> Array:
+	return [ghost, ghost_foundation, selection_box, bulldoze_outline]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -2081,6 +2171,16 @@ func _input(event: InputEvent) -> void:
 	# navigation so the pad can reach Collapse and Skip guide.
 	if first_hour_guide != null and first_hour_guide.focus_inside():
 		return
+	# L3 enters/leaves photo mode. It is consumed before the build dispatcher,
+	# and while the mode is active every other pad action is swallowed.
+	if event is InputEventJoypadButton:
+		var pad_button := event as InputEventJoypadButton
+		if pad_button.pressed and pad_button.button_index == PHOTO_PAD_BUTTON:
+			_toggle_photo_mode()
+			get_viewport().set_input_as_handled()
+			return
+	if photo_mode != null and photo_mode.is_active():
+		return
 	# Shoulder + D-pad is the pad equivalent of Ctrl/Shift+1..4. Focus does not
 	# matter here: `_input` runs before GUI focus routing, and a plain D-pad
 	# press falls through to the existing ghost-movement dispatcher.
@@ -2149,6 +2249,9 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
+		return false
+	# The pad mirrors the keyboard contract: no build action runs in photo mode.
+	if _editing_blocked():
 		return false
 	var handled := false
 	# While the time cluster owns focus, the normal pad navigation and A
@@ -2597,6 +2700,8 @@ func _setup_lots() -> void:
 		lot_materials[zone] = material
 
 func _toggle_lot_mode() -> void:
+	if _editing_blocked():
+		return
 	lot_mode = not lot_mode
 	lot_start = Vector2i(-999999, -999999)
 	if lot_mode:
@@ -4816,6 +4921,8 @@ func _borrow() -> void:
 	_update_hud()
 
 func _found_settlement() -> bool:
+	if _editing_blocked():
+		return false
 	var state: Dictionary = core.settlements()
 	var used: Dictionary = {}
 	for settlement in state.get("settlements", []):
@@ -5632,6 +5739,87 @@ func _toggle_follow() -> bool:
 func _toggle_perf_hud() -> void:
 	if perf_hud != null:
 		perf_hud.toggle()
+
+
+## --- Photo mode -----------------------------------------------------------
+## A view-only state (docs/102 §4): the sim clock freezes exactly like a pause
+## (no auto-resume, explicit exit), the camera stays live, and every build/edit
+## path is refused. The module owns the hide/restore bookkeeping.
+
+func _editing_blocked() -> bool:
+	return photo_mode != null and photo_mode.is_active()
+
+
+func _toggle_photo_mode() -> bool:
+	if photo_mode == null:
+		return false
+	if photo_mode.is_active():
+		return _exit_photo_mode()
+	return _enter_photo_mode()
+
+
+func _enter_photo_mode() -> bool:
+	if photo_mode == null or photo_mode.is_active():
+		return false
+	# Keep the camera free: a running opening fly-in would fight the player.
+	if campaign_intro_active:
+		_cancel_campaign_intro()
+	# Carry the HUD rate into photo mode unless the caller already chose one,
+	# so exiting restores how fast the city was actually running.
+	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
+		photo_mode.set_speed(float(time_rate))
+	if not photo_mode.enter():
+		return false
+	# The modal lives in the hidden HUD; clear its text so exiting photo mode
+	# never resurrects a stale message.
+	_set_modal("", false)
+	return true
+
+
+func _exit_photo_mode() -> bool:
+	if photo_mode == null or not photo_mode.is_active():
+		return false
+	if not photo_mode.exit():
+		return false
+	# Restore the rate the player had in photo mode through the D-021 cluster,
+	# which is the single owner of simulation speed.
+	var restored := int(round(photo_mode.speed()))
+	if restored != time_rate:
+		_apply_time_rate(restored)
+	return true
+
+
+## F12 in photo mode. The hint and the screenshot toast are hidden for the
+## captured frame, so neither can appear in the PNG. A headless build cannot
+## read the framebuffer, so it writes a small solid image with nonzero bytes.
+func _capture_photo_screenshot() -> void:
+	if photo_mode == null or not photo_mode.is_active():
+		return
+	var values := perf_hud_values()
+	var city := save_path.get_file().get_basename() if not save_path.is_empty() else "city"
+	var path: String = photo_mode.screenshot_path(
+		city, int(values.get("day", 0)), int(values.get("tick", 0))
+	)
+	photo_mode.begin_capture()
+	var image: Image = null
+	if DisplayServer.get_name() != "headless":
+		# Wait for the frame after the hint/transient controls were hidden.
+		await RenderingServer.frame_post_draw
+		var viewport := get_viewport()
+		if viewport != null:
+			var texture := viewport.get_texture()
+			if texture != null:
+				image = texture.get_image()
+	if image == null or image.is_empty():
+		image = PhotoMode.fallback_image()
+	var written: bool = photo_mode.write_screenshot(path, image)
+	photo_mode.end_capture()
+	if written:
+		_show_campaign_toast(
+			i18n.t("base.ui.photo.saved", {"file": path.get_file()}), 3.0
+		)
+	else:
+		_show_campaign_toast(i18n.t("base.ui.photo.save_failed"), 3.0, "error")
 
 
 ## Values the performance HUD can read from this shell. `-1` means the shell
@@ -7600,7 +7788,7 @@ func _clear_selection() -> void:
 # no bulldoze undo is recorded.
 
 func _toggle_bulldoze_mode() -> bool:
-	if mode != "mayor":
+	if mode != "mayor" or _editing_blocked():
 		return false
 	bulldoze_mode = not bulldoze_mode
 	bulldoze_armed_key = ""
@@ -8012,7 +8200,7 @@ func _door_position(placement: Dictionary) -> Vector3:
 	return Vector3(center[0], center[1], center[2]) + front * distance
 
 func _enter_architect() -> bool:
-	if mode != "mayor":
+	if mode != "mayor" or _editing_blocked():
 		return false
 	_stop_follow()
 	if citizen_visible:
@@ -8113,6 +8301,8 @@ func _touched_chunks(chunk: Vector2i, local_x: int, local_z: int) -> Array[Vecto
 	return touched
 
 func _toggle_road_mode() -> void:
+	if _editing_blocked():
+		return
 	road_mode = not road_mode
 	_cancel_road_drag_state()
 	if road_mode:
@@ -8453,6 +8643,8 @@ func _road_node_matches(road: Dictionary) -> bool:
 	return absf(box.size.x - width) < 0.001 and absf(box.size.z - (length + 0.2)) < 0.001
 
 func _place_at_target() -> bool:
+	if _editing_blocked():
+		return false
 	if not preview_valid or blueprint_mesh == null:
 		_set_modal(i18n.t("base.ui.modal.cannot_place", {"error": preview_error}), true)
 		return false
@@ -8761,6 +8953,8 @@ func _clear_placed_nodes() -> void:
 	construction_nodes.clear()
 
 func _clear_placements() -> void:
+	if _editing_blocked():
+		return
 	_clear_selection()
 	_clear_placed_nodes()
 	core.world_clear_placements()
@@ -10232,6 +10426,254 @@ func _run_time_controls_smoke() -> void:
 			1 if groups["vote"] else 0,
 		])
 		get_tree().quit(1)
+## Photo mode contract (docs/102 §4, docs/100 F-4y). Boots the live world scene
+## and prints exactly one line:
+##   PHOTO_MODE status=ok checks=<n> hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1
+func _run_photo_smoke() -> void:
+	var checks := 0
+	var status := "ok"
+	var hide_ok := false
+	var freeze_ok := false
+	var camera_ok := false
+	var edit_ok := false
+	var shot_ok := false
+	var restore_ok := false
+	var pad_ok := false
+
+	_clear_photo_screenshots()
+	# Make the perf HUD observable and leave one HUD surface deliberately hidden
+	# before entry, so exit must restore a mixed state, not "all visible".
+	perf_hud.show_hud(false)
+	_build_pad.visible = false
+	photo_mode.set_speed(2.0)
+	var hud_items := _photo_hud_items()
+	var world_items := _photo_world_items()
+	var hud_before := _photo_visibilities(hud_items)
+	var world_before := _photo_visibilities(world_items)
+	var perf_before: bool = perf_hud.is_shown()
+	var render_before: String = await _photo_render_checksum()
+	var camera_distance: float = mayor_camera.distance
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_P
+	key.pressed = true
+
+	# --- keyboard entry, HUD hide, hint ------------------------------------
+	_unhandled_input(key)
+	checks += 1
+	if not photo_mode.is_active():
+		status = "enter"
+	checks += 1
+	var hidden := true
+	for item in hud_items:
+		if item != null and is_instance_valid(item) and (item as Node).visible:
+			hidden = false
+	for item in world_items:
+		if item != null and is_instance_valid(item) and (item as Node).visible:
+			hidden = false
+	hide_ok = hidden and not perf_hud.is_shown()
+	if not hide_ok and status == "ok":
+		status = "hide"
+	checks += 1
+	if not photo_mode.hint_visible() \
+			or photo_mode.hint_text() != i18n.t("base.ui.photo.hint"):
+		if status == "ok":
+			status = "hint"
+	photo_mode.tick(2.0)
+	var hint_held: bool = photo_mode.hint_visible() and is_equal_approx(photo_mode.hint_alpha(), 1.0)
+	var fade_span: float = UiMotion.duration(PhotoMode.HINT_FADE_SECONDS)
+	photo_mode.tick(1.0 + (fade_span * 0.5 if fade_span > 0.0 else 0.01))
+	var hint_fading := false
+	if MenuSettings.ensure_reduced_motion_loaded():
+		hint_fading = not photo_mode.hint_visible() or photo_mode.hint_alpha() <= 1.0
+	else:
+		hint_fading = photo_mode.hint_visible() and photo_mode.hint_alpha() < 1.0
+	photo_mode.tick(1.0)
+	checks += 1
+	if not hint_held or not hint_fading or photo_mode.hint_visible():
+		if status == "ok":
+			status = "hint_lifetime"
+
+	# --- sim clock frozen while the mode is active -------------------------
+	var seconds_before := _game_seconds
+	var accum_before := construction_tick_accum
+	_process(0.5)
+	checks += 1
+	freeze_ok = photo_mode.is_active() \
+		and _game_seconds == seconds_before \
+		and construction_tick_accum == accum_before
+	if not freeze_ok and status == "ok":
+		status = "freeze"
+
+	# --- camera stays live -------------------------------------------------
+	var wheel := InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel.pressed = true
+	mayor_camera._unhandled_input(wheel)
+	checks += 1
+	camera_ok = photo_mode.is_active() and mayor_camera.current \
+		and mayor_camera.distance < camera_distance
+	if not camera_ok and status == "ok":
+		status = "camera"
+
+	# --- editing refused ---------------------------------------------------
+	var placements_before: int = core.world_placement_count()
+	var place_refused := not _place_at_target()
+	var architect_refused := not _enter_architect()
+	var mode_after := mode
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	_unhandled_input(click)
+	checks += 1
+	edit_ok = place_refused and architect_refused and mode_after == "mayor" \
+		and core.world_placement_count() == placements_before \
+		and not _dispatch_gamepad("ui_accept")
+	if not edit_ok and status == "ok":
+		status = "edit"
+
+	# --- F12 writes a named screenshot ------------------------------------
+	var values := perf_hud_values()
+	var city := save_path.get_file().get_basename() if not save_path.is_empty() else "city"
+	var expected: String = photo_mode.screenshot_path(
+		city, int(values.get("day", 0)), int(values.get("tick", 0))
+	)
+	await _capture_photo_screenshot()
+	var absolute := ProjectSettings.globalize_path(expected)
+	checks += 1
+	shot_ok = FileAccess.file_exists(absolute) and _photo_file_size(absolute) > 0 \
+		and photo_mode.last_screenshot_path() == expected \
+		and photo_mode.hint_hidden_for_capture() \
+		and expected.begins_with(PhotoMode.SCREENSHOT_DIR) \
+		and expected.get_file().begins_with(PhotoMode.city_slug(city) + "-") \
+		and expected.get_file().ends_with(".png")
+	if not shot_ok and status == "ok":
+		status = "shot"
+	checks += 1
+	if not (campaign_toast.visible and campaign_toast.text.contains(expected.get_file())):
+		if status == "ok":
+			status = "toast"
+
+	# --- P exit restores the mixed visibility state and the rate -----------
+	_unhandled_input(key)
+	checks += 1
+	if photo_mode.is_active() and status == "ok":
+		status = "exit"
+	restore_ok = not photo_mode.is_active() \
+		and _photo_visibilities(hud_items) == hud_before \
+		and _photo_visibilities(world_items) == world_before \
+		and perf_hud.is_shown() == perf_before \
+		and is_equal_approx(photo_mode.speed(), 2.0)
+	if not restore_ok and status == "ok":
+		status = "restore"
+
+	# --- the previous 2x rate applies again (1.0 s over 0.5 s of frames) ---
+	construction_tick_accum = 0.0
+	var seconds_after := _game_seconds
+	_process(0.5)
+	checks += 1
+	if absf(_game_seconds - seconds_after - 1.0) > 0.001:
+		if status == "ok":
+			status = "rate"
+
+	# --- pad toggles -------------------------------------------------------
+	var pad := InputEventJoypadButton.new()
+	pad.button_index = PHOTO_PAD_BUTTON
+	pad.pressed = true
+	_input(pad)
+	checks += 1
+	pad_ok = photo_mode.is_active()
+	_input(pad)
+	checks += 1
+	pad_ok = pad_ok and not photo_mode.is_active()
+	if not pad_ok and status == "ok":
+		status = "pad"
+
+	# --- each entry/exit announced once; region is non-interactive ----------
+	checks += 1
+	var live: Label = photo_mode.live_region()
+	if photo_mode.announce_count() != 4 or live == null \
+			or live.focus_mode != Control.FOCUS_NONE \
+			or live.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+		if status == "ok":
+			status = "a11y"
+
+	# --- render checksum is unchanged while the mode is off ----------------
+	mayor_camera.distance = camera_distance
+	mayor_camera.refresh()
+	var render_after: String = await _photo_render_checksum()
+	checks += 1
+	if render_before.is_empty() or render_before != render_after:
+		if status == "ok":
+			status = "render"
+
+	print(
+		"PHOTO_MODE status=%s checks=%d hide=%d freeze=%d camera=%d edit=%d shot=%d restore=%d pad=%d"
+		% [
+			status, checks, int(hide_ok), int(freeze_ok), int(camera_ok),
+			int(edit_ok), int(shot_ok), int(restore_ok), int(pad_ok),
+		]
+	)
+	if status != "ok":
+		push_error("Photo mode smoke failed: " + status)
+		get_tree().quit(1)
+		return
+	get_tree().quit(0)
+
+
+func _photo_visibilities(items: Array) -> Array:
+	var flags: Array = []
+	for item in items:
+		if item == null or not is_instance_valid(item):
+			flags.append(null)
+		else:
+			flags.append(bool((item as Node).visible))
+	return flags
+
+
+func _photo_file_size(path: String) -> int:
+	if not FileAccess.file_exists(path):
+		return 0
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return 0
+	return file.get_length()
+
+
+func _clear_photo_screenshots() -> void:
+	var dir_path := ProjectSettings.globalize_path(PhotoMode.SCREENSHOT_DIR)
+	DirAccess.make_dir_recursive_absolute(dir_path)
+	var dir := DirAccess.open(dir_path)
+	if dir == null:
+		return
+	for file in dir.get_files():
+		dir.remove(file)
+
+
+## A fixed procedural probe (the same one `smoke_perf_hud.sh` gates), not the
+## live streamer: two runs must agree even while the world streams around them.
+func _photo_render_checksum() -> String:
+	var probe := TerrainStreamer.new()
+	probe.seed = SEED
+	probe.view_radius = 1
+	probe.keep_radius = 1
+	probe.builds_per_frame = 4
+	probe.commit_barrier = true
+	add_child(probe)
+	var probe_camera := Camera3D.new()
+	probe_camera.position = Vector3(128.0, 70.0, 128.0)
+	add_child(probe_camera)
+	probe_camera.current = true
+	probe.bind_camera(probe_camera)
+	var frames := 0
+	while not probe.is_drained() and frames < 4000:
+		await get_tree().process_frame
+		frames += 1
+	var result := "%s:%d" % [probe.commit_checksum_hex(), probe.chunk_count()]
+	probe_camera.queue_free()
+	probe.queue_free()
+	await get_tree().process_frame
+	mayor_camera.current = true
+	return result
 
 
 func _run_pause_smoke() -> void:
