@@ -79,6 +79,8 @@ func _input(event: InputEvent) -> void:
 		var action := _action_for_key(code)
 		if code == KEY_N and event.shift_pressed:
 			action = "clear_settlements"
+		if code == KEY_F3 and event.shift_pressed:
+			action = "toggle_follow"
 		_events.append({
 			"t_s": _elapsed(),
 			"type": "key",
@@ -366,7 +368,7 @@ func _action_for_key(code: int) -> String:
 		KEY_F2:
 			return "toggle_citizen_panel"
 		KEY_F3:
-			return "toggle_follow"
+			return "toggle_perf_hud"
 		KEY_F4:
 			return "toggle_materialization"
 		KEY_BACKSPACE:

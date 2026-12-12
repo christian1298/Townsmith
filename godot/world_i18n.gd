@@ -66,6 +66,23 @@ const TABLES := {
 		"base.ui.hud.clock_developer": "Clock: Developer",
 		"base.ui.hud.clock_campaign": "Clock: Campaign · {seconds} s/day · Day {day}",
 
+		# Developer performance HUD (F3).
+		"base.ui.perf_hud.title": "Performance",
+		"base.ui.perf_hud.hint": "F3",
+		"base.ui.perf_hud.fps": "FPS",
+		"base.ui.perf_hud.frame": "Frame",
+		"base.ui.perf_hud.frame_value": "{avg} ms avg · {max} ms max",
+		"base.ui.perf_hud.memory": "Memory",
+		"base.ui.perf_hud.memory_value": "{mb} MB",
+		"base.ui.perf_hud.draw_calls": "Draw calls",
+		"base.ui.perf_hud.agents": "Agents",
+		"base.ui.perf_hud.chunks": "Chunks",
+		"base.ui.perf_hud.clock": "Day / tick",
+		"base.ui.perf_hud.clock_value": "Day {day} · tick {tick}",
+		"base.ui.perf_hud.a11y.name": "Performance HUD",
+		"base.ui.perf_hud.a11y.description": "Developer overlay. Press F3 to hide it. Values update four times per second.",
+		"base.ui.perf_hud.a11y.announce": "Performance HUD shown.",
+
 		# HUD status block.
 		"base.ui.hud.age": "Age: {value}",
 		"base.ui.hud.age_final": "{age} · final age",
@@ -779,12 +796,12 @@ const TABLES := {
 
 
 		# Follow camera.
-		"base.ui.citizen.follow_hint": "F3 follows the selected home · Esc stops",
+		"base.ui.citizen.follow_hint": "Shift+F3 follows the selected home · Esc stops",
 		"base.ui.citizen.following": "Following home #{id} · Esc stops",
-		"base.ui.citizen.follow_started": "Following home #{id} · F3 or Esc stops",
+		"base.ui.citizen.follow_started": "Following home #{id} · Shift+F3 or Esc stops",
 		"base.ui.citizen.follow_stopped": "Follow stopped",
 		"base.ui.citizen.follow_select_first": "Select a completed home first (RMB)",
-		"base.ui.help.follow": "F3 follow home",
+		"base.ui.help.follow": "Shift+F3 follow home",
 
 		# Standalone settlement ownership editor (developer scene). Settlement
 		# names, ids, role strings, and bridge error codes stay verbatim.
@@ -1107,6 +1124,23 @@ const TABLES := {
 		"base.ui.hud.construction": "Bau: {active} aktiv / {stalled} stockend   Crew: {crew}/{capacity}   Gewerke: {trades}   Material: {materials} L   Speichern: {save}   {clock}",
 		"base.ui.hud.clock_developer": "Uhr: Entwickler",
 		"base.ui.hud.clock_campaign": "Uhr: Kampagne · {seconds} s/Tag · Tag {day}",
+
+		# Entwickler-Performance-HUD (F3).
+		"base.ui.perf_hud.title": "Performance",
+		"base.ui.perf_hud.hint": "F3",
+		"base.ui.perf_hud.fps": "FPS",
+		"base.ui.perf_hud.frame": "Frame",
+		"base.ui.perf_hud.frame_value": "{avg} ms ø · {max} ms max",
+		"base.ui.perf_hud.memory": "Speicher",
+		"base.ui.perf_hud.memory_value": "{mb} MB",
+		"base.ui.perf_hud.draw_calls": "Draw-Calls",
+		"base.ui.perf_hud.agents": "Agenten",
+		"base.ui.perf_hud.chunks": "Chunks",
+		"base.ui.perf_hud.clock": "Tag / Tick",
+		"base.ui.perf_hud.clock_value": "Tag {day} · Tick {tick}",
+		"base.ui.perf_hud.a11y.name": "Performance-HUD",
+		"base.ui.perf_hud.a11y.description": "Entwickler-Overlay. F3 blendet es aus. Die Werte aktualisieren sich viermal pro Sekunde.",
+		"base.ui.perf_hud.a11y.announce": "Performance-HUD eingeblendet.",
 
 		# HUD-Statusblock.
 		"base.ui.hud.age": "Zeitalter: {value}",
@@ -1819,12 +1853,12 @@ const TABLES := {
 
 
 		# Folgekamera.
-		"base.ui.citizen.follow_hint": "F3 folgt dem ausgewählten Zuhause · Esc beendet",
+		"base.ui.citizen.follow_hint": "Shift+F3 folgt dem ausgewählten Zuhause · Esc beendet",
 		"base.ui.citizen.following": "Folgt Zuhause #{id} · Esc beendet",
-		"base.ui.citizen.follow_started": "Folgt Zuhause #{id} · F3 oder Esc beendet",
+		"base.ui.citizen.follow_started": "Folgt Zuhause #{id} · Shift+F3 oder Esc beendet",
 		"base.ui.citizen.follow_stopped": "Folgen beendet",
 		"base.ui.citizen.follow_select_first": "Zuerst ein fertiges Haus auswählen (Rechtsklick)",
-		"base.ui.help.follow": "F3: Zuhause folgen",
+		"base.ui.help.follow": "Shift+F3: Zuhause folgen",
 
 		# Eigenständiger Siedlungsbesitz-Editor (Entwicklerszene). Siedlungsnamen,
 		# IDs, Rollenstrings und Bridge-Fehlercodes bleiben unverändert.

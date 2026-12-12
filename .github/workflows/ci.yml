@@ -290,7 +290,8 @@ jobs:
             smoke_voxel_texture_array \
             smoke_editor_chunk_mesh \
             smoke_quit_confirm \
-            smoke_pack_discovery; do
+            smoke_pack_discovery \
+            smoke_perf_hud; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

@@ -187,6 +187,12 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 
 The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
 
+### Developer performance HUD
+
+`F3` toggles an opt-in developer overlay (`godot/perf_hud.gd`). It sits top-left, shows FPS and frame avg/max over the last second, process RSS, draw calls, visible chunks, simulated day/tick, and agents while the F4 movement layer draws them, and refreshes at most four times per second. Labels are built once; between refreshes the frame path only samples numbers and never writes text. The overlay is **off by default**, never accepts pointer input or focus (`MOUSE_FILTER_IGNORE` / `FOCUS_NONE`), and remembers the toggle per profile (`user://perf_hud.cfg`, or `user://profiles/<id>/perf_hud.cfg` for a named profile). `--perf-hud` forces it on for one run without writing that preference.
+
+**Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` (`scripts/smoke_perf_hud.sh`) pins hidden-by-default, F3 toggle, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
+
 ## 5. What is not shipped yet
 
 - Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.

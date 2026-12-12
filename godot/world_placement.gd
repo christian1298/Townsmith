@@ -18,6 +18,7 @@ const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
+const PerfHudScene = preload("res://perf_hud.tscn")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const SaveSlots = preload("res://save_slots.gd")
@@ -413,6 +414,9 @@ var pause_menu
 ## Read-only `?` / F12 controls reference (docs/94 §23). It never pauses the
 ## tree; while open, this scene ignores world input and freezes the cameras.
 var controls_help
+## Opt-in developer performance HUD (F3). Off by default and remembered per
+## profile; the overlay owns its own values and throttle.
+var perf_hud
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -449,7 +453,7 @@ const CONTROLS_HELP_KEYS := [
 	"1 / 2 / 3",
 	"F1",
 	"F2",
-	"F3 / F6 / F7 / F8",
+	"Shift+F3 / F6 / F7 / F8",
 	"N",
 	"F5 / F9",
 	"F10",
@@ -974,7 +978,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_F2:
 					_toggle_citizen_panel()
 				KEY_F3:
-					_toggle_follow()
+					if event.shift_pressed:
+						_toggle_follow()
+					else:
+						_toggle_perf_hud()
 				KEY_F4:
 					_toggle_materialization()
 				KEY_F6:
@@ -1075,6 +1082,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_toggle_settlement_screen()
 		else:
 			match event.physical_keycode:
+				KEY_F3:
+					_toggle_perf_hud()
 				KEY_F5:
 					_save_world()
 				KEY_F9:
@@ -1459,6 +1468,11 @@ func _setup_ui() -> void:
 	controls_help.name = "ControlsHelp"
 	add_child(controls_help)
 	controls_help.configure(i18n)
+
+	perf_hud = PerfHudScene.instantiate()
+	perf_hud.name = "PerfHud"
+	add_child(perf_hud)
+	perf_hud.configure(self)
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -4700,6 +4714,38 @@ func _toggle_follow() -> bool:
 		_stop_follow(i18n.t("base.ui.citizen.follow_stopped"))
 		return false
 	return _start_follow()
+
+
+## F3 developer overlay. It owns visibility, the 4 Hz throttle, and the
+## per-profile preference; the world only supplies the current values.
+func _toggle_perf_hud() -> void:
+	if perf_hud != null:
+		perf_hud.toggle()
+
+
+## Values the performance HUD can read from this shell. `-1` means the shell
+## genuinely does not track the value; the overlay renders `—` for it. Agents
+## exist only while the F4 movement layer is drawing them, chunks come from
+## the live streamer, and the clock is the construction tick / game day the
+## HUD already exposes.
+func perf_hud_values() -> Dictionary:
+	var agents := -1
+	if materialization_visible:
+		agents = movement_ids.size() + movement_far_ids.size()
+	var chunks := -1
+	if streamer != null and is_instance_valid(streamer):
+		chunks = streamer.chunk_count()
+	var day := -1
+	if construction_clock_seconds_per_day > 0.0:
+		day = floori(campaign_clock_days)
+	else:
+		day = floori(_game_seconds / LIFECYCLE_SECONDS_PER_DAY)
+	return {
+		"agents": agents,
+		"chunks": chunks,
+		"day": day,
+		"tick": floori(_game_seconds / CONSTRUCTION_STEP_SECONDS),
+	}
 
 func _start_follow() -> bool:
 	if mode != "mayor" or mayor_camera == null:

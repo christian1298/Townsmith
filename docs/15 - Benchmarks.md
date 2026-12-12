@@ -261,6 +261,9 @@ A benchmark result is only meaningful if another run can reproduce it.
 | Server tick time (headless) | Dedicated-server performance |
 | Benchmark overhead | Trust in the numbers |
 
+> [!note] The F3 developer HUD is not benchmark evidence
+> `godot/perf_hud.gd` is an opt-in, 4 Hz convenience readout (FPS, 1 s frame avg/max, process RSS, draw calls, visible chunks, agents, day/tick). It is off by default and drawn as a hidden CanvasLayer when off, so benchmark captures and render checksums are unchanged; `--perf-hud` is the explicit opt-in for a captured run. A reading from it is a quick sanity check, not a substitute for the fixed benchmark scenes, routes, 3-run medians, and recorded results in this document. See [[102 - Settings and Accessibility]].
+
 ### Result JSON (draft)
 
 ```json
