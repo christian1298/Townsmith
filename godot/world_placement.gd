@@ -222,6 +222,13 @@ const POLICY_MAX_TAX := 4.0
 const POLICY_MAX_FUNDING := 2.0
 const POLICY_STEP_SNAP := 0.01
 
+## Effective key for a rebindable non-movement action. The mayor hotkey match
+## and the headless smoke share this lookup, so a Settings rebind applies here
+## without a second binding table.
+static func bound_key(action: String) -> int:
+	return InputBindings.key_for_action(action)
+
+
 var core
 var i18n
 var streamer
@@ -891,8 +898,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		# action runs.
 		var release_press: bool = event.physical_keycode == KEY_X and event.shift_pressed \
 			and dashboard_visible
-		var remove_press: bool = event.physical_keycode == KEY_DELETE and event.shift_pressed \
-			and dashboard_visible
+		var remove_press: bool = event.physical_keycode == bound_key("delete") \
+			and event.shift_pressed and dashboard_visible
 		if not release_press:
 			settlement_release_armed_id = -1
 		if not remove_press:
@@ -935,14 +942,35 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# Rebindable build/rotate/delete keys. Defaults match the shipped
+			# Enter/R/Delete shortcuts, so existing players see no change.
+			var build_key := bound_key("build")
+			var rotate_key := bound_key("rotate")
+			var delete_key := bound_key("delete")
+			if event.physical_keycode == rotate_key:
+				if event.shift_pressed:
+					if dashboard_visible and selected_settlement_id >= 0:
+						_open_settlement_rename()
+				else:
+					rotation_deg = (rotation_deg + 90) % 360
+					_refresh_preview(true)
+				return
+			if event.physical_keycode == delete_key:
+				if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
+					_remove_selected_member()
+				else:
+					_clear_placements()
+				return
+			if event.physical_keycode == build_key \
+					or (build_key == KEY_ENTER and event.physical_keycode == KEY_KP_ENTER):
+				_enter_architect()
+				return
 			match event.physical_keycode:
+				# Shift+R stays the settlement rename chord even when the
+				# rotate action is rebound to another key.
 				KEY_R:
-					if event.shift_pressed:
-						if dashboard_visible and selected_settlement_id >= 0:
-							_open_settlement_rename()
-					else:
-						rotation_deg = (rotation_deg + 90) % 360
-						_refresh_preview(true)
+					if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
+						_open_settlement_rename()
 				KEY_B:
 					_cycle_starter()
 				KEY_X:
@@ -1034,11 +1062,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_V:
 					core.construction_add_materials(10000)
 					_update_hud()
-				KEY_DELETE:
-					if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
-						_remove_selected_member()
-					else:
-						_clear_placements()
 				KEY_G:
 					_toggle_road_mode()
 				KEY_H:
@@ -1065,8 +1088,6 @@ func _unhandled_input(event: InputEvent) -> void:
 						core.road_clear()
 						_rebuild_roads()
 					_update_hud()
-				KEY_ENTER, KEY_KP_ENTER:
-					_enter_architect()
 				KEY_F5:
 					_save_world()
 				KEY_F9:

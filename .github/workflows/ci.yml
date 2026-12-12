@@ -305,6 +305,7 @@ jobs:
             smoke_ui_scale \
             smoke_layout_150 \
             smoke_keybinds \
+            smoke_action_rebind \
             smoke_color_mode \
             smoke_contrast_audit \
             smoke_autosave \

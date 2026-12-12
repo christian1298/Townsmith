@@ -1,10 +1,11 @@
-## Movement-key schemes shared by the editor and the world cameras.
+## Player key bindings shared by the editor and the world cameras.
 ##
-## Ships WASD (default), arrow keys, and a per-action `custom` scheme captured
-## from the Settings row. The custom keys are stored alongside the scheme in
-## the same file so a partial capture can never claim `custom` without all
-## four distinct keys. The file is stored separately from `settings.cfg` so a
-## reset of audio/display settings does not silently change movement.
+## Movement ships WASD (default), arrow keys, and a per-action `custom` scheme
+## captured from the Settings row. Non-movement actions (build, rotate, delete,
+## snap, and the two camera presets) are stored separately, so an old
+## `input_bindings.cfg` without an `[actions]` section still loads the defaults.
+## The file is stored separately from `settings.cfg` so a reset of
+## audio/display settings does not silently change movement.
 extends RefCounted
 
 const PATH := "user://input_bindings.cfg"
@@ -12,13 +13,42 @@ const SCHEMES := ["wasd", "arrows", "custom"]
 const DEFAULT_SCHEME := "wasd"
 const CUSTOM_SCHEME := "custom"
 const ACTIONS := ["forward", "back", "left", "right"]
+## Movement is the original four-action set; `ACTION_SET` is the independent
+## non-movement set added by the action rebind row. Keeping them apart means a
+## movement scheme change never resets `[actions]` and vice versa.
+const ACTION_SET := ["build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2"]
+const REBIND_ACTIONS := [
+	"forward", "back", "left", "right",
+	"build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2",
+]
 const SCHEME_KEYS := {
 	"wasd": {"forward": KEY_W, "back": KEY_S, "left": KEY_A, "right": KEY_D},
 	"arrows": {"forward": KEY_UP, "back": KEY_DOWN, "left": KEY_LEFT, "right": KEY_RIGHT},
 }
-## Menu/navigation keys never become movement keys: Escape cancels the capture
-## and Enter/Tab are focus keys the settings overlay relies on.
-const RESERVED_KEYS := [KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_TAB]
+## Defaults chosen to match the shipped hardcoded shortcuts:
+##   build  Enter    (editor shape commit / world enter architect)
+##   rotate R        (world blueprint rotation)
+##   delete Delete   (world clear placements)
+##   snap   G        (editor snap toggle; Shift+G stays the shipped chord)
+## The camera presets have no in-game handler yet; F1/F2 are the intended
+## slots and remain visible in the list so a player can move them now.
+const DEFAULT_ACTION_KEYS := {
+	"build": KEY_ENTER,
+	"rotate": KEY_R,
+	"delete": KEY_DELETE,
+	"snap": KEY_G,
+	"camera_preset_1": KEY_F1,
+	"camera_preset_2": KEY_F2,
+}
+
+## Menu/navigation keys never become bindings: Escape cancels the capture,
+## Enter/Tab are focus keys the settings overlay relies on, and F1-F12 belong
+## to the debug/playtest harnesses.
+const RESERVED_KEYS := [
+	KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_TAB,
+	KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
+	KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
+]
 
 ## Godot 4.7 ships the D-pad and left stick on the built-in `ui_*` actions but
 ## leaves Accept/Cancel keyboard-only. A gamepad player cannot leave the main
@@ -32,16 +62,18 @@ const GAMEPAD_DEFAULTS := {
 
 ## `capture_key` result codes. `CAPTURE_OK` mirrors the Godot `OK` value.
 const CAPTURE_OK := 0
-## The key is reserved for menu/navigation.
+## The key is reserved for menu/navigation or a debug harness.
 const CAPTURE_RESERVED := 1
-## The key is already bound to another of the four movement actions.
+## The key is already bound to another action.
 const CAPTURE_CONFLICT := 2
 ## Unknown action or a non-key code.
 const CAPTURE_INVALID := 3
 
 static var _scheme := DEFAULT_SCHEME
-## Captured keys, `{}` until the first capture (or a loaded custom scheme).
+## Captured movement keys, `{}` until the first capture (or a loaded custom
+## scheme). Non-movement keys always hold an effective value.
 static var _custom_keys := {}
+static var _action_keys := DEFAULT_ACTION_KEYS.duplicate()
 static var _capture_action := ""
 static var _capture_backup := {}
 static var _loaded := false
@@ -91,6 +123,26 @@ static func custom_keys_valid() -> bool:
 	return true
 
 
+## The action map is always complete; a hand-edited partial or duplicate file
+## falls back to the defaults rather than leaving a row blank.
+static func action_keys_valid() -> bool:
+	var seen := {}
+	for action in ACTION_SET:
+		var key := int(_action_keys.get(action, 0))
+		if key <= 0 or seen.has(key):
+			return false
+		seen[key] = true
+	return true
+
+
+static func is_move_action(action: String) -> bool:
+	return ACTIONS.has(action)
+
+
+static func is_rebind_action(action: String) -> bool:
+	return REBIND_ACTIONS.has(action)
+
+
 ## Current scheme, loading the file once on first use.
 static func scheme() -> String:
 	if not _loaded:
@@ -105,9 +157,28 @@ static func key_for(action: String) -> int:
 	return int(keys.get(action, 0))
 
 
-## `{action -> keycode}` copy of the live custom map (empty when unset).
+## Effective key for a non-movement action. Loads the file once on first use.
+static func key_for_action(action: String) -> int:
+	if not _loaded:
+		load_bindings()
+	return int(_action_keys.get(action, 0))
+
+
+## `{action -> keycode}` copy of the live custom movement map (empty when
+## unset).
 static func custom_keys() -> Dictionary:
 	return _custom_keys.duplicate()
+
+
+## `{action -> keycode}` copy of the non-movement action map.
+static func action_keys() -> Dictionary:
+	if not _loaded:
+		load_bindings()
+	return _action_keys.duplicate()
+
+
+static func default_action_key(action: String) -> int:
+	return int(DEFAULT_ACTION_KEYS.get(action, 0))
 
 
 static func set_scheme(raw) -> String:
@@ -116,27 +187,36 @@ static func set_scheme(raw) -> String:
 	return _scheme
 
 
-## Point-in-time `{scheme, keys}` copy used by Settings Cancel.
+## Point-in-time `{scheme, keys, actions}` copy used by Settings Cancel.
 static func snapshot() -> Dictionary:
 	if not _loaded:
 		load_bindings()
-	return {"scheme": _scheme, "keys": _custom_keys.duplicate()}
+	return {
+		"scheme": _scheme,
+		"keys": _custom_keys.duplicate(),
+		"actions": _action_keys.duplicate(),
+	}
 
 
 static func restore(snapshot_value) -> String:
 	if snapshot_value is Dictionary:
 		var keys = snapshot_value.get("keys", {})
 		_custom_keys = keys.duplicate() if keys is Dictionary else {}
+		var actions = snapshot_value.get("actions", DEFAULT_ACTION_KEYS)
+		_action_keys = actions.duplicate() if actions is Dictionary else DEFAULT_ACTION_KEYS.duplicate()
+		if not action_keys_valid():
+			_action_keys = DEFAULT_ACTION_KEYS.duplicate()
 		_scheme = sanitize_scheme(snapshot_value.get("scheme", DEFAULT_SCHEME))
 	_loaded = true
 	_clear_capture()
 	return _scheme
 
 
-## Enter capture for one action. Seeds the draft map from the active scheme so
-## conflict checks see all four movement keys, even before the first key.
+## Enter capture for one action. Seeds the movement draft from the active
+## scheme so conflict checks see all four movement keys, even before the first
+## key; the non-movement draft is always complete.
 static func begin_capture(action: String) -> bool:
-	if not ACTIONS.has(action):
+	if not is_rebind_action(action):
 		return false
 	if not _loaded:
 		load_bindings()
@@ -145,9 +225,11 @@ static func begin_capture(action: String) -> bool:
 	if not is_capturing():
 		_capture_backup = snapshot()
 	_capture_action = action
-	if not custom_keys_valid():
+	if is_move_action(action) and not custom_keys_valid():
 		var source: Dictionary = SCHEME_KEYS.get(_scheme, SCHEME_KEYS[DEFAULT_SCHEME])
 		_custom_keys = source.duplicate()
+	if not is_move_action(action) and not action_keys_valid():
+		_action_keys = DEFAULT_ACTION_KEYS.duplicate()
 	return true
 
 
@@ -160,29 +242,46 @@ static func capture_action() -> String:
 
 
 ## Assign one captured key. Rejects reserved keys and keys already used by a
-## different movement action; returns `CAPTURE_OK` on success.
+## different action; returns `CAPTURE_OK` on success. Movement keeps the
+## original forward→back→left→right sequence; every other action completes
+## its single-row capture immediately.
 static func capture_key(action: String, keycode: int) -> int:
-	if not ACTIONS.has(action):
+	if not is_rebind_action(action):
 		return CAPTURE_INVALID
 	var key := int(keycode)
 	if key <= 0:
 		return CAPTURE_INVALID
 	if RESERVED_KEYS.has(key):
 		return CAPTURE_RESERVED
-	if not custom_keys_valid():
+	if is_move_action(action) and not custom_keys_valid():
 		var source: Dictionary = SCHEME_KEYS.get(_scheme, SCHEME_KEYS[DEFAULT_SCHEME])
 		_custom_keys = source.duplicate()
-	for other in ACTIONS:
-		if other != action and int(_custom_keys.get(other, 0)) == key:
+	if not is_move_action(action) and not action_keys_valid():
+		_action_keys = DEFAULT_ACTION_KEYS.duplicate()
+	for other in REBIND_ACTIONS:
+		if other != action and _draft_key(other) == key:
 			return CAPTURE_CONFLICT
-	_custom_keys[action] = key
-	_scheme = CUSTOM_SCHEME
-	_loaded = true
-	# Capturing the last action completes the sequence: leave capture mode but
-	# keep the captured keys (Cancel Settings still restores its own snapshot).
-	if action == ACTIONS[ACTIONS.size() - 1] and custom_keys_valid():
+	if is_move_action(action):
+		_custom_keys[action] = key
+		_scheme = CUSTOM_SCHEME
+		_loaded = true
+		# Capturing the last movement action completes the sequence: leave
+		# capture mode but keep the captured keys (Cancel Settings still
+		# restores its own snapshot).
+		if action == ACTIONS[ACTIONS.size() - 1] and custom_keys_valid():
+			_clear_capture()
+	else:
+		_action_keys[action] = key
+		_loaded = true
 		_clear_capture()
 	return CAPTURE_OK
+
+
+## Key the draft map currently holds for `action` (used for conflict checks).
+static func _draft_key(action: String) -> int:
+	if is_move_action(action):
+		return int(_custom_keys.get(action, 0))
+	return int(_action_keys.get(action, 0))
 
 
 ## Abandon the in-flight capture and roll the draft keys back to the state at
@@ -191,6 +290,10 @@ static func cancel_capture() -> void:
 	if not _capture_action.is_empty() and not _capture_backup.is_empty():
 		var keys = _capture_backup.get("keys", {})
 		_custom_keys = keys.duplicate() if keys is Dictionary else {}
+		var actions = _capture_backup.get("actions", DEFAULT_ACTION_KEYS)
+		_action_keys = actions.duplicate() if actions is Dictionary else DEFAULT_ACTION_KEYS.duplicate()
+		if not action_keys_valid():
+			_action_keys = DEFAULT_ACTION_KEYS.duplicate()
 		_scheme = sanitize_scheme(_capture_backup.get("scheme", DEFAULT_SCHEME))
 	_clear_capture()
 
@@ -203,6 +306,7 @@ static func _clear_capture() -> void:
 static func load_bindings(path: String = PATH) -> String:
 	_scheme = DEFAULT_SCHEME
 	_custom_keys = {}
+	_action_keys = DEFAULT_ACTION_KEYS.duplicate()
 	_clear_capture()
 	_loaded = true
 	if path.is_empty() or not FileAccess.file_exists(path):
@@ -213,6 +317,12 @@ static func load_bindings(path: String = PATH) -> String:
 			var key := int(config.get_value("input", "key_" + action, 0))
 			if key > 0:
 				_custom_keys[action] = key
+		for action in ACTION_SET:
+			var key := int(config.get_value("actions", action, 0))
+			if key > 0:
+				_action_keys[action] = key
+		if not action_keys_valid():
+			_action_keys = DEFAULT_ACTION_KEYS.duplicate()
 		_scheme = sanitize_scheme(config.get_value("input", "movement_scheme", DEFAULT_SCHEME))
 	return _scheme
 
@@ -229,12 +339,22 @@ static func save_bindings(path: String = PATH) -> Error:
 	config.set_value("input", "movement_scheme", _scheme)
 	for action in ACTIONS:
 		config.set_value("input", "key_" + action, int(_custom_keys.get(action, 0)))
+	for action in ACTION_SET:
+		config.set_value("actions", action, int(_action_keys.get(action, 0)))
 	return config.save(path)
+
+
+## Restore only the non-movement action keys; movement keeps its scheme.
+static func reset_actions() -> void:
+	_action_keys = DEFAULT_ACTION_KEYS.duplicate()
+	_clear_capture()
+	_loaded = true
 
 
 static func reset_defaults() -> String:
 	_scheme = DEFAULT_SCHEME
 	_custom_keys = {}
+	_action_keys = DEFAULT_ACTION_KEYS.duplicate()
 	_clear_capture()
 	_loaded = true
 	return _scheme
