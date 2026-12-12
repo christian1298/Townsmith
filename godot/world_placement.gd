@@ -24,6 +24,8 @@ const PauseMenuScene = preload("res://pause_menu.tscn")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
+const CameraPresets = preload("res://camera_presets.gd")
+const UiMotion = preload("res://ui_motion.gd")
 const BUTTON_COUNT_GUARD := 8
 
 const SEED := 2026
@@ -466,6 +468,7 @@ const CONTROLS_HELP_KEYS := [
 	"F5 / F9",
 	"F10",
 	"? / F12",
+	"Ctrl+1..4 / Shift+1..4",
 	"M",
 ]
 var _pause_smoke_save_calls := 0
@@ -511,6 +514,9 @@ var save_path := ""
 var world_root := ""
 var slot_dir := ""
 var selected_slot := 1
+## Four views for the active save slot, refreshed from `world_settings.cfg` on
+## load and whenever the slot changes. Each entry is `{}` when unset.
+var camera_presets: Array = []
 var explicit_save := false
 var _autosave_accum := 0.0
 ## Seconds between automatic saves; `0.0` means Off for this session.
@@ -569,6 +575,8 @@ var _campaign_complete_toasted := false
 const CAMPAIGN_INTRO_SECONDS := CampaignBalance.INTRO_SECONDS
 const CAMPAIGN_INTRO_DISTANCE_SCALE := CampaignBalance.INTRO_DISTANCE_SCALE
 const CAMPAIGN_INTRO_EPS_M := 0.05
+## Camera-view feedback is a short confirmation, not an objective toast.
+const CAMERA_PRESET_TOAST_SECONDS := 1.5
 var campaign_intro_active := false
 var _campaign_intro_elapsed := 0.0
 var _campaign_intro_from_distance := 0.0
@@ -601,6 +609,7 @@ var preview_error := ""
 
 func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
+	CameraPresets.ensure_actions()
 	var user_args := OS.get_cmdline_user_args()
 	var headless := DisplayServer.get_name() == "headless"
 	var campaign_smoke := user_args.has("--campaign-smoke")
@@ -624,6 +633,7 @@ func _ready() -> void:
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
 	_resolve_paths()
+	_reload_camera_presets()
 	_setup_world()
 	if campaign_active:
 		_setup_campaign_marker()
@@ -892,6 +902,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
 			return
+		# Ctrl+1..4 / Shift+1..4 save and recall the four Mayor views. Checked
+		# before the hotkey match so a preset wins over the plain lot-zone keys.
+		if _handle_camera_preset_key(event):
+			return
 		# `?` (Shift+/) and F12 open the controls reference in either mode. F1
 		# stays the dashboard toggle and H stays lot mode, so neither is taken.
 		if event.physical_keycode == KEY_F12 \
@@ -1143,10 +1157,16 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_async_save_smoke")
 	elif args.has("--save-as-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_save_as_smoke")
+	elif args.has("--camera-presets-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
 	DirAccess.make_dir_recursive_absolute(slot_dir)
+	if args.has("--camera-presets-smoke"):
+		var settings := CameraPresets.settings_path(world_root)
+		if FileAccess.file_exists(settings):
+			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
 			or args.has("--slot-smoke") or args.has("--save-as-smoke"):
 		# Keep the smokes deterministic across local reruns. Save As also owns
@@ -1215,6 +1235,104 @@ func _select_slot(slot: int) -> void:
 	selected_slot = AppState.set_slot(slot)
 	if not explicit_save:
 		save_path = slot_path(selected_slot)
+	_reload_camera_presets()
+
+
+## Re-read the four stored views for the active slot. Called on load, on a slot
+## change, and by the smoke; a missing file leaves every entry empty.
+func _reload_camera_presets() -> void:
+	if world_root.is_empty():
+		camera_presets = [{}, {}, {}, {}]
+		return
+	camera_presets = CameraPresets.load_all(world_root, selected_slot)
+
+
+## Save the current Mayor pose into one slot. Overwriting is immediate and
+## always confirmed with a short toast; empty slots are just as writable.
+func _store_camera_preset(index: int) -> bool:
+	if index < 0 or index >= CameraPresets.SLOT_COUNT or mayor_camera == null:
+		return false
+	if mode != "mayor":
+		return false
+	var view: Dictionary = mayor_camera.capture_view()
+	if not CameraPresets.store(world_root, selected_slot, index, view):
+		return false
+	_reload_camera_presets()
+	_show_campaign_toast(i18n.t("base.ui.camera.view_saved", {
+		"view": i18n.format_int(index + 1),
+	}), CAMERA_PRESET_TOAST_SECONDS)
+	return true
+
+
+## Recall one stored view. An empty or malformed slot is a strict no-op: no
+## camera movement, no toast, no modal. A live recall stops follow and the
+## opening fly-in, then eases through `UiMotion` (instant under Reduced motion).
+func _recall_camera_preset(index: int) -> bool:
+	if index < 0 or index >= CameraPresets.SLOT_COUNT or mayor_camera == null:
+		return false
+	if mode != "mayor":
+		return false
+	_reload_camera_presets()
+	var view: Dictionary = camera_presets[index]
+	if view.is_empty():
+		return false
+	if campaign_intro_active:
+		_cancel_campaign_intro()
+	if follow_active:
+		_stop_follow()
+	var span := UiMotion.camera_duration(CameraPresets.EASE_SECONDS)
+	mayor_camera.ease_to_view(view, span)
+	return true
+
+
+## Keyboard path, through the named actions so a future rebinding surface can
+## replace the events. Returns true when the event was consumed.
+func _handle_camera_preset_key(event: InputEventKey) -> bool:
+	if mode != "mayor" or not event.pressed or event.echo:
+		return false
+	for index in CameraPresets.SLOT_COUNT:
+		# `exact_match` keeps Ctrl+2 from also matching Shift+2.
+		if event.is_action_pressed(str(CameraPresets.STORE_ACTIONS[index]), false, true):
+			return _store_camera_preset(index)
+		if event.is_action_pressed(str(CameraPresets.RECALL_ACTIONS[index]), false, true):
+			return _recall_camera_preset(index)
+	return false
+
+
+## Pad chord path. Godot's InputMap cannot express "shoulder + D-pad", so the
+## live shoulder state is read here and the D-pad button is dispatched only
+## when one is held. A plain D-pad press returns false and stays with the
+## existing ghost movement.
+func _handle_camera_preset_pad_event(event: InputEvent) -> bool:
+	if not (event is InputEventJoypadButton):
+		return false
+	var button := event as InputEventJoypadButton
+	if not button.pressed:
+		return false
+	var index := CameraPresets.pad_index(button.button_index)
+	if index < 0:
+		return false
+	return _dispatch_camera_preset_pad(
+		button.button_index,
+		Input.is_joy_button_pressed(button.device, CameraPresets.STORE_MODIFIER),
+		Input.is_joy_button_pressed(button.device, CameraPresets.RECALL_MODIFIER)
+	)
+
+
+## Shared dispatcher used by live input and the headless pad contract. Focus
+## ownership is irrelevant: `_input` runs before GUI focus routing, so a pad
+## recall works while a HUD button owns focus.
+func _dispatch_camera_preset_pad(button: int, store_held: bool, recall_held: bool) -> bool:
+	if mode != "mayor":
+		return false
+	var index := CameraPresets.pad_index(button)
+	if index < 0:
+		return false
+	if store_held:
+		return _store_camera_preset(index)
+	if recall_held:
+		return _recall_camera_preset(index)
+	return false
 
 
 func slot_index() -> int:
@@ -1673,6 +1791,12 @@ func _input(event: InputEvent) -> void:
 		return
 	if settlement_screen_visible or settlement_rename_visible:
 		return
+	# Shoulder + D-pad is the pad equivalent of Ctrl/Shift+1..4. Focus does not
+	# matter here: `_input` runs before GUI focus routing, and a plain D-pad
+	# press falls through to the existing ghost-movement dispatcher.
+	if _handle_camera_preset_pad_event(event):
+		get_viewport().set_input_as_handled()
+		return
 	var action := _gamepad_action_for_event(event)
 	if action.is_empty():
 		return
@@ -1705,6 +1829,11 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 			JOY_BUTTON_DPAD_RIGHT:
 				return "ui_right"
 		for action in GAMEPAD_ACTIONS:
+			# Project overrides may omit the optional build actions; probing a
+			# missing action logs an engine error, so skip it instead of
+			# treating absence as a match.
+			if not InputMap.has_action(str(action)):
+				continue
 			if InputMap.event_is_action(button, action):
 				return action
 		return ""
@@ -4500,7 +4629,7 @@ func _update_hud() -> void:
 			i18n.t("base.ui.help.architect"),
 		]
 	else:
-		hud.text = "%s\n%s\n%s\n%s\n%s\n%s" % [
+		hud.text = "%s\n%s\n%s\n%s\n%s\n%s\n%s" % [
 			i18n.t("base.ui.hud.mayor.title", {"seed": SEED}),
 			i18n.t("base.ui.hud.blueprint_mayor", {
 				"name": blueprint_name,
@@ -4514,6 +4643,7 @@ func _update_hud() -> void:
 				"follow": i18n.t("base.ui.help.follow"),
 				"clock": i18n.t("base.ui.help.clock"),
 			}),
+			i18n.t("base.ui.help.views"),
 		]
 	var state: String = (
 		i18n.t("base.ui.hud.valid")
@@ -7982,6 +8112,7 @@ func _load_world() -> bool:
 		"placements": core.world_placement_count(),
 		"path": source,
 	}), false)
+	_reload_camera_presets()
 	_refresh_preview(true)
 	return true
 

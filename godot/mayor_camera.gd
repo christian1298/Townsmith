@@ -21,6 +21,9 @@ var target := Vector3.ZERO
 var yaw_deg := 0.0
 var pitch_deg := 55.0
 var distance := 80.0
+## Live recall tween. A second recall cancels it before starting, so two saved
+## views can never fight over the same camera pose.
+var _view_tween: Tween
 ## When true, scene-driven moves (the campaign intro, settlement follow) snap
 ## to their final pose instead of interpolating. The persisted Accessibility
 ## setting is loaded once in `_ready`; `set_reduced_motion` lets the owning
@@ -40,6 +43,90 @@ func focus(point: Vector3, new_distance: float = -1.0) -> void:
 	if new_distance > 0.0:
 		distance = clampf(new_distance, min_distance_m, max_distance_m)
 	refresh()
+
+
+## Snapshot the complete orbit pose as a plain dictionary. `CameraPresets`
+## handles encoding and persistence; this method owns no file access.
+func capture_view() -> Dictionary:
+	return {
+		"target": target,
+		"yaw": yaw_deg,
+		"pitch": pitch_deg,
+		"distance": distance,
+	}
+
+
+## Apply a view in one step. `refresh()` still clamps pitch/distance, so a
+## hand-edited preset can never put the camera outside its existing bounds.
+func apply_view(view: Dictionary) -> bool:
+	if view.is_empty():
+		return false
+	var new_target: Vector3 = view.get("target", target)
+	target = new_target
+	yaw_deg = float(view.get("yaw", yaw_deg))
+	pitch_deg = float(view.get("pitch", pitch_deg))
+	distance = float(view.get("distance", distance))
+	refresh()
+	return true
+
+
+## Ease from the current pose to a stored view. A non-positive span applies the
+## final pose in this frame and returns null (Reduced motion). Otherwise the
+## tween writes an interpolated pose every frame and snaps the exact target on
+## completion, so the camera never jumps mid-frame and never stops at a
+## floating-point approximation. Yaw takes the shorter way around the circle.
+func ease_to_view(view: Dictionary, seconds: float) -> Tween:
+	cancel_view_ease()
+	if view.is_empty():
+		return null
+	if not is_finite(seconds) or seconds <= 0.0:
+		apply_view(view)
+		return null
+	var from := capture_view()
+	var to := view.duplicate()
+	var span := seconds
+	_view_tween = create_tween()
+	_view_tween.set_trans(Tween.TRANS_SINE)
+	_view_tween.set_ease(Tween.EASE_IN_OUT)
+	# Camera recall keeps running through the pause overlay, matching UiMotion.
+	_view_tween.set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+	_view_tween.tween_method(_apply_view_step.bind(from, to), 0.0, 1.0, span)
+	_view_tween.finished.connect(_finish_view_ease.bind(to), CONNECT_ONE_SHOT)
+	return _view_tween
+
+
+## Stop a live recall without moving the camera further. The next recall starts
+## from wherever the previous one left the pose.
+func cancel_view_ease() -> void:
+	if _view_tween is Tween and _view_tween.is_valid():
+		_view_tween.kill()
+	_view_tween = null
+
+
+func is_view_easing() -> bool:
+	return _view_tween is Tween and _view_tween.is_valid() and _view_tween.is_running()
+
+
+func _apply_view_step(weight: float, from: Dictionary, to: Dictionary) -> void:
+	var from_target: Vector3 = from.get("target", target)
+	var to_target: Vector3 = to.get("target", target)
+	var from_yaw := float(from.get("yaw", yaw_deg))
+	var to_yaw := float(to.get("yaw", yaw_deg))
+	var from_pitch := float(from.get("pitch", pitch_deg))
+	var to_pitch := float(to.get("pitch", pitch_deg))
+	var from_distance := float(from.get("distance", distance))
+	var to_distance := float(to.get("distance", distance))
+	var eased := clampf(weight, 0.0, 1.0)
+	target = from_target.lerp(to_target, eased)
+	yaw_deg = wrapf(from_yaw + wrapf(to_yaw - from_yaw, -180.0, 180.0) * eased, -180.0, 180.0)
+	pitch_deg = lerpf(from_pitch, to_pitch, eased)
+	distance = lerpf(from_distance, to_distance, eased)
+	refresh()
+
+
+func _finish_view_ease(to: Dictionary) -> void:
+	_view_tween = null
+	apply_view(to)
 
 func refresh() -> void:
 	distance = clampf(distance, min_distance_m, max_distance_m)

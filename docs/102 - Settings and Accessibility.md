@@ -86,6 +86,7 @@ crash_reports="ask"
 | UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
 | Camera sensitivity | 0.25x–3.0x (step 0.05) | Shared mouse-look multiplier for the editor/architect camera. |
 | Invert Y | On / Off | Flips vertical look only. |
+| Camera view presets | `Ctrl+1`–`4` store, `Shift+1`–`4` recall; gamepad `LB`/`RB` + D-pad | Four Mayor-camera views per save slot, stored in the world's `world_settings.cfg` beside the slots. Storing over a slot overwrites it without a confirmation and shows `View N saved`; an empty slot is a no-op. Recall eases for ~250 ms and snaps instantly under Reduced motion. The actions are registered as `camera_view_store_1..4` / `camera_view_recall_1..4` for a future rebinding UI. |
 | Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in the active profile's `input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
@@ -117,7 +118,8 @@ These are deterministic headless contracts, not a substitute for a platform scre
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
-| Controls help | `CONTROLS_HELP checks=19 rows=20` | Full keyboard reference and focus trap |
+| Controls help | `CONTROLS_HELP checks=19 rows=21` | Full keyboard reference and focus trap |
+| Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
