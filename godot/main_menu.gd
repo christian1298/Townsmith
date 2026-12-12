@@ -385,6 +385,10 @@ var _reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
 var _open_reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
 var _settings_motion_label: Label
 var _settings_motion: OptionButton
+var _toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
+var _open_toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
+var _settings_announcements_label: Label
+var _settings_announcements: OptionButton
 var _crash_reports := MenuSettings.DEFAULT_CRASH_REPORTS
 var _open_crash_reports := MenuSettings.DEFAULT_CRASH_REPORTS
 var _settings_privacy_label: Label
@@ -1808,6 +1812,30 @@ func _build_settings_overlay() -> void:
 	_settings_motion.focus_entered.connect(_on_overlay_focus.bind(_settings_motion))
 	motion_row.add_child(_settings_motion)
 
+	var announcements_row := HBoxContainer.new()
+	announcements_row.name = "ToastAnnouncementsRow"
+	announcements_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(announcements_row)
+	_settings_announcements_label = Label.new()
+	_settings_announcements_label.name = "ToastAnnouncementsLabel"
+	_settings_announcements_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_announcements_label.add_theme_font_size_override("font_size", 16)
+	_settings_announcements_label.add_theme_color_override("font_color", TEXT_COLOR)
+	announcements_row.add_child(_settings_announcements_label)
+	_settings_announcements = OptionButton.new()
+	_settings_announcements.name = "ToastAnnouncements"
+	_settings_announcements.focus_mode = Control.FOCUS_ALL
+	_settings_announcements.add_theme_font_size_override("font_size", 16)
+	for mode in MenuSettings.TOAST_ANNOUNCEMENT_MODES:
+		_settings_announcements.add_item(
+			_i18n.t("base.ui.menu.settings.announcements." + str(mode))
+		)
+	_settings_announcements.item_selected.connect(_on_toast_announcements_selected)
+	_settings_announcements.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_announcements)
+	)
+	announcements_row.add_child(_settings_announcements)
+
 	var privacy_row := HBoxContainer.new()
 	privacy_row.name = "PrivacyRow"
 	privacy_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2013,8 +2041,10 @@ func _build_settings_overlay() -> void:
 	_settings_color_mode.focus_neighbor_bottom = _settings_motion.get_path()
 	# The disabled Autosave row is not a focus stop, so the ring skips it.
 	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
-	_settings_motion.focus_neighbor_bottom = _settings_privacy.get_path()
-	_settings_privacy.focus_neighbor_top = _settings_motion.get_path()
+	_settings_motion.focus_neighbor_bottom = _settings_announcements.get_path()
+	_settings_announcements.focus_neighbor_top = _settings_motion.get_path()
+	_settings_announcements.focus_neighbor_bottom = _settings_privacy.get_path()
+	_settings_privacy.focus_neighbor_top = _settings_announcements.get_path()
 	_settings_privacy.focus_neighbor_bottom = _settings_movement.get_path()
 	_settings_movement.focus_neighbor_top = _settings_privacy.get_path()
 	_settings_movement.focus_neighbor_bottom = _settings_rebind.get_path()
@@ -2071,6 +2101,7 @@ func _build_settings_overlay() -> void:
 		_settings_language, _settings_window, _settings_vsync, _settings_fps,
 		_settings_ui_scale, _settings_invert, _settings_color_mode,
 		_settings_autosave, _settings_motion, _settings_movement,
+		_settings_announcements,
 	]:
 		option.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		option.add_theme_color_override("font_hover_color", TITLE_COLOR)
@@ -2188,6 +2219,16 @@ func _apply_locale(locale: String) -> String:
 	if _settings_motion != null:
 		_settings_motion.set_item_text(0, _i18n.t("base.ui.menu.settings.reduced_motion.on"))
 		_settings_motion.set_item_text(1, _i18n.t("base.ui.menu.settings.reduced_motion.off"))
+	if _settings_announcements_label != null:
+		_settings_announcements_label.text = _i18n.t(
+			"base.ui.menu.settings.announcements"
+		)
+	if _settings_announcements != null:
+		for index in MenuSettings.TOAST_ANNOUNCEMENT_MODES.size():
+			_settings_announcements.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.announcements."
+				+ str(MenuSettings.TOAST_ANNOUNCEMENT_MODES[index])
+			))
 	if _settings_privacy_label != null:
 		_settings_privacy_label.text = _i18n.t("base.ui.menu.settings.privacy")
 	if _settings_privacy != null:
@@ -2372,6 +2413,11 @@ func _refresh_accessibility() -> void:
 		_i18n.t("base.ui.menu.a11y.privacy_hint")
 	)
 	_a11y_set(
+		_settings_announcements,
+		_settings_announcements_label.text,
+		_i18n.t("base.ui.menu.a11y.announcements_hint")
+	)
+	_a11y_set(
 		_settings_privacy_notice,
 		_i18n.t("base.ui.menu.a11y.privacy_notice"),
 		_settings_privacy_notice.text
@@ -2484,6 +2530,7 @@ func accessibility_snapshot() -> Dictionary:
 			"color_mode": _a11y_entry(_settings_color_mode, "option"),
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
+			"announcements": _a11y_entry(_settings_announcements, "option"),
 			"privacy": _a11y_entry(_settings_privacy, "option"),
 			"privacy_notice": _a11y_entry(_settings_privacy_notice, "label"),
 			"movement": _a11y_entry(_settings_movement, "option"),
@@ -3885,6 +3932,9 @@ func _load_settings() -> void:
 	_reduced_motion = MenuSettings.apply_reduced_motion(
 		state.get("reduced_motion", MenuSettings.DEFAULT_REDUCED_MOTION)
 	)
+	_toast_announcements = MenuSettings.apply_toast_announcements(
+		state.get("toast_announcements", MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS)
+	)
 	_slot_sort = MenuSettings.sanitize_slot_sort(
 		state.get("slot_sort", MenuSettings.DEFAULT_SLOT_SORT)
 	)
@@ -4018,6 +4068,17 @@ func _on_reduced_motion_selected(index: int) -> void:
 
 func _reduced_motion_index(enabled: bool) -> int:
 	return 0 if enabled else 1
+
+
+func _on_toast_announcements_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.TOAST_ANNOUNCEMENT_MODES.size():
+		return
+	_toast_announcements = MenuSettings.apply_toast_announcements(
+		MenuSettings.TOAST_ANNOUNCEMENT_MODES[index]
+	)
+	if _applying_settings:
+		return
+	_refresh_accessibility()
 
 
 func _on_crash_reports_selected(index: int) -> void:
@@ -4255,6 +4316,7 @@ func _open_settings() -> void:
 	_open_color_mode = _color_mode
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
+	_open_toast_announcements = _toast_announcements
 	_open_crash_reports = _crash_reports
 	_open_movement_scheme = _movement_scheme
 	_open_bindings = InputBindings.snapshot()
@@ -4274,6 +4336,9 @@ func _open_settings() -> void:
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
+	_settings_announcements.select(
+		MenuSettings.toast_announcements_index(_toast_announcements)
+	)
 	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
@@ -4339,6 +4404,9 @@ func _on_settings_reset() -> void:
 	_invert_y = bool(defaults["invert_y"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
+	_toast_announcements = MenuSettings.apply_toast_announcements(
+		defaults["toast_announcements"]
+	)
 	_crash_reports = MenuSettings.apply_crash_reports(defaults["crash_reports"])
 	InputBindings.cancel_capture()
 	_movement_scheme = InputBindings.reset_defaults()
@@ -4361,6 +4429,9 @@ func _on_settings_reset() -> void:
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
+	_settings_announcements.select(
+		MenuSettings.toast_announcements_index(_toast_announcements)
+	)
 	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
@@ -4377,7 +4448,7 @@ func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
-		_language, _slot_sort, _crash_reports
+		_language, _slot_sort, _crash_reports, _toast_announcements
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -4404,6 +4475,9 @@ func _on_settings_cancel() -> void:
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
+	_toast_announcements = MenuSettings.apply_toast_announcements(
+		_open_toast_announcements
+	)
 	_crash_reports = MenuSettings.apply_crash_reports(_open_crash_reports)
 	InputBindings.cancel_capture()
 	_movement_scheme = InputBindings.restore(_open_bindings)

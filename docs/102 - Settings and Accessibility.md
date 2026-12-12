@@ -93,6 +93,7 @@ crash_reports="ask"
 | Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in the active profile's `input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
+| Screen reader announcements | Off / Polite / Assertive | Announces every toast through a dedicated live region. **Polite** (default) announces informational and completion toasts politely and errors assertively; **Assertive** makes every announcement assertive; **Off** queues and announces nothing. Stored as `[accessibility] toast_announcements` in the active profile's `settings.cfg`; unknown values fall back to Polite. The live region itself is 1×1, zero-alpha, focusless, and pointerless. |
 
 | Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2 with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. Stored under `[actions]` in `user://input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same map; the camera preset slots persist but have no camera handler yet. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
@@ -145,6 +146,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
+| Toast announcements | `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
@@ -186,6 +188,23 @@ works while the tree is paused and never changes the pause state itself.
 | Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Esc/B closes back to the Notifications row |
 | Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators, bounded at 160 characters); the panel, hint, status line, and both actions are labelled. The status line is a polite live region |
 | Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately |
+
+The visible toast line is still one-at-a-time, but every toast also reaches a
+dedicated accessibility live region (`godot/toast_a11y.gd`). Announcements are
+queued one at a time and held for 2 s each, so a rapid burst cannot interrupt
+the sentence being read or drop an item. Informational and completion toasts
+are polite; errors are assertive. An identical text repeated inside 2 s is
+announced once (the history keeps its own same-simulated-second count with
+`×<count>`). The region is a 1×1 zero-alpha Label with `FOCUS_NONE` and
+`MOUSE_FILTER_IGNORE`, so it is absent from the frame, pointer input, screenshots,
+and benchmark checksums. Setting **Screen reader announcements** to Off clears
+the queue and the region; opening **Notifications** while a toast is live does
+not enqueue it again because the panel already has its own labelled controls.
+
+`TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1
+toggle=1 bench=1` (`scripts/smoke_toast_a11y.sh`) drives the real world toast
+sink and Accessibility row. A recorded platform screen-reader read remains
+outstanding.
 
 `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1`
 (`scripts/smoke_toast_center.sh`) boots the real world and pause overlay and
@@ -287,6 +306,7 @@ GODOT=/path/to/godot ./scripts/smoke_profile_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
