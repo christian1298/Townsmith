@@ -316,3 +316,141 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
+
+### Wave 78–79 build, playability, and authoring pass (2026-12-12)
+
+Wave 78 landed sixteen mutually-blocking slices as one integration train (#905); Wave 79 added the playability, authoring, and operator polish below. Every entry names the player- or operator-visible outcome and the contract marker that pins it. The chunk-budget slice is measurement only; nothing here changes the 1M render gate or the recorded-playtest gate.
+
+#### World stats (`--stats`)
+
+`townsmith-server --stats --save PATH [--json]` loads a save read-only and prints save version, content identity, bytes, building/road/placement/population/district counts, and the checksum without opening a listener or writing anything. A corrupt save fails closed. Contract: `SERVER_STATS status=ok version=1 content=base bytes=… buildings=… population=… checksum=…` and `SERVER_STATS_SMOKE status=ok text=1 json=1 corrupt=1 readonly=1`.
+
+#### Served bans
+
+Admins can now ban and unban IP addresses over the live connection. `ban_ip` normalizes IPv4-mapped addresses, persists before it takes effect, reports the expiry, and evicts the victim on its next command; a fresh join from that address is refused with `auth.banned`, `list_bans` shows the record, and `unban_ip` lets the account back in. Non-admins get `role.forbidden`. Contract: `SERVED_BANS status=ok admin=1 ip=1 evict=1 reject=1 list=1 unban=1 deny=1`.
+
+#### Read-only `--verify-all`
+
+Operators can verify a whole save chain without touching it: `--verify-all` hashes each file, names the newest restorable save, and exits 0 (`ok`), 1 (`degraded`), 2 (usage), or 3 (`failed`) with an optional JSON report. Contract: `SERVER_VERIFY_ALL status=ok files=3 primary=ok newest=world.json checksum=<64 hex>`, with the three-case wrapper `VERIFY_ALL_SMOKE status=ok ok=1 degraded=1 failed=1 json=1`.
+
+#### Live-pack placement pricing (D-049)
+
+When a live content pack is active its `materials.json` owns unit prices: the server counts the blueprint's voxels per registry material, derives the cost, and charges that through the construction path. Base-only worlds keep the authored `stats.material_cost` byte-for-byte, and the authoritative server recomputes the table so a forged low client cost cannot lower the charge. Contract: `LIVE_PACK_PRICING status=ok base=1 pack=1 forged=1 derived=1 checksum=…`; [[17 - Materials and Structure]] §9.1.
+
+#### Action rebinding
+
+Settings gained per-action capture beyond movement: `build`, `rotate`, `delete`, `snap`, `camera_preset_1`, and `camera_preset_2` can be rebound with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults. The editor reads build/delete/snap and the world reads build/rotate/delete from the same map. Contracts: `MENU_ACTION_REBIND status=ok checks=<n> rows=6 capture=1 conflict=1 reserved=1 cancel=1 reset=1` and `ACTION_REBIND status=ok checks=58 actions=6 captured=1 conflict=1 cancel=1 persist=1 reset=1`.
+
+#### Resource-pack voxel tiles
+
+A data-only resource pack can override the five editor palette tiles without shipping binary art: the pack declares `voxel/tiles`, the loader validates each `pattern`/`color` row, and `voxel_materials.gd` applies the overrides while the procedural layer remains the fallback. Contract: `RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1`; [[17 - Materials and Structure]] §10.1.
+
+#### Blueprint dependency inspection
+
+The browser answers the deny-all loader's open question per declaration: each declared mod and pack is marked `present` or `missing` in declared order instead of one opaque unresolved line, and the editor's `[deps]` refusal names only the missing ids. Inspection never loads or mutates content. Contract: `BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=7`.
+
+#### Blueprint activation preview
+
+Before activation, a pure preview reports whether a package would load, the definitions it would add, and deterministic blockers for all five codes (`deps.missing`, `id.duplicate`, `kind.conflict`, `content.mismatch`, `package.corrupt`). The browser shows the localized blockers and add-list; activation is still a separate step. Contract: `BLUEPRINT_ACTIVATION_PREVIEW status=ok blockers=2 adds=3 ready=1 blocked=1 order=1`.
+
+#### Dependency activation
+
+Placement can now activate a package's declared dependencies: the server resolves each id to a library package, orders dependencies first with a lexicographic tie-break, refuses cycles, and registers the set only after every preview check and the funds settle. The set persists in the optional `activation` save field, and a configured library missing a recorded id fails closed as `activate.missing`; base-only saves stay byte-identical. Contract: `DEP_ACTIVATION status=ok order=1 cycle=1 atomic=1 persist=1 base=1 missing=1 sequence=activation_dep,activation_house`.
+
+#### Local pack selection
+
+The mod manager toggles local packs and saves a stable `user://mods.cfg` selection; unknown ids are ignored with a warning, Reset restores all packs, and a D-034 world whose pack is now disabled is refused through the existing content-mismatch screen. Multiplayer stays server-authoritative. Contract: `MOD_SELECTION status=ok checks=35 toggle=1 persist=1 apply=1 reset=1 mismatch=1 deny=1`.
+
+#### Household demand panel
+
+The F1 dashboard gained a housing/jobs/utilities section that reads live `city_summary` and `utilities_state` demand and capacity, labels each row Short, Balanced, or Over capacity, and shows `—` when data is absent. Rows carry units, EN/DE labels, and screen-reader names. Contract: `DEMAND_PANEL status=ok checks=59 housing=1 jobs=1 utilities=1 short=1 balanced=1 pad=1`.
+
+#### Camera view presets
+
+Four named views per save slot are stored in `world_settings.cfg`: `Ctrl+1–4` stores and `Shift+1–4` recalls through named actions, with `LB/RB + D-pad` on a pad. Recall eases ~250 ms through `UiMotion` and snaps under Reduced motion; empty slots are explicit. Contract: `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1`; [[102 - Settings and Accessibility]].
+
+#### Objective-card persistence
+
+The first-run objective card now keeps per-profile dismissal, completed rows, and Minimise/Expand state; Help → Reset objectives clears them behind a completion-only confirmation. Contract: `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1`.
+
+#### Main-menu Continue
+
+**Continue** is a permanent first action in the main menu. With no save it is disabled and focus-skipped with the `No saved city yet` description; with saves it picks the newest readable slot by Age, falls through corrupt slots, and shows a localized `Name · population · time ago` summary. The picker's own `_resume_slot` path is reused. Contract: `MAIN_MENU status=ok buttons=8 focus=new_city checksum=… continue=1 disabled=1 newest=1 corrupt=1`.
+
+#### Opt-in performance HUD
+
+`F3` toggles a compact developer overlay with 1 s FPS/frame average and max, process RSS, draw calls, chunks, day/tick, and agent count while F4 materializes agents. It updates at 4 Hz on an allocation-free frame path, is per-profile, hidden from screen readers by default, off by default, and leaves the render checksum unchanged. Contract: `PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1`.
+
+#### CIDR range bans
+
+IP bans accept CIDR ranges alongside exact hosts: IPv4 and IPv6, host-route `/32`/`/128`, equivalent boundaries, expiry, and exact-key removal. Malformed prefixes (host bits set, too-wide masks) exit 2 with `ban.cidr_invalid`; removing an exact host leaves a covering range in force, and removing the range leaves exact hosts inside it intact. Contract: `CIDR_BANS status=ok v4=1 v6=1 boundary=1 expired=1 malformed=1 precedence=1`.
+
+#### `--status` operational heartbeat
+
+`townsmith-server --status [--json]` reads the listener's heartbeat file without connecting and prints version/commit, tick/day, clients, agents/cohorts, population, measured `tps`, save name/bytes/last-save time, and uptime. Missing or unreadable fields become `null`/`-` and exit 1 (`partial`); a stale heartbeat is flagged. Contract: `SERVER_STATUS status=ok …` / `SERVER_STATUS status=partial …`, and `SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1`; [[104 - Dedicated Server Runbook]] §2a.
+
+#### Notification history centre
+
+Every toast is appended to a bounded 50-entry in-memory history with severity, localized text, and the simulated day/clock; duplicates in the same simulated second collapse with a count. The pause overlay's **Notifications** panel is a scrollable, focus-trapped list with Clear all and an instant Reduced-motion open. History never enters the save file and resets on load/New City. Contract: `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1`.
+
+#### Accessible toast live regions
+
+Toasts now announce through a 1×1 zero-alpha live region with an ordered 2 s queue: polite for info/completion and assertive for errors, with 2 s identical-text dedupe. An Off/Polite/Assertive per-profile toggle defaults to Polite; opening Notifications does not re-announce, and the region leaves the render checksum unchanged. Contract: `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1`.
+
+#### Notification category preferences
+
+Five per-profile categories (Construction, Economy, Citizens/needs, Multiplayer/chat, System/errors) each choose Off, Banner, or Banner+history. The world sink reads the live `[notifications]` dictionary on the next toast, Banner skips the history row, and System/errors always records errors even with banners off. Category rows are EN/DE focus stops with Cancel/Reset/Save. Contract: `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1`.
+
+#### Per-pack fonts
+
+A language pack may supply `font`, `fonts.body`, `fonts.display`, and up to four fallbacks. Valid fonts apply to the locale UI; an invalid or missing font is reported (`font_valid: false`) and the default is kept. An RTL pack keeps its own font and resolves Latin fallback per glyph. Contract: `PACK_FONTS status=ok checks=60 apply=1 fallback=1 invalid=1 rtl=1 default=1`.
+
+#### First-hour guided build
+
+A non-modal five-step card walks a new city from the first road through hut placement, construction commit, move-in, and the first residents, driven by real road/placement/construction/household state rather than scripted clicks. It is EN/DE, has bounded per-step screen-reader labels, takes focus on F11 or pad Back, reveals instantly under Reduced motion, persists Skip per profile, and its funds warning names the available loan or the cheaper Tent. Contract: `FIRST_HOUR status=ok checks=28 steps=5 road=1 hut=1 commit=1 finish=1 residents=1 skip=1 pad=1`.
+
+#### Main-menu Settings
+
+The main menu opens the same Settings panel the pause menu points at, before any city is loaded: display, audio, language, accessibility, and movement/rebind. Changes preview live, Save writes the active profile, Cancel restores, Esc returns focus to the button, and the world-only **Autosave** row is shown disabled with an explanation. Contract: `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1`.
+
+#### Road drag-build
+
+Roads can be drawn as a run: press-drag-release or two-click previews per-cell validity and live cost with one fixed 512-cell MultiMesh (no mesh rebuild), then commits one straight segment atomically through the charged bridge path. Esc, right-click, or pad B cancels; `Ctrl+Z` removes the run and refunds exactly the charged amount; invalid water/duplicate/overlap/unaffordable runs keep the run armed and change nothing. Contract: `ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1 pad=1`; [[46 - Road Network]].
+
+#### Keybind conflict detection
+
+A global catalog now checks every camera/build/editor/UI/system action in its context. A capture that would shadow another live action is refused and names the action; saved collisions appear in **Keybind conflicts** with a one-click reset, and headless boot prints one `KEYBIND_CONFLICTS status=ok conflicts=N` line. Contract: `KEYBIND_CONFLICTS status=ok checks=107 detect=1 refuse=1 list=1 reset=1 context=1 pad=1 boot=1`; [[102 - Settings and Accessibility]] §5.
+
+#### Bulldoze with refunds
+
+The bulldoze tool targets a placed building or road, draws a red outline, quotes the exact refund before confirmation, and applies demolition rules: early construction refunds escrowed installments, completed work refunds its ledger value, occupied homes displace residents through the normal path, and roads refund their charged segment. All refunds are authoritative through `Economy::refund_construction`. Contract: `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1`; [[02 - Game Design]] §demolition.
+
+#### Save thumbnails
+
+Every successful save (pause Save, Save As, autosave, quick save) now captures a real 320×180 world thumbnail and stores the camera pose in `slot-N.info.json`. The picker and Save As rows show it; a corrupt image falls back to the placeholder; **Repair previews** regenerates only readable slots, and a focusable **Clear thumbnails** action removes the cache after confirmation. Saves and save checksums are unchanged. Contract: `SAVE_THUMBS status=ok checks=26 capture=1 show=1 fallback=1 repair=1 clear=1 stable=1`.
+
+#### HUD time controls (D-021)
+
+A bottom-centre HUD cluster shows `Day N · HH:MM` with Pause / 1× / 2× / 4×, a visible paused banner, Space and 1/2/4 keys, and Back/A/D-pad on a pad. Single-player focus loss auto-pauses and never auto-resumes; pause freezes construction and citizen ticks while editing/removal still work. Server mode is read-only without `time.control`, exposes the vote affordance only when the host allows it, and admin presses emit the existing `time_control` commands. Contract: `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1`; [[102 - Settings and Accessibility]].
+
+#### Bug-report bundle
+
+The pause menu gained **Report a problem**, which writes a bounded, atomic, redacted folder under `user://reports/<timestamp>/` with `manifest.json`, an optional screenshot, and consent-gated `save.json`/`log.txt`. Crash-report Off still allows a manifest-only bundle, Ask prompts once per bundle, and Always includes both; two unchanged-world bundles produce byte-identical manifests apart from the timestamp. Contract: `BUG_BUNDLE status=ok checks=118 write=1 manifest=1 redact=1 consent=1 bounds=1 pad=1 stable=1`; [[107 - Privacy and Crash Consent]] §8.
+
+#### Mod pack requirements
+
+Content manifests can declare exact requirements (`requires: ["ns:pack@1.2.0"]`). The manager resolves the transitive closure, auto-enables required packs, persists that closure, and refuses missing, version-mismatched, cyclic, and self-referential cases while treating `base` as a no-op. Disabling a required pack prompts to disable its dependents (Cancel keeps state); a D-034 world whose closed pack set would grow is refused with the existing content-mismatch identity error. Contract: `MOD_REQUIRES status=ok checks=53 closure=1 missing=1 version=1 cycle=1 disable=1 identity=1`.
+
+#### Chunk rebuild budget (measurement only)
+
+`scripts/bench_chunk_budget.sh --runs 3` flies the fixed `chunk_budget_v1` route and records per-frame chunk commits, p50/p95/max apply time, deferred/dropped counts, and queue depth. The 3-run baseline is p95 0.106 ms and max 0.506 ms over 92 rebuilds; the 2 ms default guard deferred 0 chunks, so no tuning was justified. The profiler is exposed in the streamer's developer `stats()` block, not as a permanent HUD row. Contract: `CHUNK_BUDGET status=ok frames=… rebuilt=92 p50=0.066 p95=0.106 max=0.506 dropped=0 budget_ms=2.000`; baseline `benchmarks/baselines/chunk_budget.json`; [[15 - Benchmarks]].
+
+#### Photo mode
+
+`P` (or pad **L3**) enters a photo mode that hides every HUD, overlay, and outline, freezes the simulation exactly like a pause, keeps the camera live, and refuses edits. `F12` writes `user://screenshots/<city>-<day>-<tick>.png` with a naming toast, excluding the hint and toast from the capture. Exit restores the exact prior visibility (including a hidden HUD), the perf-HUD preference, and the remembered 1×/2×/4× rate; entry and exit announce once through the zero-alpha live region. Contract: `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1`; [[102 - Settings and Accessibility]].
+
+#### Process fixes
+
+- **Conflict-marker merge.** A Wave 78 merge carried `<<<<<<<` markers into `docs/86`, `docs/101`, and `docs/104`. #910 removed them and added a `Conflict markers` CI job that scans tracked files with `grep -rIn -E '^(<<<<<<< |>>>>>>> )'` and fails with `CONFLICT_MARKERS status=error` (success prints `CONFLICT_MARKERS status=ok`). The local pre-push guard is `git grep -c '^<<<<<<< ' -- .` returning nothing. No blame is implied: the job now makes the failure impossible to merge unnoticed.
+- **Integration train.** #905 (`chore/wave78-train`) landed the sixteen mutually-blocking Wave 78 PRs through one integration branch and one merge to master. Table-heavy docs and save/protocol edits were resolved once, the full gate ran once on the integrated tree instead of sixteen times on stale bases, and master stayed releasable between slices.
+- **Windows temp-path test fix.** The server's corrupt-save stats test built its temp directory name from the test thread name, which contains `::` on Windows and is not a valid path component. The test now uses `townsmith_stats_<pid>` only, so it runs cross-platform without a Windows-only skip.
