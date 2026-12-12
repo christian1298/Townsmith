@@ -143,7 +143,7 @@ Then the individual contracts:
 
 | Command | Expected marker |
 |---|---|
-| `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=7 focus=new_city ... checksum=349ec532` |
+| `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=8 focus=new_city ... checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
 | `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_quit_confirm.sh` | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` |
@@ -256,12 +256,14 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | C-3 | Press `Esc`, choose **Save to slot 1**. | The pause status says it saved to slot 1; the HUD reads `Saved HH:MM · slot 1`. |
 | C-4 | Press **Save to slot** again twice. | The label cycles 1 → 2 → 3 → 1, and each success writes the matching `slot-N.json`. |
 | C-4b | In the pause overlay choose **Save As…**, pick an empty slot, type a name, and Save. | The dialog lists three slots with name/`Pop · Day`/`Occupied` or `Empty`; the save writes `slot-N.json`, `slot-N.meta.json`, `slot-N.info.json`, and `slot-N.thumb.png`. Choose an occupied slot and Save: an overwrite confirmation appears with Cancel focused; Cancel or Esc leaves every file untouched. After Save or Cancel, focus returns to the Save As row. |
-| C-5 | Resume, then return to the main menu. | **Resume City** appears. Its hint names the newest save (`Continue “<name>” — <date>` or the unnamed/multi-save form) and the slot summary shows a bounded `Slots: n/3` line. |
-| C-6 | If more than one readable slot exists, choose **Resume City** to open the picker. | Rows show `Empty`, `Corrupt save`, or `name · date · size`; the newest readable slot is focused; empty/corrupt rows cannot be resumed. |
+| C-5 | Launch with no saved city. | **Continue** is the first action but disabled; its screen-reader description says `No saved city yet`, Up/Down, Tab, and the D-pad skip it, and focus starts on **New City**. |
+| C-5b | Save once, return to the main menu, then corrupt that save (keep a copy first). | Continue stays present so a press explains `No saved city can be read…` inline; it never changes scenes or crashes. With a second readable slot it falls through to that slot instead. |
+| C-6 | Save a city, return to the menu, and read the line under **Continue**. | The one-line summary shows `Riverton · 3,277 · 12 min ago` (city name, population, relative save age), localized in EN and DE. Activating Continue loads the newest readable slot by the picker's **Age** rule without prompting when only one slot is readable. |
+| C-6b | With more than one readable slot, choose **Continue**, then reopen the menu and choose **Load Game**. | Continue still loads the newest readable slot directly; **Load Game** opens the picker so another slot can be chosen. Rows show `Empty`, `Corrupt save`, or `name · date · size`; the newest readable slot is focused; empty/corrupt rows cannot be resumed. |
 | C-7 | With at least two readable slots, rename one, type a name, press Enter. | The row name changes immediately; `slots/slot-N.meta.json` is created/updated; the save JSON bytes are unchanged. Esc cancels the rename without saving. |
 | C-8 | With at least two readable slots, choose **Delete** on a slot, press **Cancel** first, then repeat and confirm. | Cancel leaves the slot intact; confirm removes only that slot's save and sidecar and the row becomes `Empty`. |
 | C-11 | With a free slot, focus a readable save and press `C` (or **Duplicate**). | The first free slot receives a byte-identical save; a named source gets a ` (copy)` name; source and other slots are unchanged. With all slots full the button is disabled and reports `No free slot to duplicate into.` |
-| C-9 | Resume a slot, then press `F9` to reload it. To open a different slot, return to the main menu and use the picker. | Placements, construction progress, treasury, population, and objective progress match the slot; no duplicate buildings appear. |
+| C-9 | Resume a slot, then press `F9` to reload it. To open a different slot, return to the main menu and choose **Load Game**. | Placements, construction progress, treasury, population, and objective progress match the slot; no duplicate buildings appear. |
 | C-10 | Quit, relaunch, and resume again. | The same settlement and objective state return. The world does not silently start a new city. |
 | C-13 | In the picker, switch **Sort** to Population, then Age, then back to Name; relaunch and reopen the picker. | Population lists the highest population first, Age the highest simulated day first, and rows without valid stats move last; equal values keep slot order. The choice survives a relaunch, and Rename after sorting still updates that row's own `slot-N.meta.json`. |
 | C-14 | Enter a world, place a building, press `Esc`, and change the **Autosave** row from 30 seconds to 5 minutes (and back to Off). Resume, wait a minute, then return to the pause menu and pick 30 seconds again. | The new cadence applies without leaving the world: the 5-minute setting does not fire after 30 s, Off stops periodic saves, re-enabling does not save instantly, and the pause-menu row always shows the live value. |
@@ -311,7 +313,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 |---|---|---|
 |  |  |  |
 
-| C-12 | Corrupt a throwaway save (never your only save), keep its `.bak`, and relaunch. | The menu offers **Restore Backup** instead of only the corrupt-save message. Cancel changes nothing; Restore makes the slot readable again and Resume returns. |
+| C-12 | Corrupt a throwaway save (never your only save), keep its `.bak`, and relaunch. | The menu offers **Restore Backup** instead of only the corrupt-save message. Cancel changes nothing; Restore makes the slot readable again and Continue returns. |
 | C-13 | Corrupt a throwaway save with no `.bak`. | No Restore action appears; the fail-closed message stays. |
 
 ### Route E — Pause and time control

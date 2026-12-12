@@ -120,6 +120,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Surface | Marker | What it asserts |
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
+| Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
 | Controls help | `CONTROLS_HELP checks=19 rows=21` | Full keyboard reference and focus trap |
 | Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |

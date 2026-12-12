@@ -50,12 +50,12 @@ GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 The script builds the debug extension, imports with one retry, runs the menu twice, and requires identical markers:
 
 ```text
-MAIN_MENU status=ok buttons=7 focus=new_city checks=N checksum=349ec532
+MAIN_MENU status=ok buttons=8 focus=new_city checks=N checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1
 MAIN_MENU_SETTINGS status=ok volume=37 muted=true checks=9
 MENU_DISPLAY status=ok checks=13 fullscreen=1 cancel=1
 ### Accessibility
 
-The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=349ec532` or the settings marker. Locale keys are 808.
+The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=2cf1465e` or the settings marker. Locale keys are 988.
 
 MAIN_MENU_SMOKE runs=2 status=ok ...
 MAIN_MENU_FORWARD --smoke chunks=9 status=ok
@@ -68,15 +68,16 @@ The forward probe runs the legacy `-- --smoke` path and asserts the terrain stre
 The menu probes `user://world_placement/world.json` read-only before it builds the item list:
 
 - `present` = the file exists with a non-zero size; `corrupt` = present but not a JSON object (parse failure, non-dictionary root, or unreadable non-empty file). Files above 4 MiB count as present without parsing.
-- Resume appears only for a present, readable save. Its hint is `Continue from {date}` using the file's modified time, formatted `YYYY-MM-DD HH:MM` (local).
-- A corrupt save hides Resume, keeps the file untouched, and shows `The save could not be read. Start a new city or repair the save file.` in the footer.
+- Continue is permanent and first. With no save at all it is disabled, focus-skipped, and its screen-reader description is `No saved city yet`.
+- With a readable save it loads the newest readable slot by the picker's **Age** rule (simulated days descending, missing values last, slot number tie-break), skipping corrupt/unreadable slots. With more than one readable slot, a separate **Load Game** entry opens the picker.
+- A corrupt-only menu keeps Continue activatable; pressing it changes nothing and puts `No saved city can be read…` inline. A menu-started deep load failure returns to the menu with the error in the footer.
 - The world scene maps `corrupt_save` / `invalid_json` load failures to `This save is corrupt and cannot be loaded.` instead of the generic load-failure modal.
 
-The menu smoke prints `MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true` and `... corrupt=true resume=false` for isolated fixtures; `MAIN_MENU` stays `buttons=7 checksum=349ec532` without a save.
+The menu smoke prints `MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true` and `... corrupt=true resume=false` for isolated fixtures; `MAIN_MENU` stays `buttons=8 checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` without a save.
 
 ## 4.1 Save slot picker (2026-12-06)
 
-When more than one readable slot exists, Resume opens a modal picker instead of loading immediately:
+When more than one readable slot exists, **Load Game** opens a modal picker; Continue itself always takes the newest readable slot:
 
 - Three rows (`Slot 1..3`) show `Empty`, `Corrupt save`, or `name · date · size`; corrupt and empty rows are disabled for Resume but corrupt rows can be deleted.
 - Each present row has **Rename** and **Delete** actions. Rename uses an inline 24-character field and writes `slots/slot-N.meta.json` (`{name, updated_unix}`); the save JSON is never modified and unnamed slots get no sidecar. Delete asks `Delete slot N?` with Cancel focused, then removes only that slot's save and sidecar.
@@ -85,9 +86,9 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 - A focusable **Sort** row above the slots offers **Name** (slot order, default), **Population**, and **Age** (simulated days). Population and Age sort descending, a slot with missing or invalid `info.json` values sorts last, and ties fall back to slot number. The choice persists as `[gameplay] slot_sort`; a hand-edited unknown value falls back to Name. Sorting is display-only: row actions keep their slot numbers, so rename/delete/duplicate still target the same file. `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`.
 - A slot with a preview image (`slots/slot-N.thumb.png`, written best-effort after each save) shows a 64×36 thumbnail at the start of its row; slots without one keep the text-only row. A `slots/slot-N.info.json` sidecar written on every slot save adds `Pop <n> · Day <n>` to the row; it is display-only, separate from the rename sidecar, and a malformed or missing file simply drops the numbers. Thumbnails are deleted with the slot and never block loading.
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
-- One readable slot keeps the one-click Resume path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
+- One readable slot keeps the one-click Continue path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
 - `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y, plus the sort control and rename-after-sort; it prints `MAIN_MENU_SLOTS status=ok checks=63 slots=3 readable=1` and `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`. Duplicate has its own two-run contract: `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1`, via `scripts/smoke_main_menu_slots_copy.sh`.
-- `MAIN_MENU checksum=349ec532` and `buttons=7` without a save are unchanged.
+- `MAIN_MENU checksum=2cf1465e` and `buttons=8` without a save are pinned; the no-save marker also witnesses `continue=1 disabled=1 newest=1 corrupt=1`.
 
 ## 5. Limits
 
@@ -96,9 +97,9 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 - The menu is a launcher, not an onboarding flow; tutorial copy and first-run guidance remain Phase 8 work.
 - No mouse-only affordance beyond the buttons themselves; focus is keyboard/gamepad first.
 
-### Continue summary (2026-12-06)
+### Continue summary (2026-12-06, updated 2026-12-12)
 
-When a slot is readable, the menu's Resume hint names it: `Continue “Harbor” — 2026-12-06 14:20` for a named single slot, `Continue — <date>` when unnamed, and `Continue — <N> saves, newest <date>` for multiple. A bounded line under the button column shows `Slots: <readable>/3 · newest <name or date>`. Empty and corrupt-only states keep Resume hidden and the corrupt footer. The marker `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` is printed by the slot smoke; `MAIN_MENU_SLOTS` now reports `checks=63`.
+The line directly under **Continue** names the city it will load: `Riverton · 3,277 · 12 min ago` (localized name, population, and relative save age in EN/DE). It is hidden when no readable slot exists, bounded to 100 characters, mouse-ignoring, and carries a screen-reader name. The marker `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` is printed by the slot smoke; `MAIN_MENU_SLOTS` reports `checks=63`.
 
 ## VSync and FPS cap (2026-12-09)
 
@@ -140,9 +141,9 @@ overlay opened. `MENU_RESET status=ok checks=7 reset=1 cancel=1` is the contract
 ## Corrupt-save recovery (2026-12-10)
 
 A corrupt slot with a readable `<path>.bak` adds a conditional **Restore Backup**
-row after Resume; the normal seven-button menu and its `349ec532` checksum are
+row after Continue; the normal eight-button menu and its `2cf1465e` checksum are
 unchanged when no recovery is available. Confirming copies the unreadable file
-to `.corrupt`, restores the backup atomically, and re-probes before Resume.
+to `.corrupt`, restores the backup atomically, and re-probes before Continue.
 `SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`.
 
 ## 150% layout contract (2026-12-10)

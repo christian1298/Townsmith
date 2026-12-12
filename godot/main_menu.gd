@@ -14,8 +14,10 @@ extends Control
 ## leaves the args untouched, so every existing smoke keeps working.
 ##
 ## Membership:
-##   Resume City     -> world_placement.tscn (readable save; slot picker when
-##                      more than one slot is readable)
+##   Continue        -> world_placement.tscn (the newest readable save, or
+##                      disabled when no save exists)
+##   Load Game       -> world_placement.tscn (the slot picker; only when more
+##                      than one readable slot exists)
 ##   New City        -> world_placement.tscn (the existing placement preview)
 ##   Blueprint Editor-> editor.tscn
 ##   Terrain Preview -> main.tscn (Phase 0 terrain demo)
@@ -23,27 +25,31 @@ extends Control
 ##   Settings        -> master-volume and mute overlay
 ##   Quit            -> closes the game
 ##
-## Resume is the only dynamic entry. `ITEMS` is the base list; `_items` is the
-## list the buttons, hints, focus ring, accessibility snapshot, and smoke all
-## read, so a save on disk adds one consistent entry at the top. Activating it
-## sets `AppState.resume_requested` before the scene change: the world scene
+## Continue is permanent and always first; `ITEMS` is the base list and
+## `_items` is the list the buttons, hints, focus ring, accessibility snapshot,
+## and smoke all read. With no save at all it is disabled and skipped by
+## keyboard/pad focus, and its a11y description says `No saved city yet`. It
+## loads the newest readable slot by the picker's Age rule (simulated days
+## descending, missing values last, slot number as the tie-break), skipping
+## corrupt/unreadable slots. With more than one readable slot a separate Load
+## Game entry opens the picker. Activating either sets
+## `AppState.resume_requested` before the scene change: the world scene
 ## consumes that flag and loads the save without any change to scene args.
 ##
 ## Save slots: the campaign writes `user://world_placement/slots/slot-N.json`
 ## (N = 1..3); the pre-slot `world.json` remains a slot-1 fallback. A slot is
-## offered when it is a present JSON object. With exactly one readable slot,
-## Resume continues it in one click. With more, Resume opens an in-menu picker:
-## three rows (Slot 1..3) showing `Empty`, `Corrupt save`, or the modified
-## date/time and size; the newest readable slot is focused first. Choosing a
-## readable row sets `AppState.set_slot(n)` and `AppState.resume_requested`,
-## then opens the world scene. Empty and corrupt rows stay visible but disabled
-## with a localized reason; Esc/B closes the picker. `C` (or the Duplicate
-## button) copies the focused readable slot's save bytes and optional sidecar
-## into the first free slot, never over a present save. The files are never
-## modified. `_probe_save_path()` treats a missing or zero-byte file as absent,
+## offered when it is a present JSON object. The picker shows three rows
+## (Slot 1..3) with `Empty`, `Corrupt save`, or name/date/size; the newest
+## readable slot is focused first. Choosing a readable row sets
+## `AppState.set_slot(n)` and `AppState.resume_requested`, then opens the world
+## scene. Empty and corrupt rows stay visible but disabled with a localized
+## reason; Esc/B closes the picker. `C` (or the Duplicate button) copies the
+## focused readable slot's save bytes and optional sidecar into the first free
+## slot, never over a present save. The files are never modified.
+## `_probe_save_path()` treats a missing or zero-byte file as absent,
 ## unreadable JSON or a non-object root as corrupt, and a save above
-## `SAVE_PARSE_LIMIT` as present without parsing. With no readable slot and a
-## corrupt one, `base.ui.menu.save_corrupt` stays in the footer.
+## `SAVE_PARSE_LIMIT` as present without parsing. The picker and Continue share
+## `_slot_states`; there is no second probe path.
 ##
 ## Sort: a focusable `Sort` row above the slots orders the display by `Name`
 ## (slot order, default), `Population`, or `Age` (simulated days), both
@@ -69,19 +75,18 @@ extends Control
 ## (never a permanent row, so the no-save menu is unchanged) and the footer
 ## names the backup date instead of the generic repair line. Confirming copies
 ## the unreadable file aside to `<path>.corrupt`, copies the backup through a
-## `.tmp` sibling, then renames it over the primary and re-probes; Resume
-## appears only after the restored file reads back. Cancelling (or Esc/B)
-## writes nothing. With no readable backup the fail-closed footer stands; the
-## menu never restores on its own.
+## `.tmp` sibling, then renames it over the primary and re-probes; Continue
+## becomes available only after the restored file reads back. Cancelling (or
+## Esc/B) writes nothing. With no readable backup the fail-closed footer stands;
+## the menu never restores on its own.
 ##
-## The Resume hint is a summary of what Continue will open: one readable slot
-## becomes `Continue “<name>” — <date>` (or `Continue — <date>` when unnamed);
-## several become `Continue — <N> saves, newest <date>`. While Resume exists, a
-## mouse-ignoring `SlotSummary` line under the button column shows
-## `Slots: <readable>/<total> · newest <name or date>` (bounded to 100 chars)
-## and carries a screen-reader name. Empty and corrupt-only states show no
-## Resume and no summary. All three states reuse `_slot_states`/`_read_slot_meta`;
-## there is no second probe path.
+## The summary line under Continue names the city, population, and save age
+## (`Riverton · 3,277 · 12 min ago`), bounded to 100 chars and hidden when no
+## readable slot exists. A corrupt-only menu keeps Continue activatable so the
+## press can put `base.ui.menu.continue_corrupt` inline instead of failing
+## silently; a menu-started depth load that still fails sets
+## `AppState.menu_load_error`, returns to this scene, and surfaces the localized
+## reason in the footer.
 ##
 ## Controls: Up/Down or D-pad moves focus, Left/Right (or the left stick, or
 ## the mouse) changes the volume, Enter/A activates, Esc/B cancels and closes
@@ -100,24 +105,26 @@ extends Control
 ##   godot --headless --path godot -- --menu-smoke
 ##
 ## `--menu-smoke` prints deterministic lines and quits:
-##   MAIN_MENU status=ok buttons=7 focus=new_city checks=N checksum=<8 hex>
+##   MAIN_MENU status=ok buttons=8 focus=new_city checks=N checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1
 ##   MAIN_MENU_SETTINGS status=ok volume=55 muted=true checks=N
 ##   MAIN_MENU_A11Y status=ok checks=N
-##   MAIN_MENU_RESUME status=ok present=false save_present=true resume=first buttons=7->8
+##   MAIN_MENU_RESUME status=ok present=false save_present=true resume=first buttons=8->8
 ##   MAIN_MENU_SAVE status=ok present=true corrupt=false resume=true
 ##   MAIN_MENU_SAVE status=ok present=true corrupt=true resume=false
 ##
 ## The smoke points the campaign save at an isolated `user://menu_smoke/`
-## fixture, proves the no-save (7 buttons, pinned checksum), save-present
-## (7 buttons, Resume first), and corrupt-save (Resume hidden) states, then
-## removes every fixture.
+## fixture, proves the no-save (8 buttons, Continue disabled/skipped, pinned
+## checksum), save-present (Continue first, newest by Age, summary), corrupt
+## fall-through (next readable slot) and all-corrupt inline states, then
+## removes every fixture. `newest` and `corrupt` in the marker are one-bit
+## witnesses for those two fixtures.
 ##
 ## `--save-recovery-smoke` runs a third, independent headless proof against
 ## `user://menu_save_recovery_smoke/` and prints
 ##   SAVE_RECOVERY status=ok checks=N restored=1 cancel=1
 ## It covers a corrupt legacy `world.json` with a valid `.bak` (action shown,
-## cancel writes nothing, confirm restores byte-identically and Resume
-## appears), a corrupt slot-2 file with a valid slot-2 backup, and a corrupt
+## cancel writes nothing, confirm restores byte-identically and Continue
+## returns), a corrupt slot-2 file with a valid slot-2 backup, and a corrupt
 ## primary with no backup (no action, corrupt footer).
 ##
 ## `--menu-slots-smoke` runs a second, independent headless proof against
@@ -128,15 +135,15 @@ extends Control
 ##   SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1
 ## It covers zero/one/many readable slots, the newest-first focus, disabled
 ## Empty/corrupt rows, Esc close, slot selection hand-off, EN/DE
-## accessibility, and the Resume summary for a named single slot, an unnamed
-## single slot, several slots, and no readable slot. Neither flag moves the
-## pinned `MAIN_MENU` checksum; `--menu-smoke` is unchanged.
+## accessibility, and the Continue summary for a named single slot, an
+## unnamed single slot, several slots, and no readable slot. Neither flag moves
+## the pinned `MAIN_MENU` checksum; `--menu-smoke` is unchanged.
 ##
 ## The settings line is printed against an isolated
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
 ## marker and the file is removed again before quitting. The accessibility
 ## checks have their own counter, so the menu and settings markers (including
-## the pinned `checksum=349ec532`) do not move.
+## the pinned `checksum=2cf1465e`) do not move.
 ##
 ## See docs/86.
 
@@ -410,7 +417,7 @@ var _focus_index := 0
 
 ## Corrupt-save recovery confirmation. `_recover_target` is the candidate the
 ## overlay was opened for; empty means closed. `_recover_restored` remembers a
-## successful restore so closing rebuilds the menu (Resume becomes available).
+## successful restore so closing rebuilds the menu (Continue becomes available).
 var _recover_overlay: Control
 var _recover_title: Label
 var _recover_body: Label
@@ -478,6 +485,10 @@ func _ready() -> void:
 	_load_settings()
 	_build_ui()
 	_apply_locale(_i18n.locale())
+	var startup_error := AppState.menu_load_error
+	AppState.menu_load_error = ""
+	if not startup_error.is_empty():
+		_set_footer_message(startup_error)
 	resized.connect(_update_focus_ring)
 
 	if forward_target(args) != "":
@@ -845,7 +856,7 @@ func _newest_readable_slot(entries: Array = []) -> int:
 	return newest
 
 
-## The save the Resume hint describes. The smoke points it at an isolated
+## The save path a legacy probe describes. The smoke points it at an isolated
 ## fixture; the real menu reads the newest readable slot or the legacy file.
 func _compute_save_path(args: PackedStringArray) -> String:
 	if args.has("--menu-slots-smoke") or args.has("--slot-copy-smoke"):
@@ -1036,34 +1047,44 @@ func _resume_available() -> bool:
 	return not _readable_slots().is_empty()
 
 
-## Base entries plus a leading Resume entry for at least one readable slot.
-## `ITEMS` stays the base list; every runtime read below goes through `_items`.
-## The hint summarizes what Continue opens: the named newest save, its date
-## when unnamed, or a count of saves when there are several. With more than one
-## readable slot the Resume action opens the picker instead of changing scenes
-## directly.
+## Continue is the permanent first entry (docs/86). It is present even with no
+## save, so the menu shape never shifts; it is disabled only when nothing on
+## disk can be probed. A corrupt-only state stays activatable so a press can
+## explain why nothing loads instead of silently doing nothing. With more than
+## one readable slot a separate Load Game entry opens the existing picker;
+## Continue itself always takes the newest readable slot by the same Age rule
+## the picker uses (simulated days descending, missing values last, slot
+## number as the deterministic tie-break).
 func _menu_items() -> Array:
 	var items: Array = []
 	var states := _slot_states()
-	var newest := _newest_readable_slot(states)
-	if newest > 0:
-		var newest_state: Dictionary = {}
-		var readable_count := 0
-		for state in states:
-			if bool(state["readable"]):
-				readable_count += 1
-			if int(state["slot"]) == newest:
-				newest_state = state
-		var date := _save_date_label(int(newest_state["modified_unix"]))
-		var hint := _resume_hint(newest_state, readable_count, date)
+	var readable: Array = states.filter(func(state): return bool(state["readable"]))
+	var newest := _continue_state(readable)
+	var present := false
+	for state in states:
+		if bool(state["present"]):
+			present = true
+			break
+	var continue_hint := "base.ui.menu.hint.continue_no_save"
+	if not readable.is_empty():
+		continue_hint = "base.ui.menu.hint.continue"
+	elif present:
+		continue_hint = "base.ui.menu.hint.continue_corrupt"
+	items.append({
+		"id": "continue",
+		"label": "base.ui.menu.continue",
+		"hint": continue_hint,
+		"scene": RESUME_SCENE,
+		"slot": int(newest.get("slot", 0)),
+		"disabled": not present,
+	})
+	if readable.size() > 1:
 		items.append({
-			"id": "resume",
-			"label": "base.ui.menu.resume",
-			"hint": hint["key"],
-			"hint_args": hint["args"],
+			"id": "load_game",
+			"label": "base.ui.menu.load_game",
+			"hint": "base.ui.menu.hint.load_game",
 			"scene": RESUME_SCENE,
-			"slot": newest,
-			"picker": readable_count > 1,
+			"picker": true,
 		})
 	var recover := _recovery_candidate()
 	if not recover.is_empty():
@@ -1078,47 +1099,83 @@ func _menu_items() -> Array:
 	return items
 
 
-## Key and arguments for the Resume hint. One slot names the save when it has
-## one; several summarize the count. Nothing is read from disk here.
-func _resume_hint(newest_state: Dictionary, readable_count: int, date: String) -> Dictionary:
-	if readable_count > 1:
-		return {
-			"key": "base.ui.menu.slots.continue_multi",
-			"args": {"count": readable_count, "date": date},
-		}
-	var name := str(newest_state.get("name", ""))
-	if not name.is_empty():
-		return {
-			"key": "base.ui.menu.slots.continue_named",
-			"args": {"name": name, "date": date},
-		}
-	return {
-		"key": "base.ui.menu.slots.continue_unnamed",
-		"args": {"date": date},
-	}
+## Newest readable slot by the picker's Age rule, or `{}`. Sorting runs on a
+## readable-only list first, so a corrupt newest file falls through to the next
+## readable slot instead of blocking the action.
+func _continue_state(entries: Array = []) -> Dictionary:
+	var readable: Array = entries if not entries.is_empty() else _readable_slots()
+	if readable.is_empty():
+		return {}
+	var sorted := _slot_sort_entries(readable, "age")
+	return sorted[0] if not sorted.is_empty() else {}
 
 
-## `Slots: <readable>/<total> · newest <name or date>` for the line under the
-## button column, or "" when nothing is readable. Bounded to `SLOT_SUMMARY_MAX`.
+## `Name · population · 12 min ago` for the line under Continue, or "" when
+## nothing is readable. Bounded to `SLOT_SUMMARY_MAX`.
 func _slot_summary_text(states: Array) -> String:
-	var readable_count := 0
-	var newest := _newest_readable_slot(states)
-	var newest_state: Dictionary = {}
-	for state in states:
-		if bool(state["readable"]):
-			readable_count += 1
-		if int(state["slot"]) == newest:
-			newest_state = state
-	if readable_count == 0:
+	var readable: Array = states.filter(func(state): return bool(state["readable"]))
+	var newest := _continue_state(readable)
+	if newest.is_empty():
 		return ""
-	var detail := str(newest_state.get("name", ""))
-	if detail.is_empty():
-		detail = _save_date_label(int(newest_state["modified_unix"]))
-	return _clamp_slot_summary(_i18n.t("base.ui.menu.slots.summary", {
-		"used": readable_count,
-		"total": states.size(),
-		"detail": detail,
+	var city := str(newest.get("name", ""))
+	if city.is_empty():
+		city = _i18n.t("base.ui.menu.continue.unnamed")
+	var population := int(newest.get("population", -1))
+	var population_text: String = (
+		_i18n.format_int(population)
+		if population >= 0
+		else _i18n.t("base.ui.menu.continue.unknown_population")
+	)
+	return _clamp_slot_summary(_i18n.t("base.ui.menu.continue.summary", {
+		"name": city,
+		"population": population_text,
+		"age": _continue_age_label(int(newest["modified_unix"])),
 	}))
+
+
+## Human-readable save age for the Continue summary. `now` is injectable so the
+## smoke never depends on the wall clock. Future or equal timestamps read as
+## "just now".
+func _continue_age_label(modified_unix: int, now := -1) -> String:
+	var reference := now if now > 0 else int(Time.get_unix_time_from_system())
+	var delta := maxi(reference - modified_unix, 0)
+	if delta < 60:
+		return _i18n.t("base.ui.menu.continue.age_now")
+	if delta < 3600:
+		return _i18n.t("base.ui.menu.continue.age_minutes", {"count": int(delta / 60)})
+	if delta < 172800:
+		return _i18n.t("base.ui.menu.continue.age_hours", {"count": int(delta / 3600)})
+	return _i18n.t("base.ui.menu.continue.age_days", {"count": int(delta / 86400)})
+
+
+## Activate Continue. The save scene hand-off is the picker's own
+## `_resume_slot`, so there is exactly one loader. Corrupt-only and empty
+## states never change scenes: corrupt reports inline, empty is a no-op.
+func _activate_continue() -> Dictionary:
+	var newest := _continue_state()
+	if not newest.is_empty():
+		_resume_slot(int(newest["slot"]))
+		return {"ok": true, "slot": int(newest["slot"])}
+	if _has_present_slot():
+		_set_footer_message(_i18n.t("base.ui.menu.continue_corrupt"))
+		return {"ok": false, "reason": "corrupt"}
+	return {"ok": false, "reason": "empty"}
+
+
+func _has_present_slot() -> bool:
+	for state in _slot_states():
+		if bool(state["present"]):
+			return true
+	return false
+
+
+## Replace the footer with an inline message (a failed Continue must be
+## visible, not a silent no-op) and refresh the screen-reader description.
+func _set_footer_message(text: String) -> void:
+	if _footer_label == null:
+		return
+	_footer_label.text = text
+	_refresh_accessibility()
 
 
 ## One short line: trim, then bound. A localized name plus a date fits well
@@ -1130,8 +1187,8 @@ func _clamp_slot_summary(text: String) -> String:
 	return trimmed.substr(0, SLOT_SUMMARY_MAX).strip_edges()
 
 
-## Show the slot summary only while Resume exists. The label is presentation
-## only: mouse-ignoring, no focus stop, and no navigation neighbour.
+## Show the Continue summary only while a readable slot exists. The label is
+## presentation only: mouse-ignoring, no focus stop, and no navigation neighbour.
 func _refresh_slot_summary() -> void:
 	if _slot_summary_label == null or _i18n == null:
 		return
@@ -1166,11 +1223,8 @@ func _remove_dir_tree(path: String) -> void:
 
 func _remove_smoke_fixture() -> void:
 	var dir := ProjectSettings.globalize_path("user://" + SMOKE_SAVE_DIR)
-	var file := dir.path_join(SAVE_FILE)
-	if FileAccess.file_exists(file):
-		DirAccess.remove_absolute(file)
 	if DirAccess.dir_exists_absolute(dir):
-		DirAccess.remove_absolute(dir)
+		_remove_dir_tree(dir)
 
 
 func _remove_slots_fixture(dir_name := SMOKE_SLOTS_DIR) -> void:
@@ -1295,9 +1349,9 @@ func _build_ui() -> void:
 
 
 ## (Re)build every button from `_items`. Called on ready (through the first
-## locale apply) and whenever the locale apply runs, so a dynamic Resume entry
-## always matches the same list the hints, focus ring, accessibility snapshot,
-## and smoke read.
+## locale apply) and whenever the locale apply runs, so the permanent Continue
+## entry and conditional Load Game entry always match the same list the hints,
+## focus ring, accessibility snapshot, and smoke read.
 func _build_menu_buttons() -> void:
 	if _buttons_box == null:
 		return
@@ -1315,6 +1369,11 @@ func _build_menu_buttons() -> void:
 		button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
 		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		button.focus_mode = Control.FOCUS_ALL
+		var disabled := bool(item.get("disabled", false))
+		button.disabled = disabled
+		if disabled:
+			# A disabled Continue is skipped by Up/Down, the D-pad, and Tab.
+			button.focus_mode = Control.FOCUS_NONE
 		button.add_theme_font_size_override("font_size", 20)
 		button.add_theme_color_override("font_color", TEXT_COLOR)
 		button.add_theme_color_override("font_hover_color", TITLE_COLOR)
@@ -1332,12 +1391,22 @@ func _build_menu_buttons() -> void:
 
 	if _buttons.is_empty():
 		return
-	# Vertical focus wraps; the engine's ui_up/ui_down navigation uses these.
-	for index in _buttons.size():
-		var previous := _buttons[(index - 1 + _buttons.size()) % _buttons.size()]
-		var next := _buttons[(index + 1) % _buttons.size()]
-		_buttons[index].focus_neighbor_top = previous.get_path()
-		_buttons[index].focus_neighbor_bottom = next.get_path()
+	# The Continue summary sits directly under Continue, not under the column.
+	if _slot_summary_label != null and _slot_summary_label.get_parent() == _buttons_box:
+		_buttons_box.move_child(_slot_summary_label, mini(1, _buttons_box.get_child_count() - 1))
+	# Vertical focus wraps over enabled buttons only; the engine's ui_up/ui_down
+	# navigation uses these, so a disabled Continue is never a focus stop.
+	var focusable: Array[Button] = []
+	for button in _buttons:
+		if not button.disabled and button.focus_mode == Control.FOCUS_ALL:
+			focusable.append(button)
+	if focusable.is_empty():
+		return
+	for index in focusable.size():
+		var previous := focusable[(index - 1 + focusable.size()) % focusable.size()]
+		var next := focusable[(index + 1) % focusable.size()]
+		focusable[index].focus_neighbor_top = previous.get_path()
+		focusable[index].focus_neighbor_bottom = next.get_path()
 
 
 func _build_settings_overlay() -> void:
@@ -1959,6 +2028,12 @@ func _apply_locale(locale: String) -> String:
 	_build_menu_buttons()
 	if _focus_index >= _items.size():
 		_focus_index = 0
+	if _focus_index >= 0 and _focus_index < _buttons.size() \
+		and _buttons[_focus_index].disabled:
+		var next := _next_focusable_index(_focus_index, 1)
+		if next >= 0:
+			_focus_index = next
+			_ring_target = _buttons[next]
 	_title_label.text = _i18n.t("base.ui.menu.title")
 	_subtitle_label.text = _i18n.t("base.ui.menu.subtitle")
 	for index in _buttons.size():
@@ -2078,9 +2153,8 @@ func _apply_direction() -> void:
 	UiDirection.apply_root(_recover_overlay, direction)
 
 
-## Localized hint for one menu entry. Hints may carry placeholders (the
-## Resume hint names the save date), so everything goes through the i18n
-## formatter rather than a bare key lookup.
+## Localized hint for one menu entry. Hints may carry placeholders, so
+## everything goes through the i18n formatter rather than a bare key lookup.
 func _item_hint(item: Dictionary) -> String:
 	return _i18n.t(str(item["hint"]), item.get("hint_args", {}))
 
@@ -2413,12 +2487,32 @@ func _index_of(item_id: String) -> int:
 func _set_focus(index: int) -> void:
 	if _buttons.is_empty():
 		return
-	_focus_index = wrapi(index, 0, _buttons.size())
+	var size := _buttons.size()
+	var target := wrapi(index, 0, size)
+	if _buttons[target].disabled or _buttons[target].focus_mode != Control.FOCUS_ALL:
+		target = _next_focusable_index(index, 1)
+	if target < 0:
+		return
+	_focus_index = target
 	_ring_target = _buttons[_focus_index]
 	_buttons[_focus_index].grab_focus()
 	_refresh_hint()
 	_update_focus_ring()
 	call_deferred("_update_focus_ring")
+
+
+## Next enabled button from `index` in `direction` (+1/-1), wrapping once.
+## Returns -1 only when no button can take focus.
+func _next_focusable_index(index: int, direction: int) -> int:
+	if _buttons.is_empty():
+		return -1
+	var size := _buttons.size()
+	var start := wrapi(index, 0, size)
+	for step in size:
+		var candidate := wrapi(start + step * direction, 0, size)
+		if not _buttons[candidate].disabled and _buttons[candidate].focus_mode == Control.FOCUS_ALL:
+			return candidate
+	return -1
 
 
 func _on_button_focus(index: int) -> void:
@@ -2517,13 +2611,11 @@ func _restore_backup() -> bool:
 func _on_button_pressed(item_id: String) -> void:
 	if _smoke_mode:
 		return
-	if item_id == "resume":
-		var readable := _readable_slots()
-		if readable.size() > 1:
-			_open_slot_picker()
-			return
-		var newest := _newest_readable_slot()
-		_resume_slot(newest if newest > 0 else 1)
+	if item_id == "continue":
+		_activate_continue()
+		return
+	if item_id == "load_game":
+		_open_slot_picker()
 		return
 	if item_id == "recover":
 		_open_recovery_confirm()
@@ -3475,7 +3567,7 @@ func _run_slots_smoke() -> void:
 		failures.append("summary_named")
 	_write_slot_fixture(_slot_save_path(1), "{\"format_version\":1}")
 	checks += 1
-	if not _slot_summary_text(_slot_states()).contains("2/3"):
+	if _slot_summary_text(_slot_states()).is_empty() or not _slot_summary_text(_slot_states()).contains("·"):
 		failures.append("summary_multi")
 	_remove_slots_fixture()
 	checks += 1
@@ -3687,7 +3779,11 @@ func _load_settings() -> void:
 
 func _set_menu_focusable(enabled: bool) -> void:
 	for button in _buttons:
-		button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+		button.focus_mode = (
+			Control.FOCUS_ALL
+			if enabled and not button.disabled
+			else Control.FOCUS_NONE
+		)
 
 
 func _update_volume_value() -> void:
@@ -5612,15 +5708,30 @@ func _run_smoke() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 
-	checks += _smoke_check(_buttons.size() == 7, "buttons=%d" % _buttons.size(), failures)
+	checks += _smoke_check(_buttons.size() == 8, "buttons=%d" % _buttons.size(), failures)
 	checks += _smoke_check(_ids == PackedStringArray([
-		"new_city", "blueprints", "blueprint_editor", "terrain_preview",
+		"continue", "new_city", "blueprints", "blueprint_editor", "terrain_preview",
 		"multiplayer", "settings", "quit",
 	]), "id_order=%s" % ",".join(_ids), failures)
 
+	# No save: Continue is present, disabled, unreachable by focus, and named
+	# so a screen reader can explain why every other action is still available.
+	var continue_index := _index_of("continue")
+	var continue_button: Button = _buttons[continue_index]
+	var continue_disabled: bool = (
+		continue_index == 0
+		and continue_button.disabled
+		and continue_button.focus_mode == Control.FOCUS_NONE
+		and continue_button.accessibility_description
+			== _i18n.t("base.ui.menu.hint.continue_no_save")
+		and not _slot_summary_label.visible
+		and _continue_state().is_empty()
+	)
+	checks += _smoke_check(continue_disabled, "continue.disabled", failures)
+
 	_apply_locale("en")
 	var expected_labels := [
-		"New City", "Blueprints", "Blueprint Editor", "Terrain Preview",
+		"Continue", "New City", "Blueprints", "Blueprint Editor", "Terrain Preview",
 		"Multiplayer", "Settings", "Quit",
 	]
 	var labels_ok := true
@@ -5632,14 +5743,17 @@ func _run_smoke() -> void:
 
 	_apply_locale("de")
 	checks += _smoke_check(
-		_buttons[0].text == "Neue Stadt" and _buttons[6].text == "Beenden",
+		_buttons[0].text == "Fortsetzen"
+		and _buttons[1].text == "Neue Stadt"
+		and _buttons[7].text == "Beenden",
 		"de_labels",
 		failures
 	)
 	checks += _smoke_check(_footer_label.text.contains("Esc"), "de_footer", failures)
 
 	checks += _smoke_check(
-		_target_scene("new_city") == "res://world_placement.tscn"
+		_target_scene("continue") == "res://world_placement.tscn"
+		and _target_scene("new_city") == "res://world_placement.tscn"
 		and _target_scene("blueprints") == "res://blueprint_browser.tscn"
 		and _target_scene("blueprint_editor") == "res://editor.tscn"
 		and _target_scene("terrain_preview") == "res://main.tscn"
@@ -5653,11 +5767,11 @@ func _run_smoke() -> void:
 		failures
 	)
 
-	# Focus starts on the first item and the ring tracks it.
+	# Focus starts on New City (the first enabled action) and the ring tracks it.
 	_set_focus(0)
-	var first_rect := _buttons[0].get_global_rect()
+	var first_rect := _buttons[_focus_index].get_global_rect()
 	checks += _smoke_check(
-		_focus_index == 0
+		_focus_index == _index_of("new_city")
 		and _focus_ring.visible
 		and absf(_focus_ring.size.x - (first_rect.size.x + 4.0)) <= 2.0
 		and absf(_focus_ring.size.y - (first_rect.size.y + 4.0)) <= 2.0,
@@ -5665,16 +5779,26 @@ func _run_smoke() -> void:
 		failures
 	)
 
-	# Vertical focus wraps in both directions.
+	# Vertical focus wraps in both directions over enabled buttons only.
 	_set_focus(-1)
-	var wrapped_up := _focus_index == 6
-	_set_focus(7)
-	var wrapped_down := _focus_index == 0
+	var wrapped_up := _focus_index == _index_of("quit")
+	_set_focus(_buttons.size())
+	var wrapped_down := _focus_index == _index_of("new_city")
 	checks += _smoke_check(wrapped_up and wrapped_down, "focus_wrap", failures)
 	checks += _smoke_check(
-		_buttons[0].focus_neighbor_top == _buttons[6].get_path()
-		and _buttons[6].focus_neighbor_bottom == _buttons[0].get_path(),
+		_buttons[_index_of("new_city")].focus_neighbor_top
+			== _buttons[_index_of("quit")].get_path()
+		and _buttons[_index_of("quit")].focus_neighbor_bottom
+			== _buttons[_index_of("new_city")].get_path(),
 		"focus_neighbors",
+		failures
+	)
+	checks += _smoke_check(
+		_buttons[_index_of("continue")].focus_neighbor_top !=
+			_buttons[_index_of("continue")].get_path()
+		and _buttons[_index_of("continue")].focus_neighbor_bottom !=
+			_buttons[_index_of("continue")].get_path(),
+		"continue.not_neighbour",
 		failures
 	)
 
@@ -5757,7 +5881,7 @@ func _run_smoke() -> void:
 
 	# --- Screen-reader semantics (own counter; markers stay pinned) ---
 	# These checks run after the menu/settings markers are printed, so the
-	# locale switches and overlay error state cannot move `checksum=349ec532`
+	# locale switches and overlay error state cannot move `checksum=2cf1465e`
 	# or `MAIN_MENU_SETTINGS checks=9`.
 	var a11y_checks := 0
 	var a11y_failures := PackedStringArray()
@@ -5824,7 +5948,7 @@ func _run_smoke() -> void:
 	a11y_checks += _smoke_check(_a11y_no_leak(a11y), "a11y.en.no_missing_keys", a11y_failures)
 	a11y_checks += _smoke_check(
 		str(a11y["settings"]["slider"]["name"]) == "Master volume"
-		and str((a11y["buttons"] as Array)[5]["name"]) == "Settings",
+		and str((a11y["buttons"] as Array)[6]["name"]) == "Settings",
 		"a11y.en.names",
 		a11y_failures
 	)
@@ -5846,7 +5970,8 @@ func _run_smoke() -> void:
 	var de_a11y := accessibility_snapshot()
 	a11y_checks += _smoke_check(
 		str(de_a11y["locale"]) == "de"
-		and str((de_a11y["buttons"] as Array)[0]["name"]) == "Neue Stadt"
+		and str((de_a11y["buttons"] as Array)[0]["name"]) == "Fortsetzen"
+		and str((de_a11y["buttons"] as Array)[1]["name"]) == "Neue Stadt"
 		and str(de_a11y["settings"]["volume_label"]["name"]) == "Gesamtlautstärke",
 		"a11y.de.names",
 		a11y_failures
@@ -5872,7 +5997,8 @@ func _run_smoke() -> void:
 
 	# Semantics add no focus stop and no new navigation.
 	a11y_checks += _smoke_check(
-		_buttons[0].focus_mode == Control.FOCUS_ALL
+		_buttons[_index_of("new_city")].focus_mode == Control.FOCUS_ALL
+		and _buttons[_index_of("continue")].focus_mode == Control.FOCUS_NONE
 		and _settings_slider.focus_mode == Control.FOCUS_ALL
 		and _settings_mute.focus_mode == Control.FOCUS_ALL
 		and _settings_save.focus_mode == Control.FOCUS_ALL
@@ -5887,7 +6013,112 @@ func _run_smoke() -> void:
 	])
 	failures.append_array(a11y_failures)
 
-	# The marker line is deterministic: English labels, first item focused.
+	# --- Continue (docs/86) -------------------------------------------------
+	# A three-slot fixture proves newest-by-Age selection, corrupt fall-through,
+	# the inline corrupt message, the summary, and focus/pad behaviour. All
+	# files live in the isolated menu fixture and are removed again below.
+	var continue_ok := true
+	var continue_newest := false
+	var continue_corrupt := false
+	var slot_dir := _slot_root_dir().path_join(SLOT_DIR)
+	DirAccess.make_dir_recursive_absolute(slot_dir)
+	continue_ok = continue_ok and _write_slot_fixture(_slot_save_path(1), "{\"format_version\":1}")
+	continue_ok = continue_ok and _write_slot_fixture(_slot_save_path(2), "{\"format_version\":1}")
+	continue_ok = continue_ok and _write_slot_fixture(
+		_slot_info_path(1), JSON.stringify({"population": 1000, "age_days": 20})
+	)
+	continue_ok = continue_ok and _write_slot_fixture(
+		_slot_info_path(2), JSON.stringify({"population": 3277, "age_days": 40})
+	)
+	continue_ok = continue_ok and _write_slot_meta(1, "Older")
+	continue_ok = continue_ok and _write_slot_meta(2, "Riverton")
+	checks += _smoke_check(continue_ok, "continue.fixture", failures)
+	_items = _menu_items()
+	_apply_locale("en")
+	var candidate := _continue_state()
+	continue_newest = (
+		int(candidate.get("slot", 0)) == 2
+		and _buttons[_index_of("continue")].disabled == false
+		and _ids.has("load_game")
+	)
+	checks += _smoke_check(continue_newest, "continue.newest", failures)
+	var summary := _slot_summary_text(_slot_states())
+	checks += _smoke_check(
+		summary.contains("Riverton") and summary.contains("3,277") and summary.contains("·"),
+		"continue.summary",
+		failures
+	)
+	checks += _smoke_check(_slot_summary_label.visible, "continue.summary_visible", failures)
+	checks += _smoke_check(
+		_slot_summary_label.get_index() == 1,
+		"continue.summary_under",
+		failures
+	)
+	checks += _smoke_check(
+		_continue_age_label(1_000_000, 1_000_720) == "12 min ago",
+		"continue.age_en",
+		failures
+	)
+	_set_focus(0)
+	checks += _smoke_check(
+		_ids[_focus_index] == "continue"
+		and _buttons[_index_of("continue")].focus_neighbor_bottom \
+			== _buttons[_index_of("load_game")].get_path()
+		and _buttons[_index_of("continue")].focus_neighbor_top \
+			== _buttons[_index_of("quit")].get_path(),
+		"continue.focus",
+		failures
+	)
+	AppState.resume_requested = false
+	AppState.set_slot(1)
+	var activated := _activate_continue()
+	checks += _smoke_check(
+		bool(activated.get("ok", false))
+		and int(activated.get("slot", 0)) == 2
+		and AppState.selected_slot == 2
+		and AppState.resume_requested,
+		"continue.activate",
+		failures
+	)
+	AppState.resume_requested = false
+	AppState.set_slot(1)
+	_apply_locale("de")
+	checks += _smoke_check(
+		_continue_age_label(1_000_000, 1_000_720) == "vor 12 Min.",
+		"continue.age_de",
+		failures
+	)
+	_apply_locale("en")
+
+	# Newest unreadable -> fall through to slot 1; all corrupt -> inline message.
+	_write_slot_fixture(_slot_save_path(2), "{not json")
+	_items = _menu_items()
+	_apply_locale("en")
+	continue_corrupt = int(_continue_state().get("slot", 0)) == 1
+	_write_slot_fixture(_slot_save_path(1), "{not json")
+	_items = _menu_items()
+	_apply_locale("en")
+	AppState.resume_requested = false
+	var corrupt_result := _activate_continue()
+	continue_corrupt = continue_corrupt \
+		and str(corrupt_result.get("reason", "")) == "corrupt" \
+		and not AppState.resume_requested \
+		and _footer_label.text == _i18n.t("base.ui.menu.continue_corrupt")
+	checks += _smoke_check(continue_corrupt, "continue.corrupt", failures)
+
+	_remove_smoke_fixture()
+	_items = _menu_items()
+	_apply_locale("en")
+	_set_focus(0)
+	checks += _smoke_check(
+		_buttons[_index_of("continue")].disabled
+		and not _slot_summary_label.visible
+		and _ids[_focus_index] == "new_city",
+		"continue.cleanup",
+		failures
+	)
+
+	# The marker line is deterministic: English labels, first enabled item focused.
 	_set_focus(0)
 	var parts := PackedStringArray()
 	for index in _items.size():
@@ -5898,16 +6129,20 @@ func _run_smoke() -> void:
 		])
 	var checksum := _fnv1a32("|".join(parts))
 	var status := "ok" if failures.is_empty() else "failed"
-	print("MAIN_MENU status=%s buttons=%d focus=%s checks=%d checksum=%s" % [
+	print("MAIN_MENU status=%s buttons=%d focus=%s checks=%d checksum=%s continue=%d disabled=%d newest=%d corrupt=%d" % [
 		status,
 		_buttons.size(),
 		_ids[_focus_index],
 		checks,
 		checksum,
+		1,
+		1 if _buttons[_index_of("continue")].disabled else 0,
+		1 if continue_newest else 0,
+		1 if continue_corrupt else 0,
 	])
 
 	# Resume-state proof. Own counter and fixture cleanup, run after the
-	# no-save checksum so `checksum=349ec532` stays pinned.
+	# no-save checksum so the pinned marker stays readable.
 	failures.append_array(_run_resume_state_smoke())
 	status = "ok" if failures.is_empty() else "failed"
 	for failure in failures:
@@ -5916,8 +6151,9 @@ func _run_smoke() -> void:
 
 
 ## Proves both menu states in one headless run: the fixture directory is
-## removed before `_ready` reads it (6 buttons, no Resume), then a fixture save
-## is written and the list rebuilt (7 buttons, Resume first), then removed.
+## removed before `_ready` reads it (8 buttons, Continue disabled), then a
+## fixture save is written and the list rebuilt (8 buttons, Continue first),
+## then removed.
 func _run_resume_state_smoke() -> PackedStringArray:
 	var checks := 0
 	var failures := PackedStringArray()
@@ -5936,20 +6172,18 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	_items = _menu_items()
 	_apply_locale("en")
 	checks += _smoke_check(_buttons.size() == 8, "resume.buttons", failures)
-	checks += _smoke_check(not _ids.is_empty() and _ids[0] == "resume", "resume.first", failures)
-	checks += _smoke_check(_target_scene("resume") == RESUME_SCENE, "resume.target", failures)
+	checks += _smoke_check(not _ids.is_empty() and _ids[0] == "continue", "resume.first", failures)
+	checks += _smoke_check(_target_scene("continue") == RESUME_SCENE, "resume.target", failures)
 	var keyed: bool = (
-		_i18n.has_key("base.ui.menu.resume", "en")
-		and _i18n.has_key("base.ui.menu.resume", "de")
-		and _i18n.has_key("base.ui.menu.hint.resume", "en")
-		and _i18n.has_key("base.ui.menu.hint.resume", "de")
+		_i18n.has_key("base.ui.menu.continue", "en")
+		and _i18n.has_key("base.ui.menu.continue", "de")
+		and _i18n.has_key("base.ui.menu.hint.continue", "en")
+		and _i18n.has_key("base.ui.menu.hint.continue", "de")
 	)
 	checks += _smoke_check(keyed, "resume.i18n_keys", failures)
 	_set_focus(0)
 	checks += _smoke_check(
-		_hint_label.text == _i18n.t("base.ui.menu.slots.continue_unnamed", {
-			"date": _save_date_label(int(_resume_state()["modified_unix"])),
-		}),
+		_hint_label.text == _i18n.t("base.ui.menu.hint.continue"),
 		"resume.hint",
 		failures
 	)
@@ -5966,10 +6200,19 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	checks += _smoke_check(not _resume_available(), "corrupt.hidden", failures)
 	_items = _menu_items()
 	_apply_locale("en")
-	checks += _smoke_check(_buttons.size() == 7, "corrupt.buttons", failures)
+	checks += _smoke_check(_buttons.size() == 8, "corrupt.buttons", failures)
 	checks += _smoke_check(
 		_footer_label.text == _i18n.t("base.ui.menu.save_corrupt"),
 		"corrupt.footer",
+		failures
+	)
+	AppState.resume_requested = false
+	var corrupt_result := _activate_continue()
+	checks += _smoke_check(
+		str(corrupt_result.get("reason", "")) == "corrupt"
+		and not AppState.resume_requested
+		and _footer_label.text == _i18n.t("base.ui.menu.continue_corrupt"),
+		"corrupt.inline",
 		failures
 	)
 	print("MAIN_MENU_SAVE status=ok present=true corrupt=true resume=false")
@@ -5977,7 +6220,7 @@ func _run_resume_state_smoke() -> PackedStringArray:
 	_remove_smoke_fixture()
 	checks += _smoke_check(not _resume_available(), "resume.cleanup", failures)
 
-	print("MAIN_MENU_RESUME status=%s present=false save_present=true resume=first buttons=7->8" % [
+	print("MAIN_MENU_RESUME status=%s present=false save_present=true resume=first buttons=8->8" % [
 		"ok" if failures.is_empty() else "fail",
 	])
 	return failures
@@ -6013,6 +6256,18 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.settings.cancel",
 		"base.ui.menu.footer",
 		"base.ui.menu.save_corrupt",
+		"base.ui.menu.continue_corrupt",
+		"base.ui.menu.continue.summary",
+		"base.ui.menu.continue.unnamed",
+		"base.ui.menu.continue.unknown_population",
+		"base.ui.menu.continue.age_now",
+		"base.ui.menu.continue.age_minutes",
+		"base.ui.menu.continue.age_hours",
+		"base.ui.menu.continue.age_days",
+		"base.ui.menu.hint.continue",
+		"base.ui.menu.hint.continue_corrupt",
+		"base.ui.menu.hint.continue_no_save",
+		"base.ui.menu.hint.load_game",
 		"base.ui.menu.hint.resume_saved",
 		"base.ui.menu.settings.save_failed",
 		"base.ui.menu.a11y.menu",
