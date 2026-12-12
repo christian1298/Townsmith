@@ -36,9 +36,9 @@ const A11Y_DESCRIPTION_MAX := 160
 
 ## Stable row ids and their localized title keys.
 const ROWS := [
-	{"id": "place", "key": "base.editor.objectives.row.place", "fallback": "Place a blueprint"},
-	{"id": "build", "key": "base.editor.objectives.row.build", "fallback": "Build it"},
-	{"id": "move_in", "key": "base.editor.objectives.row.move_in", "fallback": "Move a resident in"},
+	{"id": "placed", "key": "base.editor.objectives.row.place", "fallback": "Place a blueprint"},
+	{"id": "built", "key": "base.editor.objectives.row.build", "fallback": "Build it"},
+	{"id": "moved_in", "key": "base.editor.objectives.row.move_in", "fallback": "Move a resident in"},
 ]
 
 signal dismissed
@@ -68,8 +68,7 @@ func _ready() -> void:
 func configure(p_i18n = null) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
-	if _root != null:
-		_apply_labels()
+	_apply_labels()
 
 
 # --- state -----------------------------------------------------------------

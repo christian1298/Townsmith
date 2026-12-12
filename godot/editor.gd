@@ -2495,16 +2495,16 @@ func _run_objective_card_smoke() -> void:
 			status = "state_reset"
 
 	# EN/DE both render real text.
-	var en_title := _objectives.title_text() if _objectives != null else ""
-	var en_row := _objectives.row_text(0) if _objectives != null else ""
-	var en_dismiss := _objectives.dismiss_text() if _objectives != null else ""
+	var en_title: String = _objectives.title_text() if _objectives != null else ""
+	var en_row: String = _objectives.row_text(0) if _objectives != null else ""
+	var en_dismiss: String = _objectives.dismiss_text() if _objectives != null else ""
 	checks += 1
 	if status == "ok":
 		_i18n.set_locale("de")
 		_objectives.configure(_i18n)
-		var de_title := _objectives.title_text()
-		var de_row := _objectives.row_text(0)
-		var de_dismiss := _objectives.dismiss_text()
+		var de_title: String = _objectives.title_text()
+		var de_row: String = _objectives.row_text(0)
+		var de_dismiss: String = _objectives.dismiss_text()
 		_i18n.set_locale("en")
 		_objectives.configure(_i18n)
 		if en_title.is_empty() or en_title == de_title:
