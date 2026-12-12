@@ -6,7 +6,7 @@
 # clean worktree), then runs the project's default scene with `--menu-smoke`
 # twice. Both runs must print the same deterministic marker:
 #
-#   MAIN_MENU status=ok buttons=7 focus=new_city checks=18 checksum=<8 hex>
+#   MAIN_MENU status=ok buttons=8 focus=new_city checks=18 checksum=<8 hex> continue=1 disabled=1 newest=1 corrupt=1
 #
 # It then starts the project with the existing `--smoke` user arg and requires
 # the terrain marker. That proves `main_menu.gd` still forwards the old scene
@@ -33,10 +33,12 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 	"$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null
 fi
 
-MENU_CONTRACT='^MAIN_MENU status=ok buttons=7 focus=new_city checks=[0-9]+ checksum=[0-9a-f]{8}$'
+MENU_CONTRACT='^MAIN_MENU status=ok buttons=8 focus=new_city checks=[0-9]+ checksum=[0-9a-f]{8} continue=1 disabled=1 newest=1 corrupt=1$'
+## Pinned no-save menu shape (Continue + the seven base actions, English).
+MENU_CHECKSUM="2cf1465e"
 SETTINGS_CONTRACT='^MAIN_MENU_SETTINGS status=ok volume=[0-9]+ muted=(true|false) checks=[0-9]+$'
 A11Y_CONTRACT='^MAIN_MENU_A11Y status=ok checks=[0-9]+$'
-RESUME_CONTRACT='^MAIN_MENU_RESUME status=ok present=(true|false) save_present=(true|false) resume=first buttons=7->8$'
+RESUME_CONTRACT='^MAIN_MENU_RESUME status=ok present=(true|false) save_present=(true|false) resume=first buttons=8->8$'
 SAVE_CONTRACT='^MAIN_MENU_SAVE status=ok present=true corrupt=(true|false) resume=(true|false)$'
 
 # Run the menu smoke once and echo its markers on stdout. Diagnostics go to
@@ -63,6 +65,12 @@ run_menu() {
 	fi
 	if [[ ! "$marker" =~ $MENU_CONTRACT ]]; then
 		echo "Main menu smoke contract mismatch ($label): $marker" >&2
+		exit 1
+	fi
+	local menu_checksum
+	menu_checksum="$(sed -n 's/.*checksum=\([0-9a-f]\{8\}\).*/\1/p' <<<"$marker")"
+	if [[ "$menu_checksum" != "$MENU_CHECKSUM" ]]; then
+		echo "Main menu checksum mismatch ($label): $menu_checksum (expected $MENU_CHECKSUM)" >&2
 		exit 1
 	fi
 	if grep -q '^MAIN_MENU status=failed' <<<"$output"; then

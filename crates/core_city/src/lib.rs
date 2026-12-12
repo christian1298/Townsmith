@@ -59,6 +59,7 @@ pub mod player;
 pub mod policy;
 pub mod policy_effect;
 pub mod population;
+pub mod pricing;
 pub mod progression;
 pub mod registry;
 pub mod research;

@@ -36,6 +36,19 @@ ROLLBACK_CHECK status=ok current=invalid verified=3 newest=world.json.bak size=4
 `--inventory-only` skips verification when no server binary is available.
 `--json` emits the same inventory for tooling.
 
+For a self-contained, machine-readable verdict without the shell script, run
+the server's own chain report against the same files:
+
+```bash
+./townsmith-server --verify-all --save /srv/townsmith/world.json
+```
+
+`SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak
+checksum=<sha256>` means the primary is bad but `.bak` verifies. Exit `0` is
+`ok`, `1` is `degraded`, `2` is `failed`, and `3` is a usage error. `--json`
+adds the per-file SHA-256/verify array. It uses this section's exact discovery
+rule and never writes; see [[104 - Dedicated Server Runbook]] §5a.
+
 The script resolves the server binary from `TOWNSMITH_SERVER`, then
 `target/release/townsmith-server`, then `target/debug/townsmith-server`.
 Verification without a binary exits `2` with

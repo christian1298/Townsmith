@@ -17,12 +17,14 @@ extends RefCounted
 ##     user://settings.cfg
 ##     user://input_bindings.cfg
 ##     user://editor_prefs.cfg
+##     user://onboarding.cfg
 ##
 ## A named profile maps each file under one directory:
 ##
 ##     user://profiles/<id>/settings.cfg
 ##     user://profiles/<id>/input_bindings.cfg
 ##     user://profiles/<id>/editor_prefs.cfg
+##     user://profiles/<id>/onboarding.cfg
 ##
 ## An existing install is never copied or moved: its `user://settings.cfg` is
 ## the `default` profile. A named profile starts from the built-in defaults
@@ -35,6 +37,7 @@ const PROFILE_ROOT := "user://profiles"
 const LEGACY_SETTINGS_PATH := "user://settings.cfg"
 const LEGACY_INPUT_BINDINGS_PATH := "user://input_bindings.cfg"
 const LEGACY_EDITOR_PREFS_PATH := "user://editor_prefs.cfg"
+const LEGACY_ONBOARDING_PATH := "user://onboarding.cfg"
 
 
 ## Lowercase and validate a raw id. Non-strings, empty ids, ids longer than
@@ -94,9 +97,9 @@ static func active_profile() -> String:
 	return resolve()
 
 
-## The three persistence paths for `id`. The id is sanitized first, so an
-## invalid id returns the `default` paths. Keys: `settings`, `input_bindings`,
-## and `editor_prefs`.
+## The persistence paths for `id`. The id is sanitized first, so an invalid id
+## returns the `default` paths. Keys: `settings`, `input_bindings`,
+## `editor_prefs`, and `onboarding`.
 static func profile_paths(id) -> Dictionary:
 	var profile := sanitize(id)
 	if profile == DEFAULT_PROFILE:
@@ -104,12 +107,14 @@ static func profile_paths(id) -> Dictionary:
 			"settings": LEGACY_SETTINGS_PATH,
 			"input_bindings": LEGACY_INPUT_BINDINGS_PATH,
 			"editor_prefs": LEGACY_EDITOR_PREFS_PATH,
+			"onboarding": LEGACY_ONBOARDING_PATH,
 		}
 	var root := PROFILE_ROOT.path_join(profile)
 	return {
 		"settings": root.path_join("settings.cfg"),
 		"input_bindings": root.path_join("input_bindings.cfg"),
 		"editor_prefs": root.path_join("editor_prefs.cfg"),
+		"onboarding": root.path_join("onboarding.cfg"),
 	}
 
 
@@ -128,3 +133,17 @@ static func input_bindings_path() -> String:
 
 static func editor_prefs_path() -> String:
 	return str(active_paths()["editor_prefs"])
+
+
+static func onboarding_path() -> String:
+	return str(active_paths()["onboarding"])
+
+
+## Remove the live profile's onboarding/objective state file. Returns true when
+## a file was present and removed; a missing file is already clean. New City
+## calls this so a fresh campaign re-arms the editor card.
+static func clear_onboarding() -> bool:
+	var path := ProjectSettings.globalize_path(onboarding_path())
+	if not FileAccess.file_exists(path):
+		return false
+	return DirAccess.remove_absolute(path) == OK

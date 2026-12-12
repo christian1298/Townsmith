@@ -17,6 +17,10 @@ var new_city_requested := false
 ## Set by the menu before opening the blueprint browser; the browser consumes
 ## it on Back/Esc so a standalone browser launch still quits.
 var blueprint_browser_return := false
+## Localized menu-started load failure. The world scene sets it (so the menu
+## can explain a failed Continue/Load Game instead of leaving the player in a
+## half-open world) and the menu consumes it on the next `_ready`.
+var menu_load_error := ""
 
 ## Save-slot selection (M0 save depth).
 ##

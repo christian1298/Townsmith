@@ -48,6 +48,7 @@ use crate::protocol::{
     ClientCommand, FrameError, ServerMessage, LOOPBACK_SEED, PROTOCOL_VERSION, SESSION_IO_TIMEOUT,
 };
 use crate::save::{codes as save_codes, temp_path, SaveReport};
+use crate::status::{Heartbeat, HeartbeatConfig, STATUS_FORMAT_VERSION, STATUS_HEARTBEAT_INTERVAL};
 use crate::tls::TlsConfig;
 use crate::world::{canonical_command_checksum, ClientRole, CommandDecision, ServerWorld};
 
@@ -158,6 +159,22 @@ pub fn run_listen(
     config: ListenConfig,
     max_sessions: Option<u64>,
 ) -> io::Result<ListenReport> {
+    run_listen_with_heartbeat(listener, world, config, max_sessions, None)
+}
+
+/// Serve like [`run_listen`] and, when `heartbeat` is `Some`, refresh the
+/// operational status file from a background thread (docs/104).
+///
+/// The heartbeat is process observation only: it is not a save and never
+/// affects the world, protocol, responses, or checksum. `None` is byte-for-byte
+/// the historical listener, which keeps library callers and tests unchanged.
+pub fn run_listen_with_heartbeat(
+    listener: TcpListener,
+    world: ServerWorld,
+    config: ListenConfig,
+    max_sessions: Option<u64>,
+    heartbeat: Option<HeartbeatConfig>,
+) -> io::Result<ListenReport> {
     let last_saved_tick = world.tick;
     let mut boundaries = BoundaryRing::new(config.journal_boundary_entries);
     if boundaries.is_enabled() {
@@ -184,7 +201,13 @@ pub fn run_listen(
         install_shutdown_save(Arc::clone(&shared));
     }
 
+    // Optional operational heartbeat. It samples the shared world and the
+    // durable save metadata, and stops before the journal closes so a clean
+    // shutdown leaves the last snapshot readable.
+    let heartbeat = start_heartbeat(Arc::clone(&shared), heartbeat);
+
     let result = accept_sessions(&listener, &shared, max_sessions);
+    stop_heartbeat(heartbeat);
     // The configured journal is closed once for the whole run, whether the
     // accept loop returned a report or failed. A close failure never masks the
     // failure that ended the run.
@@ -198,6 +221,171 @@ pub fn run_listen(
         ))),
         (Err(error), _) => Err(error),
     }
+}
+
+/// One running heartbeat thread and its stop flag.
+struct HeartbeatHandle {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: thread::JoinHandle<()>,
+}
+
+/// Start the optional heartbeat thread for this listener.
+///
+/// `None` when no heartbeat is configured or the thread cannot be spawned. The
+/// thread writes immediately on start, so a status read shortly after
+/// `SERVER_LISTEN` sees a fresh file.
+fn start_heartbeat(
+    shared: Arc<SharedServer>,
+    config: Option<HeartbeatConfig>,
+) -> Option<HeartbeatHandle> {
+    let config = config?;
+    let path = config.path.clone();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread_shared = Arc::clone(&shared);
+    let thread = thread::Builder::new()
+        .name("townsmith-status".to_string())
+        .spawn(move || heartbeat_loop(&thread_shared, &config, &thread_stop));
+    match thread {
+        Ok(thread) => Some(HeartbeatHandle { stop, thread }),
+        Err(error) => {
+            eprintln!(
+                "SERVER_STATUS status=error action=start path={} code={} error={error}",
+                path.display(),
+                crate::status::codes::IO
+            );
+            None
+        }
+    }
+}
+
+/// Stop the heartbeat thread and wait for its final write.
+fn stop_heartbeat(handle: Option<HeartbeatHandle>) {
+    let Some(handle) = handle else {
+        return;
+    };
+    handle.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    handle.thread.thread().unpark();
+    let _ = handle.thread.join();
+}
+
+/// Refresh the heartbeat once per [`STATUS_HEARTBEAT_INTERVAL`].
+///
+/// The tick rate is measured from the previous sample, never taken from a
+/// configured target. The first sample reports `0.0` because no window has
+/// elapsed yet. A write failure is reported once per distinct error and does
+/// not stop the listener.
+fn heartbeat_loop(
+    shared: &Arc<SharedServer>,
+    config: &HeartbeatConfig,
+    stop: &std::sync::atomic::AtomicBool,
+) {
+    let started_unix = clock_secs();
+    let mut previous: Option<(u64, Instant)> = None;
+    let mut last_error: Option<String> = None;
+    loop {
+        let sample = heartbeat_sample(shared, config, started_unix, &mut previous);
+        if let Some(heartbeat) = sample {
+            match heartbeat.write_atomic(&config.path) {
+                Ok(()) => last_error = None,
+                Err(error) => {
+                    let text = format!("{}: {}", error.code(), error.message());
+                    if last_error.as_deref() != Some(text.as_str()) {
+                        eprintln!(
+                            "SERVER_STATUS status=error action=write path={} code={} error={}",
+                            config.path.display(),
+                            error.code(),
+                            error.message()
+                        );
+                    }
+                    last_error = Some(text);
+                }
+            }
+        }
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        thread::park_timeout(STATUS_HEARTBEAT_INTERVAL);
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+    }
+}
+
+/// Build one heartbeat from the shared world and save bookkeeping.
+fn heartbeat_sample(
+    shared: &Arc<SharedServer>,
+    config: &HeartbeatConfig,
+    started_unix: u64,
+    previous: &mut Option<(u64, Instant)>,
+) -> Option<Heartbeat> {
+    let world = match shared.lock_world() {
+        Ok(world) => world,
+        Err(_) => return None,
+    };
+    let tick = world.tick;
+    let days = world.economy.days_elapsed;
+    let day = if days.is_finite() && days > 0.0 {
+        days.floor() as u64
+    } else {
+        0
+    };
+    let clients = world.online_player_count() as u64;
+    let population = u64::from(world.population);
+    drop(world);
+
+    // The save is not held open: size and mtime are read from the durable
+    // primary, so an operator-side copy or rotation is reflected honestly.
+    let save_file = shared.config.save_path.clone();
+    let save_path = save_file
+        .as_deref()
+        .map(|path| path.to_string_lossy().into_owned());
+    let (save_bytes, last_save_unix) = save_file
+        .as_deref()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map_or((None, None), |metadata| {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|age| age.as_secs());
+            (Some(metadata.len()), modified)
+        });
+
+    let now = Instant::now();
+    let tps = match *previous {
+        None => 0.0,
+        Some((previous_tick, previous_instant)) => {
+            let elapsed = now.duration_since(previous_instant).as_secs_f64();
+            if elapsed > 0.0 {
+                tick.saturating_sub(previous_tick) as f64 / elapsed
+            } else {
+                0.0
+            }
+        }
+    };
+    *previous = Some((tick, now));
+
+    Some(Heartbeat {
+        format_version: STATUS_FORMAT_VERSION,
+        version: config.version.clone(),
+        commit: config.commit.clone(),
+        pid: std::process::id(),
+        started_unix,
+        updated_unix: clock_secs(),
+        tick,
+        day,
+        clients,
+        // The served world has no per-agent or per-cohort layer yet; zero is
+        // the exact active count, not an estimate.
+        agents: 0,
+        cohorts: 0,
+        population,
+        tps,
+        save_path,
+        save_bytes,
+        last_save_unix,
+    })
 }
 
 /// Refuse a connection before it receives a world connection id.
@@ -564,9 +752,12 @@ impl SharedServer {
             }
             // D-041 ban/unban are listener state too: they persist a sidecar
             // file and revoke tokens, so they never reach the world evaluator
-            // or the journal.
+            // or the journal. IP ban/unban use the same file.
             Ok(command @ (ClientCommand::Ban { .. } | ClientCommand::Unban { .. })) => {
                 return self.handle_ban(connection_id, &command);
+            }
+            Ok(command @ (ClientCommand::BanIp { .. } | ClientCommand::UnbanIp { .. })) => {
+                return self.handle_ban_ip(connection_id, &command);
             }
             Ok(ClientCommand::ListBans) => {
                 return self.handle_list_bans(connection_id);
@@ -982,11 +1173,144 @@ impl SharedServer {
         })
     }
 
+    /// Ban or unban one peer address (D-041).
+    ///
+    /// The listener half of the offline `--ban-ip`/`--ban-remove-ip` options:
+    /// same normalization, same `0600` atomic sidecar, and the same expiry
+    /// pruning before a write. The file is persisted first, then the installed
+    /// list is replaced so only a durable ban takes effect. A live session from
+    /// that address is evicted on its next non-exit command by the world's
+    /// pre-auth IP check, matching the identity ban path.
+    ///
+    /// Permission is decided before the address is validated, so a non-admin
+    /// always sees `role.forbidden` and never gets an address-validation oracle.
+    fn handle_ban_ip(&self, connection_id: u64, command: &ClientCommand) -> io::Result<Step> {
+        let (raw_ip, reason, banning, duration) = match command {
+            ClientCommand::BanIp {
+                ip,
+                reason,
+                duration,
+            } => (ip.clone(), reason.clone(), true, duration.clone()),
+            ClientCommand::UnbanIp { ip } => (ip.clone(), None, false, None),
+            _ => unreachable!("caller only routes ban_ip/unban_ip"),
+        };
+
+        let mut world = self.lock_world()?;
+        if !world.session_hello(connection_id) {
+            return Ok(reject_step(
+                crate::auth::codes::AUTH_REQUIRED,
+                "ban_ip requires an authenticated session",
+            ));
+        }
+        if world.session_role(connection_id) != ClientRole::Admin {
+            return Ok(reject_step(
+                crate::world::codes::FORBIDDEN,
+                "ban_ip requires the admin role",
+            ));
+        }
+        let Some(auth) = world.auth_mut() else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "ban_ip requires an operator ban file (--bans PATH)",
+            ));
+        };
+        let Some(path) = auth
+            .bans()
+            .and_then(|list| list.path().map(std::path::Path::to_path_buf))
+        else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "ban_ip requires an operator ban file (--bans PATH)",
+            ));
+        };
+
+        let ip = match crate::auth::bans::normalize_ip(&raw_ip) {
+            Ok(ip) => ip,
+            Err(error) => return Ok(reject_step(error.code(), error.message())),
+        };
+
+        let mut list = auth.bans().cloned().unwrap_or_default();
+        let now = clock_secs();
+        let pruned = list.prune_expired(now);
+        let (expires_at, reason_text) = if banning {
+            let raw_duration = duration.as_deref().unwrap_or("never");
+            let expires_at = match crate::auth::bans::parse_ban_duration(raw_duration, now) {
+                Ok(expires_at) => expires_at,
+                Err(error) => return Ok(reject_step(error.code(), error.message())),
+            };
+            let reason_text = reason
+                .unwrap_or_else(|| "banned by an operator".to_string())
+                .trim()
+                .to_string();
+            if reason_text.is_empty()
+                || reason_text.chars().count() > crate::auth::bans::MAX_REASON_CHARS
+            {
+                return Ok(reject_step(
+                    crate::auth::codes::BAN_REASON_INVALID,
+                    "ban reason must be 1-200 characters",
+                ));
+            }
+            (expires_at, Some(reason_text))
+        } else {
+            (None, None)
+        };
+
+        let (changed, installed_expiry) = if banning {
+            if list.contains_ip(&ip) {
+                (
+                    false,
+                    list.record_for_ip(&ip)
+                        .and_then(|record| record.expires_at_unix),
+                )
+            } else {
+                match list.insert_ip_at(
+                    &ip,
+                    crate::auth::bans::IpBanRecord {
+                        reason: reason_text.unwrap_or_else(|| "banned by an operator".to_string()),
+                        created_at_unix: now,
+                        expires_at_unix: expires_at,
+                    },
+                    now,
+                ) {
+                    Ok(_) => (true, expires_at),
+                    Err(error) => return Ok(reject_step(error.code(), error.message())),
+                }
+            }
+        } else if list.remove_ip(&ip) {
+            (true, None)
+        } else {
+            (false, None)
+        };
+
+        if changed || !pruned.is_empty() {
+            if let Err(error) = list.save_at(&path, now) {
+                return Ok(reject_step(error.code(), error.message()));
+            }
+            auth.set_bans(list);
+        }
+        let ip_bans = auth.bans().map_or(0, |installed| installed.ip_len()) as u32;
+        drop(world);
+        Ok(Step {
+            responses: vec![ServerMessage::IpBanReport {
+                ip,
+                banned: banning,
+                changed,
+                ip_bans,
+                expires_at: installed_expiry,
+            }],
+            closed: false,
+            advanced: false,
+            authenticated: false,
+        })
+    }
+
     /// List installed bans (Admin only), pruning expired entries first.
     ///
     /// Read-only apart from expiry pruning: when a prune removes anything the
     /// shortened list is persisted before it is reported, so the file and the
-    /// live registry stay in step.
+    /// live registry stay in step. The page is bounded by
+    /// [`crate::auth::bans::BAN_LIST_PAGE_SIZE`]: identity bans first, then IP
+    /// bans, each in stable key order.
     fn handle_list_bans(&self, connection_id: u64) -> io::Result<Step> {
         let mut world = self.lock_world()?;
         if !world.session_hello(connection_id) {
@@ -1020,19 +1344,38 @@ impl SharedServer {
         }
 
         let installed = auth.bans().cloned().unwrap_or_default();
-        let mut bans = Vec::new();
-        for entry in installed.iter() {
-            bans.push(crate::protocol::BanListEntry {
+        let page = installed.page(crate::auth::bans::BAN_LIST_PAGE_SIZE);
+        let bans: Vec<crate::protocol::BanListEntry> = page
+            .entries
+            .into_iter()
+            .map(|entry| crate::protocol::BanListEntry {
                 account_id: entry.account_id.to_string(),
-                reason: entry.reason.clone(),
+                reason: entry.reason,
                 created_at: entry.created_at,
                 expires_at: entry.expires_at,
-            });
-        }
+            })
+            .collect();
+        let ip_bans: Vec<crate::protocol::IpBanListEntry> = page
+            .ip_entries
+            .into_iter()
+            .map(|(ip, record)| crate::protocol::IpBanListEntry {
+                ip,
+                reason: record.reason,
+                created_at: record.created_at_unix,
+                expires_at: record.expires_at_unix,
+            })
+            .collect();
         let count = bans.len() as u32;
+        let ip_count = ip_bans.len() as u32;
         drop(world);
         Ok(Step {
-            responses: vec![ServerMessage::BanListReport { bans, count }],
+            responses: vec![ServerMessage::BanListReport {
+                bans,
+                count,
+                ip_bans,
+                ip_count,
+                truncated: page.truncated,
+            }],
             closed: false,
             advanced: false,
             authenticated: false,

@@ -30,12 +30,13 @@ On this Linux workstation:
 ~/.local/share/godot/app_userdata/Townsmith Phase 0/settings.cfg
 ```
 
-A named profile scopes the same three files under one directory:
+A named profile scopes the same persistence files under one directory:
 
 ```text
 user://profiles/<id>/settings.cfg
 user://profiles/<id>/input_bindings.cfg
 user://profiles/<id>/editor_prefs.cfg
+user://profiles/<id>/onboarding.cfg
 ```
 
 Pick the profile with the `--profile <id>` user argument (the args after `--`)
@@ -57,6 +58,8 @@ TOWNSMITH_PROFILE=work godot --path godot
 ```
 
 The `MenuSettings` helper (`godot/menu_settings.gd`) owns the schema. It writes only the keys it owns, preserves unrelated sections on an audio-only save, and falls back to defaults when a value is missing, out of range, or from a future file version.
+
+The editor objective card uses the same profile layout for its own state file (`onboarding.cfg`): the `default` profile keeps the legacy `user://onboarding.cfg`, and a named profile writes `user://profiles/<id>/onboarding.cfg`. It stores `[onboarding] objective_card_dismissed`, `[objectives] completed` (row ids such as `placed`/`built`), and `[objectives] minimized`. A missing file is a first run. Completion is sticky across restarts, Minimise/Expand persists, and **Help → Reset objectives** removes the file and re-arms the card; the reset asks for confirmation only when a row was already completed. **New City** clears the live profile's file too, so a fresh campaign starts the card over. The editor's card maps completion to the signals it actually owns (a blueprint load/library insert and the first committed edit); the move-in row has no editor population source and stays pending there rather than guessing a world value (`OBJECTIVE_CARD ... persist=1 complete=1 reset=1 first=1`).
 
 ```ini
 [settings]
@@ -86,9 +89,13 @@ crash_reports="ask"
 | UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
 | Camera sensitivity | 0.25x–3.0x (step 0.05) | Shared mouse-look multiplier for the editor/architect camera. |
 | Invert Y | On / Off | Flips vertical look only. |
+| Camera view presets | `Ctrl+1`–`4` store, `Shift+1`–`4` recall; gamepad `LB`/`RB` + D-pad | Four Mayor-camera views per save slot, stored in the world's `world_settings.cfg` beside the slots. Storing over a slot overwrites it without a confirmation and shows `View N saved`; an empty slot is a no-op. Recall eases for ~250 ms and snaps instantly under Reduced motion. The actions are registered as `camera_view_store_1..4` / `camera_view_recall_1..4` for a future rebinding UI. |
 | Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in the active profile's `input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
+
+| Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2 with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. Stored under `[actions]` in `user://input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same map; the camera preset slots persist but have no camera handler yet. |
+| Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The pause menu exposes the same row. |
 | Save slot sort | Name / Population / Age | Picker display order; stored as `[gameplay] slot_sort`. Population and Age sort descending, missing or invalid stats go last, ties fall back to slot number, and a hand-edited unknown value falls back to Name. Display-only: it never rewrites a save or sidecar. |
@@ -113,12 +120,16 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Surface | Marker | What it asserts |
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
+| Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
-| Controls help | `CONTROLS_HELP checks=19 rows=20` | Full keyboard reference and focus trap |
+| Controls help | `CONTROLS_HELP checks=19 rows=21` | Full keyboard reference and focus trap |
+| Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
+| Editor objective card | `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | Dismiss and Minimise are focusable; completed-row names update to “Done”; progress stays a polite live region; descriptions stay ≤160 chars |
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
+| Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
@@ -141,6 +152,30 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 | Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
+
+### Notification history centre
+
+Every toast the world shows is also recorded by `godot/toast_center.gd`, a
+bounded in-memory model owned by the world scene. The pause overlay's
+**Notifications** row opens it as a modal list inside the same overlay, so it
+works while the tree is paused and never changes the pause state itself.
+
+| Rule | Behaviour |
+|---|---|
+| Order and cap | Newest first; the model keeps the last `MAX_ENTRIES = 50` and drops the oldest on overflow |
+| Severity | `info`, `warning`, or `error`, localized (`Info`, `Warning`, `Error`) |
+| Dedupe | The newest entry absorbs an identical text and severity fired in the same simulated second; the row shows `×<count>` |
+| Time | Entries store the simulated day and `HH:MM` they fired at. Recent ages read `just now` / `2 min ago`; older ones show `day 4 · 09:12`. Time comes from `world._game_seconds` (60 simulated seconds per day), never the wall clock |
+| Clear all | Empties the model, shows the empty state, and disables itself until a new toast arrives |
+| Persistence | None. The history is not in the save file; it survives open/close and resets on city load and New City |
+| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Esc/B closes back to the Notifications row |
+| Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators, bounded at 160 characters); the panel, hint, status line, and both actions are labelled. The status line is a polite live region |
+| Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately |
+
+`TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1`
+(`scripts/smoke_toast_center.sh`) boots the real world and pause overlay and
+asserts every rule above, including that a toast does not move the save
+signature. A manual platform screen-reader read remains outstanding.
 
 ### 4.1 Widget contrast audit
 
@@ -183,13 +218,21 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 | Pause restart dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Quit-to-main-menu dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Save As dialog | `fade_in` + `slide_in` | 100 ms | Instant; the selected slot row is focused before the tween starts |
+| Editor objective card | `fade_in`/`fade_out` | 120 ms open, 100 ms close | Instant; Dismiss is focused before the fade starts |
+| Notification history | `fade_in` + `slide_in` | 100 ms | Instant; the newest entry is focused before the tween starts |
 | Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
 
 The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
 
+### Developer performance HUD
+
+`F3` toggles an opt-in developer overlay (`godot/perf_hud.gd`). It sits top-left, shows FPS and frame avg/max over the last second, process RSS, draw calls, visible chunks, simulated day/tick, and agents while the F4 movement layer draws them, and refreshes at most four times per second. Labels are built once; between refreshes the frame path only samples numbers and never writes text. The overlay is **off by default**, never accepts pointer input or focus (`MOUSE_FILTER_IGNORE` / `FOCUS_NONE`), and remembers the toggle per profile (`user://perf_hud.cfg`, or `user://profiles/<id>/perf_hud.cfg` for a named profile). `--perf-hud` forces it on for one run without writing that preference.
+
+**Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` (`scripts/smoke_perf_hud.sh`) pins hidden-by-default, F3 toggle, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
+
 ## 5. What is not shipped yet
 
-- Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.
+- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, and two camera preset slots are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and dashboard/simulation/save hotkeys stay fixed.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
 - Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, the quit-to-main-menu confirmation, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`; `QUIT_CONFIRM ... instant=1`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
@@ -212,12 +255,14 @@ GODOT=/path/to/godot ./scripts/smoke_vsync_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
+GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
+GODOT=/path/to/godot ./scripts/smoke_objective_card.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
@@ -225,6 +270,7 @@ GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
 GODOT=/path/to/godot ./scripts/smoke_profile_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh

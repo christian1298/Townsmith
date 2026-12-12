@@ -1,0 +1,169 @@
+//! `townsmith-server --status` is a read-only one-shot over the heartbeat file:
+//! exit 0 for a fresh snapshot, 1 for partial, 2 for usage errors, and never a
+//! listener connection.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SERVER: &str = env!("CARGO_BIN_EXE_townsmith-server");
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "townsmith-status-cli-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("temp status directory");
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(SERVER)
+        .args(args)
+        .output()
+        .expect("run townsmith-server")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn heartbeat_json() -> String {
+    r#"{"format_version":1,"version":"9.9.9","commit":"abc1234","pid":42,"started_unix":100,"updated_unix":160,"tick":23,"day":4,"clients":3,"agents":0,"cohorts":0,"population":3277,"tps":2.5,"save_path":"/srv/world.json","save_bytes":576,"last_save_unix":150}"#.to_string()
+}
+
+fn write_heartbeat(path: &Path) {
+    std::fs::write(path, heartbeat_json()).expect("write heartbeat");
+}
+
+fn set_mtime(path: &Path, unix_seconds: u64) {
+    let file = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open heartbeat");
+    let times =
+        std::fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(unix_seconds));
+    file.set_times(times).expect("set heartbeat mtime");
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |elapsed| elapsed.as_secs().max(1))
+}
+
+#[test]
+fn missing_heartbeat_is_partial_with_dashes_and_nulls() {
+    let dir = TempDir::new("missing");
+    let path = dir.file("absent.status.json");
+    let output = run(&["--status", "--status-file", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let raw = stdout(&output);
+    let line = raw.trim_end();
+    assert!(line.starts_with("SERVER_STATUS status=partial "), "{line}");
+    assert!(line.contains(" tick=- day=- clients=- "), "{line}");
+    assert!(line.ends_with(" tps=- save=-"), "{line}");
+
+    let json_output = run(&[
+        "--status",
+        "--json",
+        "--status-file",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(json_output.status.code(), Some(1));
+    let json: serde_json::Value =
+        serde_json::from_str(stdout(&json_output).trim()).expect("valid json");
+    assert_eq!(json["status"], "partial");
+    for key in ["tick", "day", "clients", "agents", "cohorts", "population"] {
+        assert!(json[key].is_null(), "{key} must be null");
+    }
+}
+
+#[test]
+fn fresh_heartbeat_is_ok_and_stale_is_partial() {
+    let dir = TempDir::new("fresh");
+    let path = dir.file("world.status.json");
+    write_heartbeat(&path);
+
+    let fresh = run(&["--status", "--status-file", path.to_str().unwrap()]);
+    assert_eq!(fresh.status.code(), Some(0));
+    let raw = stdout(&fresh);
+    let line = raw.trim_end();
+    assert!(
+        line.starts_with("SERVER_STATUS status=ok "),
+        "unexpected line: {line}"
+    );
+    assert!(line.contains(" tick=23 day=4 clients=3 agents=0 cohorts=0 population=3277 "));
+    assert!(line.ends_with(" tps=2.5 save=world.json"), "{line}");
+
+    let json_output = run(&[
+        "--status",
+        "--json",
+        "--status-file",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(json_output.status.code(), Some(0));
+    let json: serde_json::Value =
+        serde_json::from_str(stdout(&json_output).trim()).expect("valid json");
+    for key in [
+        "status",
+        "version",
+        "commit",
+        "tick",
+        "day",
+        "clients",
+        "agents",
+        "cohorts",
+        "population",
+        "tps",
+        "save",
+        "uptime",
+        "bytes",
+        "last_save_unix",
+    ] {
+        assert!(json.get(key).is_some(), "{key} must be present");
+    }
+    assert_eq!(json["tick"], 23);
+    assert_eq!(json["bytes"], 576);
+    assert_eq!(json["last_save_unix"], 150);
+
+    set_mtime(&path, now_secs().saturating_sub(60));
+    let stale = run(&["--status", "--status-file", path.to_str().unwrap()]);
+    assert_eq!(stale.status.code(), Some(1));
+    assert!(
+        stdout(&stale).starts_with("SERVER_STATUS status=partial "),
+        "stale heartbeat must be partial"
+    );
+}
+
+#[test]
+fn usage_errors_exit_two_without_writing() {
+    let dir = TempDir::new("usage");
+    let path = dir.file("world.status.json");
+
+    let equals = run(&["--status=1"]);
+    assert_eq!(equals.status.code(), Some(2));
+
+    let dangling = run(&["--status", "--status-file"]);
+    assert_eq!(dangling.status.code(), Some(2));
+
+    let prefixed = run(&["--status", "--status-file=/tmp/x.json"]);
+    assert_eq!(prefixed.status.code(), Some(2));
+
+    assert!(!path.exists(), "status never creates the heartbeat");
+}

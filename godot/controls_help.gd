@@ -64,7 +64,7 @@ const GROUPS := [
 		"rows": [
 			["F1", "base.ui.controls.row.dashboard"],
 			["F2", "base.ui.controls.row.citizens"],
-			["F3 / F6 / F7 / F8", "base.ui.controls.row.views"],
+			["Shift+F3 / F6 / F7 / F8", "base.ui.controls.row.views"],
 			["N", "base.ui.controls.row.found"],
 			["F5 / F9", "base.ui.controls.row.save"],
 			["F10", "base.ui.controls.row.settlements"],
@@ -75,6 +75,7 @@ const GROUPS := [
 		"title_key": "base.ui.controls.group.system",
 		"rows": [
 			["? / F12", "base.ui.controls.row.help"],
+			["Ctrl+1..4 / Shift+1..4", "base.ui.controls.row.camera_presets"],
 			["M", "base.ui.controls.row.mayor"],
 		],
 	},

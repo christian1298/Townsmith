@@ -24,17 +24,22 @@ use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
     hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
 };
-use townsmith_server::auth::bans::{normalize_ip, BanEntry, BanList, IpBanRecord};
+use townsmith_server::auth::bans::{BanEntry, BanList, IpBanNetwork, IpBanRecord};
 use townsmith_server::auth::AuthError;
+use townsmith_server::bans_smoke::run_bans_smoke;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
 use townsmith_server::journal_cli;
-use townsmith_server::listen::{run_listen, run_rollback_smoke, run_save_load_smoke, ListenConfig};
+use townsmith_server::listen::{
+    run_listen_with_heartbeat, run_rollback_smoke, run_save_load_smoke, ListenConfig,
+};
 use townsmith_server::load_smoke;
 use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
+use townsmith_server::pricing_smoke::run_live_pack_pricing_smoke;
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
 use townsmith_server::save::{ContentIdentity, LoadedWorld};
 use townsmith_server::settlement_smoke::run_settlement_smoke;
+use townsmith_server::status::{self, BuildIdentity};
 use townsmith_server::tls::{codes as tls_codes, TlsConfig};
 use townsmith_server::vote::run_time_vote_loopback;
 use townsmith_server::world::{
@@ -93,6 +98,9 @@ fn retain_locks_requested(args: &[String]) -> bool {
 /// Stable CLI code for an unusable `--save-rotate` value.
 const SAVE_ROTATE_INVALID: &str = "save_rotate.invalid";
 
+/// Stable CLI code for a malformed `--status`/`--status-file` option.
+const STATUS_ARGUMENT_INVALID: &str = "status.argument_invalid";
+
 /// Read `--save-rotate N` (0..=10) from an explicit argument list.
 ///
 /// Absent means `None` (the historical single `.bak`). A malformed or
@@ -111,6 +119,82 @@ fn save_rotate_requested(args: &[String]) -> Option<usize> {
 fn exit_bad_save_rotate(message: &str) -> ! {
     eprintln!("SERVER_SAVE_ROTATE status=error code={SAVE_ROTATE_INVALID} error={message}");
     std::process::exit(2);
+}
+
+/// Stable CLI code for an unusable `--verify-all` argument list.
+const VERIFY_ALL_USAGE: &str = "verify_all.usage";
+
+/// Parsed `--verify-all` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifyAllOptions {
+    save: PathBuf,
+    json: bool,
+}
+
+/// Parse `--verify-all --save PATH [--json]` from a full argv list.
+///
+/// The report is deliberately strict: an unknown flag, a dangling `--save`, or
+/// `--save=PATH` is a usage error (exit 3) instead of being ignored, because a
+/// typo would otherwise verify the wrong file. `argv[0]` is skipped.
+fn verify_all_options(args: &[String]) -> Result<VerifyAllOptions, String> {
+    let mut save = None;
+    let mut json = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--verify-all" => {}
+            "--json" => json = true,
+            "--save" => {
+                let Some(value) = iter.next() else {
+                    return Err("--save requires a path".to_string());
+                };
+                if value.starts_with("--") {
+                    return Err(format!("--save requires a path, got `{value}`"));
+                }
+                save = Some(PathBuf::from(value));
+            }
+            value if value.starts_with("--save=") => {
+                return Err(format!(
+                    "--save does not accept `=`, pass `--save PATH` instead of `{value}`"
+                ));
+            }
+            value => return Err(format!("unexpected argument `{value}`")),
+        }
+    }
+    let Some(save) = save else {
+        return Err("--save PATH is required".to_string());
+    };
+    Ok(VerifyAllOptions { save, json })
+}
+
+/// Run `--verify-all` and exit 0 (ok), 1 (degraded), 2 (failed), or 3 (usage).
+fn run_verify_all(args: &[String]) -> ! {
+    let options = match verify_all_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("SERVER_VERIFY_ALL status=error code={VERIFY_ALL_USAGE} error={message}");
+            std::process::exit(3);
+        }
+    };
+    let report = townsmith_server::save::verify_save_chain(&options.save);
+    if options.json {
+        match report.to_json() {
+            Ok(json) => println!("{json}"),
+            Err(error) => {
+                eprintln!("SERVER_VERIFY_ALL status=error code={VERIFY_ALL_USAGE} error={error}");
+                std::process::exit(3);
+            }
+        }
+    } else {
+        for entry in &report.chain {
+            println!(
+                "SERVER_VERIFY_ALL_FILE generation={} role={} path={} bytes={} sha256={} verify={}",
+                entry.generation, entry.role, entry.path, entry.bytes, entry.sha256, entry.verify
+            );
+        }
+        println!("{}", report.marker());
+    }
+    std::process::exit(report.status.exit_code());
 }
 
 /// Stable CLI code for an unusable `--lock-lease-ticks` value.
@@ -467,6 +551,7 @@ fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStar
 struct LivePack {
     identity: ContentIdentity,
     definitions: usize,
+    runtime: Arc<RuntimeContent>,
 }
 
 /// Resolve exactly one pack and build its runtime definition set.
@@ -498,6 +583,7 @@ fn plan_live_pack(dir: &Path, pack_id: &str) -> Result<LivePack, ContentPacksSta
             documents_checksum: runtime.documents_checksum(),
         },
         definitions: runtime.definition_counts().total(),
+        runtime: Arc::new(runtime),
     })
 }
 
@@ -897,8 +983,9 @@ fn ban_expiry_text(expires_at: Option<u64>) -> String {
 }
 
 /// `--ban-list [PATH]`: validate the ban file like startup, print one
-/// `BAN ...` or `BAN_IP ...` line per record in stable key order, then a
-/// `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary and exit.
+/// `BAN ...`, `BAN_IP ...`, or `BAN_CIDR ...` line per record in stable key
+/// order, then a `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary
+/// and exit. Exact hosts and CIDR ranges have distinct line kinds.
 ///
 /// Expired entries are pruned from the in-memory view with the current clock,
 /// so an old file lists only live bans. This is a read-only list, not a
@@ -925,10 +1012,14 @@ fn run_ban_list(args: &[String]) -> ! {
             ban_expiry_text(entry.expires_at)
         );
     }
-    for (ip, record) in list.ip_iter() {
+    for (network, record) in list.ip_iter() {
+        let kind = if network.is_host() {
+            format!("BAN_IP ip={network}")
+        } else {
+            format!("BAN_CIDR cidr={network}")
+        };
         println!(
-            "BAN_IP ip={} created_at={} reason={} expires={}",
-            ip,
+            "{kind} created_at={} reason={} expires={}",
             record.created_at_unix,
             quote_ban_reason(&record.reason),
             ban_expiry_text(record.expires_at_unix)
@@ -1001,35 +1092,13 @@ fn quote_ban_reason(reason: &str) -> String {
 
 /// Parse a `--for` duration (`30m`, `24h`, `7d`, `never`) into an absolute
 /// Unix expiry at `now`. `None` means permanent.
+///
+/// The parsing rules live in [`townsmith_server::auth::bans::parse_ban_duration`]
+/// so the offline option and served `ban_ip` cannot drift; this wrapper keeps
+/// the CLI's `--for` argument-error prefix.
 fn parse_ban_duration(raw: &str, now: u64) -> Result<Option<u64>, String> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("never") {
-        return Ok(None);
-    }
-    let (number, seconds_per_unit) = if let Some(number) = trimmed.strip_suffix('m') {
-        (number, 60_u64)
-    } else if let Some(number) = trimmed.strip_suffix('h') {
-        (number, 60_u64 * 60)
-    } else if let Some(number) = trimmed.strip_suffix('d') {
-        (number, 60_u64 * 60 * 24)
-    } else {
-        return Err(format!(
-            "--for must be 30m, 24h, 7d, or never; got {trimmed:?}"
-        ));
-    };
-    let amount: u64 = number
-        .parse()
-        .map_err(|_| format!("--for has no numeric amount: {trimmed:?}"))?;
-    if amount == 0 {
-        return Err("--for duration must be greater than zero".to_string());
-    }
-    let delta = amount
-        .checked_mul(seconds_per_unit)
-        .ok_or_else(|| "--for duration is too large".to_string())?;
-    let expires_at = now
-        .checked_add(delta)
-        .ok_or_else(|| "--for expiry overflows the clock".to_string())?;
-    Ok(Some(expires_at))
+    townsmith_server::auth::bans::parse_ban_duration(raw, now)
+        .map_err(|error| format!("--for {}", error.message()))
 }
 
 /// Read the optional operator reason from `--reason` or its legacy
@@ -1131,8 +1200,8 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
     std::process::exit(0);
 }
 
-/// `--ban-ip ADDR --bans PATH [--reason TEXT] [--for …]`: add one normalized
-/// IP ban, print a marker, and exit.
+/// `--ban-ip ADDR|CIDR --bans PATH [--reason TEXT] [--for …]`: add one
+/// normalized exact-host or CIDR ban, print a marker, and exit.
 fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
     const MARKER: &str = "SERVER_BAN_IP";
     let path = ban_file_path(args, MARKER, "--ban-ip");
@@ -1170,15 +1239,18 @@ fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
     std::process::exit(0);
 }
 
-/// `--ban-remove-ip ADDR --bans PATH`: remove one normalized IP ban and exit.
+/// `--ban-remove-ip ADDR|CIDR --bans PATH`: remove one exact normalized IP or
+/// range key and exit.
 ///
-/// An invalid address is an argument error (exit 2); removing an address that
-/// is not banned is a `removed=0` no-op that never rewrites the file.
+/// Removal is exact-key removal: removing `192.0.2.5` leaves a covering
+/// `192.0.2.0/24`, and removing the range leaves exact hosts inside it. An
+/// invalid address or prefix is an argument error (exit 2); removing a key
+/// that is not banned is a `removed=0` no-op that never rewrites the file.
 fn run_ban_remove_ip(args: &[String], raw_ip: &str) -> ! {
     const MARKER: &str = "SERVER_BAN_IP_REMOVE";
     let path = ban_file_path(args, MARKER, "--ban-remove-ip");
-    let ip = match normalize_ip(raw_ip) {
-        Ok(ip) => ip,
+    let ip = match IpBanNetwork::parse(raw_ip) {
+        Ok(ip) => ip.to_string(),
         Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
     };
     let now = clock_secs();
@@ -1366,9 +1438,11 @@ fn print_usage() {
             "Usage:\n",
             "  townsmith-server --listen PORT [options]\n",
             "  townsmith-server --version\n",
+            "  townsmith-server --stats --save PATH [--json]\n",
+            "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --bans-smoke | --live-pricing-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
             "\n",
@@ -1378,6 +1452,23 @@ fn print_usage() {
             "                             loads a save, binds a listener, or reads env\n",
             "                             files; TOWNSMITH_VERSION/COMMIT/DIRTY override\n",
             "\n",
+            "Placement pricing smoke (D-045):\n",
+            "  --live-pricing-smoke       Price a base-only package by its authored\n",
+            "                             cost, then price it from the committed\n",
+            "                             copper:age pack and override a forged low\n",
+            "                             authored cost. Prints one\n",
+            "                             LIVE_PACK_PRICING status=ok line; no socket\n",
+            "Operational status:\n",
+            "  --status                   Read the listener heartbeat and print one\n",
+            "                             SERVER_STATUS line; --json prints the same\n",
+            "                             fields plus uptime, bytes, last_save_unix.\n",
+            "                             Exit 0 ok, 1 partial, 2 usage. Never binds,\n",
+            "                             connects, loads a world, or writes a file.\n",
+            "  --status-file PATH         Heartbeat file for --status or --listen\n",
+            "                             (default: <save>.status.json, else\n",
+            "                             townsmith-server.status.json in the temp dir)\n",
+            "  --json                     With --status: emit JSON instead of the line\n",
+            "\n",
             "Rollback smoke (D-040):\n",
             "  --rollback-smoke           Serve one Admin session on an ephemeral port\n",
             "                             with a journal and a one-entry boundary ring;\n",
@@ -1385,12 +1476,29 @@ fn print_usage() {
             "                             apply, resync, restore, and audit. Prints one\n",
             "                             SERVER_ROLLBACK ... status=ok line; no save\n",
             "\n",
+            "Served ban smoke (D-041):\n",
+            "  --bans-smoke               Serve one Admin and one Mayor on an ephemeral\n",
+            "                             port with a temporary ban file; drive ban_ip,\n",
+            "                             live eviction, reconnect rejection, list_bans,\n",
+            "                             unban_ip, and a non-admin denial. Prints one\n",
+            "                             SERVED_BANS ... status=ok line; no save or\n",
+            "                             persistent file\n",
+            "\n",
             "Concurrent load smoke:\n",
             "  --load-smoke               Serve N loopback clients on an ephemeral port,\n",
             "                             drive chat pushes, print counters + JSON, exit\n",
             "  --clients N                Clients per run (default 8, range 2..=64)\n",
             "  --messages M               Chat sends per client (default 16, max 48)\n",
             "                             Non-gating; never binds --listen or writes a save\n",
+            "\n",
+            "Save integrity (read-only, no listener):\n",
+            "  --verify-save PATH         Verify one save file directly (no .bak fallback)\n",
+            "                             Prints SERVER_VERIFY status=ok … or status=error\n",
+            "  --verify-all --save PATH   Verify the primary, .bak, and .bak.1..10 chain\n",
+            "  --json                     With --verify-all, print one JSON report instead\n",
+            "                             Exit 0 ok, 1 degraded (only a backup verifies),\n",
+            "                             2 failed (nothing verifies), 3 usage. Never\n",
+            "                             writes, renames, or deletes a file\n",
             "\n",
             "Content check mode:\n",
             "  --check-content-registry   Validate the manifest/selection, print\n",
@@ -1458,7 +1566,8 @@ fn print_usage() {
             "  --bans PATH                Operator ban JSON, 0600 on Unix; requires --accounts\n",
             "                             Prints SERVER_BANS status=ok bans=N\n",
             "  --ban-list [PATH]          Validate the ban file and print one\n",
-            "                             BAN account=… or BAN_IP ip=… line per record\n",
+            "                             BAN account=…, BAN_IP ip=… (exact host), or\n",
+            "                             BAN_CIDR cidr=… (range) line per record\n",
             "                             with expires=<unix|never>, then SERVER_BANS\n",
             "                             status=ok bans=N ip_bans=M file=PATH\n",
             "                             (file=missing when absent), exit 0.\n",
@@ -1473,12 +1582,14 @@ fn print_usage() {
             "                             prints SERVER_BAN_REMOVE status=ok\n",
             "                             removed=0|1 bans=N. Removing an absent ban is\n",
             "                             a no-op with exit 0 and never rewrites the file\n",
-            "  --ban-ip ADDR              Add one IP ban to --bans and exit; same\n",
-            "                             --reason/--for options. IPv4-mapped IPv6 is\n",
-            "                             normalized to IPv4. Prints SERVER_BAN_IP\n",
-            "                             status=ok ip=… expires=… ip_bans=N path=…\n",
-            "  --ban-remove-ip ADDR       Remove one IP ban and exit; prints\n",
-            "                             SERVER_BAN_IP_REMOVE status=ok removed=0|1\n",
+            "  --ban-ip ADDR|CIDR         Add one exact-host or range IP ban to\n",
+            "                             --bans and exit; same --reason/--for options.\n",
+            "                             IPv4-mapped IPv6 is normalized to IPv4.\n",
+            "                             Prints SERVER_BAN_IP status=ok ip=…\n",
+            "                             expires=… ip_bans=N path=…\n",
+            "  --ban-remove-ip ADDR|CIDR  Remove one exact IP/range key and exit;\n",
+            "                             prints SERVER_BAN_IP_REMOVE\n",
+            "                             status=ok removed=0|1 ip_bans=N\n",
             "  --account-password-env VAR Password variable (default\n",
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
             "                             An id is derived from the normalized name\n",
@@ -1507,6 +1618,17 @@ fn main() {
     // One parsed argument list for the modes that need explicit values; every
     // other accessor keeps its existing `std::env::args` read.
     let args: Vec<String> = std::env::args().collect();
+
+    // `--status` is a one-shot read of the heartbeat file. It is dispatched
+    // before every smoke, load, and bind path so one argument set never starts
+    // a listener, and it never connects to one either.
+    if args.iter().any(|argument| argument == "--status")
+        || args
+            .iter()
+            .any(|argument| argument.starts_with("--status="))
+    {
+        run_status(&args);
+    }
 
     // Ban listing, removal, and addition are operator modes too: each reads or
     // writes the ban file and exits before any smoke, load, or bind runs. None
@@ -1777,6 +1899,44 @@ fn main() {
         return;
     }
 
+    if has_flag("--bans-smoke") {
+        match run_bans_smoke() {
+            Ok(report) => println!(
+                "SERVED_BANS status=ok admin={} ip={} evict={} reject={} list={} unban={} deny={}",
+                u8::from(report.admin),
+                u8::from(report.ip),
+                u8::from(report.evict),
+                u8::from(report.reject),
+                u8::from(report.list),
+                u8::from(report.unban),
+                u8::from(report.deny)
+            ),
+            Err(error) => {
+                eprintln!("SERVED_BANS status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--live-pricing-smoke") {
+        match run_live_pack_pricing_smoke() {
+            Ok(report) => println!(
+                "LIVE_PACK_PRICING status=ok base={} pack={} forged={} derived={} checksum={}",
+                u8::from(report.base),
+                u8::from(report.pack),
+                u8::from(report.forged),
+                u8::from(report.derived),
+                report.checksum
+            ),
+            Err(error) => {
+                eprintln!("LIVE_PACK_PRICING status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Some(root) = arg_value("--placement-fixture") {
         let path = PathBuf::from(&root);
         match write_placement_fixture(&path) {
@@ -1807,6 +1967,13 @@ fn main() {
         run_journal_check(&args);
     }
 
+    // `--verify-all` is a read-only operator mode: it dispatches before
+    // `--listen` so one argument set never serves (and never autosaves) while
+    // the operator meant to inspect the chain.
+    if has_flag("--verify-all") {
+        run_verify_all(&args);
+    }
+
     if let Some(port) = arg_value("--listen") {
         run_listen_mode(&port, &args);
         return;
@@ -1824,6 +1991,39 @@ fn main() {
             );
             std::process::exit(2);
         }
+    }
+
+    // `--stats` reads one save and prints a summary. It never binds, rotates a
+    // backup, or writes; a missing or corrupt save exits non-zero.
+    if has_flag("--stats") {
+        let Some(path) = arg_value("--save") else {
+            eprintln!(
+                "SERVER_STATS status=error code=save.path_missing error=--stats requires --save PATH"
+            );
+            std::process::exit(2);
+        };
+        let path = PathBuf::from(path);
+        match townsmith_server::save::stats_save(&path) {
+            Ok(report) => {
+                if has_flag("--json") {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&report.json()).expect("stats json is serializable")
+                    );
+                } else {
+                    println!("{}", report.marker());
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "SERVER_STATS status=error path={} code={} error={error}",
+                    path.display(),
+                    error.code()
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
     }
 
     if let Some(path) = arg_value("--verify-save") {
@@ -1934,6 +2134,25 @@ fn run_listen_mode(port: &str, args: &[String]) {
     let save_path = arg_value("--save")
         .map(PathBuf::from)
         .or_else(|| load_path.clone());
+    // The optional heartbeat lives beside the save by default, or at
+    // `--status-file PATH`. It is observation only and never part of a save.
+    let status_override = match key_value_arg(args, "--status-file") {
+        Ok(value) => value,
+        Err(message) => {
+            eprintln!("SERVER_LISTEN status=error code={STATUS_ARGUMENT_INVALID} error={message}");
+            std::process::exit(2);
+        }
+    };
+    let status_path = status::resolve_path(
+        status_override.as_deref().map(Path::new),
+        save_path.as_deref(),
+    );
+    let (status_version, status_commit, _) = build_identity();
+    let heartbeat = Some(status::HeartbeatConfig {
+        path: status_path.clone(),
+        version: status_version,
+        commit: status_commit,
+    });
     let seed = parse_u64_arg("--seed", LOOPBACK_SEED);
     let role_name = arg_value("--role").unwrap_or_else(|| "mayor".to_string());
     let Some(role) = ClientRole::parse(&role_name) else {
@@ -2137,6 +2356,12 @@ fn run_listen_mode(port: &str, args: &[String]) {
 
     let mut world = world;
     world.set_role(role);
+    // D-045/D-034: the live runtime registry is process configuration. Install
+    // it after any load so placement prices and content lookups use the same
+    // pack the save identity was checked against.
+    if let Some(live) = &live_pack {
+        world.set_runtime_content(Some(Arc::clone(&live.runtime)));
+    }
     // D-041: an operator-supplied account store turns on the authenticated
     // join. Tokens are minted against the wall clock and refreshed per command
     // by the listener; without `--accounts` the dev handshake stays open.
@@ -2286,7 +2511,8 @@ fn run_listen_mode(port: &str, args: &[String]) {
         tls,
         journal_boundary_entries,
     };
-    match run_listen(listener, world, config, max_sessions) {
+    println!("SERVER_STATUS_FILE path={}", status_path.display());
+    match run_listen_with_heartbeat(listener, world, config, max_sessions, heartbeat) {
         Ok(report) => println!(
             "SERVER_LISTEN status=ok sessions={} commands={} saves={} tick={} checksum={}",
             report.sessions, report.commands, report.saves, report.tick, report.checksum
@@ -2431,6 +2657,50 @@ fn print_load(path: &Path, loaded: &LoadedWorld) {
     );
 }
 
+/// Print a `--status` usage error and exit 2.
+fn status_usage_error(message: &str) -> ! {
+    eprintln!("SERVER_STATUS status=error code={STATUS_ARGUMENT_INVALID} error={message}");
+    std::process::exit(2)
+}
+
+/// `--status [--json] [--status-file PATH] [--save PATH]`: read one
+/// operational snapshot and exit.
+///
+/// Exit 0 is a complete fresh snapshot, 1 is partial (missing, stale, corrupt,
+/// or unknown fields), and 2 is a usage error. This mode only reads a file: it
+/// never binds, connects, locks, loads a world, or writes anything.
+fn run_status(args: &[String]) -> ! {
+    if let Some(argument) = args
+        .iter()
+        .find(|argument| argument.starts_with("--status="))
+    {
+        status_usage_error(&format!("--status is a presence flag, got `{argument}`"));
+    }
+    let explicit = match key_value_arg(args, "--status-file") {
+        Ok(value) => value,
+        Err(message) => status_usage_error(&message),
+    };
+    let save = args
+        .iter()
+        .position(|argument| argument == "--save")
+        .and_then(|index| args.get(index + 1))
+        .map(PathBuf::from);
+    let path = status::resolve_path(explicit.as_deref().map(Path::new), save.as_deref());
+
+    let (version, commit, _) = build_identity();
+    let identity = BuildIdentity { version, commit };
+    let snapshot = status::read_snapshot(&path, &identity, status::clock_secs());
+    if has_flag("--json") {
+        println!("{}", snapshot.json());
+    } else {
+        println!("{}", snapshot.marker());
+    }
+    std::process::exit(match snapshot.status {
+        status::Status::Ok => 0,
+        status::Status::Partial => 1,
+    });
+}
+
 fn run_harness() {
     let cohort_count = parse_arg("--cohorts", 10_000).max(1);
     let district_count = parse_arg("--districts", 128).max(1);
@@ -2493,6 +2763,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stats_report_matches_the_migration_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../benchmarks/saves/migration_v1_min.json");
+        let report = townsmith_server::save::stats_save(&path).expect("fixture stats");
+        assert_eq!(report.population, 3277);
+        assert_eq!(report.buildings, 131);
+        assert_eq!(report.placements, 1);
+        assert_eq!(report.roads, 0);
+        assert_eq!(report.districts, 0);
+        let marker = report.marker();
+        assert!(marker.starts_with("SERVER_STATS status=ok version="));
+        assert!(marker.contains(" population=3277 "));
+        assert!(marker.contains(" districts=0 "));
+        let json = report.json();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["population"], 3277);
+        assert_eq!(json["bytes"], report.bytes);
+        assert_eq!(json["checksum"], report.checksum);
+    }
+
+    #[test]
+    fn stats_rejects_a_corrupt_save() {
+        let dir = std::env::temp_dir().join(format!("townsmith_stats_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let error = townsmith_server::save::stats_save(&path).unwrap_err();
+        assert!(error.code().starts_with("save."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use townsmith_server::world::DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS;
 
     fn args(values: &[&str]) -> Vec<String> {
@@ -2510,6 +2812,75 @@ mod tests {
             save_rotate_requested(&args(&["--save-rotate", "10"])),
             Some(10)
         );
+    }
+
+    #[test]
+    fn verify_all_options_accepts_one_save_and_optional_json() {
+        assert_eq!(
+            verify_all_options(&args(&[
+                "townsmith-server",
+                "--verify-all",
+                "--save",
+                "/srv/world.json",
+            ]))
+            .expect("plain"),
+            VerifyAllOptions {
+                save: PathBuf::from("/srv/world.json"),
+                json: false,
+            }
+        );
+        assert_eq!(
+            verify_all_options(&args(&[
+                "townsmith-server",
+                "--json",
+                "--save",
+                "world.json",
+                "--verify-all",
+            ]))
+            .expect("json"),
+            VerifyAllOptions {
+                save: PathBuf::from("world.json"),
+                json: true,
+            }
+        );
+    }
+
+    #[test]
+    fn verify_all_options_rejects_usage_errors() {
+        assert!(
+            verify_all_options(&args(&["townsmith-server", "--verify-all"]))
+                .expect_err("missing save")
+                .contains("--save PATH is required")
+        );
+        assert!(
+            verify_all_options(&args(&["townsmith-server", "--verify-all", "--save"]))
+                .expect_err("dangling save")
+                .contains("requires a path")
+        );
+        assert!(verify_all_options(&args(&[
+            "townsmith-server",
+            "--verify-all",
+            "--save=world.json",
+        ]))
+        .expect_err("equals form")
+        .contains("does not accept `=`"));
+        assert!(verify_all_options(&args(&[
+            "townsmith-server",
+            "--verify-all",
+            "--save",
+            "world.json",
+            "--bogus",
+        ]))
+        .expect_err("unknown flag")
+        .contains("unexpected argument"));
+        assert!(verify_all_options(&args(&[
+            "townsmith-server",
+            "--verify-all",
+            "--save",
+            "--json",
+        ]))
+        .expect_err("flag as value")
+        .contains("requires a path"));
     }
 
     #[test]

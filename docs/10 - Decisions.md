@@ -66,6 +66,7 @@ tags:
 | D-046 | Sandboxed script host ABI v0 is a small, deterministic, capability-free call set | Proposed | 2026-12-10 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-047 | `read_definition` exposes a closed, versioned content-kind allowlist | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
+| D-049 | Live-pack placement pricing maps numeric voxel materials to registry materials in id order | Accepted | 2026-12-12 | [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 
 ---
 
@@ -2777,6 +2778,53 @@ D-046 specifies `emit_event(topic, payload)` as a deterministic call but leaves 
 ### Review trigger
 
 Revisit when a real script needs more than 256 events per tick, when the 4096 global budget cannot cover the active instance count, or when a runtime implements `emit_event`. The code contract is `EventQueue` plus the cap, overflow, counter, warning, and drain-order tests in `crates/core_city/src/mod_abi.rs`.
+
+---
+
+## D-049 — Live-pack placement pricing maps numeric voxel materials to registry materials in id order
+
+**Status:** Accepted · **Date:** 2026-12-12 · **Affects:** [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]]
+
+### Context
+
+D-045 makes one live content pack authoritative for a server world, and `materials.json` already carries `cost_per_litre`. The blueprint volume stores only numeric `MaterialId` values, and the palette-to-content-id table promised by [[03 - Voxel and Scale]] is not part of the v1 `.tsbp` format. Placement must therefore choose a deterministic mapping before it can consume pack prices, or keep charging the package's authored `stats.material_cost`.
+
+### Decision
+
+- Base-only worlds charge the authored `stats.material_cost` exactly; no registry lookup runs and their saves stay byte-identical.
+- A live server maps numeric material id `0` to air and `1..=N` to `RuntimeContent::material_palette()` order, which is the runtime materials sorted by namespaced content id. The pack identity checksum pins the definition set, so a save cannot silently reinterpret the palette under a changed pack.
+- `core_city::pricing` validates finite, non-negative prices and returns `content.material_price_invalid` for bad data. `core_blueprint::estimate_material_cost` counts solid voxels per numeric material and returns `authored`, `derived`, and per-material lines without I/O.
+- The authoritative server recomputes the table from its own registry on every placement. If any counted material has no usable live price, the placement is rejected; the client-authored cost is never a fallback while a pack is live.
+- A derived total flows through `first_construction_payment` and `ConstructionStore::add_priced_site` unchanged.
+
+### Consequences
+
+**Positive**
+
+- Pack `cost_per_litre` values now affect real placement and construction charges.
+- A forged low authored cost cannot lower the charge on a live server.
+- Base-only behaviour, checksums, and package hashes are unchanged.
+
+**Negative**
+
+- The mapping is positional. A blueprint authored against a different palette must use the live registry's id order; an explicit `.tsbp` palette table is still future work.
+- Reordering or removing pack materials changes the mapping, so D-034/D-045 fail-closed identity checks are essential.
+- A base-palette blueprint placed on a live server may be rejected if its numeric ids exceed the pack palette.
+
+**Neutral**
+
+- Simulation, footprints, and production still use base or authored values.
+- The bridge's live slot does not yet price placements.
+
+### Alternatives considered
+
+- **Keep charging `stats.material_cost` on live servers.** Rejected: it ignores the pack's prices and trusts package metadata.
+- **Use the building bill of materials instead of voxel counts.** Rejected for this slice: the requested estimate is volume-derived, and a blueprint may not have a matching building record.
+- **Add an explicit palette table to `.tsbp` v1.** Rejected: it changes the hashed package format for a base-only-compatible feature; the id-order convention is deterministic and reversible later.
+
+### Review trigger
+
+Revisit when `.tsbp` gains an explicit palette map, when the bridge consumes live prices, or when a pack needs a stable palette that is not its sorted id order.
 
 ---
 

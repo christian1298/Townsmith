@@ -27,6 +27,7 @@ extends Node3D
 ## card is `godot/objective_card.gd`.
 
 const EditorCamera = preload("res://editor_camera.gd")
+const EditorInputBindings = preload("res://input_bindings.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
 const EditorHelpScene = preload("res://editor_help.tscn")
 const EditorOnboardingScene = preload("res://editor_onboarding.tscn")
@@ -36,8 +37,10 @@ const EditorGrid = preload("res://editor_grid.gd")
 const EditorColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
+const Profile = preload("res://profile.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const EditorVoxelMaterials = preload("res://voxel_materials.gd")
+const ResourcePacks = preload("res://resource_packs.gd")
 ## Procedural world-space detail plus a per-material texture array for the
 ## voxel volume (docs/94 §31, docs/03 §6). One shader is shared by every chunk;
 ## each chunk gets its own material so a future hover/selection tint stays
@@ -224,6 +227,13 @@ const EDITOR_HELP_KEYS := [
 	"? / F12",
 ]
 
+## Effective key for a rebindable non-movement action. Hotkey handling and the
+## headless contract both go through this lookup, so a Settings rebind changes
+## the editor without a second binding table.
+static func bound_key(action: String) -> int:
+	return EditorInputBindings.key_for_action(action)
+
+
 var _core
 var _i18n
 var _ui_root: Control
@@ -241,6 +251,11 @@ var _chunk_quads: Dictionary = {}
 ## applied color mode; `_layer_by_rgba` caches the vertex-colour → layer map
 ## used when a freshly built chunk mesh gets its UV2 selector.
 var _voxel_atlas: Texture2DArray
+## Opt-in resource-pack stack. `tile_overrides()` feeds the atlas builder;
+## `refresh_resource_packs()` re-reads the same roots after a pack change.
+var _resource_packs = null
+var _resource_pack_roots: Array = []
+var _resource_pack_status: Dictionary = {}
 var _layer_by_rgba: Dictionary = {}
 var _mesh_quads_total := 0
 var _dirty_chunks: Dictionary = {}
@@ -410,16 +425,23 @@ var _help_restore_capture := false
 var _onboarding
 var _onboarding_restore_capture := false
 ## First-run objective card. Shown after the controls card on a normal start
-## when `user://onboarding.cfg` has no `objective_card_dismissed = true`; null
-## until `_build_ui`.
+## when the profile's `onboarding.cfg` has no `objective_card_dismissed = true`;
+## null until `_build_ui`.
 var _objectives
 var _objectives_restore_capture := false
-## Successful library inserts this session. The editor has no world placement,
-## construction, or resident counters, so the card's first row uses the only
-## observable proxy it owns: a blueprint inserted into the local library. The
-## other two rows stay unchecked until a host with those counters supplies
-## them; the card never invents progress.
+## Successful library inserts this session, plus the first real edit/load. The
+## editor owns no world construction or resident counters, so it maps the
+## card's rows to the progress it can actually observe:
+##   placed = the first edit, a blueprint load, or a library insert
+##   built  = the first voxel/door edit was committed
+##   moved_in = no editor signal; it stays pending rather than inventing a city
+##              population the blueprint editor does not own.
 var _library_inserts := 0
+var _first_edit := false
+var _first_load := false
+## Confirmation shown only when a Reset objectives request would clear a
+## completed step. A fresh card resets without a modal.
+var _reset_dialog: ConfirmationDialog
 ## Coarse authoring counters for manual playtests (`--editor-playtest`).
 var _metrics
 
@@ -453,6 +475,8 @@ func _ready() -> void:
 	if _is_locale_smoke():
 		_run_locale_smoke()
 		return
+
+	_load_resource_packs_from_args()
 
 	_core = TownsmithCore.new()
 	print("Townsmith core version: ", _core.version())
@@ -1038,6 +1062,29 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.keycode == KEY_N:
 				_open_new_confirm()
 				return
+		# Rebindable action keys. Defaults match the shipped shortcuts:
+		# Enter commits a shape or places, Delete removes under the crosshair,
+		# and Shift+G toggles snapping (plain G still toggles the visual grid).
+		# A rebound snap key toggles snapping without Shift.
+		var build_key := bound_key("build")
+		if (key == build_key or (build_key == KEY_ENTER and key == KEY_KP_ENTER)) \
+				and not _library_popup_open \
+				and not event.ctrl_pressed and not event.alt_pressed:
+			if _is_shape_mode():
+				_shape_point_under_crosshair()
+			else:
+				_place_under_crosshair()
+			return
+		if key == bound_key("delete") and not _library_popup_open \
+				and not event.ctrl_pressed and not event.alt_pressed:
+			_remove_under_crosshair()
+			return
+		var snap_key := bound_key("snap")
+		if key == snap_key and not _library_popup_open \
+				and not event.ctrl_pressed and not event.alt_pressed \
+				and (snap_key != KEY_G or event.shift_pressed):
+			_toggle_snap()
+			return
 		if key == KEY_V and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_selection_mode()
 			return
@@ -1068,12 +1115,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_line_mode()
 			else:
 				_toggle_locale()
-			return
-		# Enter sets the first point / completes a pending shape without the
-		# mouse, mirroring the right click. Esc cancels.
-		if (key == KEY_ENTER or key == KEY_KP_ENTER) and _is_shape_mode() \
-				and not event.ctrl_pressed and not event.alt_pressed:
-			_shape_point_under_crosshair()
 			return
 		# Mirror planes are free keys: M toggles X, Shift+M toggles Z.
 		if key == KEY_M and not event.ctrl_pressed and not event.alt_pressed:
@@ -2415,23 +2456,89 @@ func _on_objectives_dismissed() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
-## The editor tracks no world placement, construction, or resident counters.
-## Row 1 uses the only observable proxy it owns (a successful library insert);
-## rows 2 and 3 stay unchecked so the card never claims progress the editor
-## cannot see. A host with those counters can replace this provider.
+## The editor tracks no world construction or resident counters, so it reports
+## only signals it actually owns. The first committed edit, a blueprint load,
+## or a library insert marks the blueprint as placed; the first committed
+## voxel/door batch marks it as built. The move-in row stays pending in the
+## editor: population
+## is a world/HUD value, and guessing it would make the checklist lie. The card
+## persists every `true` it receives, and a host with city counters can replace
+## this provider.
 func _objective_state() -> Dictionary:
 	return {
-		"placed": _library_inserts > 0,
-		"built": false,
+		"placed": _first_edit or _first_load or _library_inserts > 0,
+		"built": _first_edit,
 		"moved_in": false,
 	}
 
 
-## First-run objective card contract: a fresh config shows three rows with
-## Dismiss focused, supplied state toggles the rows, EN/DE both render, a
-## dismissal persists across a fresh instance and a second first-run attempt,
-## an explicit Show objectives reopens it, Esc/Enter/gamepad dismiss, and the
-## card never pauses the tree or mutates the volume/history.
+## Reset needs confirmation only when at least one objective row is already
+## completed; a fresh card re-arms silently.
+func _reset_needs_confirmation() -> bool:
+	return _objectives != null and _objectives.has_completed()
+
+
+## Footer **Reset objectives** from the controls/settings overlay. The reset is
+## immediate when nothing was completed; otherwise the player sees a
+## Cancel-first confirmation.
+func _request_reset_objectives() -> void:
+	if _objectives == null:
+		return
+	if _reset_needs_confirmation():
+		_show_reset_dialog()
+		return
+	_reset_objectives()
+
+
+func _show_reset_dialog() -> void:
+	if _reset_dialog == null:
+		return
+	_reset_dialog.title = _i18n.t(
+		"base.editor.objectives.reset.title", "Reset objectives?")
+	_reset_dialog.dialog_text = _i18n.t(
+		"base.editor.objectives.reset.body",
+		"Completed steps will be cleared and the first-steps card will show again.")
+	_reset_dialog.ok_button_text = _i18n.t(
+		"base.editor.objectives.reset.confirm", "Reset")
+	_reset_dialog.cancel_button_text = _i18n.t(
+		"base.editor.objectives.reset.cancel", "Cancel")
+	_reset_dialog.popup_centered(Vector2i(460, 170))
+
+
+## Clear the card's stored state and re-arm it. The editor's own progress
+## proxies are reset too, so the provider does not immediately re-complete a
+## row whose city-side event happened earlier in this session.
+func _reset_objectives() -> void:
+	if _objectives == null:
+		return
+	_first_edit = false
+	_first_load = false
+	_library_inserts = 0
+	if _reset_dialog != null:
+		_reset_dialog.hide()
+	_objectives.reset()
+	_show_objectives()
+
+
+func _on_help_show_objectives() -> void:
+	if _help != null and _help.is_open():
+		_help.close()
+	_show_objectives()
+
+
+func _on_help_reset_objectives() -> void:
+	if _help != null and _help.is_open():
+		_help.close()
+	_request_reset_objectives()
+
+
+## First-run objective card contract: a fresh profile shows three rows with
+## Dismiss focused; supplied progress persists per profile and the completed
+## row keeps its state after dismissal and reload; the minimised/expanded
+## choice survives; an explicit Show objectives reopens it; Esc/Enter/gamepad
+## dismiss; Reset objectives clears completion and re-arms the card; a fresh
+## profile/New City starts first-run again; Reduced motion makes the fade
+## instant; and the card never pauses the tree or mutates the volume/history.
 func _run_objective_card_smoke() -> void:
 	await get_tree().process_frame
 	var checks := 0
@@ -2439,8 +2546,9 @@ func _run_objective_card_smoke() -> void:
 	var stats_before: Dictionary = _core.editor_volume_stats()
 	var history_before := _history.size()
 	var redo_before := _redo.size()
-	var config_path := ProjectSettings.globalize_path("user://onboarding.cfg")
-	DirAccess.remove_absolute(config_path)
+	var config_path := ProjectSettings.globalize_path(EditorMenuSettings.active_onboarding_path())
+	Profile.clear_onboarding()
+	EditorMenuSettings.apply_reduced_motion(false)
 
 	checks += 1
 	if _objectives == null:
@@ -2448,6 +2556,9 @@ func _run_objective_card_smoke() -> void:
 	checks += 1
 	if status == "ok" and _objectives.is_dismissed():
 		status = "not_fresh"
+	checks += 1
+	if status == "ok" and _reset_needs_confirmation():
+		status = "reset_fresh_modal"
 
 	if status == "ok":
 		var shown := _maybe_show_objectives()
@@ -2468,6 +2579,9 @@ func _run_objective_card_smoke() -> void:
 		if status == "ok" and _objectives.dismiss_focus_mode() != Control.FOCUS_ALL:
 			status = "focus_mode"
 		checks += 1
+		if status == "ok" and _objectives.minimize_focus_mode() != Control.FOCUS_ALL:
+			status = "minimize_focus_mode"
+		checks += 1
 		if status == "ok":
 			for row in range(_objectives.row_count()):
 				var text: String = _objectives.row_text(row)
@@ -2478,7 +2592,7 @@ func _run_objective_card_smoke() -> void:
 	var snapshot: Dictionary = _objectives.accessibility_snapshot() if _objectives != null else {}
 	checks += 1
 	if status == "ok":
-		for key in ["title", "intro", "progress", "list", "dismiss"]:
+		for key in ["title", "intro", "progress", "list", "minimize", "dismiss"]:
 			var entry: Dictionary = snapshot.get(key, {})
 			if str(entry.get("name", "")).strip_edges().is_empty():
 				status = "a11y_name_" + str(key)
@@ -2509,7 +2623,7 @@ func _run_objective_card_smoke() -> void:
 				status = "a11y_row_bound_%d" % index
 				break
 
-	# Supplied state toggles rows without a callback inventing progress.
+	# Supplied progress marks rows complete and persists the result.
 	checks += 1
 	if status == "ok":
 		_objectives.set_state({"placed": true, "built": true, "moved_in": false})
@@ -2521,11 +2635,14 @@ func _run_objective_card_smoke() -> void:
 			status = "state_pending"
 		elif not _objectives.progress_text().contains("2"):
 			status = "state_progress"
+		elif _objectives.get_completed() != ["placed", "built"]:
+			status = "state_persist"
 	checks += 1
 	if status == "ok":
-		_objectives.set_state({"placed": false, "built": false, "moved_in": false})
-		if _objectives.row_checked(0) or _objectives.row_checked(1) or _objectives.row_checked(2):
-			status = "state_reset"
+		var done_snapshot: Dictionary = _objectives.accessibility_snapshot()
+		var first_row: Dictionary = (done_snapshot.get("rows", []) as Array)[0]
+		if not str(first_row.get("name", "")).contains("Done"):
+			status = "a11y_complete"
 
 	# EN/DE both render real text.
 	var en_title: String = _objectives.title_text() if _objectives != null else ""
@@ -2565,7 +2682,8 @@ func _run_objective_card_smoke() -> void:
 	if status == "ok" and _maybe_show_objectives():
 		status = "first_run_again"
 
-	# Reload: a fresh instance reads the same file and stays closed.
+	# Reload: a fresh instance reads the same file, stays closed, and keeps the
+	# completed rows.
 	checks += 1
 	if status == "ok":
 		var reloaded = ObjectiveCardScene.instantiate()
@@ -2573,6 +2691,8 @@ func _run_objective_card_smoke() -> void:
 		await get_tree().process_frame
 		if not reloaded.is_dismissed():
 			status = "reload"
+		elif not reloaded.row_checked(0) or not reloaded.row_checked(1):
+			status = "reload_complete"
 		reloaded.queue_free()
 		await get_tree().process_frame
 
@@ -2584,6 +2704,35 @@ func _run_objective_card_smoke() -> void:
 	checks += 1
 	if status == "ok" and not _objectives.dismiss_focused():
 		status = "reopen_focus"
+
+	# Keyboard/gamepad reach the Minimise button and its choice persists.
+	checks += 1
+	if status == "ok":
+		_objectives.handle_action("ui_right")
+		if not _objectives.minimize_focused():
+			status = "minimize_focus"
+	checks += 1
+	if status == "ok":
+		_objectives.handle_action("ui_accept")
+		if not _objectives.is_minimized():
+			status = "minimize_toggle"
+		elif not _objectives.is_open():
+			status = "minimize_closed"
+	checks += 1
+	if status == "ok":
+		var minimized = ObjectiveCardScene.instantiate()
+		add_child(minimized)
+		await get_tree().process_frame
+		if not minimized.is_minimized():
+			status = "minimize_persist"
+		minimized.queue_free()
+		await get_tree().process_frame
+	checks += 1
+	if status == "ok":
+		_objectives.handle_action("ui_accept")
+		if _objectives.is_minimized():
+			status = "expand"
+
 	checks += 1
 	if status == "ok":
 		_objectives.handle_action("ui_cancel")
@@ -2595,6 +2744,67 @@ func _run_objective_card_smoke() -> void:
 		_objectives.handle_key(KEY_ENTER)
 		if _objectives.is_open():
 			status = "keyboard"
+
+	# Reduced motion applies the panel fade in one frame, with no live tween.
+	checks += 1
+	if status == "ok":
+		EditorMenuSettings.apply_reduced_motion(true)
+		_show_objectives()
+		if _objectives.motion_active():
+			status = "reduced_motion_open"
+		_objectives.dismiss()
+		if _objectives.motion_active():
+			status = "reduced_motion_close"
+		EditorMenuSettings.apply_reduced_motion(false)
+
+	# The controls/settings overlay exposes the user-facing action pair.
+	checks += 1
+	if status == "ok":
+		if _help == null or _help.action_count() != 2 \
+				or _help.reset_objectives_text().strip_edges().is_empty():
+			status = "reset_action"
+
+	# Reset asks for confirmation only when a step was completed, then clears
+	# the file and re-arms the card.
+	checks += 1
+	if status == "ok":
+		_show_objectives()
+		if not _objectives.has_completed():
+			status = "reset_pre"
+		elif not _reset_needs_confirmation():
+			status = "reset_confirm"
+	checks += 1
+	if status == "ok":
+		_reset_objectives()
+		if _objectives.is_dismissed() or _objectives.has_completed():
+			status = "reset"
+		elif not _objectives.is_open():
+			status = "reset_show"
+	checks += 1
+	if status == "ok" and _reset_needs_confirmation():
+		status = "reset_confirm_after"
+
+	# A fresh profile / New City starts from a missing file and shows first-run
+	# again with no completion.
+	checks += 1
+	if status == "ok":
+		# New City drops the profile file; seed a dismissal first so the
+		# helper has real state to clear, then verify a fresh card starts clean.
+		_objectives.dismiss()
+		if not FileAccess.file_exists(config_path):
+			status = "first_seed"
+		elif not Profile.clear_onboarding():
+			status = "first_clear"
+		var fresh = ObjectiveCardScene.instantiate()
+		add_child(fresh)
+		await get_tree().process_frame
+		if fresh.is_dismissed() or fresh.has_completed() or fresh.is_minimized():
+			status = "first"
+		fresh.queue_free()
+		await get_tree().process_frame
+	checks += 1
+	if status == "ok" and not _maybe_show_objectives():
+		status = "first_show"
 
 	# No mutation, no pause.
 	var stats_after: Dictionary = _core.editor_volume_stats()
@@ -2611,7 +2821,7 @@ func _run_objective_card_smoke() -> void:
 		status = "paused_after"
 
 	if status == "ok":
-		print("OBJECTIVE_CARD status=ok checks=%d rows=3 dismiss=1 reopen=1" % checks)
+		print("OBJECTIVE_CARD status=ok checks=%d rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Editor objective card smoke failed")
@@ -3129,6 +3339,10 @@ func _push_batch(batch: Array, doors: Array = [], props: Array = []) -> void:
 			elif str(before.get("state", "")) != str(after.get("state", "")):
 				_metrics.record("door_%s" % str(after.get("state", "toggle")))
 	_history.append({"voxels": batch, "doors": doors, "props": props})
+	if not _first_edit:
+		_first_edit = true
+		if _objectives != null:
+			_objectives.refresh()
 	_redo.clear()
 	if _history.size() > MAX_HISTORY:
 		_history.pop_front()
@@ -3814,6 +4028,8 @@ func _build_ui() -> void:
 	_help = EditorHelpScene.instantiate()
 	add_child(_help)
 	_help.configure(_i18n)
+	_help.show_objectives_requested.connect(_on_help_show_objectives)
+	_help.reset_objectives_requested.connect(_on_help_reset_objectives)
 	_onboarding = EditorOnboardingScene.instantiate()
 	add_child(_onboarding)
 	_onboarding.configure(_i18n)
@@ -3830,6 +4046,12 @@ func _build_ui() -> void:
 	_objectives.configure(_i18n)
 	_objectives.set_provider(_objective_state)
 	_objectives.dismissed.connect(_on_objectives_dismissed)
+
+	_reset_dialog = ConfirmationDialog.new()
+	_reset_dialog.name = "ResetObjectivesDialog"
+	_reset_dialog.dialog_hide_on_ok = true
+	_reset_dialog.confirmed.connect(_reset_objectives)
+	add_child(_reset_dialog)
 
 	var crosshair := Control.new()
 	crosshair.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -4706,8 +4928,128 @@ func _vertex_color_material() -> ShaderMaterial:
 func _voxel_atlas_texture() -> Texture2DArray:
 	if _voxel_atlas == null:
 		var mode := str(EditorMenuSettings.ensure_color_mode_loaded())
-		_voxel_atlas = EditorVoxelMaterials.build_texture_array(mode)
+		var overrides: Dictionary = {}
+		if _resource_packs != null:
+			overrides = _resource_packs.tile_overrides()
+		_voxel_atlas = EditorVoxelMaterials.build_texture_array(mode, overrides)
 	return _voxel_atlas
+
+
+## Opt-in resource-pack stack for `--resource-packs <dir>` (docs/17 §10.1).
+## The directory may be a `res://` path or a filesystem path inside the Godot
+## project; the pack layer only accepts `res://` roots, so it is translated
+## here. A directory with its own `resource_pack.json` is one pack root;
+## otherwise every immediate child with a manifest is a root. Nothing is
+## written.
+func _load_resource_packs_from_args() -> void:
+	var raw := _user_arg_value("--resource-packs")
+	if raw.strip_edges().is_empty():
+		return
+	var root := _resource_dir_to_res(raw)
+	if root.is_empty():
+		push_warning("Editor: ignoring unsafe --resource-packs path %s" % raw)
+		return
+	var roots := _discover_resource_pack_roots(root)
+	if roots.is_empty():
+		push_warning("Editor: no resource pack manifests under %s" % root)
+		return
+	_resource_pack_roots = roots
+	refresh_resource_packs()
+
+
+## Re-read the configured pack stack and re-apply its tiles. Call after a pack
+## change: the next chunk material and every existing chunk material sample the
+## rebuilt array. With no configured roots the procedural atlas is restored.
+func refresh_resource_packs() -> Dictionary:
+	_voxel_atlas = null
+	if _resource_pack_roots.is_empty():
+		_resource_packs = null
+		_resource_pack_status = {
+			"ok": true,
+			"packs": 0,
+			"keys": 0,
+			"effective": 0,
+			"missing": 0,
+			"tiles": 0,
+			"tiles_rejected": 0,
+			"tile_error": "",
+		}
+		_apply_atlas_to_chunks()
+		return _resource_pack_status
+	var packs := ResourcePacks.new()
+	var status: Dictionary = packs.load_stack(_resource_pack_roots)
+	_resource_pack_status = status
+	if not bool(status.get("ok", false)):
+		_resource_packs = null
+		_voxel_atlas = null
+		_apply_atlas_to_chunks()
+		return status
+	_resource_packs = packs
+	_voxel_atlas = null
+	_apply_atlas_to_chunks()
+	return status
+
+
+func _apply_atlas_to_chunks() -> void:
+	if _chunk_meshes.is_empty():
+		return
+	var atlas := _voxel_atlas_texture()
+	for node in _chunk_meshes.values():
+		if node != null and node.material_override is ShaderMaterial:
+			(node.material_override as ShaderMaterial).set_shader_parameter("atlas", atlas)
+
+
+## Translate an operator-supplied pack directory into a safe `res://` path.
+## Paths outside the project are rejected instead of escaping the resource
+## filesystem; `resource_packs.gd` then applies its own component rules.
+func _resource_dir_to_res(raw_dir: String) -> String:
+	var value := raw_dir.strip_edges().replace("\\", "/")
+	if value.is_empty():
+		return ""
+	if value.begins_with("res://"):
+		var relative := value.substr(6).trim_suffix("/")
+		if relative.is_empty() or relative.begins_with("/"):
+			return ""
+		return "res://" + relative
+	var project := ProjectSettings.globalize_path("res://").replace("\\", "/")
+	if not project.ends_with("/"):
+		project += "/"
+	var absolute := value
+	if not absolute.begins_with("/"):
+		absolute = project + value
+	absolute = absolute.simplify_path()
+	var normalized_project := project.simplify_path()
+	if not normalized_project.ends_with("/"):
+		normalized_project += "/"
+	if not absolute.begins_with(normalized_project):
+		return ""
+	return "res://" + absolute.substr(normalized_project.length())
+
+
+## Immediate pack roots under `dir`, sorted by directory name. A manifest in
+## `dir` itself makes it a single pack root.
+func _discover_resource_pack_roots(dir: String) -> Array:
+	var roots: Array = []
+	if FileAccess.file_exists(dir.path_join(ResourcePacks.MANIFEST_FILE)):
+		roots.append(dir)
+		return roots
+	var handle := DirAccess.open(dir)
+	if handle == null:
+		return roots
+	var names: Array = []
+	handle.list_dir_begin()
+	var name := handle.get_next()
+	while name != "":
+		if not name.begins_with(".") and handle.current_is_dir():
+			var candidate := dir.path_join(name)
+			if FileAccess.file_exists(candidate.path_join(ResourcePacks.MANIFEST_FILE)):
+				names.append(name)
+		name = handle.get_next()
+	handle.list_dir_end()
+	names.sort()
+	for child in names:
+		roots.append(dir.path_join(String(child)))
+	return roots
 
 
 ## Add the `UV2.x` layer selector to every surface of a freshly built chunk.
@@ -5855,6 +6197,10 @@ func _load_blueprint(path: String) -> bool:
 	])
 	if _metrics != null:
 		_metrics.record("load")
+	if not _first_load:
+		_first_load = true
+		if _objectives != null:
+			_objectives.refresh()
 	return true
 
 func _short_hash(hash: String) -> String:

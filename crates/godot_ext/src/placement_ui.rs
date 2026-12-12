@@ -6,14 +6,35 @@
 //! rewrites, downloads, or mutates a library or world.
 
 use core_blueprint::{
-    inspect_archive, inspect_dependencies as inspect, BlueprintLibrary, BlueprintLibraryError,
-    Dependencies, DependencyKind, LibrarySummary,
+    inspect_archive, inspect_dependencies as inspect, preview_activation, ActivationDefinition,
+    ActivationPackage, ActiveRegistry, BlueprintLibrary, BlueprintLibraryError, Dependencies,
+    DependencyKind, LibraryIndex, LibraryPackage, LibrarySummary,
 };
 use godot::prelude::*;
 
 use super::{
     blueprint_library_error_pair, blueprint_library_open, blueprint_library_summary_dictionary,
 };
+
+/// One preview blocker, flattened for the GDScript catalog dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacementPreviewBlocker {
+    /// Stable code, for example `deps.missing`.
+    pub code: &'static str,
+    /// Affected definition or package id.
+    pub id: String,
+    /// Short machine-facing detail.
+    pub detail: String,
+}
+
+/// One definition the package would add on activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacementPreviewAdd {
+    /// Stable kind label, for example `blueprint`.
+    pub kind: String,
+    /// Definition id.
+    pub id: String,
+}
 
 /// One validated library entry, in Rust form so it can be tested without Godot.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +63,14 @@ pub(crate) struct PlacementLibraryEntry {
     /// package is always `false` here: the catalog reports its dependencies but
     /// cannot activate them.
     pub resolved: bool,
+    /// Every read-only activation blocker, in stable code/id order.
+    pub preview_blockers: Vec<PlacementPreviewBlocker>,
+    /// Definitions the package would contribute once activated, sorted by
+    /// `(kind, id)`.
+    pub preview_adds: Vec<PlacementPreviewAdd>,
+    /// `true` only when `preview_blockers` is empty and every dependency is
+    /// present. Activation itself is never performed.
+    pub preview_would_load: bool,
 }
 
 /// One declared dependency of a catalog entry.
@@ -136,6 +165,9 @@ pub(crate) fn collect_catalog(
             dependencies_resolved: true,
             missing_dependencies: Vec::new(),
             resolved: inspection.dependencies.is_empty(),
+            preview_blockers: Vec::new(),
+            preview_adds: Vec::new(),
+            preview_would_load: false,
         });
     }
 
@@ -144,21 +176,7 @@ pub(crate) fn collect_catalog(
     // namespace. This is display-only and never resolves or loads content.
     let available: Vec<String> = catalog.iter().map(|entry| entry.id.clone()).collect();
     for entry in &mut catalog {
-        let dependencies = Dependencies {
-            mods: entry
-                .dependencies
-                .iter()
-                .filter(|dependency| dependency.kind == "mod")
-                .map(|dependency| dependency.id.clone())
-                .collect(),
-            resource_packs: entry
-                .dependencies
-                .iter()
-                .filter(|dependency| dependency.kind == "resource_pack")
-                .map(|dependency| dependency.id.clone())
-                .collect(),
-            ..Dependencies::default()
-        };
+        let dependencies = entry_dependencies(entry);
         let report = inspect(&dependencies, &available, &available);
         for dependency in &mut entry.dependencies {
             let kind = if dependency.kind == "resource_pack" {
@@ -175,11 +193,77 @@ pub(crate) fn collect_catalog(
         entry.missing_dependencies = report.missing;
     }
 
+    // Read-only activation preview. The library index is this same catalog and
+    // the active registry is empty: the browser is standalone and never
+    // activates a package, so duplicate/content checks against a live world do
+    // not apply here. Missing dependencies and cross-package id claims do.
+    let library = LibraryIndex {
+        packages: catalog
+            .iter()
+            .map(|entry| {
+                LibraryPackage::new(
+                    entry.id.clone(),
+                    entry.hash.clone(),
+                    vec![entry_definition(entry)],
+                )
+            })
+            .collect(),
+    };
+    let active = ActiveRegistry::default();
+    for entry in &mut catalog {
+        let package = ActivationPackage::readable(
+            entry.id.clone(),
+            entry.hash.clone(),
+            entry_dependencies(entry),
+            vec![entry_definition(entry)],
+        );
+        let preview = preview_activation(&package, &library, &active);
+        entry.preview_blockers = preview
+            .blockers
+            .into_iter()
+            .map(|blocker| PlacementPreviewBlocker {
+                code: blocker.code.as_str(),
+                id: blocker.id,
+                detail: blocker.detail,
+            })
+            .collect();
+        entry.preview_adds = preview
+            .adds
+            .into_iter()
+            .map(|(kind, id)| PlacementPreviewAdd { kind, id })
+            .collect();
+        entry.preview_would_load = preview.would_load;
+    }
+
     Ok(PlacementLibraryCatalog {
         summary,
         entries: catalog,
         skipped,
     })
+}
+
+/// Declared dependencies of one catalog entry, in declaration order.
+fn entry_dependencies(entry: &PlacementLibraryEntry) -> Dependencies {
+    Dependencies {
+        mods: entry
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.kind == "mod")
+            .map(|dependency| dependency.id.clone())
+            .collect(),
+        resource_packs: entry
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.kind == "resource_pack")
+            .map(|dependency| dependency.id.clone())
+            .collect(),
+        ..Dependencies::default()
+    }
+}
+
+/// The one blueprint definition a `.tsbp` package contributes.
+fn entry_definition(entry: &PlacementLibraryEntry) -> ActivationDefinition {
+    ActivationDefinition::blueprint(entry.id.clone(), entry.hash.clone())
 }
 
 /// Build the GDScript dictionary for a validated library root.
@@ -223,6 +307,24 @@ pub(crate) fn blueprint_library_entries_from_arg(
         item.set("dependencies_resolved", entry.dependencies_resolved);
         item.set("missing_dependencies", &missing);
         item.set("resolved", entry.resolved);
+        let mut preview_blockers = VarArray::new();
+        for blocker in &entry.preview_blockers {
+            let mut declared = VarDictionary::new();
+            declared.set("code", &GString::from(blocker.code));
+            declared.set("id", &GString::from(blocker.id.as_str()));
+            declared.set("detail", &GString::from(blocker.detail.as_str()));
+            preview_blockers.push(&declared);
+        }
+        item.set("preview_blockers", &preview_blockers);
+        let mut preview_adds = VarArray::new();
+        for add in &entry.preview_adds {
+            let mut declared = VarDictionary::new();
+            declared.set("kind", &GString::from(add.kind.as_str()));
+            declared.set("id", &GString::from(add.id.as_str()));
+            preview_adds.push(&declared);
+        }
+        item.set("preview_adds", &preview_adds);
+        item.set("preview_would_load", entry.preview_would_load);
         array.push(&item);
     }
 
@@ -340,6 +442,22 @@ mod tests {
         assert!(!declared.dependencies_resolved);
         assert_eq!(declared.missing_dependencies, vec!["mymod".to_string()]);
         assert!(!declared.dependencies.is_empty());
+        assert!(!declared.preview_would_load);
+        assert_eq!(
+            declared.preview_adds,
+            vec![PlacementPreviewAdd {
+                kind: "blueprint".to_string(),
+                id: "local:deps".to_string(),
+            }]
+        );
+        assert_eq!(
+            declared.preview_blockers,
+            vec![PlacementPreviewBlocker {
+                code: "deps.missing",
+                id: "mymod".to_string(),
+                detail: "missing mod".to_string(),
+            }]
+        );
 
         let plain = catalog
             .entries
@@ -350,6 +468,15 @@ mod tests {
         assert!(plain.resolved);
         assert!(plain.dependencies_resolved);
         assert!(plain.missing_dependencies.is_empty());
+        assert!(plain.preview_blockers.is_empty());
+        assert!(plain.preview_would_load);
+        assert_eq!(
+            plain.preview_adds,
+            vec![PlacementPreviewAdd {
+                kind: "blueprint".to_string(),
+                id: "base:plain".to_string(),
+            }]
+        );
     }
 
     #[test]
@@ -434,6 +561,39 @@ mod tests {
             .iter()
             .any(|entry| entry.id == "base:one" && entry.footprint_m == [3.2, 3.2]));
         assert!(catalog.entries.iter().any(|entry| entry.id == "base:two"));
+    }
+
+    #[test]
+    fn catalog_reports_a_cross_package_id_conflict() {
+        let temp = TempDir::new();
+        let root = temp.path().join("library");
+        fs::create_dir_all(&root).expect("root");
+        let library = BlueprintLibrary::new(&root).expect("library");
+
+        // Same blueprint id, different voxel content: two stored packages claim
+        // the same definition id, so neither can activate cleanly.
+        write_package(&temp.path().join("one.tsbp"), "local:shared", 4);
+        write_package(&temp.path().join("two.tsbp"), "local:shared", 8);
+        library
+            .insert_file(&temp.path().join("one.tsbp"))
+            .expect("insert one");
+        library
+            .insert_file(&temp.path().join("two.tsbp"))
+            .expect("insert two");
+
+        let catalog = collect_catalog(&library).expect("catalog");
+        assert_eq!(catalog.entries.len(), 2);
+        for entry in &catalog.entries {
+            assert_eq!(
+                entry.preview_blockers,
+                vec![PlacementPreviewBlocker {
+                    code: "kind.conflict",
+                    id: "local:shared".to_string(),
+                    detail: "also claimed by package local:shared".to_string(),
+                }]
+            );
+            assert!(!entry.preview_would_load);
+        }
     }
 
     #[test]

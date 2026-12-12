@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - modding
@@ -415,9 +415,24 @@ Codes are the `LoadError::code()` values from the loader (`content.io`, `content
 
 Four bridge unit tests cover the real `content/mods` tree (two packs, order `copper:age,example:copper_age`, serialized `requires`/`provides`, relative paths), a missing directory, a malformed manifest, and deterministic repeated output. GDScript is not required for these tests and no live Godot instance is used.
 
-### Mod manager panel (2026-12-04)
+### Mod manager panel (2026-12-12)
 
-`godot/mod_manager.gd` consumes this bridge call by default. Its `--mods-dir <path>` argument selects the directory passed to `content_packs_json` (default `content/mods`); `--mods-json <path>` instead reads a fixture payload, which is also the fallback when the `TownsmithCore` class is not registered (a non-Godot test harness). The panel renders the bridge's resolved `order` and typed `packs` rows through the same path as the fixture, and a `content.*` error envelope is shown as the read-only load error without inventing rows. Each smoke run prints exactly one `MOD_MANAGER_SOURCE source=bridge packs=N` or `MOD_MANAGER_SOURCE source=fixture packs=N` line before `MOD_MANAGER status=...`, and `scripts/smoke_mod_manager.sh` checks the real `content/mods` bridge run against the two-pack fixture.
+`godot/mod_manager.gd` consumes this bridge call by default. Its `--mods-dir <path>` argument selects the directory passed to `content_packs_json` (default `content/mods`); `--mods-json <path>` instead reads a fixture payload, which is also the fallback when the `TownsmithCore` class is not registered (a non-Godot test harness). The panel renders the bridge's resolved `order` and typed `packs` rows through the same path as the fixture, and a `content.*` error envelope is shown as the load error without inventing rows. Each smoke run prints exactly one `MOD_MANAGER_SOURCE source=bridge packs=N` or `MOD_MANAGER_SOURCE source=fixture packs=N` line before `MOD_MANAGER status=...`, and `scripts/smoke_mod_manager.sh` checks the real `content/mods` bridge run against the two-pack fixture.
+
+`--mods-cfg <path>` selects the selection file (default `user://mods.cfg`). The panel itself has a **Save selection**, **Reset to all**, and **Refuse world save…** action, and every row is a focusable enable/disable toggle. Rows stay in the discovered order; there are no reorder controls. `order` remains authoritative for display, and the applied set is the enabled subset of that order. The bridge API has no `enabled` parameter, so the filter is applied in GDScript after the one bridge read; fixtures use the same path.
+
+**Local selection (`user://mods.cfg`).** `godot/mod_selection.gd` stores one stable, trimmed, deduplicated string in discovered order:
+
+```ini
+[packs]
+enabled="copper:age,example:copper_age"
+```
+
+A missing file, a missing key, or an unreadable file means all discovered packs are enabled (the unreadable case also records a warning). An id that is not discovered is ignored with a warning line in the error list and is never written back. An existing key with an empty value is an explicit empty selection. This file is read by a local single-player session; multiplayer stays server-authoritative for pack order and selection, and the footer states that.
+
+**World identity refusal.** A saved world's D-034 `content.pack_id` is compared with the active selection before opening. If the recorded pack is disabled, the panel shows the existing `content_mismatch_screen.tscn` path with the missing and extra pack ids and refuses the open. Only pack ids are compared locally; the bridge still verifies both checksums on a real content load. No save format changes and nothing is migrated. Marker: `MOD_SELECTION status=ok checks=35 toggle=1 persist=1 apply=1 reset=1 mismatch=1 deny=1` (`scripts/smoke_mod_selection.sh`).
+
+**Deferred.** Live-pack adoption by placement costs and simulation still does not consume the applied set, and the server has no pack-selection command or UI.
 
 ## 6. Resource packs
 
@@ -542,6 +557,16 @@ Language packs are a separate, lightweight mod type. They add or override transl
 - Language packs are versioned and hashed in the server manifest when they affect modded content keys.
 - Community translations can be distributed as language packs without forking the game.
 - See [[16 - Localization]].
+
+### 6.3 Voxel tile overrides (2026-12-12)
+
+A resource pack can override an editor palette tile with the logical presentation key `voxel/tiles`:
+
+```json
+"overrides": { "voxel/tiles": "tiles.json" }
+```
+
+`tiles.json` is a data-only document (`format_version: 1`, `tiles` array) keyed by palette material id `1..5`. Each entry uses one of the closed `pattern` set (`solid`, `checker`, `noise`, `bricks`, `planks`) or a deterministic `rows`/`cells` hex spec, always with an RGB base colour. The loader validates the document and every entry, keeps the procedural tile for a rejected entry, and exposes `tile_overrides()` / `tile_status()`; the editor applies it at startup and through `refresh_resource_packs()`. No binary assets, shaders, or gameplay content are involved. Shape, limits, stable codes, and the marker are in [[17 - Materials and Structure]] §10.1.
 
 ## 7. Scripting and security
 

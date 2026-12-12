@@ -28,6 +28,10 @@ const MenuSettings = preload("res://menu_settings.gd")
 ## Longest transition this helper will run. Anything longer is clamped, so a
 ## caller cannot reintroduce a slow full-screen animation by accident.
 const MAX_SECONDS := 0.15
+## Camera recall is a viewport move rather than a UI fade, so it gets its own
+## slightly longer cap (~250 ms). It is still the same Reduced-motion gate and
+## never runs through the 150 ms UI limit.
+const CAMERA_MAX_SECONDS := 0.25
 ## Metadata keys keep the tween and its final state on the control itself.
 ## `cancel()` can therefore restore a clean state without a side table.
 const META_TWEEN := "ui_motion_tween"
@@ -43,6 +47,17 @@ static func duration(seconds: float) -> float:
 	if not is_finite(seconds) or seconds <= 0.0:
 		return 0.0
 	return minf(seconds, MAX_SECONDS)
+
+
+## Camera-recall span. `0.0` means "apply instantly": Reduced motion is on, or
+## the request was zero/negative/non-finite. Otherwise it is capped at
+## `CAMERA_MAX_SECONDS`, so a caller cannot turn a view recall into a slow pan.
+static func camera_duration(seconds: float = CAMERA_MAX_SECONDS) -> float:
+	if MenuSettings.ensure_reduced_motion_loaded():
+		return 0.0
+	if not is_finite(seconds) or seconds <= 0.0:
+		return 0.0
+	return minf(seconds, CAMERA_MAX_SECONDS)
 
 
 ## Fade a control in to alpha 1.0. Returns the live Tween, or null when the

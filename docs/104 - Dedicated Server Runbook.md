@@ -97,11 +97,56 @@ Optional, only when deliberately enabled:
 
 Readiness is the `SERVER_LISTEN status=ok address=...` marker. Do not send clients until it appears.
 
+## 2a. Process status
+
+`townsmith-server --status` prints one operational snapshot and exits. It reads
+the heartbeat file the listener writes; it never binds a socket, connects to a
+running server, loads a world, locks anything, or writes a file.
+
+| Option | Meaning |
+|---|---|
+| `--status` | Read the heartbeat and print the one-line marker |
+| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `stale`, and `heartbeat_error` |
+| `--status-file PATH` | Read (or, with `--listen`, write) this heartbeat instead of the default |
+| `--save PATH` | Use `<PATH>.status.json` as the default heartbeat path |
+
+```text
+SERVER_STATUS status=ok version=0.1.0 commit=a1d9a10 tick=42 day=1 clients=2 agents=0 cohorts=0 population=3277 tps=0.4 save=world.json
+```
+
+- **Exit codes:** `0` means a fresh, complete snapshot; `1` means `partial`
+  (missing, stale, corrupt, oversized, or an unknown field); `2` means a usage
+  error. Unknown fields print `-` in text and `null` in JSON.
+- **Heartbeat file:** the listener refreshes `<save>.status.json` (for example
+  `world.json.status.json`) every second, or `--status-file PATH`. Without a
+  save it writes `townsmith-server.status.json` in the system temp directory;
+  two save-less listeners on one host share that name, so pass `--status-file`
+  when that matters.
+  Writes are atomic through `<file>.tmp` + rename, capped at 64 KiB, and never
+  part of a save, the world checksum, or the protocol.
+- **Freshness:** a heartbeat older than 10 seconds is stale. It still shows the
+  last known counters, but the overall status becomes `partial`; a stopped
+  server therefore stops reporting `ok` shortly after exit.
+- **Honest gaps:** `agents` and `cohorts` are `0` because the served world has no
+  per-agent or per-cohort layer yet; they are exact active counts, not
+  estimates. `tps` is measured across the last heartbeat window (first sample
+  `0.0`), never a configured target. `clients` counts hello-complete players.
+
+The smoke starts a real listener, reads a fresh `ok`, validates the JSON shape,
+stops the server, ages the heartbeat with `touch`, and checks the `partial` and
+usage exits:
+
+```bash
+./scripts/smoke_server_status.sh
+SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1
+```
+
 ## 3. Monitor
 
 | Signal | Where | Action |
 |---|---|---|
 | Tick advancing | server log / `server_status` | If stalled, capture logs and restart into the last good save |
+| Live process snapshot | `townsmith-server --status [--json]` | `partial` or `-` means the heartbeat is missing/stale; check the process and `--status-file` |
 | Checksum stable across save/load | `SOAK` / `SAVE_GOLDEN` markers | Drift is a release blocker |
 | Save failures | `save.*` codes | Check disk, permissions, and the 256 MiB cap |
 | Client rejections | server log | Content mismatch, auth, lock, or protocol version |
@@ -156,15 +201,20 @@ world.json.bak.N    up to N
 - Loading never reads a numbered backup: recovery is an operator action, not automatic.
 - Budget disk: up to 11 files × the 256 MiB save cap (≈2.75 GiB worst case).
 
-### Verify a backup before restoring
+### Verify a save or the whole chain before restoring
+
+| Command | Role | Effect |
+|---|---|---|
+| `--verify-save PATH` | single file | Reads the named file **directly** (no `.bak` fallback), runs every loader check, recomputes the world checksum, and writes nothing. |
+| `--verify-all --save PATH` | primary + chain | Inventories the primary, `.bak`, and `.bak.1`…`.bak.10` that exist, prints a SHA-256 and verify status per file, and classifies the chain. |
+| `--verify-all --save PATH --json` | primary + chain | Same report as one JSON object: `status`, `files`, `primary`, `newest`, `checksum`, and a newest-first `chain` array. |
 
 ```bash
 ./townsmith-server --verify-save /srv/townsmith/world.json.bak.1
+./townsmith-server --verify-all --save /srv/townsmith/world.json
 ```
 
-`--verify-save` reads the named file **directly** (no `.bak` fallback), runs
-every loader check, recomputes the world checksum, and writes nothing. It
-prints:
+`--verify-save` prints:
 
 ```text
 SERVER_VERIFY status=ok version=1 content=base placements=0 roads=0 citizens=3277 buildings=131 tick=0 checksum=<hex> bytes=576
@@ -175,6 +225,48 @@ and exits 1. Because saves do not store a checksum field, the printed checksum
 is recomputed from the restored state: compare it with the checksum the server
 logged when that save was written. Verification also accepts any file in the
 rotation chain (same format) and stops before any listener is opened.
+
+### Inspect a save without serving
+
+```bash
+./townsmith-server --stats --save /srv/townsmith/world.json
+./townsmith-server --stats --save /srv/townsmith/world.json --json
+```
+
+`--stats` loads the named save read-only (no `.bak` fallback, no listener, no
+rotation, no writes) and prints one line:
+
+```text
+SERVER_STATS status=ok version=1 content=base bytes=2102 buildings=131 roads=0 placements=1 population=3277 districts=0 checksum=70a7cee6ef0af6ee
+```
+
+`--json` prints the same fields as an object. A missing or corrupt save prints
+`SERVER_STATS status=error path=… code=save.* error=…` and exits 1; omitting
+`--save` exits 2 with `code=save.path_missing`. `districts` is always 0 today
+because the save format does not persist district state. Use `--verify-save`
+when the question is "is this file restorable?" and `--stats` when it is "what
+is in it?".
+
+`--verify-all` uses the same discovery rule as
+`scripts/rollback_check.sh` and `--save-rotate`: only files that exist, newest
+first, in the order `world.json`, `world.json.bak`, `world.json.bak.1` …
+`world.json.bak.10`. Numbered files outside the 10-generation window are
+ignored. It prints one `SERVER_VERIFY_ALL_FILE` line per file, then exactly one
+marker:
+
+```text
+SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak checksum=<sha256>
+```
+
+- `status=ok` — the primary verifies; exit 0.
+- `status=degraded` — the primary does not verify, but a backup does; exit 1.
+- `status=failed` — nothing verifies; exit 2.
+- Usage errors print `SERVER_VERIFY_ALL status=error code=verify_all.usage …` on
+  stderr and exit 3.
+
+`checksum` is the SHA-256 of `newest`, the newest verified file; `newest=-` and
+`checksum=-` when nothing verifies. The report is read-only: it never writes,
+renames, or deletes a file, and it exits before any listener or autosave.
 
 ## 5b. Moderation commands
 
@@ -187,41 +279,72 @@ over the protocol; nothing is accepted from a client-supplied role.
 | `kick` | `player_id`, optional `reason` | Disconnects that player, revokes their token family, and answers `kick_report`. |
 | `ban` | `account_id` (`local:<id>`), optional `reason` (1–200 chars) | Writes the ban to the ban file **first**, then installs it. The live session is evicted on its next command and a fresh join is refused with `auth.banned`. Answers `ban_report`. |
 | `unban` | `account_id` | Removes the entry, persists, and lets the account join again. A revoked token stays revoked until a fresh login. |
+| `ban_ip` | `ip` (IPv4/IPv6 literal), optional `reason` (1–200 chars), optional `duration` (`30m`, `24h`, `7d`, `never`) | Normalizes the address (IPv4-mapped IPv6 collapses, whitespace trimmed), writes the IP ban to the ban file **first**, then installs it. The live session from that address is evicted on its next command and a fresh `auth_join`/`resume` is refused with `auth.banned`. Answers `ip_ban_report`. A malformed address is `ban.ip_invalid` with no state change; a malformed duration is `ban.duration_invalid`. |
+| `unban_ip` | `ip` | Removes the normalized IP entry, persists, and lets that address join again. Answers `ip_ban_report`. An absent address is a `changed=false` no-op. |
+| `list_bans` | — | Returns one bounded page (50 records) of installed identity **and** IP bans. Identity bans come first (ascending account id), then IP bans (ascending normalized-address text); every record has `reason`, `created_at`, and `expires_at` (absent means permanent). Expired entries are pruned before the reply, and `truncated` says more records exist than fit. Never journaled. |
 | `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=… reason="…" expires=<unix\|never>` line per identity ban, one `BAN_IP ip=… created_at=… reason="…" expires=<unix\|never>` line per IP ban, then `SERVER_BANS status=ok bans=N ip_bans=M file=PATH`. Expired entries are omitted. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
+| `--ban-list [PATH]` | CLI, no listener | Validates the ban file exactly like startup and prints one `BAN account=… created_at=… reason="…" expires=<unix\|never>` line per identity ban, one `BAN_IP ip=…` line per exact-host IP ban, one `BAN_CIDR cidr=…` line per CIDR range, then `SERVER_BANS status=ok bans=N ip_bans=M file=PATH`. Expired entries are omitted. A missing file prints `bans=0 file=missing` and exits 0; a corrupt or insecure file exits 2. `PATH` may be omitted when `--bans PATH` is given. Does not need `--accounts`. |
 | `--ban-add ACCOUNT_ID` | CLI, no listener | Appends one identity ban to `--bans PATH` (optional `--reason TEXT`; `--ban-reason` remains as the legacy spelling), prints `SERVER_BAN_ADD status=ok account=… bans=N path=…`, and exits 0. |
 | `--ban-remove ACCOUNT_ID` | CLI, no listener | Removes one identity ban from `--bans PATH` and prints `SERVER_BAN_REMOVE status=ok removed=0\|1 bans=N`. Removing an absent ban is a no-op with exit 0 and never rewrites the file. |
-| `--ban-ip ADDR` | CLI, no listener | Appends one IP ban with the same `--reason` and `--for` options, prints `SERVER_BAN_IP status=ok ip=… expires=<unix\|never> ip_bans=N path=…`, and exits 0. IPv4-mapped IPv6 (`::ffff:1.2.3.4`) and surrounding whitespace normalize to the IPv4 key; an invalid address exits 2 with `ban.ip_invalid`. |
-| `--ban-remove-ip ADDR` | CLI, no listener | Removes one IP ban after the same normalization, prints `SERVER_BAN_IP_REMOVE status=ok removed=0\|1 ip_bans=N`, and exits 0. An absent address is a no-op that never rewrites the file. |
+| `--ban-ip ADDR\|CIDR` | CLI, no listener | Appends one exact-host or range IP ban with the same `--reason` and `--for` options, prints `SERVER_BAN_IP status=ok ip=… expires=<unix\|never> ip_bans=N path=…`, and exits 0. Bare addresses are stored as host routes (`/32`/`/128`); `192.0.2.0/24` and `2001:db8::/32` are accepted. IPv4-mapped IPv6 (`::ffff:1.2.3.4`, `::ffff:192.0.2.0/120`) and surrounding whitespace normalize to IPv4; an invalid address exits 2 with `ban.ip_invalid`, and a malformed prefix exits 2 with `ban.cidr_invalid`. |
+| `--ban-remove-ip ADDR\|CIDR` | CLI, no listener | Removes one exact IP/host-route or range key after the same normalization, prints `SERVER_BAN_IP_REMOVE status=ok removed=0\|1 ip_bans=N`, and exits 0. Removal is exact-key only: removing `192.0.2.5` leaves `192.0.2.0/24`, and removing the range leaves exact hosts inside it. An absent key is a no-op that never rewrites the file. |
 
 Expiry/flag rules:
 
-- `--for` accepts `30m`, `24h`, `7d`, or `never` (case-insensitive `never`, whole units only, non-zero). Without it a ban is permanent.
+- `--for` accepts `30m`, `24h`, `7d`, or `never` (case-insensitive `never`, whole units only, non-zero). Without it a ban is permanent. Served `ban_ip` accepts the same string in its `duration` field; the parser is shared with the CLI.
 - `--ban-minutes N` (1–525600) remains as the legacy equivalent; `--for` and `--ban-minutes` are mutually exclusive, as are `--reason` and `--ban-reason`.
 - Expired entries no longer block and are dropped when the file is loaded with the server clock and pruned again on every write. A legacy file with no expiry and no `ip_bans` key re-saves byte-identically.
 
+CIDR range syntax and limits:
+
+- `--ban-ip` and `--ban-remove-ip` accept a bare address or `address/prefix`: `192.0.2.0/24`, `2001:db8::/32`. A bare address is a host route internally, so exact and range records use one matching path.
+- The host bits after the prefix must be zero (`192.0.2.5/24` is rejected). The mask length must fit the family (`/32` v4, `/128` v6), and the range may be no wider than `/8` for IPv4 or `/16` for IPv6.
+- A malformed prefix is rejected at the CLI and when the ban file is loaded, with `ban.cidr_invalid`; a non-address is `ban.ip_invalid`. The failed command does not rewrite the file.
+- Overlaps are allowed. A peer is denied when any active record contains it, independent of insertion order, with the same generic `auth.banned` as an exact ban; the response never says which record matched.
+- Exact and range keys are independent for removal: removing an exact host does not remove a covering range, and removing a range does not remove exact hosts inside it. Remove each key explicitly.
+
 Rules and limits:
 
-- All four require a completed `auth_join`; `kick`/`ban`/`unban` additionally require the `admin` role.
-- `ban` without `--bans`, or on a server without `--accounts`, is rejected with `ban.file_required`.
+- All commands require a completed `auth_join`; `kick`/`ban`/`unban`/`ban_ip`/`unban_ip`/`list_bans` additionally require the `admin` role. A non-admin gets `role.forbidden` before any address or duration validation, so there is no validation oracle.
+- `ban`/`ban_ip`/`unban`/`unban_ip`/`list_bans` without `--bans`, or on a server without `--accounts`, is rejected with `ban.file_required`.
 - The ban file is process configuration, not save data: it is never part of the
   world checksum and never travels in a save. It is written through `.tmp` +
   atomic rename at mode `0600`; a corrupt or group-readable file fails closed at
   startup.
-- The three CLI modes are offline operator tooling: each runs before any load or
+- The offline CLI modes are operator tooling: each runs before any load or
   bind and exits 0 (success or no-op) or 2 (parse/validation failure). They need
   no `--accounts` and never print a hash or secret.
 - **A running server holds the ban list in memory.** An out-of-band `--ban-list`/
-  `--ban-add`/`--ban-remove` edit is not seen by a live process until it
-  restarts; served `ban`/`unban` is the live path. Stop the server, or expect to
-  restart it, when you use the CLI.
+  `--ban-add`/`--ban-remove`/`--ban-ip`/`--ban-remove-ip` edit is not seen by a
+  live process until it restarts; served `ban`/`unban`/`ban_ip`/`unban_ip` is
+  the live path. Stop the server, or expect to restart it, when you use the CLI.
 - **IP bans are checked before credentials.** An unexpired `ip_bans` entry
   rejects `auth_join` and `resume` from that address with `auth.banned`, and a
   live session from the address is evicted on its next non-exit command.
-  Identity bans remain checked only after a password or token verifies. The
-  served `list_bans` and `ban` commands still cover identity bans only; manage
-  IP bans with the offline CLI and restart the process.
+  Identity bans remain checked only after a password or token verifies.
+  `list_bans` reports both kinds; `ban_ip`/`unban_ip` are the served management
+  path and use the same file and atomic write as the offline CLI.
 - `created_by` and CIDR/network bans are not implemented. Removing a line from
-  the file by hand works only after a restart; prefer `unban`.
+  the file by hand works only after a restart; prefer `unban`/`unban_ip`. The
+  served list is one 50-record page, identity first then IP; a busy ban file
+  needs the offline `--ban-list` for the full set.
+
+`./scripts/smoke_served_bans.sh` drives the whole served path over real loopback
+TCP in one process (Admin, victim, refused reconnect, post-unban reconnect) and
+prints `SERVED_BANS status=ok admin=1 ip=1 evict=1 reject=1 list=1 unban=1 deny=1`.
+It writes only a temporary ban file and needs no accounts file on disk.
+  `--ban-add`/`--ban-remove` edit is not seen by a live process until it
+  restarts; served `ban`/`unban` is the live path. Stop the server, or expect to
+  restart it, when you use the CLI.
+- **IP bans are checked before credentials.** An unexpired exact-host or CIDR
+  `ip_bans` record rejects `auth_join` and `resume` from a covered address with
+  `auth.banned`, and a live session from the address is evicted on its next
+  non-exit command. Identity bans remain checked only after a password or token
+  verifies. The served `list_bans` and `ban` commands still cover identity bans
+  only; manage IP bans with the offline CLI and restart the process.
+- `created_by` and a served IP-ban command are not implemented. Removing a
+  line from the file by hand works only after a restart; prefer `unban` or the
+  offline CLI.
 
 ### Reconnect stress
 
@@ -245,9 +368,13 @@ The repetitions catch ordering leaks rather than timing. Two limits are delibera
 ## 7. Known gaps
 
 - Logout, kick, persisted account bans, expiring bans, single-address IP bans,
-  and a raw `list_bans` command are implemented. CIDR/network bans,
-  `created_by`, and a served IP-ban command are not; treat the auth path as
+  served `ban_ip`/`unban_ip`/`list_bans`, and the offline CLI are implemented.
+  CIDR/network bans and `created_by` are not; treat the auth path as
   co-op-friendly rather than hostile-internet hardened.
+- Logout, kick, persisted account bans, expiring bans, exact and CIDR IP bans,
+  and a raw `list_bans` command are implemented. `created_by` and a served
+  IP-ban command are not; treat the auth path as co-op-friendly rather than
+  hostile-internet hardened.
 - The 24-hour four-player run has not been recorded on release hardware.
 - No external crash reporter; logs and the support bundle are the current evidence path.
 - Steam/transport packaging is covered by [[101 - Phase 8 Release Readiness]].

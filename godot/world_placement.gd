@@ -18,12 +18,17 @@ const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
+const DemandPanel = preload("res://demand_panel.gd")
+const PerfHudScene = preload("res://perf_hud.tscn")
+const ToastCenter = preload("res://toast_center.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
-const BUTTON_COUNT_GUARD := 8
+const CameraPresets = preload("res://camera_presets.gd")
+const UiMotion = preload("res://ui_motion.gd")
+const BUTTON_COUNT_GUARD := 9
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -46,6 +51,9 @@ const GAMEPAD_ACTIONS := [
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
+## Pad actions the dashboard's Demand & capacity rows own while focused. Other
+## actions fall through to the normal build/pause dispatcher.
+const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -222,8 +230,19 @@ const POLICY_MAX_TAX := 4.0
 const POLICY_MAX_FUNDING := 2.0
 const POLICY_STEP_SNAP := 0.01
 
+## Effective key for a rebindable non-movement action. The mayor hotkey match
+## and the headless smoke share this lookup, so a Settings rebind applies here
+## without a second binding table.
+static func bound_key(action: String) -> int:
+	return InputBindings.key_for_action(action)
+
+
 var core
 var i18n
+## Bounded in-memory toast history (docs/102). Presentation-only: it never
+## enters the save file and `reset_notification_history()` clears it when a
+## city loads or a new one starts.
+var toast_center = ToastCenter.new()
 var streamer
 var camera: Camera3D
 var mayor_camera
@@ -389,6 +408,7 @@ var dashboard_panel: PanelContainer
 var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
+var demand_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 # Off-screen, zero-alpha Label proxies that expose the settlement dashboard
@@ -413,6 +433,9 @@ var pause_menu
 ## Read-only `?` / F12 controls reference (docs/94 §23). It never pauses the
 ## tree; while open, this scene ignores world input and freezes the cameras.
 var controls_help
+## Opt-in developer performance HUD (F3). Off by default and remembered per
+## profile; the overlay owns its own values and throttle.
+var perf_hud
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -449,11 +472,12 @@ const CONTROLS_HELP_KEYS := [
 	"1 / 2 / 3",
 	"F1",
 	"F2",
-	"F3 / F6 / F7 / F8",
+	"Shift+F3 / F6 / F7 / F8",
 	"N",
 	"F5 / F9",
 	"F10",
 	"? / F12",
+	"Ctrl+1..4 / Shift+1..4",
 	"M",
 ]
 var _pause_smoke_save_calls := 0
@@ -499,6 +523,9 @@ var save_path := ""
 var world_root := ""
 var slot_dir := ""
 var selected_slot := 1
+## Four views for the active save slot, refreshed from `world_settings.cfg` on
+## load and whenever the slot changes. Each entry is `{}` when unset.
+var camera_presets: Array = []
 var explicit_save := false
 var _autosave_accum := 0.0
 ## Seconds between automatic saves; `0.0` means Off for this session.
@@ -557,6 +584,8 @@ var _campaign_complete_toasted := false
 const CAMPAIGN_INTRO_SECONDS := CampaignBalance.INTRO_SECONDS
 const CAMPAIGN_INTRO_DISTANCE_SCALE := CampaignBalance.INTRO_DISTANCE_SCALE
 const CAMPAIGN_INTRO_EPS_M := 0.05
+## Camera-view feedback is a short confirmation, not an objective toast.
+const CAMERA_PRESET_TOAST_SECONDS := 1.5
 var campaign_intro_active := false
 var _campaign_intro_elapsed := 0.0
 var _campaign_intro_from_distance := 0.0
@@ -589,6 +618,7 @@ var preview_error := ""
 
 func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
+	CameraPresets.ensure_actions()
 	var user_args := OS.get_cmdline_user_args()
 	var headless := DisplayServer.get_name() == "headless"
 	var campaign_smoke := user_args.has("--campaign-smoke")
@@ -608,14 +638,20 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
+	toast_center.configure(i18n)
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
 	_resolve_paths()
+	_reload_camera_presets()
 	_setup_world()
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
+	# A New City hand-off is a fresh history, even if the hand-off reuses an
+	# instance; a loaded city clears it in `_load_world`.
+	if new_city:
+		reset_notification_history()
 	_setup_ghost()
 	_setup_selection()
 	_setup_roads()
@@ -676,7 +712,7 @@ func _ready() -> void:
 		and not user_args.has("--scene-smoke") \
 		and not headless:
 		AppState.resume_requested = false
-		_load_world()
+		_load_world(true)
 	_update_hud()
 	if AppState.new_city_requested \
 		and not user_args.has("--scene-smoke") \
@@ -880,6 +916,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
 			return
+		# Ctrl+1..4 / Shift+1..4 save and recall the four Mayor views. Checked
+		# before the hotkey match so a preset wins over the plain lot-zone keys.
+		if _handle_camera_preset_key(event):
+			return
 		# `?` (Shift+/) and F12 open the controls reference in either mode. F1
 		# stays the dashboard toggle and H stays lot mode, so neither is taken.
 		if event.physical_keycode == KEY_F12 \
@@ -935,14 +975,35 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# Rebindable build/rotate/delete keys. Defaults match the shipped
+			# Enter/R/Delete shortcuts, so existing players see no change.
+			var build_key := bound_key("build")
+			var rotate_key := bound_key("rotate")
+			var delete_key := bound_key("delete")
+			if event.physical_keycode == rotate_key:
+				if event.shift_pressed:
+					if dashboard_visible and selected_settlement_id >= 0:
+						_open_settlement_rename()
+				else:
+					rotation_deg = (rotation_deg + 90) % 360
+					_refresh_preview(true)
+				return
+			if event.physical_keycode == delete_key:
+				if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
+					_remove_selected_member()
+				else:
+					_clear_placements()
+				return
+			if event.physical_keycode == build_key \
+					or (build_key == KEY_ENTER and event.physical_keycode == KEY_KP_ENTER):
+				_enter_architect()
+				return
 			match event.physical_keycode:
+				# Shift+R stays the settlement rename chord even when the
+				# rotate action is rebound to another key.
 				KEY_R:
-					if event.shift_pressed:
-						if dashboard_visible and selected_settlement_id >= 0:
-							_open_settlement_rename()
-					else:
-						rotation_deg = (rotation_deg + 90) % 360
-						_refresh_preview(true)
+					if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
+						_open_settlement_rename()
 				KEY_B:
 					_cycle_starter()
 				KEY_X:
@@ -974,7 +1035,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_F2:
 					_toggle_citizen_panel()
 				KEY_F3:
-					_toggle_follow()
+					if event.shift_pressed:
+						_toggle_follow()
+					else:
+						_toggle_perf_hud()
 				KEY_F4:
 					_toggle_materialization()
 				KEY_F6:
@@ -1034,11 +1098,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_V:
 					core.construction_add_materials(10000)
 					_update_hud()
-				KEY_DELETE:
-					if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
-						_remove_selected_member()
-					else:
-						_clear_placements()
 				KEY_G:
 					_toggle_road_mode()
 				KEY_H:
@@ -1065,8 +1124,6 @@ func _unhandled_input(event: InputEvent) -> void:
 						core.road_clear()
 						_rebuild_roads()
 					_update_hud()
-				KEY_ENTER, KEY_KP_ENTER:
-					_enter_architect()
 				KEY_F5:
 					_save_world()
 				KEY_F9:
@@ -1075,6 +1132,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_toggle_settlement_screen()
 		else:
 			match event.physical_keycode:
+				KEY_F3:
+					_toggle_perf_hud()
 				KEY_F5:
 					_save_world()
 				KEY_F9:
@@ -1117,10 +1176,16 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_async_save_smoke")
 	elif args.has("--save-as-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_save_as_smoke")
+	elif args.has("--camera-presets-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
 	DirAccess.make_dir_recursive_absolute(slot_dir)
+	if args.has("--camera-presets-smoke"):
+		var settings := CameraPresets.settings_path(world_root)
+		if FileAccess.file_exists(settings):
+			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
 			or args.has("--slot-smoke") or args.has("--save-as-smoke"):
 		# Keep the smokes deterministic across local reruns. Save As also owns
@@ -1189,6 +1254,104 @@ func _select_slot(slot: int) -> void:
 	selected_slot = AppState.set_slot(slot)
 	if not explicit_save:
 		save_path = slot_path(selected_slot)
+	_reload_camera_presets()
+
+
+## Re-read the four stored views for the active slot. Called on load, on a slot
+## change, and by the smoke; a missing file leaves every entry empty.
+func _reload_camera_presets() -> void:
+	if world_root.is_empty():
+		camera_presets = [{}, {}, {}, {}]
+		return
+	camera_presets = CameraPresets.load_all(world_root, selected_slot)
+
+
+## Save the current Mayor pose into one slot. Overwriting is immediate and
+## always confirmed with a short toast; empty slots are just as writable.
+func _store_camera_preset(index: int) -> bool:
+	if index < 0 or index >= CameraPresets.SLOT_COUNT or mayor_camera == null:
+		return false
+	if mode != "mayor":
+		return false
+	var view: Dictionary = mayor_camera.capture_view()
+	if not CameraPresets.store(world_root, selected_slot, index, view):
+		return false
+	_reload_camera_presets()
+	_show_campaign_toast(i18n.t("base.ui.camera.view_saved", {
+		"view": i18n.format_int(index + 1),
+	}), CAMERA_PRESET_TOAST_SECONDS)
+	return true
+
+
+## Recall one stored view. An empty or malformed slot is a strict no-op: no
+## camera movement, no toast, no modal. A live recall stops follow and the
+## opening fly-in, then eases through `UiMotion` (instant under Reduced motion).
+func _recall_camera_preset(index: int) -> bool:
+	if index < 0 or index >= CameraPresets.SLOT_COUNT or mayor_camera == null:
+		return false
+	if mode != "mayor":
+		return false
+	_reload_camera_presets()
+	var view: Dictionary = camera_presets[index]
+	if view.is_empty():
+		return false
+	if campaign_intro_active:
+		_cancel_campaign_intro()
+	if follow_active:
+		_stop_follow()
+	var span := UiMotion.camera_duration(CameraPresets.EASE_SECONDS)
+	mayor_camera.ease_to_view(view, span)
+	return true
+
+
+## Keyboard path, through the named actions so a future rebinding surface can
+## replace the events. Returns true when the event was consumed.
+func _handle_camera_preset_key(event: InputEventKey) -> bool:
+	if mode != "mayor" or not event.pressed or event.echo:
+		return false
+	for index in CameraPresets.SLOT_COUNT:
+		# `exact_match` keeps Ctrl+2 from also matching Shift+2.
+		if event.is_action_pressed(str(CameraPresets.STORE_ACTIONS[index]), false, true):
+			return _store_camera_preset(index)
+		if event.is_action_pressed(str(CameraPresets.RECALL_ACTIONS[index]), false, true):
+			return _recall_camera_preset(index)
+	return false
+
+
+## Pad chord path. Godot's InputMap cannot express "shoulder + D-pad", so the
+## live shoulder state is read here and the D-pad button is dispatched only
+## when one is held. A plain D-pad press returns false and stays with the
+## existing ghost movement.
+func _handle_camera_preset_pad_event(event: InputEvent) -> bool:
+	if not (event is InputEventJoypadButton):
+		return false
+	var button := event as InputEventJoypadButton
+	if not button.pressed:
+		return false
+	var index := CameraPresets.pad_index(button.button_index)
+	if index < 0:
+		return false
+	return _dispatch_camera_preset_pad(
+		button.button_index,
+		Input.is_joy_button_pressed(button.device, CameraPresets.STORE_MODIFIER),
+		Input.is_joy_button_pressed(button.device, CameraPresets.RECALL_MODIFIER)
+	)
+
+
+## Shared dispatcher used by live input and the headless pad contract. Focus
+## ownership is irrelevant: `_input` runs before GUI focus routing, so a pad
+## recall works while a HUD button owns focus.
+func _dispatch_camera_preset_pad(button: int, store_held: bool, recall_held: bool) -> bool:
+	if mode != "mayor":
+		return false
+	var index := CameraPresets.pad_index(button)
+	if index < 0:
+		return false
+	if store_held:
+		return _store_camera_preset(index)
+	if recall_held:
+		return _recall_camera_preset(index)
+	return false
 
 
 func slot_index() -> int:
@@ -1353,6 +1516,10 @@ func _setup_ui() -> void:
 	dashboard_title.text = i18n.t("base.ui.dashboard.title")
 	dashboard_title.add_theme_font_size_override("font_size", 20)
 	dashboard_box.add_child(dashboard_title)
+	demand_panel = DemandPanel.new()
+	demand_panel.name = "DemandPanel"
+	demand_panel.configure(i18n)
+	dashboard_box.add_child(demand_panel)
 	dashboard_text = RichTextLabel.new()
 	dashboard_text.name = "DashboardText"
 	dashboard_text.bbcode_enabled = true
@@ -1450,7 +1617,9 @@ func _setup_ui() -> void:
 		Callable(self, "_pause_save_as"),
 		Callable(self, "_pause_slot_states"),
 		Callable(),
-		Callable(self, "_pause_world_dirty")
+		Callable(self, "_pause_world_dirty"),
+		toast_center,
+		Callable(self, "_simulated_now")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -1459,6 +1628,11 @@ func _setup_ui() -> void:
 	controls_help.name = "ControlsHelp"
 	add_child(controls_help)
 	controls_help.configure(i18n)
+
+	perf_hud = PerfHudScene.instantiate()
+	perf_hud.name = "PerfHud"
+	add_child(perf_hud)
+	perf_hud.configure(self)
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -1643,6 +1817,12 @@ func _input(event: InputEvent) -> void:
 		return
 	if settlement_screen_visible or settlement_rename_visible:
 		return
+	# Shoulder + D-pad is the pad equivalent of Ctrl/Shift+1..4. Focus does not
+	# matter here: `_input` runs before GUI focus routing, and a plain D-pad
+	# press falls through to the existing ghost-movement dispatcher.
+	if _handle_camera_preset_pad_event(event):
+		get_viewport().set_input_as_handled()
+		return
 	var action := _gamepad_action_for_event(event)
 	if action.is_empty():
 		return
@@ -1675,6 +1855,11 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 			JOY_BUTTON_DPAD_RIGHT:
 				return "ui_right"
 		for action in GAMEPAD_ACTIONS:
+			# Project overrides may omit the optional build actions; probing a
+			# missing action logs an engine error, so skip it instead of
+			# treating absence as a match.
+			if not InputMap.has_action(str(action)):
+				continue
 			if InputMap.event_is_action(button, action):
 				return action
 		return ""
@@ -1702,6 +1887,12 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
+			and DEMAND_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		else:
+			handled = demand_panel.handle_pad(action)
 	else:
 		match action:
 			"ui_up":
@@ -3193,12 +3384,28 @@ func _run_campaign_smoke() -> void:
 	get_tree().quit(0)
 
 
-func _show_campaign_toast(text: String, seconds := CAMPAIGN_TOAST_SECONDS) -> void:
+func _show_campaign_toast(
+	text: String, seconds := CAMPAIGN_TOAST_SECONDS, severity := "info"
+) -> void:
+	# Every toast the game shows lands in the pause overlay's history first, so
+	# the line is recallable even after it fades (docs/102).
+	toast_center.record(text, severity, _game_seconds)
 	if campaign_toast == null:
 		return
 	campaign_toast.text = text
 	campaign_toast.visible = true
 	campaign_toast_remaining = maxf(0.0, seconds)
+
+
+## Simulated clock source for the notification history's age text.
+func _simulated_now() -> float:
+	return _game_seconds
+
+
+## The history is presentation-only. Both in-place city load and the new-city
+## bootstrap clear it; a fresh scene starts empty by construction.
+func reset_notification_history() -> void:
+	toast_center.clear()
 
 
 func _tick_campaign_toast(delta: float) -> void:
@@ -4464,7 +4671,7 @@ func _update_hud() -> void:
 			i18n.t("base.ui.help.architect"),
 		]
 	else:
-		hud.text = "%s\n%s\n%s\n%s\n%s\n%s" % [
+		hud.text = "%s\n%s\n%s\n%s\n%s\n%s\n%s" % [
 			i18n.t("base.ui.hud.mayor.title", {"seed": SEED}),
 			i18n.t("base.ui.hud.blueprint_mayor", {
 				"name": blueprint_name,
@@ -4478,6 +4685,7 @@ func _update_hud() -> void:
 				"follow": i18n.t("base.ui.help.follow"),
 				"clock": i18n.t("base.ui.help.clock"),
 			}),
+			i18n.t("base.ui.help.views"),
 		]
 	var state: String = (
 		i18n.t("base.ui.hud.valid")
@@ -4701,6 +4909,38 @@ func _toggle_follow() -> bool:
 		return false
 	return _start_follow()
 
+
+## F3 developer overlay. It owns visibility, the 4 Hz throttle, and the
+## per-profile preference; the world only supplies the current values.
+func _toggle_perf_hud() -> void:
+	if perf_hud != null:
+		perf_hud.toggle()
+
+
+## Values the performance HUD can read from this shell. `-1` means the shell
+## genuinely does not track the value; the overlay renders `—` for it. Agents
+## exist only while the F4 movement layer is drawing them, chunks come from
+## the live streamer, and the clock is the construction tick / game day the
+## HUD already exposes.
+func perf_hud_values() -> Dictionary:
+	var agents := -1
+	if materialization_visible:
+		agents = movement_ids.size() + movement_far_ids.size()
+	var chunks := -1
+	if streamer != null and is_instance_valid(streamer):
+		chunks = streamer.chunk_count()
+	var day := -1
+	if construction_clock_seconds_per_day > 0.0:
+		day = floori(campaign_clock_days)
+	else:
+		day = floori(_game_seconds / LIFECYCLE_SECONDS_PER_DAY)
+	return {
+		"agents": agents,
+		"chunks": chunks,
+		"day": day,
+		"tick": floori(_game_seconds / CONSTRUCTION_STEP_SECONDS),
+	}
+
 func _start_follow() -> bool:
 	if mode != "mayor" or mayor_camera == null:
 		return false
@@ -4868,6 +5108,10 @@ func _toggle_dashboard() -> bool:
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+		if demand_panel != null:
+			demand_panel.focus_first()
+	else:
+		_ensure_focus_owner()
 	return dashboard_visible
 
 ## Builds one hidden Label proxy. Kept explicit so the three nodes share the
@@ -5009,6 +5253,8 @@ func _update_dashboard() -> void:
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
+	if demand_panel != null:
+		demand_panel.refresh(city, utilities)
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
@@ -7897,7 +8143,7 @@ func _touch_slot_info() -> void:
 	file.close()
 
 
-func _load_world() -> bool:
+func _load_world(from_menu := false) -> bool:
 	var source := _load_source_path()
 	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
@@ -7907,12 +8153,20 @@ func _load_world() -> bool:
 			if error_code in ["corrupt_save", "invalid_json"]
 			else i18n.t("base.ui.modal.load_failed", {"error": error_code})
 		)
+		if from_menu:
+			# A menu-initiated Continue/Load Game owns the failure: return to
+			# the menu with the localized reason instead of leaving a modal in
+			# a world that never loaded.
+			AppState.menu_load_error = message
+			call_deferred("_return_to_menu_after_load_error")
+			return false
 		_set_modal(message, true)
 		_update_hud()
 		return false
 	_clear_selection()
 	_clear_placed_nodes()
 	_last_save_signature = ""
+	reset_notification_history()
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
@@ -7940,8 +8194,18 @@ func _load_world() -> bool:
 		"placements": core.world_placement_count(),
 		"path": source,
 	}), false)
+	_reload_camera_presets()
 	_refresh_preview(true)
 	return true
+
+
+## Deferred because the menu-initiated call runs inside this scene's `_ready`.
+## The menu consumes `AppState.menu_load_error` and shows it inline.
+func _return_to_menu_after_load_error() -> void:
+	var error := get_tree().change_scene_to_file("res://main_menu.tscn")
+	if error != OK:
+		push_error("world_placement: could not return to the menu (error %d)" % error)
+
 
 func _set_modal(message: String, is_error: bool) -> void:
 	if modal_label == null:
@@ -8484,7 +8748,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

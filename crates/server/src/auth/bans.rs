@@ -18,6 +18,10 @@
 //!       "reason": "connection flood",
 //!       "created_at_unix": 1796000000,
 //!       "expires_at_unix": 1796003600
+//!     },
+//!     "192.0.2.0/24": {
+//!       "reason": "datacenter range",
+//!       "created_at_unix": 1796000000
 //!     }
 //!   }
 //! }
@@ -25,9 +29,26 @@
 //!
 //! `ip_bans` is additive in format v1: a file without it is an identity-only
 //! list, and a rewrite with no IP bans omits the key, so legacy files stay
-//! byte-identical. IPv4-mapped IPv6 addresses (`::ffff:203.0.113.7`) are
-//! normalized to IPv4 on insert and on load, and surrounding whitespace is
-//! trimmed.
+//! byte-identical. Every key is a network: a bare IPv4/IPv6 address is
+//! normalized to a host route (`/32` or `/128`) internally and serialized
+//! without the suffix, while a range keeps canonical `address/prefix` text.
+//! IPv4-mapped IPv6 addresses (`::ffff:203.0.113.7`) and mapped ranges
+//! (`::ffff:192.0.2.0/120`) are normalized to IPv4 on insert and on load, and
+//! surrounding whitespace is trimmed.
+//!
+//! # CIDR ranges
+//!
+//! A range is rejected with [`codes::BAN_CIDR_INVALID`] unless the host bits
+//! are zero, the prefix length fits the address family, and the prefix is not
+//! wider than `/8` for IPv4 or `/16` for IPv6. Host routes use the same
+//! matching path as ranges: a peer matches when it is inside the network and
+//! the record has not expired. Overlapping ranges are allowed; a peer is
+//! denied if any active record covers it, independent of insertion order.
+//!
+//! Exact and range records are separate keys. Removing an exact host
+//! (`--ban-remove-ip 192.0.2.5`) does not remove a covering range
+//! (`192.0.2.0/24`), and removing that range does not remove exact hosts
+//! inside it. Operators remove each key they want gone.
 //!
 //! # Rules
 //!
@@ -46,12 +67,15 @@
 //! - `expires_at` / `expires_at_unix` are optional. A record without one is
 //!   permanent. An entry whose expiry has passed no longer rejects a join even
 //!   before [`BanList::prune_expired`] removes it from the file.
-//! - Identity and IP bans are independent. An IP ban blocks a connection from
-//!   that address before any credential is checked; an identity ban is checked
-//!   only after a password or token verifies.
+//! - Identity and IP bans are independent. An IP ban (exact host or range)
+//!   blocks a connection from a covered address before any credential is
+//!   checked; an identity ban is checked only after a password or token
+//!   verifies.
 //! - Expired entries are dropped when a list is loaded with an injected clock
 //!   ([`BanList::load_at`]) and pruned again before a write
 //!   ([`BanList::save_at`]). Lookups never mutate the list.
+//! - The denial is the same generic `auth.banned` for a covered address and an
+//!   exact ban. No response reveals whether or why the peer matched a record.
 //!
 //! # Persistence
 //!
@@ -61,17 +85,29 @@
 //!
 //! # Wire commands
 //!
-//! The listener implements Admin `ban` and `unban` over protocol v1
-//! (`crate::listen`) on top of this file. A served ban is persisted before it
-//! takes effect, so a crash cannot leave a remembered ban that is absent from
-//! disk or a disk ban that was never authorized.
+//! The listener implements Admin `ban`, `unban`, `ban_ip`, `unban_ip`, and
+//! `list_bans` over protocol v1 (`crate::listen`) on top of this file. A served
+//! ban is persisted before it takes effect, so a crash cannot leave a
+//! remembered ban that is absent from disk or a disk ban that was never
+//! authorized.
+//!
+//! # Listing
+//!
+//! [`BanList::page`] returns one bounded page in a stable order: identity bans
+//! first (ascending account id), then IP bans (ascending normalized address
+//! text), capped at a caller-supplied limit. [`BAN_LIST_PAGE_SIZE`] is the
+//! served default. Only the stored fields are exposed; the file format has no
+//! `created_by` and nothing else to leak.
 //!
 //! # Not implemented here
 //!
-//! `created_by`, network/CIDR entries, and the served IP-ban command. This
-//! module is the file half only; it has no sockets and no protocol shapes.
+//! `created_by` and network/CIDR entries. This module is the file half only;
+//! it has no sockets and no protocol shapes.
+//! `created_by` and the served IP-ban command. This module is the file half
+//! only; it has no sockets and no protocol shapes.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::net::IpAddr;
@@ -87,6 +123,142 @@ pub const BAN_FILE_FORMAT_VERSION: u16 = 1;
 
 /// Maximum accepted reason length in Unicode scalar values.
 pub const MAX_REASON_CHARS: usize = 200;
+
+/// Default bound on one served `list_bans` page, across both ban kinds.
+///
+/// Identity bans come first, then IP bans, each in stable key order, so the
+/// page is deterministic and small enough for one frame.
+pub const BAN_LIST_PAGE_SIZE: usize = 50;
+/// Widest IPv4 network accepted as a ban (`/8`).
+pub const MIN_IPV4_PREFIX_LEN: u8 = 8;
+
+/// Widest IPv6 network accepted as a ban (`/16`).
+pub const MIN_IPV6_PREFIX_LEN: u8 = 16;
+
+/// The IPv6 prefix at or above which an IPv4-mapped network folds to IPv4.
+const IPV4_MAPPED_PREFIX_LEN: u8 = 96;
+
+/// One IP ban key: a canonical IPv4/IPv6 network.
+///
+/// A single address is stored as its host route (`/32` or `/128`), so exact
+/// hosts and CIDR ranges share one matching path. The invariant is that
+/// `address` has every host bit clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IpBanNetwork {
+    address: IpAddr,
+    prefix_len: u8,
+}
+
+impl IpBanNetwork {
+    /// Parse an operator-supplied address or CIDR range.
+    ///
+    /// A bare address becomes a host route. IPv4-mapped IPv6 input folds to
+    /// IPv4 (`::ffff:192.0.2.0/120` becomes `192.0.2.0/24`). A malformed
+    /// address is [`codes::BAN_IP_INVALID`]; a bad mask, set host bits, or a
+    /// prefix wider than the documented minimum is
+    /// [`codes::BAN_CIDR_INVALID`].
+    pub fn parse(raw: &str) -> Result<Self, AuthError> {
+        let trimmed = raw.trim();
+        let (address_text, prefix_text) = match trimmed.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix)),
+            None => (trimmed, None),
+        };
+        let parsed: IpAddr = address_text.parse().map_err(|_| {
+            AuthError::new(
+                codes::BAN_IP_INVALID,
+                format!("invalid IP address {address_text:?}"),
+            )
+        })?;
+        let bits = address_bits(&parsed);
+        let prefix_len = match prefix_text {
+            None => bits,
+            Some(text) => text
+                .parse::<u8>()
+                .map_err(|_| cidr_invalid(format!("invalid CIDR prefix length {text:?}")))?,
+        };
+        if prefix_len > bits {
+            return Err(cidr_invalid(format!(
+                "CIDR prefix /{prefix_len} exceeds the {bits}-bit address family"
+            )));
+        }
+        if !host_bits_are_zero(&parsed, prefix_len) {
+            return Err(cidr_invalid(format!(
+                "CIDR {trimmed:?} has host bits set; use the network address instead"
+            )));
+        }
+
+        // Fold IPv4-mapped IPv6 to IPv4 only when the whole mapped prefix can
+        // be represented, matching how a single mapped address normalizes.
+        if let IpAddr::V6(v6) = parsed {
+            if v6.to_ipv4_mapped().is_some() {
+                if prefix_len < IPV4_MAPPED_PREFIX_LEN {
+                    return Err(cidr_invalid(format!(
+                        "IPv4-mapped CIDR {trimmed:?} is wider than /{IPV4_MAPPED_PREFIX_LEN}; use native IPv6 syntax"
+                    )));
+                }
+                let prefix_len = prefix_len - IPV4_MAPPED_PREFIX_LEN;
+                check_minimum_prefix(prefix_len, IpAddr::V4(v6.to_ipv4_mapped().expect("mapped")))?;
+                return Ok(Self {
+                    address: canonical_ip(parsed),
+                    prefix_len,
+                });
+            }
+        }
+        check_minimum_prefix(prefix_len, parsed)?;
+        Ok(Self {
+            address: parsed,
+            prefix_len,
+        })
+    }
+
+    /// The canonical network base address.
+    #[must_use]
+    pub const fn address(self) -> IpAddr {
+        self.address
+    }
+
+    /// The prefix length (`32`/`128` for an exact host).
+    #[must_use]
+    pub const fn prefix_len(self) -> u8 {
+        self.prefix_len
+    }
+
+    /// True when this key is an exact host route.
+    #[must_use]
+    pub fn is_host(self) -> bool {
+        self.prefix_len == address_bits(&self.address)
+    }
+
+    /// True when `ip` lies inside this network.
+    ///
+    /// An IPv4-mapped IPv6 peer is folded to IPv4 first, so it matches an
+    /// IPv4 range and an IPv4 host route.
+    #[must_use]
+    pub fn contains(self, ip: IpAddr) -> bool {
+        match (self.address, canonical_ip(ip)) {
+            (IpAddr::V4(network), IpAddr::V4(peer)) => {
+                let mask = ipv4_mask(self.prefix_len);
+                u32::from(peer) & mask == u32::from(network)
+            }
+            (IpAddr::V6(network), IpAddr::V6(peer)) => {
+                let mask = ipv6_mask(self.prefix_len);
+                u128::from(peer) & mask == u128::from(network)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for IpBanNetwork {
+    /// Host routes print as a bare address; ranges print `address/prefix`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_host() {
+            write!(formatter, "{}", self.address)
+        } else {
+            write!(formatter, "{}/{}", self.address, self.prefix_len)
+        }
+    }
+}
 
 /// One ban record as stored on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,7 +339,7 @@ struct RawIpBanRecord {
 pub struct PrunedBans {
     /// Expired identity bans in account-id order.
     pub accounts: Vec<AccountId>,
-    /// Expired IP bans in normalized address order.
+    /// Expired IP bans as normalized network keys in canonical order.
     pub ips: Vec<String>,
 }
 
@@ -179,6 +351,21 @@ impl PrunedBans {
     }
 }
 
+/// One bounded listing of installed bans.
+///
+/// Identity bans come first in ascending account-id order, then IP bans in
+/// ascending normalized-address order. Only records that fit `limit` are
+/// included; `truncated` reports that more exists on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BanPage {
+    /// Identity bans on this page.
+    pub entries: Vec<BanEntry>,
+    /// IP bans on this page, keyed by normalized address text.
+    pub ip_entries: Vec<(String, IpBanRecord)>,
+    /// True when either list had more records than the page holds.
+    pub truncated: bool,
+}
+
 /// A validated ban list loaded from one file.
 ///
 /// The list owns its records. A failed lookup, insert, or save cannot corrupt an
@@ -187,7 +374,7 @@ impl PrunedBans {
 pub struct BanList {
     path: Option<PathBuf>,
     entries: BTreeMap<AccountId, BanEntry>,
-    ip_bans: BTreeMap<String, IpBanRecord>,
+    ip_bans: BTreeMap<IpBanNetwork, IpBanRecord>,
 }
 
 impl BanList {
@@ -222,17 +409,17 @@ impl BanList {
             })?;
         }
         for (raw_ip, raw_record) in raw.ip_bans {
-            let ip = normalize_ip(&raw_ip)?;
+            let network = IpBanNetwork::parse(&raw_ip)?;
             validate_reason(&raw_record.reason)?;
             let record = IpBanRecord {
                 reason: raw_record.reason,
                 created_at_unix: raw_record.created_at_unix,
                 expires_at_unix: raw_record.expires_at_unix,
             };
-            if list.ip_bans.insert(ip.clone(), record).is_some() {
+            if list.ip_bans.insert(network, record).is_some() {
                 return Err(AuthError::new(
                     codes::ACCOUNT_FILE_INVALID,
-                    format!("duplicate ban for IP {ip}"),
+                    format!("duplicate ban for network {network}"),
                 ));
             }
         }
@@ -362,17 +549,19 @@ impl BanList {
             .is_some_and(|entry| entry.expires_at.is_none_or(|expires_at| expires_at > now))
     }
 
-    /// Insert one IP ban, normalizing the address and rejecting duplicates,
-    /// invalid reasons, and an expiry that is not strictly after `now`.
+    /// Insert one IP ban (address or CIDR range), normalizing the network and
+    /// rejecting duplicates, invalid reasons, and an expiry that is not
+    /// strictly after `now`.
     ///
-    /// Returns the normalized address used as the map key.
+    /// Returns the normalized key text (`address` for a host route,
+    /// `address/prefix` for a range).
     pub fn insert_ip_at(
         &mut self,
         ip: &str,
         record: IpBanRecord,
         now: u64,
     ) -> Result<String, AuthError> {
-        let ip = normalize_ip(ip)?;
+        let network = IpBanNetwork::parse(ip)?;
         validate_reason(&record.reason)?;
         if record
             .expires_at_unix
@@ -383,46 +572,61 @@ impl BanList {
                 "IP ban expiry must be in the future",
             ));
         }
-        if self.ip_bans.contains_key(&ip) {
+        if self.ip_bans.contains_key(&network) {
             return Err(AuthError::new(
                 codes::ACCOUNT_FILE_INVALID,
-                format!("duplicate ban for IP {ip}"),
+                format!("duplicate ban for network {network}"),
             ));
         }
-        self.ip_bans.insert(ip.clone(), record);
-        Ok(ip)
+        self.ip_bans.insert(network, record);
+        Ok(network.to_string())
     }
 
-    /// Remove one IP ban, normalizing the address first.
+    /// Remove one exact IP/network key, normalizing the input first.
     ///
-    /// A malformed address is not a ban: it returns `false` without touching
-    /// the list, so an operator typo cannot rewrite the file.
+    /// This is exact-key removal, not containment: removing `192.0.2.5` does
+    /// not remove `192.0.2.0/24`, and removing the range does not remove hosts
+    /// inside it. A malformed address is not a ban: it returns `false` without
+    /// touching the list, so an operator typo cannot rewrite the file.
     pub fn remove_ip(&mut self, ip: &str) -> bool {
-        normalize_ip(ip)
+        IpBanNetwork::parse(ip)
             .ok()
-            .is_some_and(|ip| self.ip_bans.remove(&ip).is_some())
+            .is_some_and(|network| self.ip_bans.remove(&network).is_some())
     }
 
-    /// True when `ip` has an IP ban record, expired or not.
+    /// True when `ip` names an exact stored key, expired or not.
+    ///
+    /// A range does not contain its hosts for this lookup; use
+    /// [`Self::is_ip_banned`] for containment.
     #[must_use]
     pub fn contains_ip(&self, ip: &str) -> bool {
-        normalize_ip(ip)
+        IpBanNetwork::parse(ip)
             .ok()
-            .is_some_and(|ip| self.ip_bans.contains_key(&ip))
+            .is_some_and(|network| self.ip_bans.contains_key(&network))
     }
 
-    /// True when `ip` is banned at `now`.
+    /// The stored record for `ip`, if the address has one (expired or not).
+    #[must_use]
+    pub fn record_for_ip(&self, ip: &str) -> Option<&IpBanRecord> {
+        IpBanNetwork::parse(ip)
+            .ok()
+            .and_then(|key| self.ip_bans.get(&key))
+    }
+
+    /// True when `ip` is covered by an active record at `now`.
     ///
-    /// The address is canonicalized the same way as on insert, so an
-    /// IPv4-mapped IPv6 peer matches its IPv4 ban. An entry whose
-    /// `expires_at_unix` is at or before `now` no longer blocks.
+    /// Exact hosts and ranges share this path. The address is canonicalized
+    /// the same way as on insert, so an IPv4-mapped IPv6 peer matches its IPv4
+    /// record. Overlapping records are allowed: the peer is denied when any
+    /// active record contains it, independent of insertion order. An entry
+    /// whose `expires_at_unix` is at or before `now` no longer blocks.
     #[must_use]
     pub fn is_ip_banned(&self, ip: IpAddr, now: u64) -> bool {
-        let key = canonical_ip_text(ip);
-        self.ip_bans.get(&key).is_some_and(|record| {
+        self.ip_bans.iter().any(|(network, record)| {
             record
                 .expires_at_unix
                 .is_none_or(|expires_at| expires_at > now)
+                && network.contains(ip)
         })
     }
 
@@ -448,10 +652,20 @@ impl BanList {
                     .expires_at_unix
                     .is_some_and(|expires_at| expires_at <= now)
             })
-            .map(|(ip, _)| ip.clone())
+            .map(|(network, _)| network.to_string())
             .collect();
-        for ip in &ips {
-            self.ip_bans.remove(ip);
+        let expired: Vec<IpBanNetwork> = self
+            .ip_bans
+            .iter()
+            .filter(|(_, record)| {
+                record
+                    .expires_at_unix
+                    .is_some_and(|expires_at| expires_at <= now)
+            })
+            .map(|(network, _)| *network)
+            .collect();
+        for network in &expired {
+            self.ip_bans.remove(network);
         }
         PrunedBans { accounts, ips }
     }
@@ -462,10 +676,19 @@ impl BanList {
         self.entries.len()
     }
 
-    /// Number of IP bans.
+    /// Number of IP bans, exact hosts and ranges together.
     #[must_use]
     pub fn ip_len(&self) -> usize {
         self.ip_bans.len()
+    }
+
+    /// Number of IP bans that are CIDR ranges rather than exact hosts.
+    #[must_use]
+    pub fn ip_range_len(&self) -> usize {
+        self.ip_bans
+            .keys()
+            .filter(|network| !network.is_host())
+            .count()
     }
 
     /// True when no identity ban exists.
@@ -485,9 +708,31 @@ impl BanList {
         self.entries.values()
     }
 
-    /// IP bans in stable normalized-address order.
-    pub fn ip_iter(&self) -> impl Iterator<Item = (&String, &IpBanRecord)> {
+    /// IP bans in stable canonical-network order.
+    pub fn ip_iter(&self) -> impl Iterator<Item = (&IpBanNetwork, &IpBanRecord)> {
         self.ip_bans.iter()
+    }
+
+    /// One bounded page: identity bans first, then IP bans, each in stable key
+    /// order.
+    ///
+    /// `limit` caps the combined count. `limit == 0` returns an empty page and
+    /// sets `truncated` when anything is installed.
+    #[must_use]
+    pub fn page(&self, limit: usize) -> BanPage {
+        let mut page = BanPage::default();
+        let identity_take = limit.min(self.entries.len());
+        page.entries = self.entries.values().take(identity_take).cloned().collect();
+        let remaining = limit.saturating_sub(identity_take);
+        page.ip_entries = self
+            .ip_bans
+            .iter()
+            .take(remaining)
+            .map(|(ip, record)| (ip.to_string(), record.clone()))
+            .collect();
+        page.truncated =
+            page.entries.len() < self.entries.len() || page.ip_entries.len() < self.ip_bans.len();
+        page
     }
 
     /// The path this list was loaded from or last saved to, if any.
@@ -501,7 +746,13 @@ impl BanList {
         let file = BanFile {
             format_version: BAN_FILE_FORMAT_VERSION,
             bans: self.entries.values().cloned().collect(),
-            ip_bans: self.ip_bans.clone(),
+            // Host routes serialize as a bare address so a legacy single-IP
+            // file keeps its exact keys; ranges add the `/prefix` suffix.
+            ip_bans: self
+                .ip_bans
+                .iter()
+                .map(|(network, record)| (network.to_string(), record.clone()))
+                .collect(),
         };
         serde_json::to_string_pretty(&file).map_err(|error| {
             AuthError::new(
@@ -540,6 +791,59 @@ impl BanList {
     }
 }
 
+/// Bit width of an address family.
+const fn address_bits(ip: &IpAddr) -> u8 {
+    match ip {
+        IpAddr::V4(_) => 32,
+        IpAddr::V6(_) => 128,
+    }
+}
+
+/// A CIDR error with its stable code.
+fn cidr_invalid(message: impl Into<String>) -> AuthError {
+    AuthError::new(codes::BAN_CIDR_INVALID, message)
+}
+
+/// Reject a prefix wider than the documented per-family minimum.
+fn check_minimum_prefix(prefix_len: u8, address: IpAddr) -> Result<(), AuthError> {
+    let (minimum, family) = match canonical_ip(address) {
+        IpAddr::V4(_) => (MIN_IPV4_PREFIX_LEN, "IPv4"),
+        IpAddr::V6(_) => (MIN_IPV6_PREFIX_LEN, "IPv6"),
+    };
+    if prefix_len < minimum {
+        return Err(cidr_invalid(format!(
+            "{family} CIDR prefix /{prefix_len} is wider than the supported minimum /{minimum}"
+        )));
+    }
+    Ok(())
+}
+
+/// True when every bit below `prefix_len` is clear.
+fn host_bits_are_zero(address: &IpAddr, prefix_len: u8) -> bool {
+    match address {
+        IpAddr::V4(v4) => u32::from(*v4) & !ipv4_mask(prefix_len) == 0,
+        IpAddr::V6(v6) => u128::from(*v6) & !ipv6_mask(prefix_len) == 0,
+    }
+}
+
+/// IPv4 network mask for a validated prefix length (`0..=32`).
+fn ipv4_mask(prefix_len: u8) -> u32 {
+    if prefix_len == 0 {
+        0
+    } else {
+        u32::MAX << (32 - u32::from(prefix_len))
+    }
+}
+
+/// IPv6 network mask for a validated prefix length (`0..=128`).
+fn ipv6_mask(prefix_len: u8) -> u128 {
+    if prefix_len == 0 {
+        0
+    } else {
+        u128::MAX << (128 - u32::from(prefix_len))
+    }
+}
+
 /// Fold an IPv4-mapped IPv6 address back to IPv4.
 fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
@@ -566,6 +870,45 @@ pub fn normalize_ip(raw: &str) -> Result<String, AuthError> {
         )
     })?;
     Ok(canonical_ip_text(ip))
+}
+
+/// Parse a ban duration (`30m`, `24h`, `7d`, `never`) into an absolute Unix
+/// expiry at `now`. `None` means permanent.
+///
+/// Whole units only and non-zero, case-insensitive `never`; an unknown suffix,
+/// a missing amount, or an overflow is [`codes::BAN_DURATION_INVALID`]. This is
+/// the one parser behind both the offline `--for` option and served `ban_ip`,
+/// so the two paths cannot drift.
+pub fn parse_ban_duration(raw: &str, now: u64) -> Result<Option<u64>, AuthError> {
+    let invalid = |message: String| AuthError::new(codes::BAN_DURATION_INVALID, message);
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("never") {
+        return Ok(None);
+    }
+    let (number, seconds_per_unit) = if let Some(number) = trimmed.strip_suffix('m') {
+        (number, 60_u64)
+    } else if let Some(number) = trimmed.strip_suffix('h') {
+        (number, 60_u64 * 60)
+    } else if let Some(number) = trimmed.strip_suffix('d') {
+        (number, 60_u64 * 60 * 24)
+    } else {
+        return Err(invalid(format!(
+            "duration must be 30m, 24h, 7d, or never; got {trimmed:?}"
+        )));
+    };
+    let amount: u64 = number
+        .parse()
+        .map_err(|_| invalid(format!("duration has no numeric amount: {trimmed:?}")))?;
+    if amount == 0 {
+        return Err(invalid("duration must be greater than zero".to_string()));
+    }
+    let delta = amount
+        .checked_mul(seconds_per_unit)
+        .ok_or_else(|| invalid("duration is too large".to_string()))?;
+    let expires_at = now
+        .checked_add(delta)
+        .ok_or_else(|| invalid("duration expiry overflows the clock".to_string()))?;
+    Ok(Some(expires_at))
 }
 
 /// Validate an operator reason before it is stored.
@@ -1050,6 +1393,392 @@ mod tests {
             codes::ACCOUNT_FILE_INVALID
         );
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn network(raw: &str) -> IpBanNetwork {
+        IpBanNetwork::parse(raw).unwrap_or_else(|error| panic!("{raw}: {error}"))
+    }
+
+    #[test]
+    fn cidr_parse_normalizes_host_routes_ranges_and_mapped_input() {
+        for (raw, expected) in [
+            ("192.0.2.7", "192.0.2.7"),
+            (" 192.0.2.0/24 ", "192.0.2.0/24"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("2001:db8::/32", "2001:db8::/32"),
+            ("0.0.0.0/8", "0.0.0.0/8"),
+            ("::/16", "::/16"),
+            ("::ffff:192.0.2.7", "192.0.2.7"),
+            ("::ffff:192.0.2.0/120", "192.0.2.0/24"),
+        ] {
+            let parsed = network(raw);
+            assert_eq!(parsed.to_string(), expected, "raw {raw:?}");
+            assert_eq!(
+                parsed.is_host(),
+                !expected.contains('/'),
+                "host-route flag for {raw:?}"
+            );
+        }
+        assert_eq!(network("192.0.2.7").prefix_len(), 32);
+        assert_eq!(network("2001:db8::1").prefix_len(), 128);
+        assert_eq!(network("192.0.2.0/24").prefix_len(), 24);
+        assert_eq!(network("2001:db8::/32").prefix_len(), 32);
+    }
+
+    #[test]
+    fn cidr_matches_first_last_and_just_outside_for_both_families() {
+        let v4 = network("192.0.2.0/24");
+        for inside in ["192.0.2.0", "192.0.2.1", "192.0.2.254", "192.0.2.255"] {
+            assert!(v4.contains(inside.parse().expect("v4")), "{inside}");
+        }
+        for outside in ["192.0.1.255", "192.0.3.0", "203.0.113.7"] {
+            assert!(!v4.contains(outside.parse().expect("v4")), "{outside}");
+        }
+        // An IPv4-mapped peer follows the same folded path as a v4 exact ban.
+        assert!(v4.contains("::ffff:192.0.2.200".parse().expect("mapped")));
+        let mapped = network("::ffff:192.0.2.0/120");
+        assert!(mapped.contains("192.0.2.255".parse().expect("v4")));
+        assert!(mapped.contains("::ffff:192.0.2.255".parse().expect("mapped")));
+
+        let v6 = network("2001:db8::/32");
+        for inside in [
+            "2001:db8::",
+            "2001:db8::1",
+            "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+        ] {
+            assert!(v6.contains(inside.parse().expect("v6")), "{inside}");
+        }
+        for outside in [
+            "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff",
+            "2001:db7::",
+            "2001:db9::",
+        ] {
+            assert!(!v6.contains(outside.parse().expect("v6")), "{outside}");
+        }
+    }
+
+    #[test]
+    fn cidr_rejects_bad_masks_host_bits_and_oversized_ranges() {
+        for raw in [
+            "192.0.2.0/33",
+            "2001:db8::/129",
+            "192.0.2.0/7",
+            "2001:db8::/15",
+            "192.0.2.5/24",
+            "2001:db8::1/32",
+            "192.0.2.0/abc",
+            "192.0.2.0/",
+            "192.0.2.0/24/8",
+            "::ffff:192.0.2.0/95",
+        ] {
+            assert_eq!(
+                IpBanNetwork::parse(raw).expect_err(raw).code(),
+                codes::BAN_CIDR_INVALID,
+                "raw {raw:?}"
+            );
+        }
+        assert_eq!(
+            IpBanNetwork::parse("not-an-ip/24")
+                .expect_err("bad address")
+                .code(),
+            codes::BAN_IP_INVALID
+        );
+        assert_eq!(
+            IpBanNetwork::parse("192.0.2.0/24")
+                .expect("valid range")
+                .to_string(),
+            "192.0.2.0/24",
+            "the boundary prefixes themselves are accepted"
+        );
+        assert_eq!(
+            IpBanNetwork::parse("0.0.0.0/8")
+                .expect("exactly the widest v4")
+                .to_string(),
+            "0.0.0.0/8"
+        );
+        assert_eq!(
+            IpBanNetwork::parse("::/16")
+                .expect("exactly the widest v6")
+                .to_string(),
+            "::/16"
+        );
+    }
+
+    #[test]
+    fn ban_file_load_rejects_a_malformed_range() {
+        let text = r#"{
+          "format_version": 1,
+          "bans": [],
+          "ip_bans": {
+            "192.0.2.5/24": {"reason":"bad","created_at_unix":1}
+          }
+        }"#;
+        assert_eq!(
+            BanList::parse(text).expect_err("host bits").code(),
+            codes::BAN_CIDR_INVALID
+        );
+    }
+
+    #[test]
+    fn cidr_expiry_blocks_until_expired_then_prune_removes_it() {
+        let now = 1_000;
+        let mut list = BanList::default();
+        list.insert_ip_at(
+            "192.0.2.0/24",
+            IpBanRecord {
+                reason: "expiring range".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: Some(now),
+            },
+            now - 1,
+        )
+        .expect("insert past expiry at an earlier clock");
+        let ip = "192.0.2.7".parse().expect("ip");
+        assert!(!list.is_ip_banned(ip, now));
+        assert!(list.contains_ip("192.0.2.0/24"), "read never mutates");
+        assert_eq!(list.ip_len(), 1);
+
+        let removed = list.prune_expired(now);
+        assert_eq!(removed.ips, vec!["192.0.2.0/24".to_string()]);
+        assert!(!list.contains_ip("192.0.2.0/24"));
+        assert_eq!(list.ip_range_len(), 0);
+
+        list.insert_ip_at(
+            "2001:db8::/32",
+            IpBanRecord {
+                reason: "permanent range".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: None,
+            },
+            now,
+        )
+        .expect("insert permanent range");
+        assert!(list.is_ip_banned("2001:db8::1".parse().expect("v6"), u64::MAX));
+        assert!(list.prune_expired(u64::MAX).is_empty());
+        assert_eq!(list.ip_range_len(), 1);
+    }
+
+    #[test]
+    fn exact_and_range_removal_are_independent() {
+        let now = 100;
+        let exact = "192.0.2.5";
+        let range = "192.0.2.0/24";
+        let record = |reason: &str| IpBanRecord {
+            reason: reason.to_string(),
+            created_at_unix: 10,
+            expires_at_unix: None,
+        };
+        let mut list = BanList::default();
+        list.insert_ip_at(exact, record("exact"), now)
+            .expect("exact");
+        list.insert_ip_at(range, record("range"), now)
+            .expect("range");
+
+        // Removing the host leaves the covering range active.
+        assert!(list.remove_ip("192.0.2.5"));
+        assert!(!list.contains_ip("192.0.2.5"));
+        assert!(list.is_ip_banned("192.0.2.5".parse().expect("ip"), now));
+        assert!(list.is_ip_banned("192.0.2.6".parse().expect("ip"), now));
+        assert!(list.remove_ip("192.0.2.0/24"));
+        assert!(!list.is_ip_banned("192.0.2.6".parse().expect("ip"), now));
+
+        // Removing the range leaves an exact host inside it active.
+        let mut list = BanList::default();
+        list.insert_ip_at(range, record("range"), now)
+            .expect("range");
+        list.insert_ip_at(exact, record("exact"), now)
+            .expect("exact");
+        assert!(list.remove_ip("192.0.2.0/24"));
+        assert!(list.is_ip_banned("192.0.2.5".parse().expect("ip"), now));
+        assert!(!list.is_ip_banned("192.0.2.6".parse().expect("ip"), now));
+        assert!(list.contains_ip("192.0.2.5"));
+    }
+
+    #[test]
+    fn overlapping_ranges_are_deterministic_and_order_independent() {
+        let now = 100;
+        let raw = [
+            ("10.0.0.0/8", "wide"),
+            ("10.1.0.0/16", "middle"),
+            ("10.1.0.0/24", "narrow"),
+            ("10.1.2.3", "exact"),
+        ];
+        let build = |order: [usize; 4]| {
+            let mut list = BanList::default();
+            for index in order {
+                let (network, reason) = raw[index];
+                list.insert_ip_at(
+                    network,
+                    IpBanRecord {
+                        reason: reason.to_string(),
+                        created_at_unix: 10,
+                        expires_at_unix: None,
+                    },
+                    now,
+                )
+                .expect("insert");
+            }
+            list
+        };
+        let forward = build([0, 1, 2, 3]);
+        let reverse = build([3, 2, 1, 0]);
+        for address in ["10.0.0.1", "10.1.2.3", "10.1.99.1", "10.255.255.255"] {
+            let ip = address.parse().expect("ip");
+            assert!(forward.is_ip_banned(ip, now), "{address}");
+            assert!(reverse.is_ip_banned(ip, now), "{address}");
+        }
+        assert!(!forward.is_ip_banned("11.0.0.1".parse().expect("ip"), now));
+        assert!(!reverse.is_ip_banned("11.0.0.1".parse().expect("ip"), now));
+        assert_eq!(
+            forward.to_json().expect("forward json"),
+            reverse.to_json().expect("reverse json"),
+            "serialization is canonical regardless of insertion order"
+        );
+        assert_eq!(forward.ip_len(), 4);
+        assert_eq!(forward.ip_range_len(), 3);
+    }
+
+    #[test]
+    fn cidr_bans_round_trip_through_json_and_the_file() {
+        let dir = temp_dir("cidr-roundtrip");
+        let path = dir.join("bans.json");
+        let now = 1_000;
+        let mut list = BanList::default();
+        for (raw, reason) in [
+            ("192.0.2.0/24", "v4 range"),
+            ("198.51.100.7", "v4 exact"),
+            ("2001:db8::/32", "v6 range"),
+        ] {
+            list.insert_ip_at(
+                raw,
+                IpBanRecord {
+                    reason: reason.to_string(),
+                    created_at_unix: 10,
+                    expires_at_unix: None,
+                },
+                now,
+            )
+            .expect("insert");
+        }
+        let json = list.to_json().expect("encode");
+        assert!(json.contains("\"192.0.2.0/24\""), "{json}");
+        assert!(json.contains("\"198.51.100.7\""), "{json}");
+        assert!(json.contains("\"2001:db8::/32\""), "{json}");
+        assert!(
+            !json.contains("198.51.100.7/32"),
+            "a host route serializes without /32: {json}"
+        );
+
+        list.save(&path).expect("save");
+        let loaded = BanList::load(&path).expect("load");
+        assert_eq!(loaded.ip_len(), 3);
+        assert_eq!(loaded.ip_range_len(), 2);
+        assert!(loaded.is_ip_banned("192.0.2.42".parse().expect("ip"), now));
+        assert!(loaded.is_ip_banned("2001:db8:1::1".parse().expect("v6"), now));
+        assert!(!loaded.is_ip_banned("198.51.100.8".parse().expect("ip"), now));
+        assert_eq!(loaded.to_json().expect("re-encode"), json);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn page_orders_identity_before_ip_and_reports_truncation() {
+        let now = 1_000;
+        let mut list = list_with(&[
+            entry("local:cccc3333", "third", 3),
+            entry("local:aaaa1111", "first", 1),
+            entry("local:bbbb2222", "second", 2),
+        ]);
+        list.insert_ip_at(
+            "203.0.113.9",
+            IpBanRecord {
+                reason: "ip nine".to_string(),
+                created_at_unix: 9,
+                expires_at_unix: None,
+            },
+            now,
+        )
+        .expect("insert ip");
+        list.insert_ip_at(
+            "203.0.113.2",
+            IpBanRecord {
+                reason: "ip two".to_string(),
+                created_at_unix: 2,
+                expires_at_unix: Some(now + 60),
+            },
+            now,
+        )
+        .expect("insert ip");
+
+        let page = list.page(4);
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|entry| entry.account_id.to_string())
+                .collect::<Vec<_>>(),
+            vec!["local:aaaa1111", "local:bbbb2222", "local:cccc3333"],
+            "identity bans keep account-id order and come first"
+        );
+        assert_eq!(
+            page.ip_entries
+                .iter()
+                .map(|(ip, _)| ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["203.0.113.2"],
+            "IP bans follow identity bans in address order"
+        );
+        assert!(page.truncated, "the second IP ban does not fit");
+
+        let page = list.page(5);
+        assert_eq!(page.entries.len(), 3);
+        assert_eq!(
+            page.ip_entries
+                .iter()
+                .map(|(ip, _)| ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["203.0.113.2", "203.0.113.9"]
+        );
+        assert!(!page.truncated);
+
+        let empty = list.page(0);
+        assert!(empty.entries.is_empty());
+        assert!(empty.ip_entries.is_empty());
+        assert!(empty.truncated, "a zero page hides installed records");
+
+        let nothing = BanList::default().page(50);
+        assert!(!nothing.truncated);
+        assert!(nothing.entries.is_empty() && nothing.ip_entries.is_empty());
+    }
+
+    #[test]
+    fn page_honours_the_served_default_of_fifty() {
+        let mut list = BanList::default();
+        for index in 0..60_u32 {
+            list.insert(entry(&format!("local:{index:08x}"), "r", 1))
+                .expect("insert");
+        }
+        let page = list.page(BAN_LIST_PAGE_SIZE);
+        assert_eq!(page.entries.len(), BAN_LIST_PAGE_SIZE);
+        assert!(page.ip_entries.is_empty());
+        assert!(page.truncated);
+    }
+
+    #[test]
+    fn duration_parser_accepts_the_documented_forms_only() {
+        let now = 1_796_000_000;
+        assert_eq!(parse_ban_duration("30m", now), Ok(Some(now + 1_800)));
+        assert_eq!(parse_ban_duration("24h", now), Ok(Some(now + 86_400)));
+        assert_eq!(parse_ban_duration("7d", now), Ok(Some(now + 604_800)));
+        assert_eq!(parse_ban_duration(" NEVER ", now), Ok(None));
+        for raw in ["", "0m", "30", "30s", "abc", "-1h", "1.5h"] {
+            let error = parse_ban_duration(raw, now).expect_err("invalid duration");
+            assert_eq!(error.code(), codes::BAN_DURATION_INVALID, "{raw:?}");
+        }
+        assert_eq!(
+            parse_ban_duration("18446744073709551615d", now)
+                .expect_err("overflow")
+                .code(),
+            codes::BAN_DURATION_INVALID
+        );
     }
 
     #[test]

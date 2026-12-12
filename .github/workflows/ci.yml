@@ -76,6 +76,8 @@ jobs:
           set -euo pipefail
           ./scripts/smoke_restore_drill.sh | tee "$RUNNER_TEMP/restore-drill.txt"
           grep -q '^RESTORE_DRILL_SMOKE status=ok$' "$RUNNER_TEMP/restore-drill.txt"
+      - name: World stats command
+        run: bash scripts/smoke_server_stats.sh
       - name: Dev TLS certificates
         run: bash scripts/gen_dev_tls.sh --self-test
       - name: Tool self-tests
@@ -268,6 +270,7 @@ jobs:
             smoke_objective_card \
             smoke_editor_gamepad_dialogs \
             smoke_gamepad_playthrough \
+            smoke_camera_presets \
             smoke_editor_library_save \
             smoke_editor_library_import \
             smoke_editor_library_delete \
@@ -288,9 +291,13 @@ jobs:
             smoke_editor_help \
             smoke_editor_surface \
             smoke_voxel_texture_array \
+            smoke_rp_tiles \
             smoke_editor_chunk_mesh \
             smoke_quit_confirm \
-            smoke_pack_discovery; do
+            smoke_pack_discovery \
+            smoke_demand_panel \
+            smoke_perf_hud \
+            smoke_toast_center; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
@@ -308,6 +315,7 @@ jobs:
             smoke_layout_150 \
             smoke_rtl_layout \
             smoke_keybinds \
+            smoke_action_rebind \
             smoke_color_mode \
             smoke_contrast_audit \
             smoke_autosave \
@@ -315,7 +323,8 @@ jobs:
             smoke_reduced_motion \
             smoke_privacy_consent \
             smoke_profile_settings \
-            smoke_reduced_motion_ui; do
+            smoke_reduced_motion_ui \
+            smoke_mod_selection; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

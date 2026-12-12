@@ -229,6 +229,11 @@ static func active_editor_prefs_path() -> String:
 	return Profile.editor_prefs_path()
 
 
+## The live profile's editor onboarding/objective state file.
+static func active_onboarding_path() -> String:
+	return Profile.onboarding_path()
+
+
 ## Whole-number volume in 0..100. Numbers round and clamp; anything else is
 ## the default. Booleans are deliberately not numbers here.
 static func sanitize_volume(raw) -> int:

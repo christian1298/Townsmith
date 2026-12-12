@@ -765,10 +765,34 @@ pub enum ClientCommand {
         /// Namespaced account identity.
         account_id: String,
     },
+    /// Ban one peer address (Admin only, D-041). Persisted before it takes
+    /// effect and normalized like the offline `--ban-ip` option.
+    ///
+    /// IPv4-mapped IPv6 (`::ffff:203.0.113.7`) and surrounding whitespace
+    /// collapse to the IPv4 key. The ban blocks `auth_join` and `resume`
+    /// before any credential work, and evicts a live session on its next
+    /// non-exit command.
+    BanIp {
+        /// IPv4 or IPv6 literal to ban.
+        ip: String,
+        /// Optional operator reason, 1–[`MAX_BAN_REASON_CHARS`] characters.
+        #[serde(default)]
+        reason: Option<String>,
+        /// Optional lifetime: `30m`, `24h`, `7d`, or `never`. `None` is also
+        /// permanent.
+        #[serde(default)]
+        duration: Option<String>,
+    },
+    /// Remove one peer address from the IP ban list (Admin only, D-041).
+    UnbanIp {
+        /// IPv4 or IPv6 literal; normalized before lookup.
+        ip: String,
+    },
     /// List installed bans (Admin only, D-041).
     ///
-    /// Read-only and never journaled. Entries are sorted by account id;
-    /// expired entries are pruned before the list is reported.
+    /// Read-only and never journaled. One bounded page: identity bans first,
+    /// then IP bans, each in stable order; expired entries are pruned before
+    /// the page is reported.
     ListBans,
     Disconnect,
 }
@@ -814,6 +838,8 @@ impl ClientCommand {
             ClientCommand::Kick { .. } => "kick",
             ClientCommand::Ban { .. } => "ban",
             ClientCommand::Unban { .. } => "unban",
+            ClientCommand::BanIp { .. } => "ban_ip",
+            ClientCommand::UnbanIp { .. } => "unban_ip",
             ClientCommand::ListBans => "list_bans",
             ClientCommand::Disconnect => "disconnect",
         }
@@ -826,6 +852,23 @@ pub struct BanListEntry {
     /// Namespaced account identity.
     pub account_id: String,
     /// Operator reason; never sent to a kicked client.
+    pub reason: String,
+    /// Ban time, seconds since the Unix epoch.
+    pub created_at: u64,
+    /// Expiry, seconds since the Unix epoch; `None` is permanent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
+/// One installed IP ban in a [`ServerMessage::BanListReport`].
+///
+/// Deliberately carries nothing beyond the stored file fields: the normalized
+/// address, the operator reason, and the two timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpBanListEntry {
+    /// Normalized address text (IPv4-mapped IPv6 folded to IPv4).
+    pub ip: String,
+    /// Operator reason; never sent to a banned client.
     pub reason: String,
     /// Ban time, seconds since the Unix epoch.
     pub created_at: u64,
@@ -1561,12 +1604,42 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at: Option<u64>,
     },
-    /// Sorted ban registry snapshot (Admin only, D-041).
+    /// Result of an Admin `ban_ip`/`unban_ip` (D-041).
+    ///
+    /// Mirrors [`ServerMessage::BanReport`] for the address list. Nothing here
+    /// is journaled or part of the world checksum.
+    IpBanReport {
+        /// Normalized address text.
+        ip: String,
+        /// Whether the address is banned after the command.
+        banned: bool,
+        /// Whether this command changed the persisted list.
+        changed: bool,
+        /// IP bans currently installed.
+        ip_bans: u32,
+        /// Expiry in seconds since the Unix epoch; `None` is permanent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<u64>,
+    },
+    /// Bounded ban registry snapshot (Admin only, D-041).
+    ///
+    /// Identity bans first, then IP bans, each in stable order. Older clients
+    /// that only read `bans`/`count` remain valid because both new fields have
+    /// serde defaults.
     BanListReport {
-        /// Every installed ban, ascending by account id.
+        /// Installed identity bans on this page, ascending by account id.
         bans: Vec<BanListEntry>,
-        /// Number of entries; equals `bans.len()`.
+        /// Number of identity entries; equals `bans.len()`.
         count: u32,
+        /// Installed IP bans on this page, ascending by normalized-address text.
+        #[serde(default)]
+        ip_bans: Vec<IpBanListEntry>,
+        /// Number of IP entries; equals `ip_bans.len()`.
+        #[serde(default)]
+        ip_count: u32,
+        /// True when more records exist than fit on this page.
+        #[serde(default)]
+        truncated: bool,
     },
     Goodbye,
 }
@@ -1725,6 +1798,8 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "kick",
         "ban",
         "unban",
+        "ban_ip",
+        "unban_ip",
         "list_bans",
         "disconnect",
     ];
@@ -2214,6 +2289,8 @@ impl Session {
             ),
             ClientCommand::Ban { .. }
             | ClientCommand::Unban { .. }
+            | ClientCommand::BanIp { .. }
+            | ClientCommand::UnbanIp { .. }
             | ClientCommand::ListBans => reject(
                 crate::world::codes::FORBIDDEN,
                 "ban requires the shared listener and an authenticated admin",

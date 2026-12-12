@@ -299,7 +299,7 @@ The hint is hidden when the tutorial is complete, is not a focus stop, and has a
 |---|---|
 | Movement | WASD, Shift, Q/E, wheel, right-drag look |
 | Build | Enter (Architect), Esc (Mayor/back), G road, R rotate, I/U/K trades, 1/2/3 zones |
-| Simulation | F2 citizens, F3/F6/F7/F8 views, N found, M Mayor |
+| Simulation | F2 citizens, Shift+F3/F6/F7/F8 views, N found, M Mayor |
 | System | F5 save, F9 load, F10 settlements, `?`/F12 controls |
 
 `CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is part of `scripts/smoke_m0.sh`.
@@ -328,7 +328,7 @@ The world-side "press I/U/K" toast and automatic cottage selection for the house
 
 The three autosaving slots now have a chooser. When more than one readable slot exists, the main menu opens a modal picker with `Empty` / `Corrupt save` / `date · size` rows; the newest readable slot is focused, empty and corrupt rows are disabled, and choosing a slot hands its number to the world scene through `AppState`. One readable slot keeps the one-click Resume path, and slot 1 still falls back to the legacy `world.json`.
 
-The picker can also duplicate the focused readable slot into the first free slot with a byte-identical save JSON and a fresh `(copy)` sidecar; `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1` covers the copy, timestamp, source immutability, and full-slot refusal. Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=16`). The existing menu pins (`buttons=7`, `checksum=349ec532`) and `SAVE_SLOTS checks=9` are unchanged.
+The picker can also duplicate the focused readable slot into the first free slot with a byte-identical save JSON and a fresh `(copy)` sidecar; `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1` covers the copy, timestamp, source immutability, and full-slot refusal. Marker: `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`; `scripts/smoke_main_menu_slots.sh` runs it twice and diffs the marker, and the aggregate gate runs it last (`M0_SMOKE status=ok smokes=16`). The existing menu pins (`buttons=8`, `checksum=2cf1465e`) and `SAVE_SLOTS checks=9` are unchanged.
 
 ## 28. Guided trade actions (2026-12-06)
 
