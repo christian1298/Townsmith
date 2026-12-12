@@ -45,9 +45,7 @@ extends CanvasLayer
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
-<<<<<<< HEAD
 const ContrastAudit = preload("res://contrast_audit.gd")
-=======
 const UiMotion = preload("res://ui_motion.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
@@ -55,7 +53,6 @@ const UiMotion = preload("res://ui_motion.gd")
 const OPEN_SECONDS := 0.12
 const CLOSE_SECONDS := 0.10
 const DIALOG_SECONDS := 0.10
->>>>>>> b757477 (feat(a11y): honour reduced motion in UI transitions)
 
 const MAIN_MENU_SCENE := "res://main_menu.tscn"
 const BUTTON_WIDTH := 320.0
