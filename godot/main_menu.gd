@@ -323,7 +323,13 @@ var _open_language := MenuSettings.DEFAULT_LANGUAGE
 ## Locale codes in the language row order, parallel to the OptionButton items.
 var _language_codes := PackedStringArray()
 var _movement_scheme := InputBindings.DEFAULT_SCHEME
+## Snapshot of the binding file's scheme + captured keys when Settings opened.
 var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
+var _open_bindings := {}
+var _settings_rebind: Button
+var _settings_capture: Label
+## Index into InputBindings.ACTIONS while a capture sequence runs, else -1.
+var _capture_step := -1
 var _applying_settings := false
 ## Base `font_size` override per control, stored once so repeated scale applies
 ## multiply the original rather than compounding.
@@ -404,6 +410,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_camera_smoke.cfg"
 	if args.has("--keybinds-smoke"):
 		_settings_path = "user://settings_keybinds_smoke.cfg"
+	if args.has("--key-capture-smoke"):
+		_settings_path = "user://settings_key_capture_smoke.cfg"
 	if args.has("--color-mode-smoke"):
 		_settings_path = "user://settings_color_mode_smoke.cfg"
 	if args.has("--language-pack-smoke"):
@@ -449,6 +457,10 @@ func _ready() -> void:
 	if args.has("--keybinds-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_keybinds_smoke")
+		return
+	if args.has("--key-capture-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_key_capture_smoke")
 		return
 	if args.has("--color-mode-smoke"):
 		_smoke_mode = true
@@ -1592,6 +1604,33 @@ func _build_settings_overlay() -> void:
 	_settings_movement.focus_entered.connect(_on_overlay_focus.bind(_settings_movement))
 	movement_row.add_child(_settings_movement)
 
+	# Rebind row: capture forward, back, left, right in order. The prompt row
+	# below it only appears while a capture sequence is running.
+	var rebind_row := HBoxContainer.new()
+	rebind_row.name = "RebindRow"
+	rebind_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(rebind_row)
+	_settings_rebind = Button.new()
+	_settings_rebind.name = "RebindMovement"
+	_settings_rebind.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+	_settings_rebind.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_rebind.focus_mode = Control.FOCUS_ALL
+	_settings_rebind.add_theme_font_size_override("font_size", 16)
+	_settings_rebind.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_rebind.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_rebind.pressed.connect(_on_rebind_pressed)
+	_settings_rebind.focus_entered.connect(_on_overlay_focus.bind(_settings_rebind))
+	rebind_row.add_child(_settings_rebind)
+
+	_settings_capture = Label.new()
+	_settings_capture.name = "CaptureHint"
+	_settings_capture.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_settings_capture.add_theme_font_size_override("font_size", 14)
+	_settings_capture.add_theme_color_override("font_color", ACCENT_COLOR)
+	_settings_capture.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_capture.visible = false
+	column.add_child(_settings_capture)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -1643,9 +1682,11 @@ func _build_settings_overlay() -> void:
 	_settings_motion.focus_neighbor_top = _settings_autosave.get_path()
 	_settings_motion.focus_neighbor_bottom = _settings_movement.get_path()
 	_settings_movement.focus_neighbor_top = _settings_motion.get_path()
-	_settings_movement.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_movement.focus_neighbor_bottom = _settings_rebind.get_path()
+	_settings_rebind.focus_neighbor_top = _settings_movement.get_path()
+	_settings_rebind.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_movement.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_rebind.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_reset.focus_neighbor_top = _settings_invert.get_path()
 	_settings_reset.focus_neighbor_bottom = _settings_save.get_path()
@@ -1777,6 +1818,9 @@ func _apply_locale(locale: String) -> String:
 		for index in InputBindings.SCHEMES.size():
 			_settings_movement.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.movement." + str(InputBindings.SCHEMES[index])))
+	if _settings_rebind != null:
+		_settings_rebind.text = _i18n.t("base.ui.menu.settings.rebind")
+	_refresh_capture_row()
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
@@ -1907,6 +1951,20 @@ func _refresh_accessibility() -> void:
 		_i18n.t("base.ui.menu.a11y.cancel_hint")
 	)
 	_a11y_set(
+		_settings_rebind,
+		_settings_rebind.text,
+		_i18n.t("base.ui.menu.a11y.rebind_hint")
+	)
+	_a11y_set(
+		_settings_capture,
+		_i18n.t("base.ui.menu.a11y.capture"),
+		(
+			_settings_capture.text
+			if not _settings_capture.text.is_empty()
+			else _i18n.t("base.ui.menu.a11y.capture_idle")
+		)
+	)
+	_a11y_set(
 		_settings_status,
 		_i18n.t("base.ui.menu.a11y.status"),
 		(
@@ -1968,6 +2026,8 @@ func accessibility_snapshot() -> Dictionary:
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
 			"movement": _a11y_entry(_settings_movement, "option"),
+			"rebind": _a11y_entry(_settings_rebind, "button"),
+			"capture": _a11y_entry(_settings_capture, "status"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
 			"status": _a11y_entry(_settings_status, "status"),
@@ -3221,9 +3281,77 @@ func _invert_y_index(enabled: bool) -> int:
 func _on_movement_selected(index: int) -> void:
 	if index < 0 or index >= InputBindings.SCHEMES.size():
 		return
+	InputBindings.cancel_capture()
 	_movement_scheme = InputBindings.set_scheme(InputBindings.SCHEMES[index])
+	_refresh_capture_row()
 	if _applying_settings:
 		return
+
+
+## Start a forward→back→left→right capture sequence. The draft seeds from the
+## active scheme so a conflict is caught against the keys in use today.
+func _on_rebind_pressed() -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	InputBindings.begin_capture("forward")
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+## Feed one key into the active capture. Reserved keys never bind, a key
+## already used by another movement action is rejected, and the last action
+## completes the sequence.
+func _handle_capture_key(event: InputEventKey) -> void:
+	var action := InputBindings.capture_action()
+	if action.is_empty():
+		return
+	var key := int(event.keycode)
+	if key == 0:
+		key = int(event.physical_keycode)
+	if key == KEY_ESCAPE:
+		InputBindings.cancel_capture()
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.canceled")
+		_refresh_capture_row()
+		return
+	var result := InputBindings.capture_key(action, key)
+	if result == InputBindings.CAPTURE_CONFLICT:
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.conflict")
+	elif result == InputBindings.CAPTURE_RESERVED:
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.reserved")
+	elif result == InputBindings.CAPTURE_INVALID:
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.reserved")
+	else:
+		if InputBindings.is_capturing():
+			var index := InputBindings.ACTIONS.find(action)
+			InputBindings.begin_capture(InputBindings.ACTIONS[index + 1])
+			_settings_status.text = ""
+		else:
+			_settings_status.text = _i18n.t("base.ui.menu.settings.capture.done")
+	_movement_scheme = InputBindings.scheme()
+	_refresh_capture_row()
+
+
+## Keep the prompt label, the scheme dropdown, and the live preview in sync
+## with the capture state.
+func _refresh_capture_row() -> void:
+	if _settings_capture == null:
+		return
+	var action := InputBindings.capture_action()
+	_settings_capture.visible = not action.is_empty()
+	if action.is_empty():
+		_settings_capture.text = ""
+	else:
+		_settings_capture.text = "%s  %s" % [
+			_i18n.t("base.ui.menu.settings.capture." + action),
+			_i18n.t("base.ui.menu.settings.capture.hint"),
+		]
+	_movement_scheme = InputBindings.scheme()
+	if _settings_movement != null:
+		var index := InputBindings.SCHEMES.find(_movement_scheme)
+		_applying_settings = true
+		_settings_movement.select(index)
+		_applying_settings = false
+	_refresh_accessibility()
 
 
 func _rebuild_language_options() -> void:
@@ -3267,6 +3395,8 @@ func _open_settings() -> void:
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
 	_open_movement_scheme = _movement_scheme
+	_open_bindings = InputBindings.snapshot()
+	InputBindings.cancel_capture()
 	_open_language = _language
 	_rebuild_language_options()
 	_applying_settings = true
@@ -3285,6 +3415,7 @@ func _open_settings() -> void:
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_settings_status.text = ""
+	_refresh_capture_row()
 	_update_volume_value()
 	_update_sensitivity_value()
 	_refresh_accessibility()
@@ -3319,6 +3450,7 @@ func _on_settings_reset() -> void:
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_autosave_seconds = MenuSettings.apply_autosave(defaults["autosave_seconds"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
+	InputBindings.cancel_capture()
 	_movement_scheme = InputBindings.reset_defaults()
 	_language = _i18n.set_locale(MenuSettings.DEFAULT_LANGUAGE)
 	MenuSettings.apply(_volume, _muted)
@@ -3340,6 +3472,7 @@ func _on_settings_reset() -> void:
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
+	_refresh_capture_row()
 	_update_volume_value()
 	_update_sensitivity_value()
 	_apply_locale(_language)
@@ -3347,6 +3480,7 @@ func _on_settings_reset() -> void:
 
 
 func _on_settings_save() -> void:
+	InputBindings.cancel_capture()
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
@@ -3377,7 +3511,8 @@ func _on_settings_cancel() -> void:
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
-	_movement_scheme = InputBindings.set_scheme(_open_movement_scheme)
+	InputBindings.cancel_capture()
+	_movement_scheme = InputBindings.restore(_open_bindings)
 	_language = _i18n.set_locale(_open_language)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
@@ -3402,6 +3537,17 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if (
+		event is InputEventKey
+		and event.pressed
+		and not event.echo
+		and _settings_overlay != null
+		and _settings_overlay.visible
+		and InputBindings.is_capturing()
+	):
+		_handle_capture_key(event)
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if (
 			event.keycode == KEY_C
@@ -3493,6 +3639,7 @@ func _run_display_smoke() -> void:
 	if _window_mode != "windowed":
 		status = "cancel_restore"
 
+	_open_settings()
 	_i18n.set_locale("de")
 	_apply_locale("de")
 	checks += 1
@@ -4156,6 +4303,106 @@ func _run_keybinds_smoke() -> void:
 	else:
 		push_error("Keybinds smoke failed: %s" % status)
 		print("MENU_KEYBINDS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+func _run_key_capture_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := InputBindings.PATH
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	checks += 1
+	InputBindings.load_bindings(path)
+	InputBindings.begin_capture("forward")
+	if InputBindings.capture_action() != "forward" or not InputBindings.is_capturing():
+		status = "begin"
+	checks += 1
+	InputBindings.begin_capture("back")
+	if InputBindings.capture_key("back", KEY_W) != InputBindings.CAPTURE_CONFLICT:
+		status = "conflict"
+	checks += 1
+	if InputBindings.capture_key("back", KEY_ESCAPE) != InputBindings.CAPTURE_RESERVED:
+		status = "reserved"
+	checks += 1
+	var keys := {"forward": KEY_I, "back": KEY_K, "left": KEY_J, "right": KEY_L}
+	for action in InputBindings.ACTIONS:
+		InputBindings.begin_capture(action)
+		if InputBindings.capture_key(action, int(keys[action])) != InputBindings.CAPTURE_OK:
+			status = "capture_" + action
+	checks += 1
+	if InputBindings.scheme() != "custom" or InputBindings.key_for("forward") != KEY_I:
+		status = "custom"
+	checks += 1
+	if InputBindings.save_bindings(path) != OK:
+		status = "save"
+	checks += 1
+	if InputBindings.load_bindings(path) != "custom" or InputBindings.key_for("right") != KEY_L:
+		status = "roundtrip"
+	checks += 1
+	var saved := InputBindings.snapshot()
+	InputBindings.reset_defaults()
+	if InputBindings.scheme() != "wasd":
+		status = "reset"
+	if InputBindings.restore(saved) != "custom" or InputBindings.key_for("back") != KEY_K:
+		status = "restore"
+	checks += 1
+	InputBindings.begin_capture("forward")
+	InputBindings.capture_key("forward", KEY_U)
+	InputBindings.cancel_capture()
+	if InputBindings.key_for("forward") != KEY_I or InputBindings.scheme() != "custom":
+		status = "cancel_capture"
+
+	_movement_scheme = "custom"
+	_open_settings()
+	checks += 1
+	if _settings_movement.selected != InputBindings.SCHEMES.find("custom"):
+		status = "open_custom"
+	_on_rebind_pressed()
+	checks += 1
+	if not InputBindings.is_capturing() or InputBindings.capture_action() != "forward":
+		status = "ui_begin"
+	var event := InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_U
+	_handle_capture_key(event)
+	checks += 1
+	if InputBindings.capture_action() != "back" or InputBindings.key_for("forward") != KEY_U:
+		status = "ui_advance"
+	_on_settings_cancel()
+	checks += 1
+	if InputBindings.scheme() != "custom" or InputBindings.key_for("forward") != KEY_I:
+		status = "ui_cancel"
+	checks += 1
+	if InputBindings.set_scheme("custom") != "custom":
+		status = "sanitize_custom"
+
+	_open_settings()
+	_i18n.set_locale("de")
+	_apply_locale("de")
+	checks += 1
+	if not str(_settings_rebind.text).contains("belegen"):
+		status = "de"
+	_on_rebind_pressed()
+	checks += 1
+	if not str(_settings_capture.text).contains("Taste") or not _settings_capture.visible:
+		status = "de_capture"
+	_i18n.set_locale("en")
+	_apply_locale("en")
+	checks += 1
+	if not str(_settings_capture.text).contains("Press a key"):
+		status = "en_capture"
+	InputBindings.cancel_capture()
+
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if status == "ok":
+		print("MENU_KEYCAPTURE status=ok checks=%d captured=1 conflict=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Key capture smoke failed: %s" % status)
+		print("MENU_KEYCAPTURE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 

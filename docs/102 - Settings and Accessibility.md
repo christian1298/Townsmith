@@ -56,7 +56,8 @@ ui_scale=1.0
 | UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
 | Camera sensitivity | 0.25x–3.0x (step 0.05) | Shared mouse-look multiplier for the editor/architect camera. |
 | Invert Y | On / Off | Flips vertical look only. |
-| Movement keys | WASD / Arrow keys | v1 movement scheme shared by the editor and world cameras; stored in `user://input_bindings.cfg`. |
+| Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in `user://input_bindings.cfg`. |
+| Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. Read once per world load, so a change applies on the next load, not mid-session. |

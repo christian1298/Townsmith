@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-12
 tags: [release, m0, vertical-slice]
 ---
 
@@ -209,3 +209,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Mods.** Host ABI v0 is specified in `crates/core_city/src/mod_abi.rs` with **D-046 (Proposed)**; the sandbox still executes nothing.
 - **Gate.** `./scripts/check.sh` on `9465f25`: exit 0, **2,488 tests** across 92 test targets. `M0_SMOKE status=ok smokes=16`; locale editor 291 / world 873 / content 34; pseudo-locale green.
 - **Deferred.** Per-profile settings, save population/age metadata, a texture array, the 1M render gate on target hardware, and the recorded human playtest.
+
+### Wave 75 movement key capture (2026-12-12)
+
+Settings gained per-action **Rebind movement keys** capture on top of the WASD/arrow schemes: forward, back, left, and right in order, with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults (`MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`).
