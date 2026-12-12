@@ -1298,7 +1298,6 @@ func _resolve_paths() -> void:
 			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
 			or args.has("--road-drag-smoke") \
-			or args.has("--slot-smoke") or args.has("--save-as-smoke"):
 			or args.has("--slot-smoke") or args.has("--save-as-smoke") \
 			or args.has("--bulldoze-smoke"):
 		# Keep the smokes deterministic across local reruns. Save As also owns
@@ -10010,8 +10009,8 @@ func _run_bulldoze_smoke() -> void:
 			if not escrow_ok:
 				failure = "escrow_refund"
 
-	# 4) Road segment: the same per-segment path; this slice charges no road
-	# material, so the quote is zero and must ask before removing.
+	# 4) Road segment: charged through the road ledger, refunded in full when
+	# removed inside the 24-hour window, so no confirmation is required.
 	if failure == "":
 		checks += 1
 		if not _add_road(180, 125, 200, 125):
@@ -10027,15 +10026,18 @@ func _run_bulldoze_smoke() -> void:
 			_rebuild_roads()
 			checks += 1
 			var after: Dictionary = core.economy_state()
+			var road_refund := float(quote.get("refund", -1.0))
+			var road_charged := float(quote.get("charged", 0.0))
 			road_ok = road_id >= 0 \
 				and bool(quote.get("ok", false)) \
 				and str(quote.get("kind", "")) == "road" \
-				and float(quote.get("refund", -1.0)) == 0.0 \
-				and bool(quote.get("requires_confirm", false)) \
+				and road_charged > 0.0 \
+				and is_equal_approx(road_refund, road_charged) \
+				and not bool(quote.get("requires_confirm", true)) \
 				and bool(result.get("ok", false)) \
 				and core.road_count() == 0 \
 				and core.world_placement_count() == 0 \
-				and absf(float(after.get("balance", 0.0)) - float(before.get("balance", 0.0))) <= 0.01
+				and absf(float(after.get("balance", 0.0)) - float(before.get("balance", 0.0)) - road_refund) <= 0.01
 			ledger_ok = ledger_ok and road_ok
 			if not road_ok:
 				failure = "road"

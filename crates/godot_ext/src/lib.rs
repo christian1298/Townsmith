@@ -1225,7 +1225,7 @@ struct TownsmithCore {
     /// Charges recorded by [`TownsmithCore::road_add`], keyed by segment id.
     /// Bridge-only: never serialized and cleared by a load, a road clear, or
     /// an economy clear so an old segment cannot refund into a new treasury.
-    road_charges: Mutex<BTreeMap<u64, f64>>,
+    road_charges: Mutex<BTreeMap<u64, (f64, f64)>>,
     lots: Mutex<Option<LotStore>>,
     settlements: Mutex<Option<SettlementStore>>,
     /// Bridge-local player address book. Developer/local only: it is never
@@ -2933,11 +2933,12 @@ impl TownsmithCore {
             .expect("a successful add keeps the treasury");
         treasury.charge_road(cost);
         let balance = treasury.balance;
+        let placed_at_s = treasury.days_elapsed * DAY_SECONDS;
         drop(economy);
         self.road_charges
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(road.id, cost);
+            .insert(road.id, (cost, placed_at_s));
         if created_world {
             *world = Some(PlacementStore::new(seed));
         }
@@ -3024,7 +3025,7 @@ impl TownsmithCore {
             .road_charges
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let refunded: f64 = charges.values().sum();
+        let refunded: f64 = charges.values().map(|(amount, _)| *amount).sum();
         charges.clear();
         if refunded > 0.0 {
             if let Some(seed) = seed {
@@ -3064,7 +3065,7 @@ impl TownsmithCore {
             .road_charges
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(amount) = charges.remove(&id) {
+        if let Some((amount, _)) = charges.remove(&id) {
             if let Some(treasury) = economy.as_mut() {
                 if treasury.seed == seed {
                     treasury.refund_road(amount);
@@ -4242,8 +4243,31 @@ impl TownsmithCore {
                 format!("road {id} is not in this world"),
             );
         };
-        let charged = 0.0;
-        let refund = bulldoze_refund(0.0, charged, true, None, 0.0);
+        let (now_s, balance, treasury_open) = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match economy.as_ref() {
+                Some(economy) if economy.seed == seed => {
+                    (economy.days_elapsed * DAY_SECONDS, economy.balance, true)
+                }
+                _ => (0.0, 0.0, false),
+            }
+        };
+        let charge = self
+            .road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&id)
+            .copied();
+        let (charged, placed_at_s) = charge.unwrap_or((0.0, now_s));
+        let material_cost = road_cost(road.length_m());
+        let refund = if treasury_open {
+            bulldoze_refund(material_cost, charged, true, Some(placed_at_s), now_s)
+        } else {
+            0.0
+        };
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("found", true);
@@ -4257,7 +4281,7 @@ impl TownsmithCore {
             "center",
             &PackedFloat32Array::from(road.center().to_vec()).to_variant(),
         );
-        result.set("material_cost", 0.0);
+        result.set("material_cost", material_cost);
         result.set("charged", charged);
         result.set("refund", refund);
         result.set("complete", true);
@@ -4265,29 +4289,68 @@ impl TownsmithCore {
         result.set("residents", 0);
         result.set("workers", 0);
         result.set("job_slots", 0);
-        result.set("requires_confirm", true);
-        result.set("treasury_open", false);
+        result.set("requires_confirm", refund <= 0.000_001);
+        result.set("treasury_open", treasury_open);
+        result.set("balance", balance);
         result
     }
 
-    /// Remove one road segment. Roads carry no charge in this slice, so the
-    /// treasury is untouched; the removal is still the authoritative store op.
+    /// Remove one road segment and refund the bulldoze policy amount.
     #[func]
     fn road_bulldoze(&self, seed: i64, id: i64) -> VarDictionary {
-        let mut result = self.road_bulldoze_preview(seed, id);
-        if !result.get("ok").is_some_and(|value| value.to::<bool>()) {
-            return result;
+        let quote = self.road_bulldoze_preview(seed, id);
+        if !quote.get("ok").is_some_and(|value| value.to::<bool>()) {
+            return quote;
         }
-        if !self.road_remove(id) {
+        let refund = quote
+            .get("refund")
+            .and_then(|value| value.try_to::<f64>().ok())
+            .unwrap_or(0.0);
+        let Ok(id_u64) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "road id must be non-negative");
+        };
+        let Ok(seed_u64) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "road seed must be non-negative");
+        };
+        {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(treasury) = economy.as_mut() {
+                if treasury.seed == seed_u64 {
+                    treasury.refund_road(refund);
+                }
+            }
+        }
+        self.road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&id_u64);
+        let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let removed = roads.as_mut().is_some_and(|store| store.remove(id_u64));
+        drop(roads);
+        if !removed {
             return placement_simple_error(
                 "unknown_road",
                 format!("road {id} disappeared before the bulldoze"),
             );
         }
+        let balance_after = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            economy
+                .as_ref()
+                .filter(|treasury| treasury.seed == seed_u64)
+                .map_or(0.0, |treasury| treasury.balance)
+        };
+        let mut result = quote;
         result.set("removed", true);
-        result.set("refund", 0.0);
-        result.set("balance_before", 0.0);
-        result.set("balance_after", 0.0);
+        result.set("refund", refund);
+        result.set("balance_before", balance_after - refund);
+        result.set("balance_after", balance_after);
         result.set("population_before", 0);
         result.set("population_after", 0);
         result
