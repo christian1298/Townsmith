@@ -212,12 +212,21 @@ file). `en` and `de` are reserved and always win.
 - Discovered packs appear after EN/DE in the Settings **Language** row. A key a
   pack omits falls back to the built-in English string, so a partial pack is
   safe. The chosen code persists in `[ui] language`.
+- Packs are discovered on the first `WorldI18n.new()` of a process, so a pack
+  already in `user://languages/` at launch is active on the first frame without
+  a directory change. Discovery is guarded once per process; scene changes
+  reuse the table, explicit reloads replace it (never append), and removing a
+  file restores the English fallback.
 - Packs are data only: no scripts, no fonts. Layout direction is one optional
   `direction` field (`ltr` / `rtl`, §11c); RTL translations and per-pack fonts
   remain open. Number/date separators stay EN/DE-only.
 - `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
   (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
   fallback, a malformed skip, the UI row, Cancel, and persistence.
+  `PACK_DISCOVERY status=ok startup=1 idempotent=1 fallback=1 removed=1`
+  (`scripts/smoke_pack_discovery.sh`) installs a pack into an isolated
+  `XDG_DATA_HOME` before boot and covers first-frame load, repeated-reload
+  idempotence, and removal.
 
 ## 11c. Right-to-left groundwork (2026-12-12)
 
