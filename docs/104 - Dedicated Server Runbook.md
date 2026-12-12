@@ -156,15 +156,20 @@ world.json.bak.N    up to N
 - Loading never reads a numbered backup: recovery is an operator action, not automatic.
 - Budget disk: up to 11 files × the 256 MiB save cap (≈2.75 GiB worst case).
 
-### Verify a backup before restoring
+### Verify a save or the whole chain before restoring
+
+| Command | Role | Effect |
+|---|---|---|
+| `--verify-save PATH` | single file | Reads the named file **directly** (no `.bak` fallback), runs every loader check, recomputes the world checksum, and writes nothing. |
+| `--verify-all --save PATH` | primary + chain | Inventories the primary, `.bak`, and `.bak.1`…`.bak.10` that exist, prints a SHA-256 and verify status per file, and classifies the chain. |
+| `--verify-all --save PATH --json` | primary + chain | Same report as one JSON object: `status`, `files`, `primary`, `newest`, `checksum`, and a newest-first `chain` array. |
 
 ```bash
 ./townsmith-server --verify-save /srv/townsmith/world.json.bak.1
+./townsmith-server --verify-all --save /srv/townsmith/world.json
 ```
 
-`--verify-save` reads the named file **directly** (no `.bak` fallback), runs
-every loader check, recomputes the world checksum, and writes nothing. It
-prints:
+`--verify-save` prints:
 
 ```text
 SERVER_VERIFY status=ok version=1 content=base placements=0 roads=0 citizens=3277 buildings=131 tick=0 checksum=<hex> bytes=576
@@ -175,6 +180,27 @@ and exits 1. Because saves do not store a checksum field, the printed checksum
 is recomputed from the restored state: compare it with the checksum the server
 logged when that save was written. Verification also accepts any file in the
 rotation chain (same format) and stops before any listener is opened.
+
+`--verify-all` uses the same discovery rule as
+`scripts/rollback_check.sh` and `--save-rotate`: only files that exist, newest
+first, in the order `world.json`, `world.json.bak`, `world.json.bak.1` …
+`world.json.bak.10`. Numbered files outside the 10-generation window are
+ignored. It prints one `SERVER_VERIFY_ALL_FILE` line per file, then exactly one
+marker:
+
+```text
+SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak checksum=<sha256>
+```
+
+- `status=ok` — the primary verifies; exit 0.
+- `status=degraded` — the primary does not verify, but a backup does; exit 1.
+- `status=failed` — nothing verifies; exit 2.
+- Usage errors print `SERVER_VERIFY_ALL status=error code=verify_all.usage …` on
+  stderr and exit 3.
+
+`checksum` is the SHA-256 of `newest`, the newest verified file; `newest=-` and
+`checksum=-` when nothing verifies. The report is read-only: it never writes,
+renames, or deletes a file, and it exits before any listener or autosave.
 
 ## 5b. Moderation commands
 

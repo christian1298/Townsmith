@@ -297,6 +297,24 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 
 - **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
 
+### Wave 78 save integrity report (2026-12-12)
+
+`townsmith-server --verify-all --save PATH [--json]` walks the primary, `.bak`,
+and `.bak.1`…`.bak.10` files using the same discovery rule as
+`scripts/rollback_check.sh`, hashes each with SHA-256, and reuses the existing
+`--verify-save` loader checks. The verdict is `ok` when the primary verifies,
+`degraded` when only a backup does, and `failed` when none do; exit codes are
+0/1/2 and usage is 3. It is read-only — no write, rename, or delete — and
+dispatches before `--listen`. Marker: `SERVER_VERIFY_ALL status=degraded
+files=3 primary=error newest=world.json.bak checksum=<sha256>`. The JSON form
+adds the newest-first per-file array (`generation`, `role`, `path`, `bytes`,
+`sha256`, `verify`, optional `error`). `scripts/smoke_verify_all.sh` covers ok,
+degraded, failed, JSON, usage, and the no-modification invariant:
+`VERIFY_ALL_SMOKE status=ok ok=1 degraded=1 failed=1 json=1`.
+
+- **Deferred.** A scheduled/background chain audit and off-host comparison
+  remain operator concerns; this slice reports only local files.
+
 ### Wave 76 reduced-motion UI transitions (2026-12-12)
 
 Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
