@@ -8607,6 +8607,7 @@ func _pause_slot_states() -> Array:
 			"name": SaveSlots.normalize_name(str(meta.get("name", ""))),
 			"population": int(info.get("population", -1)),
 			"age_days": int(info.get("age_days", -1)),
+			"thumb_path": SaveSlots.thumb_path(world_root, slot),
 		})
 	return states
 
@@ -9142,35 +9143,69 @@ func _run_autosave_ui_smoke() -> void:
 ## Bump the sidecar timestamp only when this slot already has a named meta file.
 ## The editor never creates a name automatically; a plain slot stays unnamed.
 ## Optional save preview beside the slot (`slot-1.thumb.png`), shown by the
-## main menu. Best effort: a headless or empty viewport, or a write failure,
-## leaves the save successful and simply omits the image.
+## main menu and the Save As dialog. The capture runs after the save succeeds,
+## hides the HUD/pause layers for one forced frame, and records the active
+## camera pose in the slot info sidecar. Best effort: a headless or empty
+## viewport, or a write failure, leaves the save successful and simply omits
+## the image. It never reads simulation state or advances the game clock.
 func _capture_slot_thumbnail(allow_fallback := false) -> void:
 	if save_path.is_empty():
 		return
-	var path := save_path.get_basename() + ".thumb.png"
+	var pose := _camera_pose()
 	var image: Image = null
-	# A headless run has no framebuffer; skip the capture error entirely when a
-	# fallback is acceptable. A headed empty viewport still takes the same path.
+	var hidden: Array = []
+	for child in get_children():
+		if child is CanvasLayer and (child as CanvasLayer).visible:
+			(child as CanvasLayer).visible = false
+			hidden.append(child)
 	if DisplayServer.get_name() != "headless":
-		var viewport := get_viewport()
-		if viewport != null:
-			var texture := viewport.get_texture()
-			if texture != null:
-				image = texture.get_image()
+		# Draw the world without HUD/pause surfaces, then read the same frame.
+		RenderingServer.force_draw()
+		image = SaveSlots.capture_viewport(get_viewport())
+	for layer in hidden:
+		(layer as CanvasLayer).visible = true
 	if image == null or image.is_empty():
 		if not allow_fallback:
 			return
 		# Save As always leaves a preview so the picker has a row image even
 		# when the viewport cannot be read (headless, hidden window).
-		image = Image.create(128, 72, false, Image.FORMAT_RGBA8)
+		image = Image.create(SaveSlots.THUMB_WIDTH, SaveSlots.THUMB_HEIGHT, false, SaveSlots.PREVIEW_FORMAT)
 		image.fill(Color(0.07, 0.09, 0.13, 1.0))
-	elif image.get_width() > 128 or image.get_height() > 72:
-		image.resize(128, 72, Image.INTERPOLATE_BILINEAR)
-	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var temp := path + ".tmp"
-	if image.save_png(temp) != OK:
-		return
-	DirAccess.rename_absolute(temp, path)
+	var slot := slot_index()
+	if slot > 0 and save_path == slot_path(slot):
+		SaveSlots.write_thumbnail(world_root, slot, image, pose)
+	else:
+		SaveSlots.write_thumbnail_at(
+			save_path.get_basename() + SaveSlots.SLOT_THUMB_SUFFIX, image
+		)
+
+
+## Small stable description of the camera that produced a capture: front-end
+## mode, eye position, Euler rotation, and vertical FOV. Rounded so two reads
+## of the same pose produce the same sidecar, and never derived from the
+## simulation clock.
+func _camera_pose() -> Dictionary:
+	var active: Camera3D = camera
+	if active == null:
+		active = mayor_camera
+	if active == null:
+		return {}
+	var transform := active.global_transform
+	var euler := transform.basis.get_euler()
+	return {
+		"mode": "architect" if active == architect_camera else "mayor",
+		"position": [
+			snappedf(transform.origin.x, 0.001),
+			snappedf(transform.origin.y, 0.001),
+			snappedf(transform.origin.z, 0.001),
+		],
+		"rotation": [
+			snappedf(euler.x, 0.001),
+			snappedf(euler.y, 0.001),
+			snappedf(euler.z, 0.001),
+		],
+		"fov": snappedf(active.fov, 0.01),
+	}
 
 
 func _touch_slot_meta() -> void:
@@ -9198,7 +9233,9 @@ func _touch_slot_meta() -> void:
 
 ## Sidecar for the picker: population and simulated age, separate from the
 ## player's name so an unnamed slot still gets numbers and rename/delete keep
-## their current semantics. Best effort: a write failure never fails the save.
+## their current semantics. Read-modify-write so the thumbnail pose recorded by
+## the capture path survives a later info refresh. Best effort: a write failure
+## never fails the save.
 func _touch_slot_info() -> void:
 	if explicit_save:
 		return
@@ -9211,18 +9248,14 @@ func _touch_slot_info() -> void:
 		if bool(summary.get("ok", true)):
 			population = maxi(0, int(summary.get("population", 0)))
 	var age_days := maxi(0, floori(_game_seconds / LIFECYCLE_SECONDS_PER_DAY))
-	var info := {
+	var values := {
 		"version": 1,
 		"age_days": age_days,
 		"updated_unix": int(Time.get_unix_time_from_system()),
 	}
 	if population >= 0:
-		info["population"] = population
-	var file := FileAccess.open(slot_info_path(slot), FileAccess.WRITE)
-	if file == null:
-		return
-	file.store_string(JSON.stringify(info))
-	file.close()
+		values["population"] = population
+	SaveSlots.merge_info(world_root, slot, values)
 
 
 func _load_world(from_menu := false) -> bool:
