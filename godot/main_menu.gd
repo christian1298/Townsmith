@@ -357,6 +357,8 @@ var _settings_ui_scale: OptionButton
 var _settings_save: Button
 var _settings_reset: Button
 var _settings_cancel: Button
+var _settings_clear_thumbs: Button
+var _clear_thumbs_dialog: ConfirmationDialog
 var _settings_status: Label
 var _open_volume := MenuSettings.DEFAULT_VOLUME
 var _open_muted := MenuSettings.DEFAULT_MUTED
@@ -2108,6 +2110,16 @@ func _build_settings_overlay() -> void:
 	_settings_capture.visible = false
 	column.add_child(_settings_capture)
 
+	# Maintenance, not a persisted setting: it clears cached slot previews only.
+	# Its own row keeps the three-way Save/Reset/Cancel row inside 440 px.
+	var maintenance_row := HBoxContainer.new()
+	maintenance_row.name = "SettingsMaintenance"
+	maintenance_row.alignment = BoxContainer.ALIGNMENT_END
+	column.add_child(maintenance_row)
+	_settings_clear_thumbs = _settings_button("SettingsClearThumbs")
+	_settings_clear_thumbs.pressed.connect(_on_settings_clear_thumbnails)
+	maintenance_row.add_child(_settings_clear_thumbs)
+
 	_settings_status = Label.new()
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
@@ -2188,14 +2200,16 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
 	_settings_actions.focus_neighbor_bottom = _settings_reference.get_path()
 	_settings_reference.focus_neighbor_top = _settings_actions.get_path()
-	_settings_reference.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_reference.focus_neighbor_bottom = _settings_clear_thumbs.get_path()
+	_settings_clear_thumbs.focus_neighbor_top = _settings_reference.get_path()
+	_settings_clear_thumbs.focus_neighbor_bottom = _settings_reset.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_top = _settings_reference.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
-	_settings_reset.focus_neighbor_top = _settings_invert.get_path()
+	_settings_reset.focus_neighbor_top = _settings_clear_thumbs.get_path()
 	_settings_reset.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_reset.focus_neighbor_left = _settings_cancel.get_path()
-	_settings_reset.focus_neighbor_right = _settings_save.get_path()
+	_settings_reset.focus_neighbor_right = _settings_cancel.get_path()
 	_settings_cancel.focus_neighbor_left = _settings_reset.get_path()
 	_settings_cancel.focus_neighbor_right = _settings_save.get_path()
 	_settings_save.focus_neighbor_top = _settings_cancel.get_path()
@@ -2432,6 +2446,7 @@ func _apply_locale(locale: String) -> String:
 	_refresh_capture_row()
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
+	_settings_clear_thumbs.text = _i18n.t("base.ui.menu.settings.clear_thumbs")
 	_settings_cancel.text = _i18n.t("base.ui.menu.settings.cancel")
 	if not _settings_status.text.is_empty():
 		_settings_status.text = _i18n.t("base.ui.menu.settings.save_failed")
@@ -2627,6 +2642,12 @@ func _refresh_accessibility() -> void:
 		_settings_cancel.text,
 		_i18n.t("base.ui.menu.a11y.cancel_hint")
 	)
+	if _settings_clear_thumbs != null:
+		_a11y_set(
+			_settings_clear_thumbs,
+			_settings_clear_thumbs.text,
+			_i18n.t("base.ui.menu.a11y.clear_thumbs_hint")
+		)
 	_a11y_set(
 		_settings_rebind,
 		_settings_rebind.text,
@@ -4754,6 +4775,8 @@ func _open_settings() -> void:
 func _close_settings() -> void:
 	if _settings_overlay == null:
 		return
+	if _clear_thumbs_dialog != null:
+		_clear_thumbs_dialog.hide()
 	_set_actions_open(false)
 	_settings_overlay.visible = false
 	# Cancel/hide is immediate; never leave the next open starting mid-fade.
@@ -4839,6 +4862,37 @@ func _on_settings_reset() -> void:
 	_apply_locale(_language)
 	_apply_menu_colors()
 	_settings_status.text = _i18n.t("base.ui.menu.settings.reset_done")
+
+
+## Clear cached slot previews. This is maintenance, not a persisted setting, so
+## it never changes a value and never needs Save. A confirmation is required;
+## only the preview PNGs (and their `.corrupt` quarantines) are removed.
+func _on_settings_clear_thumbnails() -> void:
+	if _clear_thumbs_dialog == null:
+		_clear_thumbs_dialog = ConfirmationDialog.new()
+		_clear_thumbs_dialog.name = "ClearThumbsDialog"
+		_clear_thumbs_dialog.confirmed.connect(_confirm_clear_thumbnails)
+		add_child(_clear_thumbs_dialog)
+	_clear_thumbs_dialog.title = _i18n.t("base.ui.menu.settings.clear_thumbs.title")
+	_clear_thumbs_dialog.dialog_text = _i18n.t(
+		"base.ui.menu.settings.clear_thumbs.body"
+	)
+	_clear_thumbs_dialog.ok_button_text = _i18n.t(
+		"base.ui.menu.settings.clear_thumbs.confirm"
+	)
+	_clear_thumbs_dialog.cancel_button_text = _i18n.t(
+		"base.ui.menu.settings.clear_thumbs.cancel"
+	)
+	_clear_thumbs_dialog.popup_centered(Vector2i(480, 220))
+
+
+func _confirm_clear_thumbnails() -> void:
+	var removed := SaveSlots.clear_thumbnails(_slot_root_dir())
+	_settings_status.text = _i18n.t(
+		"base.ui.menu.settings.clear_thumbs.done", {"count": removed}
+	)
+	_refresh_slot_rows()
+	_refresh_slot_summary()
 
 
 func _on_settings_save() -> void:

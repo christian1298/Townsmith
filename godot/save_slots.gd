@@ -12,13 +12,21 @@ extends RefCounted
 ## (Godot's `user://world_placement`, or an isolated smoke fixture) so callers
 ## own their own path policy.
 ##
+## Real thumbnails are captured by the world after a successful save and written
+## beside the slot as `slot-N.thumb.png` (320x180 by default). The camera pose
+## that produced the image is merged into the display-side `slot-N.info.json`
+## sidecar as `thumbnail_pose`; no save byte or save checksum changes. Capture
+## and repair are best effort: a missing, unreadable, or unwritable image never
+## fails the save.
+##
 ## Preview repair for the picker is also here: `repair_previews(root)` scans the
 ## three slots without touching a save. A missing thumbnail is generated from
 ## stable save facts; an unreadable PNG is copied to `<thumb>.corrupt` and
 ## regenerated; a readable PNG keeps its exact bytes; a free slot is skipped.
 ## Generation is procedural and deterministic (128x72 RGBA, derived from the
 ## slot number, population, age, and a SHA-256 digest of the save bytes), so the
-## same save and facts always produce byte-identical PNGs.
+## same save and facts always produce byte-identical PNGs. Repair only runs for
+## slots whose save is a readable JSON object; a corrupt save is left alone.
 
 const SLOT_DIR := "slots"
 const SLOT_FILE_TEMPLATE := "slot-%d.json"
@@ -38,6 +46,14 @@ const PREVIEW_WIDTH := 128
 const PREVIEW_HEIGHT := 72
 const PREVIEW_FORMAT := Image.FORMAT_RGBA8
 const PREVIEW_VERSION := "townsmith-slot-preview-v1"
+## Real capture size for a slot preview. The picker scales it down to a row.
+const THUMB_WIDTH := 320
+const THUMB_HEIGHT := 180
+## Saves above this size are treated as readable without a JSON parse, matching
+## the picker's probe so Repair never second-guesses a large valid save.
+const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
+## Sidecar key holding the camera pose that produced the real thumbnail.
+const THUMB_POSE_KEY := "thumbnail_pose"
 
 
 static func clamp_slot(slot: int) -> int:
@@ -135,38 +151,98 @@ static func read_info(root: String, slot: int) -> Dictionary:
 		var age_days := int(data.get("age_days", -1))
 		if age_days >= 0 and age_days <= AGE_DAYS_MAX:
 			result["age_days"] = age_days
+	if data.has("thumbnail_pose") and typeof(data.get("thumbnail_pose")) == TYPE_DICTIONARY:
+		result[THUMB_POSE_KEY] = data.get(THUMB_POSE_KEY)
 	return result
 
 
 ## Persist a name atomically (temp file + rename). `name` is normalized here so
-## every caller gets the same 24-character bound. Returns false when the
+## every caller gets the same 24-character bound. Unknown keys already present
+## (for example a future sidecar field) are preserved. Returns false when the
 ## sidecar could not be written; the save itself is never rolled back.
 static func write_meta(root: String, slot: int, name: String) -> bool:
 	var path := meta_path(root, slot)
-	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var temp := path + ".tmp"
-	var file := FileAccess.open(temp, FileAccess.WRITE)
+	var data := read_meta(root, slot)
+	data["name"] = normalize_name(name)
+	data["updated_unix"] = int(Time.get_unix_time_from_system())
+	return _write_json_atomic(path, data)
+
+
+## Merge the real thumbnail's camera pose into the display-side info sidecar.
+## Unknown fields (age, population, future keys) are preserved. Best effort:
+## a failed write only loses the pose, never the image or the save.
+static func record_thumbnail_pose(root: String, slot: int, pose: Dictionary) -> bool:
+	if pose.is_empty():
+		return true
+	return merge_info(root, slot, {THUMB_POSE_KEY: pose})
+
+
+## Read the raw info sidecar (all keys), or `{}`. Used for read-modify-write so
+## `_touch_slot_info` and thumbnail capture cannot drop each other's fields.
+static func read_info_raw(root: String, slot: int) -> Dictionary:
+	var path := info_path(root, slot)
+	if not FileAccess.file_exists(path):
+		return {}
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {}
+	if file.get_length() > SLOT_META_LIMIT:
+		file.close()
+		return {}
+	var text := file.get_as_text()
+	file.close()
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	return parsed if typeof(parsed) == TYPE_DICTIONARY else {}
+
+
+## Read-modify-write the info sidecar atomically. Existing values are kept
+## unless `values` replaces them; a bad file is treated as empty.
+static func merge_info(root: String, slot: int, values: Dictionary) -> bool:
+	var data := read_info_raw(root, slot)
+	for key in values.keys():
+		data[key] = values[key]
+	return _write_json_atomic(info_path(root, slot), data)
+
+
+## True when the slot holds a save the game should be able to load: a non-empty
+## JSON object. Oversized saves are accepted without parsing, matching the
+## picker's probe. Repair uses this gate so a corrupt save is never touched.
+static func save_is_readable(root: String, slot: int) -> bool:
+	var path := slot_path(root, slot)
+	if not FileAccess.file_exists(path):
+		return false
+	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
-	file.store_string(JSON.stringify({
-		"name": normalize_name(name),
-		"updated_unix": int(Time.get_unix_time_from_system()),
-	}))
+	var size := file.get_length()
 	file.close()
-	if FileAccess.file_exists(path):
-		DirAccess.remove_absolute(path)
-	return DirAccess.rename_absolute(temp, path) == OK
+	if size <= 0:
+		return false
+	if size > SAVE_PARSE_LIMIT:
+		return true
+	var text := FileAccess.get_file_as_string(path)
+	if text.is_empty():
+		return false
+	var parsed = JSON.parse_string(text)
+	return typeof(parsed) == TYPE_DICTIONARY
 
 
 ## Scan all three slots in `root` (the campaign directory holding `slots/`).
 ## Returns `{repaired, skipped, corrupt}`. `corrupt` counts unreadable previews
 ## found and preserved; they are also included in `repaired` when regenerated.
+## A slot whose save is not loadable is skipped without touching its save or
+## preview: Repair must never rewrite anything beside a corrupt save.
 static func repair_previews(root: String) -> Dictionary:
 	var repaired := 0
 	var skipped := 0
 	var corrupt := 0
 	for slot in range(1, SLOT_COUNT + 1):
 		if not is_occupied(root, slot):
+			skipped += 1
+			continue
+		if not save_is_readable(root, slot):
 			skipped += 1
 			continue
 		var thumb := thumb_path(root, slot)
@@ -279,6 +355,96 @@ static func generate_preview(
 	return image
 
 
+## Resize and center-crop any image to the slot thumbnail size. Returning a new
+## `Image` makes the writer independent of the caller's buffer and keeps PNG
+## bytes identical for identical pixels.
+static func fit_thumbnail(image: Image) -> Image:
+	if image == null or image.is_empty():
+		return null
+	var work: Image = image.duplicate()
+	if work.is_empty():
+		return null
+	work.convert(Image.FORMAT_RGBA8)
+	var width: int = work.get_width()
+	var height: int = work.get_height()
+	if width <= 0 or height <= 0:
+		return null
+	var target_ratio := float(THUMB_WIDTH) / float(THUMB_HEIGHT)
+	var ratio := float(width) / float(height)
+	if ratio > target_ratio:
+		var crop_width := maxi(1, int(round(float(height) * target_ratio)))
+		work = work.get_region(Rect2i((width - crop_width) / 2, 0, crop_width, height))
+	elif ratio < target_ratio:
+		var crop_height := maxi(1, int(round(float(width) / target_ratio)))
+		work = work.get_region(Rect2i(0, (height - crop_height) / 2, width, crop_height))
+	if work.get_width() != THUMB_WIDTH or work.get_height() != THUMB_HEIGHT:
+		work.resize(THUMB_WIDTH, THUMB_HEIGHT, Image.INTERPOLATE_BILINEAR)
+	return work
+
+
+## Grab the current viewport and normalize it to a slot thumbnail. Returns null
+## in a headless run or when the texture readback is empty, so callers can keep
+## the save successful and fall back to a placeholder.
+static func capture_viewport(viewport: Viewport) -> Image:
+	if viewport == null:
+		return null
+	if DisplayServer.get_name() == "headless":
+		return null
+	var texture := viewport.get_texture()
+	if texture == null:
+		return null
+	return fit_thumbnail(texture.get_image())
+
+
+## Write a real slot thumbnail atomically and record the camera pose that
+## produced it in the info sidecar. A capture/write failure returns false and
+## never touches the save; callers may ignore it.
+static func write_thumbnail(
+	root: String,
+	slot: int,
+	image: Image,
+	pose: Dictionary = {},
+) -> bool:
+	var fitted := fit_thumbnail(image)
+	if fitted == null:
+		return false
+	if not _write_png_atomic(fitted, thumb_path(root, slot)):
+		return false
+	if not pose.is_empty():
+		record_thumbnail_pose(root, slot, pose)
+	return true
+
+
+## Same write path for a legacy `world.thumb.png` beside `world.json`.
+static func write_thumbnail_at(path: String, image: Image) -> bool:
+	var fitted := fit_thumbnail(image)
+	if fitted == null:
+		return false
+	return _write_png_atomic(fitted, path)
+
+
+## Remove every cached slot preview (including `.corrupt` quarantine copies)
+## under `root/slots`, plus a legacy `world.thumb.png` beside `world.json`.
+## Saves, names, info sidecars, and sort settings are untouched; the picker
+## falls back to its placeholder. Returns the file count.
+static func clear_thumbnails(root: String) -> int:
+	var removed := 0
+	for dir_path in [root, root.path_join(SLOT_DIR)]:
+		if not DirAccess.dir_exists_absolute(dir_path):
+			continue
+		var dir := DirAccess.open(dir_path)
+		if dir == null:
+			continue
+		for name in dir.get_files():
+			if not name.ends_with(SLOT_THUMB_SUFFIX) and not name.ends_with(
+				SLOT_THUMB_SUFFIX + CORRUPT_SUFFIX
+			):
+				continue
+			if DirAccess.remove_absolute(dir_path.path_join(name)) == OK:
+				removed += 1
+	return removed
+
+
 static func _seed_bytes(slot: int, population: int, age_days: int, save_hash: String) -> PackedByteArray:
 	var ctx := HashingContext.new()
 	var started := ctx.start(HashingContext.HASH_SHA256)
@@ -351,6 +517,19 @@ static func _write_png_atomic(image: Image, path: String) -> bool:
 		if FileAccess.file_exists(temp):
 			DirAccess.remove_absolute(temp)
 		return false
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	return DirAccess.rename_absolute(temp, path) == OK
+
+
+static func _write_json_atomic(path: String, data: Dictionary) -> bool:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var temp := path + ".tmp"
+	var file := FileAccess.open(temp, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify(data))
+	file.close()
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
 	return DirAccess.rename_absolute(temp, path) == OK

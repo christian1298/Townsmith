@@ -74,6 +74,8 @@ user://world_placement/slots/slot-1.json
 user://world_placement/slots/slot-2.json
 user://world_placement/slots/slot-3.json
 user://world_placement/slots/slot-N.meta.json   # optional rename sidecar
+user://world_placement/slots/slot-N.info.json   # population/day + thumbnail_pose
+user://world_placement/slots/slot-N.thumb.png   # cached 320x180 preview
 user://world_placement/world.json               # legacy slot-1 fallback
 ```
 
@@ -152,6 +154,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_quit_confirm.sh` | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_thumb_repair.sh` | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_save_thumb.sh` | `SAVE_THUMBS status=ok checks=26 capture=1 show=1 fallback=1 repair=1 clear=1 stable=1` and `SAVE_THUMBS_SMOKE status=ok runs=2` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_palette.sh` | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_doors.sh` | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` and `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` |
 | `cargo run -p townsmith-content -- validate content/mods` | `CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=…` + two `PACK` lines |
@@ -249,9 +252,11 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 ### Route C — Saves, autosave, three slots, rename/delete, reload
 
 > [!note] Slot previews and stats
-> After a successful save the game writes `slots/slot-N.thumb.png` (128×72) and `slots/slot-N.info.json` (`{population, age_days}`). The picker shows the thumbnail as a 64×36 row image and appends `Pop <n> · Day <n>` when both values are valid. A headless or empty viewport omits the thumbnail without failing the save, a malformed info sidecar just drops the numbers, and deleting a slot removes both with the save and name sidecar.
+> After a successful save the game captures a 320×180 thumbnail of the current world view as `slots/slot-N.thumb.png` and records the camera pose (`thumbnail_pose`) in `slots/slot-N.info.json` beside `{population, age_days}`. The HUD and pause layers are hidden for that one capture, the save has already been written, and no simulation state or clock advances. The picker and the Save As dialog show the image as a 64×36 row image and append `Pop <n> · Day <n>` when both values are valid. A headless or empty viewport leaves the placeholder without failing the save, a malformed info sidecar just drops the numbers, and deleting a slot removes the save, both sidecars, and the image.
 >
-> **Repair previews** regenerates a missing image and replaces an unreadable one from the save itself; valid images keep their exact bytes. The old corrupt file is kept as `slot-N.thumb.png.corrupt`, the saves are never modified, and the status line reports the count without closing the picker.
+> **Repair previews** regenerates a missing image and replaces an unreadable one from the save itself, but only for slots whose save is a readable JSON object; a corrupt save is never touched. Valid images keep their exact bytes. The old corrupt file is kept as `slot-N.thumb.png.corrupt`, the saves are never modified, and the status line reports the count without closing the picker.
+>
+> **Settings → Clear thumbnails** asks for confirmation and removes every cached slot image (including `.corrupt` quarantines) under `user://world_placement/slots/`; saves, names, stats, and the slot sort setting are untouched, and the list falls back to placeholders until the next save or Repair.
 
 
 **Timebox:** 10–15 minutes. **Start:** a campaign with at least one placement (autosave arms only after a placement).
@@ -275,6 +280,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | C-13 | In the picker, switch **Sort** to Population, then Age, then back to Name; relaunch and reopen the picker. | Population lists the highest population first, Age the highest simulated day first, and rows without valid stats move last; equal values keep slot order. The choice survives a relaunch, and Rename after sorting still updates that row's own `slot-N.meta.json`. |
 | C-14 | Enter a world, place a building, press `Esc`, and change the **Autosave** row from 30 seconds to 5 minutes (and back to Off). Resume, wait a minute, then return to the pause menu and pick 30 seconds again. | The new cadence applies without leaving the world: the 5-minute setting does not fire after 30 s, Off stops periodic saves, re-enabling does not save instantly, and the pause-menu row always shows the live value. |
 | C-15 | Keep a copy of the `slots/` folder, delete one `slot-N.thumb.png`, overwrite another with a few text bytes, then press **Repair previews** (focusable with D-pad/Tab). | The missing and corrupt rows gain a preview, the corrupt file is preserved as `slot-N.thumb.png.corrupt`, and the valid row's PNG bytes are unchanged. The status line reports `Repaired 2 previews · replaced 1 corrupt`; the picker stays open and Resume/Delete still work. A second press reports `Previews are up to date`. |
+| C-17 | Save once from the pause menu, once with `F5`, and once through **Save As…**; open **Load Game** and the Save As dialog after each. Then open **Settings → Clear thumbnails** and confirm. | Each save produces a 320×180 image of the current world view (HUD and pause overlay hidden), the picker and Save As rows show it at 64×36, and `slot-N.info.json` carries the matching `thumbnail_pose`; the save JSON bytes and checksum do not change. A captured image survives a relaunch. Before confirming, Cancel leaves the images in place; after confirming, every cached image and `.corrupt` copy is gone and the rows fall back to placeholders. The next save (or **Repair previews**) restores an image, and a corrupt save is skipped by Repair. |
 
 > [!warning] Do not "test" corruption on your only save
 > Corrupt-slot handling is already covered headlessly. If you want to try it manually, copy the `slots/` folder first and corrupt a copy. A corrupt slot should be visible as `Corrupt save`, non-resumable, and deletable — not silently loaded.

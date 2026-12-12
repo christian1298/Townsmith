@@ -56,6 +56,7 @@ const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const SaveSlots = preload("res://save_slots.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
 ## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
@@ -1449,13 +1450,21 @@ func _refresh_save_as_rows() -> void:
 			"Slot {slot}: {detail}",
 			{"slot": str(slot), "detail": detail}
 		))
+		button.icon = null
+		if present:
+			var thumb_image := SaveSlots.load_thumbnail(
+				str(state.get("thumb_path", ""))
+			)
+			if thumb_image != null and not thumb_image.is_empty():
+				button.icon = ImageTexture.create_from_image(thumb_image)
+				button.icon_max_width = 64
 
 
 func _save_as_state(slot: int) -> Dictionary:
 	for state in _save_as_states:
 		if int((state as Dictionary).get("slot", 0)) == slot:
 			return state
-	return {"slot": slot, "present": false, "name": "", "population": -1, "age_days": -1}
+	return {"slot": slot, "present": false, "name": "", "population": -1, "age_days": -1, "thumb_path": ""}
 
 
 func _save_as_slot_name(slot: int) -> String:
