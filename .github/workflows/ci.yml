@@ -268,6 +268,7 @@ jobs:
             smoke_objective_card \
             smoke_editor_gamepad_dialogs \
             smoke_gamepad_playthrough \
+            smoke_camera_presets \
             smoke_editor_library_save \
             smoke_editor_library_import \
             smoke_editor_library_delete \

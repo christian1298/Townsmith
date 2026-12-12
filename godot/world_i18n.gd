@@ -528,6 +528,8 @@ const TABLES := {
 		"base.ui.help.tools": "C crew · I industry · U utility · K services · B starter · T tax · L loan · Y research · F1 dashboard · F2 citizens · {follow} · F4 materialization · F6 district focus · F7 heatmap · {clock} · V +10k · F5 save · F9 load",
 		"base.ui.help.clock": "F8 clock",
 		"base.ui.help.architect": "First-person view at the selected door · M / Esc returns to Mayor",
+		"base.ui.help.views": "Ctrl+1–4 save a view · Shift+1–4 recall · LB/RB + D-pad on a gamepad",
+		"base.ui.camera.view_saved": "View {view} saved",
 
 		# Controls reference (docs/94 §23). Keys mirror the world bindings.
 		"base.ui.controls.title": "Controls",
@@ -560,6 +562,7 @@ const TABLES := {
 		"base.ui.controls.row.settlements": "Settlement screen",
 		"base.ui.controls.row.help": "Open this controls reference",
 		"base.ui.controls.row.mayor": "Back to Mayor view",
+		"base.ui.controls.row.camera_presets": "Save (Ctrl+1–4 or LB+D-pad) or recall (Shift+1–4 or RB+D-pad) one of four camera views",
 
 		# Dashboard shell.
 		"base.ui.dashboard.title": "City Dashboard",
@@ -1561,6 +1564,8 @@ const TABLES := {
 		"base.ui.help.tools": "C: Crew · I: Industrie · U: Versorgung · K: Dienste · B: Startpaket · T: Steuern · L: Kredit · Y: Forschung · F1: Dashboard · F2: Bürger · {follow} · F4: Materialisierung · F6: Stadtteilfokus · F7: Heatmap · {clock} · V: +10k · F5: speichern · F9: laden",
 		"base.ui.help.clock": "F8: Uhr",
 		"base.ui.help.architect": "Ego-Ansicht an der ausgewählten Tür · M / Esc kehrt zum Bürgermeistermodus zurück",
+		"base.ui.help.views": "Strg+1–4: Ansicht speichern · Umschalt+1–4: abrufen · LB/RB + Steuerkreuz am Gamepad",
+		"base.ui.camera.view_saved": "Ansicht {view} gespeichert",
 
 		# Steuerungsübersicht (docs/94 §23). Tasten entsprechen den Weltbelegungen.
 		"base.ui.controls.title": "Steuerung",
@@ -1593,6 +1598,7 @@ const TABLES := {
 		"base.ui.controls.row.settlements": "Siedlungsbildschirm",
 		"base.ui.controls.row.help": "Diese Steuerungsübersicht öffnen",
 		"base.ui.controls.row.mayor": "Zurück zur Bürgermeisteransicht",
+		"base.ui.controls.row.camera_presets": "Eine von vier Kameraperspektiven speichern (Strg+1–4 oder LB+Steuerkreuz) oder abrufen (Umschalt+1–4 oder RB+Steuerkreuz)",
 
 		# Dashboard-Hülle.
 		"base.ui.dashboard.title": "Stadt-Dashboard",
