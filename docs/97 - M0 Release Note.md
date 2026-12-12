@@ -297,6 +297,12 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 
 - **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
 
+### Wave 78 quit-to-main-menu confirmation (2026-12-12)
+
+**Main Menu** in the Esc overlay no longer changes scenes on the first press. It opens a Cancel-first modal in the same overlay, so the tree pause state is unchanged while the player decides. The body reads **Unsaved changes will be lost** when the world's existing dirty flag (`_autosave_should_write()`, the save-signature comparison the autosave skip already uses) reports a difference from the last save; a clean world gets plain copy. Confirm calls the main-menu path exactly once, closes the overlay, and unpauses before the scene change; it never auto-saves. Cancel, Esc, or pad B returns focus to the **Main Menu** row. The dialog uses the same 100 ms `UiMotion` fade/slide as the restart confirmation and settles instantly under Reduced motion. Contract: `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` (`scripts/smoke_quit_confirm.sh`).
+
+- **Deferred.** Quit-to-desktop still closes immediately; only the in-world **Main Menu** row asks first. Unsaved-copy text is deliberately short and does not list what changed.
+
 ### Wave 76 reduced-motion UI transitions (2026-12-12)
 
 Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
@@ -310,11 +316,3 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
-
-### Wave 78 local pack selection (2026-12-12)
-
-The mod manager is no longer read-only for single-player. Every pack row is a focusable enable/disable toggle (keyboard, pad, and screen-reader names), with **Save selection**, **Reset to all**, and **Refuse world save…** actions. The choice persists in `user://mods.cfg` as `[packs] enabled="id1,id2"`, trimmed, deduplicated, and written in discovered order; a missing file enables every discovered pack and an unknown id is ignored with a warning line. Rows keep the resolved order and there are still no reorder controls. The panel reads the same bridge payload once and filters its `order` locally, because the bridge pack-list API has no `enabled` parameter; `--mods-json` fixtures use the identical path.
-
-A saved world's D-034 `content.pack_id` is compared with the active selection before the world is opened. If the pack is now disabled, the existing content-mismatch overlay shows the missing/extra pack ids and the open is refused; only ids are compared locally and the bridge still verifies checksums on a real load. The footer and accessibility copy state that multiplayer remains server-authoritative. Marker: `MOD_SELECTION status=ok checks=35 toggle=1 persist=1 apply=1 reset=1 mismatch=1 deny=1` (`scripts/smoke_mod_selection.sh`); the existing `MOD_MANAGER` markers and `scripts/smoke_mod_manager.sh` are unchanged.
-
-- **Deferred.** Live-pack adoption by placement costs and simulation, a server-side pack-selection contract/UI, and EN/DE while the panel stays developer-only.
