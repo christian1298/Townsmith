@@ -297,14 +297,22 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 
 - **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
 
+### Wave 78 quit-to-main-menu confirmation (2026-12-12)
+
+**Main Menu** in the Esc overlay no longer changes scenes on the first press. It opens a Cancel-first modal in the same overlay, so the tree pause state is unchanged while the player decides. The body reads **Unsaved changes will be lost** when the world's existing dirty flag (`_autosave_should_write()`, the save-signature comparison the autosave skip already uses) reports a difference from the last save; a clean world gets plain copy. Confirm calls the main-menu path exactly once, closes the overlay, and unpauses before the scene change; it never auto-saves. Cancel, Esc, or pad B returns focus to the **Main Menu** row. The dialog uses the same 100 ms `UiMotion` fade/slide as the restart confirmation and settles instantly under Reduced motion. Contract: `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` (`scripts/smoke_quit_confirm.sh`).
+
+- **Deferred.** Quit-to-desktop still closes immediately; only the in-world **Main Menu** row asks first. Unsaved-copy text is deliberately short and does not list what changed.
+
 ### Wave 76 reduced-motion UI transitions (2026-12-12)
 
 Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
 
 - **Deferred.** A visual pass on target hardware; future animation must opt in through `UiMotion`. The main menu itself stays unanimated.
 
-### Wave 78 camera view presets (2026-12-12)
+### Wave 78 right-to-left groundwork (2026-12-12)
 
-The Mayor camera gained four savable views per save slot. `Ctrl+1`–`4` stores the current focus point, yaw, pitch, and distance; `Shift+1`–`4` recalls it. Both directions are registered as named actions (`camera_view_store_1..4`, `camera_view_recall_1..4`), and a gamepad uses `LB` + D-pad to store and `RB` + D-pad to recall while focus may sit on any HUD control. Views live in the world's own `world_settings.cfg` beside the slots, so they survive a reload and follow the selected slot. Storing always confirms with a short `View N saved` toast and overwrites without a prompt; an empty slot is a strict no-op. Recall runs through `UiMotion.camera_duration()` for a ~250 ms ease (instant under Reduced motion), takes the shorter yaw path, and finishes with the camera's existing pitch/distance clamp. The controls reference lists the keys and a screen-reader name. Marker: `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` (`scripts/smoke_camera_presets.sh`, editor/world contract loop).
-
-- **Deferred.** A #883-style rebinding UI for the preset actions; the padding chord uses live shoulder state because Godot's InputMap cannot express a chord. Save-slot thumbnails do not yet render the saved preset view.
+- **Resolver.** `LanguagePacks.direction(locale, packs)` returns `ltr`/`rtl` from the closed `ar`/`he`/`fa`/`ur` table (regions included). A pack `direction` field wins in either direction and an invalid value is skipped; unknown locales are ltr. `WorldI18n.direction()` resolves against the discovered packs.
+- **Godot.** `godot/ui_direction.gd` applies `Control.layout_direction` to the main-menu root and its Settings, slot-picker, and recovery overlay roots on every locale change; child containers, labels, option buttons, and anchored panels mirror with it. `UiDirection.mirror_anchors()` is the fallback for controls outside an RTL root.
+- **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
+- **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
+- **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
