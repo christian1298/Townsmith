@@ -9,6 +9,13 @@ extends PanelContainer
 
 const ContentI18n = preload("res://content_i18n.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
+const UiMotion = preload("res://ui_motion.gd")
+
+## A short reveal when the panel comes back after the tutorial is replayed
+## (`Shift+K` twice). `UiMotion.duration()` clamps it and makes it instant
+## under Reduced motion, so the panel appears in one frame with alpha 1.0.
+const OPEN_SECONDS := 0.12
+const OPEN_OFFSET := Vector2(0.0, -12.0)
 
 const STEPS := ["lumber_camp", "farm", "well", "house", "school"]
 const FOUNDED_POPULATION := CampaignBalance.FOUNDED_POPULATION
@@ -38,6 +45,7 @@ var _population: Label
 var _hint: Label
 var _last_state: Dictionary = {}
 var _last_a11y_text := ""
+var _open_tween: Tween = null
 
 func _init() -> void:
 	custom_minimum_size = Vector2(PANEL_WIDTH, 0.0)
@@ -128,6 +136,25 @@ func configure(i18n) -> void:
 			A11Y_NAME_LIMIT
 		)
 	_refresh_labels()
+
+
+## Show the panel with a short slide/fade. Reduced motion shows it in the same
+## frame (alpha 1.0, no Tween). The panel has no keyboard focus by design, so
+## callers never wait for the transition to hand focus back.
+func reveal() -> void:
+	visible = true
+	if UiMotion.is_active(self):
+		return
+	_open_tween = UiMotion.slide_in(self, OPEN_OFFSET, OPEN_SECONDS)
+
+
+## Hide immediately and cancel any in-flight reveal. Used by tutorial skip and
+## the world teardown paths, which must not leave the panel mid-fade.
+func hide_now() -> void:
+	if _open_tween != null:
+		UiMotion.cancel(_open_tween, self, 1.0)
+		_open_tween = null
+	visible = false
 
 ## Render a `core.tutorial_state(seed)` result plus the current population.
 ## Returns the derived summary the caller can log or assert on.

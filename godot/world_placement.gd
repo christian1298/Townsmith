@@ -3215,7 +3215,7 @@ func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary)
 		return
 	if _tutorial_skipped:
 		if campaign_panel != null:
-			campaign_panel.visible = false
+			campaign_panel.hide_now()
 		if campaign_toast != null:
 			campaign_toast.visible = false
 		_set_campaign_guided_step("")
@@ -3267,7 +3267,7 @@ func _toggle_tutorial_skip() -> void:
 	if _tutorial_skipped:
 		_campaign_prev_completed = -1
 		if campaign_panel != null:
-			campaign_panel.visible = false
+			campaign_panel.hide_now()
 		if campaign_toast != null:
 			campaign_toast.visible = false
 		_set_campaign_guided_step("")
@@ -3277,7 +3277,7 @@ func _toggle_tutorial_skip() -> void:
 		_campaign_prev_population = 0
 		_campaign_done_ids = {}
 		if campaign_panel != null:
-			campaign_panel.visible = true
+			campaign_panel.reveal()
 			campaign_panel.refresh(core.tutorial_state(SEED), 0)
 		_refresh_free_play_hint()
 		_set_modal(i18n.t("base.ui.campaign.skip_off"), false)
@@ -3419,7 +3419,7 @@ func _run_tutorial_skip_smoke() -> void:
 	_tutorial_skipped = false
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(_tutorial_skip_path()))
 	if campaign_panel != null:
-		campaign_panel.visible = true
+		campaign_panel.reveal()
 	checks += 1
 	if campaign_panel == null or not campaign_panel.visible:
 		status = "panel"
