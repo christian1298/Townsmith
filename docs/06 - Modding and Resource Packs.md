@@ -2,7 +2,7 @@
 title: Modding and Resource Packs
 project: Townsmith
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - modding
@@ -542,6 +542,16 @@ Language packs are a separate, lightweight mod type. They add or override transl
 - Language packs are versioned and hashed in the server manifest when they affect modded content keys.
 - Community translations can be distributed as language packs without forking the game.
 - See [[16 - Localization]].
+
+### 6.3 Voxel tile overrides (2026-12-12)
+
+A resource pack can override an editor palette tile with the logical presentation key `voxel/tiles`:
+
+```json
+"overrides": { "voxel/tiles": "tiles.json" }
+```
+
+`tiles.json` is a data-only document (`format_version: 1`, `tiles` array) keyed by palette material id `1..5`. Each entry uses one of the closed `pattern` set (`solid`, `checker`, `noise`, `bricks`, `planks`) or a deterministic `rows`/`cells` hex spec, always with an RGB base colour. The loader validates the document and every entry, keeps the procedural tile for a rejected entry, and exposes `tile_overrides()` / `tile_status()`; the editor applies it at startup and through `refresh_resource_packs()`. No binary assets, shaders, or gameplay content are involved. Shape, limits, stable codes, and the marker are in [[17 - Materials and Structure]] §10.1.
 
 ## 7. Scripting and security
 

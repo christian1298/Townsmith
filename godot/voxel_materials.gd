@@ -10,6 +10,11 @@ extends RefCounted
 ## look. `ColorMode` owns the palette itself; this file only lays it out as a
 ## `Texture2DArray`.
 ##
+## Resource packs may override a palette tile with a data-only spec (docs/17
+## §10.1). `build_texture_array(mode, overrides)` validates each entry, uses a
+## valid override for that layer, and keeps the procedural tile for every
+## missing, unknown, or malformed entry.
+##
 ## Pure static: no scene, node, display, or file dependency. The editor builds
 ## one array at load and shares it across every chunk material.
 
@@ -19,6 +24,18 @@ const ColorMode = preload("res://color_mode.gd")
 ## this list, so id 1 is layer 0 and id 5 is layer 4.
 const MATERIAL_IDS := [1, 2, 3, 4, 5]
 const TILE_SIZE := 16
+## Closed set of named tile patterns. `rows`/`cells` are the deterministic
+## string alternative to a named pattern.
+const TILE_PATTERNS := ["solid", "checker", "noise", "bricks", "planks"]
+const HEX_DIGITS := "0123456789abcdef"
+## `rows`/`cells` characters map `0..f` to this fraction of the base colour,
+## so a zero texel stays visible instead of collapsing to black.
+const TILE_SHADE_MIN := 0.25
+## Stable rejection codes shared by the loader and the renderer.
+const ERR_UNKNOWN_MATERIAL := "voxel.tile_unknown_material"
+const ERR_INVALID_COLOR := "voxel.tile_invalid_color"
+const ERR_INVALID_PATTERN := "voxel.tile_invalid_pattern"
+const ERR_INVALID_SPEC := "voxel.tile_invalid_spec"
 ## Per-texel grain. Small enough that no channel of any palette colour clamps
 ## at 0 or 1, and the exact zero sum keeps the tile mean equal to the base.
 const GRAIN_AMPLITUDE := 0.035
@@ -50,19 +67,112 @@ static func tile_base_color(material_id: int, mode: String = "off") -> Color:
 ## Build the deterministic texture array for `mode`. The array has one layer per
 ## `MATERIAL_IDS` entry and every texel is RGBA8. Nearest filtering and
 ## repeat are declared by the consuming shader (`voxel_surface.gdshader`).
-static func build_texture_array(mode: String = "off") -> Texture2DArray:
+##
+## `overrides` is a dictionary keyed by palette material id (integer or numeric
+## string). A valid entry replaces that one layer; an unknown id, bad colour,
+## malformed pattern, or malformed rows/cells spec is ignored and the
+## procedural tile stays in place. Use `validate_overrides` to inspect the
+## rejection before building.
+static func build_texture_array(mode: String = "off", overrides: Variant = {}) -> Texture2DArray:
+	var accepted: Dictionary = validate_overrides(overrides)["accepted"]
 	var images: Array[Image] = []
 	for material_id in MATERIAL_IDS:
-		images.append(tile_image(material_id, mode))
+		images.append(tile_image(material_id, mode, accepted.get(material_id, {})))
 	var array := Texture2DArray.new()
 	array.create_from_images(images)
 	return array
 
 
-## One RGBA8 tile for `material_id`: the base colour plus the balanced grain.
-## `build_texture_array` uses exactly these images, and the headless smoke
-## checks their means because the dummy renderer cannot read layers back.
-static func tile_image(material_id: int, mode: String = "off") -> Image:
+## Validate an override map without building any images.
+##
+## Returns `{ok, accepted, rejected, error_code, error}`. `accepted` is keyed by
+## integer palette material id and holds a deep copy of each valid spec. The
+## first rejection in stable key order supplies `error_code`.
+static func validate_overrides(overrides: Variant = {}) -> Dictionary:
+	var result := {
+		"ok": true,
+		"accepted": {},
+		"rejected": 0,
+		"error_code": "",
+		"error": "",
+	}
+	if typeof(overrides) != TYPE_DICTIONARY:
+		result["ok"] = false
+		result["error_code"] = ERR_INVALID_SPEC
+		result["error"] = "tile overrides must be a dictionary"
+		return result
+	var data: Dictionary = overrides
+	var keys: Array = data.keys()
+	keys.sort_custom(func(left: Variant, right: Variant) -> bool:
+		return str(left) < str(right)
+	)
+	for raw_key in keys:
+		var material_id := _material_id_from_key(raw_key)
+		var code := tile_override_error(material_id, data[raw_key])
+		if code.is_empty():
+			var accepted: Dictionary = data[raw_key]
+			result["accepted"][material_id] = accepted.duplicate(true)
+			continue
+		result["rejected"] = int(result["rejected"]) + 1
+		if String(result["error_code"]).is_empty():
+			result["error_code"] = code
+			result["error"] = "tile override %s rejected: %s" % [str(raw_key), code]
+	if int(result["rejected"]) > 0:
+		result["ok"] = false
+	return result
+
+
+## Empty when `spec` is a valid override for `material_id`, otherwise one of the
+## stable `voxel.tile_*` codes. Validation is closed: unknown keys are rejected.
+static func tile_override_error(material_id: int, spec: Variant) -> String:
+	if not MATERIAL_IDS.has(material_id):
+		return ERR_UNKNOWN_MATERIAL
+	if typeof(spec) != TYPE_DICTIONARY:
+		return ERR_INVALID_SPEC
+	var data: Dictionary = spec
+	for key in data.keys():
+		if not ["material", "pattern", "color", "rows", "cells"].has(String(key)):
+			return ERR_INVALID_SPEC
+	if not _is_color(data.get("color", null)):
+		return ERR_INVALID_COLOR
+	var forms := 0
+	if data.has("pattern"):
+		forms += 1
+	if data.has("rows"):
+		forms += 1
+	if data.has("cells"):
+		forms += 1
+	if forms != 1:
+		return ERR_INVALID_SPEC
+	if data.has("pattern"):
+		if not TILE_PATTERNS.has(str(data["pattern"])):
+			return ERR_INVALID_PATTERN
+		return ""
+	if data.has("rows"):
+		var rows: Variant = data["rows"]
+		if typeof(rows) != TYPE_ARRAY:
+			return ERR_INVALID_SPEC
+		var row_list: Array = rows
+		if row_list.size() != TILE_SIZE:
+			return ERR_INVALID_SPEC
+		for row in row_list:
+			if not _is_hex(row, TILE_SIZE):
+				return ERR_INVALID_SPEC
+		return ""
+	if not _is_hex(data.get("cells", null), TILE_SIZE * TILE_SIZE):
+		return ERR_INVALID_SPEC
+	return ""
+
+
+## One RGBA8 tile for `material_id`: a validated pack override when present,
+## otherwise the base colour plus the balanced grain. `build_texture_array`
+## uses exactly these images, and the headless smoke checks their means because
+## the dummy renderer cannot read layers back.
+static func tile_image(material_id: int, mode: String = "off", override: Variant = {}) -> Image:
+	if typeof(override) == TYPE_DICTIONARY:
+		var spec: Dictionary = override
+		if not spec.is_empty() and tile_override_error(material_id, spec).is_empty():
+			return tile_override_image(material_id, spec)
 	var base := tile_base_color(material_id, mode)
 	var image := Image.create(TILE_SIZE, TILE_SIZE, false, Image.FORMAT_RGBA8)
 	var signs := _balanced_signs()
@@ -104,3 +214,114 @@ static func _balanced_signs() -> PackedFloat32Array:
 		for i in texels:
 			_grain_signs[offset + i] = values[i]
 	return _grain_signs
+
+
+## Deterministic RGBA8 tile for one validated override spec. Pattern tiles are
+## generated from the base colour; `rows` and `cells` map lowercase hex digits
+## `0..f` to 25%..100% of the base colour.
+static func tile_override_image(material_id: int, spec: Dictionary) -> Image:
+	var base := Color(
+		float(spec["color"][0]),
+		float(spec["color"][1]),
+		float(spec["color"][2]),
+		1.0)
+	var image := Image.create(TILE_SIZE, TILE_SIZE, false, Image.FORMAT_RGBA8)
+	if spec.has("pattern"):
+		var pattern := String(spec["pattern"])
+		for y in TILE_SIZE:
+			for x in TILE_SIZE:
+				image.set_pixel(x, y, _pattern_color(base, pattern, x, y, material_id))
+		return image
+	var cells := _cells_string(spec)
+	for y in TILE_SIZE:
+		for x in TILE_SIZE:
+			var index := y * TILE_SIZE + x
+			var value := float(HEX_DIGITS.find(cells.substr(index, 1))) / 15.0
+			image.set_pixel(x, y, _shade(base, TILE_SHADE_MIN + (1.0 - TILE_SHADE_MIN) * value))
+	return image
+
+
+static func _pattern_color(base: Color, pattern: String, x: int, y: int, material_id: int) -> Color:
+	match pattern:
+		"solid":
+			return base
+		"checker":
+			var even := ((x >> 1) + (y >> 1)) % 2 == 0
+			return _shade(base, 1.0 if even else 0.82)
+		"noise":
+			return _shade(base, 0.86 + _tile_hash(x, y, material_id) * 0.28)
+		"bricks":
+			var row := y >> 2
+			var mortar := y % 4 == 0 or (x + (row & 1) * 4) % 8 == 0
+			if mortar:
+				return _shade(base, 0.72)
+			return _shade(base, 0.92 if ((x >> 2) + row) % 2 == 0 else 1.0)
+		"planks":
+			if y % 4 == 3:
+				return _shade(base, 0.78)
+			var grain := (_tile_hash(x, y, material_id) - 0.5) * 0.10
+			return _shade(base, (0.94 if (y >> 2) % 2 == 0 else 1.0) + grain)
+	return base
+
+
+static func _cells_string(spec: Dictionary) -> String:
+	if spec.has("cells"):
+		return String(spec["cells"])
+	var text := ""
+	for row in spec["rows"]:
+		text += String(row)
+	return text
+
+
+static func _shade(base: Color, factor: float) -> Color:
+	return Color(
+		clampf(base.r * factor, 0.0, 1.0),
+		clampf(base.g * factor, 0.0, 1.0),
+		clampf(base.b * factor, 0.0, 1.0),
+		1.0)
+
+
+## Cheap deterministic per-texel hash. Small explicit masks keep it identical
+## across integer widths and avoid trig in the tile builder.
+static func _tile_hash(x: int, y: int, material_id: int) -> float:
+	var state := (x * 73856093) ^ (y * 19349663) ^ (material_id * 83492791)
+	state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
+	state = (state * 1664525 + 1013904223) & 0xFFFFFFFF
+	return float(state & 0xFFFF) / 65535.0
+
+
+static func _material_id_from_key(raw_key: Variant) -> int:
+	if typeof(raw_key) == TYPE_INT:
+		return int(raw_key)
+	if typeof(raw_key) == TYPE_STRING:
+		var text := String(raw_key)
+		if text.is_valid_int():
+			return int(text)
+	return -1
+
+
+static func _is_color(value: Variant) -> bool:
+	if typeof(value) != TYPE_ARRAY:
+		return false
+	var channels: Array = value
+	if channels.size() != 3:
+		return false
+	for channel in channels:
+		if typeof(channel) != TYPE_INT and typeof(channel) != TYPE_FLOAT:
+			return false
+		var number := float(channel)
+		if number < 0.0 or number > 1.0:
+			return false
+	return true
+
+
+static func _is_hex(value: Variant, length: int) -> bool:
+	if typeof(value) != TYPE_STRING:
+		return false
+	var text := String(value)
+	if text.length() != length:
+		return false
+	for index in length:
+		if HEX_DIGITS.find(text.substr(index, 1)) < 0:
+			return false
+	return true

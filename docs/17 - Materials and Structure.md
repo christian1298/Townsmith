@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - building
@@ -228,6 +228,48 @@ Material choice affects more than height:
 - Mods can add materials and systems, but must declare properties and pass the same validator.
 - Existing blueprints are revalidated when material properties or content versions change; invalid blueprints are marked “needs review,” not silently broken.
 - No mod may bypass the structural validator on a multiplayer server.
+
+### 10.1 Voxel tile overrides (resource packs)
+
+A resource pack can replace an editor palette tile without shipping a binary asset. The pack declares the existing logical presentation key `voxel/tiles` in `resource_pack.json`, pointing at a pack-relative JSON document:
+
+```json
+{
+  "format_version": 1,
+  "id": "clay:tiles",
+  "version": "1.0.0",
+  "namespace": "clay",
+  "name": "Clay Tiles",
+  "overrides": { "voxel/tiles": "tiles.json" }
+}
+```
+
+`tiles.json` holds one entry per palette material. Ids are the editor palette ids from `godot/color_mode.gd`: `1` timber, `2` stone, `3` roof, `4` glass, `5` door. They are palette ids, not content ids, because the texture array is the editor palette.
+
+```json
+{
+  "format_version": 1,
+  "tiles": [
+    { "material": 1, "pattern": "planks", "color": [0.62, 0.44, 0.26] }
+  ]
+}
+```
+
+Each entry is exactly one of:
+
+| Form | Shape | Rule |
+|---|---|---|
+| `pattern` | one of `solid`, `checker`, `noise`, `bricks`, `planks` | Generated from `color` |
+| `rows` | array of exactly 16 strings | Each row is exactly 16 lowercase hex digits |
+| `cells` | one string | Exactly 256 lowercase hex digits, row-major |
+
+Every form requires `color`, an array of three numbers in `0.0..=1.0`. Hex digits `0..f` map to 25%..100% of that colour, so the spec is deterministic without embedded pixels. A full `rows` example lives in `godot/tests/resource_packs/tiles/tiles.json`. Duplicate material ids, unknown fields, more than 16 entries, and any other shape are rejected. The closed set and limits are fixed: this slice ships no binary assets, no per-material roughness/emissive, and no hot shader edits.
+
+**Choice.** The tile document is an ordinary pack override rather than a new field on `content/materials.json`. Materials in that document are gameplay definitions with namespaced content ids, while the texture array is keyed by the editor palette; the override map already owns presentation keys, last-pack-in-ID-order precedence, and `res://` path validation. This shape changes no gameplay schema and lets a tile-only pack declare exactly one override.
+
+**Loading and fallback.** `godot/resource_packs.gd::load_stack` reads the winning `voxel/tiles` path after manifest validation and exposes `tile_overrides()` plus `tile_status()`. Each entry is validated again by `godot/voxel_materials.gd::tile_override_error`; an unknown id, bad colour, malformed pattern, or malformed rows/cells is rejected with a stable code (`voxel.tile_unknown_material`, `voxel.tile_invalid_color`, `voxel.tile_invalid_pattern`, `voxel.tile_invalid_spec`) and that layer keeps its procedural tile. A duplicate material id is rejected per entry (`resource.tile_duplicate`). Document-level failures (`resource.tile_invalid`, `resource.tile_io`, `resource.tile_too_large`, `resource.tile_too_many`) drop the whole document and also leave the procedural array intact.
+
+**Editor.** The editor accepts `--resource-packs <dir>` at startup (a `res://` path or a filesystem path inside the project) and calls `refresh_resource_packs()` after a pack change. Refreshing rebuilds the shared array and updates both new and existing chunk materials. With no pack configured the procedural array is restored unchanged. The deterministic headless contract is `RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1` (`scripts/smoke_rp_tiles.sh`); the no-pack contract remains `VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`.
 
 ## 11. Testing
 
