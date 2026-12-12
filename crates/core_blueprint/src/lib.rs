@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activation;
 pub mod cost;
 pub mod dependencies;
 pub mod error;
@@ -21,6 +22,10 @@ pub mod limits;
 pub mod metadata;
 pub mod package;
 
+pub use activation::{
+    preview_activation, ActivationDefinition, ActivationPackage, ActivationPreview, ActiveRegistry,
+    Blocker, BlockerCode, LibraryIndex, LibraryPackage, SavedPackage, KIND_BLUEPRINT,
+};
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
 pub use cost::{
     count_blueprint_materials, estimate_material_cost, CostEstimate, MaterialCostLine,
