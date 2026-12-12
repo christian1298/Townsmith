@@ -44,6 +44,7 @@ Movement uses a fly camera; the volume is only 16 m across, so the default speed
 | Room overlay | `R` |
 | Cycle structure | `H` |
 | Grid and ruler | `G` toggles; the crosshair readout shows the 0-based cell and its base height |
+| Grid snap | `Shift+G` toggles; the step list sets 10 cm / 50 cm / 1 m |
 | Previous / next room | `[` / `]` |
 | Selection mode | `V` toggles; right click sets corners A and B |
 | Copy / cut / paste selection | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
@@ -187,6 +188,8 @@ Press `?` (Shift+/) or `F12` to open the controls overlay; `Esc` closes it. It g
 The crosshair readout below the reticle shows the aimed cell as `x, y, z` (0-based, matching the status line) plus the cell base height in metres. It refreshes at 10 Hz.
 
 `EDITOR_GRID status=ok checks=15 visible=1 lines=644 labels=42` is the headless contract (`scripts/smoke_editor_grid.sh`).
+
+**Grid snap** (2026-12-12) quantizes the placement cursor and ghost to the nearest 10 cm, 50 cm, or 1 m multiple of the volume origin. It is off by default, so the raw floored cell is unchanged for existing saves and smokes. The toggle and step sit under the palette chips, persist in `user://editor_prefs.cfg`, and `Shift+G` toggles snapping without disturbing the `G` grid. Snapping only changes the cursor cell; out-of-bounds snapped cells fall back to the raw cell, and committed voxels for a legal cell are unchanged. `GRID_SNAP status=ok checks=13 snap=1 off=1 persist=1` is the headless contract (`scripts/smoke_editor_snap.sh`).
 
 ## 13. Palette chips (2026-12-07)
 

@@ -237,6 +237,16 @@ var _dirty_chunks: Dictionary = {}
 var _chunk_rebuilds := 0
 var _camera
 var _palette_label: Label
+## Grid snap is an editor preference, not a blueprint property: it only
+## quantizes the cursor, never the committed voxel data.
+const SNAP_STEPS: Array[float] = [0.1, 0.5, 1.0]
+const SNAP_PREFS_PATH := "user://editor_prefs.cfg"
+var snap_enabled := false
+var snap_step_m := 0.1
+var _snap_prefs_path := SNAP_PREFS_PATH
+var _snap_row: HBoxContainer
+var _snap_toggle: CheckButton
+var _snap_step_option: OptionButton
 var _palette_chips_flow: HFlowContainer
 var _palette_chips: Array[Label] = []
 var _palette_chip_keys: Array[String] = []
@@ -415,6 +425,7 @@ func _palette_active_color() -> Color:
 func _ready() -> void:
 	_i18n = EditorI18n.new()
 	_metrics = EditorMetrics.new()
+	_load_editor_prefs()
 	if _is_locale_smoke():
 		_run_locale_smoke()
 		return
@@ -601,6 +612,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_thumbnail_smoke")
+		return
+
+	if _is_grid_snap_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		_run_grid_snap_smoke()
 		return
 
 	if _is_grid_smoke():
@@ -1028,9 +1046,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		if key == KEY_R:
 			_toggle_room_overlay()
 			return
+		# Shift+G toggles grid snapping; plain G toggles the visual grid.
+		if key == KEY_G and event.shift_pressed and not event.ctrl_pressed and not event.alt_pressed:
+			_toggle_snap()
+			return
 		# G is a free key in the editor (the camera uses WASD, Space, Ctrl,
 		# Shift; the help overlay owns ?/F12). It toggles the build grid.
-		if key == KEY_G and not event.ctrl_pressed and not event.alt_pressed:
+		if key == KEY_G and not event.shift_pressed and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_grid()
 			return
 		if key == KEY_H:
@@ -1188,7 +1210,7 @@ func _place_under_crosshair() -> void:
 	if not bool(hit.get("has_place", false)):
 		_status_error("base.editor.status.no_empty_cell")
 		return
-	var cell: Vector3i = hit["place"]
+	var cell: Vector3i = _snap_cell(hit["place"])
 	if not _cell_in_bounds(cell):
 		_status_error("base.editor.status.outside_volume")
 		return
@@ -1630,7 +1652,7 @@ func _crosshair_place_cell() -> Dictionary:
 	var hit := _raycast(_camera.global_position, -_camera.global_transform.basis.z)
 	if not bool(hit.get("hit", false)) or not bool(hit.get("has_place", false)):
 		return {"ok": false}
-	var cell: Vector3i = hit["place"]
+	var cell: Vector3i = _snap_cell(hit["place"])
 	if not _cell_in_bounds(cell):
 		return {"ok": false}
 	return {"ok": true, "cell": cell}
@@ -3543,6 +3565,7 @@ func _build_ui() -> void:
 		"v_separation", int(PALETTE_CHIP_SEPARATION.y))
 	ui.add_child(_palette_chips_flow)
 	_build_palette_chips()
+	_build_snap_row(ui)
 
 	_stats_label = _add_label(ui, Control.PRESET_TOP_RIGHT)
 	_stats_label.offset_left = -380.0
@@ -4213,6 +4236,96 @@ func _add_bar(parent: Control, position: Vector2, size: Vector2, color: Color) -
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(bar)
 
+## Build the snap toggle and step selector under the palette chips.
+func _build_snap_row(ui: Control) -> void:
+	_snap_row = HBoxContainer.new()
+	_snap_row.name = "SnapRow"
+	_snap_row.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_snap_row.offset_left = 16.0
+	_snap_row.offset_top = 172.0
+	_snap_row.offset_right = 280.0
+	_snap_row.offset_bottom = 204.0
+	_snap_row.add_theme_constant_override("separation", 8)
+	_snap_toggle = CheckButton.new()
+	_snap_toggle.name = "SnapToggle"
+	_snap_toggle.button_pressed = snap_enabled
+	_snap_toggle.toggled.connect(_on_snap_toggled)
+	_snap_row.add_child(_snap_toggle)
+	_snap_step_option = OptionButton.new()
+	_snap_step_option.name = "SnapStep"
+	for step in SNAP_STEPS:
+		_snap_step_option.add_item(_snap_step_text(step))
+	_snap_step_option.selected = maxi(0, SNAP_STEPS.find(snap_step_m))
+	_snap_step_option.item_selected.connect(_on_snap_step_selected)
+	_snap_row.add_child(_snap_step_option)
+	ui.add_child(_snap_row)
+
+
+func _snap_step_text(step: float) -> String:
+	if is_equal_approx(step, 1.0):
+		return "1 m"
+	return "%d cm" % int(round(step * 100.0))
+
+
+## Snap a placement cell to the nearest multiple of the configured step.
+##
+## Cells are integer voxels, so the step is converted once and the rounding
+## stays exact. Out-of-bounds results fall back to the raw cell: snapping must
+## never turn a legal placement into an error.
+func _snap_cell(cell: Vector3i) -> Vector3i:
+	if not snap_enabled:
+		return cell
+	var step := int(round(snap_step_m / _voxel_size_m))
+	if step <= 1:
+		return cell
+	var snapped := Vector3i(
+		int(round(float(cell.x) / float(step))) * step,
+		cell.y,
+		int(round(float(cell.z) / float(step))) * step)
+	if not _cell_in_bounds(snapped):
+		return cell
+	return snapped
+
+
+func _on_snap_toggled(pressed: bool) -> void:
+	snap_enabled = pressed
+	_save_editor_prefs()
+	_refresh_cell_readout(true)
+
+
+func _on_snap_step_selected(index: int) -> void:
+	if index < 0 or index >= SNAP_STEPS.size():
+		return
+	snap_step_m = SNAP_STEPS[index]
+	_save_editor_prefs()
+	_refresh_cell_readout(true)
+
+
+## Shift+G toggles snapping; plain G still toggles the visual grid.
+func _toggle_snap() -> void:
+	snap_enabled = not snap_enabled
+	if _snap_toggle != null:
+		_snap_toggle.set_pressed_no_signal(snap_enabled)
+	_save_editor_prefs()
+	_refresh_cell_readout(true)
+
+
+func _load_editor_prefs() -> void:
+	var config := ConfigFile.new()
+	if config.load(_snap_prefs_path) != OK:
+		return
+	snap_enabled = bool(config.get_value("editor", "snap_enabled", snap_enabled))
+	var step := float(config.get_value("editor", "snap_step_m", snap_step_m))
+	snap_step_m = step if SNAP_STEPS.has(step) else 0.1
+
+
+func _save_editor_prefs() -> void:
+	var config := ConfigFile.new()
+	config.set_value("editor", "snap_enabled", snap_enabled)
+	config.set_value("editor", "snap_step_m", snap_step_m)
+	config.save(_snap_prefs_path)
+
+
 func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 	var label := Label.new()
 	label.set_anchors_and_offsets_preset(preset)
@@ -4790,6 +4903,14 @@ func _apply_locale(update_status: bool = true) -> void:
 		_load_dialog.title = _i18n.t("base.editor.blueprint.load_title")
 		_load_dialog.filters = PackedStringArray([
 			_i18n.t("base.editor.blueprint.filter", [BLUEPRINT_EXT])])
+	if _snap_toggle != null:
+		_snap_toggle.text = _i18n.t("base.editor.snap.toggle")
+		_snap_toggle.tooltip_text = _i18n.t("base.editor.snap.tooltip")
+		_snap_toggle.accessibility_name = _i18n.t("base.editor.snap.a11y")
+		_snap_toggle.accessibility_description = _i18n.t("base.editor.snap.a11y_hint")
+	if _snap_step_option != null:
+		_snap_step_option.tooltip_text = _i18n.t("base.editor.snap.step_tooltip")
+		_snap_step_option.accessibility_name = _i18n.t("base.editor.snap.step_a11y")
 	_update_palette_label()
 	_refresh_history_panel()
 	_refresh_stats_label()
@@ -7095,6 +7216,115 @@ func _run_surface_smoke() -> void:
 		print("EDITOR_SURFACE status=error checks=%d problem=%s shader=%s" % [
 			checks, status, shader_status])
 		get_tree().quit(1)
+
+func _is_grid_snap_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--grid-snap-smoke")
+
+
+## Headless contract for the grid snap toggle and step (`Shift+G`).
+##
+## Covers: defaults off at 10 cm, nearest-step rounding at 50 cm and 1 m,
+## disabled mode returning the raw cell, out-of-bounds fallback, prefs
+## round-trip, the shortcut path, and EN/DE labels.
+func _run_grid_snap_smoke() -> void:
+	await get_tree().process_frame
+	var checks := 0
+	var status := "ok"
+	var prefs := SNAP_PREFS_PATH
+	var had_prefs := FileAccess.file_exists(prefs)
+	var backup := ""
+	if had_prefs:
+		backup = FileAccess.get_file_as_string(prefs)
+
+	checks += 1
+	if snap_enabled or not is_equal_approx(snap_step_m, 0.1):
+		status = "defaults"
+	checks += 1
+	if _snap_cell(Vector3i(7, 3, 13)) != Vector3i(7, 3, 13):
+		status = "off_identity"
+
+	snap_enabled = true
+	snap_step_m = 0.5
+	checks += 1
+	if _snap_cell(Vector3i(7, 3, 13)) != Vector3i(5, 3, 15):
+		status = "step_50"
+	checks += 1
+	if _snap_cell(Vector3i(12, 3, 4)) != Vector3i(10, 3, 5):
+		status = "step_50_round"
+	snap_step_m = 1.0
+	checks += 1
+	if _snap_cell(Vector3i(7, 3, 13)) != Vector3i(10, 3, 10):
+		status = "step_100"
+	checks += 1
+	if _snap_cell(Vector3i(200, 3, 13)) != Vector3i(200, 3, 13):
+		status = "out_of_bounds_fallback"
+
+	_snap_toggle.set_pressed_no_signal(true)
+	_on_snap_toggled(true)
+	_on_snap_step_selected(1)
+	checks += 1
+	if not snap_enabled or not is_equal_approx(snap_step_m, 0.5):
+		status = "ui_apply"
+	checks += 1
+	if not FileAccess.file_exists(prefs):
+		status = "prefs_missing"
+	snap_enabled = false
+	snap_step_m = 0.1
+	_load_editor_prefs()
+	checks += 1
+	if not snap_enabled or not is_equal_approx(snap_step_m, 0.5):
+		status = "prefs_roundtrip"
+
+	_toggle_snap()
+	checks += 1
+	if snap_enabled or _snap_toggle.button_pressed:
+		status = "shortcut_off"
+	_toggle_snap()
+	checks += 1
+	if not snap_enabled:
+		status = "shortcut_on"
+
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if _snap_toggle.text != "Raster" or not _snap_toggle.accessibility_name.contains("Rasterfang"):
+		status = "de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	checks += 1
+	if _snap_toggle.text != "Snap" or _snap_toggle.tooltip_text.is_empty():
+		status = "en"
+
+	snap_enabled = false
+	snap_step_m = 0.1
+	_save_editor_prefs()
+	if had_prefs:
+		var restore := FileAccess.open(prefs, FileAccess.WRITE)
+		if restore != null:
+			restore.store_string(backup)
+			restore.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(prefs))
+
+	if status == "ok":
+		print("GRID_SNAP status=ok checks=%d snap=1 off=1 persist=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Grid snap smoke failed: %s" % status)
+		print("GRID_SNAP status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+## Headless contract for the build grid (`G`) and its dimension ruler.
+##
+## Covers: hidden and unbuilt by default; one line-primitive `ImmediateMesh`
+## on first show; 42 ruler labels (the cap); the sheet is a sibling of the
+## volume root, room overlay, and selection box; toggling and re-aiming add no
+## undo/redo entry; the analytic voxel raycast is identical on and off; the
+## crosshair readout matches a known aimed cell; hiding hides both.
+func _snap_step_m_assign(value: float) -> void:
+	snap_step_m = value
+
 
 ## Headless contract for the build grid (`G`) and its dimension ruler.
 ##
