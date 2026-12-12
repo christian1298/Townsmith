@@ -299,7 +299,7 @@ The hint is hidden when the tutorial is complete, is not a focus stop, and has a
 |---|---|
 | Movement | WASD, Shift, Q/E, wheel, right-drag look |
 | Build | Enter (Architect), Esc (Mayor/back), G road, R rotate, I/U/K trades, 1/2/3 zones |
-| Simulation | F2 citizens, F3/F6/F7/F8 views, N found, M Mayor |
+| Simulation | F2 citizens, Shift+F3/F6/F7/F8 views, N found, M Mayor |
 | System | F5 save, F9 load, F10 settlements, `?`/F12 controls |
 
 `CONTROLS_HELP status=ok checks=19 rows=20` covers open/close, focus trap, key coverage, EN/DE, and accessibility bounds. The overlay is part of `scripts/smoke_m0.sh`.

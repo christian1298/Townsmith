@@ -2,7 +2,7 @@
 title: Named Citizens
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - simulation
@@ -422,7 +422,7 @@ The smoke opens the panel with no selection, checks the empty state, selects the
 
 N2 follow/camera additions:
 
-- `F3` smoothly focuses the Mayor camera on the selected home; `Esc`, a selection change, or entering Architect stops the follow.
+- `Shift+F3` smoothly focuses the Mayor camera on the selected home; `Esc`, a selection change, or entering Architect stops the follow. (`F3` is the developer performance overlay.)
 - The camera hands control back if the player pans during a follow step.
 - `world_i18n.gd` provides key-based EN/DE strings for the citizen panel and follow hint; names remain proper nouns.
 - The smoke starts follow, steps the camera, verifies arrival, verifies selection-change and Architect cancellation, and renders the card in both EN and DE. Markers: `follow=ok`, `citizen_i18n=ok`.

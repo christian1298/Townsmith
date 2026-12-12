@@ -64,7 +64,7 @@ const GROUPS := [
 		"rows": [
 			["F1", "base.ui.controls.row.dashboard"],
 			["F2", "base.ui.controls.row.citizens"],
-			["F3 / F6 / F7 / F8", "base.ui.controls.row.views"],
+			["Shift+F3 / F6 / F7 / F8", "base.ui.controls.row.views"],
 			["N", "base.ui.controls.row.found"],
 			["F5 / F9", "base.ui.controls.row.save"],
 			["F10", "base.ui.controls.row.settlements"],

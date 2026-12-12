@@ -39,6 +39,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Memory ceiling | **Partial** | `MEMORY_PROBE` city/save/streaming in a child process (`scripts/memory_probe.sh --scenario all`); advisory budgets in [[15 - Benchmarks]] | VRAM on the 1M render gate; confirm budgets on target hardware |
 | Dedicated-server simulation load | **Partial** | `townsmith-server` tick harness; `scripts/soak_24h.sh` + smoke; [[104 - Dedicated Server Runbook]] | 24-hour run, four players, no intervention |
 | Deterministic long-session soak | **Ready** | `SOAK days=1 ... drift=0 status=ok`; `scripts/soak_session.sh` | 24-hour real-time run on target hardware |
+| Developer performance HUD (F3) | **Ready** | Opt-in compact overlay: 1 s FPS/frame avg+max, process RSS, draw calls, chunks, day/tick, and agents while F4 draws them; 4 Hz throttle, allocation-free frame path, per-profile toggle, SR-hidden by default (`PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1`); off by default and render-checksum stable | Visual pass on target hardware; not benchmark evidence |
 
 ### Saves and recovery
 

@@ -295,7 +295,8 @@ jobs:
             smoke_editor_chunk_mesh \
             smoke_quit_confirm \
             smoke_pack_discovery \
-            smoke_demand_panel; do
+            smoke_demand_panel \
+            smoke_perf_hud; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
