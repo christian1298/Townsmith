@@ -176,6 +176,27 @@ is recomputed from the restored state: compare it with the checksum the server
 logged when that save was written. Verification also accepts any file in the
 rotation chain (same format) and stops before any listener is opened.
 
+### Inspect a save without serving
+
+```bash
+./townsmith-server --stats --save /srv/townsmith/world.json
+./townsmith-server --stats --save /srv/townsmith/world.json --json
+```
+
+`--stats` loads the named save read-only (no `.bak` fallback, no listener, no
+rotation, no writes) and prints one line:
+
+```text
+SERVER_STATS status=ok version=1 content=base bytes=2102 buildings=131 roads=0 placements=1 population=3277 districts=0 checksum=70a7cee6ef0af6ee
+```
+
+`--json` prints the same fields as an object. A missing or corrupt save prints
+`SERVER_STATS status=error path=… code=save.* error=…` and exits 1; omitting
+`--save` exits 2 with `code=save.path_missing`. `districts` is always 0 today
+because the save format does not persist district state. Use `--verify-save`
+when the question is "is this file restorable?" and `--stats` when it is "what
+is in it?".
+
 ## 5b. Moderation commands
 
 With `--accounts` and `--bans PATH` installed, an **Admin** session can moderate

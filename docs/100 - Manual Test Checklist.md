@@ -201,6 +201,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | A-13 | Continue playing for a minute after completion. | The world remains interactive, the free-play hint stays visible (hidden behind a modal/pause), and no objective re-fires. |
 
 | `./target/release/townsmith-server --verify-save PATH` | `SERVER_VERIFY status=ok version=… content=… checksum=… bytes=…` |
+| `./target/release/townsmith-server --stats --save PATH [--json]` | `SERVER_STATS status=ok version=… buildings=… roads=… placements=… population=… checksum=…` |
 
 **Pass / Fail / Notes:**
 
