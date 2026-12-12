@@ -38,6 +38,7 @@ const ContrastAudit = preload("res://contrast_audit.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const EditorVoxelMaterials = preload("res://voxel_materials.gd")
+const ResourcePacks = preload("res://resource_packs.gd")
 ## Procedural world-space detail plus a per-material texture array for the
 ## voxel volume (docs/94 §31, docs/03 §6). One shader is shared by every chunk;
 ## each chunk gets its own material so a future hover/selection tint stays
@@ -241,6 +242,11 @@ var _chunk_quads: Dictionary = {}
 ## applied color mode; `_layer_by_rgba` caches the vertex-colour → layer map
 ## used when a freshly built chunk mesh gets its UV2 selector.
 var _voxel_atlas: Texture2DArray
+## Opt-in resource-pack stack. `tile_overrides()` feeds the atlas builder;
+## `refresh_resource_packs()` re-reads the same roots after a pack change.
+var _resource_packs = null
+var _resource_pack_roots: Array = []
+var _resource_pack_status: Dictionary = {}
 var _layer_by_rgba: Dictionary = {}
 var _mesh_quads_total := 0
 var _dirty_chunks: Dictionary = {}
@@ -451,6 +457,8 @@ func _ready() -> void:
 	if _is_locale_smoke():
 		_run_locale_smoke()
 		return
+
+	_load_resource_packs_from_args()
 
 	_core = TownsmithCore.new()
 	print("Townsmith core version: ", _core.version())
@@ -4701,8 +4709,128 @@ func _vertex_color_material() -> ShaderMaterial:
 func _voxel_atlas_texture() -> Texture2DArray:
 	if _voxel_atlas == null:
 		var mode := str(EditorMenuSettings.ensure_color_mode_loaded())
-		_voxel_atlas = EditorVoxelMaterials.build_texture_array(mode)
+		var overrides: Dictionary = {}
+		if _resource_packs != null:
+			overrides = _resource_packs.tile_overrides()
+		_voxel_atlas = EditorVoxelMaterials.build_texture_array(mode, overrides)
 	return _voxel_atlas
+
+
+## Opt-in resource-pack stack for `--resource-packs <dir>` (docs/17 §10.1).
+## The directory may be a `res://` path or a filesystem path inside the Godot
+## project; the pack layer only accepts `res://` roots, so it is translated
+## here. A directory with its own `resource_pack.json` is one pack root;
+## otherwise every immediate child with a manifest is a root. Nothing is
+## written.
+func _load_resource_packs_from_args() -> void:
+	var raw := _user_arg_value("--resource-packs")
+	if raw.strip_edges().is_empty():
+		return
+	var root := _resource_dir_to_res(raw)
+	if root.is_empty():
+		push_warning("Editor: ignoring unsafe --resource-packs path %s" % raw)
+		return
+	var roots := _discover_resource_pack_roots(root)
+	if roots.is_empty():
+		push_warning("Editor: no resource pack manifests under %s" % root)
+		return
+	_resource_pack_roots = roots
+	refresh_resource_packs()
+
+
+## Re-read the configured pack stack and re-apply its tiles. Call after a pack
+## change: the next chunk material and every existing chunk material sample the
+## rebuilt array. With no configured roots the procedural atlas is restored.
+func refresh_resource_packs() -> Dictionary:
+	_voxel_atlas = null
+	if _resource_pack_roots.is_empty():
+		_resource_packs = null
+		_resource_pack_status = {
+			"ok": true,
+			"packs": 0,
+			"keys": 0,
+			"effective": 0,
+			"missing": 0,
+			"tiles": 0,
+			"tiles_rejected": 0,
+			"tile_error": "",
+		}
+		_apply_atlas_to_chunks()
+		return _resource_pack_status
+	var packs := ResourcePacks.new()
+	var status: Dictionary = packs.load_stack(_resource_pack_roots)
+	_resource_pack_status = status
+	if not bool(status.get("ok", false)):
+		_resource_packs = null
+		_voxel_atlas = null
+		_apply_atlas_to_chunks()
+		return status
+	_resource_packs = packs
+	_voxel_atlas = null
+	_apply_atlas_to_chunks()
+	return status
+
+
+func _apply_atlas_to_chunks() -> void:
+	if _chunk_meshes.is_empty():
+		return
+	var atlas := _voxel_atlas_texture()
+	for node in _chunk_meshes.values():
+		if node != null and node.material_override is ShaderMaterial:
+			(node.material_override as ShaderMaterial).set_shader_parameter("atlas", atlas)
+
+
+## Translate an operator-supplied pack directory into a safe `res://` path.
+## Paths outside the project are rejected instead of escaping the resource
+## filesystem; `resource_packs.gd` then applies its own component rules.
+func _resource_dir_to_res(raw_dir: String) -> String:
+	var value := raw_dir.strip_edges().replace("\\", "/")
+	if value.is_empty():
+		return ""
+	if value.begins_with("res://"):
+		var relative := value.substr(6).trim_suffix("/")
+		if relative.is_empty() or relative.begins_with("/"):
+			return ""
+		return "res://" + relative
+	var project := ProjectSettings.globalize_path("res://").replace("\\", "/")
+	if not project.ends_with("/"):
+		project += "/"
+	var absolute := value
+	if not absolute.begins_with("/"):
+		absolute = project + value
+	absolute = absolute.simplify_path()
+	var normalized_project := project.simplify_path()
+	if not normalized_project.ends_with("/"):
+		normalized_project += "/"
+	if not absolute.begins_with(normalized_project):
+		return ""
+	return "res://" + absolute.substr(normalized_project.length())
+
+
+## Immediate pack roots under `dir`, sorted by directory name. A manifest in
+## `dir` itself makes it a single pack root.
+func _discover_resource_pack_roots(dir: String) -> Array:
+	var roots: Array = []
+	if FileAccess.file_exists(dir.path_join(ResourcePacks.MANIFEST_FILE)):
+		roots.append(dir)
+		return roots
+	var handle := DirAccess.open(dir)
+	if handle == null:
+		return roots
+	var names: Array = []
+	handle.list_dir_begin()
+	var name := handle.get_next()
+	while name != "":
+		if not name.begins_with(".") and handle.current_is_dir():
+			var candidate := dir.path_join(name)
+			if FileAccess.file_exists(candidate.path_join(ResourcePacks.MANIFEST_FILE)):
+				names.append(name)
+		name = handle.get_next()
+	handle.list_dir_end()
+	names.sort()
+	for child in names:
+		roots.append(dir.path_join(String(child)))
+	return roots
 
 
 ## Add the `UV2.x` layer selector to every surface of a freshly built chunk.
