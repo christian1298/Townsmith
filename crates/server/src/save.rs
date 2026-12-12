@@ -31,6 +31,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use core_blueprint::{ActivatedEntry, ActivationDefinition};
 use core_city::construction::{ConstructionError, ConstructionStore};
 use core_city::economy::{Economy, EconomyError};
 use core_city::manifest::{is_semver_like, is_valid_mod_id};
@@ -56,6 +57,151 @@ pub const SERVER_SAVE_FORMAT_VERSION: u16 = 1;
 pub const SERVER_SAVE_CONTENT_FORMAT_VERSION: u16 = 3;
 /// Version of one persisted placement edit log record.
 pub const PLACEMENT_EDIT_SAVE_VERSION: u16 = 1;
+/// Version of the persisted activation-set record.
+pub const ACTIVATION_SAVE_VERSION: u16 = 1;
+
+/// One activated definition recorded in a save.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationDefinitionSave {
+    /// Definition kind, for example `blueprint`.
+    pub kind: String,
+    /// Definition id.
+    pub id: String,
+    /// Canonical content hash.
+    pub content_hash: String,
+}
+
+/// One package in a saved activation set, dependency-first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivatedPackageSave {
+    /// Package id.
+    pub id: String,
+    /// Canonical package content hash.
+    pub content_hash: String,
+    /// Definitions the package contributes.
+    pub definitions: Vec<ActivationDefinitionSave>,
+}
+
+/// Persisted activation set (`activate` on placement).
+///
+/// The field is omitted while the world has no activated package, so a
+/// base-only world writes byte-identical JSON to a save written before
+/// dependency activation existed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationSave {
+    /// Record version; currently [`ACTIVATION_SAVE_VERSION`].
+    pub format_version: u16,
+    /// Activated packages in dependency-first order.
+    pub packages: Vec<ActivatedPackageSave>,
+}
+
+impl ActivationSave {
+    /// Build the persisted record from the world's activation set.
+    #[must_use]
+    pub fn from_entries(entries: &[ActivatedEntry]) -> Self {
+        Self {
+            format_version: ACTIVATION_SAVE_VERSION,
+            packages: entries
+                .iter()
+                .map(|entry| ActivatedPackageSave {
+                    id: entry.id.clone(),
+                    content_hash: entry.content_hash.clone(),
+                    definitions: entry
+                        .definitions
+                        .iter()
+                        .map(|definition| ActivationDefinitionSave {
+                            kind: definition.kind.clone(),
+                            id: definition.id.clone(),
+                            content_hash: definition.content_hash.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Restore the world activation set, preserving the recorded order.
+    #[must_use]
+    pub fn into_entries(self) -> Vec<ActivatedEntry> {
+        self.packages
+            .into_iter()
+            .map(|package| ActivatedEntry {
+                id: package.id,
+                content_hash: package.content_hash,
+                definitions: package
+                    .definitions
+                    .into_iter()
+                    .map(|definition| {
+                        ActivationDefinition::new(
+                            definition.kind,
+                            definition.id,
+                            definition.content_hash,
+                        )
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), SaveError> {
+        if self.format_version != ACTIVATION_SAVE_VERSION {
+            return Err(SaveError::InvalidActivation(format!(
+                "unsupported activation version {}",
+                self.format_version
+            )));
+        }
+        if self.packages.is_empty() {
+            return Err(SaveError::InvalidActivation(
+                "activation set must not be empty".to_string(),
+            ));
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for package in &self.packages {
+            if package.id.trim().is_empty() || package.id.trim() != package.id {
+                return Err(SaveError::InvalidActivation(
+                    "activation package id must be non-empty and trimmed".to_string(),
+                ));
+            }
+            if !ids.insert(package.id.as_str()) {
+                return Err(SaveError::InvalidActivation(format!(
+                    "duplicate activation package id `{}`",
+                    package.id
+                )));
+            }
+            if !is_canonical_activation_hash(&package.content_hash) {
+                return Err(SaveError::InvalidActivation(format!(
+                    "activation package `{}` has a malformed content hash",
+                    package.id
+                )));
+            }
+            for definition in &package.definitions {
+                if definition.kind.trim().is_empty()
+                    || definition.id.trim().is_empty()
+                    || definition.content_hash.trim().is_empty()
+                {
+                    return Err(SaveError::InvalidActivation(format!(
+                        "activation package `{}` has an empty definition field",
+                        package.id
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_canonical_activation_hash(hash: &str) -> bool {
+    let Some(hex) = hash.strip_prefix("blake3:") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
 
 /// Persisted voxel edit log for one placement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +349,8 @@ pub mod codes {
     pub const INVALID_ECONOMY: &str = "save.invalid_economy";
     /// The placement store failed validation.
     pub const INVALID_PLACEMENTS: &str = "save.invalid_placements";
+    /// The saved activation set is malformed or inconsistent.
+    pub const INVALID_ACTIVATION: &str = "save.invalid_activation";
     /// A persisted placement edit log is malformed.
     pub const INVALID_PLACEMENT_EDITS: &str = "save.invalid_placement_edits";
     /// Rollback boundary content identity does not match the live world.
@@ -327,6 +475,12 @@ pub struct ServerSave {
     /// Persisted placement voxel edit logs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placement_edits: Vec<PlacementEditSave>,
+    /// Activated package set (dependency activation), dependency-first.
+    ///
+    /// Omitted while no package has been activated, so a base-only world keeps
+    /// writing byte-identical JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation: Option<ActivationSave>,
 }
 
 impl ServerSave {
@@ -418,6 +572,9 @@ impl ServerSave {
             placements
                 .validate_loaded()
                 .map_err(SaveError::InvalidPlacements)?;
+        }
+        if let Some(activation) = &self.activation {
+            activation.validate()?;
         }
         if !self.placement_edits.is_empty() {
             let Some(placements) = &self.placements else {
@@ -539,6 +696,8 @@ pub enum SaveError {
     InvalidEconomy(EconomyError),
     /// The placement store failed validation.
     InvalidPlacements(PlacementError),
+    /// The saved activation set is malformed or inconsistent.
+    InvalidActivation(String),
     /// A persisted placement edit log is malformed.
     InvalidPlacementEdits(String),
     /// The saved content identity is malformed or inconsistent.
@@ -590,6 +749,7 @@ impl SaveError {
             Self::InvalidRoads(_) => codes::INVALID_ROADS,
             Self::InvalidEconomy(_) => codes::INVALID_ECONOMY,
             Self::InvalidPlacements(_) => codes::INVALID_PLACEMENTS,
+            Self::InvalidActivation(_) => codes::INVALID_ACTIVATION,
             Self::InvalidPlacementEdits(_) => codes::INVALID_PLACEMENT_EDITS,
             Self::InvalidContentIdentity(_) => codes::INVALID_CONTENT_IDENTITY,
             Self::ContentIdentityMissing => codes::CONTENT_IDENTITY_MISSING,
@@ -632,6 +792,9 @@ impl std::fmt::Display for SaveError {
             Self::InvalidRoads(error) => write!(formatter, "invalid saved roads: {error}"),
             Self::InvalidEconomy(error) => write!(formatter, "invalid saved economy: {error}"),
             Self::InvalidPlacements(error) => write!(formatter, "invalid saved placements: {error}"),
+            Self::InvalidActivation(reason) => {
+                write!(formatter, "invalid saved activation set: {reason}")
+            }
             Self::InvalidPlacementEdits(error) => write!(formatter, "invalid saved placement edits: {error}"),
             Self::InvalidContentIdentity(reason) => write!(formatter, "invalid saved content identity: {reason}"),
             Self::ContentIdentityMissing => formatter.write_str("server save v3 has no content identity"),
@@ -734,6 +897,8 @@ impl ServerWorld {
                 .filter(|log| !log.core_log().is_empty())
                 .map(PlacementEditSave::from_log)
                 .collect(),
+            activation: (!self.activated_packages.is_empty())
+                .then(|| ActivationSave::from_entries(&self.activated_packages)),
         }
     }
 
@@ -1646,6 +1811,7 @@ fn sync_parent(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_blueprint::{ActivatedEntry, ActivationDefinition};
     use core_city::economy::DAY_SECONDS;
     use core_city::placement::PlacementRequest;
 
@@ -1763,9 +1929,62 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&json).expect("value");
         assert!(value.get("players").is_none());
         assert!(value.get("settlements").is_none());
+        assert!(value.get("activation").is_none());
 
         let loaded = ServerWorld::from_save_json(&json).expect("load");
         assert_eq!(loaded.to_save_json_pretty().expect("re-save"), json);
+    }
+
+    #[test]
+    fn activation_set_roundtrips_and_preserves_order() {
+        let hash = format!("blake3:{}", "ab".repeat(32));
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        world.activated_packages = vec![
+            ActivatedEntry {
+                id: "dep".to_string(),
+                content_hash: hash.clone(),
+                definitions: vec![ActivationDefinition::blueprint("dep", hash.clone())],
+            },
+            ActivatedEntry {
+                id: "house".to_string(),
+                content_hash: hash.clone(),
+                definitions: vec![ActivationDefinition::blueprint("house", hash.clone())],
+            },
+        ];
+
+        let json = world.to_save_json_pretty().expect("json");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        assert_eq!(
+            value["activation"]["format_version"],
+            ACTIVATION_SAVE_VERSION
+        );
+        assert_eq!(value["activation"]["packages"][0]["id"], "dep");
+        assert_eq!(value["activation"]["packages"][1]["id"], "house");
+
+        let loaded = ServerWorld::from_save_json(&json).expect("load");
+        assert_eq!(loaded.activated_packages, world.activated_packages);
+        assert_eq!(loaded.checksum(), world.checksum());
+        assert_eq!(loaded.to_save_json_pretty().expect("re-save"), json);
+    }
+
+    #[test]
+    fn duplicate_activation_package_ids_are_rejected() {
+        let hash = format!("blake3:{}", "ab".repeat(32));
+        let mut value: serde_json::Value = serde_json::from_str(
+            &ServerWorld::new(LOOPBACK_SEED)
+                .to_save_json_pretty()
+                .unwrap(),
+        )
+        .expect("value");
+        value["activation"] = serde_json::json!({
+            "format_version": ACTIVATION_SAVE_VERSION,
+            "packages": [
+                {"id": "dep", "content_hash": hash, "definitions": []},
+                {"id": "dep", "content_hash": hash, "definitions": []}
+            ]
+        });
+        let error = ServerWorld::from_save_json(&save_json(&value)).expect_err("duplicate");
+        assert_eq!(error.code(), codes::INVALID_ACTIVATION);
     }
 
     #[test]

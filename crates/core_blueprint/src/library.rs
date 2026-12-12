@@ -614,6 +614,33 @@ pub enum BlueprintLibraryError {
         /// Underlying error.
         source: io::Error,
     },
+    /// A saved activation set names a package the library does not contain.
+    ActivationMissing {
+        /// Missing package id.
+        id: String,
+    },
+}
+
+impl BlueprintLibraryError {
+    /// Stable machine-readable code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRoot { .. } => "library.invalid_root",
+            Self::RootMissing { .. } => "library.root_missing",
+            Self::RootNotDirectory { .. } => "library.root_not_directory",
+            Self::InvalidHash { .. } => "library.invalid_hash",
+            Self::InvalidPath { .. } => "library.invalid_path",
+            Self::MissingFile { .. } => "library.missing_file",
+            Self::NotAFile { .. } => "library.not_a_file",
+            Self::InvalidPackage { .. } => "library.invalid_package",
+            Self::TooLarge { .. } => "library.too_large",
+            Self::PathEscape { .. } => "library.path_escape",
+            Self::Collision { .. } => "library.collision",
+            Self::Io { .. } => "library.io",
+            Self::ActivationMissing { .. } => "activate.missing",
+        }
+    }
 }
 
 impl std::fmt::Display for BlueprintLibraryError {
@@ -696,6 +723,10 @@ impl std::fmt::Display for BlueprintLibraryError {
                     path.display()
                 )
             }
+            Self::ActivationMissing { id } => write!(
+                formatter,
+                "saved activation package `{id}` is missing from the blueprint library"
+            ),
         }
     }
 }
