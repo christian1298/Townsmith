@@ -1204,6 +1204,32 @@ pub struct VerifyReport {
     pub bytes: u64,
 }
 
+/// Read and decode one save document, returning the raw JSON value, the
+/// restored world, and the file size in bytes.
+///
+/// The named file is read directly: no `.bak` fallback, so a corrupt primary
+/// is reported instead of masked.
+fn read_save_report(path: &Path) -> Result<(serde_json::Value, ServerWorld, u64), SaveError> {
+    let bytes = read_save_bytes(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| {
+        SaveError::InvalidJson(format!(
+            "not valid UTF-8 at byte {}: {error}",
+            error.valid_up_to()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let world = ServerWorld::from_save_json(text)?;
+    Ok((value, world, bytes.len() as u64))
+}
+
+fn content_label(value: &serde_json::Value) -> &'static str {
+    if value.get("content").is_some() {
+        "pack"
+    } else {
+        "base"
+    }
+}
+
 /// Validate a save file without starting a listener or writing anything.
 ///
 /// The file is read directly: no `.bak` fallback, so a corrupt primary is
@@ -1214,28 +1240,14 @@ pub struct VerifyReport {
 ///
 /// Returns the same [`SaveError`] values as a normal load.
 pub fn verify_save(path: impl AsRef<Path>) -> Result<VerifyReport, SaveError> {
-    let path = path.as_ref();
-    let bytes = read_save_bytes(path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| {
-        SaveError::InvalidJson(format!(
-            "not valid UTF-8 at byte {}: {error}",
-            error.valid_up_to()
-        ))
-    })?;
-    let value: serde_json::Value = serde_json::from_str(text)?;
+    let (value, world, bytes) = read_save_report(path.as_ref())?;
     let version = value
         .get("format_version")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as u16;
-    let content = if value.get("content").is_some() {
-        "pack"
-    } else {
-        "base"
-    };
-    let world = ServerWorld::from_save_json(text)?;
     Ok(VerifyReport {
         version,
-        content,
+        content: content_label(&value),
         placements: world
             .placements
             .as_ref()
@@ -1245,7 +1257,104 @@ pub fn verify_save(path: impl AsRef<Path>) -> Result<VerifyReport, SaveError> {
         buildings: world.buildings,
         tick: world.tick,
         checksum: world.checksum(),
-        bytes: bytes.len() as u64,
+        bytes,
+    })
+}
+
+/// Result of [`stats_save`], a read-only summary of a saved world.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatsReport {
+    /// Save format version from the document.
+    pub version: u16,
+    /// `base` for a base-only save, `pack` when a content identity is present.
+    pub content: &'static str,
+    /// File size in bytes.
+    pub bytes: u64,
+    /// Placement records in the restored store.
+    pub placements: usize,
+    /// Road records.
+    pub roads: usize,
+    /// Static completed-building count.
+    pub buildings: u32,
+    /// Static population count persisted with the world.
+    pub population: u32,
+    /// District count from the saved city state.
+    ///
+    /// The current server save format does not persist district state, so this
+    /// is `0` for every v1/v2/v3 save. It is reported explicitly so clients and
+    /// operators get a stable field instead of a missing one.
+    pub districts: usize,
+    /// Recomputed world checksum.
+    pub checksum: String,
+}
+
+impl StatsReport {
+    /// Stable one-line operator marker.
+    #[must_use]
+    pub fn marker(&self) -> String {
+        format!(
+            "SERVER_STATS status=ok version={} content={} bytes={} buildings={} roads={} placements={} population={} districts={} checksum={}",
+            self.version,
+            self.content,
+            self.bytes,
+            self.buildings,
+            self.roads,
+            self.placements,
+            self.population,
+            self.districts,
+            self.checksum
+        )
+    }
+
+    /// Same fields as [`Self::marker`] as a JSON object.
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "status": "ok",
+            "version": self.version,
+            "content": self.content,
+            "bytes": self.bytes,
+            "buildings": self.buildings,
+            "roads": self.roads,
+            "placements": self.placements,
+            "population": self.population,
+            "districts": self.districts,
+            "checksum": self.checksum,
+        })
+    }
+}
+
+/// Summarize a save file without starting a listener or writing anything.
+///
+/// Reuses the same direct read and loader checks as [`verify_save`]; no `.bak`
+/// fallback, no `.tmp`, and no file rotation. Counts come from the restored
+/// world: placements/roads/buildings from their stores and `population` from
+/// the saved static count. The save format does not yet persist a cohort
+/// simulation or district state, so `districts` and any future cohort fields
+/// are `0`.
+///
+/// # Errors
+///
+/// Returns the same [`SaveError`] values as a normal load.
+pub fn stats_save(path: impl AsRef<Path>) -> Result<StatsReport, SaveError> {
+    let (value, world, bytes) = read_save_report(path.as_ref())?;
+    let version = value
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as u16;
+    Ok(StatsReport {
+        version,
+        content: content_label(&value),
+        bytes,
+        placements: world
+            .placements
+            .as_ref()
+            .map_or(0, |store| store.placements.len()),
+        roads: world.roads.roads.len(),
+        buildings: world.buildings,
+        population: world.population,
+        districts: 0,
+        checksum: world.checksum(),
     })
 }
 
