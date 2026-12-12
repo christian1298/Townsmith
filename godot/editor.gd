@@ -95,6 +95,7 @@ const BLUEPRINT_DIR := "user://blueprints"
 ## Default content-addressed blueprint library root (D-027). The editor writes
 ## the user's last choice to `LIBRARY_CONFIG_PATH`; `--library-root` overrides.
 const LIBRARY_DIR := "user://blueprints/library"
+const EXPORT_DIR := "user://exports"
 const LIBRARY_CONFIG_PATH := "user://editor_library.cfg"
 const LIBRARY_POPUP_ROWS := 8
 ## Row prefix for a marked (multi-selected) package. Latin-1, so the default
@@ -301,6 +302,11 @@ var _tags_label: Label
 var _library_check: CheckBox
 var _library_enabled := true
 var _library_root := ""
+## Where "Export" writes; empty means `EXPORT_DIR`. `--export-dir` overrides.
+var _library_export_dir := ""
+var _library_export_dialog: ConfirmationDialog
+var _library_export_open := false
+var _library_export_pending: Dictionary = {}
 ## Result of the last library insert attempted by `_save_blueprint`. Empty when
 ## the save skipped the library (checkbox off). Read by the smoke; never saved.
 var _last_library_result: Dictionary = {}
@@ -554,6 +560,13 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_library_import_smoke")
+		return
+
+	if _is_library_export_smoke():
+		_build_shell()
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_library_export_smoke")
 		return
 
 	if _is_library_delete_smoke():
@@ -3652,6 +3665,11 @@ func _build_ui() -> void:
 	_load_dialog.canceled.connect(_restore_mouse_after_dialog)
 	add_child(_load_dialog)
 
+	_library_export_dialog = ConfirmationDialog.new()
+	_library_export_dialog.confirmed.connect(_on_library_export_replace_confirmed)
+	_library_export_dialog.canceled.connect(_on_library_export_replace_canceled)
+	add_child(_library_export_dialog)
+
 	_library_delete_dialog = ConfirmationDialog.new()
 	_library_delete_dialog.confirmed.connect(_on_library_delete_confirmed)
 	_library_delete_dialog.canceled.connect(_on_library_delete_canceled)
@@ -3706,6 +3724,10 @@ func _build_library_popup(parent: Control) -> void:
 	repair.name = "LibraryRepair"
 	repair.pressed.connect(_repair_library_thumbnails)
 	actions.add_child(repair)
+	var export := Button.new()
+	export.name = "LibraryExport"
+	export.pressed.connect(_open_library_export)
+	actions.add_child(export)
 	var delete := Button.new()
 	delete.name = "LibraryDelete"
 	delete.pressed.connect(_open_library_delete_confirm)
@@ -3722,6 +3744,7 @@ func _build_library_popup(parent: Control) -> void:
 	_library_popup.set_meta("close", close)
 	_library_popup.set_meta("repair", repair)
 	_library_popup.set_meta("delete", delete)
+	_library_popup.set_meta("export", export)
 	_library_popup.set_meta("title", title)
 
 func _toggle_library_popup() -> void:
@@ -3771,6 +3794,13 @@ func _refresh_library_popup() -> void:
 	refresh.text = _i18n.t("base.editor.library.refresh")
 	var repair := _library_popup.get_meta("repair") as Button
 	repair.text = _i18n.t("base.editor.library.repair")
+	var export := _library_popup.get_meta("export") as Button
+	if export != null:
+		export.text = _i18n.t("base.editor.library.export")
+		export.tooltip_text = _i18n.t("base.editor.library.export_tooltip")
+		export.accessibility_name = _i18n.t("base.editor.library.export")
+		export.accessibility_description = _bounded_to(
+			_i18n.t("base.editor.library.export_a11y"), PALETTE_CHIP_A11Y_BOUND)
 	var delete := _library_popup.get_meta("delete") as Button
 	if delete != null:
 		_update_library_delete_button()
@@ -5120,6 +5150,9 @@ func _load_library_config() -> void:
 	var override := _user_arg_value("--library-root")
 	if not override.is_empty():
 		_library_root = override
+	var export_override := _user_arg_value("--export-dir")
+	if not export_override.is_empty():
+		_library_export_dir = export_override
 	if _library_root.strip_edges().is_empty():
 		_library_root = LIBRARY_DIR
 	_library_root = ProjectSettings.globalize_path(_library_root)
@@ -8268,6 +8301,267 @@ func _run_library_delete_smoke() -> void:
 		push_error("Library delete smoke failed: %s" % status)
 		print("EDITOR_LIBRARY_DELETE status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+
+
+## The row "Export" acts on: the highlighted row, else the first visible row.
+func _library_export_target() -> String:
+	var visible := _library_visible_hashes()
+	if visible.is_empty():
+		return ""
+	if not _library_selected_hash.is_empty() and visible.has(_library_selected_hash):
+		return _library_selected_hash
+	return str(visible[clampi(_library_selection, 0, visible.size() - 1)])
+
+
+## A filesystem-safe stem for an exported package. Names come from blueprint
+## metadata, so they are untrusted: separators and traversal are replaced.
+func _export_safe_name(name: String) -> String:
+	var safe := name.strip_edges()
+	for ch in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]:
+		safe = safe.replace(ch, "_")
+	safe = safe.replace("..", "_")
+	if safe.is_empty():
+		safe = "blueprint"
+	return safe
+
+
+func _export_dir_root() -> String:
+	if not _library_export_dir.strip_edges().is_empty():
+		return _library_export_dir
+	return ProjectSettings.globalize_path(EXPORT_DIR)
+
+
+func _library_entry_for(hash: String) -> Dictionary:
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var catalog: Dictionary = _core.blueprint_library_entries(root)
+	for entry in catalog.get("entries", []):
+		if typeof(entry) == TYPE_DICTIONARY and str(entry.get("hash", "")) == hash:
+			return entry
+	return {}
+
+
+## Copy one library package (and its thumbnail when present) into the export
+## directory. Writes through `.tmp` + rename so a half-written package never
+## appears under the final name.
+func _export_library_package(hash: String, source_path: String, dest_path: String) -> bool:
+	var bytes := FileAccess.get_file_as_bytes(source_path)
+	if bytes.is_empty():
+		return false
+	var tmp_path := dest_path + ".tmp"
+	var file := FileAccess.open(tmp_path, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_buffer(bytes)
+	file.close()
+	if DirAccess.rename_absolute(tmp_path, dest_path) != OK:
+		DirAccess.remove_absolute(tmp_path)
+		return false
+	var base := hash.trim_prefix("blake3:")
+	var thumb := _thumbnail_root().path_join(base + ".png")
+	if FileAccess.file_exists(thumb):
+		var thumb_dest := dest_path.get_basename() + ".png"
+		DirAccess.copy_absolute(thumb, thumb_dest)
+	return true
+
+
+func _open_library_export() -> void:
+	var hash := _library_export_target()
+	if hash.is_empty():
+		_set_library_status(_i18n.t("base.editor.library.export_none"))
+		return
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	var resolved: Dictionary = _core.blueprint_library_resolve(root, hash)
+	if not bool(resolved.get("ok", false)) or not bool(resolved.get("exists", false)):
+		_set_library_status(_i18n.t("base.editor.library.export_missing", [
+			_short_hash(hash)]))
+		return
+	var dir := _export_dir_root()
+	var make_error := DirAccess.make_dir_recursive_absolute(dir)
+	if make_error != OK:
+		_set_library_status(_i18n.t("base.editor.library.export_failed", [
+			error_string(make_error)]))
+		return
+	var entry := _library_entry_for(hash)
+	var stem := _export_safe_name(str(entry.get("name", "")))
+	var dest := dir.path_join(stem + ".tsbp")
+	_library_export_pending = {
+		"hash": hash,
+		"source": str(resolved.get("path", "")),
+		"dest": dest,
+	}
+	if FileAccess.file_exists(dest):
+		_library_export_open = true
+		_library_export_dialog.title = _i18n.t("base.editor.library.export_replace_title")
+		_library_export_dialog.dialog_text = _i18n.t("base.editor.library.export_replace_body", [
+			dest.get_file()])
+		_library_export_dialog.ok_button_text = _i18n.t("base.editor.library.export_replace")
+		_library_export_dialog.cancel_button_text = _i18n.t("base.editor.library.cancel")
+		_library_export_dialog.popup_centered()
+		return
+	_finish_library_export()
+
+
+func _finish_library_export() -> void:
+	var pending := _library_export_pending
+	_library_export_pending = {}
+	if pending.is_empty():
+		return
+	var ok := _export_library_package(
+		str(pending.get("hash", "")),
+		str(pending.get("source", "")),
+		str(pending.get("dest", "")))
+	if ok:
+		_set_library_status(_i18n.t("base.editor.library.export_ok", [
+			str(pending.get("dest", "")).get_file()]))
+	else:
+		_set_library_status(_i18n.t("base.editor.library.export_failed", [
+			str(pending.get("dest", "")).get_file()]))
+
+
+func _on_library_export_replace_confirmed() -> void:
+	_library_export_open = false
+	_finish_library_export()
+
+
+func _on_library_export_replace_canceled() -> void:
+	_library_export_open = false
+	_library_export_pending = {}
+	_set_library_status(_i18n.t("base.editor.library.export_canceled"))
+
+
+func _is_library_export_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--library-export-smoke")
+
+
+## Export contract: one package copies byte-for-byte with its thumbnail,
+## an existing file asks before replacing, Cancel keeps the old bytes, and
+## confirm replaces. The library and editor volume are never touched.
+func _run_library_export_smoke() -> void:
+	await get_tree().process_frame
+	var status := "ok"
+	var checks := 0
+	var root := _library_root
+	if root.strip_edges().is_empty():
+		root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	_library_enabled = true
+
+	var source := ProjectSettings.globalize_path("user://library_export_source")
+	DirAccess.make_dir_recursive_absolute(source)
+	for old in DirAccess.get_files_at(source):
+		if old.ends_with(".tsbp"):
+			DirAccess.remove_absolute(source.path_join(old))
+	var export_root := ProjectSettings.globalize_path("user://library_export_out")
+	DirAccess.make_dir_recursive_absolute(export_root)
+	for old in DirAccess.get_files_at(export_root):
+		DirAccess.remove_absolute(export_root.path_join(old))
+	_library_export_dir = export_root
+
+	_core.editor_fill_box(0, 0, 0, 5, 1, 5, 1)
+	_blueprint_name.text = "Export One"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("one.tsbp")):
+		status = "save_one"
+	_core.editor_set_voxel(7, 1, 7, 2)
+	_blueprint_name.text = "Export Two"
+	checks += 1
+	if status == "ok" and not _save_blueprint(source.path_join("two.tsbp")):
+		status = "save_two"
+
+	_open_library_popup()
+	checks += 1
+	if status == "ok" and _library_popup_list.get_child_count() != 2:
+		status = "seeded_rows"
+	var first_row: Button = _library_popup_list.get_child(0)
+	var first_hash := str(first_row.get_meta("hash", "")) if first_row != null else ""
+	checks += 1
+	if status == "ok" and first_hash.is_empty():
+		status = "row_hash"
+	var export_button := _library_popup.get_meta("export") as Button
+	checks += 1
+	if status == "ok" and (export_button == null or export_button.text.is_empty()
+			or export_button.accessibility_name.is_empty()):
+		status = "export_button"
+
+	var solid_before := int(_core.editor_volume_stats().get("solid_voxels", 0))
+	var history_before := _history.size()
+	_select_library_row(first_hash)
+	_open_library_export()
+	checks += 1
+	var resolved: Dictionary = _core.blueprint_library_resolve(root, first_hash)
+	var source_path := str(resolved.get("path", ""))
+	var entry := _library_entry_for(first_hash)
+	var dest := export_root.path_join(
+		_export_safe_name(str(entry.get("name", ""))) + ".tsbp")
+	if status == "ok" and (not FileAccess.file_exists(dest)
+			or FileAccess.get_file_as_bytes(dest) != FileAccess.get_file_as_bytes(source_path)):
+		status = "export_bytes"
+	checks += 1
+	if status == "ok" and not FileAccess.file_exists(dest.get_basename() + ".png"):
+		status = "export_thumb"
+
+	var before := FileAccess.get_file_as_bytes(dest)
+	checks += 1
+	_open_library_export()
+	if status == "ok" and (not _library_export_open or _library_export_pending.is_empty()):
+		status = "replace_prompt"
+	checks += 1
+	if status == "ok" and FileAccess.get_file_as_bytes(dest) != before:
+		status = "replace_wrote_early"
+	_on_library_export_replace_canceled()
+	checks += 1
+	if status == "ok" and (_library_export_open
+			or FileAccess.get_file_as_bytes(dest) != before):
+		status = "cancel_state"
+	checks += 1
+	if status == "ok" and not _library_popup_status.text.contains("Export"):
+		status = "cancel_text"
+
+	_open_library_export()
+	checks += 1
+	if status == "ok" and not _library_export_open:
+		status = "confirm_prompt"
+	_on_library_export_replace_confirmed()
+	checks += 1
+	if status == "ok" and (FileAccess.get_file_as_bytes(dest) != before
+			or not _library_popup_status.text.contains("Export")):
+		status = "confirm_state"
+
+	_library_export_dir = dest
+	_open_library_export()
+	checks += 1
+	if status == "ok" and not _library_popup_status.text.contains("Export"):
+		status = "dir_error_text"
+	_library_export_dir = export_root
+
+	checks += 1
+	var solid_after := int(_core.editor_volume_stats().get("solid_voxels", -1))
+	if status == "ok" and (solid_after != solid_before
+			or _history.size() != history_before):
+		status = "mutation"
+
+	var en_export_text := export_button.text if export_button != null else ""
+	_i18n.set_locale("de")
+	_apply_locale(false)
+	checks += 1
+	if status == "ok" and (export_button.text.is_empty()
+			or export_button.text == en_export_text):
+		status = "locale_de"
+	_i18n.set_locale("en")
+	_apply_locale(false)
+	_close_library_popup()
+
+	if status == "ok":
+		print("EDITOR_LIBRARY_EXPORT status=ok checks=%d exported=1 replace=1 cancel=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Library export smoke failed: %s" % status)
+		print("EDITOR_LIBRARY_EXPORT status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 
 func _is_library_bulk_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--library-bulk-smoke")

@@ -322,3 +322,27 @@ removed, marks are pruned to surviving rows, and Esc clears the marks first and
 closes the popup second. The read-only browser is unchanged.
 `EDITOR_LIBRARY_BULK status=ok checks=20 deleted=2 kept=1 cancel=1`
 (`scripts/smoke_editor_library_bulk.sh`).
+
+## 22d. Export a library package (2026-12-12)
+
+The editor library popup has an **Export** button. It copies the highlighted
+package (or the first visible row when nothing is highlighted) into
+`user://exports`, or the directory passed as `--export-dir <absolute path>`.
+The file is named from the package name with path separators, `..`, and the
+usual reserved characters replaced; the matching `<hash>.png` thumbnail is
+copied beside it when present. Writes go through `.tmp` + rename, and the
+library, editor volume, and undo history are never touched.
+
+Exporting a name that already exists opens a replace confirmation: Cancel
+keeps the old file byte-for-byte, Replace overwrites it. Failures (no
+selection, a missing package, an unwritable directory) are status-line
+messages, not crashes.
+
+`EDITOR_LIBRARY_EXPORT status=ok checks=16 exported=1 replace=1 cancel=1`
+covers the button and a11y label, a byte-identical copy plus thumbnail,
+the replace prompt, Cancel keeping the old bytes, Replace writing the same
+content, an unwritable target, no volume/history mutation, and EN/DE.
+`scripts/smoke_editor_library_export.sh` runs it headless.
+
+Only the package and its thumbnail are exported. World references, mod
+dependencies, and resource packs are not bundled.
