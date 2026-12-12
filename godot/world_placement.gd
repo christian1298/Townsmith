@@ -71,6 +71,12 @@ const GAMEPAD_GHOST_STEP_M := 2.0
 ## Photo mode consumes it before the build dispatcher, so a pad player can
 ## enter and leave the view without a keyboard.
 const PHOTO_PAD_BUTTON := JOY_BUTTON_LEFT_STICK
+## standalone shoulder taps drive the F7 heatmap: LB toggles it and RB cycles
+## the metric, mirroring `F7` / `Shift+F7`. A shoulder held with a D-pad press
+## stays the camera-preset chord (`camera_presets.gd`); only a clean tap is a
+## heatmap action.
+const HEATMAP_PAD_TOGGLE := JOY_BUTTON_LEFT_SHOULDER
+const HEATMAP_PAD_CYCLE := JOY_BUTTON_RIGHT_SHOULDER
 ## Drag-run preview. One MultiMesh holds every cell of the current run; the
 ## cursor move only rewrites transforms and colours. `MAX_ROAD_PREVIEW_CELLS`
 ## matches `core_city::road::MAX_ROAD_LENGTH_M`, so the bridge's longest legal
@@ -186,13 +192,21 @@ const HEATMAP_RAMP_STOPS: Array[Color] = [
 # F7 opens on population; Shift+F7 cycles these in order while the overlay is
 # visible. Jobs and population normalise against their own integer peak;
 # happiness uses the bridge's 0..1 fraction and normalises against the happiest
-# positive cell, then displays its peak as a percentage.
-const HEATMAP_METRICS := ["population", "jobs", "happiness"]
+# positive cell, then displays its peak as a percentage. Congestion uses the
+# derived road-graph load/capacity ratio for every loaded edge in range, so its
+# cells come from `traffic_congestion` rather than `district_heatmap`.
+const HEATMAP_METRICS := ["population", "jobs", "happiness", "congestion"]
 const HEATMAP_METRIC_KEYS := {
 	"population": "base.ui.heatmap.metric.population",
 	"jobs": "base.ui.heatmap.metric.jobs",
 	"happiness": "base.ui.heatmap.metric.happiness",
+	"congestion": "base.ui.heatmap.metric.congestion",
 }
+# The bridge clamps this to `core_city::MAX_CONGESTION_FLOWS`. Congestion v0
+# routes one Dijkstra per flow, so the overlay asks for a bounded deterministic
+# sample (household id order) rather than stalling a late-game city at the 2 Hz
+# refresh. The peak still comes from real routed edges, never a scaled guess.
+const HEATMAP_MAX_CONGESTION_FLOWS := 256
 # D-033 role presets in the order the Shift+M control cycles them. The owner
 # role is intentionally absent: ownership only changes through claim, transfer,
 # or release, and core rejects an owner demotion.
@@ -410,6 +424,11 @@ var heatmap_multimesh: MultiMesh
 var heatmap_visible := false
 var heatmap_metric := "population"
 var heatmap_refresh_accum := 0.0
+# Live shoulder state, keyed by button. `chord` becomes true when the shoulder
+# was held for a camera-preset D-pad press, so releasing it does not also fire
+# the heatmap action.
+var _heatmap_shoulder_held: Dictionary = {}
+var _heatmap_shoulder_chord: Dictionary = {}
 var heatmap_ground: Dictionary = {}
 var heatmap_terrain_key := ""
 var heatmap_rebuild_key := ""
@@ -1520,6 +1539,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("first_hour_service_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
+	elif args.has("--traffic-overlay-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	world_root = user_dir
 	DirAccess.make_dir_recursive_absolute(user_dir)
 	slot_dir = user_dir.path_join(SLOT_DIR)
@@ -1531,7 +1552,7 @@ func _resolve_paths() -> void:
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
 			or args.has("--road-drag-smoke") \
 			or args.has("--slot-smoke") or args.has("--save-as-smoke") \
-			or args.has("--bulldoze-smoke"):
+			or args.has("--bulldoze-smoke") or args.has("--traffic-overlay-smoke"):
 		# Keep the smokes deterministic across local reruns. Save As also owns
 		# the name/info sidecars and previews, so clear every slot artefact.
 		var stale_names := [
@@ -1683,11 +1704,52 @@ func _handle_camera_preset_pad_event(event: InputEvent) -> bool:
 	var index := CameraPresets.pad_index(button.button_index)
 	if index < 0:
 		return false
-	return _dispatch_camera_preset_pad(
-		button.button_index,
-		Input.is_joy_button_pressed(button.device, CameraPresets.STORE_MODIFIER),
-		Input.is_joy_button_pressed(button.device, CameraPresets.RECALL_MODIFIER)
-	)
+	var store_held := Input.is_joy_button_pressed(button.device, CameraPresets.STORE_MODIFIER)
+	var recall_held := Input.is_joy_button_pressed(button.device, CameraPresets.RECALL_MODIFIER)
+	# A shoulder used for a preset is a chord, not a heatmap tap. Mark it so
+	# the later release does not toggle the overlay as a side effect.
+	if store_held:
+		_heatmap_shoulder_chord[CameraPresets.STORE_MODIFIER] = true
+	if recall_held:
+		_heatmap_shoulder_chord[CameraPresets.RECALL_MODIFIER] = true
+	return _dispatch_camera_preset_pad(button.button_index, store_held, recall_held)
+
+
+## Track and act on standalone shoulder taps. Returns true for every shoulder
+## event so the same button is never also treated as a build or GUI action.
+func _handle_heatmap_pad_event(event: InputEvent) -> bool:
+	if not (event is InputEventJoypadButton):
+		return false
+	var button := event as InputEventJoypadButton
+	if button.button_index != HEATMAP_PAD_TOGGLE and button.button_index != HEATMAP_PAD_CYCLE:
+		return false
+	if button.pressed:
+		_heatmap_shoulder_held[button.button_index] = true
+		_heatmap_shoulder_chord[button.button_index] = false
+		return true
+	if not _heatmap_shoulder_held.has(button.button_index):
+		return false
+	var chord := bool(_heatmap_shoulder_chord.get(button.button_index, false))
+	_heatmap_shoulder_held.erase(button.button_index)
+	_heatmap_shoulder_chord.erase(button.button_index)
+	if chord:
+		return true
+	_heatmap_pad_tap(button.button_index)
+	return true
+
+
+## Apply one clean shoulder tap. Shared by live input and the headless contract:
+## LB toggles the overlay, RB cycles the metric while it is visible.
+func _heatmap_pad_tap(button: int) -> bool:
+	if button == HEATMAP_PAD_TOGGLE:
+		_toggle_heatmap()
+		return true
+	if button == HEATMAP_PAD_CYCLE:
+		if not heatmap_visible:
+			return false
+		_cycle_heatmap_metric()
+		return true
+	return false
 
 
 ## Shared dispatcher used by live input and the headless pad contract. Focus
@@ -2327,6 +2389,12 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	if photo_mode != null and photo_mode.is_active():
+		return
+	# Standalone LB/RB taps toggle the heatmap and cycle its metric. This is
+	# checked before the camera-preset chord so a clean tap is consumed here,
+	# while a shoulder + D-pad press still reaches `_handle_camera_preset_pad_event`.
+	if _handle_heatmap_pad_event(event):
+		get_viewport().set_input_as_handled()
 		return
 	# Shoulder + D-pad is the pad equivalent of Ctrl/Shift+1..4. Focus does not
 	# matter here: `_input` runs before GUI focus routing, and a plain D-pad
@@ -3122,7 +3190,40 @@ func _heatmap_metric_value(cell: Dictionary) -> float:
 		if not is_finite(happiness):
 			return 0.0
 		return clampf(happiness, 0.0, 1.0)
+	if heatmap_metric == "congestion":
+		var congestion := float(cell.get("congestion", 0.0))
+		if not is_finite(congestion):
+			return 0.0
+		return maxf(congestion, 0.0)
 	return float(int(cell.get("population", 0)))
+
+## Turn the bridge's per-edge load/capacity ratio into heatmap cells.
+##
+## `traffic_congestion` returns one record per loaded road whose midpoint is in
+## the query circle, already scaled against the graph's fixed daily capacity.
+## Each record becomes one cell at its road midpoint, so the overlay reuses the
+## existing pooled draw path and never invents a value for an unloaded road.
+func _congestion_cells(state: Dictionary) -> Array:
+	var cells: Array = []
+	if not bool(state.get("ok", false)):
+		return cells
+	for edge in state.get("road_edges", []):
+		var from: PackedInt32Array = edge.get("from", PackedInt32Array())
+		var to: PackedInt32Array = edge.get("to", PackedInt32Array())
+		if from.size() != 2 or to.size() != 2:
+			continue
+		var edge_capacity := float(edge.get("capacity", 0))
+		if edge_capacity <= 0.0:
+			continue
+		var load := float(edge.get("load", 0))
+		if load <= 0.0:
+			continue
+		cells.append({
+			"x": (float(from[0]) + float(to[0])) * 0.5,
+			"z": (float(from[1]) + float(to[1])) * 0.5,
+			"congestion": load / edge_capacity,
+		})
+	return cells
 
 func _heatmap_peak_value(cells: Array) -> float:
 	var peak := 0.0
@@ -3131,13 +3232,16 @@ func _heatmap_peak_value(cells: Array) -> float:
 	return peak
 
 func _heatmap_peak_text() -> String:
-	# Happiness is a 0..1 fraction, so its legend shows a percentage. An
-	# empty metric renders the shared not-available dash instead of a
-	# misleading zero.
+	# Happiness is a 0..1 fraction and congestion is a load/capacity ratio, so
+	# both legends show a percentage. An empty metric renders the shared
+	# not-available dash instead of a misleading zero.
 	if heatmap_peak <= 0.0:
-		return i18n.NOT_AVAILABLE if heatmap_metric == "happiness" else i18n.format_int(0)
+		return i18n.NOT_AVAILABLE if heatmap_metric in ["happiness", "congestion"] \
+			else i18n.format_int(0)
 	if heatmap_metric == "happiness":
 		return i18n.format_float(heatmap_peak * 100.0, 0) + "%"
+	if heatmap_metric == "congestion":
+		return i18n.format_float(heatmap_peak * 100.0, 1) + "%"
 	return i18n.format_int(roundi(heatmap_peak))
 
 func _cycle_heatmap_metric() -> String:
@@ -3187,9 +3291,21 @@ func _refresh_heatmap() -> void:
 	if not heatmap_visible or core == null or heatmap_root == null:
 		return
 	var center := _heatmap_center_xz()
-	var state: Dictionary = core.district_heatmap(
-		SEED, center.x, center.y, HEATMAP_RADIUS_M, HEATMAP_CELL_M
-	)
+	# Congestion comes from the derived road graph (one record per loaded edge),
+	# while the other metrics come from the district household grid. Both feed
+	# the same pooled draw path below.
+	var state: Dictionary
+	var cells: Array
+	if heatmap_metric == "congestion":
+		state = core.traffic_congestion(
+			SEED, center.x, center.y, HEATMAP_RADIUS_M, HEATMAP_MAX_CONGESTION_FLOWS
+		)
+		cells = _congestion_cells(state)
+	else:
+		state = core.district_heatmap(
+			SEED, center.x, center.y, HEATMAP_RADIUS_M, HEATMAP_CELL_M
+		)
+		cells = state.get("cells", [])
 	heatmap_last_state = state
 	heatmap_cells = 0
 	heatmap_colors.clear()
@@ -3204,8 +3320,8 @@ func _refresh_heatmap() -> void:
 		if heatmap_multimesh != null:
 			heatmap_multimesh.visible_instance_count = 0
 			heatmap_multimesh.custom_aabb = AABB()
+		hud_dirty = true
 		return
-	var cells: Array = state.get("cells", [])
 	var peak := _heatmap_peak_value(cells)
 	heatmap_peak = peak
 	# A terrain edit changes the sampled heights, so keep the cache honest
@@ -3269,6 +3385,9 @@ func _refresh_heatmap() -> void:
 				max_y - min_y + 0.05,
 				max_z - min_z + half_z * 2.0
 			))
+	# A cadence refresh must reach the visible peak/cell counts, not only the
+	# MultiMesh; the HUD rebuild stays throttled by `HUD_REFRESH_SECONDS`.
+	hud_dirty = true
 
 func _toggle_heatmap() -> bool:
 	heatmap_visible = not heatmap_visible
@@ -14457,8 +14576,8 @@ func _run_scene_smoke() -> void:
 				}))
 				heatmap_ui_ok = heatmap_ui_ok and hud.text.contains("F7 heatmap")
 				# Heatmap modes: F7 opens on population, Shift+F7 cycles
-				# jobs -> happiness -> population. Each mode redraws through
-				# the same bounded pool, the metric line names the active
+				# jobs -> happiness -> congestion -> population. Each mode redraws
+				# through the same bounded pool, the metric line names the active
 				# metric, and the colour/peak contract is recomputed from the
 				# bridge payload rather than trusting the renderer.
 				heatmap_modes_ok = heatmap_metric == "population"
@@ -14609,8 +14728,11 @@ func _run_scene_smoke() -> void:
 					"ok" if heatmap_legend_de_ok else "fail",
 					"ok" if heatmap_ramp_ok else "fail",
 				])
-				# Wrap back to population so the off-state check stays the
-				# same numeric contract as the pre-modes smoke.
+				# Wrap through congestion back to population so the off-state
+				# check stays the same numeric contract as the pre-modes smoke.
+				var heatmap_congestion_wrap: String = _cycle_heatmap_metric()
+				heatmap_modes_ok = heatmap_modes_ok and heatmap_congestion_wrap == "congestion"
+				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "congestion"
 				var heatmap_wrapped: String = _cycle_heatmap_metric()
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_wrapped == "population"
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "population"

@@ -315,6 +315,7 @@ jobs:
             smoke_pack_discovery \
             smoke_demand_panel \
             smoke_budget_breakdown \
+            smoke_traffic_overlay \
             smoke_perf_hud \
             smoke_toast_center \
             smoke_toast_a11y \

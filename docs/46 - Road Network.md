@@ -45,6 +45,8 @@ The core is deliberately independent of Godot and `core_world`; terrain heights 
 
 Road segments feed a derived graph in [[56 - Traffic]]. Endpoints, T-junctions, and crossings become nodes; `traffic_state(seed)` reports nodes, edges, components, total length, and a checksum. Graph state is rebuilt on demand and is not part of the road save.
 
+The F7 heatmap's **Congestion** metric reads the same graph through `traffic_congestion(seed, center_x, center_z, radius_m, max_flows)`. The bridge aggregates the real commute flows (`CityRuntime::commute_flows`: one flow per household with an assigned workplace and at least one worker), charges each undirected edge with the existing `1 + load / 1,000` model, and returns one record per loaded edge whose midpoint falls inside the query circle. The overlay asks for a bounded deterministic sample (256 flows in household-id order) because congestion v0 runs one Dijkstra per flow; the peak remains a real routed edge, not a scaled guess. The overlay renders those records through the existing pooled heatmap MultiMesh and luminance-ordered ramp; it does not add a second renderer. The result is derived diagnostic state: no save field, world checksum, routing choice, job assignment, or stored `commute_time_s` changes. A missing road store reports `no_roads` and the existing unavailable line; a connected graph with no assigned workers reports an empty edge list and the existing empty line. `Shift+F7` cycles Population → Jobs → Happiness → Congestion, and a standalone pad **LB** tap toggles the overlay while **RB** cycles the metric (a shoulder held with a D-pad press stays the camera-preset chord). See [[57 - Dashboard and Advisor]] §5.1.
+
 ## 2. Data model
 
 `core_city::road`:
@@ -182,7 +184,7 @@ ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1
 - Roads are flat boxes, not terrain-conforming strips; slopes show gaps/overhangs at the ends.
 - The draw tool is fixed at 8 m wide; width/lane selection is later.
 - Slope limit is total rise, not grade per metre; long mountain roads will be rejected.
-- No utilities, sidewalks, lanes, lane-level traffic, congestion, or simulated vehicles. [[56 - Traffic]] adds a derived graph and decorative cars.
+- No utilities, sidewalks, lanes, lane-level traffic, congestion-aware routing, or simulated vehicles. [[56 - Traffic]] adds a derived graph and decorative cars; the F7 Congestion metric renders its diagnostic edge load/capacity report.
 - The 200,000-segment cap is a save guard, not a measured performance limit.
 
 ## 10. Next

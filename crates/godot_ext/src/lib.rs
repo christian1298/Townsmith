@@ -49,7 +49,7 @@ use core_city::{
     resolve_settlement_tax, road_cost, settle_first_installment, starter, structure_age_error,
     summarize, summarize_district, summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState,
     CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier,
-    ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry,
+    CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry,
     DistrictHeatmap, DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest,
     DistrictPolicyStore, DistrictSummary, Economy, EconomyTick, EditBatchError, Home, Household,
     IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest,
@@ -2449,6 +2449,113 @@ impl TownsmithCore {
             Err((code, message)) => return placement_simple_error(code, message),
         };
         traffic_payload(graph.as_ref(), true)
+    }
+
+    /// Derived congestion over the last job assignment and the visible roads.
+    ///
+    /// Read-only diagnostic state: it changes no save field, checksum, routing,
+    /// job assignment, or stored travel time. Every flow comes from
+    /// [`CityRuntime::commute_flows`], which reuses the home, workplace, and
+    /// worker count the simulation already remembers; a city with no assigned
+    /// workers reports an empty report instead of a fabricated load.
+    ///
+    /// The returned `edges` count and `road_edges` list cover roads whose
+    /// midpoint lies inside the query circle, so the peak value matches what a
+    /// renderer shows. `total_edges` and `average_factor` describe the whole
+    /// graph for diagnostics. `max_flows` is clamped to
+    /// [`core_city::MAX_CONGESTION_FLOWS`]. Lock order matches
+    /// `population_tick`: world -> construction -> roads -> population.
+    #[func]
+    fn traffic_congestion(
+        &self,
+        seed: i64,
+        center_x: f64,
+        center_z: f64,
+        radius_m: f64,
+        max_flows: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "congestion seed must be non-negative");
+        };
+        let center = [center_x as f32, center_z as f32];
+        if !center.iter().all(|value| value.is_finite()) {
+            return placement_simple_error("invalid_center", "congestion centre must be finite");
+        }
+        let max_radius_m = f64::from(MAX_WORLD_COORD_M);
+        if !radius_m.is_finite() || !(0.0..=max_radius_m).contains(&radius_m) {
+            return placement_simple_error(
+                "invalid_radius",
+                "congestion radius must be finite and within 0..=1,000,000 m",
+            );
+        }
+        if max_flows < 0 {
+            return placement_simple_error(
+                "invalid_flow_limit",
+                "congestion flow limit must be non-negative",
+            );
+        }
+        let flow_limit = (max_flows as usize).min(core_city::MAX_CONGESTION_FLOWS);
+
+        let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if placements.as_ref().is_some_and(|store| store.seed != seed) {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_ref() else {
+            return placement_simple_error("no_roads", "no road store is open");
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the road store belongs to a different seed",
+            );
+        }
+        let graph = {
+            let mut cache = self
+                .graph_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match cached_road_graph(&mut cache, seed, Some(store)) {
+                Ok(graph) => graph,
+                Err((code, message)) => return placement_simple_error(code, message),
+            }
+        };
+        drop(roads);
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if population
+            .as_ref()
+            .is_some_and(|runtime| runtime.seed != seed)
+        {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the household runtime belongs to a different seed",
+            );
+        }
+        let empty_runtime = CityRuntime::new(seed);
+        let runtime = population.as_ref().unwrap_or(&empty_runtime);
+        let workplaces = match placements.as_ref() {
+            Some(store) => completed_workplaces(store, &construction),
+            None => Vec::new(),
+        };
+        let flows = runtime.commute_flows(&workplaces);
+        let report = match graph.congestion(&flows, flow_limit) {
+            Ok(report) => report,
+            Err(error) => {
+                return placement_simple_error("congestion_failed", error.to_string());
+            }
+        };
+        let payload = traffic_congestion_payload(seed, &report, &flows, center, radius_m as f32);
+        traffic_congestion_payload_to_dictionary(&payload)
     }
 
     /// Read-only route preview between two world points.
@@ -13291,6 +13398,103 @@ fn sanitize_staffing(
     });
 }
 
+/// One congestion payload: the graph report plus the visible edge subset.
+#[derive(Debug, Clone, PartialEq)]
+struct TrafficCongestionPayload {
+    seed: u64,
+    center: [f32; 2],
+    radius_m: f32,
+    flows: usize,
+    report: CongestionReport,
+    edges: Vec<CongestionEdge>,
+    peak_load: u64,
+    peak_factor: f32,
+    overloaded_edges: usize,
+}
+
+fn traffic_congestion_payload(
+    seed: u64,
+    report: &CongestionReport,
+    flows: &[core_city::CommuteFlow],
+    center: [f32; 2],
+    radius_m: f32,
+) -> TrafficCongestionPayload {
+    let radius_sq = radius_m * radius_m;
+    let edges: Vec<CongestionEdge> = report
+        .all_edges
+        .iter()
+        .copied()
+        .filter(|edge| {
+            let mid_x = (edge.from[0] as f32 + edge.to[0] as f32) * 0.5;
+            let mid_z = (edge.from[1] as f32 + edge.to[1] as f32) * 0.5;
+            let dx = mid_x - center[0];
+            let dz = mid_z - center[1];
+            dx * dx + dz * dz <= radius_sq
+        })
+        .collect();
+    let mut peak_load = 0_u64;
+    let mut peak_factor = 1.0_f32;
+    let mut overloaded_edges = 0_usize;
+    for edge in &edges {
+        peak_load = peak_load.max(edge.load);
+        peak_factor = peak_factor.max(edge.factor);
+        if edge.load > edge.capacity {
+            overloaded_edges += 1;
+        }
+    }
+    TrafficCongestionPayload {
+        seed,
+        center,
+        radius_m,
+        flows: flows.len(),
+        report: report.clone(),
+        edges,
+        peak_load,
+        peak_factor,
+        overloaded_edges,
+    }
+}
+
+fn traffic_congestion_payload_to_dictionary(payload: &TrafficCongestionPayload) -> VarDictionary {
+    let report = &payload.report;
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", payload.seed as i64);
+    result.set("center", &PackedFloat32Array::from(payload.center));
+    result.set("radius_m", f64::from(payload.radius_m));
+    result.set("flows", payload.flows as i64);
+    result.set("routed_flows", report.routed_flows as i64);
+    result.set("skipped_flows", report.skipped_flows as i64);
+    result.set("total_trips", report.total_trips as i64);
+    result.set("total_route_length_m", report.total_route_length_m);
+    result.set("edges", payload.edges.len() as i64);
+    result.set("total_edges", report.edges as i64);
+    result.set("overloaded_edges", payload.overloaded_edges as i64);
+    result.set("average_factor", f64::from(report.average_factor));
+    result.set("peak_factor", f64::from(payload.peak_factor));
+    result.set("peak_load", payload.peak_load as i64);
+    let mut road_edges: Array<VarDictionary> = Array::new();
+    for edge in &payload.edges {
+        let mut item = VarDictionary::new();
+        item.set(
+            "from",
+            &PackedInt32Array::from(vec![edge.from[0], edge.from[1]]),
+        );
+        item.set("to", &PackedInt32Array::from(vec![edge.to[0], edge.to[1]]));
+        item.set("length_m", edge.length_m as i64);
+        item.set("load", edge.load as i64);
+        item.set("capacity", edge.capacity as i64);
+        item.set("factor", f64::from(edge.factor));
+        road_edges.push(&item);
+    }
+    result.set("road_edges", &road_edges.to_variant());
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", report.checksum())),
+    );
+    result
+}
+
 fn traffic_payload(graph: &RoadGraph, open: bool) -> VarDictionary {
     let stats = graph.stats();
     let mut result = VarDictionary::new();
@@ -16022,6 +16226,59 @@ mod tests {
         assert!(payload.heatmap.cells.is_empty());
         assert_eq!(payload.heatmap.cols, 0);
         assert_eq!(payload.heatmap.rows, 0);
+    }
+
+    #[test]
+    fn traffic_congestion_payload_filters_edges_and_derives_visible_peak() {
+        let graph = RoadGraph::build(&[
+            RoadSegment {
+                id: 1,
+                start: [0, 0],
+                end: [20, 0],
+                width_m: 8,
+            },
+            RoadSegment {
+                id: 2,
+                start: [100, 0],
+                end: [120, 0],
+                width_m: 8,
+            },
+        ])
+        .expect("graph");
+        let flows = [
+            core_city::CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 400),
+            core_city::CommuteFlow::new([100.0, 0.0], [120.0, 0.0], 50),
+        ];
+        let report = graph
+            .congestion(&flows, core_city::MAX_CONGESTION_FLOWS)
+            .expect("report");
+        assert_eq!(report.edges, 2);
+
+        let near = traffic_congestion_payload(7, &report, &flows, [10.0, 0.0], 5.0);
+        assert_eq!(near.flows, 2);
+        assert_eq!(near.edges.len(), 1);
+        assert_eq!(near.edges[0].from, [0, 0]);
+        assert_eq!(near.peak_load, 400);
+        assert!((near.peak_factor - 1.4).abs() < 0.000_1);
+        assert_eq!(near.overloaded_edges, 0);
+        assert_eq!(near.report.edges, 2);
+
+        let wide = traffic_congestion_payload(7, &report, &flows, [10.0, 0.0], 10_000.0);
+        assert_eq!(wide.edges.len(), 2);
+        assert_eq!(wide.peak_load, 400);
+        assert_eq!(
+            traffic_congestion_payload(7, &report, &flows, [10.0, 0.0], 5.0),
+            near
+        );
+
+        let no_flows = graph
+            .congestion(&[], core_city::MAX_CONGESTION_FLOWS)
+            .expect("empty report");
+        let empty = traffic_congestion_payload(7, &no_flows, &[], [10.0, 0.0], 5.0);
+        assert_eq!(empty.flows, 0);
+        assert!(empty.edges.is_empty());
+        assert_eq!(empty.peak_load, 0);
+        assert_eq!(empty.peak_factor, 1.0);
     }
 
     fn district_policy_request(name: &str) -> DistrictPolicyRequest {

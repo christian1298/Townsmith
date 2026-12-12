@@ -2,7 +2,7 @@
 title: Traffic
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - phase-3
@@ -34,7 +34,7 @@ In:
 Out:
 
 - Lanes, turning restrictions, one-way roads, signals, or intersection capacity.
-- Variable road speed, congestion, time-dependent travel, or traffic assignment.
+- Variable road speed, congestion-aware assignment, time-dependent travel, or traffic assignment.
 - Transit, parking, accidents, or construction traffic.
 - Sidewalk and pedestrian graphs.
 - Per-agent pathfinding or visible citizens.
@@ -126,6 +126,8 @@ cached, cache_hits, cache_misses, checksum
 The bridge-owned LRU is keyed by `(seed, graph checksum)`, so a road edit invalidates it. `route_cache_state()` reports entries/capacity/hits/misses; `route_cache_clear()` drops the state and counters. Disconnected pairs return `route_unavailable` and are not cached.
 
 The graph is derived state and is not saved. `population_tick` rebuilds it from the live road store and passes it into the household tick.
+
+`traffic_congestion(seed, center_x, center_z, radius_m, max_flows)` exposes the diagnostic congestion model to the UI. It calls `CityRuntime::commute_flows` (one flow per household with an assigned workplace and workers), charges the graph with `RoadGraph::congestion`, and returns the report counters plus one `road_edges[]` record (`from`, `to`, `length_m`, `load`, `capacity`, `factor`) per loaded edge whose midpoint lies inside the radius. `max_flows` clamps to `MAX_CONGESTION_FLOWS`; because v0 routes one Dijkstra per flow, the F7 overlay requests a bounded deterministic sample (256 flows). The bridge call changes no save field, checksum, routing, job assignment, or stored travel time.
 
 The world scene:
 
@@ -239,11 +241,11 @@ The world scene draws routed citizens through two pooled `MultiMeshInstance3D` n
 - The bridge caches one `Arc<RoadGraph>` by `(seed, road-store checksum)`; a road edit still rebuilds that bridge graph from the full store. The core city runtime now keeps a long-lived `FlowFieldCache`: `tick_with_supplies_and_roads_cached` calls `ensure_capacity` (grow-only), refreshes one version-checked field per workplace with `get_or_build`, and reads them back with `get_for`, so only an edit rebuilds. `city_loop` keeps one cache sized to its job sites and builds its graph once. The bridge does not yet reuse that cache; wiring `add_segment` and a bridge-owned flow cache into the tick path is next. On the small benchmark scenes the measured city-loop win is ~4–15% (matrix 6.915 s → 6.221 s, one release run); first ticks and post-edit ticks still build every field, and there is no worker-thread time slicing.
 - Visual cars are decorative and not tied to actual commute flows.
 - The runner's road grid is a benchmark fixture, not a terrain-validated player layout.
-- Congestion v0 uses one fixed 1,000-trip daily edge capacity, ignores edge length/width/lanes/signals, caps the factor at 4×, and is not rendered. No transit, sidewalks, parking, accidents, or congestion-aware routing.
+- Congestion v0 uses one fixed 1,000-trip daily edge capacity, ignores edge length/width/lanes/signals, caps the factor at 4×, and is rendered only as the diagnostic F7 **Congestion** heatmap. No transit, sidewalks, parking, accidents, or congestion-aware routing.
 
 ## 9. Next
 
-1. Wire congestion factors into the bridge/HUD and visual car density; only then consider congestion-aware routing. The core report is diagnostic and not persisted.
+1. Consider congestion-aware routing and width/lane-scaled capacity; the current report is derived and not persisted.
 2. Wire the core append API into the bridge graph cache so road additions update the cached graph instead of rebuilding it; removals still rebuild. Add a change-versioned flow-field cache once that path is live.
-2. Feed actual commute flows into visual car density and variable-speed congestion.
-3. Consider time-based happiness once congestion exists; distance remains the allocation input.
+3. Feed actual commute flows into visual car density and variable-speed congestion.
+4. Consider time-based happiness once congestion exists; distance remains the allocation input.

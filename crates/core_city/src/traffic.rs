@@ -274,6 +274,12 @@ pub struct CongestionReport {
     /// Up to [`CONGESTION_TOP_EDGES`] highest-load edges, ranked by load
     /// descending and then canonical node order.
     pub top_edges: Vec<CongestionEdge>,
+    /// Every touched edge, in canonical undirected node order (`from < to`).
+    ///
+    /// The list is deterministic and complete, not a top-N excerpt, so a
+    /// renderer or HUD can place one marker per loaded road without guessing.
+    /// It is empty when no route touched an edge.
+    pub all_edges: Vec<CongestionEdge>,
     checksum: u64,
 }
 
@@ -368,6 +374,7 @@ fn build_congestion_report(
     fnv1a_feed(&mut hash, loads.len() as u64);
 
     let mut top_edges: Vec<CongestionEdge> = Vec::with_capacity(CONGESTION_TOP_EDGES);
+    let mut all_edges: Vec<CongestionEdge> = Vec::with_capacity(loads.len());
     let mut peak_edge: Option<CongestionEdge> = None;
     let mut overloaded_edges = 0_usize;
     let mut factor_weighted_sum = 0_f64;
@@ -382,6 +389,9 @@ fn build_congestion_report(
             capacity: DEFAULT_EDGE_DAILY_CAPACITY,
             factor: congestion_factor(load),
         };
+        // `loads` is a BTreeMap keyed by canonical `[from, to]`, so pushing in
+        // iteration order already yields the required deterministic order.
+        all_edges.push(edge);
         fnv1a_feed(&mut hash, from[0] as u32 as u64);
         fnv1a_feed(&mut hash, from[1] as u32 as u64);
         fnv1a_feed(&mut hash, to[0] as u32 as u64);
@@ -426,6 +436,7 @@ fn build_congestion_report(
         peak_edge,
         overloaded_edges,
         top_edges,
+        all_edges,
         checksum: hash,
     }
 }
@@ -2462,6 +2473,7 @@ mod tests {
         assert_eq!(report.peak_edge, None);
         assert_eq!(report.overloaded_edges, 0);
         assert!(report.top_edges.is_empty());
+        assert!(report.all_edges.is_empty());
         assert!(report.is_empty());
         assert_eq!(
             report.travel_time_seconds(80.0, DEFAULT_TRAVEL_SPEED_MPS),
@@ -2494,6 +2506,7 @@ mod tests {
         assert!((peak.factor - 1.01).abs() < 0.000_1);
         assert!((report.average_factor - 1.01).abs() < 0.000_1);
         assert_eq!(report.top_edges, vec![peak]);
+        assert_eq!(report.all_edges, vec![peak]);
         assert_eq!(report.overloaded_edges, 0);
         let flat = travel_time_seconds(20.0, DEFAULT_TRAVEL_SPEED_MPS).expect("flat time");
         let congested = report
@@ -2624,6 +2637,28 @@ mod tests {
         assert_eq!(forward.top_edges, backward.top_edges);
         assert_eq!(forward.total_route_length_m, backward.total_route_length_m);
         assert!(forward.edges > 0);
+    }
+
+    #[test]
+    fn all_edges_contains_every_loaded_edge_in_canonical_order() {
+        let roads = grid_roads(6, 10, [0, 0]);
+        let graph = RoadGraph::build(&roads).expect("build");
+        let flows = [CommuteFlow::new([0.0, 0.0], [50.0, 50.0], 9)];
+        let report = graph.congestion(&flows, 8).expect("report");
+
+        assert!(report.edges > CONGESTION_TOP_EDGES);
+        assert_eq!(report.all_edges.len(), report.edges);
+        assert_eq!(report.top_edges.len(), CONGESTION_TOP_EDGES);
+        assert!(report.all_edges.iter().all(|edge| edge.from < edge.to));
+        assert!(report
+            .all_edges
+            .windows(2)
+            .all(|pair| (pair[0].from, pair[0].to) <= (pair[1].from, pair[1].to)));
+        // One flow charges every edge on its route the same nine trips.
+        assert_eq!(
+            report.all_edges.iter().map(|edge| edge.load).sum::<u64>(),
+            9 * report.edges as u64
+        );
     }
 
     #[test]
