@@ -31,6 +31,10 @@ use core_blueprint::{
     DependencyReason, DoorProp, LibraryInsert, LibrarySummary, PackageMetadata, PropRecord,
     RoomRecord,
 };
+use core_city::budget::{
+    monthly_budget, rank_contributors, BudgetCategory, BudgetContributor, BudgetInput,
+    MAX_CONTRIBUTORS, MONTH_DAYS,
+};
 use core_city::content_docs::ContentDocuments;
 use core_city::content_loader::{
     discover_packs, resolve_load_order, ContentPack as LoaderPack, LoadError,
@@ -6096,6 +6100,224 @@ impl TownsmithCore {
                 result.set("checksum", &GString::from("0000000000000000"));
             }
         }
+        result
+    }
+
+    /// Monthly budget breakdown over the treasury ledger.
+    ///
+    /// Derived state only: it reads the same rates and counts the dashboard
+    /// already shows and adds no save field or checksum. Amounts are one
+    /// 30-day game month at the current daily rates; district tax and service
+    /// weights are neutral, matching the treasury line in `economy_state`.
+    /// Construction and refunds have no monthly window in the ledger, so they
+    /// report `available=false` instead of a fabricated zero. Utility, civic
+    /// service, and loan contributors come from the existing stores, ranked by
+    /// monthly amount and then id.
+    #[func]
+    fn budget_breakdown(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the placement store belongs to a different seed",
+                    );
+                }
+            }
+        }
+        let summary = self.city_summary();
+        let population = summary
+            .get("population")
+            .map_or(0, |value| value.to::<i64>()) as u64;
+        let employed = summary.get("employed").map_or(0, |value| value.to::<i64>()) as u64;
+        let buildings = summary
+            .get("completed_buildings")
+            .map_or(0, |value| value.to::<i64>()) as u64;
+        let (_, utility_upkeep) = self.utility_infrastructure_for_seed(seed);
+        let (_, service_upkeep) = self.service_infrastructure_for_seed(seed);
+
+        // Copy the treasury snapshot, then release the lock before reading the
+        // utility and service stores. This keeps one store lock held at a time.
+        let snapshot = {
+            let guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match guard.as_ref() {
+                Some(economy) if economy.seed == seed => Some((
+                    economy.days_elapsed,
+                    economy.tax_per_resident_per_day,
+                    economy.business_tax_per_job_per_day,
+                    economy.settlement_tax_per_day(),
+                    economy.upkeep_per_building_per_day,
+                    economy.loan_interest_per_day(),
+                    economy.loan_payment_per_day(),
+                    economy.loans.clone(),
+                )),
+                Some(_) => {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the treasury belongs to a different seed",
+                    );
+                }
+                None => None,
+            }
+        };
+        let Some((
+            days_elapsed,
+            tax_per_resident_per_day,
+            business_tax_per_job_per_day,
+            settlement_tax_per_day,
+            upkeep_per_building_per_day,
+            loan_interest_per_day,
+            loan_payment_per_day,
+            loans,
+        )) = snapshot
+        else {
+            let mut result = VarDictionary::new();
+            result.set("ok", true);
+            result.set("open", false);
+            result.set("seed", seed as i64);
+            result.set("complete", false);
+            result.set("lines", &Array::<VarDictionary>::new().to_variant());
+            result.set("income_total", 0.0);
+            result.set("expense_total", 0.0);
+            result.set("total", 0.0);
+            return result;
+        };
+
+        let input = BudgetInput {
+            month_days: MONTH_DAYS,
+            days_elapsed,
+            population,
+            employed,
+            completed_buildings: buildings,
+            tax_per_resident_per_day,
+            business_tax_per_job_per_day,
+            resident_tax_weight: 1.0,
+            business_tax_weight: 1.0,
+            settlement_tax_per_day,
+            upkeep_per_building_per_day,
+            utility_upkeep_per_day: utility_upkeep,
+            service_upkeep_per_day: service_upkeep,
+            service_funding_weight: 1.0,
+            loan_interest_per_day,
+            loan_payment_per_day,
+            construction: None,
+            refunds: None,
+        };
+        let mut budget = monthly_budget(&input);
+        let month = f64::from(budget.month_days);
+        let mut contributors: BTreeMap<&'static str, Vec<BudgetContributor>> = BTreeMap::new();
+
+        if let Some(store) = self
+            .utilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|store| store.seed == seed)
+        {
+            let mut items = Vec::new();
+            for (kind, sites) in [
+                (UtilityKind::Water, &store.water_sites),
+                (UtilityKind::Power, &store.power_sites),
+            ] {
+                for (&id, site) in sites {
+                    if site.is_operational() {
+                        items.push(BudgetContributor::new(
+                            id,
+                            kind.as_str(),
+                            kind.upkeep_per_day() * month,
+                        ));
+                    }
+                }
+            }
+            contributors.insert(
+                BudgetCategory::UtilityUpkeep.as_str(),
+                rank_contributors(items, MAX_CONTRIBUTORS),
+            );
+        }
+        if let Some(store) = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|store| store.seed == seed)
+        {
+            let items = store
+                .sites
+                .iter()
+                .filter(|(_, site)| site.is_operational())
+                .map(|(&id, site)| {
+                    BudgetContributor::new(id, site.kind.as_str(), site.upkeep_per_day() * month)
+                })
+                .collect();
+            contributors.insert(
+                BudgetCategory::ServiceFunding.as_str(),
+                rank_contributors(items, MAX_CONTRIBUTORS),
+            );
+        }
+        if !loans.is_empty() {
+            let items = loans
+                .iter()
+                .enumerate()
+                .map(|(index, loan)| {
+                    BudgetContributor::new(
+                        index as u64 + 1,
+                        "loan",
+                        (loan.balance * loan.rate_per_day + loan.payment_per_day) * month,
+                    )
+                })
+                .collect();
+            contributors.insert(
+                BudgetCategory::LoanService.as_str(),
+                rank_contributors(items, MAX_CONTRIBUTORS),
+            );
+        }
+
+        for line in &mut budget.lines {
+            line.contributors = contributors
+                .remove(line.category.as_str())
+                .unwrap_or_default();
+        }
+        let mut lines: Array<VarDictionary> = Array::new();
+        for line in &budget.lines {
+            let mut item = VarDictionary::new();
+            item.set("category", &GString::from(line.category.as_str()));
+            item.set("kind", &GString::from(line.category.kind().as_str()));
+            item.set("available", line.amount.is_some());
+            if let Some(amount) = line.amount {
+                item.set("amount", amount);
+            }
+            let mut rows: Array<VarDictionary> = Array::new();
+            for contributor in &line.contributors {
+                let mut row = VarDictionary::new();
+                row.set("id", contributor.id as i64);
+                row.set("label", &GString::from(&contributor.label));
+                row.set("amount", contributor.amount);
+                rows.push(&row);
+            }
+            item.set("contributors", &rows.to_variant());
+            lines.push(&item);
+        }
+        let mut period = VarDictionary::new();
+        period.set("month_days", i64::from(budget.month_days));
+        period.set("day_of_month", i64::from(budget.day_of_month));
+        period.set("days_elapsed", budget.days_elapsed);
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("open", true);
+        result.set("seed", seed as i64);
+        result.set("complete", budget.complete);
+        result.set("period", &period.to_variant());
+        result.set("lines", &lines.to_variant());
+        result.set("income_total", budget.income_total);
+        result.set("expense_total", budget.expense_total);
+        result.set("total", budget.total);
         result
     }
 

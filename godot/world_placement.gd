@@ -21,6 +21,7 @@ const CampaignBalance = preload("res://campaign_balance.gd")
 const FirstHourGuide = preload("res://first_hour_guide.gd")
 const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
+const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
@@ -87,6 +88,8 @@ const BULLDOZE_OUTLINE_LIFT_M := 0.3
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Budget breakdown rows own while focused.
+const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -507,6 +510,7 @@ var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
 var demand_panel: VBoxContainer
+var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 # Off-screen, zero-alpha Label proxies that expose the settlement dashboard
@@ -1866,6 +1870,10 @@ func _setup_ui() -> void:
 	dashboard_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	dashboard_text.custom_minimum_size = Vector2(0.0, 420.0)
 	dashboard_box.add_child(dashboard_text)
+	budget_panel = BudgetBreakdown.new()
+	budget_panel.name = "BudgetBreakdown"
+	budget_panel.configure(i18n)
+	dashboard_box.add_child(budget_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -2328,10 +2336,23 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and budget_panel != null and budget_panel.has_row_focus() \
+			and BUDGET_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and budget_panel.focused_index() == 0 \
+				and demand_panel != null:
+			handled = demand_panel.focus_last()
+		else:
+			handled = budget_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_down" \
+				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
+				and budget_panel != null:
+			handled = budget_panel.focus_first()
 		else:
 			handled = demand_panel.handle_pad(action)
 	else:
@@ -6220,6 +6241,8 @@ func _update_dashboard() -> void:
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities)
+	if budget_panel != null:
+		budget_panel.refresh(core.budget_breakdown(SEED))
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
