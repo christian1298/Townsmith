@@ -2,7 +2,7 @@
 title: Voxel and Scale
 project: Townsmith
 status: accepted
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - voxel
@@ -242,6 +242,16 @@ The vertical slice uses five placeholder palette prices in abstract cost units p
 - Each material has a texture (or flat color) and a small set of properties (roughness, emissive, transparency).
 - Avoid transparent voxels in v1 except windows; use a separate pass for glass.
 - Resource packs replace the texture array entries by material ID, not by hard-coded path.
+
+#### Procedural texture array (first pass)
+
+The editor already renders the accepted array path (`VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`):
+
+- `godot/voxel_materials.gd` builds five deterministic 16×16 RGBA8 tiles in code from the `ColorMode` palette, so no binary art asset is committed. Each tile is the flat palette colour plus a fixed-seed, zero-sum grain; the tile mean stays within 0.02 of the old flat colour.
+- The mesh path writes the material layer into `UV2.x` in `godot/editor.gd`; `godot/voxel_surface.gdshader` samples `sampler2DArray atlas` with a `filter_nearest` sampler and adds the existing world-space grain/mortar.
+- Switching the accessibility colour mode changes the array colours (`off` reproduces the shipped look). Authored tiles, per-material roughness/emissive, and resource-pack replacement remain follow-ups.
+- `godot/editor_grid.gd` is untouched: the build grid never samples the voxel material array.
+
 
 ### Draw call and triangle budgets
 

@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -87,18 +87,20 @@ tags: [editor, roadmap, phase-7]
 
 The `Godot headless smoke` job runs every editor contract in one bounded
 step (`Run editor contract smokes`, 12-minute step timeout; each script keeps
-its own Godot timeout) after the editor shell smoke. The step now runs **twenty**
-editor contracts (import, delete, and thumbnail repair joined the seventeen) in
-roughly **40 s** cold or warm once the project import exists:
+its own Godot timeout) after the editor shell smoke. The step now runs
+**twenty-seven** editor contracts in roughly **45 s** cold or warm once the
+project import exists:
 
 `smoke_editor_palette`, `smoke_editor_stats`, `smoke_editor_metadata`,
-`smoke_editor_history`, `smoke_editor_onboarding`,
-`smoke_editor_library_save`, `smoke_editor_thumbnail`,
-`smoke_editor_metrics`, `smoke_editor_playtest_session`,
+`smoke_editor_history`, `smoke_editor_onboarding`, `smoke_objective_card`,
+`smoke_editor_gamepad_dialogs`, `smoke_editor_library_save`,
 `smoke_editor_library_import`, `smoke_editor_library_delete`,
-`smoke_editor_thumb_repair`, `smoke_editor_doors`, `smoke_editor_shapes`, `smoke_editor_grid`,
-`smoke_editor_selection`, `smoke_editor_help`, `smoke_editor_surface`, and
-`smoke_editor_chunk_mesh`.
+`smoke_editor_library_export`, `smoke_editor_snap`, `smoke_editor_library_bulk`,
+`smoke_editor_library_deps`, `smoke_editor_thumb_repair`, `smoke_editor_thumbnail`,
+`smoke_editor_metrics`, `smoke_editor_playtest_session`, `smoke_editor_doors`,
+`smoke_editor_shapes`, `smoke_editor_line`, `smoke_editor_grid`,
+`smoke_editor_selection`, `smoke_editor_help`, `smoke_editor_surface`,
+`smoke_voxel_texture_array`, and `smoke_editor_chunk_mesh`.
 
 `smoke_editor.sh` (base scene, room overlay, undo, gamepad, a11y) runs in the
 same job, and `smoke_blueprint_browser.sh` runs in the standalone UI loop.

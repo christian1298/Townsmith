@@ -33,6 +33,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
 | Voxel meshing and chunk remesh | **Ready** | `editor_remesh` bench: full ~78.5 ms, chunk ~0.99 ms; docs/15 | 1M render gate below |
+| Voxel material texture array | **Partial** | Procedural five-layer array with a per-vertex `UV2` layer and nearest filtering (`VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`); [[03 - Voxel and Scale]] §6 | Authored tiles and per-material roughness/emissive; visual pass on target hardware |
 | 1M population / 250k buildings / 2k agents | **Partial** | Cohort, save, streaming and metropolis harnesses; docs/68 | Recorded RTX 3060-class render result (F1-F4 gate) |
 | Stable frame time on minimum hardware | **Partial** | `scripts/frame_probe.sh` + `FRAME_PROBE_SMOKE status=ok`; baseline compare via `scripts/frame_gate.sh` / `frame_compare.py` (`FRAME_GATE_SMOKE pass=1 fail=1`); headless path only | Run the probe on actual minimum-spec hardware with a display; 30 FPS target at 1080p |
 | Memory ceiling | **Partial** | `MEMORY_PROBE` city/save/streaming in a child process (`scripts/memory_probe.sh --scenario all`); advisory budgets in [[15 - Benchmarks]] | VRAM on the 1M render gate; confirm budgets on target hardware |
@@ -75,7 +76,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Slot readability | **Partial** | Thumbnail, population, and simulated-day sidecars on the picker (`MAIN_MENU_SLOTS`, `SLOT_META`) | Save-list sorting by population/day |
 | Key rebinding | **Complete (movement)** | WASD/arrow schemes plus per-action capture with conflict/reserved rejection, Cancel restore, and reset (`MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`); other actions still use fixed keys | Non-movement actions (build, rotate, camera presets) have no rebinding UI |
 | Reduced motion | **Partial** | Campaign intro, settlement follow, and camera easing snap when On (`MENU_REDUCED_MOTION checks=16`) | UI has no tweens today; future animation must opt in |
-| Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accent colors (`MENU_COLOR_MODE checks=19`) | Voxel material palette remap, per-widget contrast audit |
+| Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accents, plus the voxel texture-array palette remap (`MENU_COLOR_MODE checks=19`, `VOXEL_TEXTURE_ARRAY ... cvd=1`) | Per-widget contrast audit |
 | Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
 | Gamepad coverage | **Partial** | Editor palette/dialogs, menus, chat, settlement screens | Full pad-only playthrough |
 

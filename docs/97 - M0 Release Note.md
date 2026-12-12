@@ -208,7 +208,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Evidence.** 1M gate dry run (`ONE_M_DRYRUN steps=4 render_inputs=0 render_gate=0`) and a playtest triage script (`PLAYTEST_TRIAGE_SELFTEST cases=11`).
 - **Mods.** Host ABI v0 is specified in `crates/core_city/src/mod_abi.rs` with **D-046 (Proposed)**; the sandbox still executes nothing.
 - **Gate.** `./scripts/check.sh` on `9465f25`: exit 0, **2,488 tests** across 92 test targets. `M0_SMOKE status=ok smokes=16`; locale editor 291 / world 873 / content 34; pseudo-locale green.
-- **Deferred.** Per-profile settings, save population/age metadata, a texture array, the 1M render gate on target hardware, and the recorded human playtest.
+- **Deferred.** Per-profile settings, save population/age metadata, the 1M render gate on target hardware, and the recorded human playtest.
 
 ### Wave 75 movement key capture (2026-12-12)
 
@@ -217,3 +217,7 @@ Settings gained per-action **Rebind movement keys** capture on top of the WASD/a
 ### Wave 75 first-run objective card (2026-12-12)
 
 The editor shows a dismissible first-run objective card (place a blueprint, build it, move a resident in) driven by real counters and persisted in `user://onboarding.cfg` (`OBJECTIVE_CARD status=ok checks=26 rows=3 dismiss=1 reopen=1`).
+
+### Wave 76 voxel texture array (2026-12-12)
+
+The editor voxel faces now sample a procedural five-layer texture array instead of a single vertex-colour material: `godot/voxel_materials.gd` builds deterministic 16×16 tiles from the `ColorMode` palette (no binary art), `godot/editor.gd` writes the layer into `UV2`, and `godot/voxel_surface.gdshader` uses a nearest-filtered `sampler2DArray`. The default look stays within 0.02 of the old flat colour, and a CVD mode recolours the tiles (`VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`). Authored tiles and per-material roughness/emissive remain deferred.

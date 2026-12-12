@@ -92,10 +92,10 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 ## 5. What is not shipped yet
 
 - Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.
-- Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles and the editor accent/ghost/selection colors. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
+- Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the next world load, and manual saves always work.
 - Reduced motion covers the two eased surfaces that exist today (campaign intro dolly and settlement-follow weight); the menu has no tweens to shorten, and benchmark camera routes are measurement harnesses and stay deterministic.
-- Still open: remapping the voxel material palette used to render the 3D volume, and a per-widget contrast audit. UI scale covers basic text size.
+- Still open: a per-widget contrast audit and authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - No per-profile settings; all settings are global for the machine user.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated

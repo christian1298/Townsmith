@@ -35,9 +35,11 @@ const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
 const EditorColorMode = preload("res://color_mode.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
-## Procedural world-space detail for the voxel volume (docs/94 §31). One
-## shader is shared by every chunk; each chunk gets its own material so a
-## future hover/selection tint stays scoped to one chunk.
+const EditorVoxelMaterials = preload("res://voxel_materials.gd")
+## Procedural world-space detail plus a per-material texture array for the
+## voxel volume (docs/94 §31, docs/03 §6). One shader is shared by every chunk;
+## each chunk gets its own material so a future hover/selection tint stays
+## scoped to one chunk.
 const VoxelSurfaceShader = preload("res://voxel_surface.gdshader")
 
 const VOXEL_SIZE_M := 0.1
@@ -234,6 +236,11 @@ var _chunk_meshes: Dictionary = {}
 ## Quads per allocated chunk, tracked so the stats readout can show a live
 ## total across chunk-local rebuilds without remeshing the whole volume.
 var _chunk_quads: Dictionary = {}
+## Shared procedural atlas for every chunk material. Built once from the
+## applied color mode; `_layer_by_rgba` caches the vertex-colour → layer map
+## used when a freshly built chunk mesh gets its UV2 selector.
+var _voxel_atlas: Texture2DArray
+var _layer_by_rgba: Dictionary = {}
 var _mesh_quads_total := 0
 var _dirty_chunks: Dictionary = {}
 var _chunk_rebuilds := 0
@@ -3272,6 +3279,7 @@ func _chunk_in_range(chunk: Vector3i) -> bool:
 func _assign_chunk_mesh(chunk: Vector3i) -> void:
 	_chunk_rebuilds += 1
 	var mesh: ArrayMesh = _core.build_editor_chunk_mesh(chunk.x, chunk.y, chunk.z)
+	_apply_voxel_layers(mesh)
 	var node: MeshInstance3D = _chunk_meshes.get(chunk)
 	var previous_quads := int(_chunk_quads.get(chunk, 0))
 	if mesh.get_surface_count() == 0:
@@ -4632,15 +4640,78 @@ func _add_label(parent: Control, preset: Control.LayoutPreset) -> Label:
 	parent.add_child(label)
 	return label
 
-## The volume mesh carries one vertex colour per material. The surface shader
-## reads `COLOR` as albedo and adds world-space procedural grain/mortar on top,
-## so timber, stone, roof, glass, and door stay distinct without a texture
-## atlas. `tint` stays neutral here; a future hover/selection highlight can set
-## it per chunk without rebuilding colours.
+## The volume mesh carries one vertex colour per material and a per-vertex
+## texture-array layer in UV2. The surface shader samples the procedural tile
+## and adds world-space grain/mortar on top, so timber, stone, roof, glass, and
+## door stay distinct without committing art. `tint` stays neutral here; a
+## future hover/selection highlight can set it per chunk without rebuilding
+## colours. The atlas is nearest-filtered by the shader's sampler hint.
 func _vertex_color_material() -> ShaderMaterial:
 	var material := ShaderMaterial.new()
 	material.shader = VoxelSurfaceShader
+	material.set_shader_parameter("atlas", _voxel_atlas_texture())
 	return material
+
+
+## Build the shared texture array once, using the applied color mode. A CVD or
+## high-contrast mode therefore changes the voxel palette as well as the UI
+## accents; `off` reproduces the old flat editor colours.
+func _voxel_atlas_texture() -> Texture2DArray:
+	if _voxel_atlas == null:
+		var mode := str(EditorMenuSettings.ensure_color_mode_loaded())
+		_voxel_atlas = EditorVoxelMaterials.build_texture_array(mode)
+	return _voxel_atlas
+
+
+## Add the `UV2.x` layer selector to every surface of a freshly built chunk.
+## The core mesh only has face UVs and flat vertex colours, so the layer is
+## recovered from each colour's nearest palette tile. This keeps the Rust mesh
+## contract unchanged and leaves the existing vertex colours (and the
+## `--surface-smoke` distinct-colour assertion) intact.
+func _apply_voxel_layers(mesh: ArrayMesh) -> void:
+	var rebuilt: Array[Array] = []
+	for index in mesh.get_surface_count():
+		var arrays: Array = mesh.surface_get_arrays(index)
+		if typeof(arrays[Mesh.ARRAY_COLOR]) != TYPE_PACKED_COLOR_ARRAY:
+			continue
+		var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		if colors.is_empty():
+			continue
+		var uv2 := PackedVector2Array()
+		uv2.resize(colors.size())
+		for vertex in colors.size():
+			uv2[vertex] = Vector2(float(_layer_for_color(colors[vertex])), 0.0)
+		arrays[Mesh.ARRAY_TEX_UV2] = uv2
+		rebuilt.append(arrays)
+	if rebuilt.is_empty():
+		return
+	mesh.clear_surfaces()
+	for arrays in rebuilt:
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+
+## Nearest palette tile for a mesh vertex colour. The core writes the `off`
+## palette regardless of the applied mode, so the lookup intentionally uses
+## `off`; the array swaps the sampled tile colour instead.
+func _layer_for_color(color: Color) -> int:
+	var key := color.to_rgba32()
+	var cached: int = _layer_by_rgba.get(key, -1)
+	if cached >= 0:
+		return cached
+	var best := 0
+	var best_distance := INF
+	for layer in EditorVoxelMaterials.MATERIAL_IDS.size():
+		var id: int = EditorVoxelMaterials.MATERIAL_IDS[layer]
+		var base: Color = EditorVoxelMaterials.tile_base_color(id, "off")
+		var dr := color.r - base.r
+		var dg := color.g - base.g
+		var db := color.b - base.b
+		var distance := dr * dr + dg * dg + db * db
+		if distance < best_distance:
+			best_distance = distance
+			best = layer
+	_layer_by_rgba[key] = best
+	return best
 
 
 func _flat_material(color: Color) -> StandardMaterial3D:
