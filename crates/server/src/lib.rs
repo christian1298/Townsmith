@@ -6,6 +6,7 @@
 //! keeps the existing Phase 0 tick harness.
 
 pub mod auth;
+pub mod bans_smoke;
 #[cfg(test)]
 mod chat_faults;
 pub mod chat_smoke;

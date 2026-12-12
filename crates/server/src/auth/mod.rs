@@ -537,6 +537,8 @@ pub mod codes {
     pub const BAN_REASON_INVALID: &str = "ban.reason_invalid";
     /// A `--ban-ip`/`--ban-remove-ip` address is not a valid IPv4/IPv6 literal.
     pub const BAN_IP_INVALID: &str = "ban.ip_invalid";
+    /// A ban duration is not `30m`, `24h`, `7d`, or `never`.
+    pub const BAN_DURATION_INVALID: &str = "ban.duration_invalid";
     /// The account file is not valid JSON or has the wrong shape.
     pub const ACCOUNT_FILE_INVALID: &str = "account.file_invalid";
     /// The account file uses a format version this server does not read.
