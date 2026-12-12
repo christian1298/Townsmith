@@ -94,7 +94,7 @@ crash_reports="ask"
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
 
-| Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2 with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. Stored under `[actions]` in `user://input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same map; the camera preset slots persist but have no camera handler yet. |
+| Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2 with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. A key owned by another catalog action in a shared context is refused with that action named (see §5). Stored under `[actions]` in `user://input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same map; the camera preset slots persist but have no camera handler yet. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The main menu shows the same row **disabled** with an inline explanation until a city is open; the pause menu exposes it enabled. |
@@ -245,7 +245,72 @@ The main menu itself is not animated, and benchmark camera routes remain measure
 
 **Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` (`scripts/smoke_perf_hud.sh`) pins hidden-by-default, F3 toggle, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
 
-## 5. What is not shipped yet
+## 5. Keybind conflicts
+
+`godot/keybind_conflicts.gd` is the single source of truth for every action
+that owns a key or pad button. The catalog groups actions as **camera**,
+**build**, **editor**, **UI**, and **system**, and it covers the rebindable
+rows plus the fixed shortcuts a captured key could otherwise shadow:
+
+| Group | Actions |
+|---|---|
+| Camera | Forward/Back/Left/Right, Camera preset 1–2, Store/Recall camera view 1–4 (`Ctrl+1–4` / `Shift+1–4`, pad D-pad) |
+| Build | Build, Rotate, Delete, Snap |
+| Editor | Undo (`Ctrl+Z`), Redo (`Ctrl+Y`), Brush (`X`), Door (`E`), Door options (`Y`), Language (`L`), Mirror (`M`), Room overlay (`R`), Grid (`G`), Structure (`H`) |
+| UI | Accept (`Enter`, pad A), Cancel (`Esc`, pad B), Focus up/down/left/right (arrows, D-pad) |
+| System | Controls help (`F12`, `Shift+/`), Save (`F5`), Load (`F9`) |
+
+A **conflict** is two different actions resolving to the same keycode with the
+same modifiers, or the same pad button with the same chord modifier, **inside
+a shared context**. Contexts are sets:
+
+| Context | What runs there |
+|---|---|
+| `menu` | The front-end shell, Settings, pause, modals, and their focus navigation |
+| `world` | The placement scene: Mayor camera, build loop, camera views |
+| `editor` | The blueprint editor: camera plus voxel tools |
+
+Contexts never run at the same time, so a menu-only `Enter` (`ui_accept`) and
+the world/editor `Enter` (`build`) are not a conflict, and the arrow scheme's
+`Up` (`forward`, world/editor) does not collide with menu focus (`ui_up`).
+Conversely, a world `R` (`rotate`) and an editor `R` (room overlay) are fine
+because those contexts are disjoint, while `Ctrl+1` (store view) and `Shift+1`
+(recall view) differ by modifier.
+
+Shares that the shipped code makes on purpose are listed one pair at a time in
+`ALLOWED_PAIRS`; there are no blanket rules. The only shipped pair is the
+camera-view D-pad: `camera_view_store_N` and `camera_view_recall_N` register
+the same D-pad button and the world distinguishes them by the shoulder held
+(`LB` store, `RB` recall). `snap` models the editor chord too: its default `G`
+requires `Shift`, while any other captured key is plain, so the editor grid's
+plain `G` does not collide.
+
+Behavior:
+
+- **Capture refuses and names.** Assigning a key that another action owns in a
+  shared context does not change the binding. The Settings status line reads
+  “That key is already used for another action (Rotate).” and capture stays
+  active so the player can try another key. Reserved keys (Esc, Tab, Enter,
+  F1–F12) keep their existing “reserved” message.
+- **Saved conflicts surface.** On open (and after any capture or reset) the
+  panel recomputes the catalog. A **Keybind conflicts (N)** row appears when a
+  saved file contains a collision; opening it lists “Forward conflicts with
+  Build” rows, and each **Reset Forward** button restores only the offending
+  action (the side that differs from its shipped default) and clears the row.
+- **Startup stays non-blocking.** At boot the menu prints one deterministic
+  line in headless runs: `KEYBIND_CONFLICTS status=ok conflicts=0`, or
+  `status=warn conflicts=N` when a saved file conflicts. It never quits, never
+  blocks the menu, and the Settings row is the only additional affordance.
+
+Headless contract: `scripts/smoke_keybind_conflicts.sh` runs with the isolated
+`--profile keybind_conflicts_smoke` profile and prints
+`KEYBIND_CONFLICTS status=ok checks=107 detect=1 refuse=1 list=1 reset=1
+context=1 pad=1 boot=1`. It asserts catalog completeness, a saved duplicate
+(Build on `Up` under the arrow scheme), the row and its single reset, a refused
+UI assignment that names Rotate, menu/world/editor context separation, pad
+duplicate detection, the allowed D-pad pair, and the boot line.
+
+## 6. What is not shipped yet
 
 - Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, and two camera preset slots are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and dashboard/simulation/save hotkeys stay fixed.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
@@ -262,7 +327,7 @@ The main menu itself is not animated, and benchmark camera routes remain measure
   fallback=1 pseudo=1`, but there are no RTL translations or per-pack fonts yet
   and the world/editor HUDs stay LTR (docs/16 §11c).
 
-## 6. Testing
+## 7. Testing
 
 ```bash
 GODOT=/path/to/godot ./scripts/smoke_display_settings.sh
@@ -272,6 +337,7 @@ GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_menu_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
+GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
@@ -294,7 +360,7 @@ GODOT=/path/to/godot ./scripts/smoke_layout.sh
 
 The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
 
-## 7. Related
+## 8. Related
 
 - [[86 - Front End Shell]] — menus, scene map, slot picker.
 - [[100 - Manual Test Checklist]] — Route F covers UI and accessibility.

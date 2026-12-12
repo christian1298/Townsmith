@@ -177,6 +177,7 @@ const Profile = preload("res://profile.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
+const KeybindConflicts = preload("res://keybind_conflicts.gd")
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
@@ -208,6 +209,10 @@ const SMOKE_RECOVERY_DIR := "menu_save_recovery_smoke"
 ## `--profile menu_settings_smoke` so the proof writes only
 ## `user://profiles/menu_settings_smoke/` and never the real settings file.
 const SMOKE_SETTINGS_PROFILE := "menu_settings_smoke"
+## Dedicated profile for `--keybind-conflicts-smoke`; the script passes
+## `--profile keybind_conflicts_smoke` so the global catalog proof reads and
+## writes only `user://profiles/keybind_conflicts_smoke/`.
+const SMOKE_KEYBIND_CONFLICTS_PROFILE := "keybind_conflicts_smoke"
 ## Suffixes written by the atomic world save (`world_save`) and by this menu.
 ## `<path>.bak` is the previous valid primary; `<path>.corrupt` holds the
 ## unreadable bytes a restore replaced.
@@ -303,6 +308,7 @@ const LAYOUT_150_ROWS := [
 	"PrivacyRow",
 	"MovementRow",
 	"RebindActionsRow",
+	"KeybindConflictsRow",
 	"ControlsReferenceRow",
 ]
 ## Documented pseudo-localization string bound (scripts/check_pseudo_locale.py).
@@ -404,6 +410,13 @@ var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_bindings := {}
 var _settings_rebind: Button
 var _settings_actions: Button
+## "Keybind conflicts" row + list, shown only when a saved binding collides
+## with another catalog action (docs/102). The row owns one Reset per conflict.
+var _settings_conflicts: Button
+var _conflicts_panel: VBoxContainer
+var _conflicts_open := false
+## The single headless startup line, kept for the smoke to assert.
+var _startup_conflicts_line := ""
 ## Read-only controls reference (same scene the world opens on `?`/F12).
 var _settings_reference: Button
 var _controls_help
@@ -511,6 +524,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_key_capture_smoke.cfg"
 	if args.has("--action-rebind-ui-smoke"):
 		_settings_path = "user://settings_action_rebind_smoke.cfg"
+	if args.has("--keybind-conflicts-smoke"):
+		_settings_path = "user://settings_keybind_conflicts_smoke.cfg"
 	if args.has("--color-mode-smoke"):
 		_settings_path = "user://settings_color_mode_smoke.cfg"
 	if args.has("--language-pack-smoke"):
@@ -525,9 +540,14 @@ func _ready() -> void:
 		# Start from a clean profile; `_load_settings()` below then reads
 		# built-in defaults. Never touches the default profile.
 		_remove_menu_settings_fixture()
+	if args.has("--keybind-conflicts-smoke"):
+		# Isolated profile so boot reads an empty binding file and the startup
+		# line is deterministic. Never touches a real profile.
+		_remove_keybind_conflicts_fixture()
 
 	_i18n = WorldI18n.new()
 	_load_settings()
+	_print_startup_conflicts()
 	_build_ui()
 	_apply_locale(_i18n.locale())
 	var startup_error := AppState.menu_load_error
@@ -572,6 +592,10 @@ func _ready() -> void:
 	if args.has("--action-rebind-ui-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_action_rebind_ui_smoke")
+		return
+	if args.has("--keybind-conflicts-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_keybind_conflicts_smoke")
 		return
 	if args.has("--color-mode-smoke"):
 		_smoke_mode = true
@@ -1298,6 +1322,23 @@ func _remove_menu_settings_fixture() -> void:
 		_remove_dir_tree(absolute)
 
 
+## Remove `user://profiles/keybind_conflicts_smoke/` before the smoke run.
+func _remove_keybind_conflicts_fixture() -> void:
+	var paths := MenuSettings.profile_paths(SMOKE_KEYBIND_CONFLICTS_PROFILE)
+	var dir := str(paths["input_bindings"]).get_base_dir()
+	var absolute := ProjectSettings.globalize_path(dir)
+	if DirAccess.dir_exists_absolute(absolute):
+		_remove_dir_tree(absolute)
+
+
+## Print the one deterministic conflict line in headless runs and never block
+## boot on a conflict: the Settings row surfaces it instead (docs/102).
+func _print_startup_conflicts() -> void:
+	_startup_conflicts_line = KeybindConflicts.startup_line()
+	if DisplayServer.get_name() == "headless":
+		print(_startup_conflicts_line)
+
+
 func _build_ui() -> void:
 	var background := ColorRect.new()
 	background.name = "Background"
@@ -1895,6 +1936,26 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
 	actions_row.add_child(_settings_actions)
 
+	# Keybind conflicts: hidden until the catalog finds a saved binding that
+	# collides with another action in a shared context. Opening it lists every
+	# conflict with one Reset of the offending action.
+	var conflicts_row := HBoxContainer.new()
+	conflicts_row.name = "KeybindConflictsRow"
+	conflicts_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(conflicts_row)
+	_settings_conflicts = Button.new()
+	_settings_conflicts.name = "KeybindConflicts"
+	_settings_conflicts.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+	_settings_conflicts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_conflicts.focus_mode = Control.FOCUS_ALL
+	_settings_conflicts.add_theme_font_size_override("font_size", 16)
+	_settings_conflicts.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_conflicts.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_conflicts.pressed.connect(_on_conflicts_pressed)
+	_settings_conflicts.focus_entered.connect(_on_overlay_focus.bind(_settings_conflicts))
+	_settings_conflicts.visible = false
+	conflicts_row.add_child(_settings_conflicts)
+
 	# Controls reference: a read-only key list that works before a city exists.
 	var reference_row := HBoxContainer.new()
 	reference_row.name = "ControlsReferenceRow"
@@ -1955,6 +2016,13 @@ func _build_settings_overlay() -> void:
 	_actions_reset.pressed.connect(_on_actions_reset)
 	_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_actions_reset))
 	action_reset_row.add_child(_actions_reset)
+
+	_conflicts_panel = VBoxContainer.new()
+	_conflicts_panel.name = "ConflictsPanel"
+	_conflicts_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_conflicts_panel.add_theme_constant_override("separation", 6)
+	_conflicts_panel.visible = false
+	column.add_child(_conflicts_panel)
 
 	_settings_capture = Label.new()
 	_settings_capture.name = "CaptureHint"
@@ -2218,6 +2286,8 @@ func _apply_locale(locale: String) -> String:
 		_settings_rebind.text = _i18n.t("base.ui.menu.settings.rebind")
 	if _settings_actions != null:
 		_settings_actions.text = _i18n.t("base.ui.menu.settings.actions")
+	if _settings_conflicts != null:
+		_refresh_conflicts()
 	if _settings_reference != null:
 		_settings_reference.text = _i18n.t("base.ui.menu.settings.controls_reference")
 	if _actions_reset != null:
@@ -2402,6 +2472,21 @@ func _refresh_accessibility() -> void:
 		_settings_actions.text,
 		_i18n.t("base.ui.menu.a11y.actions_hint")
 	)
+	if _settings_conflicts != null:
+		_a11y_set(
+			_settings_conflicts,
+			_settings_conflicts.text,
+			_i18n.t("base.ui.menu.a11y.conflicts_hint")
+		)
+	if _conflicts_panel != null:
+		for row in _conflicts_panel.get_children():
+			for inner in row.get_children():
+				if inner is Button:
+					_a11y_set(
+						inner as Button,
+						(inner as Button).text,
+						_i18n.t("base.ui.menu.a11y.conflicts_reset_hint")
+					)
 	for action in InputBindings.ACTION_SET:
 		if _action_buttons.has(action):
 			_a11y_set(
@@ -2489,6 +2574,7 @@ func accessibility_snapshot() -> Dictionary:
 			"movement": _a11y_entry(_settings_movement, "option"),
 			"rebind": _a11y_entry(_settings_rebind, "button"),
 			"actions": _a11y_entry(_settings_actions, "button"),
+			"conflicts": _a11y_entry(_settings_conflicts, "button"),
 			"action_keys": _action_a11y_entries(),
 			"actions_reset": _a11y_entry(_actions_reset, "button"),
 			"capture": _a11y_entry(_settings_capture, "status"),
@@ -4121,6 +4207,121 @@ func _on_actions_reset() -> void:
 	InputBindings.reset_actions()
 	_settings_status.text = _i18n.t("base.ui.menu.settings.actions.reset_done")
 	_refresh_capture_row()
+	_refresh_conflicts()
+
+
+## Toggle the conflict list. Nothing opens when the catalog is clean.
+func _on_conflicts_pressed() -> void:
+	InputBindings.cancel_capture()
+	_set_conflicts_open(not _conflicts_open)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+func _set_conflicts_open(open: bool) -> void:
+	if _conflicts_panel == null:
+		return
+	_conflicts_open = open and not KeybindConflicts.scan().is_empty()
+	_conflicts_panel.visible = _conflicts_open
+	if _conflicts_open:
+		_rebuild_conflict_rows(KeybindConflicts.scan())
+		var first := _first_conflict_reset()
+		if first != null:
+			first.grab_focus()
+	elif _settings_overlay != null and _settings_overlay.visible \
+			and _settings_conflicts != null and _settings_conflicts.visible:
+		_settings_conflicts.grab_focus()
+
+
+## Rebuild the "Keybind conflicts" row from the live catalog. Hidden when the
+## saved bindings are clean; the focus ring skips the hidden row.
+func _refresh_conflicts() -> void:
+	if _settings_conflicts == null:
+		return
+	var conflicts := KeybindConflicts.scan()
+	_settings_conflicts.visible = not conflicts.is_empty()
+	_settings_conflicts.text = (
+		"%s (%d)" % [_i18n.t("base.ui.menu.settings.conflicts"), conflicts.size()]
+		if _settings_conflicts.visible
+		else _i18n.t("base.ui.menu.settings.conflicts")
+	)
+	if _conflicts_panel != null:
+		if _settings_conflicts.visible:
+			_settings_conflicts.focus_neighbor_top = _settings_actions.get_path()
+			_settings_conflicts.focus_neighbor_bottom = _settings_reference.get_path()
+			_settings_actions.focus_neighbor_bottom = _settings_conflicts.get_path()
+			_settings_reference.focus_neighbor_top = _settings_conflicts.get_path()
+		else:
+			_settings_actions.focus_neighbor_bottom = _settings_reference.get_path()
+			_settings_reference.focus_neighbor_top = _settings_actions.get_path()
+		if not _settings_conflicts.visible:
+			_set_conflicts_open(false)
+		elif _conflicts_open:
+			_rebuild_conflict_rows(conflicts)
+
+
+## One row per conflict: "Forward conflicts with Rotate" plus a Reset that
+## moves only the offending action (the side that differs from its default).
+func _rebuild_conflict_rows(conflicts: Array) -> void:
+	if _conflicts_panel == null:
+		return
+	for child in _conflicts_panel.get_children():
+		_conflicts_panel.remove_child(child)
+		child.queue_free()
+	for conflict in conflicts:
+		var entry := conflict as Dictionary
+		var row := HBoxContainer.new()
+		row.name = "Conflict_%s_%s" % [str(entry.get("a", "")), str(entry.get("b", ""))]
+		row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+		_conflicts_panel.add_child(row)
+		var label := Label.new()
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.add_theme_font_size_override("font_size", 14)
+		label.add_theme_color_override("font_color", TEXT_COLOR)
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.text = _i18n.t("base.ui.menu.settings.conflicts.row", {
+			"action": _action_label(str(entry.get("a", ""))),
+			"other": _action_label(str(entry.get("b", ""))),
+		})
+		row.add_child(label)
+		var action := KeybindConflicts.offender(entry)
+		var reset := Button.new()
+		reset.name = "ConflictReset_" + action
+		reset.custom_minimum_size = Vector2(180, 32)
+		reset.focus_mode = Control.FOCUS_ALL
+		reset.add_theme_font_size_override("font_size", 14)
+		reset.add_theme_color_override("font_color", TEXT_COLOR)
+		reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		reset.text = _i18n.t(
+			"base.ui.menu.settings.conflicts.reset",
+			{"action": _action_label(action)},
+		)
+		reset.disabled = not KeybindConflicts.is_rebindable(action)
+		reset.pressed.connect(_on_conflict_reset.bind(action))
+		reset.focus_entered.connect(_on_overlay_focus.bind(reset))
+		row.add_child(reset)
+
+
+func _first_conflict_reset() -> Button:
+	if _conflicts_panel == null:
+		return null
+	for child in _conflicts_panel.get_children():
+		for inner in child.get_children():
+			if inner is Button and str(inner.name).begins_with("ConflictReset_"):
+				return inner as Button
+	return null
+
+
+## Reset one offending action to its shipped default, then rebuild the list.
+func _on_conflict_reset(action: String) -> void:
+	InputBindings.reset_action(action)
+	_settings_status.text = _i18n.t(
+		"base.ui.menu.settings.conflicts.reset_done",
+		{"action": _action_label(action)},
+	)
+	_movement_scheme = InputBindings.scheme()
+	_refresh_capture_row()
+	_refresh_conflicts()
 
 
 ## Feed one key into the active capture. Reserved keys never bind, a key
@@ -4136,6 +4337,24 @@ func _handle_capture_key(event: InputEventKey) -> void:
 	if key == KEY_ESCAPE:
 		InputBindings.cancel_capture()
 		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.canceled")
+		_refresh_capture_row()
+		return
+	# Reserved keys report first (the capture state machine only stores
+	# keycodes); every other collision is checked against the global catalog
+	# so the message can name the action that already owns the input.
+	if key <= 0 or InputBindings.RESERVED_KEYS.has(key):
+		InputBindings.capture_key(action, key)
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.reserved")
+		_movement_scheme = InputBindings.scheme()
+		_refresh_capture_row()
+		return
+	var other := KeybindConflicts.conflict_for_capture(action, key)
+	if not other.is_empty():
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.capture.conflict_action",
+			{"action": _action_label(other)},
+		)
+		_movement_scheme = InputBindings.scheme()
 		_refresh_capture_row()
 		return
 	var result := InputBindings.capture_key(action, key)
@@ -4161,6 +4380,7 @@ func _handle_capture_key(event: InputEventKey) -> void:
 			})
 	_movement_scheme = InputBindings.scheme()
 	_refresh_capture_row()
+	_refresh_conflicts()
 
 
 ## Localized label for one non-movement action.
@@ -4260,6 +4480,7 @@ func _open_settings() -> void:
 	_open_bindings = InputBindings.snapshot()
 	InputBindings.cancel_capture()
 	_set_actions_open(false)
+	_set_conflicts_open(false)
 	_open_language = _language
 	_rebuild_language_options()
 	_applying_settings = true
@@ -4279,6 +4500,7 @@ func _open_settings() -> void:
 	_applying_settings = false
 	_settings_status.text = ""
 	_refresh_capture_row()
+	_refresh_conflicts()
 	_update_volume_value()
 	_update_sensitivity_value()
 	_refresh_accessibility()
@@ -4365,6 +4587,7 @@ func _on_settings_reset() -> void:
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
 	_refresh_capture_row()
+	_refresh_conflicts()
 	_update_volume_value()
 	_update_sensitivity_value()
 	_apply_locale(_language)
@@ -4407,6 +4630,7 @@ func _on_settings_cancel() -> void:
 	_crash_reports = MenuSettings.apply_crash_reports(_open_crash_reports)
 	InputBindings.cancel_capture()
 	_movement_scheme = InputBindings.restore(_open_bindings)
+	_refresh_conflicts()
 	_language = _i18n.set_locale(_open_language)
 	MenuSettings.apply(_volume, _muted)
 	MenuSettings.apply_window_mode(_window_mode)
@@ -4435,6 +4659,9 @@ func _back() -> void:
 		_update_focus_ring()
 		return
 	if _settings_overlay != null and _settings_overlay.visible:
+		if _conflicts_open:
+			_set_conflicts_open(false)
+			return
 		_on_settings_cancel()
 		return
 	_set_focus(0)
@@ -5413,6 +5640,205 @@ func _run_action_rebind_ui_smoke() -> void:
 		push_error("Action rebind UI smoke failed: %s" % status)
 		print("MENU_ACTION_REBIND status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+
+
+## Headless proof for global keybind conflict detection (docs/102, docs/100
+## F-4q). The standalone `keybind_conflicts.gd` owns the catalog; this run
+## asserts the catalog is complete, a saved duplicate is detected, the UI
+## refuses it by name, the row lists it, one reset clears it, contexts and
+## allowed pairs do not false-positive, pad duplicates are detected, and the
+## boot line stays deterministic.
+func _run_keybind_conflicts_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := str(MenuSettings.profile_paths(SMOKE_KEYBIND_CONFLICTS_PROFILE)["input_bindings"])
+
+	# 1. Catalog completeness: every group is populated, every action has a
+	# context and an EN label, and the shipped defaults are clean.
+	for group in KeybindConflicts.GROUPS:
+		checks += 1
+		var populated := false
+		for action in KeybindConflicts.ids():
+			if KeybindConflicts.group_of(action) == group:
+				populated = true
+				break
+		if not populated:
+			status = "group_" + str(group)
+	for action in KeybindConflicts.ids():
+		checks += 1
+		if KeybindConflicts.contexts(action).is_empty():
+			status = "contexts_" + str(action)
+		checks += 1
+		if _action_label(str(action)) == KeybindConflicts.label_key(str(action)):
+			status = "label_" + str(action)
+	checks += 1
+	if KeybindConflicts.conflict_count() != 0:
+		status = "defaults_conflict"
+	checks += 1
+	if KeybindConflicts.entries().size() != KeybindConflicts.ids().size():
+		status = "entries"
+
+	# 2. Boot line: deterministic on the isolated profile and never a blocker.
+	checks += 1
+	if DisplayServer.get_name() != "headless":
+		status = "not_headless"
+	checks += 1
+	if _startup_conflicts_line != "KEYBIND_CONFLICTS status=ok conflicts=0":
+		status = "boot_line"
+	checks += 1
+	if _settings_overlay == null:
+		status = "boot_blocked"
+
+	# 3. Context rules: a menu Enter never collides with the world/editor
+	# Build Enter, and the arrow scheme shares Up with menu focus only.
+	checks += 1
+	if not KeybindConflicts.conflict_for_capture("build", KEY_ENTER).is_empty():
+		status = "context_enter"
+	checks += 1
+	if KeybindConflicts.contexts("ui_accept") != ["menu"]:
+		status = "context_menu"
+	checks += 1
+	if KeybindConflicts.contexts("build").has("menu"):
+		status = "context_build"
+
+	# 4. Pad duplicates are detected in one shared context and ignored across
+	# contexts; the shipped D-pad share stays an explicit allowed pair.
+	var pad_a := {
+		"id": "pad_a", "group": "camera", "contexts": ["world"],
+		"slots": [{"kind": "pad", "code": JOY_BUTTON_X, "mod": "none"}],
+	}
+	var pad_b := {
+		"id": "pad_b", "group": "camera", "contexts": ["world"],
+		"slots": [{"kind": "pad", "code": JOY_BUTTON_X, "mod": "none"}],
+	}
+	checks += 1
+	if KeybindConflicts.detect([pad_a, pad_b]).size() != 1:
+		status = "pad_detect"
+	var pad_c := {
+		"id": "pad_c", "group": "camera", "contexts": ["menu"],
+		"slots": [{"kind": "pad", "code": JOY_BUTTON_X, "mod": "none"}],
+	}
+	checks += 1
+	if not KeybindConflicts.detect([pad_a, pad_c]).is_empty():
+		status = "pad_context"
+	checks += 1
+	var store_slots := KeybindConflicts.slots("camera_view_store_1")
+	var recall_slots := KeybindConflicts.slots("camera_view_recall_1")
+	if store_slots.size() != 2 or recall_slots.size() != 2 \
+			or not KeybindConflicts.is_allowed_pair(
+				"camera_view_store_1", "camera_view_recall_1"
+			):
+		status = "allowed_pair"
+
+	# 5. Inject a saved duplicate: Build on Up under the arrow scheme collides
+	# with Forward on Up in both the world and editor contexts.
+	_write_keybind_conflict_fixture(path)
+	checks += 1
+	if InputBindings.load_bindings(path) != "arrows":
+		status = "fixture_load"
+	var conflicts := KeybindConflicts.scan()
+	checks += 1
+	if conflicts.size() != 1:
+		status = "detect_count"
+	checks += 1
+	var conflict: Dictionary = conflicts[0] if not conflicts.is_empty() else {}
+	var pair := [str(conflict.get("a", "")), str(conflict.get("b", ""))]
+	pair.sort()
+	if pair != ["build", "forward"]:
+		status = "detect_pair"
+	checks += 1
+	if (conflict.get("contexts", []) as Array) != ["editor", "world"]:
+		status = "detect_contexts"
+	checks += 1
+	if KeybindConflicts.startup_line() != "KEYBIND_CONFLICTS status=warn conflicts=1":
+		status = "warn_line"
+
+	# 6. The Settings row appears and lists one reset for the offender.
+	_open_settings()
+	checks += 1
+	if not _settings_conflicts.visible:
+		status = "row_hidden"
+	checks += 1
+	if not str(_settings_conflicts.text).contains("Keybind conflicts"):
+		status = "row_text"
+	_on_conflicts_pressed()
+	checks += 1
+	if not _conflicts_open or _conflicts_panel.get_child_count() != 1:
+		status = "list"
+	var reset := _first_conflict_reset()
+	checks += 1
+	if reset == null or not str(reset.name).ends_with("_build"):
+		status = "list_reset"
+	checks += 1
+	if reset != null and not str(reset.text).contains("Build"):
+		status = "list_name"
+
+	# 7. One click resets the offending action and clears the row.
+	_on_conflict_reset("build")
+	checks += 1
+	if KeybindConflicts.conflict_count() != 0:
+		status = "reset_conflicts"
+	checks += 1
+	if _settings_conflicts.visible or _conflicts_open:
+		status = "reset_row"
+	checks += 1
+	if InputBindings.key_for_action("build") != InputBindings.default_action_key("build"):
+		status = "reset_key"
+
+	# 8. Assigning a conflicting key through the UI is refused and names the
+	# other action; the target keeps its key and stays in capture mode.
+	_on_action_rebind_pressed("build")
+	checks += 1
+	if not InputBindings.is_capturing() or InputBindings.capture_action() != "build":
+		status = "refuse_begin"
+	var event := InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_R
+	_handle_capture_key(event)
+	checks += 1
+	if not str(_settings_status.text).contains("Rotate"):
+		status = "refuse_name"
+	checks += 1
+	if InputBindings.key_for_action("build") != InputBindings.default_action_key("build"):
+		status = "refuse_mutated"
+	checks += 1
+	if not InputBindings.is_capturing():
+		status = "refuse_still_capturing"
+	InputBindings.cancel_capture()
+	_on_settings_cancel()
+
+	# Cleanup: remove the fixture directory and restore shipped defaults.
+	_remove_keybind_conflicts_fixture()
+	InputBindings.reset_defaults()
+	if status == "ok":
+		print((
+			"KEYBIND_CONFLICTS status=ok checks=%d detect=1 refuse=1 list=1 "
+			+ "reset=1 context=1 pad=1 boot=1"
+		) % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Keybind conflicts smoke failed: %s" % status)
+		print("KEYBIND_CONFLICTS status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+## Write Build on Up under the arrow scheme. Every `[actions]` value stays
+## distinct, so the loader keeps the file instead of repairing it, and the
+## collision is only visible to the global catalog.
+func _write_keybind_conflict_fixture(path: String) -> void:
+	var config := ConfigFile.new()
+	config.set_value("input", "movement_scheme", "arrows")
+	config.set_value("input", "key_forward", KEY_UP)
+	config.set_value("input", "key_back", KEY_DOWN)
+	config.set_value("input", "key_left", KEY_LEFT)
+	config.set_value("input", "key_right", KEY_RIGHT)
+	for action in InputBindings.ACTION_SET:
+		config.set_value("actions", action, int(InputBindings.default_action_key(action)))
+	config.set_value("actions", "build", KEY_UP)
+	var dir := path.get_base_dir()
+	if not dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	config.save(path)
 
 
 func _run_camera_smoke() -> void:
