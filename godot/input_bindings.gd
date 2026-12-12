@@ -364,6 +364,29 @@ static func reset_actions() -> void:
 	_loaded = true
 
 
+## Restore one action to its shipped default (docs/102 conflict reset). A
+## movement action takes the WASD default and stays a custom scheme unless the
+## four keys now match WASD exactly, in which case the scheme collapses back to
+## `wasd`. Returns the resulting key, or `0` for an unknown action.
+static func reset_action(action: String) -> int:
+	if not is_rebind_action(action):
+		return 0
+	if not _loaded:
+		load_bindings()
+	_clear_capture()
+	if is_move_action(action):
+		var keys: Dictionary = SCHEME_KEYS[DEFAULT_SCHEME]
+		_custom_keys[action] = int(keys.get(action, 0))
+		var same := true
+		for other in ACTIONS:
+			if int(_custom_keys.get(other, 0)) != int(keys.get(other, 0)):
+				same = false
+		_scheme = DEFAULT_SCHEME if same else CUSTOM_SCHEME
+		return int(keys.get(action, 0))
+	_action_keys[action] = int(DEFAULT_ACTION_KEYS.get(action, 0))
+	return int(_action_keys[action])
+
+
 static func reset_defaults() -> String:
 	_scheme = DEFAULT_SCHEME
 	_custom_keys = {}
