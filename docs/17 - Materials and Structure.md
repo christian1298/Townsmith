@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - building
@@ -220,6 +220,16 @@ Material choice affects more than height:
 - **Maintenance:** wood rots; stone weathers; concrete cracks; steel rusts; glass breaks.
 - **Class/prestige:** glass facades and fine materials raise class; cheap materials lower it.
 - **Environmental impact:** embodied carbon, quarrying, logging, mining (later).
+
+### 9.1 Live-pack placement pricing
+
+A blueprint package carries an authored `stats.material_cost`. Base-only worlds charge that number exactly: the field is validated as finite and non-negative, and nothing else recomputes it, so base-only saves stay byte-identical.
+
+When a live content pack is active, the pack's `materials.json` owns the unit prices. Each `cost_per_litre` must be finite and non-negative; `core_city::pricing::material_price` returns the validated value or the stable `content.material_price_invalid` error. The blueprint volume stores numeric material ids, so a live server maps them through the registry palette: `0` is air and `1..=N` are the runtime materials in ascending content-id order (`RuntimeContent::material_palette`).
+
+`core_blueprint::estimate_material_cost` is pure: it counts solid voxels per numeric material and returns the authored cost, an optional derived total, and one `(material, count, unit)` line per material. An empty table, a missing material, or an invalid unit price leaves `derived: None`; the server rejects that placement rather than falling back to a client-authored cost. A successful derivation flows through `first_construction_payment` and `ConstructionStore::add_priced_site` unchanged.
+
+The authoritative server always recomputes the table from its own `RuntimeContent`, so a forged low `stats.material_cost` cannot lower the charge. Marker: `LIVE_PACK_PRICING status=ok base=1 pack=1 forged=1 derived=1 checksum=…` (`scripts/smoke_live_pack_pricing.sh`). Footprints, production, and simulation prices are still authored or base-only.
 
 ## 10. Modding
 

@@ -2,7 +2,7 @@
 title: Live Content and Save Identity
 project: Townsmith
 status: accepted
-updated: 2026-12-05
+updated: 2026-12-12
 tags:
   - townsmith
   - modding
@@ -146,7 +146,7 @@ The world can hold the resolved live pack as process-only state (`runtime_conten
 - `content_definition { kind, id }` is a read-only Viewer command for `materials | props | rooms | recipes | buildings | tech`. It returns `{ kind, id, found, source, name }`, where `source` is `"live"` when the live pack defines the id and `name` is the definition's localization key. An unknown kind is rejected with `content.definition_kind`; the transport-only session rejects the command with `content.definition_unavailable`.
 - The read never advances the tick, mutates a store, or changes the checksum.
 - Blueprint dependency resolution accepts the live pack's manifest id as a `mod` provider in addition to the active content registry, and the live pack id is appended to the active id set for package validation. A package that requires an unknown mod still fails closed with `blueprint.missing_dependency`.
-- Simulation and placement do **not** yet consult live material/prop/room/building definitions for costs, footprints, or production; only the read command and dependency provider use the runtime content.
+- Placement pricing now consults live material `cost_per_litre` values through `core_city::pricing` and `core_blueprint::estimate_material_cost`; the authoritative server recomputes the table and overrides a forged authored cost. Footprints, prop/room/building costs, production, and simulation still use base or authored values, and the bridge live slot is not wired into placement.
 
 ## Bridge live content (2026-12-04)
 
@@ -163,4 +163,4 @@ The slot is process configuration: loading or clearing a world does not clear it
 
 The read surface is shipped on both sides: the authoritative world exposes `content_definition` and uses the live pack id for dependency resolution (#678), and the bridge exposes `load_live_content` / `live_content_json` / `content_definition_json` / `clear_live_content` (#680). The runtime-content benchmark is pinned in [[15 - Benchmarks]] (#679).
 
-Live definitions are still **not** consumed by placement costs, footprints, production, or simulation. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.
+Live material prices are consumed by authoritative placement costs (base-only saves stay byte-identical); footprints, production, and simulation are not. The save identity (outer v3) and the startup mismatch checks are unchanged; a live-pack placement roundtrip beyond the identity matrix, mod-manager selection, and migration fixtures remain open.

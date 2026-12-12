@@ -17,6 +17,7 @@ pub mod load_smoke;
 pub mod placement;
 #[cfg(test)]
 mod player_faults;
+pub mod pricing_smoke;
 pub mod protocol;
 #[cfg(test)]
 mod protocol_auth_faults;

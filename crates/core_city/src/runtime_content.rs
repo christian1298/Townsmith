@@ -230,6 +230,17 @@ impl RuntimeContent {
         self.materials.get(id)
     }
 
+    /// Materials in ID order.
+    ///
+    /// A blueprint's numeric voxel material id is `index + 1` in this list
+    /// (`0` is air); see [`crate::pricing::material_palette_prices`]. The list
+    /// is deterministic and part of the registry, but it is not an identity
+    /// hash: [`Self::documents_checksum`] covers the definitions themselves.
+    #[must_use]
+    pub fn material_palette(&self) -> Vec<&MaterialDef> {
+        self.materials.values().collect()
+    }
+
     /// Whether a material with `id` is resolved.
     #[must_use]
     pub fn contains_material(&self, id: &str) -> bool {
