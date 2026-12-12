@@ -41,6 +41,7 @@ const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
+const DayNight = preload("res://day_night.gd")
 const BUTTON_COUNT_GUARD := 11
 
 const SEED := 2026
@@ -307,6 +308,11 @@ var streamer
 var camera: Camera3D
 var mayor_camera
 var architect_camera
+## One sun/moon directional light and the cheap colour environment. The cycle
+## is visual-only: it reads `_game_seconds`, never writes the clock or the save.
+var day_night
+var day_night_light: DirectionalLight3D
+var day_night_environment: Environment
 var mode := "mayor"
 var placed_root: Node3D
 var road_root: Node3D
@@ -1065,6 +1071,10 @@ func _process(delta: float) -> void:
 		_advance_construction(CONSTRUCTION_STEP_SECONDS, true)
 		construction_tick_accum -= CONSTRUCTION_STEP_SECONDS
 		steps += 1
+	# Visual-only day/night. It reads the same simulated clock the HUD prints,
+	# so pause/photo mode freeze it and resume advances it. Off pins noon.
+	if day_night != null:
+		day_night.apply(_game_seconds, MenuSettings.ensure_day_night_loaded())
 	hud_refresh_accum = minf(hud_refresh_accum + delta, HUD_REFRESH_SECONDS)
 	if hud_dirty and hud_refresh_accum >= HUD_REFRESH_SECONDS:
 		_update_hud()
@@ -1829,11 +1839,13 @@ func _setup_world() -> void:
 	streamer.bind_camera(camera)
 
 	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-50.0, -30.0, 0.0)
-	light.light_energy = 1.2
+	light.name = "SunMoon"
+	light.shadow_enabled = true
 	add_child(light)
+	day_night_light = light
 
 	var world_environment := WorldEnvironment.new()
+	world_environment.name = "Sky"
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_COLOR
 	environment.background_color = Color(0.55, 0.72, 0.9)
@@ -1842,6 +1854,13 @@ func _setup_world() -> void:
 	environment.ambient_light_energy = 0.55
 	world_environment.environment = environment
 	add_child(world_environment)
+	day_night_environment = environment
+	day_night = DayNight.new()
+	day_night.setup(day_night_light, day_night_environment)
+	# Honour [gameplay] day_night at load; Off pins noon from the first frame.
+	day_night.apply(
+		_game_seconds, MenuSettings.ensure_day_night_loaded(), true
+	)
 
 	placed_root = Node3D.new()
 	placed_root.name = "Placed"

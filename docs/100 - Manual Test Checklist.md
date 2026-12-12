@@ -151,6 +151,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_bug_bundle.sh` | `BUG_BUNDLE status=ok checks=118 write=1 manifest=1 redact=1 consent=1 bounds=1 pad=1 stable=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_controls_overlay.sh` | `CONTROLS_OVERLAY status=ok checks=84 actions=16 rebind=1 groups=4 pad=1 scroll=1 focus=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_time_controls.sh` | `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_day_night.sh` | `DAY_NIGHT status=ok checks=15 noon=1 dusk=1 night=1 floor=1 off=1 frozen=1 persist=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_toast_center.sh` | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh` | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh` | `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` |

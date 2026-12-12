@@ -29,6 +29,7 @@ extends RefCounted
 ##     [gameplay]
 ##     autosave_seconds = 30
 ##     slot_sort = "name"
+##     day_night = true
 ##
 ##     [privacy]
 ##     crash_reports = "ask"
@@ -74,6 +75,13 @@ extends RefCounted
 ## overlay motion is unchanged). When true, camera smoothing and the campaign
 ## intro snap to their final pose instead of interpolating; the world scene
 ## reads `ensure_reduced_motion_loaded` once at setup.
+##
+## `day_night` is a bool (default true) in `[gameplay]`. When false it pins the
+## visual cycle at noon, the "stop the sky moving" counterpart to Reduced
+## motion. It only changes the sun/moon light and ambient colour: simulation
+## rate, save data, and checksums are untouched. The world reads the live value
+## every frame through `ensure_day_night_loaded`, so Save applies without a
+## scene reload.
 ##
 ## `toast_announcements` is one of `TOAST_ANNOUNCEMENT_MODES` (`off`,
 ## `polite`, `assertive`) and defaults to `polite`, so old files gain
@@ -227,6 +235,10 @@ const AUTOSAVE_CHOICES := [0, 30, 300, 900]
 const DEFAULT_AUTOSAVE_SECONDS := 30
 static var autosave_seconds := DEFAULT_AUTOSAVE_SECONDS
 static var _autosave_loaded := false
+## Visual day/night cycle. On by default; Off pins the light at noon.
+const DEFAULT_DAY_NIGHT := true
+static var day_night := DEFAULT_DAY_NIGHT
+static var _day_night_loaded := false
 
 ## Tiny static notification registry. GDScript 4 has no static signals, so the
 ## live world connects to this shared object's `changed` signal instead of the
@@ -643,6 +655,35 @@ static func ensure_autosave_loaded(path: String = ACTIVE_PATH) -> int:
 	return load_autosave(path)
 
 
+## Visual day/night cycle: only a real bool is accepted. Null and wrong types
+## fall back to On, so a hand-edited file cannot silently switch the sky off.
+static func sanitize_day_night(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_DAY_NIGHT
+
+
+## Set the live cycle flag and mark it loaded. Preview only: no file write.
+static func apply_day_night(raw) -> bool:
+	day_night = sanitize_day_night(raw)
+	_day_night_loaded = true
+	return day_night
+
+
+## Read `[gameplay] day_night` from `path` into the live value.
+static func load_day_night(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_day_night(state.get("day_night", DEFAULT_DAY_NIGHT))
+
+
+## Load the cycle flag once per process; the world's `_process` reads the live
+## static every frame, so a later Save applies without a scene reload.
+static func ensure_day_night_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _day_night_loaded:
+		return day_night
+	return load_day_night(path)
+
+
 ## The live interval as `float` seconds; `0.0` means Off.
 static func autosave_interval() -> float:
 	return float(sanitize_autosave(ensure_autosave_loaded()))
@@ -818,6 +859,7 @@ static func defaults() -> Dictionary:
 		"notification_prefs": DEFAULT_NOTIFICATION_PREFS.duplicate(),
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"slot_sort": DEFAULT_SLOT_SORT,
+		"day_night": DEFAULT_DAY_NIGHT,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
 		"loaded": false,
 	}
@@ -826,7 +868,7 @@ static func defaults() -> Dictionary:
 ## Read `path` and return
 ## `{version, volume, muted, window_mode, vsync, fps_cap, ui_scale,
 ## sensitivity, invert_y, color_mode, language, reduced_motion,
-## toast_announcements, autosave_seconds, crash_reports, loaded}`. `loaded` is
+## toast_announcements, autosave_seconds, day_night, crash_reports, loaded}`. `loaded` is
 ## true only when the
 ## file was read and accepted, so callers can tell a defaults fallback from a
 ## real save.
@@ -890,6 +932,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	result["slot_sort"] = sanitize_slot_sort(
 		config.get_value("gameplay", "slot_sort", DEFAULT_SLOT_SORT)
 	)
+	result["day_night"] = sanitize_day_night(
+		config.get_value("gameplay", "day_night", DEFAULT_DAY_NIGHT)
+	)
 	result["crash_reports"] = sanitize_crash_reports(
 		config.get_value("privacy", "crash_reports", DEFAULT_CRASH_REPORTS)
 	)
@@ -921,7 +966,8 @@ static func save_to(
 	slot_sort = null,
 	crash_reports = null,
 	toast_announcements_value = null,
-	notification_prefs_value = null
+	notification_prefs_value = null,
+	day_night_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -949,6 +995,9 @@ static func save_to(
 		existing["reduced_motion"] if reduced_motion == null else reduced_motion
 	)
 	var slot_sort_value = existing["slot_sort"] if slot_sort == null else slot_sort
+	var day_night_enabled = (
+		existing["day_night"] if day_night_value == null else day_night_value
+	)
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
 	)
@@ -993,6 +1042,9 @@ static func save_to(
 		)
 	config.set_value("gameplay", "autosave_seconds", autosave_value)
 	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))
+	config.set_value(
+		"gameplay", "day_night", sanitize_day_night(day_night_enabled)
+	)
 	config.set_value(
 		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)
 	)

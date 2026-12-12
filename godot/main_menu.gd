@@ -400,6 +400,12 @@ var _reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
 var _open_reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
 var _settings_motion_label: Label
 var _settings_motion: OptionButton
+## Visual day/night cycle: On animates the sun/moon from the sim clock; Off
+## pins noon. Visual-only, so it persists beside Autosave under [gameplay].
+var _day_night := MenuSettings.DEFAULT_DAY_NIGHT
+var _open_day_night := MenuSettings.DEFAULT_DAY_NIGHT
+var _settings_day_night_label: Label
+var _settings_day_night: OptionButton
 var _toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _open_toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _settings_announcements_label: Label
@@ -1879,6 +1885,28 @@ func _build_settings_overlay() -> void:
 	_settings_motion.focus_entered.connect(_on_overlay_focus.bind(_settings_motion))
 	motion_row.add_child(_settings_motion)
 
+	var day_night_row := HBoxContainer.new()
+	day_night_row.name = "DayNightRow"
+	day_night_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(day_night_row)
+	_settings_day_night_label = Label.new()
+	_settings_day_night_label.name = "DayNightLabel"
+	_settings_day_night_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_day_night_label.add_theme_font_size_override("font_size", 16)
+	_settings_day_night_label.add_theme_color_override("font_color", TEXT_COLOR)
+	day_night_row.add_child(_settings_day_night_label)
+	_settings_day_night = OptionButton.new()
+	_settings_day_night.name = "DayNight"
+	_settings_day_night.focus_mode = Control.FOCUS_ALL
+	_settings_day_night.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_day_night.add_item(_i18n.t(
+			"base.ui.menu.settings.day_night.on" if enabled else "base.ui.menu.settings.day_night.off"
+		))
+	_settings_day_night.item_selected.connect(_on_day_night_selected)
+	_settings_day_night.focus_entered.connect(_on_overlay_focus.bind(_settings_day_night))
+	day_night_row.add_child(_settings_day_night)
+
 	var announcements_row := HBoxContainer.new()
 	announcements_row.name = "ToastAnnouncementsRow"
 	announcements_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2184,8 +2212,10 @@ func _build_settings_overlay() -> void:
 	_settings_color_mode.focus_neighbor_bottom = _settings_motion.get_path()
 	# The disabled Autosave row is not a focus stop, so the ring skips it.
 	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
-	_settings_motion.focus_neighbor_bottom = _settings_announcements.get_path()
-	_settings_announcements.focus_neighbor_top = _settings_motion.get_path()
+	_settings_motion.focus_neighbor_bottom = _settings_day_night.get_path()
+	_settings_day_night.focus_neighbor_top = _settings_motion.get_path()
+	_settings_day_night.focus_neighbor_bottom = _settings_announcements.get_path()
+	_settings_announcements.focus_neighbor_top = _settings_day_night.get_path()
 	var notification_controls: Array[Control] = []
 	for category in MenuSettings.NOTIFICATION_CATEGORIES:
 		if _settings_notification_rows.has(category):
@@ -2394,6 +2424,11 @@ func _apply_locale(locale: String) -> String:
 	if _settings_motion != null:
 		_settings_motion.set_item_text(0, _i18n.t("base.ui.menu.settings.reduced_motion.on"))
 		_settings_motion.set_item_text(1, _i18n.t("base.ui.menu.settings.reduced_motion.off"))
+	if _settings_day_night_label != null:
+		_settings_day_night_label.text = _i18n.t("base.ui.menu.settings.day_night")
+	if _settings_day_night != null:
+		_settings_day_night.set_item_text(0, _i18n.t("base.ui.menu.settings.day_night.on"))
+		_settings_day_night.set_item_text(1, _i18n.t("base.ui.menu.settings.day_night.off"))
 	if _settings_announcements_label != null:
 		_settings_announcements_label.text = _i18n.t(
 			"base.ui.menu.settings.announcements"
@@ -2624,6 +2659,12 @@ func _refresh_accessibility() -> void:
 		_settings_announcements_label.text,
 		_i18n.t("base.ui.menu.a11y.announcements_hint")
 	)
+	if _settings_day_night != null:
+		_a11y_set(
+			_settings_day_night,
+			_settings_day_night_label.text,
+			_i18n.t("base.ui.menu.a11y.day_night_hint")
+		)
 	for category in MenuSettings.NOTIFICATION_CATEGORIES:
 		if not _settings_notification_rows.has(category):
 			continue
@@ -2777,6 +2818,7 @@ func accessibility_snapshot() -> Dictionary:
 			"color_mode": _a11y_entry(_settings_color_mode, "option"),
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
+			"day_night": _a11y_entry(_settings_day_night, "option"),
 			"announcements": _a11y_entry(_settings_announcements, "option"),
 			"notifications": _notification_a11y_entries(),
 			"privacy": _a11y_entry(_settings_privacy, "option"),
@@ -4209,6 +4251,9 @@ func _load_settings() -> void:
 	_reduced_motion = MenuSettings.apply_reduced_motion(
 		state.get("reduced_motion", MenuSettings.DEFAULT_REDUCED_MOTION)
 	)
+	_day_night = MenuSettings.apply_day_night(
+		state.get("day_night", MenuSettings.DEFAULT_DAY_NIGHT)
+	)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		state.get("toast_announcements", MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS)
 	)
@@ -4347,6 +4392,18 @@ func _on_reduced_motion_selected(index: int) -> void:
 
 
 func _reduced_motion_index(enabled: bool) -> int:
+	return 0 if enabled else 1
+
+
+func _on_day_night_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_day_night = MenuSettings.apply_day_night(index == 0)
+	if _applying_settings:
+		return
+
+
+func _day_night_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
 
@@ -4760,6 +4817,7 @@ func _open_settings() -> void:
 	_open_color_mode = _color_mode
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
+	_open_day_night = _day_night
 	_open_toast_announcements = _toast_announcements
 	_open_notification_prefs = _notification_prefs.duplicate()
 	_open_crash_reports = _crash_reports
@@ -4782,6 +4840,7 @@ func _open_settings() -> void:
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
+	_settings_day_night.select(_day_night_index(_day_night))
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
 	)
@@ -4854,6 +4913,7 @@ func _on_settings_reset() -> void:
 	_invert_y = bool(defaults["invert_y"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
+	_day_night = MenuSettings.apply_day_night(defaults["day_night"])
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		defaults["toast_announcements"]
 	)
@@ -4882,6 +4942,7 @@ func _on_settings_reset() -> void:
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
+	_settings_day_night.select(_day_night_index(_day_night))
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
 	)
@@ -4935,7 +4996,7 @@ func _on_settings_save() -> void:
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
 		_language, _slot_sort, _crash_reports, _toast_announcements,
-		_notification_prefs
+		_notification_prefs, _day_night
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -4962,6 +5023,7 @@ func _on_settings_cancel() -> void:
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
+	_day_night = MenuSettings.apply_day_night(_open_day_night)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		_open_toast_announcements
 	)
