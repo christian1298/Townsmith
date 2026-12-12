@@ -26,6 +26,7 @@ use townsmith_server::auth::accounts::{
 };
 use townsmith_server::auth::bans::{normalize_ip, BanEntry, BanList, IpBanRecord};
 use townsmith_server::auth::AuthError;
+use townsmith_server::bans_smoke::run_bans_smoke;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
 use townsmith_server::journal_cli;
@@ -1001,35 +1002,13 @@ fn quote_ban_reason(reason: &str) -> String {
 
 /// Parse a `--for` duration (`30m`, `24h`, `7d`, `never`) into an absolute
 /// Unix expiry at `now`. `None` means permanent.
+///
+/// The parsing rules live in [`townsmith_server::auth::bans::parse_ban_duration`]
+/// so the offline option and served `ban_ip` cannot drift; this wrapper keeps
+/// the CLI's `--for` argument-error prefix.
 fn parse_ban_duration(raw: &str, now: u64) -> Result<Option<u64>, String> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("never") {
-        return Ok(None);
-    }
-    let (number, seconds_per_unit) = if let Some(number) = trimmed.strip_suffix('m') {
-        (number, 60_u64)
-    } else if let Some(number) = trimmed.strip_suffix('h') {
-        (number, 60_u64 * 60)
-    } else if let Some(number) = trimmed.strip_suffix('d') {
-        (number, 60_u64 * 60 * 24)
-    } else {
-        return Err(format!(
-            "--for must be 30m, 24h, 7d, or never; got {trimmed:?}"
-        ));
-    };
-    let amount: u64 = number
-        .parse()
-        .map_err(|_| format!("--for has no numeric amount: {trimmed:?}"))?;
-    if amount == 0 {
-        return Err("--for duration must be greater than zero".to_string());
-    }
-    let delta = amount
-        .checked_mul(seconds_per_unit)
-        .ok_or_else(|| "--for duration is too large".to_string())?;
-    let expires_at = now
-        .checked_add(delta)
-        .ok_or_else(|| "--for expiry overflows the clock".to_string())?;
-    Ok(Some(expires_at))
+    townsmith_server::auth::bans::parse_ban_duration(raw, now)
+        .map_err(|error| format!("--for {}", error.message()))
 }
 
 /// Read the optional operator reason from `--reason` or its legacy
@@ -1368,7 +1347,7 @@ fn print_usage() {
             "  townsmith-server --version\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --bans-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
             "\n",
@@ -1384,6 +1363,14 @@ fn print_usage() {
             "                             drive preview, wrong-checksum rejection,\n",
             "                             apply, resync, restore, and audit. Prints one\n",
             "                             SERVER_ROLLBACK ... status=ok line; no save\n",
+            "\n",
+            "Served ban smoke (D-041):\n",
+            "  --bans-smoke               Serve one Admin and one Mayor on an ephemeral\n",
+            "                             port with a temporary ban file; drive ban_ip,\n",
+            "                             live eviction, reconnect rejection, list_bans,\n",
+            "                             unban_ip, and a non-admin denial. Prints one\n",
+            "                             SERVED_BANS ... status=ok line; no save or\n",
+            "                             persistent file\n",
             "\n",
             "Concurrent load smoke:\n",
             "  --load-smoke               Serve N loopback clients on an ephemeral port,\n",
@@ -1771,6 +1758,26 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("SERVER_PLACEMENT status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--bans-smoke") {
+        match run_bans_smoke() {
+            Ok(report) => println!(
+                "SERVED_BANS status=ok admin={} ip={} evict={} reject={} list={} unban={} deny={}",
+                u8::from(report.admin),
+                u8::from(report.ip),
+                u8::from(report.evict),
+                u8::from(report.reject),
+                u8::from(report.list),
+                u8::from(report.unban),
+                u8::from(report.deny)
+            ),
+            Err(error) => {
+                eprintln!("SERVED_BANS status=error error={error}");
                 std::process::exit(1);
             }
         }

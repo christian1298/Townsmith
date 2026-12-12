@@ -233,7 +233,7 @@ The atlas cost on the remesh path is now measured: `editor_remesh --runs 5 --atl
 ### Wave 76 expiring and IP bans (2026-12-12)
 
 - **Server.** Identity bans take an optional expiry (`--for 30m|24h|7d|never`, plus the legacy `--ban-minutes`); single-address IP bans live in the same `0600` sidecar and are normalized (`::ffff:1.2.3.4` → `1.2.3.4`). Expired records stop blocking immediately, are dropped on load with the injected clock, and are pruned again on write. `--ban-list` prints both kinds with `expires=<unix|never>`; `--ban-ip`/`--ban-remove-ip` manage IP records offline; `auth_join` and `resume` consult the IP list before credentials. Legacy files without expiry or `ip_bans` re-save byte-identically (`BAN_EXPIRY status=ok identity=1 ip=1 expired=1 permanent=1`).
-- **Deferred.** CIDR/network bans, `created_by`, and a served IP-ban command.
+- **Deferred.** CIDR/network bans and `created_by`.
 
 ### Wave 76 sortable save list (2026-12-12)
 
@@ -290,3 +290,8 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 ### Slot preview repair (2026-12-12)
 
 The slot picker gained a focusable **Repair previews** action and a pure `repair_previews(dir)` scan in `godot/save_slots.gd`. Missing images are generated as 128×72 RGBA PNGs from stable save facts (slot number, population, age, and a SHA-256 digest of the save bytes); an unreadable PNG is copied to `<thumb>.corrupt` and regenerated; a valid PNG keeps its exact bytes; a slot with no save is skipped. No viewport or clock is involved, so the same save and facts produce byte-identical output, and a second scan repairs nothing. The picker reports `Repaired 2 previews · replaced 1 corrupt` in its status line without closing or blocking. Marker: `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` (`scripts/smoke_thumb_repair.sh`, two identical runs).
+
+### Wave 77 served IP bans (2026-12-12)
+
+- **Server.** Admin sessions can now manage IP bans live, not only offline. `ban_ip { ip, reason?, duration? }` accepts `30m|24h|7d|never` through the same parser as `--for`, normalizes IPv4-mapped IPv6 and whitespace, persists to the existing `0600` atomic sidecar before installing it, and answers `ip_ban_report`; `unban_ip { ip }` removes it; `list_bans` returns one 50-record page with identity bans first, then IP bans, each in stable key order and with `expires_at` absent meaning permanent (`truncated` flags more). A live session from a banned address is evicted on its next non-exit command, and a fresh `auth_join`/`resume` is refused with `auth.banned`. Non-admins get `role.forbidden` before address validation; a malformed address is `ban.ip_invalid` with no state change. Marker: `SERVED_BANS status=ok admin=1 ip=1 evict=1 reject=1 list=1 unban=1 deny=1` (`scripts/smoke_served_bans.sh`).
+- **Deferred.** CIDR/network bans and `created_by`.

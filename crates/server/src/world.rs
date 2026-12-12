@@ -2653,12 +2653,14 @@ impl ServerWorld {
                 codes::FORBIDDEN,
                 "kick requires the shared listener and an authenticated admin",
             ),
-            ClientCommand::Ban { .. } | ClientCommand::Unban { .. } | ClientCommand::ListBans => {
-                reject_with(
-                    codes::FORBIDDEN,
-                    "ban requires the shared listener and an authenticated admin",
-                )
-            }
+            ClientCommand::Ban { .. }
+            | ClientCommand::Unban { .. }
+            | ClientCommand::BanIp { .. }
+            | ClientCommand::UnbanIp { .. }
+            | ClientCommand::ListBans => reject_with(
+                codes::FORBIDDEN,
+                "ban requires the shared listener and an authenticated admin",
+            ),
             ClientCommand::Logout => {
                 if !self.hello {
                     return reject_with(

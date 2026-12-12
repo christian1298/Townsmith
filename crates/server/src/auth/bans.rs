@@ -61,15 +61,24 @@
 //!
 //! # Wire commands
 //!
-//! The listener implements Admin `ban` and `unban` over protocol v1
-//! (`crate::listen`) on top of this file. A served ban is persisted before it
-//! takes effect, so a crash cannot leave a remembered ban that is absent from
-//! disk or a disk ban that was never authorized.
+//! The listener implements Admin `ban`, `unban`, `ban_ip`, `unban_ip`, and
+//! `list_bans` over protocol v1 (`crate::listen`) on top of this file. A served
+//! ban is persisted before it takes effect, so a crash cannot leave a
+//! remembered ban that is absent from disk or a disk ban that was never
+//! authorized.
+//!
+//! # Listing
+//!
+//! [`BanList::page`] returns one bounded page in a stable order: identity bans
+//! first (ascending account id), then IP bans (ascending normalized address
+//! text), capped at a caller-supplied limit. [`BAN_LIST_PAGE_SIZE`] is the
+//! served default. Only the stored fields are exposed; the file format has no
+//! `created_by` and nothing else to leak.
 //!
 //! # Not implemented here
 //!
-//! `created_by`, network/CIDR entries, and the served IP-ban command. This
-//! module is the file half only; it has no sockets and no protocol shapes.
+//! `created_by` and network/CIDR entries. This module is the file half only;
+//! it has no sockets and no protocol shapes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -87,6 +96,12 @@ pub const BAN_FILE_FORMAT_VERSION: u16 = 1;
 
 /// Maximum accepted reason length in Unicode scalar values.
 pub const MAX_REASON_CHARS: usize = 200;
+
+/// Default bound on one served `list_bans` page, across both ban kinds.
+///
+/// Identity bans come first, then IP bans, each in stable key order, so the
+/// page is deterministic and small enough for one frame.
+pub const BAN_LIST_PAGE_SIZE: usize = 50;
 
 /// One ban record as stored on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -177,6 +192,21 @@ impl PrunedBans {
     pub fn is_empty(&self) -> bool {
         self.accounts.is_empty() && self.ips.is_empty()
     }
+}
+
+/// One bounded listing of installed bans.
+///
+/// Identity bans come first in ascending account-id order, then IP bans in
+/// ascending normalized-address order. Only records that fit `limit` are
+/// included; `truncated` reports that more exists on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BanPage {
+    /// Identity bans on this page.
+    pub entries: Vec<BanEntry>,
+    /// IP bans on this page, keyed by normalized address text.
+    pub ip_entries: Vec<(String, IpBanRecord)>,
+    /// True when either list had more records than the page holds.
+    pub truncated: bool,
 }
 
 /// A validated ban list loaded from one file.
@@ -411,6 +441,12 @@ impl BanList {
             .is_some_and(|ip| self.ip_bans.contains_key(&ip))
     }
 
+    /// The stored record for `ip`, if the address has one (expired or not).
+    #[must_use]
+    pub fn record_for_ip(&self, ip: &str) -> Option<&IpBanRecord> {
+        normalize_ip(ip).ok().and_then(|key| self.ip_bans.get(&key))
+    }
+
     /// True when `ip` is banned at `now`.
     ///
     /// The address is canonicalized the same way as on insert, so an
@@ -490,6 +526,28 @@ impl BanList {
         self.ip_bans.iter()
     }
 
+    /// One bounded page: identity bans first, then IP bans, each in stable key
+    /// order.
+    ///
+    /// `limit` caps the combined count. `limit == 0` returns an empty page and
+    /// sets `truncated` when anything is installed.
+    #[must_use]
+    pub fn page(&self, limit: usize) -> BanPage {
+        let mut page = BanPage::default();
+        let identity_take = limit.min(self.entries.len());
+        page.entries = self.entries.values().take(identity_take).cloned().collect();
+        let remaining = limit.saturating_sub(identity_take);
+        page.ip_entries = self
+            .ip_bans
+            .iter()
+            .take(remaining)
+            .map(|(ip, record)| (ip.clone(), record.clone()))
+            .collect();
+        page.truncated =
+            page.entries.len() < self.entries.len() || page.ip_entries.len() < self.ip_bans.len();
+        page
+    }
+
     /// The path this list was loaded from or last saved to, if any.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
@@ -566,6 +624,45 @@ pub fn normalize_ip(raw: &str) -> Result<String, AuthError> {
         )
     })?;
     Ok(canonical_ip_text(ip))
+}
+
+/// Parse a ban duration (`30m`, `24h`, `7d`, `never`) into an absolute Unix
+/// expiry at `now`. `None` means permanent.
+///
+/// Whole units only and non-zero, case-insensitive `never`; an unknown suffix,
+/// a missing amount, or an overflow is [`codes::BAN_DURATION_INVALID`]. This is
+/// the one parser behind both the offline `--for` option and served `ban_ip`,
+/// so the two paths cannot drift.
+pub fn parse_ban_duration(raw: &str, now: u64) -> Result<Option<u64>, AuthError> {
+    let invalid = |message: String| AuthError::new(codes::BAN_DURATION_INVALID, message);
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("never") {
+        return Ok(None);
+    }
+    let (number, seconds_per_unit) = if let Some(number) = trimmed.strip_suffix('m') {
+        (number, 60_u64)
+    } else if let Some(number) = trimmed.strip_suffix('h') {
+        (number, 60_u64 * 60)
+    } else if let Some(number) = trimmed.strip_suffix('d') {
+        (number, 60_u64 * 60 * 24)
+    } else {
+        return Err(invalid(format!(
+            "duration must be 30m, 24h, 7d, or never; got {trimmed:?}"
+        )));
+    };
+    let amount: u64 = number
+        .parse()
+        .map_err(|_| invalid(format!("duration has no numeric amount: {trimmed:?}")))?;
+    if amount == 0 {
+        return Err(invalid("duration must be greater than zero".to_string()));
+    }
+    let delta = amount
+        .checked_mul(seconds_per_unit)
+        .ok_or_else(|| invalid("duration is too large".to_string()))?;
+    let expires_at = now
+        .checked_add(delta)
+        .ok_or_else(|| invalid("duration expiry overflows the clock".to_string()))?;
+    Ok(Some(expires_at))
 }
 
 /// Validate an operator reason before it is stored.
@@ -1050,6 +1147,107 @@ mod tests {
             codes::ACCOUNT_FILE_INVALID
         );
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn page_orders_identity_before_ip_and_reports_truncation() {
+        let now = 1_000;
+        let mut list = list_with(&[
+            entry("local:cccc3333", "third", 3),
+            entry("local:aaaa1111", "first", 1),
+            entry("local:bbbb2222", "second", 2),
+        ]);
+        list.insert_ip_at(
+            "203.0.113.9",
+            IpBanRecord {
+                reason: "ip nine".to_string(),
+                created_at_unix: 9,
+                expires_at_unix: None,
+            },
+            now,
+        )
+        .expect("insert ip");
+        list.insert_ip_at(
+            "203.0.113.2",
+            IpBanRecord {
+                reason: "ip two".to_string(),
+                created_at_unix: 2,
+                expires_at_unix: Some(now + 60),
+            },
+            now,
+        )
+        .expect("insert ip");
+
+        let page = list.page(4);
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|entry| entry.account_id.to_string())
+                .collect::<Vec<_>>(),
+            vec!["local:aaaa1111", "local:bbbb2222", "local:cccc3333"],
+            "identity bans keep account-id order and come first"
+        );
+        assert_eq!(
+            page.ip_entries
+                .iter()
+                .map(|(ip, _)| ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["203.0.113.2"],
+            "IP bans follow identity bans in address order"
+        );
+        assert!(page.truncated, "the second IP ban does not fit");
+
+        let page = list.page(5);
+        assert_eq!(page.entries.len(), 3);
+        assert_eq!(
+            page.ip_entries
+                .iter()
+                .map(|(ip, _)| ip.as_str())
+                .collect::<Vec<_>>(),
+            vec!["203.0.113.2", "203.0.113.9"]
+        );
+        assert!(!page.truncated);
+
+        let empty = list.page(0);
+        assert!(empty.entries.is_empty());
+        assert!(empty.ip_entries.is_empty());
+        assert!(empty.truncated, "a zero page hides installed records");
+
+        let nothing = BanList::default().page(50);
+        assert!(!nothing.truncated);
+        assert!(nothing.entries.is_empty() && nothing.ip_entries.is_empty());
+    }
+
+    #[test]
+    fn page_honours_the_served_default_of_fifty() {
+        let mut list = BanList::default();
+        for index in 0..60_u32 {
+            list.insert(entry(&format!("local:{index:08x}"), "r", 1))
+                .expect("insert");
+        }
+        let page = list.page(BAN_LIST_PAGE_SIZE);
+        assert_eq!(page.entries.len(), BAN_LIST_PAGE_SIZE);
+        assert!(page.ip_entries.is_empty());
+        assert!(page.truncated);
+    }
+
+    #[test]
+    fn duration_parser_accepts_the_documented_forms_only() {
+        let now = 1_796_000_000;
+        assert_eq!(parse_ban_duration("30m", now), Ok(Some(now + 1_800)));
+        assert_eq!(parse_ban_duration("24h", now), Ok(Some(now + 86_400)));
+        assert_eq!(parse_ban_duration("7d", now), Ok(Some(now + 604_800)));
+        assert_eq!(parse_ban_duration(" NEVER ", now), Ok(None));
+        for raw in ["", "0m", "30", "30s", "abc", "-1h", "1.5h"] {
+            let error = parse_ban_duration(raw, now).expect_err("invalid duration");
+            assert_eq!(error.code(), codes::BAN_DURATION_INVALID, "{raw:?}");
+        }
+        assert_eq!(
+            parse_ban_duration("18446744073709551615d", now)
+                .expect_err("overflow")
+                .code(),
+            codes::BAN_DURATION_INVALID
+        );
     }
 
     #[test]
