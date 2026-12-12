@@ -16,6 +16,11 @@
 //! the previous primary replaces `<path>.bak`; files outside the window are
 //! deleted. Load never reads a numbered backup: the chain is recovery-only.
 //!
+//! [`verify_save_chain`] is the read-only integrity report over that same chain
+//! (`--verify-all`). It inventories the primary plus every `.bak`/`.bak.N` file
+//! that exists, newest first, hashes each file, and reuses [`verify_save`] for
+//! the loader checks. It never writes, renames, or deletes anything.
+//!
 //! The D-040 command journal is not part of a save: it is a separate,
 //! operator-owned file (`docs/82 - Journal and Rollback.md`) and this module
 //! neither writes nor reads it. There is no compression, remote storage,
@@ -1240,14 +1245,35 @@ fn content_label(value: &serde_json::Value) -> &'static str {
 ///
 /// Returns the same [`SaveError`] values as a normal load.
 pub fn verify_save(path: impl AsRef<Path>) -> Result<VerifyReport, SaveError> {
-    let (value, world, bytes) = read_save_report(path.as_ref())?;
+    verify_save_bytes(&read_save_bytes(path.as_ref())?)
+}
+
+/// Validate save bytes that were already read from disk.
+///
+/// This is the shared loader check behind [`verify_save`] and
+/// [`verify_save_chain`], so chain diagnostics never duplicate the parse or
+/// validation rules.
+fn verify_save_bytes(bytes: &[u8]) -> Result<VerifyReport, SaveError> {
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        SaveError::InvalidJson(format!(
+            "not valid UTF-8 at byte {}: {error}",
+            error.valid_up_to()
+        ))
+    })?;
+    let value: serde_json::Value = serde_json::from_str(text)?;
     let version = value
         .get("format_version")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as u16;
+    let content = if value.get("content").is_some() {
+        "pack"
+    } else {
+        "base"
+    };
+    let world = ServerWorld::from_save_json(text)?;
     Ok(VerifyReport {
         version,
-        content: content_label(&value),
+        content,
         placements: world
             .placements
             .as_ref()
@@ -1257,7 +1283,7 @@ pub fn verify_save(path: impl AsRef<Path>) -> Result<VerifyReport, SaveError> {
         buildings: world.buildings,
         tick: world.tick,
         checksum: world.checksum(),
-        bytes,
+        bytes: bytes.len() as u64,
     })
 }
 
@@ -1356,6 +1382,219 @@ pub fn stats_save(path: impl AsRef<Path>) -> Result<StatsReport, SaveError> {
         districts: 0,
         checksum: world.checksum(),
     })
+}
+
+/// Chain-wide verdict for [`verify_save_chain`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveChainStatus {
+    /// The primary save verifies.
+    Ok,
+    /// The primary does not verify, but at least one backup does.
+    Degraded,
+    /// No file in the chain verifies.
+    Failed,
+}
+
+impl SaveChainStatus {
+    /// Stable marker/JSON spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Degraded => "degraded",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Process exit code used by `--verify-all`.
+    #[must_use]
+    pub const fn exit_code(self) -> i32 {
+        match self {
+            Self::Ok => 0,
+            Self::Degraded => 1,
+            Self::Failed => 2,
+        }
+    }
+}
+
+/// One existing file in the save chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SaveChainFileReport {
+    /// Zero-based inventory position; `0` is the newest file present.
+    pub generation: usize,
+    /// `primary`, `backup`, or `backup.N`.
+    pub role: String,
+    /// Path as supplied to the report.
+    pub path: String,
+    /// Size in bytes on disk.
+    pub bytes: u64,
+    /// Lowercase hex SHA-256 of the file bytes, or `-` when unreadable.
+    pub sha256: String,
+    /// `ok`, or the stable [`SaveError::code`] for a failed file.
+    pub verify: String,
+    /// Human-readable failure detail. Omitted when the file verifies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Read-only integrity report over a save and its backup chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SaveChainReport {
+    /// Chain-wide verdict.
+    pub status: SaveChainStatus,
+    /// Number of existing files inventoried.
+    pub files: usize,
+    /// `ok` when the primary verifies, else `error`.
+    pub primary: String,
+    /// File name of the newest verified file, or `-` when none verifies.
+    pub newest: String,
+    /// SHA-256 of `newest`, or `-` when none verifies.
+    pub checksum: String,
+    /// Existing files, newest first.
+    pub chain: Vec<SaveChainFileReport>,
+}
+
+impl SaveChainReport {
+    /// One stable operator marker.
+    #[must_use]
+    pub fn marker(&self) -> String {
+        format!(
+            "SERVER_VERIFY_ALL status={} files={} primary={} newest={} checksum={}",
+            self.status.as_str(),
+            self.files,
+            self.primary,
+            self.newest,
+            self.checksum
+        )
+    }
+
+    /// Compact single-line JSON with the same fields plus the per-file chain.
+    ///
+    /// # Errors
+    ///
+    /// Serialization of this plain data record cannot fail in practice; the
+    /// result is surfaced for callers that prefer not to unwrap.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+}
+
+/// Inventory the save chain for `path`, newest first.
+///
+/// The rule matches `scripts/rollback_check.sh` and
+/// [`ServerWorld::save_to_rotating`]: the primary (when it exists), then
+/// `<path>.bak`, then `<path>.bak.1` … `<path>.bak.10`. Only regular files that
+/// exist are returned, and numbered files outside the 10-generation server
+/// window are ignored. This is discovery only; nothing is read or written.
+#[must_use]
+pub fn save_chain(path: &Path) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
+    if path.is_file() {
+        files.push(("primary".to_string(), path.to_path_buf()));
+    }
+    for candidate in backup_chain(path) {
+        if candidate == backup_path(path) {
+            files.push(("backup".to_string(), candidate));
+            continue;
+        }
+        let role = (1..=MAX_SAVE_BACKUPS)
+            .find(|index| candidate == numbered_backup_path(path, *index))
+            .map(|index| format!("backup.{index}"));
+        if let Some(role) = role {
+            files.push((role, candidate));
+        }
+    }
+    files
+}
+
+/// Verify every existing file in the save chain without writing anything.
+///
+/// The primary is checked directly (never masked by a `.bak` fallback), then
+/// each backup newest-first. A file that cannot be read is reported with its
+/// [`SaveError::code`]; the walk continues. The final verdict is `ok` when the
+/// primary verifies, `degraded` when only a backup verifies, and `failed` when
+/// nothing does.
+#[must_use]
+pub fn verify_save_chain(path: impl AsRef<Path>) -> SaveChainReport {
+    let path = path.as_ref();
+    let mut chain = Vec::new();
+    for (generation, (role, file)) in save_chain(path).into_iter().enumerate() {
+        let (bytes, sha256, verify, error) = match read_save_bytes(&file) {
+            Ok(bytes) => {
+                let sha256 = sha256_hex(&bytes);
+                match verify_save_bytes(&bytes) {
+                    Ok(_) => (bytes.len() as u64, sha256, "ok".to_string(), None),
+                    Err(error) => (
+                        bytes.len() as u64,
+                        sha256,
+                        error.code().to_string(),
+                        Some(error.to_string()),
+                    ),
+                }
+            }
+            Err(error) => {
+                let bytes = fs::metadata(&file).map_or(0, |metadata| metadata.len());
+                (
+                    bytes,
+                    "-".to_string(),
+                    error.code().to_string(),
+                    Some(error.to_string()),
+                )
+            }
+        };
+        chain.push(SaveChainFileReport {
+            generation,
+            role,
+            path: file.to_string_lossy().into_owned(),
+            bytes,
+            sha256,
+            verify,
+            error,
+        });
+    }
+
+    let primary_ok = chain
+        .iter()
+        .any(|entry| entry.role == "primary" && entry.verify == "ok");
+    let newest = chain.iter().find(|entry| entry.verify == "ok");
+    let status = if primary_ok {
+        SaveChainStatus::Ok
+    } else if newest.is_some() {
+        SaveChainStatus::Degraded
+    } else {
+        SaveChainStatus::Failed
+    };
+    SaveChainReport {
+        status,
+        files: chain.len(),
+        primary: if primary_ok { "ok" } else { "error" }.to_string(),
+        newest: newest.map_or_else(
+            || "-".to_string(),
+            |entry| {
+                Path::new(&entry.path).file_name().map_or_else(
+                    || entry.path.clone(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            },
+        ),
+        checksum: newest.map_or_else(|| "-".to_string(), |entry| entry.sha256.clone()),
+        chain,
+    }
+}
+
+/// Lowercase hex SHA-256 of arbitrary bytes.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
@@ -2367,5 +2606,156 @@ mod tests {
         assert_eq!(resaved, json);
         assert_eq!(first.checksum(), second.checksum());
         assert_eq!(first.to_save(), second.to_save());
+    }
+
+    #[test]
+    fn sha256_hex_matches_the_standard_vector() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// Build a five-generation save history and keep three backups.
+    fn rotated_chain(label: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new();
+        let path = dir.join(label);
+        let mut world = ServerWorld::new(LOOPBACK_SEED);
+        for day in 0..5 {
+            if day > 0 {
+                world.advance_day(DAY_SECONDS);
+            }
+            save_generation(&mut world, &path, 3);
+        }
+        (dir, path)
+    }
+
+    #[test]
+    fn save_chain_is_newest_first_and_ignores_outside_files() {
+        let (_dir, path) = rotated_chain("world.json");
+        fs::write(path.with_file_name("world.json.bak.notes"), b"not a save").expect("stray");
+        fs::write(path.with_file_name("world.json.bak.11"), b"outside window").expect("outside");
+
+        let chain = save_chain(&path);
+        let roles: Vec<&str> = chain.iter().map(|(role, _)| role.as_str()).collect();
+        assert_eq!(roles, ["primary", "backup", "backup.1", "backup.2"]);
+        assert_eq!(chain[0].1, path);
+        assert_eq!(chain[1].1, backup_path(&path));
+        assert_eq!(chain[2].1, numbered_backup_path(&path, 1));
+        assert_eq!(chain[3].1, numbered_backup_path(&path, 2));
+    }
+
+    #[test]
+    fn verify_chain_reports_ok_and_degrades_to_a_backup() {
+        let (_dir, path) = rotated_chain("world.json");
+        let primary_bytes = fs::read(&path).expect("primary");
+
+        let report = verify_save_chain(&path);
+        assert_eq!(report.status, SaveChainStatus::Ok);
+        assert_eq!(report.status.as_str(), "ok");
+        assert_eq!(report.status.exit_code(), 0);
+        assert_eq!(report.files, 4);
+        assert_eq!(report.primary, "ok");
+        assert_eq!(report.newest, "world.json");
+        assert_eq!(report.checksum, sha256_hex(&primary_bytes));
+        assert!(report.chain.iter().all(|entry| entry.verify == "ok"));
+        assert_eq!(fs::read(&path).expect("primary after"), primary_bytes);
+
+        // Corrupt the primary: the newest verified file becomes `.bak`.
+        fs::write(&path, b"{not json").expect("corrupt primary");
+        let backup_bytes = fs::read(backup_path(&path)).expect("backup");
+        let report = verify_save_chain(&path);
+        assert_eq!(report.status, SaveChainStatus::Degraded);
+        assert_eq!(report.status.exit_code(), 1);
+        assert_eq!(report.files, 4);
+        assert_eq!(report.primary, "error");
+        assert_eq!(report.newest, "world.json.bak");
+        assert_eq!(report.checksum, sha256_hex(&backup_bytes));
+        assert_eq!(
+            report.chain[0].verify,
+            codes::INVALID_JSON,
+            "{:?}",
+            report.chain[0].error
+        );
+        assert_eq!(report.chain[1].verify, "ok");
+    }
+
+    #[test]
+    fn verify_chain_fails_when_nothing_verifies() {
+        let (_dir, path) = rotated_chain("world.json");
+        for candidate in save_chain(&path) {
+            fs::write(candidate.1, b"corrupt").expect("corrupt");
+        }
+
+        let report = verify_save_chain(&path);
+        assert_eq!(report.status, SaveChainStatus::Failed);
+        assert_eq!(report.status.exit_code(), 2);
+        assert_eq!(report.files, 4);
+        assert_eq!(report.primary, "error");
+        assert_eq!(report.newest, "-");
+        assert_eq!(report.checksum, "-");
+        assert!(report.chain.iter().all(|entry| entry.verify != "ok"));
+    }
+
+    #[test]
+    fn missing_primary_is_degraded_and_an_empty_chain_fails() {
+        let (_dir, path) = rotated_chain("world.json");
+        fs::remove_file(&path).expect("remove primary");
+
+        let report = verify_save_chain(&path);
+        assert_eq!(report.status, SaveChainStatus::Degraded);
+        assert_eq!(report.files, 3);
+        assert_eq!(report.primary, "error");
+        assert_eq!(report.newest, "world.json.bak");
+        assert_eq!(report.chain[0].role, "backup");
+
+        let (_empty_dir, empty_path) = rotated_chain("empty.json");
+        for candidate in save_chain(&empty_path) {
+            fs::remove_file(candidate.1).expect("remove");
+        }
+        let report = verify_save_chain(&empty_path);
+        assert_eq!(report.status, SaveChainStatus::Failed);
+        assert_eq!(report.files, 0);
+        assert_eq!(report.newest, "-");
+        assert!(report.chain.is_empty());
+    }
+
+    #[test]
+    fn chain_json_has_the_marker_fields_and_per_file_array() {
+        let (_dir, path) = rotated_chain("world.json");
+        fs::write(&path, b"corrupt").expect("corrupt");
+        let report = verify_save_chain(&path);
+
+        let value: serde_json::Value =
+            serde_json::from_str(&report.to_json().expect("json")).expect("value");
+        assert_eq!(value["status"], "degraded");
+        assert_eq!(value["files"], 4);
+        assert_eq!(value["primary"], "error");
+        assert_eq!(value["newest"], "world.json.bak");
+        assert_eq!(value["checksum"], report.checksum);
+
+        let chain = value["chain"].as_array().expect("chain array");
+        assert_eq!(chain.len(), 4);
+        assert_eq!(chain[0]["generation"], 0);
+        assert_eq!(chain[0]["role"], "primary");
+        assert_eq!(chain[0]["verify"], codes::INVALID_JSON);
+        assert!(chain[0]["error"].is_string());
+        assert_eq!(chain[1]["generation"], 1);
+        assert_eq!(chain[1]["role"], "backup");
+        assert_eq!(chain[1]["verify"], "ok");
+        assert!(chain[1].get("error").is_none());
+        for entry in chain {
+            assert!(entry["path"].is_string());
+            assert!(entry["bytes"].is_u64());
+            assert!(entry["sha256"].is_string());
+        }
+        assert_eq!(report.marker(), format!(
+            "SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak checksum={}",
+            report.checksum
+        ));
     }
 }

@@ -114,6 +114,82 @@ fn exit_bad_save_rotate(message: &str) -> ! {
     std::process::exit(2);
 }
 
+/// Stable CLI code for an unusable `--verify-all` argument list.
+const VERIFY_ALL_USAGE: &str = "verify_all.usage";
+
+/// Parsed `--verify-all` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifyAllOptions {
+    save: PathBuf,
+    json: bool,
+}
+
+/// Parse `--verify-all --save PATH [--json]` from a full argv list.
+///
+/// The report is deliberately strict: an unknown flag, a dangling `--save`, or
+/// `--save=PATH` is a usage error (exit 3) instead of being ignored, because a
+/// typo would otherwise verify the wrong file. `argv[0]` is skipped.
+fn verify_all_options(args: &[String]) -> Result<VerifyAllOptions, String> {
+    let mut save = None;
+    let mut json = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--verify-all" => {}
+            "--json" => json = true,
+            "--save" => {
+                let Some(value) = iter.next() else {
+                    return Err("--save requires a path".to_string());
+                };
+                if value.starts_with("--") {
+                    return Err(format!("--save requires a path, got `{value}`"));
+                }
+                save = Some(PathBuf::from(value));
+            }
+            value if value.starts_with("--save=") => {
+                return Err(format!(
+                    "--save does not accept `=`, pass `--save PATH` instead of `{value}`"
+                ));
+            }
+            value => return Err(format!("unexpected argument `{value}`")),
+        }
+    }
+    let Some(save) = save else {
+        return Err("--save PATH is required".to_string());
+    };
+    Ok(VerifyAllOptions { save, json })
+}
+
+/// Run `--verify-all` and exit 0 (ok), 1 (degraded), 2 (failed), or 3 (usage).
+fn run_verify_all(args: &[String]) -> ! {
+    let options = match verify_all_options(args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("SERVER_VERIFY_ALL status=error code={VERIFY_ALL_USAGE} error={message}");
+            std::process::exit(3);
+        }
+    };
+    let report = townsmith_server::save::verify_save_chain(&options.save);
+    if options.json {
+        match report.to_json() {
+            Ok(json) => println!("{json}"),
+            Err(error) => {
+                eprintln!("SERVER_VERIFY_ALL status=error code={VERIFY_ALL_USAGE} error={error}");
+                std::process::exit(3);
+            }
+        }
+    } else {
+        for entry in &report.chain {
+            println!(
+                "SERVER_VERIFY_ALL_FILE generation={} role={} path={} bytes={} sha256={} verify={}",
+                entry.generation, entry.role, entry.path, entry.bytes, entry.sha256, entry.verify
+            );
+        }
+        println!("{}", report.marker());
+    }
+    std::process::exit(report.status.exit_code());
+}
+
 /// Stable CLI code for an unusable `--lock-lease-ticks` value.
 const LOCK_LEASE_INVALID: &str = "lock_lease.invalid";
 
@@ -1380,6 +1456,15 @@ fn print_usage() {
             "  --messages M               Chat sends per client (default 16, max 48)\n",
             "                             Non-gating; never binds --listen or writes a save\n",
             "\n",
+            "Save integrity (read-only, no listener):\n",
+            "  --verify-save PATH         Verify one save file directly (no .bak fallback)\n",
+            "                             Prints SERVER_VERIFY status=ok … or status=error\n",
+            "  --verify-all --save PATH   Verify the primary, .bak, and .bak.1..10 chain\n",
+            "  --json                     With --verify-all, print one JSON report instead\n",
+            "                             Exit 0 ok, 1 degraded (only a backup verifies),\n",
+            "                             2 failed (nothing verifies), 3 usage. Never\n",
+            "                             writes, renames, or deletes a file\n",
+            "\n",
             "Content check mode:\n",
             "  --check-content-registry   Validate the manifest/selection, print\n",
             "                             SERVER_CONTENT_REGISTRY and SERVER_CONTENT, exit 0\n",
@@ -1813,6 +1898,13 @@ fn main() {
     // --listen PORT`) validates instead of serving.
     if has_flag("--journal-check") {
         run_journal_check(&args);
+    }
+
+    // `--verify-all` is a read-only operator mode: it dispatches before
+    // `--listen` so one argument set never serves (and never autosaves) while
+    // the operator meant to inspect the chain.
+    if has_flag("--verify-all") {
+        run_verify_all(&args);
     }
 
     if let Some(port) = arg_value("--listen") {
@@ -2586,6 +2678,75 @@ mod tests {
             save_rotate_requested(&args(&["--save-rotate", "10"])),
             Some(10)
         );
+    }
+
+    #[test]
+    fn verify_all_options_accepts_one_save_and_optional_json() {
+        assert_eq!(
+            verify_all_options(&args(&[
+                "townsmith-server",
+                "--verify-all",
+                "--save",
+                "/srv/world.json",
+            ]))
+            .expect("plain"),
+            VerifyAllOptions {
+                save: PathBuf::from("/srv/world.json"),
+                json: false,
+            }
+        );
+        assert_eq!(
+            verify_all_options(&args(&[
+                "townsmith-server",
+                "--json",
+                "--save",
+                "world.json",
+                "--verify-all",
+            ]))
+            .expect("json"),
+            VerifyAllOptions {
+                save: PathBuf::from("world.json"),
+                json: true,
+            }
+        );
+    }
+
+    #[test]
+    fn verify_all_options_rejects_usage_errors() {
+        assert!(
+            verify_all_options(&args(&["townsmith-server", "--verify-all"]))
+                .expect_err("missing save")
+                .contains("--save PATH is required")
+        );
+        assert!(
+            verify_all_options(&args(&["townsmith-server", "--verify-all", "--save"]))
+                .expect_err("dangling save")
+                .contains("requires a path")
+        );
+        assert!(verify_all_options(&args(&[
+            "townsmith-server",
+            "--verify-all",
+            "--save=world.json",
+        ]))
+        .expect_err("equals form")
+        .contains("does not accept `=`"));
+        assert!(verify_all_options(&args(&[
+            "townsmith-server",
+            "--verify-all",
+            "--save",
+            "world.json",
+            "--bogus",
+        ]))
+        .expect_err("unknown flag")
+        .contains("unexpected argument"));
+        assert!(verify_all_options(&args(&[
+            "townsmith-server",
+            "--verify-all",
+            "--save",
+            "--json",
+        ]))
+        .expect_err("flag as value")
+        .contains("requires a path"));
     }
 
     #[test]

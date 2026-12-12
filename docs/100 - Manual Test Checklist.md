@@ -154,6 +154,7 @@ Then the individual contracts:
 | `cargo run -p townsmith-content -- validate content/mods` | `CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=…` + two `PACK` lines |
 | `./scripts/smoke_content_parity.sh` | `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` |
 | `./scripts/smoke_restore_drill.sh` | `RESTORE_DRILL status=ok steps=7 backups=4 corrupt=1 restore=1 verify=1 checksum=…` and `RESTORE_DRILL_SMOKE status=ok` |
+| `./scripts/smoke_verify_all.sh` | `SERVER_VERIFY_ALL status=degraded files=3 primary=error newest=world.json.bak checksum=…` and `VERIFY_ALL_SMOKE status=ok ok=1 degraded=1 failed=1 json=1` |
 | `./scripts/smoke_playtest_triage.sh` | `PLAYTEST_TRIAGE_SELFTEST status=ok cases=11` and `PLAYTEST_TRIAGE_SMOKE status=ok` |
 
 > [!warning] Marker drift is a finding
