@@ -312,6 +312,23 @@ var road_preview_pulse_time := 0.0
 var road_last_run_ids: Array[int] = []
 var road_last_run_cost := 0.0
 var road_last_add_cost := 0.0
+# Painted zoning tool (docs/02, D-050). Cells are 4 m; a drag paints every
+# cell along the straight line from the press anchor, like road drag. `erase`
+# is a fifth kind selected with `0`, so paint and erase share one path.
+const ZONE_CELL_M := 4.0
+const ZONE_KINDS: Array[String] = [
+	"residential", "commercial", "industrial", "park",
+]
+var zone_mode := false
+var zone_kind := "residential"
+var zone_drag_active := false
+var zone_drag_start := Vector2i(-999999, -999999)
+var zone_drag_hover := Vector2i(-999999, -999999)
+var zone_drag_cells: Array[Vector2i] = []
+var zone_cursor := Vector2i(-999999, -999999)
+var zone_overlay
+var zone_overlay_visible := true
+var zone_last_painted := 0
 var traffic_root: Node3D
 var traffic_cars: Dictionary = {}
 var traffic_materials: Array[StandardMaterial3D] = []
@@ -763,6 +780,7 @@ func _ready() -> void:
 	_setup_bulldoze()
 	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
+	_setup_zoning()
 	_setup_traffic()
 	_setup_lots()
 	_setup_settlements()
@@ -1011,6 +1029,7 @@ func _process(delta: float) -> void:
 	_update_traffic(delta)
 	_update_road_preview_pulse(delta)
 	_update_bulldoze_pulse(delta)
+	_update_zone_cursor()
 	if mode == "mayor" and mayor_camera != null:
 		_update_follow(delta)
 		var ground: float = core.world_height_at(
@@ -1133,6 +1152,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_dashboard()
 			elif mode == "architect":
 				_return_to_mayor()
+			elif zone_mode:
+				if zone_drag_active:
+					_cancel_zone_run()
+				else:
+					_exit_zone_mode()
 			elif bulldoze_mode:
 				_cancel_bulldoze()
 			elif lot_mode:
@@ -1193,6 +1217,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				# keyboard binding is introduced.
 				if road_mode:
 					_road_pad_accept()
+				if zone_mode:
+					_zone_pad_accept()
+					return
 				if bulldoze_mode:
 					_bulldoze_confirm_or_remove()
 					return
@@ -1304,20 +1331,37 @@ func _unhandled_input(event: InputEvent) -> void:
 					_toggle_road_mode()
 				KEY_H:
 					_toggle_lot_mode()
+				KEY_O:
+					if event.shift_pressed:
+						_toggle_zone_overlay()
+					else:
+						_toggle_zone_mode()
 				KEY_N:
 					if event.shift_pressed:
 						_clear_settlements()
 					else:
 						_found_settlement()
 				KEY_1:
-					if lot_mode:
+					if zone_mode:
+						_set_zone_kind("residential")
+					elif lot_mode:
 						_set_lot_zone("residential")
 				KEY_2:
-					if lot_mode:
+					if zone_mode:
+						_set_zone_kind("commercial")
+					elif lot_mode:
 						_set_lot_zone("commercial")
 				KEY_3:
-					if lot_mode:
+					if zone_mode:
+						_set_zone_kind("industrial")
+					elif lot_mode:
 						_set_lot_zone("industrial")
+				KEY_4:
+					if zone_mode:
+						_set_zone_kind("park")
+				KEY_0:
+					if zone_mode:
+						_set_zone_kind("erase")
 				KEY_BACKSPACE:
 					if lot_mode:
 						core.lot_clear()
@@ -1345,7 +1389,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					_load_world()
 	elif event is InputEventMouseButton and event.pressed:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_RIGHT:
-			if road_mode:
+			if zone_mode:
+				if zone_drag_active:
+					_cancel_zone_run()
+				else:
+					_exit_zone_mode()
+			elif road_mode:
 				_road_pad_cancel()
 			else:
 				_select_at_screen(event.position)
@@ -1353,7 +1402,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if first_click_guard:
 				first_click_guard = false
 				return
-			if bulldoze_mode:
+			if zone_mode:
+				_zone_pointer_down(event.position)
+			elif bulldoze_mode:
 				_bulldoze_confirm_or_remove()
 			elif lot_mode:
 				_lot_click(event.position)
@@ -1366,6 +1417,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	elif event is InputEventMouseButton and not event.pressed:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
+				and zone_mode and zone_drag_active:
+			_zone_pointer_up(event.position)
+		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
 				and road_mode and road_drag_active:
 			_road_pointer_up(event.position)
 
@@ -2158,6 +2212,11 @@ func _input(event: InputEvent) -> void:
 			and not (pause_menu != null and pause_menu.is_open()) \
 			and not (controls_help != null and controls_help.is_open()):
 		_road_pointer_move(event.position)
+		return
+	if event is InputEventMouseMotion and zone_mode and zone_drag_active \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_zone_pointer_move(event.position)
 		return
 	if not (event is InputEventJoypadButton or event is InputEventJoypadMotion):
 		return
@@ -8314,6 +8373,211 @@ func _toggle_road_mode() -> void:
 		_set_modal("", false)
 	_update_hud()
 
+# --- Zoning paint tool -----------------------------------------------------
+
+## Build the zone colour layer and legend once. The overlay reads the bridge
+## zone state and never writes it; a world with no cells hides both.
+func _setup_zoning() -> void:
+	zone_overlay = ZoneOverlay.new()
+	zone_overlay.name = "ZoneOverlay"
+	zone_overlay.configure(i18n)
+	add_child(zone_overlay)
+	zone_overlay.set_overlay_visible(zone_overlay_visible)
+	_refresh_zone_overlay()
+
+func _refresh_zone_overlay() -> void:
+	if zone_overlay == null or core == null:
+		return
+	zone_overlay.refresh(core, SEED)
+
+func _toggle_zone_mode() -> void:
+	zone_mode = not zone_mode
+	_cancel_zone_drag_state()
+	if zone_mode:
+		road_mode = false
+		_cancel_road_drag_state()
+		lot_mode = false
+		lot_start = Vector2i(-999999, -999999)
+		if bulldoze_mode:
+			_cancel_bulldoze()
+		zone_overlay_visible = true
+		zone_overlay.set_overlay_visible(true)
+		_set_modal(_zone_status_text(), false)
+	else:
+		zone_overlay.hide_cursor()
+		_set_modal("", false)
+	_update_hud()
+
+func _exit_zone_mode() -> void:
+	zone_mode = false
+	_cancel_zone_drag_state()
+	if zone_overlay != null:
+		zone_overlay.hide_cursor()
+	_set_modal("", false)
+	_update_hud()
+
+func _toggle_zone_overlay() -> void:
+	zone_overlay_visible = not zone_overlay_visible
+	if zone_overlay != null:
+		zone_overlay.set_overlay_visible(zone_overlay_visible)
+	var key := "base.ui.world.zone_overlay_on" if zone_overlay_visible \
+		else "base.ui.world.zone_overlay_off"
+	_set_modal(i18n.t(key), false)
+	_update_hud()
+
+func _zone_status_text() -> String:
+	var kind: String
+	if zone_kind == "erase":
+		kind = str(i18n.t("base.ui.world.zone_erase"))
+	else:
+		kind = zone_overlay.zone_name(zone_kind)
+	return i18n.t("base.ui.world.zone_mode_help", {"kind": kind})
+
+func _set_zone_kind(kind: String) -> void:
+	if kind != "erase" and not ZONE_KINDS.has(kind):
+		return
+	zone_kind = kind
+	_set_modal(_zone_status_text(), false)
+	_update_zone_cursor()
+
+func _zone_cell_at(screen: Vector2) -> Vector2i:
+	var point := _road_ground_point(screen)
+	return Vector2i(
+		floori(point.x / ZONE_CELL_M), floori(point.y / ZONE_CELL_M)
+	)
+
+## Inclusive straight line in cell space, so a fast drag cannot skip a cell.
+func _zone_line_cells(from: Vector2i, to: Vector2i) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var dx := absi(to.x - from.x)
+	var dz := absi(to.y - from.y)
+	var sx := signi(to.x - from.x)
+	var sz := signi(to.y - from.y)
+	var x := from.x
+	var z := from.y
+	var error := dx - dz
+	while true:
+		cells.append(Vector2i(x, z))
+		if x == to.x and z == to.y:
+			break
+		var doubled := error * 2
+		if doubled > -dz:
+			error -= dz
+			x += sx
+		if doubled < dx:
+			error += dx
+			z += sz
+	return cells
+
+func _zone_ground_at(cell: Vector2i) -> float:
+	var ground: float = core.world_height_at(
+		SEED,
+		float(cell.x) * ZONE_CELL_M + ZONE_CELL_M * 0.5,
+		float(cell.y) * ZONE_CELL_M + ZONE_CELL_M * 0.5
+	)
+	return ground if ground >= 0.0 else 0.0
+
+func _update_zone_cursor() -> void:
+	if not zone_mode or zone_overlay == null:
+		return
+	if zone_drag_active:
+		zone_overlay.show_cursor(zone_drag_hover, _zone_ground_at(zone_drag_hover), zone_kind)
+		return
+	if Input.mouse_mode != Input.MOUSE_MODE_VISIBLE:
+		zone_overlay.hide_cursor()
+		return
+	var cell := _zone_cell_at(get_viewport().get_mouse_position())
+	if cell == zone_cursor:
+		return
+	zone_cursor = cell
+	zone_overlay.show_cursor(cell, _zone_ground_at(cell), zone_kind)
+
+func _zone_pointer_down(screen: Vector2) -> bool:
+	var cell := _zone_cell_at(screen)
+	if zone_drag_active:
+		return _commit_zone_run()
+	zone_drag_active = true
+	zone_drag_start = cell
+	zone_drag_hover = cell
+	zone_drag_cells = _zone_line_cells(cell, cell)
+	return true
+
+func _zone_pointer_move(screen: Vector2) -> bool:
+	if not zone_drag_active:
+		return false
+	var cell := _zone_cell_at(screen)
+	if cell == zone_drag_hover:
+		return false
+	zone_drag_hover = cell
+	zone_drag_cells = _zone_line_cells(zone_drag_start, zone_drag_hover)
+	return true
+
+func _zone_pointer_up(screen: Vector2) -> bool:
+	if not zone_drag_active:
+		return false
+	zone_drag_hover = _zone_cell_at(screen)
+	zone_drag_cells = _zone_line_cells(zone_drag_start, zone_drag_hover)
+	return _commit_zone_run()
+
+func _zone_pad_accept() -> bool:
+	if zone_drag_active:
+		return _commit_zone_run()
+	var cell := Vector2i(
+		floori(target_x / ZONE_CELL_M), floori(target_z / ZONE_CELL_M)
+	)
+	zone_drag_active = true
+	zone_drag_start = cell
+	zone_drag_hover = cell
+	zone_drag_cells = _zone_line_cells(cell, cell)
+	return _commit_zone_run()
+
+func _commit_zone_run() -> bool:
+	if zone_drag_cells.is_empty():
+		_cancel_zone_drag_state()
+		return false
+	var packed := PackedInt32Array()
+	for cell in zone_drag_cells:
+		packed.append(cell.x)
+		packed.append(cell.y)
+	var result: Dictionary
+	if zone_kind == "erase":
+		result = core.zone_erase(SEED, packed)
+	else:
+		result = core.zone_paint(SEED, packed, zone_kind)
+	_cancel_zone_drag_state()
+	if not bool(result.get("ok", false)):
+		_set_modal(i18n.t("base.ui.world.zone_failed", {
+			"error": str(result.get("error_code", result.get("error", ""))),
+		}), true)
+		_update_hud()
+		return false
+	zone_last_painted = int(result.get(
+		"erased" if zone_kind == "erase" else "painted", 0
+	))
+	_refresh_zone_overlay()
+	_set_modal(i18n.t("base.ui.world.zone_painted", {
+		"count": zone_last_painted,
+		"total": int(result.get("count", 0)),
+	}), false)
+	_update_hud()
+	return true
+
+func _cancel_zone_run() -> bool:
+	if not zone_drag_active:
+		return false
+	_cancel_zone_drag_state()
+	_set_modal(i18n.t("base.ui.world.zone_run_cancelled"), false)
+	_update_hud()
+	return true
+
+func _cancel_zone_drag_state() -> void:
+	zone_drag_active = false
+	zone_drag_start = Vector2i(-999999, -999999)
+	zone_drag_hover = Vector2i(-999999, -999999)
+	zone_drag_cells.clear()
+	if zone_overlay != null:
+		zone_overlay.hide_cursor()
+
 func _road_cell_at(screen: Vector2) -> Vector2i:
 	var point := _road_ground_point(screen)
 	return Vector2i(roundi(point.x), roundi(point.y))
@@ -9734,6 +9998,7 @@ func _load_world(from_menu := false) -> bool:
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
+	_refresh_zone_overlay()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
 	_refresh_service_visuals()

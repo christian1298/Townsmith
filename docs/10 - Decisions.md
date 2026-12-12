@@ -67,6 +67,7 @@ tags:
 | D-047 | `read_definition` exposes a closed, versioned content-kind allowlist | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-049 | Live-pack placement pricing maps numeric voxel materials to registry materials in id order | Accepted | 2026-12-12 | [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
+| D-050 | Painted zone cells are the D-030 district home/work mix source of truth | Proposed | 2026-12-12 | [[02 - Game Design]], [[07 - Simulation and AI]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]] |
 
 ---
 
@@ -2825,6 +2826,48 @@ D-045 makes one live content pack authoritative for a server world, and `materia
 ### Review trigger
 
 Revisit when `.tsbp` gains an explicit palette map, when the bridge consumes live prices, or when a pack needs a stable palette that is not its sorted id order.
+
+---
+
+## D-050 — Painted zone cells are the D-030 district home/work mix source of truth
+
+**Status:** Proposed · **Date:** 2026-12-12 · **Affects:** [[02 - Game Design]], [[07 - Simulation and AI]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]]
+
+### Context
+
+D-030 weighted resident tax income by the policy at each completed home and business income by the policy at each workplace, with residents and staffed jobs as the weights. That is truthful for the existing stock but does not let the player's zoning intent steer the mix: an empty district with a residential plan and another with a commercial plan produced the same neutral result. The Zone paint tool now records that intent per 4 m cell.
+
+### Decision
+
+- The world save may carry one optional `zones` object: `{ format_version, seed, cells }` with cells sorted by `(x, z)` and kinds `residential`, `commercial`, `industrial`, and `park`. An empty store omits the object entirely, so base saves stay byte-identical.
+- `core_city::zone` owns the store, `paint`/`erase` batches, the canonical FNV-1a checksum, circle mixes, and `zone_tax_multipliers`.
+- D-030 keeps its existing district model (named XZ policy circles, smallest containing id, tax multiplier bounds). Zones only replace the **weight source** when a store has new content: each painted cell resolves `policy_at` at its centre; residential cells weight the resident mean, commercial and industrial cells the business mean, and a cell outside every circle contributes neutral `1.0`. Park cells are neutral.
+- A store with no home or work cells returns no zone weights, so the bridge falls back to the completed-home and staffed-workplace means. This keeps every zone-free world and every pre-zone save behaviourally identical.
+- The Zone tool paints straight runs on the 4 m grid with a one-cell cursor, `1`–`4` selects a kind, `0` erases, `Esc` cancels a run or leaves the tool, and `Shift+O` toggles the colour layer plus a legend that names each colour in text.
+
+### Consequences
+
+**Positive**
+
+- Zoning intent now has one real simulation consumer without inventing a second district model.
+- The player can see and explain the home/work mix that prices their taxes.
+- Empty or zone-free worlds keep their previous bytes, ledger, and checksums.
+
+**Negative**
+
+- The mix is city-wide: zone cells in two districts are averaged by cell count, not by residents.
+- Park cells are visually distinct but economically neutral in this slice.
+- Zone weights are recomputed from the store when the treasury resolves them; a very large painted world still relies on the 1,000,000-cell cap.
+
+### Alternatives considered
+
+- **A second district polygon model.** Rejected: D-030 already has policy circles and smallest-id resolution.
+- **Keep residents/staff as the only weights.** Rejected: planned but empty districts could not express a mix.
+- **Apply zones per building.** Deferred until the aggregate model materializes individual workplaces.
+
+### Review trigger
+
+A balance pass on district tax competition, or the first zoned-growth implementation that turns cells into buildings.
 
 ---
 

@@ -38,6 +38,7 @@ use core_city::content_loader::{
 use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
+use core_city::zone::zone_tax_multipliers;
 use core_city::{
     advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
     first_construction_payment, heatmap_grid, normalize_rotation, policy_placement_denial,
@@ -55,11 +56,11 @@ use core_city::{
     RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
     SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
     TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, DAY_SECONDS,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
-    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix,
+    ZoneStore, DAY_SECONDS, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -1232,6 +1233,9 @@ struct TownsmithCore {
     /// written to a world save and is reset when the world seed changes.
     players: Mutex<LocalPlayers>,
     policies: Mutex<Option<DistrictPolicyStore>>,
+    /// Painted zoning cells. Bridge-local until the next world save; an empty
+    /// store adds no `zones` object, so base saves stay byte-identical.
+    zones: Mutex<Option<ZoneStore>>,
     population: Mutex<Option<CityRuntime>>,
     population_flows: Mutex<PopulationFlowFields>,
     named: Mutex<Option<NamedCitizens>>,
@@ -1276,6 +1280,7 @@ impl Default for TownsmithCore {
             settlements: Mutex::new(None),
             players: Mutex::new(LocalPlayers::default()),
             policies: Mutex::new(None),
+            zones: Mutex::new(None),
             population: Mutex::new(None),
             population_flows: Mutex::new(PopulationFlowFields::default()),
             named: Mutex::new(None),
@@ -5015,6 +5020,159 @@ impl TownsmithCore {
         }
     }
 
+    /// Paint one batch of zone cells.
+    ///
+    /// `cells` is a flat `PackedInt32Array` of `[x, z, x, z, ...]` cell
+    /// coordinates; `kind` is `residential`, `commercial`, `industrial`, or
+    /// `park`. Every coordinate is validated before the first write, so a
+    /// rejected batch changes nothing. Painting is idempotent and ordered.
+    ///
+    /// Returns `{ ok, seed, kind, painted, count, checksum }`. A store for
+    /// another seed is rejected with `seed_mismatch`. Painting opens an empty
+    /// placement store for the seed when none is open, so zones can be painted
+    /// before the first building.
+    #[func]
+    fn zone_paint(&self, seed: i64, cells: PackedInt32Array, kind: GString) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Some(kind) = ZoneKind::parse(&kind.to_string()) else {
+            return placement_simple_error(
+                "invalid_zone_kind",
+                "zone kind must be residential, commercial, industrial, or park",
+            );
+        };
+        let cells = match zone_cells_from_packed(&cells) {
+            Ok(cells) => cells,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            match world.as_ref() {
+                Some(store) if store.seed != seed => {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the world belongs to a different seed",
+                    );
+                }
+                Some(_) => {}
+                None => *world = Some(PlacementStore::new(seed)),
+            }
+        }
+        let mut guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = guard.as_ref() {
+            if store.seed != seed {
+                return placement_simple_error("seed_mismatch", "zones belong to a different seed");
+            }
+        } else {
+            *guard = Some(ZoneStore::new(seed));
+        }
+        let store = guard.as_mut().expect("zone store was just opened");
+        let painted = match store.paint(&cells, kind) {
+            Ok(painted) => painted,
+            Err(error) => return placement_simple_error(error.code(), error.to_string()),
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("kind", ZoneKind::as_str(kind));
+        result.set("painted", painted as i64);
+        result.set("count", store.count() as i64);
+        result.set(
+            "checksum",
+            &GString::from(&format!("{:016x}", store.checksum())),
+        );
+        result
+    }
+
+    /// Erase one batch of zone cells.
+    ///
+    /// `cells` uses the same flat `[x, z, ...]` layout as [`Self::zone_paint`].
+    /// Unpainted cells are ignored. Returns `{ ok, seed, erased, count,
+    /// checksum }`.
+    #[func]
+    fn zone_erase(&self, seed: i64, cells: PackedInt32Array) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let cells = match zone_cells_from_packed(&cells) {
+            Ok(cells) => cells,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let mut guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_mut() else {
+            let mut result = VarDictionary::new();
+            result.set("ok", true);
+            result.set("seed", seed as i64);
+            result.set("erased", 0);
+            result.set("count", 0);
+            result.set("checksum", &GString::from("0000000000000000"));
+            return result;
+        };
+        if store.seed != seed {
+            return placement_simple_error("seed_mismatch", "zones belong to a different seed");
+        }
+        let erased = match store.erase(&cells) {
+            Ok(erased) => erased,
+            Err(error) => return placement_simple_error(error.code(), error.to_string()),
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("erased", erased as i64);
+        result.set("count", store.count() as i64);
+        result.set(
+            "checksum",
+            &GString::from(&format!("{:016x}", store.checksum())),
+        );
+        result
+    }
+
+    /// Return every painted zone cell and the derived home/work mix.
+    ///
+    /// `cells` is an array of `{ x, z, kind, name }` in coordinate order. The
+    /// overlay renderer reads it verbatim; the legend uses `name`. `counts`
+    /// carries per-kind totals and `mix` carries `home_cells`, `work_cells`,
+    /// `total`, `home_share`, and `work_share` (park cells are neutral).
+    #[func]
+    fn zone_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("cell_m", f64::from(core_city::ZONE_CELL_M));
+        let Some(store) = guard.as_ref().filter(|store| store.seed == seed) else {
+            result.set("count", 0);
+            result.set("checksum", &GString::from("0000000000000000"));
+            result.set("cells", &Array::<VarDictionary>::new().to_variant());
+            result.set("counts", &zone_counts_dictionary(ZoneMix::default()));
+            result.set("mix", &zone_mix_dictionary(ZoneMix::default()));
+            return result;
+        };
+        let mut cells: Array<VarDictionary> = Array::new();
+        for (x, z, kind) in store.iter_cells() {
+            let mut item = VarDictionary::new();
+            item.set("x", i64::from(x));
+            item.set("z", i64::from(z));
+            item.set("kind", kind.as_str());
+            item.set("name", kind.as_str());
+            cells.push(&item);
+        }
+        let mix = store.mix();
+        result.set("count", store.count() as i64);
+        result.set(
+            "checksum",
+            &GString::from(&format!("{:016x}", store.checksum())),
+        );
+        result.set("cells", &cells.to_variant());
+        result.set("counts", &zone_counts_dictionary(mix));
+        result.set("mix", &zone_mix_dictionary(mix));
+        result
+    }
+
     /// Return household records and the move-in policy.
     #[func]
     fn population_state(&self) -> VarDictionary {
@@ -6053,6 +6211,7 @@ impl TownsmithCore {
                 .policies
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
             let population_guard = self
                 .population
                 .lock()
@@ -6084,6 +6243,7 @@ impl TownsmithCore {
                     &homes,
                     &workplaces,
                     &runtime.staffing,
+                    zones.as_ref(),
                 ),
                 None => PolicyTaxWeights::ONE,
             };
@@ -7839,6 +7999,7 @@ impl TownsmithCore {
             industry,
             research,
             policies,
+            zones,
         ) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
@@ -7880,6 +8041,7 @@ impl TownsmithCore {
                 .policies
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
             (
                 world.as_ref().cloned(),
                 construction.clone(),
@@ -7894,6 +8056,7 @@ impl TownsmithCore {
                 industry.as_ref().cloned(),
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
+                zones.as_ref().cloned(),
             )
         };
         let Some(mut store) = store else {
@@ -8151,6 +8314,13 @@ impl TownsmithCore {
         let json = match attach_optional_policies(json, policies.as_ref(), store.seed) {
             Ok(json) => json,
             Err((code, error)) => return placement_simple_error(code, error),
+        };
+        let json = match zones.as_ref() {
+            Some(zones) => match zones.attach_to_world_save(&json, store.seed) {
+                Ok(json) => json,
+                Err(error) => return placement_simple_error(error.code(), error.to_string()),
+            },
+            None => json,
         };
         // D-034: decide the content identity before the file is written. A
         // base-only world returns the assembled JSON untouched; a bound world
@@ -8432,6 +8602,12 @@ impl TownsmithCore {
         result.set(
             "district_policy_checksum",
             &GString::from(&format!("{policy_checksum:016x}")),
+        );
+        let (zone_cells, zone_checksum) = zone_summary(zones.as_ref());
+        result.set("zone_cells", zone_cells as i64);
+        result.set(
+            "zone_checksum",
+            &GString::from(&format!("{zone_checksum:016x}")),
         );
         result.set(
             "terrain_checksum",
@@ -8851,6 +9027,10 @@ impl TownsmithCore {
             Ok(policies) => policies,
             Err((code, error)) => return placement_simple_error(code, error),
         };
+        let zones = match ZoneStore::from_world_save(&json, expected_seed) {
+            Ok(zones) => zones,
+            Err(error) => return placement_simple_error(error.code(), error.to_string()),
+        };
         let store = match PlacementStore::from_json(&json) {
             Ok(store) => store,
             Err(error) => return placement_error_result(&error),
@@ -9031,6 +9211,7 @@ impl TownsmithCore {
         let service_count = services.as_ref().map_or(0, ServiceStore::site_count);
         let service_checksum = services.as_ref().map_or(0, ServiceStore::checksum);
         let (policy_count, policy_checksum) = policy_summary(policies.as_ref());
+        let (zone_cells, zone_checksum) = zone_summary(zones.as_ref());
         let deltas_count = deltas.edit_count();
         let deltas_checksum = deltas.checksum();
         let mut guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
@@ -9085,6 +9266,7 @@ impl TownsmithCore {
             .policies
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut zones_guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
         let mut deltas_guard = self
             .terrain_deltas
             .write()
@@ -9126,6 +9308,7 @@ impl TownsmithCore {
         *industry_guard = industry;
         *research_guard = Some(research);
         *policies_guard = policies;
+        *zones_guard = zones;
         *deltas_guard = deltas;
         *self
             .terrain_seed
@@ -9232,6 +9415,11 @@ impl TownsmithCore {
         result.set(
             "district_policy_checksum",
             &GString::from(&format!("{policy_checksum:016x}")),
+        );
+        result.set("zone_cells", zone_cells as i64);
+        result.set(
+            "zone_checksum",
+            &GString::from(&format!("{zone_checksum:016x}")),
         );
         if library.is_some() {
             result.set("resolved_references", resolved_references as i64);
@@ -13059,6 +13247,7 @@ where
     (result, collected)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn policy_tax_weights(
     policies: Option<&DistrictPolicyStore>,
     seed: u64,
@@ -13067,6 +13256,7 @@ fn policy_tax_weights(
     homes: &BTreeMap<u64, [f32; 2]>,
     workplaces: &[Workplace],
     staffing: &BTreeMap<u64, u32>,
+    zones: Option<&ZoneStore>,
 ) -> PolicyTaxWeights {
     let Some(policies) = policies else {
         return PolicyTaxWeights::ONE;
@@ -13076,6 +13266,15 @@ fn policy_tax_weights(
     }
     if placement_seed.is_some_and(|placement| placement != seed) {
         return PolicyTaxWeights::ONE;
+    }
+    // Painted zone cells are the home/work mix source of truth when present
+    // (D-050). Residential cells weight the resident side and commercial plus
+    // industrial cells the business side; parks are neutral. A store with no
+    // home or work cells falls through to the completed-home/workplace means.
+    if let Some(zones) = zones.filter(|zones| zones.seed == seed) {
+        if let Some((resident, business)) = zone_tax_multipliers(zones, policies) {
+            return PolicyTaxWeights::new(resident, business).unwrap_or(PolicyTaxWeights::ONE);
+        }
     }
     let Some(population) = population else {
         return PolicyTaxWeights::ONE;
@@ -14612,6 +14811,53 @@ fn policies_from_world_json(
 /// Count and checksum reported by save/load when no registry is open.
 fn policy_summary(policies: Option<&DistrictPolicyStore>) -> (usize, u64) {
     policies.map_or((0, 0), |store| (store.count(), store.checksum()))
+}
+
+/// Decode the bridge's flat `[x, z, ...]` zone batch.
+///
+/// An odd length or a non-finite coordinate is rejected before the store is
+/// touched. The store itself repeats the world-bound check per cell.
+fn zone_cells_from_packed(
+    cells: &PackedInt32Array,
+) -> Result<Vec<[i32; 2]>, (&'static str, String)> {
+    let values = cells.as_slice();
+    if !values.len().is_multiple_of(2) {
+        return Err((
+            "invalid_zone_cells",
+            "zone cells must be a flat [x, z, ...] array".to_string(),
+        ));
+    }
+    Ok(values
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| [pair[0], pair[1]])
+        .collect())
+}
+
+fn zone_counts_dictionary(mix: ZoneMix) -> VarDictionary {
+    let mut counts = VarDictionary::new();
+    counts.set("residential", mix.residential as i64);
+    counts.set("commercial", mix.commercial as i64);
+    counts.set("industrial", mix.industrial as i64);
+    counts.set("park", mix.park as i64);
+    counts.set("total", mix.total() as i64);
+    counts
+}
+
+fn zone_mix_dictionary(mix: ZoneMix) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("home_cells", mix.home_cells() as i64);
+    result.set("work_cells", mix.work_cells() as i64);
+    result.set("total", mix.total() as i64);
+    result.set("home_share", mix.home_share());
+    result.set("work_share", mix.work_share());
+    result
+}
+
+/// Count and checksum reported by save/load when no zone store is open.
+fn zone_summary(zones: Option<&ZoneStore>) -> (usize, u64) {
+    zones.map_or((0, 0), |store| (store.count(), store.checksum()))
 }
 
 /// One placement denial resolved from the live district-policy registry.
@@ -18888,6 +19134,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert_eq!(neutral, PolicyTaxWeights::ONE);
         assert!(neutral.is_neutral());
@@ -18902,6 +19149,7 @@ mod tests {
                 &homes,
                 &workplaces,
                 &runtime.staffing,
+                None,
             ),
             PolicyTaxWeights::ONE
         );
@@ -18918,6 +19166,7 @@ mod tests {
                 &BTreeMap::new(),
                 &[],
                 &BTreeMap::new(),
+                None,
             ),
             PolicyTaxWeights::ONE
         );
@@ -18941,6 +19190,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert_eq!(weights, PolicyTaxWeights::new(2.0, 2.0).expect("weights"));
         assert_eq!(weights.resident(), 2.0);
@@ -18962,6 +19212,57 @@ mod tests {
     }
 
     #[test]
+    fn painted_zones_override_the_completed_stock_mix() {
+        let store = test_policy(7, "Zoned", [0.0, 0.0], 16.0, 2.0);
+        let runtime = test_runtime(7, &[(1, 4, 3)], &[(10, 3)]);
+        let homes = home_centers(&[(1, [0.0, 0.0])]);
+        let workplaces = [Workplace {
+            id: 10,
+            slots: 4,
+            center: [0.0, 0.0],
+        }];
+        let mut zones = ZoneStore::new(7);
+        zones
+            .paint(&[[0, 0]], ZoneKind::Residential)
+            .expect("home cell");
+        // The work cell centre (42, 2) is outside the 16 m circle, so the
+        // business side is neutral even though the completed workplace sits at
+        // the circle centre.
+        zones
+            .paint(&[[10, 0]], ZoneKind::Commercial)
+            .expect("work cell");
+
+        let weights = policy_tax_weights(
+            Some(&store),
+            7,
+            Some(7),
+            Some(&runtime),
+            &homes,
+            &workplaces,
+            &runtime.staffing,
+            Some(&zones),
+        );
+        assert_eq!(weights.resident(), 2.0);
+        assert_eq!(weights.business(), 1.0);
+
+        // A foreign-seed zone store is ignored and the completed-stock means
+        // apply: both the home and the workplace are at the policy centre.
+        let foreign = ZoneStore::new(8);
+        let weights = policy_tax_weights(
+            Some(&store),
+            7,
+            Some(7),
+            Some(&runtime),
+            &homes,
+            &workplaces,
+            &runtime.staffing,
+            Some(&foreign),
+        );
+        assert_eq!(weights.resident(), 2.0);
+        assert_eq!(weights.business(), 2.0);
+    }
+
+    #[test]
     fn homes_and_workplaces_outside_every_policy_stay_neutral() {
         let store = test_policy(7, "Elsewhere", [1_000.0, 0.0], 16.0, 4.0);
         let runtime = test_runtime(7, &[(1, 4, 3)], &[(10, 3)]);
@@ -18979,6 +19280,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert_eq!(weights, PolicyTaxWeights::ONE);
     }
@@ -19014,6 +19316,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert_eq!(weights.resident(), 1.0);
         assert_eq!(weights.business(), 4.0);
@@ -19052,6 +19355,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert_eq!(weights.resident(), 2.0);
         // (2 staff * 2.0 + 1 staff * 1.0) / 3 staff.
@@ -19078,6 +19382,7 @@ mod tests {
                 &homes,
                 &workplaces,
                 &runtime.staffing,
+                None,
             ),
             PolicyTaxWeights::ONE
         );
@@ -19092,6 +19397,7 @@ mod tests {
                 &homes,
                 &workplaces,
                 &runtime.staffing,
+                None,
             ),
             PolicyTaxWeights::ONE
         );
@@ -19106,6 +19412,7 @@ mod tests {
                 &homes,
                 &workplaces,
                 &foreign_population.staffing,
+                None,
             ),
             PolicyTaxWeights::ONE
         );
@@ -19118,6 +19425,7 @@ mod tests {
                 &homes,
                 &workplaces,
                 &BTreeMap::new(),
+                None,
             ),
             PolicyTaxWeights::ONE
         );

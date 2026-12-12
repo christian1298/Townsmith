@@ -187,6 +187,7 @@ The M0 aggregate is headless (no display needed). The editor smokes build the de
 > | `./scripts/memory_probe.sh --scenario all --smoke` | `MEMORY_PROBE_SMOKE status=ok scenarios=3` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_thumbnail.sh` | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_onboarding.sh` | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_zoning.sh` | `ZONING status=ok checks=<n> paint=1 erase=1 overlay=1 legend=1 persist=1 mix=1 empty=1` |
 
 ## 4. Manual routes
 
