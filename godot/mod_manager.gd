@@ -147,6 +147,9 @@ var _selection_configured := false
 var _selection_warnings: Array = []
 ## The last world-save refusal result, if any. Smoke/diagnostic access only.
 var _world_refusal: Dictionary = {}
+## Pending "disable this required pack and its dependents" prompt.
+## `{"id": ..., "dependents": [...], "closure": [...]}` while waiting.
+var _pending_disable: Dictionary = {}
 ## Smoke child instances set this so the panel builds its UI without starting a
 ## nested `--smoke` run.
 var _suppress_smoke := false
@@ -516,9 +519,41 @@ func _discovered_ids() -> Array:
 
 ## Read `mods.cfg`. A missing file leaves every discovered pack enabled; unknown
 ## ids become warning lines in the error list rather than rows.
+##
+## The stored ids are expanded to their requirement closure before they become
+## the applied set. A dependent whose requirement is missing or
+## version-incompatible stays disabled and reports the stable code; the panel
+## never keeps such a pack enabled.
 func _load_selection() -> void:
 	var result := ModSelection.load_selection(_discovered_ids(), _config_path)
-	_enabled_ids = result["enabled"]
+	var requested: Array = result["enabled"]
+	var candidate: Array = requested.duplicate()
+	_enabled_ids = candidate
+	# Drop offending packs until the remaining selection resolves. A missing,
+	# version-incompatible, cyclic, or duplicate provider entry must never stay
+	# enabled just because it was persisted in mods.cfg.
+	while true:
+		var resolved := ModSelection.resolve_closure(_ordered_packs, candidate)
+		if bool(resolved["ok"]):
+			_enabled_ids = resolved["closure"]
+			break
+		var offender := str(resolved.get("pack", "")).strip_edges()
+		# The payload's own `status:error` row already explains a pack the
+		# bridge rejected; do not double-count it as a selection error.
+		var already_reported := _pack_is_marked_error(offender)
+		if not already_reported:
+			var code := str(resolved.get("code", "")).strip_edges()
+			var prefix := "%s: " % code if not code.is_empty() else ""
+			_errors.append("Selection: %s%s." % [prefix, str(resolved["message"])])
+		if offender.is_empty() or not candidate.has(offender):
+			break
+		candidate.erase(offender)
+		_enabled_ids = candidate
+		if not already_reported:
+			_errors.append(
+				"Selection: `%s` stays disabled because its requirements are not satisfied."
+				% offender
+			)
 	_selection_configured = bool(result["configured"])
 	_selection_warnings = result["warnings"]
 	for warning in _selection_warnings:
@@ -538,6 +573,16 @@ func _refresh_applied() -> void:
 			continue
 		if _enabled_ids.has(id) and not _applied_ids.has(id):
 			_applied_ids.append(id)
+
+
+func _pack_is_marked_error(id: String) -> bool:
+	if id.is_empty():
+		return false
+	for pack_value in _ordered_packs:
+		var pack: Dictionary = pack_value
+		if str(pack.get("id", "")).strip_edges() == id:
+			return str(pack.get("status", "ok")).strip_edges() == "error"
+	return false
 
 
 func _count_applied_expected() -> int:
@@ -564,22 +609,161 @@ func enabled_ids() -> Array:
 	return _enabled_ids.duplicate()
 
 
-## Toggle one discovered pack. Unknown or missing ids are ignored. Returns true
-## when the id is a real, applied pack.
+## Toggle one discovered pack. Unknown or missing ids are ignored.
+##
+## Enabling resolves the requirement closure and auto-enables required packs.
+## Disabling a pack that another enabled pack requires does not change state: it
+## records a pending prompt naming the dependents and the resulting closure and
+## returns false (cancel). Call [`confirm_disable`] to apply the cascade or
+## [`cancel_disable`] to clear the prompt. Returns true when the selection
+## actually changed.
 func set_pack_enabled(id: String, enabled: bool) -> bool:
 	var target := str(id).strip_edges()
 	if target.is_empty() or not _order.has(target):
 		return false
+	if not _load_error.is_empty():
+		return false
+
 	if enabled:
-		if not _enabled_ids.has(target):
-			_enabled_ids.append(target)
+		if _enabled_ids.has(target):
+			return true
+		var candidate := _enabled_ids.duplicate()
+		candidate.append(target)
+		var resolved := ModSelection.resolve_closure(_ordered_packs, candidate)
+		if not bool(resolved["ok"]):
+			_set_message(
+				"Cannot enable `%s`: %s" % [target, str(resolved["message"])], true
+			)
+			return false
+		_enabled_ids = resolved["closure"]
+		_pending_disable = {}
+		_normalize_enabled()
+		_refresh_applied()
+		_selection_configured = true
+		_update_row_states()
+		_refresh_state_label()
+		_update_focus_label()
+		_refresh_accessibility()
+		var added: Array = resolved["added"]
+		if added.is_empty():
+			_set_message("Enabled `%s`." % target, false)
+		else:
+			_set_message(
+				"Enabled `%s`; required packs also enabled: %s."
+				% [target, _format_ids(added)],
+				false
+			)
+		return true
+
+	if not _enabled_ids.has(target):
+		return true
+	var plan := request_disable(target)
+	if bool(plan["needs_confirmation"]):
+		_pending_disable = {
+			"id": target,
+			"dependents": plan["dependents"],
+			"closure": plan["closure"],
+		}
+		_set_message(str(plan["message"]), true)
+		return false
+	return _apply_disable_plan(target, [])
+
+
+## Plan disabling `id`: return the direct/transitive enabled dependents and the
+## closure that would remain. No state changes; the caller asks the user.
+func request_disable(id: String) -> Dictionary:
+	var target := str(id).strip_edges()
+	var current: Array = _enabled_ids.duplicate()
+	if target.is_empty() or not _order.has(target):
+		return {
+			"ok": false,
+			"needs_confirmation": false,
+			"target": target,
+			"dependents": [],
+			"closure": current,
+			"message": "Unknown pack `%s`." % target,
+		}
+	var dependents := ModSelection.required_by(_ordered_packs, _enabled_ids, target)
+	var candidate: Array = []
+	for value in _enabled_ids:
+		var entry := str(value)
+		if entry == target or dependents.has(entry):
+			continue
+		candidate.append(entry)
+	var resolved := ModSelection.resolve_closure(_ordered_packs, candidate)
+	var closure: Array = resolved["closure"] if bool(resolved["ok"]) else candidate
+	var result := {
+		"ok": true,
+		"needs_confirmation": not dependents.is_empty(),
+		"target": target,
+		"dependents": dependents,
+		"closure": closure,
+		"message": "",
+	}
+	if dependents.is_empty():
+		result["message"] = (
+			"Disable `%s`; resulting closure: %s."
+			% [target, _format_ids(closure)]
+		)
 	else:
-		_enabled_ids.erase(target)
+		result["message"] = (
+			"`%s` is required by %s. Confirm to disable the dependents too; "
+			+ "resulting closure: %s. Cancel keeps the current selection."
+		) % [target, _format_ids(dependents), _format_ids(closure)]
+	return result
+
+
+## Apply the pending "disable dependent and required pack" prompt.
+func confirm_disable() -> bool:
+	if _pending_disable.is_empty():
+		return false
+	var target := str(_pending_disable.get("id", "")).strip_edges()
+	var dependents: Array = _pending_disable.get("dependents", [])
+	_pending_disable = {}
+	if not _apply_disable_plan(target, dependents):
+		return false
+	_set_message(
+		"Disabled `%s` and dependents; selection closure: %s."
+		% [target, _format_ids(_enabled_ids)],
+		false
+	)
+	return true
+
+
+## Cancel the pending disable prompt without changing the selection.
+func cancel_disable() -> bool:
+	if _pending_disable.is_empty():
+		return false
+	_pending_disable = {}
+	_set_message("Disable cancelled; selection unchanged.", false)
+	return true
+
+
+## Current pending disable prompt, if any. Remove this diagnostic hook with the
+## prompt when the panel grows a real confirmation dialog.
+func pending_disable() -> Dictionary:
+	return _pending_disable.duplicate()
+
+
+## Remove `target` and `dependents`, resolve the remaining closure, and update
+## the panel. Used by both the direct (no dependents) and confirmed paths.
+func _apply_disable_plan(target: String, dependents: Array) -> bool:
+	var candidate: Array = []
+	for value in _enabled_ids:
+		var entry := str(value)
+		if entry == target or dependents.has(entry):
+			continue
+		candidate.append(entry)
+	var resolved := ModSelection.resolve_closure(_ordered_packs, candidate)
+	if not bool(resolved["ok"]):
+		_set_message(
+			"Cannot disable `%s`: %s" % [target, str(resolved["message"])], true
+		)
+		return false
+	_enabled_ids = resolved["closure"]
 	_normalize_enabled()
 	_refresh_applied()
 	_selection_configured = true
-	if not _load_error.is_empty():
-		return false
 	_update_row_states()
 	_refresh_state_label()
 	_update_focus_label()
@@ -595,18 +779,18 @@ func _normalize_enabled() -> void:
 	_enabled_ids = normalized
 
 
-## Write the current selection to `_config_path`. Only discovered ids are
-## written, trimmed, deduplicated, and in discovered order.
+## Write the current selection to `_config_path`. The requirement closure is
+## written (not just the toggles), in discovered order. A missing or
+## version-incompatible requirement writes nothing.
 func save_selection() -> bool:
 	var result := ModSelection.save_selection(
-		_enabled_ids, _discovered_ids(), _config_path
+		_enabled_ids, _discovered_ids(), _config_path, _ordered_packs
 	)
 	if not bool(result["ok"]):
-		_set_message(
-			"Cannot write selection (%s, error %d)."
-			% [_config_path, int(result["error"])],
-			true
-		)
+		var detail := str(result.get("message", "")).strip_edges()
+		if detail.is_empty():
+			detail = "error %d" % int(result["error"])
+		_set_message("Cannot write selection (%s): %s." % [_config_path, detail], true)
 		return false
 	_selection_configured = true
 	_set_message(
@@ -619,7 +803,14 @@ func save_selection() -> bool:
 
 ## Re-enable every discovered pack and write that state.
 func reset_selection() -> bool:
-	_enabled_ids = _discovered_ids()
+	var resolved := ModSelection.resolve_closure(_ordered_packs, _discovered_ids())
+	if not bool(resolved["ok"]):
+		_set_message(
+			"Cannot reset to all packs: %s" % str(resolved["message"]), true
+		)
+		return false
+	_enabled_ids = resolved["closure"]
+	_pending_disable = {}
 	_refresh_applied()
 	_update_row_states()
 	_refresh_state_label()
@@ -746,14 +937,9 @@ func _on_row_toggled(pressed: bool, index: int) -> void:
 	var id := str(pack.get("id", "")).strip_edges()
 	if id.is_empty() or bool(pack.get("_missing", false)):
 		return
-	if pressed:
-		if not _enabled_ids.has(id):
-			_enabled_ids.append(id)
-	else:
-		_enabled_ids.erase(id)
-	_normalize_enabled()
-	_refresh_applied()
-	_selection_configured = true
+	set_pack_enabled(id, pressed)
+	# A refused toggle (missing dependency or a required pack with dependents)
+	# must visually snap back to the current selection.
 	_update_row_states()
 	_render_selection()
 	_refresh_state_label()
@@ -923,6 +1109,15 @@ func _packed_order() -> PackedStringArray:
 
 func _plural(count: int, singular: String, plural: String) -> String:
 	return singular if count == 1 else plural
+
+
+func _format_ids(ids: Array) -> String:
+	if ids.is_empty():
+		return "none"
+	var parts := PackedStringArray()
+	for value in ids:
+		parts.append(str(value))
+	return ", ".join(parts)
 
 
 func _on_reload_pressed() -> void:

@@ -37,7 +37,20 @@
 //! `requires: ["example:core"]` works without listing it in `provides`.
 //! Requirements resolve against pack IDs first and then against `provides`
 //! entries; a token may only be provided by one pack. Version pins use exact
-//! equality; ranges are out of scope for v1.
+//! equality; ranges are out of scope for v1. A requirement on the built-in
+//! `base` namespace (`base`, `base:content`, optionally pinned) is a no-op:
+//! the base registry is always present and is never a discovered pack.
+//!
+//! # Selection closure
+//!
+//! [`resolve_selection_closure`] turns a requested enabled list into the
+//! transitive set of packs a session must load. Required packs are pulled in
+//! automatically, the result is dependency-first, and a missing or
+//! version-incompatible requirement fails with the same [`LoadError`] code that
+//! names both the requiring pack and the missing/incorrect dependency.
+//! [`verify_world_pack_identity`] applies the D-034 single-pack rule to that
+//! closure: a world recorded with one pack is refused when the closure adds a
+//! newly required pack, because the save cannot represent a multi-pack set.
 //!
 //! # Ordering
 //!
@@ -289,6 +302,37 @@ impl ContentPack {
     }
 }
 
+/// One resolved enabled selection: the requested packs plus their transitive
+/// requirements.
+///
+/// Build it with [`resolve_selection_closure`]. `order` is the subset of the
+/// full load order that the selection needs, so dependencies always precede
+/// dependents and ties keep the loader's ascending-ID rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionClosure {
+    /// Requested pack IDs that exist, in pack (discovered) order.
+    pub enabled: Vec<String>,
+    /// Every requested pack and transitive requirement, dependency-first.
+    pub order: Vec<String>,
+    /// Packs pulled in automatically because a requested pack requires them,
+    /// in `order` order.
+    pub added: Vec<String>,
+}
+
+impl SelectionClosure {
+    /// Whether `id` is part of the resolved closure.
+    #[must_use]
+    pub fn contains(&self, id: &str) -> bool {
+        self.order.iter().any(|entry| entry == id)
+    }
+
+    /// Whether enabling the selection pulled in at least one required pack.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        !self.added.is_empty()
+    }
+}
+
 /// Discover every pack directory directly under `dir`.
 ///
 /// Entries are read in sorted path order. Files and other non-directories are
@@ -427,6 +471,12 @@ pub fn resolve_load_order(packs: &[ContentPack]) -> Result<Vec<String>, LoadErro
                     path: pack.path.clone(),
                     reason: format!("invalid requirement {requirement:?}: {reason}"),
                 })?;
+            // `base` is always present and is not a discovered pack. A pinned
+            // base requirement is still a no-op: the game version is not a
+            // pack version.
+            if is_base_requirement(dependency) {
+                continue;
+            }
             let Some(provider) = providers.get(dependency) else {
                 return Err(LoadError::DependencyMissing {
                     pack: pack.id.clone(),
@@ -524,6 +574,165 @@ pub fn resolve_load_order(packs: &[ContentPack]) -> Result<Vec<String>, LoadErro
         }
     }
     Err(LoadError::DependencyCycle { cycle })
+}
+
+/// Resolve the transitive closure of a requested enabled selection.
+///
+/// The whole pack set is validated first with [`resolve_load_order`], so
+/// duplicate IDs/providers, duplicate namespaces, missing or version-incompatible
+/// requirements anywhere in the set, and cycles keep their existing
+/// [`LoadError`] codes. The closure then walks only what the requested packs
+/// reach: requirements pull their provider in, and base requirements are
+/// skipped as always-present. IDs in `enabled` that are not in `packs` are
+/// ignored; callers that need a warning should sanitize first.
+///
+/// `enabled` is returned in pack (discovered) order. `order` is dependency-first
+/// and deterministic, using the same ascending-ID tie-break as the loader.
+///
+/// # Errors
+///
+/// Returns every [`LoadError`] from [`resolve_load_order`]. A requirement with
+/// no provider stays [`LoadError::DependencyMissing`] and a mismatched pin stays
+/// [`LoadError::DependencyVersion`]; both name the requiring pack and the
+/// dependency.
+pub fn resolve_selection_closure(
+    packs: &[ContentPack],
+    enabled: &[String],
+) -> Result<SelectionClosure, LoadError> {
+    let order = resolve_load_order(packs)?;
+
+    let by_id: BTreeMap<&str, &ContentPack> =
+        packs.iter().map(|pack| (pack.id.as_str(), pack)).collect();
+    let mut providers: BTreeMap<&str, &str> = BTreeMap::new();
+    for pack in packs {
+        providers.insert(pack.id.as_str(), pack.id.as_str());
+        for provided in &pack.provides {
+            providers.insert(provided.as_str(), pack.id.as_str());
+        }
+    }
+
+    let requested: BTreeSet<&str> = enabled
+        .iter()
+        .map(String::as_str)
+        .filter(|id| by_id.contains_key(id))
+        .collect();
+    let enabled_order: Vec<String> = order
+        .iter()
+        .filter(|id| requested.contains(id.as_str()))
+        .cloned()
+        .collect();
+
+    let mut closure: BTreeSet<&str> = BTreeSet::new();
+    let mut pending: Vec<&str> = enabled_order.iter().map(String::as_str).collect();
+    while let Some(id) = pending.pop() {
+        if !closure.insert(id) {
+            continue;
+        }
+        let Some(pack) = by_id.get(id) else {
+            continue;
+        };
+        for requirement in &pack.requires {
+            // `resolve_load_order` already validated every requirement, so a
+            // parse failure here cannot happen for a set that reached this
+            // point. Treat it as impossible rather than panicking.
+            let Ok((dependency, _version)) = parse_requirement(requirement) else {
+                continue;
+            };
+            if is_base_requirement(dependency) {
+                continue;
+            }
+            if let Some(provider) = providers.get(dependency) {
+                pending.push(provider);
+            }
+        }
+    }
+
+    let closure_order: Vec<String> = order
+        .iter()
+        .filter(|id| closure.contains(id.as_str()))
+        .cloned()
+        .collect();
+    let added: Vec<String> = closure_order
+        .iter()
+        .filter(|id| !requested.contains(id.as_str()))
+        .cloned()
+        .collect();
+
+    Ok(SelectionClosure {
+        enabled: enabled_order,
+        order: closure_order,
+        added,
+    })
+}
+
+/// Stable refusal from comparing a D-034 world identity with a selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionIdentityError {
+    /// Existing identity code: `content_pack_missing` or
+    /// `content_pack_mismatch`.
+    pub code: &'static str,
+    /// Pack recorded in the world save.
+    pub pack: String,
+    /// Packs enabled by the selection but not recorded by the world.
+    pub extra: Vec<String>,
+    /// Human-readable detail naming the recorded pack and any extra pack.
+    pub message: String,
+}
+
+impl fmt::Display for SelectionIdentityError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl Error for SelectionIdentityError {}
+
+/// Check a D-034 world's single recorded pack against a resolved closure.
+///
+/// D-034 stores at most one pack identity. `recorded = None` is a base-only
+/// world and stays additive: any selection matches. When a pack is recorded, it
+/// must be in the closure and the closure must not add another pack. A newly
+/// required pack therefore refuses the load with the existing
+/// `content_pack_mismatch` code instead of silently growing the world's pack
+/// set; a disabled recorded pack stays `content_pack_missing`. The save format
+/// is not changed.
+///
+/// # Errors
+///
+/// Returns [`SelectionIdentityError`] for a missing recorded pack or an extra
+/// closure pack.
+pub fn verify_world_pack_identity(
+    recorded: Option<&str>,
+    closure: &[String],
+) -> Result<(), SelectionIdentityError> {
+    let Some(recorded) = recorded else {
+        return Ok(());
+    };
+    if !closure.iter().any(|id| id == recorded) {
+        return Err(SelectionIdentityError {
+            code: "content_pack_missing",
+            pack: recorded.to_owned(),
+            extra: Vec::new(),
+            message: format!("this world requires pack {recorded}, which is not enabled"),
+        });
+    }
+    let extra: Vec<String> = closure
+        .iter()
+        .filter(|id| id.as_str() != recorded)
+        .cloned()
+        .collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    Err(SelectionIdentityError {
+        code: "content_pack_mismatch",
+        pack: recorded.to_owned(),
+        extra: extra.clone(),
+        message: format!(
+            "this world records only pack {recorded} but the resolved selection also enables {}",
+            extra.join(", ")
+        ),
+    })
 }
 
 /// Stable failures from discovery and load-order resolution.
@@ -760,6 +969,11 @@ struct PackManifest {
 /// Namespace of a pack ID, split at the first `:`.
 fn namespace_of(id: &str) -> &str {
     id.split_once(':').map_or(id, |(namespace, _)| namespace)
+}
+
+/// Whether a requirement targets the always-present base namespace.
+fn is_base_requirement(id: &str) -> bool {
+    namespace_of(id) == BASE_NAMESPACE
 }
 
 /// Split `id` or `id@version` for a requirement entry.
@@ -1268,6 +1482,155 @@ mod tests {
         let dir = TestDir::new("empty");
         assert!(discover_packs(dir.path()).expect("empty").is_empty());
         assert!(resolve_load_order(&[]).expect("empty order").is_empty());
+    }
+
+    #[test]
+    fn closure_pulls_transitive_requirements_in_order() {
+        let packs = [
+            pack("charlie:app", "1.0.0", &[], &["bravo:lib@1.2.0"]),
+            pack("bravo:lib", "1.2.0", &[], &["alpha:core@1.0.0"]),
+            pack("alpha:core", "1.0.0", &[], &[]),
+            pack("delta:other", "1.0.0", &[], &[]),
+        ];
+        let closure = resolve_selection_closure(&packs, &["charlie:app".to_owned()])
+            .expect("closure resolves");
+        assert_eq!(
+            ids(&closure.order),
+            ["alpha:core", "bravo:lib", "charlie:app"]
+        );
+        assert_eq!(ids(&closure.added), ["alpha:core", "bravo:lib"]);
+        assert_eq!(ids(&closure.enabled), ["charlie:app"]);
+        assert!(closure.changed());
+        assert!(!closure.contains("delta:other"));
+    }
+
+    #[test]
+    fn closure_is_deterministic_and_input_order_independent() {
+        let packs = [
+            pack("charlie:app", "1.0.0", &[], &["bravo:lib"]),
+            pack("bravo:lib", "1.0.0", &[], &["alpha:core"]),
+            pack("alpha:core", "1.0.0", &[], &[]),
+        ];
+        let enabled = ["charlie:app".to_owned(), "alpha:core".to_owned()];
+        let forward = resolve_selection_closure(&packs, &enabled).expect("forward");
+        let mut reversed = packs.clone();
+        reversed.reverse();
+        let backward = resolve_selection_closure(&reversed, &enabled).expect("backward");
+        assert_eq!(forward, backward);
+        assert_eq!(
+            ids(&forward.order),
+            ["alpha:core", "bravo:lib", "charlie:app"]
+        );
+
+        let repeated = resolve_selection_closure(&packs, &enabled).expect("repeat");
+        assert_eq!(forward, repeated);
+    }
+
+    #[test]
+    fn closure_missing_requirement_names_pack_and_dependency() {
+        let error = resolve_selection_closure(
+            &[pack("charlie:app", "1.0.0", &[], &["bravo:missing"])],
+            &["charlie:app".to_owned()],
+        )
+        .expect_err("missing requirement");
+        assert_eq!(error.code(), "content.dependency_missing");
+        assert!(matches!(
+            &error,
+            LoadError::DependencyMissing { pack, dependency }
+                if pack == "charlie:app" && dependency == "bravo:missing"
+        ));
+    }
+
+    #[test]
+    fn closure_version_mismatch_names_both_packs() {
+        let error = resolve_selection_closure(
+            &[
+                pack("alpha:core", "1.0.0", &[], &[]),
+                pack("charlie:app", "1.0.0", &[], &["alpha:core@2.0.0"]),
+            ],
+            &["charlie:app".to_owned()],
+        )
+        .expect_err("version mismatch");
+        assert_eq!(error.code(), "content.dependency_version");
+        assert!(matches!(
+            &error,
+            LoadError::DependencyVersion {
+                pack,
+                dependency,
+                required,
+                found,
+            } if pack == "charlie:app"
+                && dependency == "alpha:core"
+                && required == "2.0.0"
+                && found == "1.0.0"
+        ));
+    }
+
+    #[test]
+    fn closure_cycles_and_self_requirements_are_rejected() {
+        let cycle = resolve_selection_closure(
+            &[
+                pack("alpha:a", "1.0.0", &[], &["bravo:b"]),
+                pack("bravo:b", "1.0.0", &[], &["alpha:a"]),
+            ],
+            &["alpha:a".to_owned()],
+        )
+        .expect_err("cycle");
+        assert_eq!(cycle.code(), "content.dependency_cycle");
+
+        let self_cycle = resolve_selection_closure(
+            &[pack("alpha:a", "1.0.0", &[], &["alpha:a"])],
+            &["alpha:a".to_owned()],
+        )
+        .expect_err("self cycle");
+        assert_eq!(self_cycle.code(), "content.dependency_cycle");
+        assert!(matches!(
+            self_cycle,
+            LoadError::DependencyCycle { cycle } if cycle == ["alpha:a", "alpha:a"]
+        ));
+    }
+
+    #[test]
+    fn base_requirements_are_a_noop() {
+        let packs = [
+            pack("alpha:a", "1.0.0", &[], &["base"]),
+            pack("bravo:b", "1.0.0", &[], &["base:content@9.9.9"]),
+        ];
+        let order = resolve_load_order(&packs).expect("base requirements are ignored");
+        assert_eq!(ids(&order), ["alpha:a", "bravo:b"]);
+
+        let closure =
+            resolve_selection_closure(&packs, &["bravo:b".to_owned()]).expect("base closure");
+        assert_eq!(ids(&closure.order), ["bravo:b"]);
+        assert!(closure.added.is_empty());
+    }
+
+    #[test]
+    fn world_identity_refuses_a_newly_required_pack() {
+        let packs = [
+            pack("charlie:app", "1.0.0", &[], &["bravo:lib"]),
+            pack("bravo:lib", "1.0.0", &[], &["alpha:core"]),
+            pack("alpha:core", "1.0.0", &[], &[]),
+        ];
+        let closure =
+            resolve_selection_closure(&packs, &["charlie:app".to_owned()]).expect("closure");
+        let error = verify_world_pack_identity(Some("charlie:app"), &closure.order)
+            .expect_err("new required packs change the world pack set");
+        assert_eq!(error.code, "content_pack_mismatch");
+        assert_eq!(error.pack, "charlie:app");
+        assert_eq!(ids(&error.extra), ["alpha:core", "bravo:lib"]);
+        assert!(error.message.contains("charlie:app"));
+        assert!(error.message.contains("bravo:lib"));
+
+        // A base-only world stays additive, and an unchanged single-pack
+        // closure still matches.
+        verify_world_pack_identity(None, &closure.order).expect("base-only world");
+        verify_world_pack_identity(Some("alpha:core"), &["alpha:core".to_owned()])
+            .expect("single pack unchanged");
+
+        let missing = verify_world_pack_identity(Some("charlie:app"), &["alpha:core".to_owned()])
+            .expect_err("recorded pack disabled");
+        assert_eq!(missing.code, "content_pack_missing");
     }
 
     #[test]
