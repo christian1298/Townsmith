@@ -49,6 +49,7 @@ const GAMEPAD_ACTIONS := [
 	"rotate",
 	"library",
 	"save",
+	"bulldoze",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -64,6 +65,14 @@ const ROAD_PREVIEW_GREY := Color(0.55, 0.57, 0.58, 0.45)
 const ROAD_PREVIEW_EMISSION := 0.4
 const ROAD_PREVIEW_PULSE := 0.15
 const ROAD_PREVIEW_PULSE_HZ := 4.0
+## Bulldoze outline. The fill is deliberately translucent so the red box reads
+## as a target, not a replacement mesh. The pulse is skipped entirely under
+## Reduced motion (docs/102); it never changes the target or the refund.
+const BULLDOZE_OUTLINE_COLOR := Color(0.95, 0.18, 0.16, 0.30)
+const BULLDOZE_OUTLINE_EMISSION := 0.55
+const BULLDOZE_OUTLINE_PULSE := 0.22
+const BULLDOZE_OUTLINE_PULSE_HZ := 1.2
+const BULLDOZE_OUTLINE_LIFT_M := 0.3
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
@@ -394,6 +403,20 @@ var service_time := 0.0
 var lot_zone := "residential"
 var selection_box: MeshInstance3D
 var selected_id := -1
+## Bulldoze mode (X, HUD button, pad Back). While active the ghost is hidden,
+## the target gets a red outline, and the HUD/button name the target and the
+## authoritative refund. `bulldoze_armed_key` holds the key of a target whose
+## confirmation is pending; no bridge call happens while it is set. Deleting is
+## deliberate: there is no bulldoze undo.
+var bulldoze_mode := false
+var bulldoze_target: Dictionary = {}
+var bulldoze_armed_key := ""
+var bulldoze_last_cell := Vector2i(-999999, -999999)
+var bulldoze_outline: MeshInstance3D
+var bulldoze_outline_material: StandardMaterial3D
+var bulldoze_button: Button
+var bulldoze_label: Label
+var bulldoze_pulse_time := 0.0
 # District focus follows the selected building when true (F6); the default is
 # the Mayor camera target. Clearing the selection resets this to camera focus.
 var district_focus_selection := false
@@ -506,6 +529,7 @@ const CONTROLS_HELP_KEYS := [
 	"G",
 	"H",
 	"R",
+	"X",
 	"I / U / K",
 	"1 / 2 / 3",
 	"F1",
@@ -696,6 +720,7 @@ func _ready() -> void:
 		reset_notification_history()
 	_setup_ghost()
 	_setup_selection()
+	_setup_bulldoze()
 	_setup_roads()
 	_setup_traffic()
 	_setup_lots()
@@ -785,6 +810,8 @@ func _ready() -> void:
 		return
 	if user_args.has("--road-drag-smoke"):
 		_run_road_drag_smoke()
+	if user_args.has("--bulldoze-smoke"):
+		_run_bulldoze_smoke()
 		return
 	if user_args.has("--scene-smoke"):
 		_run_scene_smoke()
@@ -904,6 +931,7 @@ func _process(delta: float) -> void:
 			node.position.y = base_y + sin(service_time * 1.4) * 0.06
 	_update_traffic(delta)
 	_update_road_preview_pulse(delta)
+	_update_bulldoze_pulse(delta)
 	if mode == "mayor" and mayor_camera != null:
 		_update_follow(delta)
 		var ground: float = core.world_height_at(
@@ -924,6 +952,7 @@ func _process(delta: float) -> void:
 	target_x = float(cell.x)
 	target_z = float(cell.y)
 	_refresh_preview(false)
+	_refresh_bulldoze_target(false)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
@@ -996,6 +1025,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_dashboard()
 			elif mode == "architect":
 				_return_to_mayor()
+			elif bulldoze_mode:
+				_cancel_bulldoze()
 			elif lot_mode:
 				if lot_start.x != -999999:
 					lot_start = Vector2i(-999999, -999999)
@@ -1054,6 +1085,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				# keyboard binding is introduced.
 				if road_mode:
 					_road_pad_accept()
+				if bulldoze_mode:
+					_bulldoze_confirm_or_remove()
 					return
 				_enter_architect()
 				return
@@ -1066,11 +1099,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_B:
 					_cycle_starter()
 				KEY_X:
-					if event.shift_pressed:
+					if event.ctrl_pressed:
+						_edit_target(1)
+					elif event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_release_selected_settlement()
 					else:
-						_edit_target(1)
+						_toggle_bulldoze_mode()
 				KEY_Z:
 					_edit_target(-1)
 				KEY_C:
@@ -1210,7 +1245,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if first_click_guard:
 				first_click_guard = false
 				return
-			if lot_mode:
+			if bulldoze_mode:
+				_bulldoze_confirm_or_remove()
+			elif lot_mode:
 				_lot_click(event.position)
 			elif road_mode:
 				_road_pointer_down(event.position)
@@ -1231,6 +1268,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_scene_smoke")
 	elif args.has("--road-drag-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_road_drag_smoke")
+	elif args.has("--bulldoze-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_bulldoze_smoke")
 	elif args.has("--resume-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_resume_smoke")
 	elif args.has("--controls-help-smoke"):
@@ -1259,7 +1298,8 @@ func _resolve_paths() -> void:
 			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
 			or args.has("--road-drag-smoke") \
-			or args.has("--slot-smoke") or args.has("--save-as-smoke"):
+			or args.has("--slot-smoke") or args.has("--save-as-smoke") \
+			or args.has("--bulldoze-smoke"):
 		# Keep the smokes deterministic across local reruns. Save As also owns
 		# the name/info sidecars and previews, so clear every slot artefact.
 		var stale_names := [
@@ -1539,6 +1579,44 @@ func _setup_ui() -> void:
 	modal_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
 	modal_label.visible = false
 	box.add_child(modal_label)
+
+	# Bulldoze readout (docs/02 §demolition). Kept in the existing HUD panel so
+	# the name/refund is always near the status line, and mirrored onto the
+	# button's accessibility name for screen readers.
+	bulldoze_label = Label.new()
+	bulldoze_label.name = "BulldozeReadout"
+	bulldoze_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bulldoze_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.5))
+	bulldoze_label.visible = false
+	box.add_child(bulldoze_label)
+
+	# Focusable HUD button, adjacent to the pad build strip. It shares the same
+	# additive input path: clicking it toggles the mode and never places.
+	bulldoze_button = Button.new()
+	bulldoze_button.name = "BulldozeButton"
+	bulldoze_button.text = i18n.t("base.ui.world.bulldoze")
+	bulldoze_button.focus_mode = Control.FOCUS_ALL
+	bulldoze_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	bulldoze_button.anchor_left = 0.5
+	bulldoze_button.anchor_right = 0.5
+	bulldoze_button.anchor_top = 1.0
+	bulldoze_button.anchor_bottom = 1.0
+	bulldoze_button.offset_left = 428.0
+	bulldoze_button.offset_right = 572.0
+	bulldoze_button.offset_top = -54.0
+	bulldoze_button.offset_bottom = -14.0
+	bulldoze_button.add_theme_font_size_override("font_size", 14)
+	bulldoze_button.add_theme_color_override("font_color", Color(0.95, 0.72, 0.66))
+	var bulldoze_ring := StyleBoxFlat.new()
+	bulldoze_ring.bg_color = Color(0.12, 0.06, 0.07, 0.86)
+	bulldoze_ring.border_color = Color(0.98, 0.35, 0.28, 0.85)
+	bulldoze_ring.set_border_width_all(2)
+	bulldoze_ring.set_corner_radius_all(8)
+	bulldoze_button.add_theme_stylebox_override("focus", bulldoze_ring)
+	bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
+	bulldoze_button.accessibility_description = i18n.t("base.ui.world.bulldoze_desc")
+	bulldoze_button.pressed.connect(_toggle_bulldoze_mode)
+	layer.add_child(bulldoze_button)
 
 	campaign_panel = CampaignPanel.new()
 	campaign_panel.name = "CampaignPanel"
@@ -1933,6 +2011,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "rotate"
 			JOY_BUTTON_Y:
 				return "library"
+			JOY_BUTTON_BACK:
+				return "bulldoze"
 			JOY_BUTTON_START:
 				return "save"
 			JOY_BUTTON_DPAD_UP:
@@ -1996,12 +2076,17 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = _road_pad_accept() if road_mode else _place_at_target()
 			"ui_cancel":
 				handled = _road_pad_cancel() if road_mode else _open_pause_menu()
+				handled = _bulldoze_confirm_or_remove() if bulldoze_mode else _place_at_target()
+			"ui_cancel":
+				handled = _cancel_bulldoze() if bulldoze_mode else _open_pause_menu()
 			"rotate":
 				handled = _rotate_placement()
 			"library":
 				handled = _open_library_picker()
 			"save":
 				handled = _open_pause_menu()
+			"bulldoze":
+				handled = _toggle_bulldoze_mode()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -2046,6 +2131,8 @@ func _move_ghost(dx: float, dz: float) -> bool:
 			mayor_camera.target.y = ground
 		mayor_camera.refresh()
 	_refresh_preview(true)
+	if bulldoze_mode:
+		_refresh_bulldoze_target(true)
 	return true
 
 
@@ -2226,6 +2313,25 @@ func _setup_selection() -> void:
 	material.albedo_color = Color(1.0, 0.82, 0.2, 0.22)
 	selection_box.material_override = material
 	add_child(selection_box)
+
+## Red target outline for bulldoze mode. Separate from the yellow selection
+## box so a right-click selection and a demolition target can never be
+## confused. It is a plain unshaded box; Reduced motion freezes the pulse.
+func _setup_bulldoze() -> void:
+	bulldoze_outline = MeshInstance3D.new()
+	bulldoze_outline.name = "BulldozeTarget"
+	bulldoze_outline.visible = false
+	bulldoze_outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bulldoze_outline_material = StandardMaterial3D.new()
+	bulldoze_outline_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bulldoze_outline_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bulldoze_outline_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	bulldoze_outline_material.albedo_color = BULLDOZE_OUTLINE_COLOR
+	bulldoze_outline_material.emission_enabled = true
+	bulldoze_outline_material.emission = Color(0.95, 0.12, 0.10)
+	bulldoze_outline_material.emission_energy_multiplier = BULLDOZE_OUTLINE_EMISSION
+	bulldoze_outline.material_override = bulldoze_outline_material
+	add_child(bulldoze_outline)
 
 func _setup_roads() -> void:
 	road_root = Node3D.new()
@@ -4721,6 +4827,9 @@ func _refresh_preview(force: bool) -> void:
 		ghost_foundation.mesh = box
 		ghost_foundation.position = Vector3(0.0, -foundation * 0.5, 0.0)
 	_update_ghost_color()
+	if bulldoze_mode:
+		ghost.visible = false
+		ghost_foundation.visible = false
 	_update_hud()
 
 func _update_ghost_color() -> void:
@@ -7032,10 +7141,12 @@ func _select_placement(id: int) -> bool:
 	selection_box.position = Vector3(
 		center[0], center[1] + bounds[1] * 0.5, center[2]
 	)
-	selection_box.visible = true
+	selection_box.visible = true and not bulldoze_mode
 	_update_hud()
 	if citizen_visible:
 		_update_citizen_panel()
+	if bulldoze_mode:
+		_refresh_bulldoze_target(true)
 	return true
 
 func _clear_selection() -> void:
@@ -7047,6 +7158,360 @@ func _clear_selection() -> void:
 	_update_hud()
 	if citizen_visible:
 		_update_citizen_panel()
+	if bulldoze_mode:
+		_refresh_bulldoze_target(true)
+
+# --- Bulldoze mode (X / HUD button / pad Back) -----------------------------
+#
+# The bridge is the only authority: every target comes from
+# `world_bulldoze_preview` or `road_bulldoze_preview`, every removal from
+# `world_bulldoze` or `road_bulldoze`. The shell only displays the quote,
+# applies the confirmation rule, and rebuilds visuals. Deleting is deliberate:
+# no bulldoze undo is recorded.
+
+func _toggle_bulldoze_mode() -> bool:
+	if mode != "mayor":
+		return false
+	bulldoze_mode = not bulldoze_mode
+	bulldoze_armed_key = ""
+	if bulldoze_mode:
+		if road_mode:
+			_toggle_road_mode()
+		if lot_mode:
+			lot_mode = false
+			lot_start = Vector2i(-999999, -999999)
+		if dashboard_visible:
+			_toggle_dashboard()
+		ghost.visible = false
+		ghost_foundation.visible = false
+		if selection_box != null:
+			selection_box.visible = false
+		bulldoze_last_cell = Vector2i(-999999, -999999)
+		_set_modal(i18n.t("base.ui.bulldoze.enter"), false)
+		_refresh_bulldoze_target(true)
+	else:
+		_clear_bulldoze_target()
+		ghost.visible = blueprint_mesh != null
+		if selection_box != null:
+			selection_box.visible = selected_id >= 0
+		_set_modal("", false)
+		_refresh_preview(true)
+	_update_hud()
+	return true
+
+## Refresh the current demolition target without changing the world. Called on
+## a target-cell change, after a right-click selection, and on mode entry.
+func _refresh_bulldoze_target(force := false) -> void:
+	if not bulldoze_mode:
+		_clear_bulldoze_target()
+		return
+	if mode != "mayor":
+		return
+	var cell := Vector2i(floori(target_x), floori(target_z))
+	if not force and cell == bulldoze_last_cell:
+		return
+	bulldoze_last_cell = cell
+	var target: Dictionary = {}
+	# A right-click selection stays the target until another building is
+	# selected; keyboard and pad users get the picked cell instead.
+	if selected_id >= 0:
+		var selected := _selected_placement()
+		if not selected.is_empty():
+			target = core.world_bulldoze_preview(SEED, selected_id)
+	if target.is_empty() or not bool(target.get("ok", false)):
+		var building_id := _pick_building_at_cell(cell)
+		if building_id >= 0:
+			target = core.world_bulldoze_preview(SEED, building_id)
+		else:
+			var road_id := _pick_road_at_cell(cell)
+			if road_id >= 0:
+				target = core.road_bulldoze_preview(SEED, road_id)
+	if target.is_empty() or not bool(target.get("ok", false)):
+		bulldoze_target = {}
+	else:
+		bulldoze_target = target
+	var key := _bulldoze_target_key(bulldoze_target)
+	if key != bulldoze_armed_key:
+		bulldoze_armed_key = ""
+	_position_bulldoze_outline()
+	_refresh_bulldoze_readout()
+
+## Pick the placement whose footprint contains a world cell. Ties resolve to
+## the closest centre so a stack of records still targets deterministically.
+func _pick_building_at_cell(cell: Vector2i) -> int:
+	var state: Dictionary = core.world_placements()
+	var point := Vector2(float(cell.x), float(cell.y))
+	var best := INF
+	var best_id := -1
+	for placement in state.get("placements", []):
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		var footprint: PackedFloat32Array = placement.get("footprint", PackedFloat32Array())
+		if center.size() != 3 or footprint.size() != 2:
+			continue
+		if absf(point.x - center[0]) > footprint[0] * 0.5:
+			continue
+		if absf(point.y - center[2]) > footprint[1] * 0.5:
+			continue
+		var distance := Vector2(center[0], center[2]).distance_to(point)
+		if distance < best:
+			best = distance
+			best_id = int(placement.get("id", -1))
+	return best_id
+
+## Pick the road segment whose paved width contains a world cell. Buildings
+## win over roads when both match, because a road may pass under a building.
+func _pick_road_at_cell(cell: Vector2i) -> int:
+	var state: Dictionary = core.roads()
+	var point := Vector2(float(cell.x), float(cell.y))
+	var best := INF
+	var best_id := -1
+	for road in state.get("roads", []):
+		var start: PackedInt32Array = road.get("start", PackedInt32Array())
+		var end: PackedInt32Array = road.get("end", PackedInt32Array())
+		if start.size() != 2 or end.size() != 2:
+			continue
+		var width := float(road.get("width_m", 8))
+		var half := width * 0.5 + 0.5
+		var inside := false
+		if bool(road.get("runs_along_x", false)):
+			inside = absf(point.y - float(start[1])) <= half \
+				and point.x >= float(mini(start[0], end[0])) - 0.5 \
+				and point.x <= float(maxi(start[0], end[0])) + 0.5
+		else:
+			inside = absf(point.x - float(start[0])) <= half \
+				and point.y >= float(mini(start[1], end[1])) - 0.5 \
+				and point.y <= float(maxi(start[1], end[1])) + 0.5
+		if not inside:
+			continue
+		var center: PackedFloat32Array = road.get("center", PackedFloat32Array())
+		var distance := 0.0
+		if center.size() == 2:
+			distance = Vector2(center[0], center[1]).distance_to(point)
+		if distance < best:
+			best = distance
+			best_id = int(road.get("id", -1))
+	return best_id
+
+func _bulldoze_target_key(target: Dictionary) -> String:
+	if target.is_empty() or not bool(target.get("ok", false)):
+		return ""
+	return "%s:%d" % [str(target.get("kind", "")), int(target.get("id", -1))]
+
+func _bulldoze_display_name(target: Dictionary) -> String:
+	if target.is_empty():
+		return ""
+	if str(target.get("kind", "")) == "road":
+		return i18n.t("base.ui.bulldoze.road_name", {
+			"id": i18n.format_int(int(target.get("id", 0))),
+		})
+	return str(target.get("name", ""))
+
+func _position_bulldoze_outline() -> void:
+	if bulldoze_outline == null:
+		return
+	if bulldoze_target.is_empty() or not bool(bulldoze_target.get("ok", false)):
+		bulldoze_outline.visible = false
+		return
+	var box := BoxMesh.new()
+	if str(bulldoze_target.get("kind", "")) == "road":
+		var length := float(bulldoze_target.get("length_m", 0))
+		var width := float(bulldoze_target.get("width_m", 8))
+		var along_x := bool(bulldoze_target.get("runs_along_x", true))
+		box.size = Vector3(length + 0.8, 0.8, width + 0.8) if along_x \
+			else Vector3(width + 0.8, 0.8, length + 0.8)
+		var center: PackedFloat32Array = bulldoze_target.get("center", PackedFloat32Array())
+		var x := center[0] if center.size() == 2 else target_x
+		var z := center[1] if center.size() == 2 else target_z
+		var ground: float = core.world_height_at(SEED, x, z)
+		if ground < 0.0:
+			ground = 0.0
+		bulldoze_outline.position = Vector3(x, ground + BULLDOZE_OUTLINE_LIFT_M, z)
+	else:
+		var center: PackedFloat32Array = bulldoze_target.get("center", PackedFloat32Array())
+		var footprint: PackedFloat32Array = bulldoze_target.get("footprint", PackedFloat32Array())
+		var bounds: PackedFloat32Array = bulldoze_target.get("bounds", PackedFloat32Array())
+		if center.size() != 3 or footprint.size() != 2 or bounds.size() != 3:
+			bulldoze_outline.visible = false
+			return
+		box.size = Vector3(footprint[0] + 0.8, bounds[1] + 0.8, footprint[1] + 0.8)
+		bulldoze_outline.position = Vector3(
+			center[0], center[1] + bounds[1] * 0.5, center[2]
+		)
+	bulldoze_outline.mesh = box
+	bulldoze_outline.visible = true
+	bulldoze_outline_material.emission_energy_multiplier = _bulldoze_pulse_energy(0.0)
+
+## Reduced motion collapses the pulse to the resting emission. The test hook
+## takes an explicit time so the headless smoke can prove both branches.
+func _bulldoze_pulse_energy(time_s: float) -> float:
+	if UiMotion.duration(0.1) <= 0.0:
+		return BULLDOZE_OUTLINE_EMISSION
+	return BULLDOZE_OUTLINE_EMISSION \
+		+ sin(time_s * TAU * BULLDOZE_OUTLINE_PULSE_HZ) * BULLDOZE_OUTLINE_PULSE
+
+func _update_bulldoze_pulse(delta: float) -> void:
+	if not bulldoze_mode or bulldoze_target.is_empty():
+		return
+	if bulldoze_outline_material == null or bulldoze_outline == null:
+		return
+	if not bulldoze_outline.visible:
+		return
+	bulldoze_pulse_time += maxf(delta, 0.0)
+	bulldoze_outline_material.emission_energy_multiplier = \
+		_bulldoze_pulse_energy(bulldoze_pulse_time)
+
+func _refresh_bulldoze_readout() -> void:
+	if bulldoze_label == null or bulldoze_button == null:
+		return
+	if not bulldoze_mode:
+		bulldoze_label.visible = false
+		bulldoze_button.text = i18n.t("base.ui.world.bulldoze")
+		bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
+		return
+	bulldoze_button.text = i18n.t("base.ui.world.bulldoze_active")
+	var name: String = _bulldoze_display_name(bulldoze_target)
+	var refund: String = str(i18n.format_float(float(bulldoze_target.get("refund", 0.0)), 2))
+	var line := ""
+	var a11y := ""
+	if bulldoze_target.is_empty() or not bool(bulldoze_target.get("ok", false)):
+		line = i18n.t("base.ui.bulldoze.none")
+		a11y = line
+	else:
+		var armed := bulldoze_armed_key == _bulldoze_target_key(bulldoze_target)
+		line = i18n.t(
+			"base.ui.bulldoze.target_confirm" if armed else "base.ui.bulldoze.target",
+			{"name": name, "refund": refund}
+		)
+		var warning := _bulldoze_warning(bulldoze_target)
+		if warning != "":
+			line += " · " + warning
+		a11y = i18n.t("base.ui.bulldoze.a11y", {
+			"name": name,
+			"refund": refund,
+			"hint": i18n.t(
+				"base.ui.bulldoze.hint_confirm" if armed else "base.ui.bulldoze.hint_ready"
+			),
+		})
+		if warning != "":
+			a11y += " " + warning
+	bulldoze_label.text = line
+	bulldoze_label.visible = true
+	bulldoze_label.accessibility_name = a11y
+	bulldoze_label.accessibility_description = a11y
+	bulldoze_button.accessibility_name = a11y
+
+func _bulldoze_warning(target: Dictionary) -> String:
+	var residents := int(target.get("residents", 0))
+	if residents > 0:
+		return i18n.t("base.ui.bulldoze.warning_residents", {
+			"residents": i18n.format_int(residents),
+		})
+	var workers := int(target.get("workers", 0))
+	if workers > 0:
+		return i18n.t("base.ui.bulldoze.warning_jobs", {
+			"jobs": i18n.format_int(workers),
+		})
+	return ""
+
+func _bulldoze_confirm_text() -> String:
+	var name: String = _bulldoze_display_name(bulldoze_target)
+	var refund: String = str(i18n.format_float(float(bulldoze_target.get("refund", 0.0)), 2))
+	var residents := int(bulldoze_target.get("residents", 0))
+	var workers := int(bulldoze_target.get("workers", 0))
+	if residents > 0:
+		return i18n.t("base.ui.bulldoze.confirm_residents", {
+			"name": name,
+			"refund": refund,
+			"residents": i18n.format_int(residents),
+		})
+	if workers > 0:
+		return i18n.t("base.ui.bulldoze.confirm_jobs", {
+			"name": name,
+			"refund": refund,
+			"jobs": i18n.format_int(workers),
+		})
+	return i18n.t("base.ui.bulldoze.confirm", {"name": name, "refund": refund})
+
+## First press arms a confirmation when the quote asks for one; the second
+## press removes. Targets that refund money and are not completed remove on the
+## first press. Cancel never reaches the bridge.
+func _bulldoze_confirm_or_remove() -> bool:
+	if not bulldoze_mode:
+		return false
+	if bulldoze_target.is_empty() or not bool(bulldoze_target.get("ok", false)):
+		_set_modal(i18n.t("base.ui.bulldoze.none"), true)
+		return false
+	var key := _bulldoze_target_key(bulldoze_target)
+	var requires := bool(bulldoze_target.get("requires_confirm", true))
+	if requires and bulldoze_armed_key != key:
+		bulldoze_armed_key = key
+		_set_modal(_bulldoze_confirm_text(), false)
+		_refresh_bulldoze_readout()
+		return true
+	var kind := str(bulldoze_target.get("kind", "building"))
+	var id := int(bulldoze_target.get("id", -1))
+	var name := _bulldoze_display_name(bulldoze_target)
+	var result: Dictionary
+	if kind == "road":
+		result = core.road_bulldoze(SEED, id)
+	else:
+		result = core.world_bulldoze(SEED, id)
+	if not bool(result.get("ok", false)):
+		var error := str(result.get("error_code", result.get("error", "unknown")))
+		_set_modal(i18n.t("base.ui.bulldoze.failed", {"error": error}), true)
+		_refresh_bulldoze_readout()
+		return false
+	var refund := float(result.get("refund", 0.0))
+	bulldoze_armed_key = ""
+	if kind == "road":
+		_rebuild_roads()
+	else:
+		_remove_placement_visual(id)
+		if selected_id == id:
+			_clear_selection()
+		_refresh_construction_visuals()
+		_refresh_industry_visuals()
+		_refresh_utility_visuals()
+		_refresh_service_visuals()
+	_set_modal(i18n.t("base.ui.bulldoze.done", {
+		"name": name,
+		"refund": i18n.format_float(refund, 2),
+	}), false)
+	_clear_bulldoze_target()
+	_refresh_bulldoze_target(true)
+	_update_hud()
+	if citizen_visible:
+		_update_citizen_panel()
+	if materialization_visible:
+		_step_materialization()
+	return true
+
+func _cancel_bulldoze() -> bool:
+	if not bulldoze_mode:
+		return false
+	if bulldoze_armed_key != "":
+		bulldoze_armed_key = ""
+		_set_modal(i18n.t("base.ui.bulldoze.cancelled"), false)
+		_refresh_bulldoze_readout()
+		return true
+	_toggle_bulldoze_mode()
+	return true
+
+func _clear_bulldoze_target() -> void:
+	bulldoze_target = {}
+	bulldoze_armed_key = ""
+	bulldoze_last_cell = Vector2i(-999999, -999999)
+	if bulldoze_outline != null:
+		bulldoze_outline.visible = false
+	_refresh_bulldoze_readout()
+
+func _remove_placement_visual(id: int) -> void:
+	for index in range(2):
+		var nodes: Dictionary = placed_nodes if index == 0 else construction_nodes
+		var node = nodes.get(id)
+		if is_instance_valid(node):
+			node.free()
+		nodes.erase(id)
 
 func _pick_placement_at(screen: Vector2) -> int:
 	if camera == null:
@@ -7792,6 +8257,9 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	core.research_tick(SEED, seconds)
 	core.economy_tick(SEED, seconds)
 	_refresh_construction_visuals()
+	if bulldoze_mode and not bulldoze_target.is_empty() \
+			and not bool(bulldoze_target.get("complete", true)):
+		_refresh_bulldoze_target(true)
 	# The `_process` loop runs up to eight ticks per frame and marks the HUD
 	# dirty instead of rebuilding it per tick; every other caller (input, smoke,
 	# save/load) still wants the panel updated immediately.
@@ -9435,6 +9903,272 @@ func _run_road_drag_smoke() -> void:
 		push_error("Road drag smoke failed: " + status)
 		print("ROAD_DRAG status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
+func _run_bulldoze_smoke() -> void:
+	i18n.set_locale("en")
+	var checks := 0
+	var failure := ""
+	var early_ok := false
+	var late_ok := false
+	var escrow_ok := false
+	var road_ok := false
+	var occupied_ok := false
+	var cancel_ok := false
+	var ledger_ok := true
+	var reduced_ok := false
+	var material_cost := 0.0
+
+	if not _ensure_blueprint():
+		failure = "blueprint"
+
+	# 1) Complete inside 24 simulated hours: full material refund.
+	if failure == "":
+		checks += 1
+		var placed := _smoke_bulldoze_place()
+		if not bool(placed.get("ok", false)):
+			failure = "early_place:" + str(placed.get("error_code", ""))
+		else:
+			var id := int((placed.get("placement", {}) as Dictionary).get("id", -1))
+			checks += 1
+			if not _smoke_bulldoze_complete(id):
+				failure = "early_complete"
+			var before: Dictionary = core.economy_state()
+			var quote: Dictionary = core.world_bulldoze_preview(SEED, id)
+			material_cost = float(quote.get("material_cost", 0.0))
+			checks += 1
+			early_ok = failure == "" \
+				and bool(quote.get("ok", false)) \
+				and bool(quote.get("complete", false)) \
+				and bool(quote.get("requires_confirm", false)) \
+				and absf(float(quote.get("refund", -1.0)) - material_cost) <= 0.01
+			var result: Dictionary = core.world_bulldoze(SEED, id)
+			checks += 1
+			early_ok = early_ok \
+				and bool(result.get("ok", false)) \
+				and core.world_placement_count() == 0 \
+				and _smoke_bulldoze_delta(before, quote, result)
+			ledger_ok = ledger_ok and early_ok
+			if not early_ok:
+				failure = "early_refund"
+
+	# 2) Complete, then age past the window: 50% (never above the charge).
+	if failure == "":
+		checks += 1
+		var placed := _smoke_bulldoze_place()
+		if not bool(placed.get("ok", false)):
+			failure = "late_place:" + str(placed.get("error_code", ""))
+		else:
+			var id := int((placed.get("placement", {}) as Dictionary).get("id", -1))
+			checks += 1
+			if not _smoke_bulldoze_complete(id):
+				failure = "late_complete"
+			# The treasury clock is the refund clock. Two full days puts the
+			# completion timestamp outside the 24-hour window.
+			core.economy_tick(SEED, 86400.0)
+			core.economy_tick(SEED, 86400.0)
+			var before: Dictionary = core.economy_state()
+			var quote: Dictionary = core.world_bulldoze_preview(SEED, id)
+			var expected := minf(material_cost * 0.5, float(quote.get("charged", 0.0)))
+			checks += 1
+			late_ok = bool(quote.get("ok", false)) \
+				and bool(quote.get("complete", false)) \
+				and absf(float(quote.get("refund", -1.0)) - expected) <= 0.01 \
+				and float(quote.get("age_s", 0.0)) > 86400.0
+			var result: Dictionary = core.world_bulldoze(SEED, id)
+			checks += 1
+			late_ok = late_ok \
+				and bool(result.get("ok", false)) \
+				and _smoke_bulldoze_delta(before, quote, result)
+			ledger_ok = ledger_ok and late_ok
+			if not late_ok:
+				failure = "late_refund"
+
+	# 3) In progress: refund only the escrow already charged.
+	if failure == "":
+		checks += 1
+		var placed := _smoke_bulldoze_place()
+		if not bool(placed.get("ok", false)):
+			failure = "escrow_place:" + str(placed.get("error_code", ""))
+		else:
+			var id := int((placed.get("placement", {}) as Dictionary).get("id", -1))
+			var before: Dictionary = core.economy_state()
+			var quote: Dictionary = core.world_bulldoze_preview(SEED, id)
+			var charged := float(quote.get("charged", 0.0))
+			checks += 1
+			escrow_ok = bool(quote.get("ok", false)) \
+				and not bool(quote.get("complete", false)) \
+				and charged > 0.0 \
+				and absf(float(quote.get("refund", -1.0)) - charged) <= 0.01 \
+				and float(quote.get("refund", 0.0)) < material_cost \
+				and not bool(quote.get("requires_confirm", true))
+			var result: Dictionary = core.world_bulldoze(SEED, id)
+			checks += 1
+			escrow_ok = escrow_ok \
+				and bool(result.get("ok", false)) \
+				and _smoke_bulldoze_delta(before, quote, result)
+			ledger_ok = ledger_ok and escrow_ok
+			if not escrow_ok:
+				failure = "escrow_refund"
+
+	# 4) Road segment: charged through the road ledger, refunded in full when
+	# removed inside the 24-hour window, so no confirmation is required.
+	if failure == "":
+		checks += 1
+		if not _add_road(180, 125, 200, 125):
+			failure = "road_add"
+		else:
+			var road_id := -1
+			for road in core.roads().get("roads", []):
+				road_id = int(road.get("id", -1))
+			checks += 1
+			var before: Dictionary = core.economy_state()
+			var quote: Dictionary = core.road_bulldoze_preview(SEED, road_id)
+			var result: Dictionary = core.road_bulldoze(SEED, road_id)
+			_rebuild_roads()
+			checks += 1
+			var after: Dictionary = core.economy_state()
+			var road_refund := float(quote.get("refund", -1.0))
+			var road_charged := float(quote.get("charged", 0.0))
+			road_ok = road_id >= 0 \
+				and bool(quote.get("ok", false)) \
+				and str(quote.get("kind", "")) == "road" \
+				and road_charged > 0.0 \
+				and is_equal_approx(road_refund, road_charged) \
+				and not bool(quote.get("requires_confirm", true)) \
+				and bool(result.get("ok", false)) \
+				and core.road_count() == 0 \
+				and core.world_placement_count() == 0 \
+				and absf(float(after.get("balance", 0.0)) - float(before.get("balance", 0.0)) - road_refund) <= 0.01
+			ledger_ok = ledger_ok and road_ok
+			if not road_ok:
+				failure = "road"
+
+	# 5) Occupied: residents are displaced, confirmation is mandatory, and the
+	# population drops by exactly the reported household.
+	if failure == "":
+		checks += 1
+		var placed := _smoke_bulldoze_place()
+		if not bool(placed.get("ok", false)):
+			failure = "occupied_place:" + str(placed.get("error_code", ""))
+		else:
+			var id := int((placed.get("placement", {}) as Dictionary).get("id", -1))
+			checks += 1
+			if not _smoke_bulldoze_complete(id):
+				failure = "occupied_complete"
+			core.economy_tick(SEED, 1.0)
+			core.population_tick(SEED, 120.0)
+			var before: Dictionary = core.economy_state()
+			var quote: Dictionary = core.world_bulldoze_preview(SEED, id)
+			var residents := int(quote.get("residents", 0))
+			checks += 1
+			occupied_ok = residents > 0 \
+				and bool(quote.get("occupied", false)) \
+				and bool(quote.get("requires_confirm", false))
+			var result: Dictionary = core.world_bulldoze(SEED, id)
+			checks += 1
+			occupied_ok = occupied_ok \
+				and bool(result.get("ok", false)) \
+				and int(result.get("population_after", -1)) \
+					== int(result.get("population_before", 0)) - residents \
+				and _smoke_bulldoze_delta(before, quote, result)
+			ledger_ok = ledger_ok and occupied_ok
+			if not occupied_ok:
+				failure = "occupied"
+
+	# 6) Cancel at the real confirmation step leaves placements, treasury, and
+	# population untouched and never calls the bridge removal.
+	if failure == "":
+		checks += 1
+		var placed := _smoke_bulldoze_place()
+		if not bool(placed.get("ok", false)):
+			failure = "cancel_place:" + str(placed.get("error_code", ""))
+		else:
+			var id := int((placed.get("placement", {}) as Dictionary).get("id", -1))
+			checks += 1
+			if not _smoke_bulldoze_complete(id):
+				failure = "cancel_complete"
+			selected_id = id
+			_toggle_bulldoze_mode()
+			_refresh_bulldoze_target(true)
+			var checksum_before := str(core.world_placement_checksum())
+			var balance_before := float(core.economy_state().get("balance", 0.0))
+			var population_before := int(core.population_state().get("population", 0))
+			var armed := _bulldoze_confirm_or_remove()
+			var confirm_text: String = modal_label.text
+			var a11y_name: String = bulldoze_button.accessibility_name
+			var expected_refund := float(core.world_bulldoze_preview(SEED, id).get("refund", 0.0))
+			checks += 1
+			cancel_ok = armed and confirm_text.contains(i18n.format_float(expected_refund, 2))
+			cancel_ok = cancel_ok and _cancel_bulldoze()
+			checks += 1
+			cancel_ok = cancel_ok \
+				and str(core.world_placement_checksum()) == checksum_before \
+				and absf(float(core.economy_state().get("balance", 0.0)) - balance_before) <= 0.01 \
+				and int(core.population_state().get("population", 0)) == population_before \
+				and core.world_placement_count() == 1
+			cancel_ok = cancel_ok \
+				and a11y_name.contains("Acceptance House") \
+				and a11y_name.contains(i18n.format_float(expected_refund, 2))
+			if not cancel_ok:
+				failure = "cancel"
+			# Leave the mode and clean up without exercising the UI again.
+			if bulldoze_mode:
+				_cancel_bulldoze()
+			core.world_bulldoze(SEED, id)
+
+	# 7) Reduced motion never pulses the red outline.
+	checks += 1
+	MenuSettings.apply_reduced_motion(false)
+	var moving := not is_equal_approx(
+		_bulldoze_pulse_energy(0.0), _bulldoze_pulse_energy(0.21))
+	MenuSettings.apply_reduced_motion(true)
+	var still := is_equal_approx(
+		_bulldoze_pulse_energy(0.0), _bulldoze_pulse_energy(0.21))
+	MenuSettings.apply_reduced_motion(false)
+	reduced_ok = moving and still
+	if failure == "" and not reduced_ok:
+		failure = "reduced_motion"
+
+	# 8) Bulldoze never records an undo entry. The placement store has no undo
+	# surface at all, and the scene keeps no bulldoze history; Ctrl+Z stays with
+	# the editor/road-run paths and can never restore a demolished building.
+	checks += 1
+	ledger_ok = ledger_ok and not (core.world_placements() as Dictionary).has("undo")
+
+	if failure != "":
+		print("BULLDOZE status=error checks=%d reason=%s early=%d late=%d escrow=%d road=%d occupied=%d cancel=%d ledger=%d" % [
+			checks,
+			failure,
+			1 if early_ok else 0,
+			1 if late_ok else 0,
+			1 if escrow_ok else 0,
+			1 if road_ok else 0,
+			1 if occupied_ok else 0,
+			1 if cancel_ok else 0,
+			1 if ledger_ok and early_ok and late_ok and escrow_ok and road_ok and occupied_ok and cancel_ok else 0,
+		])
+		get_tree().quit(1)
+		return
+	print("BULLDOZE status=ok checks=%d early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1" % checks)
+	get_tree().quit(0)
+
+func _smoke_bulldoze_place() -> Dictionary:
+	return core.world_place_blueprint(SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+
+func _smoke_bulldoze_complete(id: int) -> bool:
+	core.construction_add_materials(100000)
+	for _step in range(4):
+		core.construction_tick(3600.0)
+		if bool(_construction_site_for(id).get("complete", false)):
+			return true
+	return false
+
+func _smoke_bulldoze_delta(before: Dictionary, quote: Dictionary, result: Dictionary) -> bool:
+	var refund := float(result.get("refund", -1.0))
+	var delta := float(result.get("balance_after", 0.0)) - float(before.get("balance", 0.0))
+	return is_equal_approx(refund, float(quote.get("refund", -2.0))) \
+		and absf(delta - refund) <= 0.01 \
+		and refund <= float(quote.get("charged", 0.0)) + 0.001 \
+		and refund >= 0.0
 
 func _run_scene_smoke() -> void:
 	var status := "ok"

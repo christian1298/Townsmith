@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - design
@@ -39,7 +39,7 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 - **Roads:** draw, upgrade, downgrade, intersections, sidewalks, bridges/tunnels later.
 - **Zoning:** residential, commercial, industrial, office; density; paint and erase.
 - **Place blueprint:** choose from the library, preview, rotate, snap, validate.
-- **Bulldoze:** refund a fraction of materials; confirm for large demolitions.
+- **Bulldoze:** target one building or road segment, review the name and refund, then remove it. A completed building refunds 100% of its material cost within the first 24 simulated hours after completion and 50% after that; an in-progress site refunds only the escrow already charged. Road segments follow the same window against the amount the segment actually charged. A zero refund or a completed building asks for confirmation, and no bulldoze undo exists.
 - **Terraform:** raise/lower/flatten/smooth, with slope limits. Expensive; affects water.
 - **Services:** place civic buildings and set their coverage/funding.
 - **Policies:** taxes, subsidies, bans, service budgets, district rules.
@@ -209,7 +209,7 @@ Two instances of the same blueprint can diverge through upgrades, damage, and oc
 - **Jobs:** each phase creates temporary job slots for the relevant trades — laborers, carpenters, masons, steelworkers, roofers, glaziers, electricians, plumbers, HVAC technicians, painters, surveyors, and inspectors. The exact mix depends on the blueprint, materials, age, and installed systems.
 - **Crews:** construction offices/public works provide crew capacity and vehicles. If no crew or trade is available, the site stalls with a visible reason; the player can build more capacity, train workers, or pay for expensive outside contractors.
 - **Materials:** deliveries are progressive. A site has a stockpile; missing materials stall the phase. This connects construction to the forestry, mining, manufacturing, and freight chains.
-- **Demolition:** refund a fraction (e.g., 50%) of materials; demolition also requires crews and time. Hazardous materials cost extra to remove (later).
+- **Demolition:** bulldozing a completed building refunds 100% of its material cost within the first 24 simulated hours after completion; after that it refunds 50%. The refund is never more than the treasury actually charged, and an in-progress construction site refunds only the escrow already paid. Roads follow the same per-segment rule once they carry a charge; this slice places roads free, so a road segment refunds 0 and always confirms. Occupied buildings warn that residents are displaced and the population drops, and they always require confirmation. Demolition also requires crews and time in the full design; hazardous materials cost extra to remove (later). See [[10 - Decisions]] D-028/D-029 for billing and the clock.
 - **Upgrades:** renovate a building to a new blueprint version, add a floor, replace a roof, install insulation. Temporary closure, crews, and cost. Editing a blueprint in the library is design work; applying it to a placed building is a renovation project, not an instant swap.
 - **Pause:** construction progress freezes while paused, but players can still place/design. See [[05 - Multiplayer]] and D-021.
 

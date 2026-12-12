@@ -84,14 +84,15 @@ pub use advisor::{
     advise, AdvisorInput, AdvisorMessage, AdvisorReport, Severity, MAX_ADVISOR_MESSAGES,
 };
 pub use construction::{
-    campaign_phase_days_for, campaign_total_days_for, first_construction_payment,
+    bulldoze_refund, campaign_phase_days_for, campaign_total_days_for, first_construction_payment,
     settle_first_installment, total_seconds_for, ConstructionError, ConstructionPhase,
     ConstructionSite, ConstructionStore, ConstructionTick, ConstructionTimeScale,
-    CAMPAIGN_COTTAGE_DAYS, CAMPAIGN_COTTAGE_VOXELS, CAMPAIGN_DEFAULT_SECONDS_PER_GAME_DAY,
-    CAMPAIGN_MATERIAL_LEAD_FRACTION, CAMPAIGN_MAX_BUILD_DAYS, CAMPAIGN_MAX_PHASE_DAYS,
-    CAMPAIGN_MAX_SECONDS_PER_GAME_DAY, CAMPAIGN_MIN_BUILD_DAYS, CAMPAIGN_MIN_SECONDS_PER_GAME_DAY,
-    CAMPAIGN_SIZE_EXPONENT, CONSTRUCTION_FORMAT_VERSION, MAX_SITES as MAX_CONSTRUCTION_SITES,
-    MAX_SITE_COST, MAX_TICK_SECONDS,
+    BULLDOZE_FULL_REFUND_SECONDS, CAMPAIGN_COTTAGE_DAYS, CAMPAIGN_COTTAGE_VOXELS,
+    CAMPAIGN_DEFAULT_SECONDS_PER_GAME_DAY, CAMPAIGN_MATERIAL_LEAD_FRACTION,
+    CAMPAIGN_MAX_BUILD_DAYS, CAMPAIGN_MAX_PHASE_DAYS, CAMPAIGN_MAX_SECONDS_PER_GAME_DAY,
+    CAMPAIGN_MIN_BUILD_DAYS, CAMPAIGN_MIN_SECONDS_PER_GAME_DAY, CAMPAIGN_SIZE_EXPONENT,
+    CONSTRUCTION_FORMAT_VERSION, MAX_SITES as MAX_CONSTRUCTION_SITES, MAX_SITE_COST,
+    MAX_TICK_SECONDS,
 };
 pub use content_docs::{
     BuildingDef, BuildingsDocument, ContentDocuments, DocumentEntry, DocumentError, DocumentKind,

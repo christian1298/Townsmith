@@ -382,6 +382,70 @@ pub fn first_construction_payment(material_cost: f64) -> f64 {
     (material_cost * ConstructionPhase::Survey.billing_weight() * 100.0).round() / 100.0
 }
 
+/// Simulated-time window after completion that still earns a full refund.
+///
+/// Bulldozing a building within this window refunds 100% of its material
+/// cost (capped by what the treasury actually charged). After it, the refund
+/// drops to 50%. The window is one simulated day, not wall-clock time, so a
+/// paused game never ages a demolition refund (D-021).
+pub const BULLDOZE_FULL_REFUND_SECONDS: f64 = DAY_SECONDS;
+
+/// Authoritative refund for bulldozing one building.
+///
+/// The caller supplies the placement's material price, the amount the
+/// treasury actually charged (`cost_paid`), whether the site is complete, the
+/// simulated second at which it completed, and the current simulated second.
+///
+/// Rules:
+///
+/// - a complete building refunds 100% of `material_cost` within
+///   [`BULLDOZE_FULL_REFUND_SECONDS`] of its completion, then 50%;
+/// - a construction site that is still in progress refunds only the escrow
+///   already charged (`cost_paid`), because no completed building exists;
+/// - the result is never more than `cost_paid`, so a corrupt or legacy record
+///   cannot mint money;
+/// - a missing completion timestamp is treated as old (50%), never as fresh.
+///
+/// Non-finite or negative inputs are ignored rather than propagated.
+#[must_use]
+pub fn bulldoze_refund(
+    material_cost: f64,
+    cost_paid: f64,
+    complete: bool,
+    completed_at_s: Option<f64>,
+    now_s: f64,
+) -> f64 {
+    let charged = if cost_paid.is_finite() {
+        cost_paid.max(0.0)
+    } else {
+        0.0
+    };
+    if charged <= 0.0 {
+        return 0.0;
+    }
+    if !complete {
+        // No finished building: only the already-charged escrow comes back.
+        return charged;
+    }
+    let material = if material_cost.is_finite() {
+        material_cost.max(0.0)
+    } else {
+        0.0
+    };
+    let within_window = completed_at_s.is_some_and(|completed| {
+        completed.is_finite()
+            && now_s.is_finite()
+            && now_s >= completed
+            && now_s - completed <= BULLDOZE_FULL_REFUND_SECONDS
+    });
+    let base = if within_window {
+        material
+    } else {
+        material * 0.5
+    };
+    base.clamp(0.0, charged)
+}
+
 /// Charge the first construction installment and mark its site paid.
 ///
 /// Returns `true` only when the treasury accepted the charge and the site
@@ -442,6 +506,14 @@ pub struct ConstructionSite {
     /// Omitted from the save while zero, keeping legacy saves byte-identical.
     #[serde(default, skip_serializing_if = "is_zero_cost")]
     pub cost_paid: f64,
+    /// Simulated second at which the site completed.
+    ///
+    /// The bridge stamps this from the treasury clock when a tick reports
+    /// completion, so the bulldoze refund can apply its 24-hour window. A
+    /// legacy save without the field is treated as old by
+    /// [`bulldoze_refund`], never as freshly completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_s: Option<f64>,
     /// Whether an unpaid installment stopped the site at a phase boundary.
     #[serde(default, skip_serializing_if = "is_false")]
     pub payment_stalled: bool,
@@ -465,6 +537,7 @@ impl ConstructionSite {
             stall_reason: None,
             cost_total: 0.0,
             cost_paid: 0.0,
+            completed_at_s: None,
             payment_stalled: false,
         }
     }
@@ -1017,6 +1090,12 @@ impl ConstructionStore {
             }
             if !site.elapsed_s.is_finite() || site.elapsed_s < 0.0 {
                 return Err(ConstructionError::InvalidSite("elapsed time is invalid"));
+            }
+            if site
+                .completed_at_s
+                .is_some_and(|completed| !completed.is_finite() || completed < 0.0)
+            {
+                return Err(ConstructionError::InvalidSite("completion time is invalid"));
             }
             if site.materials_delivered > site.materials_required {
                 return Err(ConstructionError::InvalidSite(
@@ -1669,5 +1748,92 @@ mod tests {
             remaining -= 3_600.0;
         }
         assert_ne!(store.site(1).unwrap().phase, phase);
+    }
+
+    #[test]
+    fn bulldoze_refund_is_full_within_the_window_and_half_after() {
+        let material = 38_028.8;
+        let charged = 38_028.8;
+        assert_close(
+            bulldoze_refund(material, charged, true, Some(1_000.0), 1_000.0),
+            material,
+        );
+        assert_close(
+            bulldoze_refund(
+                material,
+                charged,
+                true,
+                Some(1_000.0),
+                1_000.0 + BULLDOZE_FULL_REFUND_SECONDS,
+            ),
+            material,
+        );
+        assert_close(
+            bulldoze_refund(
+                material,
+                charged,
+                true,
+                Some(1_000.0),
+                1_000.0 + BULLDOZE_FULL_REFUND_SECONDS + 1.0,
+            ),
+            material * 0.5,
+        );
+    }
+
+    #[test]
+    fn bulldoze_refund_never_exceeds_the_amount_charged() {
+        let material = 38_028.8;
+        assert_close(
+            bulldoze_refund(material, 1_000.0, true, Some(0.0), 0.0),
+            1_000.0,
+        );
+        assert_close(
+            bulldoze_refund(material, 1_000.0, true, Some(0.0), 500_000.0),
+            1_000.0,
+        );
+        assert_eq!(bulldoze_refund(material, 0.0, true, Some(0.0), 0.0), 0.0);
+        assert_eq!(bulldoze_refund(material, -1.0, true, Some(0.0), 0.0), 0.0);
+        assert_eq!(
+            bulldoze_refund(material, f64::NAN, true, Some(0.0), 0.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn bulldoze_refund_uses_escrow_for_an_in_progress_site() {
+        let material = 38_028.8;
+        assert_close(
+            bulldoze_refund(material, 1_901.44, false, None, 0.0),
+            1_901.44,
+        );
+        assert_close(bulldoze_refund(material, 0.0, false, None, 0.0), 0.0);
+    }
+
+    #[test]
+    fn bulldoze_refund_treats_a_missing_completion_stamp_as_old() {
+        let material = 1_000.0;
+        assert_close(bulldoze_refund(material, 1_000.0, true, None, 0.0), 500.0);
+        assert_close(
+            bulldoze_refund(material, 1_000.0, true, Some(f64::NAN), 0.0),
+            500.0,
+        );
+        assert_close(
+            bulldoze_refund(material, 1_000.0, true, Some(100.0), 50.0),
+            500.0,
+        );
+    }
+
+    #[test]
+    fn completed_at_round_trips_and_validates() {
+        let mut store = ConstructionStore::new(4, 1_000_000);
+        store.add_priced_site(1, 10_000, 2_000.0).unwrap();
+        assert_eq!(store.site(1).unwrap().completed_at_s, None);
+        store.site_mut(1).unwrap().completed_at_s = Some(42.0);
+        let json = store.to_json_pretty().expect("json");
+        let decoded = ConstructionStore::from_json(&json).expect("decode");
+        assert_eq!(decoded.site(1).unwrap().completed_at_s, Some(42.0));
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        value["sites"]["1"]["completed_at_s"] = serde_json::json!(-1.0);
+        assert!(ConstructionStore::from_json(&value.to_string()).is_err());
     }
 }
