@@ -63,6 +63,19 @@ jobs:
       # job: they need the GDExtension build and a scene runtime.
       - name: Rollback smoke
         run: cargo run -p townsmith-server -- --rollback-smoke
+      # Deterministic restore drill (docs/106): five real saves through the
+      # listen path build a rotation chain, then a truncated primary is
+      # quarantined and restored from `.bak` and `.bak.1`; --self-test covers
+      # the missing/unreadable/corrupt-all failure exits. This Rust job is the
+      # lightest job that already compiles townsmith-server (the Test step
+      # above); the drill builds the debug binary only if it is absent. It
+      # needs no display, network, Godot, or fixed sleeps.
+      - name: Restore drill smoke
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_restore_drill.sh | tee "$RUNNER_TEMP/restore-drill.txt"
+          grep -q '^RESTORE_DRILL_SMOKE status=ok$' "$RUNNER_TEMP/restore-drill.txt"
       - name: Dev TLS certificates
         run: bash scripts/gen_dev_tls.sh --self-test
       - name: Tool self-tests
