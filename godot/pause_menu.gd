@@ -31,6 +31,15 @@ extends CanvasLayer
 ## closes the overlay and lets the world replace the scene, so a loaded slot
 ## file is left intact until the next autosave or manual save.
 ##
+## **Notifications** is a read-only modal inside the same overlay (docs/102).
+## It lists the bounded in-memory toast history the world records, newest
+## first, with severity, message, and age. The list is a `ScrollContainer`
+## with a closed focus ring over the entry rows, Clear all, and Close; Esc/B
+## returns focus to the Notifications row. Opening it never changes the tree
+## pause state, and the panel is usable because the whole overlay runs with
+## `PROCESS_MODE_ALWAYS`. The history itself lives in `toast_center.gd`; this
+## menu only reads it.
+##
 ## Audio settings reuse `MenuSettings`: the same `user://settings.cfg`, defaults,
 ## sanitizing, and save error reporting as the front-end shell. Changes apply to
 ## the "Master" bus immediately and are persisted at most once per discrete
@@ -63,9 +72,9 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit"]
-## Focus ring order: the seven action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
+const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit"]
+## Focus ring order: the eight action buttons, then volume, autosave, and mute.
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -116,6 +125,31 @@ var _focusables: Array[Control] = []
 ## instead of silently hiding the destination on keyboard/gamepad users.
 var _settings_button: Button
 var _settings_note: Label
+
+## Notification history panel. `_notifications_open` is the modal flag the
+## input path and the smoke read; `_notifications_focus` indexes the rebuilt
+## ring (rows, then Clear all, then Close). The history model is owned by the
+## world and injected through `configure()`, so loading a city can clear it
+## without rebuilding this menu.
+var _notifications_open := false
+var _notifications_focus := 0
+var _notifications_clears := 0
+var _notifications_root: Control
+var _notifications_panel: PanelContainer
+var _notifications_title: Label
+var _notifications_hint: Label
+var _notifications_status: Label
+var _notifications_scroll: ScrollContainer
+var _notifications_list: VBoxContainer
+var _notifications_empty: Label
+var _notifications_rows: Array[Button] = []
+var _notifications_clear: Button
+var _notifications_close: Button
+var _notifications_focusables: Array[Control] = []
+var _notifications_tween: Tween = null
+var _notifications_panel_tween: Tween = null
+var _toast_center = null
+var _notification_clock := Callable()
 
 ## Restart confirmation. `_confirm_open` is the modal flag the input path and
 ## the smoke read; `_confirm_focus` indexes `CONFIRM_IDS`.
@@ -223,7 +257,9 @@ func configure(
 	p_save_as_callback := Callable(),
 	p_slot_states_callback := Callable(),
 	p_main_menu_callback := Callable(),
-	p_dirty_callback := Callable()
+	p_dirty_callback := Callable(),
+	p_toast_center = null,
+	p_notification_clock := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -235,6 +271,12 @@ func configure(
 	_slot_states_callback = p_slot_states_callback
 	_main_menu_callback = p_main_menu_callback
 	_dirty_callback = p_dirty_callback
+	# Keep the injected model on a later configure() that omits it (the
+	# pause-menu smoke reconfigures stubs without the notifications panel).
+	if p_toast_center != null:
+		_toast_center = p_toast_center
+	if p_notification_clock.is_valid():
+		_notification_clock = p_notification_clock
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
@@ -374,6 +416,7 @@ func _build_ui() -> void:
 	_build_confirm_overlay()
 	_build_quit_confirm_overlay()
 	_build_save_as_overlay()
+	_build_notifications_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
 
@@ -798,6 +841,167 @@ func _build_save_as_overlay() -> void:
 	_save_as_root.visible = false
 
 
+## Fourth modal layer: the **Notifications** history (docs/102). It reads the
+## world-owned `ToastCenter` through `_toast_center` and never writes it except
+## through **Clear all**. The scroll list is rebuilt on every open, so the
+## focus ring is rewired from the current rows.
+func _build_notifications_overlay() -> void:
+	_notifications_root = Control.new()
+	_notifications_root.name = "NotificationsRoot"
+	_notifications_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_notifications_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Attach before wiring focus neighbours: `get_path()` needs a tree parent.
+	_root.add_child(_notifications_root)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_notifications_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_notifications_root.add_child(center)
+
+	_notifications_panel = PanelContainer.new()
+	_notifications_panel.name = "NotificationsPanel"
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.07, 0.09, 0.13, 0.98)
+	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.8)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(22)
+	_notifications_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_notifications_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	_notifications_panel.add_child(column)
+
+	_notifications_title = Label.new()
+	_notifications_title.name = "Title"
+	_notifications_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notifications_title.add_theme_font_size_override("font_size", 24)
+	_notifications_title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	column.add_child(_notifications_title)
+
+	_notifications_hint = Label.new()
+	_notifications_hint.name = "Hint"
+	_notifications_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notifications_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_notifications_hint.custom_minimum_size = Vector2(440.0, 0.0)
+	_notifications_hint.add_theme_font_size_override("font_size", 14)
+	_notifications_hint.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	column.add_child(_notifications_hint)
+
+	_notifications_scroll = ScrollContainer.new()
+	_notifications_scroll.name = "Scroll"
+	_notifications_scroll.custom_minimum_size = Vector2(460.0, 300.0)
+	_notifications_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_notifications_scroll.focus_mode = Control.FOCUS_NONE
+	column.add_child(_notifications_scroll)
+
+	_notifications_list = VBoxContainer.new()
+	_notifications_list.name = "List"
+	_notifications_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_notifications_list.add_theme_constant_override("separation", 6)
+	_notifications_scroll.add_child(_notifications_list)
+
+	_notifications_status = Label.new()
+	_notifications_status.name = "NotificationsStatus"
+	_notifications_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notifications_status.add_theme_color_override("font_color", ContrastAudit.PAUSE_STATUS_COLOR)
+	_notifications_status.accessibility_live = A11Y_LIVE_POLITE
+	column.add_child(_notifications_status)
+
+	var buttons := HBoxContainer.new()
+	buttons.name = "Buttons"
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 12)
+	column.add_child(buttons)
+
+	_notifications_clear = Button.new()
+	_notifications_clear.name = "ClearAll"
+	_notifications_clear.custom_minimum_size = Vector2(170.0, 40.0)
+	_notifications_clear.focus_mode = Control.FOCUS_ALL
+	_notifications_clear.add_theme_font_size_override("font_size", 17)
+	_notifications_clear.pressed.connect(_clear_notifications)
+	_notifications_clear.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_clear)
+	)
+	buttons.add_child(_notifications_clear)
+
+	_notifications_close = Button.new()
+	_notifications_close.name = "Close"
+	_notifications_close.custom_minimum_size = Vector2(170.0, 40.0)
+	_notifications_close.focus_mode = Control.FOCUS_ALL
+	_notifications_close.add_theme_font_size_override("font_size", 17)
+	_notifications_close.pressed.connect(close_notifications)
+	_notifications_close.focus_entered.connect(
+		_on_notification_focus_entered.bind(_notifications_close)
+	)
+	buttons.add_child(_notifications_close)
+
+	_notifications_root.visible = false
+
+
+## Rebuild the scroll list from the history and rewire the closed focus ring
+## (entry rows, then Clear all when enabled, then Close). The newest entry owns
+## the initial focus so a keyboard/pad player lands on the message they missed.
+func _refresh_notifications() -> void:
+	if _notifications_list == null:
+		return
+	for child in _notifications_list.get_children():
+		_notifications_list.remove_child(child)
+		child.queue_free()
+	_notifications_rows.clear()
+	_notifications_empty = null
+	var history: Array = []
+	if _toast_center != null:
+		history = _toast_center.entries()
+	var now := _notification_now()
+	for index in history.size():
+		var formatted: Dictionary = _toast_center.format_entry(history[index], now)
+		var row := Button.new()
+		row.name = "Notification%d" % index
+		row.custom_minimum_size = Vector2(460.0, 38.0)
+		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.focus_mode = Control.FOCUS_ALL
+		row.add_theme_font_size_override("font_size", 15)
+		row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+		row.text = str(formatted.get("text", ""))
+		row.accessibility_name = _bounded(str(formatted.get("a11y", "")))
+		row.accessibility_description = _bounded(str(formatted.get("a11y", "")))
+		row.focus_entered.connect(_on_notification_focus_entered.bind(row))
+		_notifications_list.add_child(row)
+		_notifications_rows.append(row)
+	if history.is_empty():
+		_notifications_empty = Label.new()
+		_notifications_empty.name = "Empty"
+		_notifications_empty.text = _t(
+			"base.ui.notifications.empty", "No notifications yet."
+		)
+		_notifications_empty.accessibility_name = _notifications_empty.text
+		_notifications_empty.accessibility_description = _bounded(
+			_notifications_empty.text
+		)
+		_notifications_empty.add_theme_font_size_override("font_size", 15)
+		_notifications_empty.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+		_notifications_list.add_child(_notifications_empty)
+	_notifications_clear.disabled = history.is_empty()
+	_notifications_focusables.clear()
+	for row in _notifications_rows:
+		_notifications_focusables.append(row)
+	if not _notifications_clear.disabled:
+		_notifications_focusables.append(_notifications_clear)
+	_notifications_focusables.append(_notifications_close)
+	_wire_closed_ring(_notifications_focusables)
+
+
 ## Closed neighbour ring used by Tab, Up/Down, and the four D-pad directions.
 ## Callers must attach the controls to the scene tree first.
 func _wire_closed_ring(controls: Array) -> void:
@@ -827,6 +1031,7 @@ func _apply_labels() -> void:
 		"resume": _t("base.ui.pause.resume", "Resume"),
 		"save": _t("base.ui.pause.save", "Save Now"),
 		"save_as": _t("base.ui.pause.save_as", "Save As…"),
+		"notifications": _t("base.ui.notifications.button", "Notifications"),
 		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
@@ -836,6 +1041,7 @@ func _apply_labels() -> void:
 		"resume": _t("base.ui.pause.a11y.resume", "Closes the pause menu and returns to the game"),
 		"save": _t("base.ui.pause.a11y.save", "Saves the settlement immediately"),
 		"save_as": _t("base.ui.pause.a11y.save_as", "Opens the Save As dialog to choose a slot and a name"),
+		"notifications": _t("base.ui.notifications.a11y.button", "Opens the notification history"),
 		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
@@ -879,6 +1085,8 @@ func _apply_labels() -> void:
 	_apply_quit_confirm_labels()
 
 	_apply_save_as_labels()
+
+	_apply_notifications_labels()
 
 	_settings_label.text = _t("base.ui.pause.settings", "Gameplay & audio")
 	_settings_label.accessibility_name = _settings_label.text
@@ -1128,6 +1336,48 @@ func _apply_save_as_labels() -> void:
 	_refresh_save_as_rows()
 
 
+## Panel chrome and the two actions. Entry rows are localized by the model in
+## `_refresh_notifications`, so a locale change only has to relabel the shell.
+func _apply_notifications_labels() -> void:
+	if _notifications_root == null:
+		return
+	var title := _t("base.ui.notifications.title", "Notifications")
+	_notifications_title.text = title
+	_notifications_title.accessibility_name = title
+	_notifications_title.accessibility_description = _bounded(title)
+	_notifications_root.accessibility_name = title
+	_notifications_root.accessibility_description = _bounded(
+		_t("base.ui.notifications.a11y.panel", "Notification history list")
+	)
+	_notifications_panel.accessibility_name = title
+	_notifications_panel.accessibility_description = _bounded(
+		_t("base.ui.notifications.a11y.panel", "Notification history list")
+	)
+	_notifications_hint.text = _t(
+		"base.ui.notifications.hint", "Up/Down: browse · Esc: close"
+	)
+	_notifications_hint.accessibility_name = _t(
+		"base.ui.notifications.a11y.hint", "Notification history controls"
+	)
+	_notifications_hint.accessibility_description = _bounded(_notifications_hint.text)
+	_notifications_status.accessibility_name = _t(
+		"base.ui.notifications.a11y.status", "Notification history status"
+	)
+	_notifications_status.accessibility_description = _bounded(
+		_notifications_status.text
+	)
+	_notifications_clear.text = _t("base.ui.notifications.clear", "Clear all")
+	_notifications_clear.accessibility_name = _notifications_clear.text
+	_notifications_clear.accessibility_description = _bounded(
+		_t("base.ui.notifications.a11y.clear", "Clears every notification")
+	)
+	_notifications_close.text = _t("base.ui.notifications.close", "Close")
+	_notifications_close.accessibility_name = _notifications_close.text
+	_notifications_close.accessibility_description = _bounded(
+		_t("base.ui.notifications.a11y.close", "Closes the notification history")
+	)
+
+
 func _update_save_as_confirm_text() -> void:
 	if _save_as_confirm_title == null:
 		return
@@ -1372,6 +1622,10 @@ func open() -> bool:
 	_cancel_save_as_motion()
 	_save_as_root.visible = false
 	_save_as_confirm_panel.visible = false
+	_notifications_open = false
+	_cancel_notifications_motion()
+	_notifications_root.visible = false
+	_notifications_root.modulate.a = 1.0
 	_root.visible = true
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
@@ -1405,6 +1659,10 @@ func resume() -> bool:
 	_cancel_save_as_motion()
 	_save_as_root.visible = false
 	_save_as_confirm_panel.visible = false
+	_notifications_open = false
+	_cancel_notifications_motion()
+	_notifications_root.visible = false
+	_notifications_root.modulate.a = 1.0
 	_confirm_root.modulate.a = 1.0
 	get_tree().paused = false
 	if _open_tween != null:
@@ -1450,6 +1708,9 @@ func _on_focus_entered(index: int) -> void:
 
 
 func _activate() -> void:
+	if _notifications_open:
+		_activate_notifications()
+		return
 	if _quit_confirm_open:
 		_activate_quit_confirm()
 		return
@@ -1481,6 +1742,8 @@ func _on_button_pressed(id: String) -> void:
 			_save_now()
 		"save_as":
 			open_save_as()
+		"notifications":
+			open_notifications()
 		"restart":
 			open_restart_confirm()
 		"save_slot":
@@ -1956,6 +2219,114 @@ func _cancel_save_as_motion() -> void:
 		_save_as_panel_tween = null
 
 
+## Cancel both notification-panel transitions and restore its resting pose.
+func _cancel_notifications_motion() -> void:
+	if _notifications_tween != null:
+		UiMotion.cancel(_notifications_tween, _notifications_root, 1.0)
+		_notifications_tween = null
+	if _notifications_panel_tween != null:
+		UiMotion.cancel(_notifications_panel_tween, _notifications_panel, 1.0)
+		_notifications_panel_tween = null
+
+
+## Show the history panel inside an already-open pause overlay. The tree pause
+## state is untouched: it was set by `open()` and the panel inherits it. Focus
+## is claimed before the transition, so keyboard and pad users act immediately
+## and Reduced motion opens without any Tween at all.
+func open_notifications() -> bool:
+	if not _open or _notifications_open:
+		return false
+	if _notifications_root == null:
+		return false
+	_notifications_open = true
+	_refresh_notifications()
+	_notifications_status.text = ""
+	_notifications_status.accessibility_description = ""
+	_notifications_root.visible = true
+	_set_notifications_focus(0)
+	_notifications_tween = UiMotion.fade_in(_notifications_root, DIALOG_SECONDS)
+	_notifications_panel_tween = UiMotion.slide_in(
+		_notifications_panel, Vector2(0.0, 10.0), DIALOG_SECONDS
+	)
+	return true
+
+
+## Hide the panel and return focus to the row that opened it.
+func close_notifications() -> bool:
+	if not _notifications_open:
+		return false
+	_notifications_open = false
+	_cancel_notifications_motion()
+	_notifications_root.visible = false
+	_notifications_root.modulate.a = 1.0
+	_set_focus(maxi(BUTTON_IDS.find("notifications"), 0))
+	return true
+
+
+func _clear_notifications() -> void:
+	if not _notifications_open:
+		return
+	_notifications_clears += 1
+	if _toast_center != null:
+		_toast_center.clear()
+	_notifications_status.text = _t(
+		"base.ui.notifications.cleared", "Notifications cleared."
+	)
+	_notifications_status.accessibility_description = _bounded(
+		_notifications_status.text
+	)
+	_refresh_notifications()
+	_set_notifications_focus(0)
+
+
+func _notification_now() -> float:
+	if not _notification_clock.is_valid():
+		return 0.0
+	return float(_notification_clock.call())
+
+
+func _set_notifications_focus(index: int) -> void:
+	if _notifications_focusables.is_empty():
+		return
+	_notifications_focus = wrapi(index, 0, _notifications_focusables.size())
+	_notifications_focusables[_notifications_focus].grab_focus()
+
+
+func _move_notifications_focus(step: int) -> void:
+	_set_notifications_focus(_notifications_focus + step)
+
+
+func _on_notification_focus_entered(control: Control) -> void:
+	_notifications_focus = maxi(0, _notifications_focusables.find(control))
+
+
+## Enter/A on a row is read-only; the two actions do what their labels say.
+func _activate_notifications() -> void:
+	if not _notifications_open or _notifications_focusables.is_empty():
+		return
+	var control := _notifications_focusables[
+		clampi(_notifications_focus, 0, _notifications_focusables.size() - 1)
+	]
+	if control == _notifications_clear:
+		_clear_notifications()
+	elif control == _notifications_close:
+		close_notifications()
+
+
+func _notification_focus_id() -> String:
+	if _notifications_focusables.is_empty():
+		return ""
+	var control := _notifications_focusables[
+		clampi(_notifications_focus, 0, _notifications_focusables.size() - 1)
+	]
+	if control == _notifications_clear:
+		return "notifications_clear"
+	if control == _notifications_close:
+		return "notifications_close"
+	var index := _notifications_rows.find(control)
+	return "notification_%d" % index if index >= 0 else ""
+
+
 ## Cancel both dialog transitions and restore the modal's resting pose.
 func _cancel_dialog_motion() -> void:
 	if _dialog_tween != null:
@@ -2052,6 +2423,7 @@ func _cancel_open_motion() -> void:
 		_close_tween = null
 	_cancel_save_as_motion()
 	_cancel_quit_motion()
+	_cancel_notifications_motion()
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
@@ -2069,6 +2441,24 @@ func _quit() -> void:
 ## code without synthesising viewport events. `shift` reverses Tab.
 func handle_key(code: int, shift: bool = false) -> bool:
 	if not _open:
+		return false
+	if _notifications_open:
+		match code:
+			KEY_UP:
+				_move_notifications_focus(-1)
+				return true
+			KEY_DOWN:
+				_move_notifications_focus(1)
+				return true
+			KEY_TAB:
+				_move_notifications_focus(-1 if shift else 1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_notifications()
+				return true
+			KEY_ESCAPE:
+				close_notifications()
+				return true
 		return false
 	if _save_as_open:
 		return _handle_save_as_key(code, shift)
@@ -2144,6 +2534,21 @@ func handle_key(code: int, shift: bool = false) -> bool:
 ## Gamepad D-pad/A/B path for the smoke and for `_input`.
 func handle_joy_button(button: int) -> bool:
 	if not _open:
+		return false
+	if _notifications_open:
+		match button:
+			JOY_BUTTON_DPAD_UP:
+				_move_notifications_focus(-1)
+				return true
+			JOY_BUTTON_DPAD_DOWN:
+				_move_notifications_focus(1)
+				return true
+			JOY_BUTTON_A:
+				_activate_notifications()
+				return true
+			JOY_BUTTON_B:
+				close_notifications()
+				return true
 		return false
 	if _save_as_open:
 		return _handle_save_as_joy(button)
@@ -2221,7 +2626,9 @@ func _input(event: InputEvent) -> void:
 		return
 	# Analog stick or remapped actions.
 	if event.is_action_pressed("ui_up"):
-		if _save_as_open:
+		if _notifications_open:
+			_move_notifications_focus(-1)
+		elif _save_as_open:
 			if _save_as_confirm:
 				_move_save_as_confirm_focus(-1)
 			else:
@@ -2234,7 +2641,9 @@ func _input(event: InputEvent) -> void:
 			_move_focus(-1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
-		if _save_as_open:
+		if _notifications_open:
+			_move_notifications_focus(1)
+		elif _save_as_open:
 			if _save_as_confirm:
 				_move_save_as_confirm_focus(1)
 			else:
@@ -2247,7 +2656,9 @@ func _input(event: InputEvent) -> void:
 			_move_focus(1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
-		if _save_as_open:
+		if _notifications_open:
+			_move_notifications_focus(-1)
+		elif _save_as_open:
 			if not _save_as_confirm and _save_as_focus_id() != "name":
 				_move_save_as_focus(-1)
 				get_viewport().set_input_as_handled()
@@ -2258,7 +2669,9 @@ func _input(event: InputEvent) -> void:
 			_cycle_autosave(-1)
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
-		if _save_as_open:
+		if _notifications_open:
+			_move_notifications_focus(1)
+		elif _save_as_open:
 			if not _save_as_confirm and _save_as_focus_id() != "name":
 				_move_save_as_focus(1)
 				get_viewport().set_input_as_handled()
@@ -2269,10 +2682,15 @@ func _input(event: InputEvent) -> void:
 			_cycle_autosave(1)
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
-		_activate()
+		if _notifications_open:
+			_activate_notifications()
+		else:
+			_activate()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
-		if _save_as_open:
+		if _notifications_open:
+			close_notifications()
+		elif _save_as_open:
 			if _save_as_confirm:
 				_cancel_save_as_confirm()
 			else:
@@ -2289,6 +2707,8 @@ func _input(event: InputEvent) -> void:
 # --- smoke interface -------------------------------------------------------
 
 func focused_id() -> String:
+	if _notifications_open:
+		return _notification_focus_id()
 	if _save_as_open:
 		return _save_as_focus_id()
 	if _quit_confirm_open:
@@ -2459,6 +2879,80 @@ func main_menu_target() -> String:
 	return _main_menu_scene
 
 
+## --- notification history hooks (docs/102) ---------------------------------
+
+func notifications_open() -> bool:
+	return _notifications_open
+
+
+func notification_row_count() -> int:
+	return _notifications_rows.size()
+
+
+func notification_row_text(index: int) -> String:
+	if index < 0 or index >= _notifications_rows.size():
+		return ""
+	return _notifications_rows[index].text
+
+
+func notification_row_a11y(index: int) -> String:
+	if index < 0 or index >= _notifications_rows.size():
+		return ""
+	return _notifications_rows[index].accessibility_name
+
+
+## Stable focus ids for the panel: `notification_<row>`,
+## `notifications_clear`, or `notifications_close`.
+func notification_focus_id() -> String:
+	return _notification_focus_id()
+
+
+func notification_clear_count() -> int:
+	return _notifications_clears
+
+
+func notification_clear_enabled() -> bool:
+	return _notifications_clear != null and not _notifications_clear.disabled
+
+
+func notification_panel_has_scroll() -> bool:
+	return _notifications_scroll is ScrollContainer
+
+
+func notification_status_text() -> String:
+	return _notifications_status.text if _notifications_status != null else ""
+
+
+func notification_empty_visible() -> bool:
+	return _notifications_empty != null and _notifications_empty.visible
+
+
+## Headless a11y snapshot for the panel. Bounded like the pause rows so the
+## smoke can pin labels without reading private controls.
+func notifications_snapshot() -> Dictionary:
+	var rows: Array = []
+	for row in _notifications_rows:
+		rows.append({
+			"name": row.accessibility_name,
+			"description": row.accessibility_description,
+			"focus_mode": row.focus_mode == Control.FOCUS_ALL,
+		})
+	return {
+		"open": _notifications_open,
+		"title": _a11y_entry(_notifications_title),
+		"panel": _a11y_entry(_notifications_panel),
+		"hint": _a11y_entry(_notifications_hint),
+		"status": _a11y_entry(_notifications_status),
+		"clear": _a11y_entry(_notifications_clear),
+		"clear_enabled": notification_clear_enabled(),
+		"close": _a11y_entry(_notifications_close),
+		"rows": rows,
+		"empty": _notifications_empty != null,
+		"scroll": notification_panel_has_scroll(),
+		"focus": notification_focus_id(),
+	}
+
+
 func accessibility_snapshot() -> Dictionary:
 	var buttons: Array = []
 	for index in _buttons.size():
@@ -2495,6 +2989,7 @@ func accessibility_snapshot() -> Dictionary:
 		},
 		"hint": _a11y_entry(_hint),
 		"status": _a11y_entry(_status),
+		"notifications": notifications_snapshot(),
 		"main_menu_target": _main_menu_scene,
 		"quit_target": "quit",
 	}

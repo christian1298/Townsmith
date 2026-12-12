@@ -119,6 +119,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
+| Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
@@ -141,6 +142,30 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 | Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
+
+### Notification history centre
+
+Every toast the world shows is also recorded by `godot/toast_center.gd`, a
+bounded in-memory model owned by the world scene. The pause overlay's
+**Notifications** row opens it as a modal list inside the same overlay, so it
+works while the tree is paused and never changes the pause state itself.
+
+| Rule | Behaviour |
+|---|---|
+| Order and cap | Newest first; the model keeps the last `MAX_ENTRIES = 50` and drops the oldest on overflow |
+| Severity | `info`, `warning`, or `error`, localized (`Info`, `Warning`, `Error`) |
+| Dedupe | The newest entry absorbs an identical text and severity fired in the same simulated second; the row shows `×<count>` |
+| Time | Entries store the simulated day and `HH:MM` they fired at. Recent ages read `just now` / `2 min ago`; older ones show `day 4 · 09:12`. Time comes from `world._game_seconds` (60 simulated seconds per day), never the wall clock |
+| Clear all | Empties the model, shows the empty state, and disables itself until a new toast arrives |
+| Persistence | None. The history is not in the save file; it survives open/close and resets on city load and New City |
+| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Esc/B closes back to the Notifications row |
+| Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators, bounded at 160 characters); the panel, hint, status line, and both actions are labelled. The status line is a polite live region |
+| Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately |
+
+`TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1`
+(`scripts/smoke_toast_center.sh`) boots the real world and pause overlay and
+asserts every rule above, including that a toast does not move the save
+signature. A manual platform screen-reader read remains outstanding.
 
 ### 4.1 Widget contrast audit
 
@@ -183,6 +208,7 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 | Pause restart dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Quit-to-main-menu dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Save As dialog | `fade_in` + `slide_in` | 100 ms | Instant; the selected slot row is focused before the tween starts |
+| Notification history | `fade_in` + `slide_in` | 100 ms | Instant; the newest entry is focused before the tween starts |
 | Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
 
 The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
@@ -225,6 +251,7 @@ GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
 GODOT=/path/to/godot ./scripts/smoke_profile_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
