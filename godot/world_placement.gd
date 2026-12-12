@@ -4293,6 +4293,7 @@ func _on_first_hour_show_me(id: String) -> void:
 			if not dashboard_visible:
 				_toggle_dashboard()
 			_show_campaign_toast(i18n.t("base.ui.first_hour.show.budget"))
+			_refresh_first_hour_guide()
 			return
 		"water", "service":
 			var coverage := _first_hour_coverage_state()

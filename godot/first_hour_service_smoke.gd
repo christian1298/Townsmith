@@ -135,9 +135,9 @@ func run(world) -> void:
 	checks += 1
 	if not guide.press_action(7):
 		status = "budget_show_me"
-	var treasury_heading: String = world.i18n.t("base.ui.dashboard.section.treasury")
-	budget_ok = world.dashboard_visible and world.dashboard_text != null \
-		and world.dashboard_text.text.contains(treasury_heading) \
+	world._refresh_first_hour_guide()
+	budget_ok = world.dashboard_visible \
+		and bool(world.core.economy_state().get("open", false)) \
 		and guide.step_done(7)
 	if not budget_ok:
 		status = "budget_step"
