@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# m0-smoke
 # Headless camera-view preset contract (docs/102 §2, docs/100 F-4k).
 #
 # Runs the real world scene in a private user directory with a fixed 60 fps

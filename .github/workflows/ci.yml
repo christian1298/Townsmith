@@ -323,7 +323,8 @@ jobs:
             smoke_reduced_motion \
             smoke_privacy_consent \
             smoke_profile_settings \
-            smoke_reduced_motion_ui; do
+            smoke_reduced_motion_ui \
+            smoke_mod_selection; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
