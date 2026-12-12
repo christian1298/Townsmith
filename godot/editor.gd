@@ -23,12 +23,14 @@ extends Node3D
 ## See `docs/30 - Editor Shell.md` for the controls and rules, and
 ## `docs/38 - Editor Localization.md` for the EN/DE strings and the L toggle.
 ## The in-editor controls overlay is `godot/editor_help.gd`; the first-run
-## onboarding card is `godot/editor_onboarding.gd`.
+## onboarding card is `godot/editor_onboarding.gd`, and the first-run objective
+## card is `godot/objective_card.gd`.
 
 const EditorCamera = preload("res://editor_camera.gd")
 const EditorI18n = preload("res://editor_i18n.gd")
 const EditorHelpScene = preload("res://editor_help.tscn")
 const EditorOnboardingScene = preload("res://editor_onboarding.tscn")
+const ObjectiveCardScene = preload("res://objective_card.tscn")
 const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
 const EditorColorMode = preload("res://color_mode.gd")
@@ -387,6 +389,17 @@ var _help_restore_capture := false
 ## `user://editor_onboarding.cfg` has no `seen = true`; null until `_build_ui`.
 var _onboarding
 var _onboarding_restore_capture := false
+## First-run objective card. Shown after the controls card on a normal start
+## when `user://onboarding.cfg` has no `objective_card_dismissed = true`; null
+## until `_build_ui`.
+var _objectives
+var _objectives_restore_capture := false
+## Successful library inserts this session. The editor has no world placement,
+## construction, or resident counters, so the card's first row uses the only
+## observable proxy it owns: a blueprint inserted into the local library. The
+## other two rows stay unchecked until a host with those counters supplies
+## them; the card never invents progress.
+var _library_inserts := 0
 ## Coarse authoring counters for manual playtests (`--editor-playtest`).
 var _metrics
 
@@ -494,6 +507,12 @@ func _ready() -> void:
 		_build_ui()
 		_apply_locale(false)
 		call_deferred("_run_onboarding_smoke")
+		return
+
+	if _is_objective_card_smoke():
+		_build_ui()
+		_apply_locale(false)
+		call_deferred("_run_objective_card_smoke")
 		return
 
 	if _is_palette_smoke():
@@ -641,6 +660,8 @@ func _ready() -> void:
 	_refresh_prop_nodes()
 	_apply_locale(false)
 	var onboarding_shown := _maybe_show_onboarding()
+	if not onboarding_shown:
+		_maybe_show_objectives()
 	if not onboarding_shown and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		_status("base.editor.status.capture_mouse")
@@ -941,6 +962,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _onboarding != null and _onboarding.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			_onboarding.handle_key(_event_key(event))
+		return
+	if _objectives != null and _objectives.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			_objectives.handle_key(_event_key(event))
 		return
 	if _help != null and _help.is_open():
 		if event is InputEventKey and event.pressed and not event.echo:
@@ -2279,6 +2304,20 @@ func _is_onboarding_smoke() -> bool:
 	return OS.get_cmdline_user_args().has("--onboarding-smoke")
 
 
+func _is_objective_card_smoke() -> bool:
+	return OS.get_cmdline_user_args().has("--objective-card-smoke")
+
+
+## True for every headless contract route (`--editor-smoke`,
+## `--library-save-smoke`, ...). Used only to keep first-run modals from
+## chaining into a smoke that owns its own UI.
+func _is_smoke_route() -> bool:
+	for arg in OS.get_cmdline_user_args():
+		if str(arg).contains("smoke"):
+			return true
+	return false
+
+
 ## Show the first-run card only on a normal start that has no `seen = true`.
 ## Headless smoke routes return before the normal path in `_ready`, so they
 ## never call this. Returns true when the card opened.
@@ -2296,12 +2335,255 @@ func _on_onboarding_dismissed() -> void:
 	if _onboarding_restore_capture:
 		_onboarding_restore_capture = false
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	# Chain into the objective card only in a real session. Smoke routes own
+	# their own modal and must not grow a second card underneath.
+	if not _is_smoke_route():
+		_maybe_show_objectives()
 
 
 ## `Open controls` closes the card first (which writes `seen`), then the same
 ## controls overlay F12 opens. The card and the overlay never fight for input.
 func _on_onboarding_controls() -> void:
 	_open_help()
+
+
+## Show the objective card on a normal start when it was never dismissed. The
+## controls onboarding wins while it is open; the dismissal handler chains here
+## once it closes.
+func _maybe_show_objectives() -> bool:
+	if _objectives == null or _objectives.is_open() or _objectives.is_dismissed():
+		return false
+	if _onboarding != null and _onboarding.is_open():
+		return false
+	_objectives_restore_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_objectives.refresh()
+	return _objectives.open()
+
+
+## Explicit **Show objectives** request from the controls overlay. Ignores the
+## dismissal flag, closes the overlay first, and never writes the flag itself.
+func _show_objectives() -> bool:
+	if _objectives == null:
+		return false
+	if _help != null and _help.is_open():
+		_help.close()
+	_objectives_restore_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_objectives.refresh()
+	return _objectives.open()
+
+
+func _on_objectives_dismissed() -> void:
+	if _metrics != null:
+		_metrics.record("objectives_dismiss")
+	if _objectives_restore_capture:
+		_objectives_restore_capture = false
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+## The editor tracks no world placement, construction, or resident counters.
+## Row 1 uses the only observable proxy it owns (a successful library insert);
+## rows 2 and 3 stay unchecked so the card never claims progress the editor
+## cannot see. A host with those counters can replace this provider.
+func _objective_state() -> Dictionary:
+	return {
+		"placed": _library_inserts > 0,
+		"built": false,
+		"moved_in": false,
+	}
+
+
+## First-run objective card contract: a fresh config shows three rows with
+## Dismiss focused, supplied state toggles the rows, EN/DE both render, a
+## dismissal persists across a fresh instance and a second first-run attempt,
+## an explicit Show objectives reopens it, Esc/Enter/gamepad dismiss, and the
+## card never pauses the tree or mutates the volume/history.
+func _run_objective_card_smoke() -> void:
+	await get_tree().process_frame
+	var checks := 0
+	var status := "ok"
+	var stats_before: Dictionary = _core.editor_volume_stats()
+	var history_before := _history.size()
+	var redo_before := _redo.size()
+	var config_path := ProjectSettings.globalize_path("user://onboarding.cfg")
+	DirAccess.remove_absolute(config_path)
+
+	checks += 1
+	if _objectives == null:
+		status = "missing"
+	checks += 1
+	if status == "ok" and _objectives.is_dismissed():
+		status = "not_fresh"
+
+	if status == "ok":
+		var shown := _maybe_show_objectives()
+		await get_tree().process_frame
+		checks += 1
+		if not shown or not _objectives.is_open():
+			status = "not_shown"
+		checks += 1
+		if status == "ok" and get_tree().paused:
+			status = "paused"
+		checks += 1
+		if status == "ok" and _objectives.row_count() != 3:
+			status = "rows"
+		checks += 1
+		if status == "ok" and not _objectives.dismiss_focused():
+			status = "focus"
+		checks += 1
+		if status == "ok" and _objectives.dismiss_focus_mode() != Control.FOCUS_ALL:
+			status = "focus_mode"
+		checks += 1
+		if status == "ok":
+			for row in range(_objectives.row_count()):
+				var text: String = _objectives.row_text(row)
+				if text.strip_edges().is_empty() or text.contains("!"):
+					status = "row_%d" % row
+					break
+
+	var snapshot: Dictionary = _objectives.accessibility_snapshot() if _objectives != null else {}
+	checks += 1
+	if status == "ok":
+		for key in ["title", "intro", "progress", "list", "dismiss"]:
+			var entry: Dictionary = snapshot.get(key, {})
+			if str(entry.get("name", "")).strip_edges().is_empty():
+				status = "a11y_name_" + str(key)
+				break
+			if str(entry.get("description", "")).strip_edges().is_empty():
+				status = "a11y_desc_" + str(key)
+				break
+			if str(entry.get("description", "")).length() > 160:
+				status = "a11y_bound_" + str(key)
+				break
+	checks += 1
+	if status == "ok" and int((snapshot.get("progress", {}) as Dictionary).get("live", 0)) != 1:
+		status = "a11y_live"
+	checks += 1
+	if status == "ok" and int(snapshot.get("rows", []).size()) != 3:
+		status = "a11y_rows"
+	checks += 1
+	if status == "ok":
+		for index in 3:
+			var entry: Dictionary = (snapshot.get("rows", []) as Array)[index]
+			if not str(entry.get("name", "")).contains("Step %d" % (index + 1)):
+				status = "a11y_row_%d" % index
+				break
+			if str(entry.get("name", "")).strip_edges().is_empty():
+				status = "a11y_row_name_%d" % index
+				break
+			if str(entry.get("description", "")).length() > 160:
+				status = "a11y_row_bound_%d" % index
+				break
+
+	# Supplied state toggles rows without a callback inventing progress.
+	checks += 1
+	if status == "ok":
+		_objectives.set_state({"placed": true, "built": true, "moved_in": false})
+		if not _objectives.row_checked(0) or not _objectives.row_checked(1) or _objectives.row_checked(2):
+			status = "state_rows"
+		elif _objectives.row_mark(0) != "[x]":
+			status = "state_mark"
+		elif _objectives.row_mark(2) != "[ ]":
+			status = "state_pending"
+		elif not _objectives.progress_text().contains("2"):
+			status = "state_progress"
+	checks += 1
+	if status == "ok":
+		_objectives.set_state({"placed": false, "built": false, "moved_in": false})
+		if _objectives.row_checked(0) or _objectives.row_checked(1) or _objectives.row_checked(2):
+			status = "state_reset"
+
+	# EN/DE both render real text.
+	var en_title := _objectives.title_text() if _objectives != null else ""
+	var en_row := _objectives.row_text(0) if _objectives != null else ""
+	var en_dismiss := _objectives.dismiss_text() if _objectives != null else ""
+	checks += 1
+	if status == "ok":
+		_i18n.set_locale("de")
+		_objectives.configure(_i18n)
+		var de_title := _objectives.title_text()
+		var de_row := _objectives.row_text(0)
+		var de_dismiss := _objectives.dismiss_text()
+		_i18n.set_locale("en")
+		_objectives.configure(_i18n)
+		if en_title.is_empty() or en_title == de_title:
+			status = "locale_title"
+		elif en_row.is_empty() or en_row == de_row:
+			status = "locale_row"
+		elif en_dismiss.is_empty() or en_dismiss == de_dismiss:
+			status = "locale_dismiss"
+
+	# Dismiss writes the flag and hides the card.
+	checks += 1
+	if status == "ok":
+		if not _objectives.dismiss() or _objectives.is_open():
+			status = "dismiss"
+	checks += 1
+	if status == "ok" and not _objectives.is_dismissed():
+		status = "dismiss_flag"
+	checks += 1
+	if status == "ok":
+		var config := ConfigFile.new()
+		var loaded := config.load(config_path) == OK
+		if not loaded or not bool(config.get_value("onboarding", "objective_card_dismissed", false)):
+			status = "dismiss_config"
+	checks += 1
+	if status == "ok" and _maybe_show_objectives():
+		status = "first_run_again"
+
+	# Reload: a fresh instance reads the same file and stays closed.
+	checks += 1
+	if status == "ok":
+		var reloaded = ObjectiveCardScene.instantiate()
+		add_child(reloaded)
+		await get_tree().process_frame
+		if not reloaded.is_dismissed():
+			status = "reload"
+		reloaded.queue_free()
+		await get_tree().process_frame
+
+	# Reopen works even after dismissal; Dismiss keeps focus.
+	checks += 1
+	if status == "ok":
+		if not _show_objectives() or not _objectives.is_open() or _objectives.row_count() != 3:
+			status = "reopen"
+	checks += 1
+	if status == "ok" and not _objectives.dismiss_focused():
+		status = "reopen_focus"
+	checks += 1
+	if status == "ok":
+		_objectives.handle_action("ui_cancel")
+		if _objectives.is_open():
+			status = "gamepad"
+	checks += 1
+	if status == "ok":
+		_show_objectives()
+		_objectives.handle_key(KEY_ENTER)
+		if _objectives.is_open():
+			status = "keyboard"
+
+	# No mutation, no pause.
+	var stats_after: Dictionary = _core.editor_volume_stats()
+	checks += 1
+	if status == "ok" and (
+		_history.size() != history_before
+		or _redo.size() != redo_before
+		or int(stats_after.get("solid_voxels", -1)) != int(stats_before.get("solid_voxels", -2))
+		or int(stats_after.get("last_mesh_quads", -1)) != int(stats_before.get("last_mesh_quads", -2))
+	):
+		status = "mutation"
+	checks += 1
+	if status == "ok" and get_tree().paused:
+		status = "paused_after"
+
+	if status == "ok":
+		print("OBJECTIVE_CARD status=ok checks=%d rows=3 dismiss=1 reopen=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Editor objective card smoke failed")
+		print("OBJECTIVE_CARD status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
 
 
 ## First-run card contract: a fresh config shows the card once with focus on
@@ -2461,6 +2743,8 @@ func _is_help_smoke() -> bool:
 func _open_help() -> void:
 	if _help == null or _help.is_open():
 		return
+	if _objectives != null and _objectives.is_open():
+		_objectives.close()
 	if _metrics != null:
 		_metrics.record("help")
 	_help_restore_capture = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
@@ -3501,6 +3785,17 @@ func _build_ui() -> void:
 	_onboarding.configure(_i18n)
 	_onboarding.dismissed.connect(_on_onboarding_dismissed)
 	_onboarding.controls_requested.connect(_on_onboarding_controls)
+	# The objective card lives on its own layer so it draws above the editor
+	# HUD but below the controls overlay (95) and the controls onboarding (96).
+	var objectives_layer := CanvasLayer.new()
+	objectives_layer.name = "ObjectiveCardLayer"
+	objectives_layer.layer = 94
+	add_child(objectives_layer)
+	_objectives = ObjectiveCardScene.instantiate()
+	objectives_layer.add_child(_objectives)
+	_objectives.configure(_i18n)
+	_objectives.set_provider(_objective_state)
+	_objectives.dismissed.connect(_on_objectives_dismissed)
 
 	var crosshair := Control.new()
 	crosshair.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -4724,6 +5019,8 @@ func _a11y_no_leak(snapshot: Dictionary) -> bool:
 func _apply_locale(update_status: bool = true) -> void:
 	if _help != null:
 		_help.configure(_i18n)
+	if _objectives != null:
+		_objectives.configure(_i18n)
 	if get_window() != null:
 		get_window().title = _i18n.t("base.editor.window.title")
 	if _language_label != null:
@@ -4988,6 +5285,9 @@ func _save_to_library(path: String, hash: String, name: String) -> void:
 		1 if bool(insert.get("inserted", false)) else 0,
 		int(insert.get("count", 0)),
 	])
+	_library_inserts += 1
+	if _objectives != null:
+		_objectives.refresh()
 	if _metrics != null:
 		_metrics.record("library_insert" if bool(insert.get("inserted", false)) else "library_existing")
 
