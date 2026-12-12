@@ -1,0 +1,46 @@
+{
+  "format_version": 1,
+  "bench": "editor_remesh_atlas",
+  "generated_at": "2026-12-12T10:36:28Z",
+  "advisory": true,
+  "gate": false,
+  "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+  "notes": "Advisory developer-machine reference, not a CI gate. `editor_remesh --runs 5 --atlas-uv2`, release build, headless Rust only. Absolute milliseconds vary with host load; the machine-independent pins are the scene counts, quad counts, vertex counts, layer_misses, and layers_checksum. The atlas pass is the Rust equivalent of `_apply_voxel_layers` in godot/editor.gd (palette lookup plus UV2 buffer); the Godot mesh surface rebuild and upload are not measured here.",
+  "command": "cargo run --release -p townsmith-bench --bin editor_remesh -- --runs 5 --atlas-uv2",
+  "runs": 5,
+  "scene": {
+    "chunks": 75,
+    "voxels": [160, 96, 160],
+    "chunk": [2, 1, 2],
+    "chunk_size": 32,
+    "solid_voxels": 266816,
+    "full_quads": 305,
+    "chunk_quads": 24
+  },
+  "baseline": {
+    "full_ms_median": 76.9696,
+    "chunk_ms_median": 0.9718,
+    "speedup": 79.21
+  },
+  "atlas": {
+    "uv2": true,
+    "full": {
+      "atlas_ms": 76.9889,
+      "delta_pct": 0.03,
+      "combined_ms": 78.0583,
+      "assign_us": 19.288,
+      "vertices": 1220,
+      "layer_misses": 4,
+      "layers_checksum": "e74c3bd6473e0951"
+    },
+    "chunk": {
+      "atlas_ms": 0.9733,
+      "delta_pct": 0.16,
+      "combined_ms": 0.9829,
+      "assign_us": 1.546,
+      "vertices": 96,
+      "layer_misses": 4,
+      "layers_checksum": "1445f7bc2cb59415"
+    }
+  }
+}
