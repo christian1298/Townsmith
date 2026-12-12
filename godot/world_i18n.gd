@@ -2121,6 +2121,15 @@ static var _packs: Array = []
 static var _skipped_packs: Array = []
 static var _pack_codes: PackedStringArray = PackedStringArray()
 static var _pack_dir: String = ""
+## Lifecycle: the first `WorldI18n.new()` of a process scans the pack directory
+## once, so packs installed in `user://languages/` before launch are active on
+## the first frame. Scene changes construct new tables but reuse this state, and
+## `reload_language_packs()` replaces the arrays wholesale, so neither path can
+## double-read the directory, duplicate a pack code, or repeat a skip warning.
+static var _discovery_done := false
+## Effective root of the last scan (`_pack_dir` already resolved through the
+## `LanguagePacks` override). Empty until the first scan.
+static var _loaded_dir := ""
 
 var _locale: String = DEFAULT_LOCALE
 ## Test-only pseudo-locale table (layout long-text pass). Keys map to the
@@ -2129,6 +2138,7 @@ var _override_table: Dictionary = {}
 
 
 func _init(locale: String = "") -> void:
+	ensure_language_packs_loaded()
 	_locale = _resolve_locale(locale)
 
 
@@ -2143,21 +2153,48 @@ func set_locale(locale: String) -> String:
 	return _locale
 
 
-## Point discovery at `dir` (test override) and reload immediately.
-static func set_language_pack_dir(dir: String) -> void:
-	_pack_dir = dir
+## Load `user://languages` (or the override set by
+## `LanguagePacks.set_dir_override`) once per process. First frame and any
+## explicit caller share the same guard, so repeated construction or a scene
+## change never pays for a second startup scan. Safe to call at any time after
+## the engine has a user data directory; the first call is the discovery.
+static func ensure_language_packs_loaded() -> void:
+	if _discovery_done:
+		return
+	reload_language_packs()
+
+
+## Point discovery at `dir` (test override) and reload immediately. An
+## unchanged effective directory is a no-op, which keeps startup discovery and
+## a redundant `set_language_pack_dir("")` from scanning twice. Pass `force` to
+## rescan the same directory after adding or removing files.
+static func set_language_pack_dir(dir: String, force: bool = false) -> void:
+	_pack_dir = dir.strip_edges()
+	if not force and _discovery_done and _effective_pack_dir() == _loaded_dir:
+		return
 	reload_language_packs()
 
 
 ## Rescan the pack directory. Deterministic: packs are sorted by code and a
-## malformed file is skipped with a reason code, never an error.
+## malformed file is skipped with a reason code, never an error. The result is
+## assigned wholesale (never appended), so repeated reloads cannot duplicate
+## entries, and a removed file disappears on the next scan.
 static func reload_language_packs() -> void:
+	var root := _effective_pack_dir()
 	var result: Dictionary = LanguagePacks.load_all(_pack_dir)
 	_packs = result.get("packs", [])
 	_skipped_packs = result.get("skipped", [])
 	_pack_codes = PackedStringArray()
 	for pack in _packs:
 		_pack_codes.append(str((pack as Dictionary).get("code", "")))
+	_loaded_dir = root
+	_discovery_done = true
+
+
+## `_pack_dir` when set, otherwise the loader's default/override directory.
+static func _effective_pack_dir() -> String:
+	var trimmed := _pack_dir.strip_edges()
+	return trimmed if not trimmed.is_empty() else LanguagePacks.pack_dir()
 
 
 ## EN, DE, then loaded packs in code order.
