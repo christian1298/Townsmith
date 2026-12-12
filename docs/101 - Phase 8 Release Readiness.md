@@ -109,7 +109,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
 | Marketing trailer and store page | **Missing** | — | — |
 | Privacy and crash-consent copy | **Missing** | — | Localized consent + docs |
-| Rollback plan | **Partial** | Atomic `.bak`, `--save-rotate 0..=10` chain, `--verify-save` offline check (`SERVER_VERIFY`); git history | Published rollback runbook |
+| Rollback plan | **Partial** | Atomic `.bak`, `--save-rotate 0..=10` chain, `--verify-save` (`SERVER_VERIFY`), and `scripts/rollback_check.sh` chain inventory (`ROLLBACK_CHECK status=ok`); [[106 - Rollback Runbook]] | Live restore drill on a staging server |
 
 ## 3. Exit-criteria gate
 
