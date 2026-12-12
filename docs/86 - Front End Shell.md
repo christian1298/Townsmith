@@ -207,26 +207,6 @@ pre-capture snapshot and Reset defaults returns to WASD.
 
 ## First-run objective card (2026-12-12)
 
-The editor shows a dismissible objective card after the controls onboarding:
-**Place a blueprint**, **Build it**, **Move a resident in**. Rows are driven by
-the editor's own counters (library inserts, construction, residents), never by
-timers, and a missing counter stays unchecked. Dismissal persists in
-`user://onboarding.cfg` (`[onboarding] objective_card_dismissed`), so a reload
-does not reopen it; the help overlay can reopen it. The card does not pause the
-tree or block input outside itself. `OBJECTIVE_CARD status=ok checks=26 rows=3
-dismiss=1 reopen=1` (`scripts/smoke_objective_card.sh`).
-
-## First-run objectives (2026-12-12)
-
-The blueprint editor shows a one-time **objective card** after the controls
-onboarding: place a blueprint, build it, move a resident in. Rows read the
-editor's real counters and stay unchecked when a counter is unavailable.
-**Dismiss** persists `objective_card_dismissed=true` in `user://onboarding.cfg`;
-the card never pauses the editor or edits the volume. `OBJECTIVE_CARD status=ok
-checks=26 rows=3 dismiss=1 reopen=1` (`scripts/smoke_objective_card.sh`).
-
-## First-run objective card (2026-12-12)
-
 After the controls onboarding, a fresh editor profile shows a dismissible card
 with three checklist rows: **Place a blueprint**, **Build it**, and **Move a
 resident in**. Rows read the editor's own counters; a counter the editor does
