@@ -76,6 +76,7 @@ pub mod traffic;
 pub mod tutorial;
 pub mod utilities;
 pub mod voxel_edit;
+pub mod zone;
 
 use std::error::Error;
 use std::fmt;
@@ -255,6 +256,10 @@ pub use voxel_edit::{
     in_bounds, is_canonical_blueprint_hash, validate_batch, EditBatchError, PlacedBlueprintEdit,
     VoxelEdit, VoxelEditError, BLUEPRINT_HASH_HEX_LEN, BLUEPRINT_HASH_PREFIX, MATERIAL_EMPTY,
     MATERIAL_RESERVED, MAX_EDITS_PER_BATCH, MAX_EDIT_LOG,
+};
+pub use zone::{
+    cell_at_world, cell_center_world, zone_tax_multipliers, ZoneCell, ZoneError, ZoneKind, ZoneMix,
+    ZoneStore, MAX_ZONE_CELLS, MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
 };
 
 /// Floor-to-floor height used by the synthetic layout, in meters.

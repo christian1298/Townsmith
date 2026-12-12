@@ -68,6 +68,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Tutorial skip and replay | **Ready** | `CAMPAIGN_SKIP checks=9 skip=1 replay=1` | — |
 | Editor first-run card | **Ready** | `EDITOR_ONBOARDING checks=22` | — |
 | Editor objective card state | **Ready** | Per-profile dismissal, completed rows, and Minimise/Expand persist; Help → Reset objectives clears them with a completion-only confirmation. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | — |
+| Zoning paint, overlay, and persistence | **Ready** | The Mayor `Zone` tool (`O`) paints and erases 4 m residential/commercial/industrial/park cells in straight drag runs with a one-cell cursor and `Esc` cancel; `Shift+O` toggles a semi-transparent colour layer and a text legend. Cells persist in the optional `zones` save object and drive D-030's home/work mix (D-050). `ZONING status=ok checks=<n> paint=1 erase=1 overlay=1 legend=1 persist=1 mix=1 empty=1` (`scripts/smoke_zoning.sh`); [[02 - Game Design]], [[10 - Decisions]] | Zoned growth from painted cells, per-district mix readouts, and a painted-zone visual pass on target hardware |
 | New-player completion without help | **External** | Manual checklist docs/100 | Recorded 30–45 minute session |
 | In-game help and controls | **Ready** | `CONTROLS_HELP`, `EDITOR_HELP rows=19` | — |
 

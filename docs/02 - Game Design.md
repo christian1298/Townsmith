@@ -183,6 +183,8 @@ The world is not a fixed city tile. It is an **effectively infinite**, procedura
 | Infrastructure | Power, water, sewage, transit, waste | Direct placement only |
 
 - Zoning applies **inside settlements**. In the wilderness, the player places buildings directly.
+- The player paints zone cells on the ground with the **Zone** tool (`O`): 4 m residential, commercial, industrial, or park cells, selected with `1`–`4` and erased with `0`. A drag paints a straight run; `Esc` cancels the run or leaves the tool. `Shift+O` toggles the semi-transparent colour layer and its legend, which names residential green, commercial blue, industrial amber, and park teal in text.
+- Painted cells are stored per cell in the world save and are the source of truth for a district's home/work mix (D-050). Residential cells weight the resident side of D-030's tax multiplier, commercial and industrial cells the business side, and park cells stay neutral. A world with no painted cells writes no `zones` object and keeps its previous save bytes.
 - Zoned growth consumes demand: citizens need housing, shops need customers, factories need workers and freight.
 - The player can steer growth with taxes, policies, district rules, and blueprint allowlists.
 - If the library has no suitable blueprint, the city can fall back to a small set of **starter blueprints** shipped with the game. Modders and players can replace them.
