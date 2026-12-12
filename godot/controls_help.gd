@@ -53,6 +53,7 @@ const GROUPS := [
 			["Esc", "base.ui.controls.row.back"],
 			["G", "base.ui.controls.row.road"],
 			["H", "base.ui.controls.row.lot"],
+			["X", "base.ui.controls.row.bulldoze"],
 			["R", "base.ui.controls.row.rotate_blueprint"],
 			["I / U / K", "base.ui.controls.row.trades"],
 			["1 / 2 / 3", "base.ui.controls.row.zone"],

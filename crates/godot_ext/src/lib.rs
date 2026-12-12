@@ -39,23 +39,23 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::{
-    advise, compose_tax_multiplier, diff_selection, evaluate_tutorial, first_construction_payment,
-    heatmap_grid, normalize_rotation, policy_placement_denial, resolve_settlement_tax, road_cost,
-    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
-    summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion,
-    CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier, ConstructionSite,
-    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, Home, Household, IndustryKind,
-    IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore,
-    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
-    NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
-    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
+    advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
+    first_construction_payment, heatmap_grid, normalize_rotation, policy_placement_denial,
+    resolve_settlement_tax, road_cost, settle_first_installment, starter, structure_age_error,
+    summarize, summarize_district, summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState,
+    CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier,
+    ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry,
+    DistrictHeatmap, DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest,
+    DistrictPolicyStore, DistrictSummary, Economy, EconomyTick, EditBatchError, Home, Household,
+    IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest,
+    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
+    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
+    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
+    ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore,
+    RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
     SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
     TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, DAY_SECONDS,
     DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
     MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
     MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
@@ -4005,6 +4005,294 @@ impl TownsmithCore {
         removed
     }
 
+    /// Authoritative preview for bulldozing one building.
+    ///
+    /// Read-only. Returns the target name, current phase, whether it is
+    /// complete, occupied residents/jobs, the refund the treasury would
+    /// credit, and whether the UI must ask for confirmation. The refund uses
+    /// [`bulldoze_refund`], capped by the amount actually charged, so the
+    /// client never computes or invents a refund.
+    #[func]
+    fn world_bulldoze_preview(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "placement id must be non-negative");
+        };
+        self.bulldoze_quote(seed, id)
+    }
+
+    fn bulldoze_quote(&self, seed: u64, placement_id: u64) -> VarDictionary {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return placement_simple_error("no_world", "no world placement store is open");
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        let Some(placement) = store
+            .placements
+            .iter()
+            .find(|placement| placement.id == placement_id)
+        else {
+            return placement_simple_error(
+                "unknown_placement",
+                format!("placement {placement_id} is not in this world"),
+            );
+        };
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let site = construction.site(placement_id);
+        let legacy = site.is_none();
+        let complete = site.is_none_or(ConstructionSite::is_complete);
+        let cost_paid = site.map_or(0.0, |site| site.cost_paid);
+        let completed_at_s = site.and_then(|site| site.completed_at_s);
+        let (residents, workers, population) = {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match population.as_ref() {
+                Some(runtime) => (
+                    runtime
+                        .households
+                        .get(&placement_id)
+                        .map_or(0, |household| household.residents),
+                    runtime.staffing.get(&placement_id).copied().unwrap_or(0),
+                    runtime.population(),
+                ),
+                None => (0, 0, 0),
+            }
+        };
+        let (now_s, balance, treasury_open) = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match economy.as_ref() {
+                Some(economy) if economy.seed == seed => {
+                    (economy.days_elapsed * DAY_SECONDS, economy.balance, true)
+                }
+                _ => (0.0, 0.0, false),
+            }
+        };
+        let refund = if treasury_open {
+            bulldoze_refund(
+                placement.material_cost,
+                cost_paid,
+                complete,
+                completed_at_s,
+                now_s,
+            )
+        } else {
+            0.0
+        };
+        let age_s = completed_at_s
+            .filter(|completed| completed.is_finite() && now_s >= *completed)
+            .map(|completed| now_s - completed)
+            .unwrap_or(-1.0);
+        let occupied = residents > 0 || workers > 0;
+        let requires_confirm = refund <= 0.000_001 || complete || occupied;
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("found", true);
+        result.set("kind", &GString::from("building"));
+        result.set("id", placement_id as i64);
+        result.set("name", &GString::from(placement.name.as_str()));
+        result.set("complete", complete);
+        result.set("legacy", legacy);
+        result.set(
+            "phase",
+            &GString::from(if legacy {
+                "complete"
+            } else {
+                site.map_or("unknown", |site| site.phase.code())
+            }),
+        );
+        result.set(
+            "progress",
+            site.map_or(1.0, |site| f64::from(site.progress())),
+        );
+        result.set("material_cost", placement.material_cost);
+        result.set("charged", cost_paid);
+        result.set("refund", refund);
+        result.set("treasury_open", treasury_open);
+        result.set("balance", balance);
+        result.set("completed_at_s", completed_at_s.unwrap_or(-1.0));
+        result.set("age_s", age_s);
+        result.set("residents", i64::from(residents));
+        result.set("workers", i64::from(workers));
+        result.set("job_slots", i64::from(placement.job_slots));
+        result.set("occupied", occupied);
+        result.set("requires_confirm", requires_confirm);
+        result.set("population", population as i64);
+        result.set(
+            "center",
+            &PackedFloat32Array::from(placement.center.to_vec()).to_variant(),
+        );
+        result.set(
+            "footprint",
+            &PackedFloat32Array::from(placement.footprint_m.to_vec()).to_variant(),
+        );
+        result.set(
+            "bounds",
+            &PackedFloat32Array::from(placement.bounds_m.to_vec()).to_variant(),
+        );
+        result
+    }
+
+    /// Remove one building and credit its authoritative refund.
+    ///
+    /// The refund is resolved before the store changes, then removed through
+    /// the same cleanup path as [`Self::world_remove_placement`], and finally
+    /// credited with [`Economy::refund_construction`]. A missing treasury or a
+    /// different seed leaves the balance untouched and reports a zero refund;
+    /// the removal itself is still authoritative.
+    #[func]
+    fn world_bulldoze(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "placement id must be non-negative");
+        };
+        let mut result = self.bulldoze_quote(seed, id);
+        if !result.get("ok").is_some_and(|value| value.to::<bool>()) {
+            return result;
+        }
+        let refund = result.get("refund").map_or(0.0, |value| value.to::<f64>());
+        let population_before = result
+            .get("population")
+            .map_or(0, |value| value.to::<i64>());
+        let balance_before = result.get("balance").map_or(0.0, |value| value.to::<f64>());
+        if !self.world_remove_placement(id as i64) {
+            return placement_simple_error(
+                "unknown_placement",
+                format!("placement {id} disappeared before the bulldoze"),
+            );
+        }
+        let mut credited = 0.0;
+        if refund > 0.0 {
+            let mut guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(economy) = guard.as_mut() {
+                if economy.seed == seed {
+                    economy.refund_construction(refund);
+                    credited = refund;
+                }
+            }
+        }
+        let population_after = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map_or(0, CityRuntime::population);
+        let balance_after = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(balance_before, |economy| economy.balance);
+        result.set("removed", true);
+        result.set("refund", credited);
+        result.set("population_before", population_before);
+        result.set("population_after", population_after as i64);
+        result.set("balance_before", balance_before);
+        result.set("balance_after", balance_after);
+        result
+    }
+
+    /// Authoritative preview for bulldozing one road segment.
+    ///
+    /// This slice places roads without a material charge, so the recorded
+    /// charge is zero and the refund is zero. The same 24-hour/full, then 50%
+    /// rule applies unchanged once a segment carries a charge; a zero refund
+    /// always asks for confirmation.
+    #[func]
+    fn road_bulldoze_preview(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "road seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "road id must be non-negative");
+        };
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_ref() else {
+            return placement_simple_error("no_roads", "no road store is open");
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the road store belongs to a different seed",
+            );
+        }
+        let Some(road) = store.roads.iter().find(|road| road.id == id) else {
+            return placement_simple_error(
+                "unknown_road",
+                format!("road {id} is not in this world"),
+            );
+        };
+        let charged = 0.0;
+        let refund = bulldoze_refund(0.0, charged, true, None, 0.0);
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("found", true);
+        result.set("kind", &GString::from("road"));
+        result.set("id", id as i64);
+        result.set("name", &GString::new());
+        result.set("length_m", road.length_m());
+        result.set("width_m", i64::from(road.width_m));
+        result.set("runs_along_x", road.runs_along_x());
+        result.set(
+            "center",
+            &PackedFloat32Array::from(road.center().to_vec()).to_variant(),
+        );
+        result.set("material_cost", 0.0);
+        result.set("charged", charged);
+        result.set("refund", refund);
+        result.set("complete", true);
+        result.set("occupied", false);
+        result.set("residents", 0);
+        result.set("workers", 0);
+        result.set("job_slots", 0);
+        result.set("requires_confirm", true);
+        result.set("treasury_open", false);
+        result
+    }
+
+    /// Remove one road segment. Roads carry no charge in this slice, so the
+    /// treasury is untouched; the removal is still the authoritative store op.
+    #[func]
+    fn road_bulldoze(&self, seed: i64, id: i64) -> VarDictionary {
+        let mut result = self.road_bulldoze_preview(seed, id);
+        if !result.get("ok").is_some_and(|value| value.to::<bool>()) {
+            return result;
+        }
+        if !self.road_remove(id) {
+            return placement_simple_error(
+                "unknown_road",
+                format!("road {id} disappeared before the bulldoze"),
+            );
+        }
+        result.set("removed", true);
+        result.set("refund", 0.0);
+        result.set("balance_before", 0.0);
+        result.set("balance_after", 0.0);
+        result.set("population_before", 0);
+        result.set("population_after", 0);
+        result
+    }
+
     /// Advance every construction site by `delta_seconds`.
     ///
     /// Returns `{ ok, completed[], phase_changed[], active, stalled,
@@ -4020,13 +4308,29 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let report = store.tick(delta_seconds);
-        let payments = {
+        let (payments, completed_at_s) = {
             let mut economy = self
                 .economy
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            settle_construction_payments(&mut store, economy.as_mut())
+            // The treasury clock is the simulated clock the refund window uses.
+            // With no open treasury there is no authoritative timestamp, so a
+            // completed site keeps `None` and bulldoze conservatively uses 50%.
+            let completed_at_s = economy
+                .as_ref()
+                .map(|economy| economy.days_elapsed * DAY_SECONDS);
+            let payments = settle_construction_payments(&mut store, economy.as_mut());
+            (payments, completed_at_s)
         };
+        if let Some(completed_at_s) = completed_at_s {
+            for id in &report.completed {
+                if let Some(site) = store.site_mut(*id) {
+                    if site.completed_at_s.is_none() {
+                        site.completed_at_s = Some(completed_at_s);
+                    }
+                }
+            }
+        }
         let mut completed: Array<i64> = Array::new();
         for id in &report.completed {
             completed.push(*id as i64);
@@ -12201,6 +12505,7 @@ fn construction_site_to_dictionary(site: &ConstructionSite, trade: Option<Trade>
     result.set("progress", f64::from(site.progress()));
     result.set("elapsed_s", f64::from(site.elapsed_s));
     result.set("total_s", f64::from(site.total_s));
+    result.set("completed_at_s", site.completed_at_s.unwrap_or(-1.0));
     result.set("materials_required", site.materials_required as i64);
     result.set("materials_delivered", site.materials_delivered as i64);
     result.set("crew_required", i64::from(site.crew_required));

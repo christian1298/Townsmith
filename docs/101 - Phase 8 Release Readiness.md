@@ -61,6 +61,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
 | M0 campaign tutorial | **Ready** | Five derived objectives, `CAMPAIGN_PANEL checks=19` | — |
+| Bulldoze with refunds | **Ready** | Target, red outline, exact quote, confirmation-only rules, resident displacement, and authoritative treasury refunds through `Economy::refund_construction`; `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` (`scripts/smoke_bulldoze.sh`); [[02 - Game Design]] §demolition | Recorded physical-controller demolition pass; road charging (the current slice places roads free, so a road refund is 0) |
 | Tutorial skip and replay | **Ready** | `CAMPAIGN_SKIP checks=9 skip=1 replay=1` | — |
 | Editor first-run card | **Ready** | `EDITOR_ONBOARDING checks=22` | — |
 | Editor objective card state | **Ready** | Per-profile dismissal, completed rows, and Minimise/Expand persist; Help → Reset objectives clears them with a completion-only confirmation. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | — |

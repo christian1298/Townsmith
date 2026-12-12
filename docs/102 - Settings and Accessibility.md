@@ -138,7 +138,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
-| Controls help | `CONTROLS_HELP checks=19 rows=21` | Full keyboard reference and focus trap |
+| Controls help | `CONTROLS_HELP checks=19 rows=22` | Full keyboard reference and focus trap |
 | Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
 | Editor objective card | `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | Dismiss and Minimise are focusable; completed-row names update to “Done”; progress stays a polite live region; descriptions stay ≤160 chars |
@@ -148,6 +148,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | Toast announcements | `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
+| Bulldoze | `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` | Red target outline, exact name/refund in the HUD and screen-reader name, confirmation-only rules, resident displacement, cancel-without-change, authoritative treasury deltas, and no pulse under Reduced motion |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 | Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
@@ -166,9 +167,21 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 | B | Open the pause overlay / resume from pause |
 | X | Rotate the ghost 90° |
 | Y | Open the blueprint library picker (content-addressed packages) |
+| Back | Toggle bulldoze mode; A arms/removes, B/Esc cancels |
 | Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
 
-Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
+Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged. `X` now toggles bulldoze mode and the developer terrain raise moved to `Ctrl+X`; Shift+X keeps the dashboard settlement-release chord.
+
+### Bulldoze controls
+
+| Input | Action |
+|---|---|
+| `X` / HUD **Bulldoze** / pad **Back** | Toggle bulldoze mode; the ghost hides and the target gets a red outline |
+| Mouse right-click | Select a building as the target |
+| Mouse left-click / `Enter` / pad **A** | Arm the confirmation when the quote requires one; a second press removes |
+| `Esc` / pad **B** | Cancel the armed confirmation first; with nothing armed, leave bulldoze mode |
+
+The HUD readout and the **Bulldoze** button's screen-reader name both carry the target name and exact refund. Confirmation is required only when the refund is zero or the target is a completed building; an occupied building also always confirms and states how many residents will be displaced. Cancel leaves placements, treasury, population, and checksums untouched. The red outline pulses only when Reduced motion is Off; with it On the emission is constant. There is no bulldoze undo, so `Ctrl+Z` never restores a demolished target. The refund itself is resolved and credited in Rust through `Economy::refund_construction`; the shell only displays the quote.
 
 ### Road runs
 
