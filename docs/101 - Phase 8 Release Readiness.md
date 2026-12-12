@@ -88,6 +88,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accents, plus the voxel texture-array palette remap (`MENU_COLOR_MODE checks=19`, `VOXEL_TEXTURE_ARRAY ... cvd=1`) | Per-widget contrast audit |
 | Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
 | Gamepad coverage | **Ready** | Editor palette/dialogs, menus, chat, settlement screens, and a pad-only build loop (`GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`) | Recorded physical-controller pass; non-movement rebinding for build actions |
+| Household demand and capacity panel | **Ready** | F1 dashboard section reads live `city_summary` housing/jobs and `utilities_state` demand/capacity; labels Short, Balanced, and Over capacity; shows `—` when data is absent; EN/DE rows carry units and a11y names (`DEMAND_PANEL status=ok checks=59 housing=1 jobs=1 utilities=1 short=1 balanced=1 pad=1`) | Visual pass at 150% UI scale and a recorded screen-reader announcement |
 
 ### Localization
 
