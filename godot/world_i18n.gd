@@ -628,6 +628,14 @@ const TABLES := {
 		"base.ui.bulldoze.done": "{name} removed · refund {refund}",
 		"base.ui.bulldoze.failed": "Bulldoze failed: {error}",
 		"base.ui.bulldoze.road_name": "Road #{id}",
+		# Photo mode (P / L3): view-only HUD hide and F12 screenshot.
+		"base.ui.photo.hint": "Photo mode · P to exit",
+		"base.ui.photo.enter": "Photo mode on",
+		"base.ui.photo.exit": "Photo mode off",
+		"base.ui.photo.saved": "Screenshot saved: {file}",
+		"base.ui.photo.save_failed": "Screenshot could not be saved",
+		"base.ui.photo.a11y": "Photo mode",
+		"base.ui.photo.a11y_desc": "Announcements for entering and leaving photo mode",
 		# Modal messages: selection, placement, crew, save/load.
 		"base.ui.modal.select_building": "Select a building first (RMB)",
 		"base.ui.modal.select_building_full": "Select a building first (right-click)",
@@ -1972,6 +1980,14 @@ const TABLES := {
 		"base.ui.bulldoze.done": "{name} entfernt · Erstattung {refund}",
 		"base.ui.bulldoze.failed": "Abriss fehlgeschlagen: {error}",
 		"base.ui.bulldoze.road_name": "Straße #{id}",
+		# Fotomodus (P / L3): reine Ansicht, HUD aus, F12-Screenshot.
+		"base.ui.photo.hint": "Fotomodus · P zum Beenden",
+		"base.ui.photo.enter": "Fotomodus an",
+		"base.ui.photo.exit": "Fotomodus aus",
+		"base.ui.photo.saved": "Screenshot gespeichert: {file}",
+		"base.ui.photo.save_failed": "Screenshot konnte nicht gespeichert werden",
+		"base.ui.photo.a11y": "Fotomodus",
+		"base.ui.photo.a11y_desc": "Ansagen beim Betreten und Verlassen des Fotomodus",
 		# Modalmeldungen: Auswahl, Platzierung, Crew, Speichern/Laden.
 		"base.ui.modal.select_building": "Zuerst ein Gebäude auswählen (RMB)",
 		"base.ui.modal.select_building_full": "Zuerst ein Gebäude auswählen (Rechtsklick)",

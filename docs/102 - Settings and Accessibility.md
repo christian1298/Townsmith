@@ -199,6 +199,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 | Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
+| Photo mode | `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1` | Every HUD/overlay/outline hides and the prior mixed visibility restores exactly, the sim clock freezes and resumes at the remembered rate, edits are refused, F12 writes a named PNG with a toast, pad L3 toggles, and the render checksum is unchanged while off |
 | Widget contrast | `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4` | WCAG AA ratio for main-menu, Settings, pause, HUD, and editor text in all five colour modes (`scripts/smoke_contrast_audit.sh`) |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
@@ -329,6 +330,21 @@ The main menu itself is not animated, and benchmark camera routes remain measure
 
 **Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` (`scripts/smoke_perf_hud.sh`) pins hidden-by-default, F3 toggle, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
 
+### Photo mode
+
+Photo mode is a **view-only** state for taking screenshots. It hides the HUD and freezes the simulation clock exactly like a pause (D-021 pause semantics: the simulation stops, there is no auto-resume, and leaving is an explicit action). It does **not** pause the scene tree: the camera keeps its own `_process`, so orbit, pan, and zoom stay live while every build/edit path is refused.
+
+| Control | Action |
+|---|---|
+| `P` (world, dashboard closed) | Enter photo mode. With the F1 dashboard open, `P` stays the policy-create chord; `Shift+P` stays remove. |
+| `P`, `Esc`, pad **L3** (left-stick click) | Leave photo mode |
+| `F12` (in photo mode) | Save a screenshot to `user://screenshots/<city>-<day>-<tick>.png` and show a toast naming the file |
+| `F12` (outside photo mode) | Unchanged: opens the controls reference |
+
+`<city>` is the active save's file stem, lowercased and slugged to `[a-z0-9-]` (bounded at 32 characters, `city` when unnamed). `<day>` and `<tick>` come from the same simulated clock the performance HUD shows and are frozen for the duration of the mode, so two shots in one session land on the same tick and overwrite only when nothing has advanced. The PNG is written as a temp file and renamed; a failed write reports an error toast and leaves no partial `.png`. A headless run cannot read the framebuffer, so it writes a small solid image (the same fallback the save-preview path uses) so the contract still leaves nonzero bytes. Screenshots are local files only: they never require a network, are never read by the renderer, and are excluded from benchmark checksums.
+
+Entry and exit each announce **once** through a 1×1 zero-alpha polite live region (''Photo mode on'' / ''Photo mode off''); the hint is a plain, non-focusable label, not a live region, so it is never re-read. The bottom-centre hint `Photo mode · P to exit` appears for 3 s and then fades through `UiMotion` (instant under **Reduced motion**); no other animation is introduced. The hint and the screenshot toast are hidden for the captured frame, so neither can appear in a screenshot. Exiting restores the exact pre-entry visibility of every HUD surface — including one the player had deliberately hidden — the developer HUD's saved on/off preference, the 3D ghost/selection/outline overlays, and the remembered simulation rate. `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1` (`scripts/smoke_photo_mode.sh`) runs the live world scene and asserts all of the above, including that the deterministic render checksum is unchanged while the mode is off. A recorded physical-controller and GPU screenshot pass remain manual evidence.
+
 ## 5. Keybind conflicts
 
 `godot/keybind_conflicts.gd` is the single source of truth for every action
@@ -343,6 +359,8 @@ rows plus the fixed shortcuts a captured key could otherwise shadow:
 | Editor | Undo (`Ctrl+Z`), Redo (`Ctrl+Y`), Brush (`X`), Door (`E`), Door options (`Y`), Language (`L`), Mirror (`M`), Room overlay (`R`), Grid (`G`), Structure (`H`) |
 | UI | Accept (`Enter`, pad A), Cancel (`Esc`, pad B), Focus up/down/left/right (arrows, D-pad) |
 | System | Controls help (`F12`, `Shift+/`), Save (`F5`), Load (`F9`) |
+
+Photo mode is a fixed world shortcut: `P` (outside the dashboard) toggles it, `Esc` or pad **L3** leaves it, and `F12` inside it captures a screenshot. None of these are rebindable, and the catalog does not own them, so a captured movement/build key cannot shadow them.
 
 A **conflict** is two different actions resolving to the same keycode with the
 same modifiers, or the same pad button with the same chord modifier, **inside
