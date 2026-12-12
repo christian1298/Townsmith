@@ -114,7 +114,9 @@ values. Audio-only saves preserve it. `MENU_UI_SCALE status=ok checks=14
 scale=1 cancel=1` is the contract (`scripts/smoke_ui_scale.sh`).
 ## Pause restart (2026-12-09)
 
-The in-game pause overlay lists Resume, Save Now, **Restart City**, Save to slot N, Main Menu, Quit, and the audio row. Restart City opens a modal confirmation inside the overlay; Cancel is focused first and keeps the current campaign, while Restart reloads `world_placement.tscn` as a fresh New City campaign. The slot files are not modified until the next save. `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` pins the row, confirmation focus, cancel, the unchanged audio contract, a polite open announcement, a closed forward/reverse Tab ring, a closed D-pad cycle, labelled panel/rows, and a disabled **Settings** row that points at the Main Menu overlay.
+The in-game pause overlay lists Resume, Save Now, **Save As…**, **Restart City**, Save to slot N, Main Menu, Quit, and the audio row. Restart City opens a modal confirmation inside the overlay; Cancel is focused first and keeps the current campaign, while Restart reloads `world_placement.tscn` as a fresh New City campaign. The slot files are not modified until the next save. `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` pins the row, confirmation focus, cancel, the unchanged audio contract, a polite open announcement, a closed forward/reverse Tab ring, a closed D-pad cycle, labelled panel/rows, and a disabled **Settings** row that points at the Main Menu overlay.
+
+**Save As…** opens a second in-panel dialog with three slot rows (name, `Pop n · Day n`, and `Occupied`/`Empty`), a name field, Save, and Cancel. A free slot writes immediately; an occupied slot raises an inline overwrite confirmation whose default focus is Cancel. Cancel and Esc write nothing, and focus returns to the Save As row. The world still owns the write through `godot/save_slots.gd`, so the picker and the dialog share the same sidecar shape. Marker: `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1`.
 
 ## Camera sensitivity and invert (2026-12-09)
 

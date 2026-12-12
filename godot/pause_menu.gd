@@ -10,12 +10,20 @@ extends CanvasLayer
 ## The menu owns no game state. "Save Now" calls the callback the world scene
 ## supplies, so persistence stays in `world_placement.gd`; "Save to slot N"
 ## cycles the three autosave slots (1→2→3→1) and calls the slot callback with
-## the current slot; "Restart City" opens an in-panel confirmation and, on
-## confirm, hands off to the world's campaign bootstrap (docs/94 §38) rather
-## than rebuilding state here; "Main Menu" unpauses before changing scenes;
-## "Quit" closes the game. Focus wraps through the six buttons and then the
-## audio settings (master volume and mute), and Up/Down, Left/Right on the
-## volume row, Enter/A, Esc/B work on keyboard and gamepad.
+## the current slot; "Save As…" opens an in-panel dialog that lists the three
+## slots, takes a name, and asks before overwriting; "Restart City" opens an
+## in-panel confirmation and, on confirm, hands off to the world's campaign
+## bootstrap (docs/94 §38) rather than rebuilding state here; "Main Menu"
+## unpauses before changing scenes; "Quit" closes the game. Focus wraps
+## through the seven buttons and then the audio settings (master volume and
+## mute), and Up/Down, Left/Right on the volume row, Enter/A, Esc/B work on
+## keyboard and gamepad.
+##
+## The Save As dialog is a third modal focus surface: three slot rows, a name
+## field, Save, and Cancel. Activating an occupied slot's Save asks for an
+## overwrite confirmation first (Cancel is the safe default). Cancel and Esc
+## write nothing and return focus to the Save As row; the world still owns the
+## save file, name sidecar, and thumbnail through callbacks.
 ##
 ## The restart confirmation is a second modal focus surface inside the same
 ## overlay: it starts on Cancel, consumes every key while open, and Esc/B
@@ -47,12 +55,17 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit"]
-## Focus ring order: the six action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
+const BUTTON_IDS := ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit"]
+## Focus ring order: the seven action buttons, then volume, autosave, and mute.
+const FOCUS_IDS := ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
+## Save As dialog ring: three slot rows, the name field, Save, then Cancel.
+const SAVE_AS_IDS := ["slot_1", "slot_2", "slot_3", "name", "save", "cancel"]
+## Overwrite confirmation ring. Cancel is first for the same safe-default
+## reason as Restart City.
+const SAVE_AS_CONFIRM_IDS := ["overwrite_cancel", "overwrite"]
 ## Save-to-slot cycles the same three numbered slots as the world autosave.
 const SAVE_SLOT_COUNT := 3
 ## One key press moves the master volume by this many whole points.
@@ -62,6 +75,8 @@ const MASTER_BUS := "Master"
 var _i18n
 var _save_callback := Callable()
 var _save_slot_callback := Callable()
+var _save_as_callback := Callable()
+var _slot_states_callback := Callable()
 var _restart_callback := Callable()
 var _quit_callback := Callable()
 var _main_menu_scene := MAIN_MENU_SCENE
@@ -97,6 +112,31 @@ var _confirm_panel: PanelContainer
 var _confirm_title: Label
 var _confirm_body: Label
 var _confirm_buttons: Array[Button] = []
+
+## Save As dialog. `_save_as_open` is the modal flag the input path and the
+## smoke read; `_save_as_confirm` is the overwrite step inside it.
+var _save_as_open := false
+var _save_as_confirm := false
+var _save_as_selected := 1
+var _save_as_focus := 0
+var _save_as_confirm_focus := 0
+var _save_as_calls := 0
+var _save_as_states: Array = []
+var _save_as_root: Control
+var _save_as_panel: PanelContainer
+var _save_as_title: Label
+var _save_as_hint: Label
+var _save_as_rows: Array[Button] = []
+var _save_as_name_label: Label
+var _save_as_name: LineEdit
+var _save_as_status: Label
+var _save_as_save: Button
+var _save_as_cancel: Button
+var _save_as_focusables: Array[Control] = []
+var _save_as_confirm_panel: VBoxContainer
+var _save_as_confirm_title: Label
+var _save_as_confirm_body: Label
+var _save_as_confirm_buttons: Array[Button] = []
 
 var _settings_panel: VBoxContainer
 var _settings_label: Label
@@ -140,7 +180,9 @@ func configure(
 	p_main_menu_scene := MAIN_MENU_SCENE,
 	p_quit_callback := Callable(),
 	p_save_slot_callback := Callable(),
-	p_restart_callback := Callable()
+	p_restart_callback := Callable(),
+	p_save_as_callback := Callable(),
+	p_slot_states_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -148,6 +190,8 @@ func configure(
 	_save_slot_callback = p_save_slot_callback
 	_restart_callback = p_restart_callback
 	_quit_callback = p_quit_callback
+	_save_as_callback = p_save_as_callback
+	_slot_states_callback = p_slot_states_callback
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
@@ -284,6 +328,7 @@ func _build_ui() -> void:
 		_focusables[index].focus_neighbor_right = next.get_path()
 
 	_build_confirm_overlay()
+	_build_save_as_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
 
@@ -455,6 +500,194 @@ func _build_confirm_overlay() -> void:
 	_confirm_root.visible = false
 
 
+## Third modal layer for "Save As…". Kept inside the same overlay so the tree
+## stays paused and no extra `Window` is created in a headless run. The root is
+## attached to `_root` before the ring is wired, so every neighbour path is
+## valid at construction time.
+func _build_save_as_overlay() -> void:
+	_save_as_root = Control.new()
+	_save_as_root.name = "SaveAsRoot"
+	_save_as_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_save_as_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_save_as_root)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_save_as_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_save_as_root.add_child(center)
+
+	_save_as_panel = PanelContainer.new()
+	_save_as_panel.name = "SaveAsPanel"
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.07, 0.09, 0.13, 0.98)
+	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.8)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(22)
+	_save_as_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_save_as_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	_save_as_panel.add_child(column)
+
+	_save_as_title = Label.new()
+	_save_as_title.name = "Title"
+	_save_as_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_save_as_title.add_theme_font_size_override("font_size", 24)
+	_save_as_title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	column.add_child(_save_as_title)
+
+	_save_as_hint = Label.new()
+	_save_as_hint.name = "Hint"
+	_save_as_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_save_as_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_save_as_hint.custom_minimum_size = Vector2(440.0, 0.0)
+	_save_as_hint.add_theme_font_size_override("font_size", 14)
+	_save_as_hint.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	column.add_child(_save_as_hint)
+
+	var rows := VBoxContainer.new()
+	rows.name = "SlotRows"
+	rows.add_theme_constant_override("separation", 6)
+	column.add_child(rows)
+	for slot in SAVE_SLOT_COUNT:
+		var button := Button.new()
+		button.name = "Slot%d" % (slot + 1)
+		button.custom_minimum_size = Vector2(440.0, 38.0)
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_font_size_override("font_size", 16)
+		button.focus_entered.connect(_on_save_as_row_focus.bind(slot + 1))
+		button.pressed.connect(_on_save_as_row_pressed.bind(slot + 1))
+		rows.add_child(button)
+		_save_as_rows.append(button)
+
+	var name_row := HBoxContainer.new()
+	name_row.name = "NameRow"
+	name_row.add_theme_constant_override("separation", 10)
+	column.add_child(name_row)
+
+	_save_as_name_label = Label.new()
+	_save_as_name_label.name = "NameLabel"
+	_save_as_name_label.custom_minimum_size = Vector2(64.0, 0.0)
+	_save_as_name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_save_as_name_label.add_theme_font_size_override("font_size", 15)
+	name_row.add_child(_save_as_name_label)
+
+	_save_as_name = LineEdit.new()
+	_save_as_name.name = "Name"
+	_save_as_name.max_length = 24
+	_save_as_name.custom_minimum_size = Vector2(360.0, 38.0)
+	_save_as_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_as_name.focus_mode = Control.FOCUS_ALL
+	_save_as_name.add_theme_font_size_override("font_size", 16)
+	_save_as_name.text_submitted.connect(_on_save_as_name_submitted)
+	name_row.add_child(_save_as_name)
+
+	_save_as_status = Label.new()
+	_save_as_status.name = "SaveAsStatus"
+	_save_as_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_save_as_status.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
+	_save_as_status.accessibility_live = A11Y_LIVE_POLITE
+	column.add_child(_save_as_status)
+
+	var buttons := HBoxContainer.new()
+	buttons.name = "Buttons"
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 12)
+	column.add_child(buttons)
+
+	_save_as_save = Button.new()
+	_save_as_save.name = "Save"
+	_save_as_save.custom_minimum_size = Vector2(170.0, 40.0)
+	_save_as_save.focus_mode = Control.FOCUS_ALL
+	_save_as_save.add_theme_font_size_override("font_size", 17)
+	_save_as_save.pressed.connect(_request_save_as)
+	buttons.add_child(_save_as_save)
+
+	_save_as_cancel = Button.new()
+	_save_as_cancel.name = "Cancel"
+	_save_as_cancel.custom_minimum_size = Vector2(170.0, 40.0)
+	_save_as_cancel.focus_mode = Control.FOCUS_ALL
+	_save_as_cancel.add_theme_font_size_override("font_size", 17)
+	_save_as_cancel.pressed.connect(close_save_as)
+	buttons.add_child(_save_as_cancel)
+
+	_save_as_confirm_panel = VBoxContainer.new()
+	_save_as_confirm_panel.name = "OverwriteConfirm"
+	_save_as_confirm_panel.add_theme_constant_override("separation", 8)
+	column.add_child(_save_as_confirm_panel)
+
+	_save_as_confirm_title = Label.new()
+	_save_as_confirm_title.name = "Title"
+	_save_as_confirm_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_save_as_confirm_title.add_theme_font_size_override("font_size", 18)
+	_save_as_confirm_title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.8))
+	_save_as_confirm_panel.add_child(_save_as_confirm_title)
+
+	_save_as_confirm_body = Label.new()
+	_save_as_confirm_body.name = "Body"
+	_save_as_confirm_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_save_as_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_save_as_confirm_body.custom_minimum_size = Vector2(440.0, 0.0)
+	_save_as_confirm_body.add_theme_font_size_override("font_size", 14)
+	_save_as_confirm_body.add_theme_color_override("font_color", Color(0.86, 0.82, 0.78))
+	_save_as_confirm_panel.add_child(_save_as_confirm_body)
+
+	var confirm_row := HBoxContainer.new()
+	confirm_row.name = "ConfirmButtons"
+	confirm_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	confirm_row.add_theme_constant_override("separation", 12)
+	_save_as_confirm_panel.add_child(confirm_row)
+	for index in SAVE_AS_CONFIRM_IDS.size():
+		var button := Button.new()
+		button.name = "Item_" + str(SAVE_AS_CONFIRM_IDS[index])
+		button.custom_minimum_size = Vector2(160.0, 38.0)
+		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_font_size_override("font_size", 16)
+		button.pressed.connect(_on_save_as_confirm_pressed.bind(str(SAVE_AS_CONFIRM_IDS[index])))
+		button.focus_entered.connect(_on_save_as_confirm_focus.bind(index))
+		confirm_row.add_child(button)
+		_save_as_confirm_buttons.append(button)
+
+	_save_as_focusables = []
+	for button in _save_as_rows:
+		_save_as_focusables.append(button)
+	_save_as_focusables.append(_save_as_name)
+	_save_as_focusables.append(_save_as_save)
+	_save_as_focusables.append(_save_as_cancel)
+	for index in _save_as_focusables.size():
+		_save_as_focusables[index].focus_entered.connect(_on_save_as_focus_entered.bind(index))
+	_wire_closed_ring(_save_as_focusables)
+	_wire_closed_ring(_save_as_confirm_buttons)
+
+	_save_as_confirm_panel.visible = false
+	_save_as_root.visible = false
+
+
+## Closed neighbour ring used by Tab, Up/Down, and the four D-pad directions.
+## Callers must attach the controls to the scene tree first.
+func _wire_closed_ring(controls: Array) -> void:
+	if controls.is_empty():
+		return
+	for index in controls.size():
+		var previous: Control = controls[(index - 1 + controls.size()) % controls.size()]
+		var next: Control = controls[(index + 1) % controls.size()]
+		controls[index].focus_neighbor_top = previous.get_path()
+		controls[index].focus_neighbor_bottom = next.get_path()
+		controls[index].focus_neighbor_left = previous.get_path()
+		controls[index].focus_neighbor_right = next.get_path()
+
+
 func _apply_labels() -> void:
 	var title := _t("base.ui.pause.title", "Paused")
 	_title.text = title
@@ -469,6 +702,7 @@ func _apply_labels() -> void:
 	var labels := {
 		"resume": _t("base.ui.pause.resume", "Resume"),
 		"save": _t("base.ui.pause.save", "Save Now"),
+		"save_as": _t("base.ui.pause.save_as", "Save As…"),
 		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
@@ -477,6 +711,7 @@ func _apply_labels() -> void:
 	var descriptions := {
 		"resume": _t("base.ui.pause.a11y.resume", "Closes the pause menu and returns to the game"),
 		"save": _t("base.ui.pause.a11y.save", "Saves the settlement immediately"),
+		"save_as": _t("base.ui.pause.a11y.save_as", "Opens the Save As dialog to choose a slot and a name"),
 		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
@@ -516,6 +751,8 @@ func _apply_labels() -> void:
 		_confirm_buttons[index].text = confirm_label
 		_confirm_buttons[index].accessibility_name = confirm_label
 		_confirm_buttons[index].accessibility_description = _bounded(str(confirm_descriptions[confirm_id]))
+
+	_apply_save_as_labels()
 
 	_settings_label.text = _t("base.ui.pause.settings", "Gameplay & audio")
 	_settings_label.accessibility_name = _settings_label.text
@@ -635,6 +872,176 @@ func _update_save_slot_label() -> void:
 		"Saves the settlement to slot {slot}",
 		{"slot": str(_save_slot)}
 	))
+
+
+## Dialog chrome and the overwrite question. Row text is refreshed separately
+## because it depends on the live slot states.
+func _apply_save_as_labels() -> void:
+	if _save_as_root == null:
+		return
+	var title := _t("base.ui.pause.save_as.title", "Save As")
+	_save_as_title.text = title
+	_save_as_title.accessibility_name = title
+	_save_as_title.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.title", "Save As dialog")
+	)
+	_save_as_root.accessibility_name = title
+	_save_as_root.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.hint", "Choose a slot, type a name, then save.")
+	)
+	_save_as_panel.accessibility_name = title
+	_save_as_panel.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.hint", "Choose a slot, type a name, then save.")
+	)
+	_save_as_hint.text = _t(
+		"base.ui.pause.save_as.hint", "Choose a slot, type a name, then Save."
+	)
+	_save_as_hint.accessibility_name = _save_as_hint.text
+	_save_as_hint.accessibility_description = _bounded(_save_as_hint.text)
+	_save_as_name_label.text = _t("base.ui.pause.save_as.name", "Name")
+	_save_as_name_label.accessibility_name = _save_as_name_label.text
+	_save_as_name_label.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.name", "Save name")
+	)
+	_save_as_name.placeholder_text = _t(
+		"base.ui.pause.save_as.name_placeholder", "Name (optional)"
+	)
+	_save_as_name.accessibility_name = _t("base.ui.pause.save_as.name", "Name")
+	_save_as_name.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.name", "Save name")
+	)
+	_save_as_save.text = _t("base.ui.pause.save_as.save", "Save")
+	_save_as_save.accessibility_name = _save_as_save.text
+	_save_as_save.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.save", "Saves the settlement to the chosen slot")
+	)
+	_save_as_cancel.text = _t("base.ui.pause.save_as.cancel", "Cancel")
+	_save_as_cancel.accessibility_name = _save_as_cancel.text
+	_save_as_cancel.accessibility_description = _bounded(
+		_t("base.ui.pause.save_as.a11y.cancel", "Closes Save As without writing")
+	)
+	_save_as_status.accessibility_name = _t(
+		"base.ui.pause.save_as.a11y.status", "Save As status"
+	)
+	_save_as_status.accessibility_description = _bounded(_save_as_status.text)
+	var confirm_labels := {
+		"overwrite_cancel": _t("base.ui.pause.save_as.overwrite.cancel", "Cancel"),
+		"overwrite": _t("base.ui.pause.save_as.overwrite.confirm", "Overwrite"),
+	}
+	var confirm_descriptions := {
+		"overwrite_cancel": _t(
+			"base.ui.pause.save_as.a11y.overwrite_cancel",
+			"Keeps the existing save in the slot"
+		),
+		"overwrite": _t(
+			"base.ui.pause.save_as.a11y.overwrite",
+			"Confirms overwriting the occupied slot"
+		),
+	}
+	for index in _save_as_confirm_buttons.size():
+		var id := str(SAVE_AS_CONFIRM_IDS[index])
+		_save_as_confirm_buttons[index].text = str(confirm_labels[id])
+		_save_as_confirm_buttons[index].accessibility_name = str(confirm_labels[id])
+		_save_as_confirm_buttons[index].accessibility_description = _bounded(
+			str(confirm_descriptions[id])
+		)
+	_update_save_as_confirm_text()
+	_refresh_save_as_rows()
+
+
+func _update_save_as_confirm_text() -> void:
+	if _save_as_confirm_title == null:
+		return
+	_save_as_confirm_title.text = _t(
+		"base.ui.pause.save_as.overwrite.title",
+		"Overwrite slot {slot}?",
+		{"slot": str(_save_as_selected)}
+	)
+	_save_as_confirm_body.text = _t(
+		"base.ui.pause.save_as.overwrite.body",
+		"Slot {slot} already has a save. Overwriting replaces it.",
+		{"slot": str(_save_as_selected)}
+	)
+	_save_as_confirm_title.accessibility_name = _save_as_confirm_title.text
+	_save_as_confirm_title.accessibility_description = _bounded(
+		_save_as_confirm_title.text
+	)
+	_save_as_confirm_body.accessibility_name = _t(
+		"base.ui.pause.save_as.a11y.overwrite_body", "Overwrite warning"
+	)
+	_save_as_confirm_body.accessibility_description = _bounded(
+		_save_as_confirm_body.text
+	)
+
+
+## Piece together one bounded row line: slot, name (or Empty), population/day
+## when the info sidecar is valid, and an explicit occupied marker.
+func _refresh_save_as_rows() -> void:
+	_save_as_states = []
+	if _slot_states_callback.is_valid():
+		var result = _slot_states_callback.call()
+		if result is Array:
+			_save_as_states = result
+	for index in _save_as_rows.size():
+		var slot := index + 1
+		var button := _save_as_rows[index]
+		var state := _save_as_state(slot)
+		var present := bool(state.get("present", false))
+		var parts := PackedStringArray()
+		if present:
+			var name_text := str(state.get("name", "")).strip_edges()
+			parts.append(name_text if not name_text.is_empty() else _t(
+				"base.ui.pause.save_as.unnamed", "Unnamed"
+			))
+			var population := int(state.get("population", -1))
+			var age_days := int(state.get("age_days", -1))
+			if population >= 0 and age_days >= 0:
+				parts.append(_t(
+					"base.ui.pause.save_as.meta",
+					"Pop {population} · Day {day}",
+					{
+						"population": str(population),
+						"day": str(age_days),
+					}
+				))
+			parts.append(_t("base.ui.pause.save_as.occupied", "Occupied"))
+		else:
+			parts.append(_t("base.ui.pause.save_as.empty", "Empty"))
+		var detail := " · ".join(parts)
+		var label := _t(
+			"base.ui.pause.save_as.row",
+			"Slot {slot} · {detail}",
+			{"slot": str(slot), "detail": detail}
+		)
+		button.text = label
+		button.accessibility_name = label
+		button.accessibility_description = _bounded(_t(
+			"base.ui.pause.save_as.a11y.row",
+			"Slot {slot}: {detail}",
+			{"slot": str(slot), "detail": detail}
+		))
+
+
+func _save_as_state(slot: int) -> Dictionary:
+	for state in _save_as_states:
+		if int((state as Dictionary).get("slot", 0)) == slot:
+			return state
+	return {"slot": slot, "present": false, "name": "", "population": -1, "age_days": -1}
+
+
+func _save_as_slot_name(slot: int) -> String:
+	return str(_save_as_state(slot).get("name", "")).strip_edges()
+
+
+func _save_as_slot_occupied(slot: int) -> bool:
+	return bool(_save_as_state(slot).get("present", false))
+
+
+func _save_as_first_empty() -> int:
+	for slot in range(1, SAVE_SLOT_COUNT + 1):
+		if not _save_as_slot_occupied(slot):
+			return slot
+	return 0
 
 
 func _bounded(text: String) -> String:
@@ -772,6 +1179,10 @@ func open() -> bool:
 	_open = true
 	_confirm_open = false
 	_confirm_root.visible = false
+	_save_as_open = false
+	_save_as_confirm = false
+	_save_as_root.visible = false
+	_save_as_confirm_panel.visible = false
 	_root.visible = true
 	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
 	_status.accessibility_description = _bounded(_status.text)
@@ -791,6 +1202,10 @@ func resume() -> bool:
 	_open = false
 	_confirm_open = false
 	_confirm_root.visible = false
+	_save_as_open = false
+	_save_as_confirm = false
+	_save_as_root.visible = false
+	_save_as_confirm_panel.visible = false
 	_root.visible = false
 	get_tree().paused = false
 	return true
@@ -814,6 +1229,9 @@ func _on_focus_entered(index: int) -> void:
 
 
 func _activate() -> void:
+	if _save_as_open:
+		_activate_save_as()
+		return
 	if _confirm_open:
 		_activate_confirm()
 		return
@@ -837,6 +1255,8 @@ func _on_button_pressed(id: String) -> void:
 			resume()
 		"save":
 			_save_now()
+		"save_as":
+			open_save_as()
 		"restart":
 			open_restart_confirm()
 		"save_slot":
@@ -892,12 +1312,285 @@ func _save_to_slot() -> void:
 	_update_save_slot_label()
 
 
+# --- save as dialog ---------------------------------------------------------
+
+## Open the dialog on the first empty slot, or the current save target when all
+## three are occupied. The world supplies the slot snapshot; the dialog never
+## reads the filesystem itself.
+func open_save_as() -> bool:
+	if not _open or _save_as_open or _confirm_open:
+		return false
+	_refresh_save_as_rows()
+	var target := _save_as_first_empty()
+	if target == 0:
+		target = clampi(_save_slot, 1, SAVE_SLOT_COUNT)
+	_save_as_selected = target
+	_save_as_confirm = false
+	_save_as_confirm_panel.visible = false
+	_save_as_name.text = _save_as_slot_name(target) if _save_as_slot_occupied(target) else ""
+	_save_as_status.text = ""
+	_save_as_root.visible = true
+	_save_as_open = true
+	_update_save_as_confirm_text()
+	_set_save_as_focus("slot_" + str(target))
+	return true
+
+
+## Dismiss the dialog without writing and return focus to the Save As row. Safe
+## from both the slot list and the overwrite confirmation.
+func close_save_as() -> bool:
+	if not _save_as_open:
+		return false
+	_save_as_open = false
+	_save_as_confirm = false
+	_save_as_root.visible = false
+	_save_as_confirm_panel.visible = false
+	_set_focus(maxi(BUTTON_IDS.find("save_as"), 0))
+	return true
+
+
+func _on_save_as_row_focus(slot: int) -> void:
+	_save_as_selected = clampi(slot, 1, SAVE_SLOT_COUNT)
+	_save_as_focus = clampi(slot - 1, 0, _save_as_rows.size() - 1)
+
+
+func _on_save_as_focus_entered(index: int) -> void:
+	_save_as_focus = clampi(index, 0, maxi(_save_as_focusables.size() - 1, 0))
+
+
+func _on_save_as_row_pressed(slot: int) -> void:
+	_save_as_selected = clampi(slot, 1, SAVE_SLOT_COUNT)
+	_update_save_as_confirm_text()
+
+
+func _on_save_as_name_submitted(_text: String) -> void:
+	_set_save_as_focus("save")
+
+
+func _set_save_as_focus(id: String) -> void:
+	if _save_as_focusables.is_empty():
+		return
+	var index := SAVE_AS_IDS.find(id)
+	if index < 0:
+		index = 0
+	_save_as_focus = wrapi(index, 0, _save_as_focusables.size())
+	_save_as_focusables[_save_as_focus].grab_focus()
+
+
+func _move_save_as_focus(step: int) -> void:
+	if _save_as_focusables.is_empty():
+		return
+	_save_as_focus = wrapi(_save_as_focus + step, 0, _save_as_focusables.size())
+	_save_as_focusables[_save_as_focus].grab_focus()
+
+
+func _set_save_as_confirm_focus(index: int) -> void:
+	if _save_as_confirm_buttons.is_empty():
+		return
+	_save_as_confirm_focus = wrapi(index, 0, _save_as_confirm_buttons.size())
+	_save_as_confirm_buttons[_save_as_confirm_focus].grab_focus()
+
+
+func _move_save_as_confirm_focus(step: int) -> void:
+	if _save_as_confirm_buttons.is_empty():
+		return
+	_save_as_confirm_focus = wrapi(
+		_save_as_confirm_focus + step, 0, _save_as_confirm_buttons.size()
+	)
+	_save_as_confirm_buttons[_save_as_confirm_focus].grab_focus()
+
+
+func _on_save_as_confirm_focus(index: int) -> void:
+	_save_as_confirm_focus = index
+
+
+func _on_save_as_confirm_pressed(id: String) -> void:
+	if id == "overwrite":
+		_commit_save_as()
+	else:
+		_cancel_save_as_confirm()
+
+
+## Save writes immediately to a free slot. An occupied slot only raises the
+## inline confirmation; nothing touches the disk until Overwrite is activated.
+func _request_save_as() -> void:
+	if _save_as_confirm:
+		_commit_save_as()
+		return
+	if _save_as_slot_occupied(_save_as_selected):
+		_save_as_confirm = true
+		_update_save_as_confirm_text()
+		_save_as_confirm_panel.visible = true
+		_set_save_as_confirm_focus(0)
+		return
+	_commit_save_as()
+
+
+func _cancel_save_as_confirm() -> void:
+	_save_as_confirm = false
+	_save_as_confirm_panel.visible = false
+	_set_save_as_focus("save")
+
+
+func _commit_save_as() -> void:
+	if not _save_as_callback.is_valid():
+		_save_as_status.text = _t("base.ui.pause.save_as.failed", "Save failed.")
+		_save_as_status.accessibility_description = _bounded(_save_as_status.text)
+		return
+	var slot := _save_as_selected
+	_save_as_calls += 1
+	var result = _save_as_callback.call(slot, _save_as_name.text)
+	var saved_slot := 0
+	var kind := typeof(result)
+	if kind == TYPE_INT or kind == TYPE_FLOAT:
+		saved_slot = int(result)
+	elif kind == TYPE_BOOL and bool(result):
+		saved_slot = slot
+	if saved_slot <= 0:
+		_save_as_status.text = _t("base.ui.pause.save_as.failed", "Save failed.")
+		_save_as_status.accessibility_description = _bounded(_save_as_status.text)
+		return
+	saved_slot = clampi(saved_slot, 1, SAVE_SLOT_COUNT)
+	# Save As makes the chosen slot current: the next quick Save should write
+	# here, not advance to the next slot.
+	_save_slot = saved_slot
+	close_save_as()
+	_update_save_slot_label()
+	_status.text = _t(
+		"base.ui.pause.save_as.saved", "Saved slot {slot}", {"slot": str(saved_slot)}
+	)
+	_status.accessibility_description = _bounded(_status.text)
+
+
+func _activate_save_as() -> void:
+	if _save_as_confirm:
+		if _save_as_confirm_id() == "overwrite":
+			_commit_save_as()
+		else:
+			_cancel_save_as_confirm()
+		return
+	var id := _save_as_focus_id()
+	if id.begins_with("slot_"):
+		_save_as_selected = int(id.substr(5))
+		_on_save_as_row_pressed(_save_as_selected)
+		_set_save_as_focus("name")
+	elif id == "name":
+		_set_save_as_focus("save")
+	elif id == "save":
+		_request_save_as()
+	elif id == "cancel":
+		close_save_as()
+
+
+func _save_as_focus_id() -> String:
+	if _save_as_confirm:
+		return _save_as_confirm_id()
+	if _save_as_focusables.is_empty():
+		return ""
+	return str(SAVE_AS_IDS[clampi(_save_as_focus, 0, SAVE_AS_IDS.size() - 1)])
+
+
+func _save_as_confirm_id() -> String:
+	if _save_as_confirm_buttons.is_empty():
+		return ""
+	return str(SAVE_AS_CONFIRM_IDS[
+		clampi(_save_as_confirm_focus, 0, SAVE_AS_CONFIRM_IDS.size() - 1)
+	])
+
+
+func _handle_save_as_key(code: int, shift: bool) -> bool:
+	if _save_as_confirm:
+		match code:
+			KEY_UP:
+				_move_save_as_confirm_focus(-1)
+				return true
+			KEY_DOWN:
+				_move_save_as_confirm_focus(1)
+				return true
+			KEY_TAB:
+				_move_save_as_confirm_focus(-1 if shift else 1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_save_as()
+				return true
+			KEY_ESCAPE:
+				_cancel_save_as_confirm()
+				return true
+		return false
+	match code:
+		KEY_UP:
+			_move_save_as_focus(-1)
+			return true
+		KEY_DOWN:
+			_move_save_as_focus(1)
+			return true
+		KEY_TAB:
+			_move_save_as_focus(-1 if shift else 1)
+			return true
+		KEY_LEFT:
+			# The name field owns Left/Right for caret movement.
+			if _save_as_focus_id() != "name":
+				_move_save_as_focus(-1)
+				return true
+		KEY_RIGHT:
+			if _save_as_focus_id() != "name":
+				_move_save_as_focus(1)
+				return true
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			_activate_save_as()
+			return true
+		KEY_ESCAPE:
+			close_save_as()
+			return true
+	return false
+
+
+func _handle_save_as_joy(button: int) -> bool:
+	if _save_as_confirm:
+		match button:
+			JOY_BUTTON_DPAD_UP:
+				_move_save_as_confirm_focus(-1)
+				return true
+			JOY_BUTTON_DPAD_DOWN:
+				_move_save_as_confirm_focus(1)
+				return true
+			JOY_BUTTON_A:
+				_activate_save_as()
+				return true
+			JOY_BUTTON_B:
+				_cancel_save_as_confirm()
+				return true
+		return false
+	match button:
+		JOY_BUTTON_DPAD_UP:
+			_move_save_as_focus(-1)
+			return true
+		JOY_BUTTON_DPAD_DOWN:
+			_move_save_as_focus(1)
+			return true
+		JOY_BUTTON_DPAD_LEFT:
+			if _save_as_focus_id() != "name":
+				_move_save_as_focus(-1)
+				return true
+		JOY_BUTTON_DPAD_RIGHT:
+			if _save_as_focus_id() != "name":
+				_move_save_as_focus(1)
+				return true
+		JOY_BUTTON_A:
+			_activate_save_as()
+			return true
+		JOY_BUTTON_B:
+			close_save_as()
+			return true
+	return false
+
+
 # --- restart confirmation -------------------------------------------------
 
 ## Show the confirmation and move focus to Cancel. Returns false when the menu
 ## is closed or the confirmation is already up.
 func open_restart_confirm() -> bool:
-	if not _open or _confirm_open:
+	if not _open or _confirm_open or _save_as_open:
 		return false
 	_confirm_open = true
 	_confirm_root.visible = true
@@ -999,6 +1692,8 @@ func _quit() -> void:
 func handle_key(code: int, shift: bool = false) -> bool:
 	if not _open:
 		return false
+	if _save_as_open:
+		return _handle_save_as_key(code, shift)
 	if _confirm_open:
 		match code:
 			KEY_UP:
@@ -1054,6 +1749,8 @@ func handle_key(code: int, shift: bool = false) -> bool:
 func handle_joy_button(button: int) -> bool:
 	if not _open:
 		return false
+	if _save_as_open:
+		return _handle_save_as_joy(button)
 	if _confirm_open:
 		match button:
 			JOY_BUTTON_DPAD_UP:
@@ -1113,26 +1810,44 @@ func _input(event: InputEvent) -> void:
 		return
 	# Analog stick or remapped actions.
 	if event.is_action_pressed("ui_up"):
-		if _confirm_open:
+		if _save_as_open:
+			if _save_as_confirm:
+				_move_save_as_confirm_focus(-1)
+			else:
+				_move_save_as_focus(-1)
+		elif _confirm_open:
 			_move_confirm_focus(-1)
 		else:
 			_move_focus(-1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
-		if _confirm_open:
+		if _save_as_open:
+			if _save_as_confirm:
+				_move_save_as_confirm_focus(1)
+			else:
+				_move_save_as_focus(1)
+		elif _confirm_open:
 			_move_confirm_focus(1)
 		else:
 			_move_focus(1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_left"):
-		if focused_id() == "volume":
+		if _save_as_open:
+			if not _save_as_confirm and _save_as_focus_id() != "name":
+				_move_save_as_focus(-1)
+				get_viewport().set_input_as_handled()
+		elif focused_id() == "volume":
 			_adjust_volume(-VOLUME_KEY_STEP)
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "autosave":
 			_cycle_autosave(-1)
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
-		if focused_id() == "volume":
+		if _save_as_open:
+			if not _save_as_confirm and _save_as_focus_id() != "name":
+				_move_save_as_focus(1)
+				get_viewport().set_input_as_handled()
+		elif focused_id() == "volume":
 			_adjust_volume(VOLUME_KEY_STEP)
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "autosave":
@@ -1142,7 +1857,12 @@ func _input(event: InputEvent) -> void:
 		_activate()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
-		if _confirm_open:
+		if _save_as_open:
+			if _save_as_confirm:
+				_cancel_save_as_confirm()
+			else:
+				close_save_as()
+		elif _confirm_open:
 			close_restart_confirm()
 		else:
 			resume()
@@ -1152,6 +1872,8 @@ func _input(event: InputEvent) -> void:
 # --- smoke interface -------------------------------------------------------
 
 func focused_id() -> String:
+	if _save_as_open:
+		return _save_as_focus_id()
 	if _confirm_open:
 		return _confirm_focus_id()
 	if _focusables.is_empty():
@@ -1226,6 +1948,60 @@ func save_slot_text() -> String:
 	if index < 0 or index >= _buttons.size():
 		return ""
 	return _buttons[index].text
+
+
+func save_as_open() -> bool:
+	return _save_as_open
+
+
+func save_as_confirm_open() -> bool:
+	return _save_as_confirm
+
+
+func save_as_selected_slot() -> int:
+	return _save_as_selected
+
+
+func save_as_call_count() -> int:
+	return _save_as_calls
+
+
+func save_as_row_count() -> int:
+	return _save_as_rows.size()
+
+
+func save_as_row_text(slot: int) -> String:
+	var index := clampi(slot, 1, SAVE_SLOT_COUNT) - 1
+	if index < 0 or index >= _save_as_rows.size():
+		return ""
+	return _save_as_rows[index].text
+
+
+func save_as_text() -> String:
+	var index := BUTTON_IDS.find("save_as")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].text
+
+
+## Smoke/test hook: set the name field without synthesising typing.
+func save_as_set_name(text: String) -> void:
+	if _save_as_name != null:
+		_save_as_name.text = text
+
+
+## Smoke/test hook: select a slot row and keep the dialog's model in step.
+func save_as_select_slot(slot: int) -> void:
+	_save_as_selected = clampi(slot, 1, SAVE_SLOT_COUNT)
+	_on_save_as_row_pressed(_save_as_selected)
+
+
+## Smoke/test hook: focus a dialog control by its stable id.
+func save_as_focus_control(id: String) -> bool:
+	if not _save_as_open or not SAVE_AS_IDS.has(id):
+		return false
+	_set_save_as_focus(id)
+	return _save_as_focus_id() == id
 
 
 func status_text() -> String:

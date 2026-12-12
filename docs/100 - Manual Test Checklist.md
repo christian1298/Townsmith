@@ -246,6 +246,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | C-2 | Press `F5` for a manual save. | A save modal reports success and the timestamp; the slot file exists under `user://world_placement/slots/`. |
 | C-3 | Press `Esc`, choose **Save to slot 1**. | The pause status says it saved to slot 1; the HUD reads `Saved HH:MM · slot 1`. |
 | C-4 | Press **Save to slot** again twice. | The label cycles 1 → 2 → 3 → 1, and each success writes the matching `slot-N.json`. |
+| C-4b | In the pause overlay choose **Save As…**, pick an empty slot, type a name, and Save. | The dialog lists three slots with name/`Pop · Day`/`Occupied` or `Empty`; the save writes `slot-N.json`, `slot-N.meta.json`, `slot-N.info.json`, and `slot-N.thumb.png`. Choose an occupied slot and Save: an overwrite confirmation appears with Cancel focused; Cancel or Esc leaves every file untouched. After Save or Cancel, focus returns to the Save As row. |
 | C-5 | Resume, then return to the main menu. | **Resume City** appears. Its hint names the newest save (`Continue “<name>” — <date>` or the unnamed/multi-save form) and the slot summary shows a bounded `Slots: n/3` line. |
 | C-6 | If more than one readable slot exists, choose **Resume City** to open the picker. | Rows show `Empty`, `Corrupt save`, or `name · date · size`; the newest readable slot is focused; empty/corrupt rows cannot be resumed. |
 | C-7 | With at least two readable slots, rename one, type a name, press Enter. | The row name changes immediately; `slots/slot-N.meta.json` is created/updated; the save JSON bytes are unchanged. Esc cancels the rename without saving. |
@@ -311,7 +312,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | # | Do this | Expected result |
 |---|---|---|
-| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume focused, Save Now, Restart City, Save to slot N, Main Menu, Quit, the audio row, and a Settings row explaining that full settings live in the Main Menu. Tab/Shift+Tab and D-pad cycle only the overlay; the world freezes (construction progress stops). |
+| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume focused, Save Now, Save As…, Restart City, Save to slot N, Main Menu, Quit, the audio row, and a Settings row explaining that full settings live in the Main Menu. Tab/Shift+Tab and D-pad cycle only the overlay; the world freezes (construction progress stops). |
 | E-2 | Wait 10–15 s, then Resume. | No time passes while paused; construction resumes from the same progress. There is no auto-resume. |
 | E-3 | While paused, check the audio slider and mute with Left/Right and Enter. | Volume/mute apply immediately; settings persist to `user://settings.cfg`; Esc/Resume still exits the overlay. |
 | E-4 | With the pause overlay open, move to **Main Menu** and activate it. | The game unpauses before the scene change; the menu appears without a frozen world behind it. |

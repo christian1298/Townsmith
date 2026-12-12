@@ -46,6 +46,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | Atomic world save and backup | **Ready** | `save.rs` matrices, `.tmp`/`.bak` rotation, docs/75 | — |
 | Async durable write off the main thread | **Ready** | `AUTOSAVE_ASYNC checks=13` | — |
+| First-class Save As dialog | **Ready** | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | — |
 | Dirty-world autosave skip | **Ready** | `AUTOSAVE_DIRTY checks=13` | — |
 | Save compatibility goldens | **Ready** | `SAVE_GOLDEN files=4 roundtrip=4 status=ok`; docs/75 §7.4 | A released old build to migrate from |
 | Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora; menu backup restore (`SAVE_RECOVERY checks=13`) | — |

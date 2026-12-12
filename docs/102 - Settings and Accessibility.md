@@ -77,7 +77,7 @@ The Settings overlay previews every change immediately. **Cancel** restores the 
 | Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. |
 | Mute | On / Off | Mutes the Master bus; persists immediately. |
 
-The pause menu exposes the same audio controls, the autosave cadence row, and a Save to slot action; it writes the same file. Applying a cadence there reaches the running world immediately and persists on the change, matching the audio model. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio and autosave stay adjustable in place.
+The pause menu exposes the same audio controls, the autosave cadence row, a Save to slot action, and a **Save As…** dialog (three slot rows, name field, Save/Cancel, overwrite confirmation). All of its actions write the same settings/save files. Applying a cadence there reaches the running world immediately and persists on the change, matching the audio model. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio and autosave stay adjustable in place.
 
 ## 4. Accessibility contracts
 
@@ -93,6 +93,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
+| Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
 

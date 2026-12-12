@@ -4,7 +4,7 @@
 # in sequence, writes each smoke's output to its own log under an optional
 # caller-supplied directory, and prints a single summary line on stdout:
 #
-#   M0_SMOKE status=ok smokes=16 log=<dir>
+#   M0_SMOKE status=ok smokes=17 log=<dir>
 #
 # Any failing step stops the run and prints
 #

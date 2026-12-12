@@ -73,10 +73,12 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 ## 4. Verification
 
 - Rust gate on `2bffc73` (after the Wave 66 editor work): exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. The last Rust addition was the footprint helper in #763; the metrics slice is GDScript only.
-- `scripts/smoke_m0.sh`: sixteen headless smokes, `M0_SMOKE status=ok smokes=16`.
-- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=63 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
+- `scripts/smoke_m0.sh`: seventeen headless smokes, `M0_SMOKE status=ok smokes=17`.
+- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=41`, `PAUSE_MENU_SETTINGS checks=12`, `SAVE_AS checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=63 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
 - CI consumes the same canonical list (scripts/m0_smoke_list.sh): the M0 smoke list job publishes it, the matrix joins each smoke, and the aggregate check name stays stable. `scripts/smoke_m0_list.sh` prints `M0_LIST status=ok entries=16 missing=0 stale=0` and fails on drift.
+
+- CI runs all seventeen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, pause menu, Save As, controls help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign toast, campaign trade, campaign balance, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` remains the one-command local gate over the same list.
 
 ## 5. Known gaps
 
@@ -87,7 +89,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder). Validation now runs the same `core_city` loader/registry path as the runtime (`parity_matches_the_runtime_registry`, `CONTENT_PARITY`), so a clean pack tree and the runtime agree on packs, document counts, ID set, load order, and checksum.
 6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
 7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
-8. Three numbered autosaving slots exist with a legacy `world.json` fallback, rename/delete in the picker, and an in-game save-to-slot action; a first-class Save As dialog is still deferred.
+8. Three numbered autosaving slots exist with a legacy `world.json` fallback, rename/delete in the picker, an in-game save-to-slot action, and a first-class **Save As…** dialog with slot choice, name entry, and overwrite confirmation (`SAVE_AS status=ok checks=61`).
 9. The objective panel shows a hint line and a progress badge; the world-side “press I/U/K” toast and house-step cottage auto-select are shipped. An async autosave remains deferred (the write is still ~20 ms).
 
 ## 6. Next
@@ -106,7 +108,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - Grid and ruler: `G` toggles a 160×160 m drafting sheet (1 m cells, 8 m majors, 42 labels) with a 10 Hz cell/height readout. Marker: `EDITOR_GRID status=ok checks=15 lines=644 labels=42` (#738).
 - Editor metadata: optional `name` / `author` / `tags` in the package manifest (`blueprint.metadata_invalid` on bad input); no editor form yet (#729).
 - Menu Continue summary: named/unnamed/multi hints plus a bounded `Slots: n/3 · newest …` line. Marker: `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` (#737).
-- Known gaps after Wave 66: authored textures (the shader detail is procedural), async autosave, wider editor volumes, a first-class in-game Save As dialog, and the recorded human playtest.
+- Known gaps after Wave 66: authored textures (the shader detail is procedural), async autosave, wider editor volumes, and the recorded human playtest. (The in-game Save As dialog landed in Wave 76.)
 
 ### Wave 66 editor and test wave (2026-12-07)
 
@@ -270,3 +272,7 @@ The local aggregate and CI no longer hold separate M0 smoke lists (Q-133). `scri
 - **Live cadence.** Settings now pushes an autosave change into the running world through a tiny shared `MenuSettings.autosave_bus` (no autoload). The world updates its interval, recomputes the Off/session gate, and resets the accumulator; a change never writes by itself, and Off leaves an in-flight async write alone. Marker: `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1`.
 - **Pause menu.** The in-game pause overlay exposes the same four Autosave choices, focusable by keyboard and gamepad; a change applies live and persists with the other pause settings (`PAUSE_MENU_SETTINGS checks=17`, `PAUSE_MENU checks=46`).
 - **Deferred.** The cadence is machine-global (no per-profile settings), and a future Settings redesign may add an explicit Apply/Cancel inside the pause overlay instead of the immediate-apply audio model.
+
+### Wave 76 first-class Save As (2026-12-12)
+
+The pause menu gained **Save As…** directly after Save Now. It opens an in-panel dialog with three slot rows (name, `Pop n · Day n`, and an explicit `Occupied`/`Empty` marker), a name field, Save, and Cancel. Saving into a free slot writes the normal save, the `slot-N.meta.json` name sidecar, the `slot-N.info.json` population/day sidecar, and a thumbnail; an occupied slot raises an inline overwrite confirmation whose safe default is Cancel. Cancel and Esc write nothing and return focus to the Save As row. Save As uses the same world write and shared `godot/save_slots.gd` sidecar helpers as the picker and quick Save, and the chosen slot becomes the current quick-save target. Marker: `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1`. The M0 aggregate is now **seventeen smokes**; `PAUSE_MENU` stays `checks=41`.

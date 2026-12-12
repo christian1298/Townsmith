@@ -136,6 +136,7 @@ const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const ColorMode = preload("res://color_mode.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
+const SaveSlots = preload("res://save_slots.gd")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -573,50 +574,21 @@ func _slot_meta_path(slot: int) -> String:
 
 
 ## `{name, updated_unix}` or `{}` when missing, malformed, or oversized. A bad
-## sidecar must never stop the picker from opening.
+## sidecar must never stop the picker from opening. Shared with the in-game
+## Save As dialog so rename and Save As write the same shape.
 func _read_slot_meta(slot: int) -> Dictionary:
-	var path := _slot_meta_path(slot)
-	if not FileAccess.file_exists(path):
-		return {}
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return {}
-	if file.get_length() > SLOT_META_LIMIT:
-		file.close()
-		return {}
-	var text := file.get_as_text()
-	file.close()
-	if text.is_empty():
-		return {}
-	var parsed = JSON.parse_string(text)
-	if typeof(parsed) != TYPE_DICTIONARY:
-		return {}
-	return parsed
+	return SaveSlots.read_meta(_slot_root_dir(), slot)
 
 
 ## Trim, then bound to `SLOT_NAME_MAX`. Whitespace-only means "no name".
 func _normalize_slot_name(text: String) -> String:
-	var trimmed := text.strip_edges()
-	return trimmed.substr(0, SLOT_NAME_MAX).strip_edges()
+	return SaveSlots.normalize_name(text)
 
 
 ## Persist a name atomically (temp file + rename). `name` is already
 ## normalized. Returns false when the sidecar could not be written.
 func _write_slot_meta(slot: int, name: String) -> bool:
-	var path := _slot_meta_path(slot)
-	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var temp := path + ".tmp"
-	var file := FileAccess.open(temp, FileAccess.WRITE)
-	if file == null:
-		return false
-	file.store_string(JSON.stringify({
-		"name": name,
-		"updated_unix": int(Time.get_unix_time_from_system()),
-	}))
-	file.close()
-	if FileAccess.file_exists(path):
-		DirAccess.remove_absolute(path)
-	return DirAccess.rename_absolute(temp, path) == OK
+	return SaveSlots.write_meta(_slot_root_dir(), slot, name)
 
 
 ## Remove the save and its sidecar. The legacy `world.json` fallback is left
@@ -631,33 +603,7 @@ func _slot_info_path(slot: int) -> String:
 ## `{population, age_days, ...}` or `{}`. Values outside the accepted range are
 ## dropped, so a hand-edited or corrupted sidecar never renders as `-1`.
 func _read_slot_info(slot: int) -> Dictionary:
-	var path := _slot_info_path(slot)
-	if not FileAccess.file_exists(path):
-		return {}
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return {}
-	if file.get_length() > SLOT_META_LIMIT:
-		file.close()
-		return {}
-	var text := file.get_as_text()
-	file.close()
-	if text.is_empty():
-		return {}
-	var parsed = JSON.parse_string(text)
-	if typeof(parsed) != TYPE_DICTIONARY:
-		return {}
-	var data: Dictionary = parsed
-	var result := {}
-	if data.has("population"):
-		var population := int(data.get("population", -1))
-		if population >= 0 and population <= 10_000_000:
-			result["population"] = population
-	if data.has("age_days"):
-		var age_days := int(data.get("age_days", -1))
-		if age_days >= 0 and age_days <= 100_000:
-			result["age_days"] = age_days
-	return result
+	return SaveSlots.read_info(_slot_root_dir(), slot)
 
 
 func _slot_thumb_path(slot: int) -> String:
