@@ -25,6 +25,10 @@ if ! grep -qE '^SLOT_META status=ok checks=[0-9]+ pop=1 age=1 legacy=1$' <<<"$FI
 	echo "Slot metadata contract mismatch: $(grep -E '^SLOT_META ' <<<"$FIRST" || echo 'no marker')" >&2
 	exit 1
 fi
+if ! grep -qE '^SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1$' <<<"$FIRST"; then
+	echo "Slot sort contract mismatch: $(grep -E '^SLOT_SORT ' <<<"$FIRST" || echo 'no marker')" >&2
+	exit 1
+fi
 FIRST_LINE="$(grep -E '^MAIN_MENU_SLOTS ' <<<"$FIRST")"
 SECOND_LINE="$(grep -E '^MAIN_MENU_SLOTS ' <<<"$SECOND")"
 if [[ "$FIRST_LINE" != "$SECOND_LINE" ]]; then

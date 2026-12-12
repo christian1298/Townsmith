@@ -82,10 +82,11 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 - Each present row has **Rename** and **Delete** actions. Rename uses an inline 24-character field and writes `slots/slot-N.meta.json` (`{name, updated_unix}`); the save JSON is never modified and unnamed slots get no sidecar. Delete asks `Delete slot N?` with Cancel focused, then removes only that slot's save and sidecar.
 - **Duplicate** (or `C`) copies the focused readable slot into the first free slot: the save JSON is byte-identical, a named source gets a localized ` (copy)` suffix with a fresh `updated_unix`, and the source is never modified. With no free slot the action is disabled and reports `No free slot to duplicate into.`
 - The newest readable slot is focused first; keyboard/gamepad/mouse select, Esc/B cancels.
+- A focusable **Sort** row above the slots offers **Name** (slot order, default), **Population**, and **Age** (simulated days). Population and Age sort descending, a slot with missing or invalid `info.json` values sorts last, and ties fall back to slot number. The choice persists as `[gameplay] slot_sort`; a hand-edited unknown value falls back to Name. Sorting is display-only: row actions keep their slot numbers, so rename/delete/duplicate still target the same file. `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`.
 - A slot with a preview image (`slots/slot-N.thumb.png`, written best-effort after each save) shows a 64×36 thumbnail at the start of its row; slots without one keep the text-only row. A `slots/slot-N.info.json` sidecar written on every slot save adds `Pop <n> · Day <n>` to the row; it is display-only, separate from the rename sidecar, and a malformed or missing file simply drops the numbers. Thumbnails are deleted with the slot and never block loading.
 - Choosing a slot sets `AppState.selected_slot`, sets `resume_requested`, and opens `world_placement.tscn`.
 - One readable slot keeps the one-click Resume path. Slot 1 still falls back to the legacy `world.json` when `slot-1.json` is absent.
-- `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y; it prints `MAIN_MENU_SLOTS status=ok checks=39 slots=3 readable=1`. Duplicate has its own two-run contract: `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1`, via `scripts/smoke_main_menu_slots_copy.sh`.
+- `--menu-slots-smoke` uses an isolated directory and covers rename (trim + 24-character clamp + unchanged save bytes), delete cancel/confirm, corrupt-slot deletion, the sidecar, EN/DE, and a11y, plus the sort control and rename-after-sort; it prints `MAIN_MENU_SLOTS status=ok checks=63 slots=3 readable=1` and `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`. Duplicate has its own two-run contract: `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1`, via `scripts/smoke_main_menu_slots_copy.sh`.
 - `MAIN_MENU checksum=349ec532` and `buttons=7` without a save are unchanged.
 
 ## 5. Limits
@@ -97,7 +98,7 @@ When more than one readable slot exists, Resume opens a modal picker instead of 
 
 ### Continue summary (2026-12-06)
 
-When a slot is readable, the menu's Resume hint names it: `Continue “Harbor” — 2026-12-06 14:20` for a named single slot, `Continue — <date>` when unnamed, and `Continue — <N> saves, newest <date>` for multiple. A bounded line under the button column shows `Slots: <readable>/3 · newest <name or date>`. Empty and corrupt-only states keep Resume hidden and the corrupt footer. The marker `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` is printed by the slot smoke; `MAIN_MENU_SLOTS` now reports `checks=39`.
+When a slot is readable, the menu's Resume hint names it: `Continue “Harbor” — 2026-12-06 14:20` for a named single slot, `Continue — <date>` when unnamed, and `Continue — <N> saves, newest <date>` for multiple. A bounded line under the button column shows `Slots: <readable>/3 · newest <name or date>`. Empty and corrupt-only states keep Resume hidden and the corrupt footer. The marker `MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1` is printed by the slot smoke; `MAIN_MENU_SLOTS` now reports `checks=63`.
 
 ## VSync and FPS cap (2026-12-09)
 

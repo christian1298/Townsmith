@@ -251,6 +251,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | C-11 | With a free slot, focus a readable save and press `C` (or **Duplicate**). | The first free slot receives a byte-identical save; a named source gets a ` (copy)` name; source and other slots are unchanged. With all slots full the button is disabled and reports `No free slot to duplicate into.` |
 | C-9 | Resume a slot, then press `F9` to reload it. To open a different slot, return to the main menu and use the picker. | Placements, construction progress, treasury, population, and objective progress match the slot; no duplicate buildings appear. |
 | C-10 | Quit, relaunch, and resume again. | The same settlement and objective state return. The world does not silently start a new city. |
+| C-13 | In the picker, switch **Sort** to Population, then Age, then back to Name; relaunch and reopen the picker. | Population lists the highest population first, Age the highest simulated day first, and rows without valid stats move last; equal values keep slot order. The choice survives a relaunch, and Rename after sorting still updates that row's own `slot-N.meta.json`. |
 
 > [!warning] Do not "test" corruption on your only save
 > Corrupt-slot handling is already covered headlessly. If you want to try it manually, copy the `slots/` folder first and corrupt a copy. A corrupt slot should be visible as `Corrupt save`, non-resumable, and deletable — not silently loaded.
