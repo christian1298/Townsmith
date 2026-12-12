@@ -45,6 +45,7 @@ extends CanvasLayer
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
+const ContrastAudit = preload("res://contrast_audit.gd")
 
 const MAIN_MENU_SCENE := "res://main_menu.tscn"
 const BUTTON_WIDTH := 320.0
@@ -225,8 +226,8 @@ func _build_ui() -> void:
 	_panel = PanelContainer.new()
 	_panel.name = "Panel"
 	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.07, 0.09, 0.12, 0.96)
-	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.65)
+	panel_style.bg_color = ContrastAudit.PAUSE_PANEL_BG
+	panel_style.border_color = ContrastAudit.PAUSE_PANEL_BORDER
 	panel_style.set_border_width_all(1)
 	panel_style.set_corner_radius_all(8)
 	panel_style.set_content_margin_all(24)
@@ -242,7 +243,7 @@ func _build_ui() -> void:
 	_title.name = "Title"
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title.add_theme_font_size_override("font_size", 30)
-	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	_title.add_theme_color_override("font_color", ContrastAudit.TITLE_COLOR)
 	column.add_child(_title)
 
 	var gap := Control.new()
@@ -261,6 +262,7 @@ func _build_ui() -> void:
 		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		button.focus_mode = Control.FOCUS_ALL
 		button.add_theme_font_size_override("font_size", 19)
+		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		button.pressed.connect(_on_button_pressed.bind(str(BUTTON_IDS[index])))
 		button.focus_entered.connect(_on_focus_entered.bind(index))
 		_buttons_box.add_child(button)
@@ -289,7 +291,7 @@ func _build_ui() -> void:
 	_settings_note.custom_minimum_size = Vector2(190.0, 0.0)
 	_settings_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_settings_note.add_theme_font_size_override("font_size", 13)
-	_settings_note.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	_settings_note.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
 	settings_row.add_child(_settings_note)
 
 	_build_settings_row(column)
@@ -297,7 +299,7 @@ func _build_ui() -> void:
 	_status = Label.new()
 	_status.name = "Status"
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_status.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
+	_status.add_theme_color_override("font_color", ContrastAudit.PAUSE_STATUS_COLOR)
 	_status.accessibility_live = A11Y_LIVE_POLITE
 	column.add_child(_status)
 
@@ -306,7 +308,7 @@ func _build_ui() -> void:
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.add_theme_font_size_override("font_size", 13)
-	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	_hint.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
 	column.add_child(_hint)
 
 	# The focus ring is the six buttons plus the volume slider, autosave cadence,
@@ -346,7 +348,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_settings_label = Label.new()
 	_settings_label.name = "SettingsLabel"
 	_settings_label.add_theme_font_size_override("font_size", 15)
-	_settings_label.add_theme_color_override("font_color", Color(0.78, 0.83, 0.9))
+	_settings_label.add_theme_color_override("font_color", ContrastAudit.PAUSE_SETTINGS_COLOR)
 	_settings_panel.add_child(_settings_label)
 
 	var volume_row := HBoxContainer.new()
@@ -381,7 +383,7 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_volume_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_volume_value.add_theme_font_size_override("font_size", 14)
-	_volume_value.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_volume_value.add_theme_color_override("font_color", ContrastAudit.PAUSE_VALUE_COLOR)
 	volume_row.add_child(_volume_value)
 
 	var autosave_row := HBoxContainer.new()
@@ -445,8 +447,8 @@ func _build_confirm_overlay() -> void:
 	_confirm_panel = PanelContainer.new()
 	_confirm_panel.name = "RestartConfirm"
 	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.09, 0.07, 0.07, 0.98)
-	panel_style.border_color = Color(0.95, 0.52, 0.42, 0.8)
+	panel_style.bg_color = ContrastAudit.PAUSE_CONFIRM_BG
+	panel_style.border_color = ContrastAudit.PAUSE_CONFIRM_BORDER
 	panel_style.set_border_width_all(1)
 	panel_style.set_corner_radius_all(8)
 	panel_style.set_content_margin_all(22)
@@ -462,7 +464,7 @@ func _build_confirm_overlay() -> void:
 	_confirm_title.name = "Title"
 	_confirm_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_confirm_title.add_theme_font_size_override("font_size", 24)
-	_confirm_title.add_theme_color_override("font_color", Color(1.0, 0.9, 0.86))
+	_confirm_title.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_TITLE_COLOR)
 	column.add_child(_confirm_title)
 
 	_confirm_body = Label.new()
@@ -471,7 +473,7 @@ func _build_confirm_overlay() -> void:
 	_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_confirm_body.custom_minimum_size = Vector2(420.0, 0.0)
 	_confirm_body.add_theme_font_size_override("font_size", 14)
-	_confirm_body.add_theme_color_override("font_color", Color(0.84, 0.8, 0.78))
+	_confirm_body.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_BODY_COLOR)
 	column.add_child(_confirm_body)
 
 	var row := HBoxContainer.new()
@@ -486,6 +488,7 @@ func _build_confirm_overlay() -> void:
 		button.custom_minimum_size = Vector2(160.0, 40.0)
 		button.focus_mode = Control.FOCUS_ALL
 		button.add_theme_font_size_override("font_size", 17)
+		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		button.pressed.connect(_on_confirm_pressed.bind(str(CONFIRM_IDS[index])))
 		button.focus_entered.connect(_on_confirm_focus_entered.bind(index))
 		row.add_child(button)

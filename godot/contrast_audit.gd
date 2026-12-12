@@ -1,0 +1,162 @@
+extends RefCounted
+
+## WCAG contrast audit for the shipped settings, HUD, pause, and editor widgets
+## (docs/102 §4, docs/101 colorblind/contrast row).
+##
+## Pure static tables and math: no scene, node, display, or file dependency. The
+## owning scripts read the same constants from here, so the audit cannot drift
+## from the colours the widgets render. `AUDIT_ROWS` is the default (`off`)
+## table; `audit_rows(mode)` resolves the two mode-dependent rows by asking the
+## shared colour helpers.
+##
+## Thresholds are WCAG 2.1 AA: 4.5:1 for normal text and 3:1 for large text
+## (18.66 px bold or 24 px regular). The helper takes an explicit `large` flag
+## so each table row states its own size class.
+##
+## Relative luminance is the WCAG sRGB definition (linearised channels), which is
+## deliberately stricter/different from `color_mode.gd`'s raw Rec. 709 helper.
+## That older function orders semantic colours; this one answers "can a player
+## read this text".
+
+const ColorMode = preload("res://color_mode.gd")
+
+## Normal text threshold.
+const NORMAL_MIN := 4.5
+## Large text threshold.
+const LARGE_MIN := 3.0
+
+## Main menu / Settings tones. `off` keeps the shipped look.
+const TITLE_COLOR := Color(0.92, 0.95, 1.0)
+const TEXT_COLOR := Color(0.86, 0.9, 0.95)
+const MUTED_COLOR := Color(0.62, 0.68, 0.76)
+const ACCENT_COLOR := Color(0.98, 0.78, 0.25)
+const BACKGROUND_COLOR := Color(0.06, 0.08, 0.11)
+## Footer was (0.45, 0.5, 0.58) and failed normal text at 4.12:1. The lighter
+## tone keeps the same hue and hierarchy while clearing 4.5:1.
+const FOOTER_COLOR := Color(0.55, 0.61, 0.69)
+const PANEL_BG := Color(0.1, 0.12, 0.16)
+const PANEL_BORDER := Color(0.24, 0.29, 0.37)
+const BUTTON_NORMAL_BG := Color(0.13, 0.16, 0.21)
+const BUTTON_HOVER_BG := Color(0.18, 0.23, 0.3)
+const BUTTON_PRESSED_BG := Color(0.2, 0.26, 0.34)
+const BUTTON_BORDER := Color(0.28, 0.34, 0.43)
+## Godot's dark-theme control text, also used by the unstyled Settings
+## OptionButtons and the pause-menu buttons.
+const CONTROL_TEXT_COLOR := Color(0.875, 0.875, 0.875)
+
+## Pause menu.
+const PAUSE_PANEL_BG := Color(0.07, 0.09, 0.12)
+const PAUSE_PANEL_BORDER := Color(0.98, 0.78, 0.25, 0.65)
+const PAUSE_STATUS_COLOR := Color(0.75, 1.0, 0.75)
+const PAUSE_SETTINGS_COLOR := Color(0.78, 0.83, 0.9)
+const PAUSE_VALUE_COLOR := Color(0.72, 0.78, 0.86)
+const PAUSE_CONFIRM_BG := Color(0.09, 0.07, 0.07)
+const PAUSE_CONFIRM_BORDER := Color(0.95, 0.52, 0.42, 0.8)
+const PAUSE_CONFIRM_TITLE_COLOR := Color(1.0, 0.9, 0.86)
+const PAUSE_CONFIRM_BODY_COLOR := Color(0.84, 0.8, 0.78)
+
+## In-world HUD. The panel is nearly opaque so terrain behind it cannot wash the
+## text out; the audit evaluates the opaque tone.
+const HUD_PANEL_BG := Color(0.06, 0.08, 0.11, 0.94)
+const HUD_TEXT_COLOR := Color(0.92, 0.95, 1.0)
+
+## Editor panels and palette accent. `editor_accent` matches the editor's own
+## `_mode_color` rule: `off` keeps the shipped gold, other modes use the shared
+## selection role.
+const EDITOR_PANEL_BG := Color(0.04, 0.05, 0.07, 0.82)
+const EDITOR_ACCENT_COLOR := Color(1.0, 0.88, 0.42)
+
+## Default (`off`) audit table. Every entry is
+## `{name, fg, bg, size_px, large}`. Rows whose foreground changes by mode also
+## carry `fg_mode`; `audit_rows` resolves it before evaluation.
+const AUDIT_ROWS := [
+	{"name": "main_menu.title", "fg": TITLE_COLOR, "bg": PANEL_BG, "size_px": 46, "large": true},
+	{"name": "main_menu.subtitle", "fg": MUTED_COLOR, "bg": PANEL_BG, "size_px": 14, "large": false},
+	{"name": "main_menu.button", "fg": TEXT_COLOR, "bg": BUTTON_NORMAL_BG, "size_px": 20, "large": false},
+	{"name": "main_menu.button_hover", "fg": TITLE_COLOR, "bg": BUTTON_HOVER_BG, "size_px": 20, "large": false},
+	{"name": "main_menu.hint", "fg": MUTED_COLOR, "bg": PANEL_BG, "size_px": 13, "large": false},
+	{"name": "main_menu.footer", "fg": FOOTER_COLOR, "bg": PANEL_BG, "size_px": 12, "large": false},
+	{"name": "main_menu.settings.title", "fg": TITLE_COLOR, "bg": PANEL_BG, "size_px": 26, "large": true},
+	{"name": "main_menu.settings.body", "fg": MUTED_COLOR, "bg": PANEL_BG, "size_px": 14, "large": false},
+	{"name": "main_menu.settings.row", "fg": TEXT_COLOR, "bg": PANEL_BG, "size_px": 16, "large": false},
+	{"name": "main_menu.settings.option", "fg": CONTROL_TEXT_COLOR, "bg": PANEL_BG, "size_px": 16, "large": false},
+	{"name": "main_menu.settings.value", "fg": ACCENT_COLOR, "bg": PANEL_BG, "size_px": 16, "large": false, "fg_mode": "menu_accent"},
+	{"name": "main_menu.settings.status", "fg": ACCENT_COLOR, "bg": PANEL_BG, "size_px": 12, "large": false, "fg_mode": "menu_accent"},
+	{"name": "pause.title", "fg": TITLE_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 30, "large": true},
+	{"name": "pause.button", "fg": CONTROL_TEXT_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 19, "large": false},
+	{"name": "pause.settings.note", "fg": MUTED_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 13, "large": false},
+	{"name": "pause.status", "fg": PAUSE_STATUS_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 14, "large": false},
+	{"name": "pause.hint", "fg": MUTED_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 13, "large": false},
+	{"name": "pause.settings.label", "fg": PAUSE_SETTINGS_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 15, "large": false},
+	{"name": "pause.volume.value", "fg": PAUSE_VALUE_COLOR, "bg": PAUSE_PANEL_BG, "size_px": 14, "large": false},
+	{"name": "pause.confirm.title", "fg": PAUSE_CONFIRM_TITLE_COLOR, "bg": PAUSE_CONFIRM_BG, "size_px": 24, "large": true},
+	{"name": "pause.confirm.body", "fg": PAUSE_CONFIRM_BODY_COLOR, "bg": PAUSE_CONFIRM_BG, "size_px": 14, "large": false},
+	{"name": "hud.treasury", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
+	{"name": "hud.population", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
+	{"name": "hud.time", "fg": HUD_TEXT_COLOR, "bg": HUD_PANEL_BG, "size_px": 16, "large": false},
+	{"name": "editor.accent", "fg": EDITOR_ACCENT_COLOR, "bg": EDITOR_PANEL_BG, "size_px": 13, "large": false, "fg_mode": "editor_accent"},
+]
+
+
+## WCAG linearisation of one sRGB channel in 0..1.
+static func linear_channel(channel: float) -> float:
+	var c := clampf(channel, 0.0, 1.0)
+	if c <= 0.03928:
+		return c / 12.92
+	return pow((c + 0.055) / 1.055, 2.4)
+
+
+## WCAG relative luminance. Alpha is ignored: every audited pair is evaluated on
+## its opaque tone (callers pass a nearly opaque panel for translucent chrome).
+static func relative_luminance(color: Color) -> float:
+	return (
+		0.2126 * linear_channel(color.r)
+		+ 0.7152 * linear_channel(color.g)
+		+ 0.0722 * linear_channel(color.b)
+	)
+
+
+## Contrast ratio in 1.0..21.0. Order-independent.
+static func ratio(fg: Color, bg: Color) -> float:
+	var first := relative_luminance(fg)
+	var second := relative_luminance(bg)
+	var lighter := maxf(first, second)
+	var darker := minf(first, second)
+	return (lighter + 0.05) / (darker + 0.05)
+
+
+## True when a ratio clears the WCAG AA threshold for its text class.
+static func passes(value: float, large: bool) -> bool:
+	return value >= (LARGE_MIN if large else NORMAL_MIN)
+
+
+## Settings value/status accent for a colour mode. `off` keeps the shipped gold;
+## the other modes reuse the shared accent role so the menu follows the same
+## palette as the editor and HUD.
+static func menu_accent(mode) -> Color:
+	if ColorMode.sanitize(mode) == "off":
+		return ACCENT_COLOR
+	return ColorMode.semantic(mode, "accent")
+
+
+## Editor palette accent for a colour mode, mirroring `editor.gd`'s rule.
+static func editor_accent(mode) -> Color:
+	if ColorMode.sanitize(mode) == "off":
+		return EDITOR_ACCENT_COLOR
+	return ColorMode.semantic(mode, "selection")
+
+
+## Resolve `AUDIT_ROWS` for one mode. Entries keep the documented
+## `{name, fg, bg, size_px, large}` shape; `fg_mode` is consumed here.
+static func audit_rows(mode := ColorMode.DEFAULT_MODE) -> Array:
+	var rows: Array = []
+	for row in AUDIT_ROWS:
+		var entry: Dictionary = row.duplicate()
+		var source := str(entry.get("fg_mode", ""))
+		if source == "menu_accent":
+			entry["fg"] = menu_accent(mode)
+		elif source == "editor_accent":
+			entry["fg"] = editor_accent(mode)
+		entry.erase("fg_mode")
+		rows.append(entry)
+	return rows

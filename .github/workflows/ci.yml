@@ -305,6 +305,7 @@ jobs:
             smoke_layout_150 \
             smoke_keybinds \
             smoke_color_mode \
+            smoke_contrast_audit \
             smoke_autosave \
             smoke_autosave_hotswap \
             smoke_reduced_motion \

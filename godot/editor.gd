@@ -34,6 +34,7 @@ const ObjectiveCardScene = preload("res://objective_card.tscn")
 const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
 const EditorColorMode = preload("res://color_mode.gd")
+const ContrastAudit = preload("res://contrast_audit.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const EditorVoxelMaterials = preload("res://voxel_materials.gd")
@@ -166,7 +167,6 @@ const PALETTE_CHIP_SIZE := Vector2(78.0, 22.0)
 const PALETTE_CHIP_SEPARATION := Vector2(6.0, 4.0)
 const PALETTE_CHIP_FONT_SIZE := 13
 const PALETTE_CHIP_A11Y_BOUND := 160
-const PALETTE_CHIP_ACTIVE_COLOR := Color(1.0, 0.88, 0.42)
 const PALETTE_CHIP_IDLE_COLOR := Color(0.80, 0.84, 0.88)
 const PALETTE_CHIP_ACTIVE_BG := Color(0.20, 0.24, 0.30, 0.95)
 const PALETTE_CHIP_IDLE_BG := Color(0.10, 0.12, 0.15, 0.72)
@@ -440,7 +440,7 @@ func _mode_color(base: Color, role: String) -> Color:
 
 
 func _palette_active_color() -> Color:
-	return _mode_color(PALETTE_CHIP_ACTIVE_COLOR, "selection")
+	return ContrastAudit.editor_accent(EditorMenuSettings.ensure_color_mode_loaded())
 
 
 func _ready() -> void:
@@ -3450,7 +3450,7 @@ func _build_room_panel(parent: Control) -> void:
 	_room_panel.visible = false
 
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.04, 0.05, 0.07, 0.82)
+	style.bg_color = ContrastAudit.EDITOR_PANEL_BG
 	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(6)
@@ -3486,7 +3486,7 @@ func _build_history_panel(parent: Control) -> void:
 	_history_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.04, 0.05, 0.07, 0.82)
+	style.bg_color = ContrastAudit.EDITOR_PANEL_BG
 	style.border_color = Color(1.0, 1.0, 1.0, 0.18)
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(6)

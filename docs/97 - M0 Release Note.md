@@ -280,3 +280,9 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 ### Wave 77 blueprint dependency inspection (2026-12-12)
 
 `core_blueprint::inspect` answers the read-only question the deny-all loader could not: for every declared mod and resource pack, is a matching id present in the supplied local index? The browser renders one `present`/`missing` line per id in declared order instead of a single unresolved line (`BLUEPRINT_BROWSER checks=160 ... deps=1`; `BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=7`). The editor's `[deps]` refusal now names only the missing ids (`EDITOR_LIBRARY_DEPS status=ok checks=13 rows=2 blocked=1 loaded=1`). Inspection never loads, resolves, or mutates content; dependency activation remains deferred.
+
+### Wave 77 widget contrast audit (2026-12-12)
+
+`godot/contrast_audit.gd` now owns the shared main-menu, pause, HUD, and editor tones plus a WCAG AA `AUDIT_ROWS` table. The widgets read those constants, `audit_rows(mode)` resolves the mode-dependent accents, and `scripts/smoke_contrast_audit.sh` evaluates all 25 pairs in `off`, `high_contrast`, `protanopia`, `deuteranopia`, and `tritanopia` while asserting white-on-black = 21.0 and same-colour = 1.0. Marker: `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4`. One `off` failure was fixed: the main-menu footer moved from 4.12:1 to 5.90:1; the HUD panel is now near-opaque so terrain cannot wash out its label; Settings accents follow the selected colour mode but keep the shipped gold in `off`. `MENU_COLOR_MODE checks=19` and `MAIN_MENU checksum=349ec532` are unchanged.
+
+- **Deferred.** A visual contrast pass on target hardware (the audit is mathematical, not a display measurement), plus authored voxel tiles and a full platform screen-reader pass.
