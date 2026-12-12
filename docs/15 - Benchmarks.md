@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-10
+updated: 2026-12-11
 tags:
   - townsmith
   - performance
@@ -60,6 +60,8 @@ A benchmark run is not a synthetic fly-through of an empty map. It is a represen
 > - **Marker.** `FRAME_PROBE status=ok fps=<n> p95_ms=<n> mode=headless|windowed runs=<n> report=<path>`.
 > - **Smoke.** `./scripts/smoke_frame_probe.sh` runs `--smoke` (3 s, one run, headless), validates the JSON shape and positive frame-time fields, and prints `FRAME_PROBE_SMOKE status=ok fps=... p95_ms=...`.
 > - **Not a gate.** It does not alter `benchmark.gd`, routes, or any threshold. A real minimum-spec result still requires the actual minimum-spec machine and a display; a developer-machine or headless run is only harness evidence. See [[101 - Phase 8 Release Readiness]] §2.
+> - **Regression compare.** `./scripts/frame_gate.sh --baseline <recorded.json>` runs the probe and compares it with `scripts/frame_compare.py`: average FPS may drop at most `--tolerance` percent (default 5) and p95 frame time may rise at most the same. Route id and display mode must match; headless reports are rejected unless `--allow-headless` is explicit. `--reuse <candidate.json>` compares a recorded run without re-running the probe. `FRAME_COMPARE status=ok baseline=… candidate=… fps_delta_pct=… p95_delta_pct=… tolerance=…`, then `FRAME_GATE status=ok …`; a regression prints `FRAME_COMPARE status=error reason=fps_regression|p95_regression` and exits 1.
+> - **Comparator smoke.** `./scripts/smoke_frame_gate.sh` needs no GPU: it runs the comparator self-test (`FRAME_COMPARE_SELFTEST cases=8`) plus a synthetic pass and regression (`FRAME_GATE_SMOKE status=ok pass=1 fail=1`).
 
 > [!info] Phase 3 traffic microbenchmark
 > `cargo run --release -p townsmith-bench --bin traffic` builds a deterministic 64 × 64 road grid (128 roads, 4,096 nodes, 8,064 edges, 129,024 m). On the current developer machine: graph build ~1.9 ms, 1,000 pair queries ~449 ms, 1,000 flow queries ~4.8 ms, and 64 goal fields ~60 ms. This is a microbenchmark, not the 1M/60 FPS gate.
