@@ -117,7 +117,7 @@ tar -czf /srv/townsmith/backups/world-$(date -u +%Y%m%dT%H%M%SZ).tar.gz \
   -C /srv/townsmith world.json world.json.bak blueprints/ policies.json
 ```
 
-Test a restore into a scratch directory with `--resume-smoke` or a real client before trusting the backup. Keep at least one backup outside the host.
+Test a restore into a scratch directory with `--resume-smoke` or a real client before trusting the backup. Rehearse the full quarantine-and-copy procedure with `./scripts/restore_drill.sh` (`RESTORE_DRILL status=ok …`) and read [[106 - Rollback Runbook]] §Rehearse the restore before relying on a chain. Keep at least one backup outside the host.
 
 ## 5. Four-player soak
 

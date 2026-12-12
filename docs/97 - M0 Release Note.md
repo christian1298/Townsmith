@@ -248,3 +248,9 @@ The save picker gained a focusable **Sort** row: **Name** (slot order, the previ
 - **Setting.** Settings gained **Crash reports** with `off`, `ask` (default), and `always`, persisted as `[privacy] crash_reports`; EN/DE copy states that this build has no upload path (`PRIVACY_CONSENT status=ok default=ask off=1 ask=1 always=1 persist=1 capture=1`).
 - **Wrapper.** `scripts/crash_report.sh` reads the same setting through `scripts/privacy_consent.sh` (`--settings` / `TOWNSMITH_SETTINGS` / Godot user dir); `off` writes nothing and prints `CRASH_CONSENT skipped=1 reason=off` while still running the child. Reports stay local and now record the consent mode.
 - **Docs.** [[107 - Privacy and Crash Consent]] covers collected data, storage, deletion, and the store-submission checklist. Localized store-policy copy, platform crash upload, and a native first-crash dialog remain external.
+
+### Wave 77 deterministic restore drill (2026-12-12)
+
+`scripts/restore_drill.sh` rehearses the [[106 - Rollback Runbook]] procedure against a real chain: five saves through the listen path with `--save-rotate 4`, checksum-ordered backups, a truncated primary that `--verify-save` refuses, then copy-aside restores from `.bak` and `.bak.1`. It prints `RESTORE_DRILL status=ok steps=7 backups=4 corrupt=1 restore=1 verify=1 checksum=…`, echoes every command as `RESTORE_DRILL_CMD`, and confines itself to a temp workspace. The four-case stub self-test covers the happy path plus the missing-backup (3), unreadable-backup (4), and corrupt-chain (5) exits (`RESTORE_DRILL_SELFTEST status=ok cases=4`); `scripts/smoke_restore_drill.sh` runs in the CI Rust job.
+
+- **Deferred.** A live drill on a staging host with its real disk, permissions, running-service swap, and an off-host backup copy.
