@@ -48,6 +48,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Async durable write off the main thread | **Ready** | `AUTOSAVE_ASYNC checks=13` | — |
 | First-class Save As dialog | **Ready** | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | — |
 | Dirty-world autosave skip | **Ready** | `AUTOSAVE_DIRTY checks=13` | — |
+| Quit-to-main-menu confirmation | **Ready** | Main Menu opens a Cancel-first modal that names the unsaved loss when the world's dirty flag is set (`QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1`); confirm calls the main-menu path once and never auto-saves | — |
 | Save compatibility goldens | **Ready** | `SAVE_GOLDEN files=4 roundtrip=4 status=ok`; docs/75 §7.4 | A released old build to migrate from |
 | Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora; menu backup restore (`SAVE_RECOVERY checks=13`) | — |
 | Cross-version migration | **Partial** | `SAVE_MIGRATION file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`; docs/75 §7.5 | A released old build to migrate from |

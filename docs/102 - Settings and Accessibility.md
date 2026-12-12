@@ -104,7 +104,7 @@ The Settings overlay previews every change immediately. **Cancel** restores the 
 | Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. |
 | Mute | On / Off | Mutes the Master bus; persists immediately. |
 
-The pause menu exposes the same audio controls, the autosave cadence row, a Save to slot action, and a **Save As…** dialog (three slot rows, name field, Save/Cancel, overwrite confirmation). All of its actions write the same settings/save files. Applying a cadence there reaches the running world immediately and persists on the change, matching the audio model. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio and autosave stay adjustable in place.
+The pause menu exposes the same audio controls, the autosave cadence row, a Save to slot action, and a **Save As…** dialog (three slot rows, name field, Save/Cancel, overwrite confirmation). All of its actions write the same settings/save files. Applying a cadence there reaches the running world immediately and persists on the change, matching the audio model. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio and autosave stay adjustable in place. **Main Menu** asks for confirmation first: Cancel is the safe default, Esc/B cancels, the body names **Unsaved changes will be lost** when the world's dirty flag is set, and confirm calls the main-menu path once without auto-saving.
 
 ## 4. Accessibility contracts
 
@@ -122,6 +122,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
+| Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
 | Widget contrast | `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4` | WCAG AA ratio for main-menu, Settings, pause, HUD, and editor text in all five colour modes (`scripts/smoke_contrast_audit.sh`) |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
@@ -180,21 +181,19 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 |---|---|---|---|
 | Pause menu open/close | `fade_in`/`fade_out` + `slide_in` | 120 ms open, 100 ms close | Instant; Resume is focused before the tween starts |
 | Pause restart dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
+| Quit-to-main-menu dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Save As dialog | `fade_in` + `slide_in` | 100 ms | Instant; the selected slot row is focused before the tween starts |
 | Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
 
-The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off.
-
->>>>>>> b757477 (feat(a11y): honour reduced motion in UI transitions)
+The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
 
 ## 5. What is not shipped yet
 
 - Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
-- Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
+- Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, the quit-to-main-menu confirmation, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`; `QUIT_CONFIRM ... instant=1`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
 - Still open: authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
->>>>>>> b757477 (feat(a11y): honour reduced motion in UI transitions)
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - Settings files are per profile (`--profile` / `TOWNSMITH_PROFILE`), but there is no in-game profile picker yet; launch with a flag to switch. Saves, slots, and the crash-report wrapper still use their existing global paths.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated

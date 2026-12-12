@@ -1448,7 +1448,9 @@ func _setup_ui() -> void:
 		Callable(self, "_pause_save_to_slot"),
 		Callable(self, "_pause_restart_city"),
 		Callable(self, "_pause_save_as"),
-		Callable(self, "_pause_slot_states")
+		Callable(self, "_pause_slot_states"),
+		Callable(),
+		Callable(self, "_pause_world_dirty")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -7279,6 +7281,13 @@ func _pause_slot_states() -> Array:
 			"age_days": int(info.get("age_days", -1)),
 		})
 	return states
+
+
+## Pause-menu dirty read. The same signature comparison the autosave skip uses
+## decides whether the quit confirmation names unsaved changes. An untouched
+## world reports clean; a load or any edit reports dirty.
+func _pause_world_dirty() -> bool:
+	return _autosave_should_write()
 
 
 ## Pause-menu Restart City. The pause overlay has already dismissed itself and
