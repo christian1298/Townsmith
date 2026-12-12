@@ -2308,7 +2308,6 @@ mod tests {
         );
     }
 
-    use super::*;
     use townsmith_server::world::DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS;
 
     fn args(values: &[&str]) -> Vec<String> {
