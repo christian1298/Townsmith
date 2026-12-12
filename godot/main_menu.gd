@@ -135,6 +135,7 @@ const MenuSettings = preload("res://menu_settings.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const ColorMode = preload("res://color_mode.gd")
+const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
 const SaveSlots = preload("res://save_slots.gd")
 
@@ -227,11 +228,12 @@ const A11Y_LIVE_ASSERTIVE := 2
 ## string never turns into a wall of speech.
 const A11Y_DESCRIPTION_MAX := 160
 
-const TITLE_COLOR := Color(0.92, 0.95, 1.0)
-const TEXT_COLOR := Color(0.86, 0.9, 0.95)
-const MUTED_COLOR := Color(0.62, 0.68, 0.76)
-const ACCENT_COLOR := Color(0.98, 0.78, 0.25)
-const BACKGROUND_COLOR := Color(0.06, 0.08, 0.11)
+## Shared with `contrast_audit.gd` so the audit and the widgets cannot drift.
+const TITLE_COLOR := ContrastAudit.TITLE_COLOR
+const TEXT_COLOR := ContrastAudit.TEXT_COLOR
+const MUTED_COLOR := ContrastAudit.MUTED_COLOR
+const BACKGROUND_COLOR := ContrastAudit.BACKGROUND_COLOR
+const FOOTER_COLOR := ContrastAudit.FOOTER_COLOR
 const BUTTON_WIDTH := 460.0
 const BUTTON_HEIGHT := 46.0
 const SETTINGS_WIDTH := 440.0
@@ -1215,7 +1217,7 @@ func _build_ui() -> void:
 	_footer_label.name = "Footer"
 	_footer_label.custom_minimum_size = Vector2(BUTTON_WIDTH, 20)
 	_footer_label.add_theme_font_size_override("font_size", 12)
-	_footer_label.add_theme_color_override("font_color", Color(0.45, 0.5, 0.58))
+	_footer_label.add_theme_color_override("font_color", FOOTER_COLOR)
 	_footer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_footer_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_footer_label)
@@ -1231,7 +1233,7 @@ func _build_ui() -> void:
 	var ring_style := StyleBoxFlat.new()
 	ring_style.draw_center = false
 	ring_style.bg_color = Color(0, 0, 0, 0)
-	ring_style.border_color = ACCENT_COLOR
+	ring_style.border_color = ContrastAudit.menu_accent(_color_mode)
 	ring_style.border_width_left = 3
 	ring_style.border_width_top = 3
 	ring_style.border_width_right = 3
@@ -1270,9 +1272,9 @@ func _build_menu_buttons() -> void:
 		button.add_theme_color_override("font_hover_color", TITLE_COLOR)
 		button.add_theme_color_override("font_focus_color", TITLE_COLOR)
 		button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		button.add_theme_stylebox_override("normal", _button_style(Color(0.13, 0.16, 0.21)))
-		button.add_theme_stylebox_override("hover", _button_style(Color(0.18, 0.23, 0.3)))
-		button.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.26, 0.34)))
+		button.add_theme_stylebox_override("normal", _button_style(ContrastAudit.BUTTON_NORMAL_BG))
+		button.add_theme_stylebox_override("hover", _button_style(ContrastAudit.BUTTON_HOVER_BG))
+		button.add_theme_stylebox_override("pressed", _button_style(ContrastAudit.BUTTON_PRESSED_BG))
 		button.set_meta("menu_id", str(item["id"]))
 		button.focus_entered.connect(_on_button_focus.bind(index))
 		button.pressed.connect(_on_button_pressed.bind(str(item["id"])))
@@ -1389,7 +1391,7 @@ func _build_settings_overlay() -> void:
 	_settings_volume_value = Label.new()
 	_settings_volume_value.name = "VolumeValue"
 	_settings_volume_value.add_theme_font_size_override("font_size", 16)
-	_settings_volume_value.add_theme_color_override("font_color", ACCENT_COLOR)
+	_settings_volume_value.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
 	_settings_volume_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	volume_row.add_child(_settings_volume_value)
 
@@ -1523,7 +1525,7 @@ func _build_settings_overlay() -> void:
 	_settings_sensitivity_value.name = "SensitivityValue"
 	_settings_sensitivity_value.custom_minimum_size = Vector2(56, 0)
 	_settings_sensitivity_value.add_theme_font_size_override("font_size", 14)
-	_settings_sensitivity_value.add_theme_color_override("font_color", ACCENT_COLOR)
+	_settings_sensitivity_value.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
 	sensitivity_row.add_child(_settings_sensitivity_value)
 
 	var invert_row := HBoxContainer.new()
@@ -1688,7 +1690,7 @@ func _build_settings_overlay() -> void:
 	_settings_capture.name = "CaptureHint"
 	_settings_capture.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
 	_settings_capture.add_theme_font_size_override("font_size", 14)
-	_settings_capture.add_theme_color_override("font_color", ACCENT_COLOR)
+	_settings_capture.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
 	_settings_capture.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_settings_capture.visible = false
 	column.add_child(_settings_capture)
@@ -1697,7 +1699,7 @@ func _build_settings_overlay() -> void:
 	_settings_status.name = "SettingsStatus"
 	_settings_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
 	_settings_status.add_theme_font_size_override("font_size", 12)
-	_settings_status.add_theme_color_override("font_color", ACCENT_COLOR)
+	_settings_status.add_theme_color_override("font_color", ContrastAudit.menu_accent(_color_mode))
 	_settings_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_settings_status)
 
@@ -1763,6 +1765,18 @@ func _build_settings_overlay() -> void:
 	_settings_save.focus_neighbor_left = _settings_reset.get_path()
 	_settings_save.focus_neighbor_right = _settings_cancel.get_path()
 
+	# Option text is a real audited pair (`main_menu.settings.option`). Explicit
+	# overrides keep the colour identical to the dark-theme default while making
+	# the widget read the same constant as `contrast_audit.gd`.
+	for option in [
+		_settings_language, _settings_window, _settings_vsync, _settings_fps,
+		_settings_ui_scale, _settings_invert, _settings_color_mode,
+		_settings_autosave, _settings_motion, _settings_movement,
+	]:
+		option.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+		option.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		option.add_theme_color_override("font_focus_color", TITLE_COLOR)
+
 
 func _settings_button(node_name: String) -> Button:
 	var button := Button.new()
@@ -1774,17 +1788,17 @@ func _settings_button(node_name: String) -> Button:
 	button.add_theme_color_override("font_hover_color", TITLE_COLOR)
 	button.add_theme_color_override("font_focus_color", TITLE_COLOR)
 	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	button.add_theme_stylebox_override("normal", _button_style(Color(0.13, 0.16, 0.21)))
-	button.add_theme_stylebox_override("hover", _button_style(Color(0.18, 0.23, 0.3)))
-	button.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.26, 0.34)))
+	button.add_theme_stylebox_override("normal", _button_style(ContrastAudit.BUTTON_NORMAL_BG))
+	button.add_theme_stylebox_override("hover", _button_style(ContrastAudit.BUTTON_HOVER_BG))
+	button.add_theme_stylebox_override("pressed", _button_style(ContrastAudit.BUTTON_PRESSED_BG))
 	button.focus_entered.connect(_on_overlay_focus.bind(button))
 	return button
 
 
 func _panel_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.1, 0.12, 0.16, 0.97)
-	style.border_color = Color(0.24, 0.29, 0.37)
+	style.bg_color = ContrastAudit.PANEL_BG
+	style.border_color = ContrastAudit.PANEL_BORDER
 	style.border_width_left = 1
 	style.border_width_top = 1
 	style.border_width_right = 1
@@ -1799,7 +1813,7 @@ func _panel_style() -> StyleBoxFlat:
 func _button_style(color: Color) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
-	style.border_color = Color(0.28, 0.34, 0.43)
+	style.border_color = ContrastAudit.BUTTON_BORDER
 	style.border_width_left = 1
 	style.border_width_top = 1
 	style.border_width_right = 1
@@ -2623,9 +2637,9 @@ func _slot_action_button(
 	button.add_theme_color_override("font_hover_color", TITLE_COLOR)
 	button.add_theme_color_override("font_focus_color", TITLE_COLOR)
 	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	button.add_theme_stylebox_override("normal", _button_style(Color(0.13, 0.16, 0.21)))
-	button.add_theme_stylebox_override("hover", _button_style(Color(0.18, 0.23, 0.3)))
-	button.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.26, 0.34)))
+	button.add_theme_stylebox_override("normal", _button_style(ContrastAudit.BUTTON_NORMAL_BG))
+	button.add_theme_stylebox_override("hover", _button_style(ContrastAudit.BUTTON_HOVER_BG))
+	button.add_theme_stylebox_override("pressed", _button_style(ContrastAudit.BUTTON_PRESSED_BG))
 	button.accessibility_name = a11y_name
 	button.accessibility_description = a11y_hint
 	button.focus_entered.connect(_on_overlay_focus.bind(button))
@@ -3530,8 +3544,26 @@ func _on_color_mode_selected(index: int) -> void:
 	if index < 0 or index >= ColorMode.MODES.size():
 		return
 	_color_mode = MenuSettings.apply_color_mode(ColorMode.MODES[index])
+	_apply_menu_colors()
 	if _applying_settings:
 		return
+
+
+## Update every accent-coloured control after a live colour-mode change. The
+## auditing helper owns the palette, so the preview, Cancel, and Reset paths all
+## render the exact colour the contrast table evaluates.
+func _apply_menu_colors() -> void:
+	var accent := ContrastAudit.menu_accent(_color_mode)
+	for label in [
+		_settings_volume_value, _settings_sensitivity_value,
+		_settings_capture, _settings_status,
+	]:
+		if label != null:
+			label.add_theme_color_override("font_color", accent)
+	if _focus_ring != null:
+		var style := _focus_ring.get_theme_stylebox("panel")
+		if style is StyleBoxFlat:
+			(style as StyleBoxFlat).border_color = accent
 
 
 func _on_reduced_motion_selected(index: int) -> void:
@@ -3778,6 +3810,7 @@ func _on_settings_reset() -> void:
 	_update_volume_value()
 	_update_sensitivity_value()
 	_apply_locale(_language)
+	_apply_menu_colors()
 	_settings_status.text = _i18n.t("base.ui.menu.settings.reset_done")
 
 
@@ -3823,6 +3856,7 @@ func _on_settings_cancel() -> void:
 	MenuSettings.apply_fps_cap(_fps_cap)
 	MenuSettings.apply_ui_scale(_ui_scale)
 	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+	_apply_menu_colors()
 	_close_settings()
 
 

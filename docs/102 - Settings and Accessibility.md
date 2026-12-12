@@ -94,6 +94,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
+| Widget contrast | `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4` | WCAG AA ratio for main-menu, Settings, pause, HUD, and editor text in all five colour modes (`scripts/smoke_contrast_audit.sh`) |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
 
@@ -112,13 +113,44 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
 
+### 4.1 Widget contrast audit
+
+`godot/contrast_audit.gd` is the single source for the audited tones. The widgets read the same constants, and `AUDIT_ROWS` lists each foreground/background pair with its text size and large-text flag. `audit_rows(mode)` resolves the mode-dependent accents, then `contrast_audit_smoke.gd` evaluates the table in `off`, `high_contrast`, `protanopia`, `deuteranopia`, and `tritanopia`.
+
+Thresholds are WCAG 2.1 AA: **4.5:1** for normal text and **3:1** for large text (24 px regular here). Translucent panels are audited at their near-opaque tone; the HUD panel was made 94% opaque so bright terrain cannot wash out the label.
+
+| Surface | Foreground / background | Size | Min ratio (all modes) | Threshold |
+|---|---|---|---|---|
+| Main menu title and Settings title | `TITLE_COLOR` / `PANEL_BG` | 46 / 26 px | 14.76 | 3.0 |
+| Main menu subtitle | `MUTED_COLOR` / `PANEL_BG` | 14 px | 7.30 | 4.5 |
+| Main menu buttons | `TEXT_COLOR` / `BUTTON_NORMAL_BG` | 20 px | 11.57 | 4.5 |
+| Main menu hover/focus | `TITLE_COLOR` / `BUTTON_HOVER_BG` | 20 px | 10.16 | 4.5 |
+| Main menu hint | `MUTED_COLOR` / `PANEL_BG` | 13 px | 7.30 | 4.5 |
+| Main menu footer | `FOOTER_COLOR` / `PANEL_BG` | 12 px | 5.90 | 4.5 |
+| Settings body | `MUTED_COLOR` / `PANEL_BG` | 14 px | 7.30 | 4.5 |
+| Settings row labels | `TEXT_COLOR` / `PANEL_BG` | 16 px | 13.09 | 4.5 |
+| Settings option values | `CONTROL_TEXT_COLOR` / `PANEL_BG` | 16 px | 12.46 | 4.5 |
+| Settings value and status accents | `menu_accent(mode)` / `PANEL_BG` | 16 / 12 px | 7.25 | 4.5 |
+| Pause title | `TITLE_COLOR` / `PAUSE_PANEL_BG` | 30 px | 16.02 | 3.0 |
+| Pause buttons | `CONTROL_TEXT_COLOR` / `PAUSE_PANEL_BG` | 19 px | 13.52 | 4.5 |
+| Pause note and hint | `MUTED_COLOR` / `PAUSE_PANEL_BG` | 13 px | 7.92 | 4.5 |
+| Pause status | `PAUSE_STATUS_COLOR` / `PAUSE_PANEL_BG` | 14 px | 15.66 | 4.5 |
+| Pause settings label | `PAUSE_SETTINGS_COLOR` / `PAUSE_PANEL_BG` | 15 px | 11.95 | 4.5 |
+| Pause volume value | `PAUSE_VALUE_COLOR` / `PAUSE_PANEL_BG` | 14 px | 10.47 | 4.5 |
+| Restart confirmation title | `PAUSE_CONFIRM_TITLE_COLOR` / `PAUSE_CONFIRM_BG` | 24 px | 15.52 | 3.0 |
+| Restart confirmation body | `PAUSE_CONFIRM_BODY_COLOR` / `PAUSE_CONFIRM_BG` | 14 px | 11.79 | 4.5 |
+| HUD treasury, population, time | `HUD_TEXT_COLOR` / `HUD_PANEL_BG` | 16 px | 16.39 | 4.5 |
+| Editor accent | `editor_accent(mode)` / `EDITOR_PANEL_BG` | 13 px | 5.43 | 4.5 |
+
+The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.5, 0.58)` scored 4.12:1. It is now `FOOTER_COLOR` `(0.55, 0.61, 0.69)` at 5.90:1. Every other pair already passed, so `off` otherwise keeps the shipped look. Settings value/status accents now follow the colour mode (`menu_accent`), which is why that row moves; `off` still uses the shipped gold. A visual pass on target hardware remains manual evidence, not a headless contract.
+
 ## 5. What is not shipped yet
 
 - Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
 - Reduced motion covers the two eased surfaces that exist today (campaign intro dolly and settlement-follow weight); the menu has no tweens to shorten, and benchmark camera routes are measurement harnesses and stay deterministic.
-- Still open: a per-widget contrast audit and authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
+- Still open: a visual contrast pass on target hardware and authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
 - No per-profile settings; all settings are global for the machine user.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated
@@ -134,6 +166,7 @@ GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
+GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh

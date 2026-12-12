@@ -15,6 +15,7 @@ const ContentI18n = preload("res://content_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const MpPlacementUi = preload("res://mp_placement_ui.gd")
+const ContrastAudit = preload("res://contrast_audit.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -1274,15 +1275,20 @@ func _setup_ui() -> void:
 	var panel := PanelContainer.new()
 	panel.position = Vector2(16.0, 16.0)
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = ContrastAudit.HUD_PANEL_BG
+	panel.add_theme_stylebox_override("panel", panel_style)
 	layer.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	panel.add_child(box)
 	hud = Label.new()
 	hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hud.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
 	box.add_child(hud)
 	status_label = Label.new()
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
 	box.add_child(status_label)
 	_save_status_label = Label.new()
 	_save_status_label.name = "SaveStatus"
