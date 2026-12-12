@@ -165,7 +165,6 @@ editor and world cameras, previews live, restores on Cancel, and resets to WASD
 with **Reset defaults**. This is v1: arbitrary per-action rebinding is not
 implemented. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
 (`scripts/smoke_keybinds.sh`).
->>>>>>> 5a1d5df (feat(input): add movement key schemes)
 
 ## Color modes (2026-12-10)
 

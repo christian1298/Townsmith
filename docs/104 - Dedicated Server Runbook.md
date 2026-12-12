@@ -226,7 +226,6 @@ is recomputed from the restored state: compare it with the checksum the server
 logged when that save was written. Verification also accepts any file in the
 rotation chain (same format) and stops before any listener is opened.
 
-<<<<<<< HEAD
 ### Inspect a save without serving
 
 ```bash
@@ -268,7 +267,7 @@ SERVER_VERIFY_ALL status=degraded files=4 primary=error newest=world.json.bak ch
 `checksum` is the SHA-256 of `newest`, the newest verified file; `newest=-` and
 `checksum=-` when nothing verifies. The report is read-only: it never writes,
 renames, or deletes a file, and it exits before any listener or autosave.
-=======
+
 ### Activation set in the save
 
 A world where a placed package declared dependencies carries one optional
@@ -282,7 +281,6 @@ save. If a recorded package (or one of its definitions) is missing, startup
 fails closed with code `activate.missing` and names the missing id; the
 placement is not re-charged and no definition is silently dropped. Restore the
 package into the library, or restore a backup from before its removal.
->>>>>>> 6428f50 (feat(blueprint): activate declared dependencies on placement)
 
 ## 5b. Moderation commands
 
