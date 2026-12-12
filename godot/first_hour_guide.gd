@@ -1,0 +1,694 @@
+extends Control
+
+## Non-modal first-hour guide for a new city (docs/94, docs/100).
+##
+## A compact card pinned to the top-right. It walks five real milestones —
+## place a road, choose a hut blueprint, commit the hut (placement), let the
+## construction finish, and reach five residents — and advances as the live
+## city state satisfies each one. The card never pauses the tree and never
+## covers the screen: only its own panel stops pointer input, so clicks outside
+## the card still reach the world.
+##
+## The world owns the state and supplies it through `refresh(state)`. This node
+## is presentation plus transition detection: it emits `step_completed` once
+## per false -> true edge (never for progress already present at open), and
+## `guide_completed` once when the fifth step lands. The caller localizes the
+## toast copy.
+##
+## Dismissal is permanent per profile (`profile.gd`, docs/102): `default` uses
+## `user://first_hour.cfg`; a named profile uses
+## `user://profiles/<id>/first_hour.cfg`. `dismissed=true` under `[first_hour]`
+## makes `is_dismissed()` true, so a later New City stays quiet. The **Skip
+## guide** link and `skip()` write that flag.
+##
+## Keyboard/gamepad: F11 focuses the card through the world scene; Tab/Shift+Tab
+## and the D-pad move between the collapse and skip controls, and Enter/A
+## activates the focused one. Esc/B releases focus without dismissing. Every
+## row carries a bounded screen-reader label naming its step, control, and
+## state. The reveal fade goes through `UiMotion`, so Reduced motion makes it
+## instant (no Tween is created).
+##
+## Collapsing is session-only; it hides the body but keeps the title, progress,
+## residents line, and Skip guide link visible.
+
+const UiMotion = preload("res://ui_motion.gd")
+const Profile = preload("res://profile.gd")
+
+const CONFIG_FILE := "first_hour.cfg"
+const CONFIG_SECTION := "first_hour"
+const DISMISSED_KEY := "dismissed"
+const PANEL_WIDTH := 344.0
+const TOP_MARGIN := 16.0
+const OPEN_SECONDS := 0.12
+const A11Y_DESCRIPTION_MAX := 160
+const RESIDENT_TARGET := 5
+
+## Stable step ids, localized title keys, and the exact control for each row.
+const STEPS := [
+	{
+		"id": "road",
+		"title_key": "base.ui.first_hour.step.road",
+		"hint_key": "base.ui.first_hour.hint.road",
+		"title": "Place a road",
+		"hint": "Press G, then click a start cell and an end cell.",
+	},
+	{
+		"id": "hut",
+		"title_key": "base.ui.first_hour.step.hut",
+		"hint_key": "base.ui.first_hour.hint.hut",
+		"title": "Place a hut blueprint",
+		"hint": "Press B until the Cottage hut is selected.",
+	},
+	{
+		"id": "commit",
+		"title_key": "base.ui.first_hour.step.commit",
+		"hint_key": "base.ui.first_hour.hint.commit",
+		"title": "Commit the construction",
+		"hint": "Click a cell to commit the hut and start construction (pad: A).",
+	},
+	{
+		"id": "finish",
+		"title_key": "base.ui.first_hour.step.finish",
+		"hint_key": "base.ui.first_hour.hint.finish",
+		"title": "Wait for it to finish",
+		"hint": "Wait for the crew to finish. Press C if the site is stalled for crew.",
+	},
+	{
+		"id": "residents",
+		"title_key": "base.ui.first_hour.step.residents",
+		"hint_key": "base.ui.first_hour.hint.residents",
+		"title": "Reach 5 residents",
+		"hint": "Wait for residents to move in. Place another hut if the first one is full.",
+	},
+]
+
+signal step_completed(id: String, title: String)
+signal guide_completed
+signal dismissed
+
+var _i18n
+var _open := false
+var _collapsed := false
+var _primed := false
+var _complete_toasted := false
+var _active := 0
+var _residents := 0
+var _advice := ""
+var _last_reveal_instant := true
+
+var _panel: PanelContainer
+var _title: Label
+var _progress: Label
+var _collapse: Button
+var _body: VBoxContainer
+var _rows: Array = []
+var _advice_label: Label
+var _residents_label: Label
+var _skip: LinkButton
+
+var _state := {"road": false, "hut": false, "commit": false, "finish": false, "residents": false}
+
+
+func _ready() -> void:
+	if _i18n == null:
+		_i18n = load("res://world_i18n.gd").new()
+	_build_ui()
+	_apply_labels()
+	visible = false
+
+
+func configure(p_i18n = null) -> void:
+	if p_i18n != null:
+		_i18n = p_i18n
+	if _title != null:
+		_apply_labels()
+		_apply_state()
+
+
+# --- persisted dismissal ---------------------------------------------------
+
+## Per-profile path for the guide preference. The default profile keeps the
+## legacy root file; a named profile lives beside its settings files.
+static func config_path() -> String:
+	var id: String = Profile.active_profile()
+	if id == Profile.DEFAULT_PROFILE:
+		return "user://%s" % CONFIG_FILE
+	return "%s/%s/%s" % [Profile.PROFILE_ROOT, id, CONFIG_FILE]
+
+
+## True once Skip guide wrote `dismissed=true`. A missing or unreadable file
+## counts as not dismissed.
+static func is_dismissed() -> bool:
+	var config := ConfigFile.new()
+	if config.load(config_path()) != OK:
+		return false
+	return bool(config.get_value(CONFIG_SECTION, DISMISSED_KEY, false))
+
+
+static func mark_dismissed() -> void:
+	var path := config_path()
+	var dir := path.get_base_dir()
+	if dir != "":
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	var config := ConfigFile.new()
+	config.load(path)
+	config.set_value(CONFIG_SECTION, DISMISSED_KEY, true)
+	config.save(path)
+
+
+## Test/replay helper: forget the stored dismissal so a smoke or a debug action
+## can open the guide again. The shipped UI never calls this.
+static func clear_dismissal() -> void:
+	var path := config_path()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+# --- ui --------------------------------------------------------------------
+
+func _build_ui() -> void:
+	name = "FirstHourGuide"
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# The root is a transparent full-rect pass-through: it must not swallow a
+	# click aimed at the terrain. Only the panel itself stops pointer input.
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+
+	_panel = PanelContainer.new()
+	_panel.name = "Panel"
+	_panel.anchor_left = 1.0
+	_panel.anchor_right = 1.0
+	_panel.anchor_top = 0.0
+	_panel.anchor_bottom = 0.0
+	_panel.offset_left = -PANEL_WIDTH - TOP_MARGIN
+	_panel.offset_right = -TOP_MARGIN
+	_panel.offset_top = TOP_MARGIN
+	_panel.custom_minimum_size = Vector2(PANEL_WIDTH, 0.0)
+	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_panel.focus_mode = Control.FOCUS_NONE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.09, 0.12, 0.92)
+	style.border_color = Color(0.98, 0.78, 0.25, 0.6)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(12)
+	_panel.add_theme_stylebox_override("panel", style)
+	add_child(_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 6)
+	_panel.add_child(column)
+
+	var header := HBoxContainer.new()
+	header.name = "Header"
+	header.add_theme_constant_override("separation", 8)
+	column.add_child(header)
+
+	_title = Label.new()
+	_title.name = "Title"
+	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title.add_theme_font_size_override("font_size", 18)
+	_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	header.add_child(_title)
+
+	_collapse = Button.new()
+	_collapse.name = "Collapse"
+	_collapse.custom_minimum_size = Vector2(30.0, 26.0)
+	_collapse.focus_mode = Control.FOCUS_ALL
+	_collapse.pressed.connect(toggle_collapsed)
+	header.add_child(_collapse)
+
+	_progress = Label.new()
+	_progress.name = "Progress"
+	_progress.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_progress.add_theme_font_size_override("font_size", 12)
+	_progress.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	_progress.accessibility_live = 1
+	column.add_child(_progress)
+
+	_body = VBoxContainer.new()
+	_body.name = "Body"
+	_body.add_theme_constant_override("separation", 6)
+	column.add_child(_body)
+
+	for step in STEPS:
+		var row := VBoxContainer.new()
+		row.name = "Row_%s" % str(step["id"])
+		row.add_theme_constant_override("separation", 0)
+		row.focus_mode = Control.FOCUS_NONE
+		_body.add_child(row)
+
+		var line := HBoxContainer.new()
+		line.name = "Line"
+		line.add_theme_constant_override("separation", 6)
+		row.add_child(line)
+
+		var mark := Label.new()
+		mark.name = "Mark"
+		mark.custom_minimum_size = Vector2(18.0, 0.0)
+		mark.add_theme_font_size_override("font_size", 14)
+		line.add_child(mark)
+
+		var text := Label.new()
+		text.name = "Text"
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.add_theme_font_size_override("font_size", 14)
+		line.add_child(text)
+
+		var hint := Label.new()
+		hint.name = "Hint"
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.add_theme_font_size_override("font_size", 11)
+		hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		row.add_child(hint)
+
+		_rows.append({
+			"id": str(step["id"]),
+			"title_key": str(step["title_key"]),
+			"hint_key": str(step["hint_key"]),
+			"title": str(step["title"]),
+			"hint": str(step["hint"]),
+			"row": row,
+			"mark": mark,
+			"text": text,
+			"hint_label": hint,
+		})
+
+	_advice_label = Label.new()
+	_advice_label.name = "FundsAdvice"
+	_advice_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_advice_label.add_theme_font_size_override("font_size", 11)
+	_advice_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.42))
+	_advice_label.visible = false
+	_body.add_child(_advice_label)
+
+	var footer := HBoxContainer.new()
+	footer.name = "Footer"
+	footer.add_theme_constant_override("separation", 8)
+	column.add_child(footer)
+
+	_residents_label = Label.new()
+	_residents_label.name = "Residents"
+	_residents_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_residents_label.add_theme_font_size_override("font_size", 12)
+	_residents_label.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
+	footer.add_child(_residents_label)
+
+	_skip = LinkButton.new()
+	_skip.name = "Skip"
+	_skip.focus_mode = Control.FOCUS_ALL
+	_skip.pressed.connect(skip)
+	footer.add_child(_skip)
+
+	accessibility_name = "First-hour guide"
+	_panel.accessibility_name = "First-hour guide"
+	for entry in _rows:
+		var row: VBoxContainer = entry["row"]
+		row.accessibility_name = str(entry["title"])
+		row.accessibility_description = str(entry["hint"])
+
+
+func _apply_labels() -> void:
+	if _panel == null:
+		return
+	_title.text = _t("base.ui.first_hour.title", "First hour")
+	accessibility_name = _t("base.ui.first_hour.a11y.title", "First-hour guide")
+	_panel.accessibility_name = accessibility_name
+	accessibility_description = _bounded(_t(
+		"base.ui.first_hour.a11y.description",
+		"Five steps: road, hut, commit, finish, five residents. Press F11 to focus the guide."))
+	_panel.accessibility_description = accessibility_description
+	_title.accessibility_name = accessibility_name
+	_title.accessibility_description = accessibility_description
+
+	_collapse.text = "▾" if not _collapsed else "▸"
+	_collapse.accessibility_name = _t(
+		"base.ui.first_hour.expand" if _collapsed else "base.ui.first_hour.collapse",
+		"Expand guide" if _collapsed else "Collapse guide")
+	_collapse.accessibility_description = _bounded(_t(
+		"base.ui.first_hour.a11y.collapse", "Collapse or expand the guide"))
+
+	_skip.text = _t("base.ui.first_hour.skip", "Skip guide")
+	_skip.accessibility_name = _skip.text
+	_skip.accessibility_description = _bounded(_t(
+		"base.ui.first_hour.a11y.skip", "Ends the first-hour guide for this profile"))
+
+	_advice_label.accessibility_name = _t(
+		"base.ui.first_hour.a11y.advice", "Funds warning")
+	for index in _rows.size():
+		var entry: Dictionary = _rows[index]
+		var title := _t(str(entry["title_key"]), str(entry["title"]))
+		var hint := _t(str(entry["hint_key"]), str(entry["hint"]))
+		(entry["text"] as Label).text = title
+		(entry["hint_label"] as Label).text = hint
+	_apply_state()
+
+
+func _apply_state() -> void:
+	if _title == null:
+		return
+	var done := 0
+	for index in _rows.size():
+		var entry: Dictionary = _rows[index]
+		var key := str(entry["id"])
+		var checked := bool(_state.get(key, false))
+		if checked:
+			done += 1
+		var active := index == _active
+		var title := _t(str(entry["title_key"]), str(entry["title"]))
+		var hint := _t(str(entry["hint_key"]), str(entry["hint"]))
+		var state_text := _t(
+			"base.ui.first_hour.a11y.done" if checked else (
+				"base.ui.first_hour.a11y.active" if active else "base.ui.first_hour.a11y.pending"),
+			"Done" if checked else ("Current step" if active else "Pending"))
+		var mark: Label = entry["mark"]
+		var text: Label = entry["text"]
+		var hint_label: Label = entry["hint_label"]
+		var row: VBoxContainer = entry["row"]
+		mark.text = "✓" if checked else ("→" if active else "•")
+		mark.add_theme_color_override(
+			"font_color",
+			Color(0.6, 0.95, 0.65) if checked else (
+				Color(1.0, 0.88, 0.45) if active else Color(0.6, 0.66, 0.75)))
+		text.add_theme_color_override(
+			"font_color",
+			Color(0.6, 0.95, 0.65) if checked else (
+				Color(0.98, 0.92, 0.7) if active else Color(0.74, 0.8, 0.88)))
+		hint_label.add_theme_color_override(
+			"font_color",
+			Color(0.78, 0.84, 0.92) if active else Color(0.58, 0.64, 0.72))
+		row.accessibility_name = _bounded(
+			_t("base.ui.first_hour.a11y.row", "Step {index} of {total}: {title}. {state}. {hint}",
+				{
+					"index": str(index + 1),
+					"total": str(_rows.size()),
+					"title": title,
+					"state": state_text,
+					"hint": hint,
+				}))
+		row.accessibility_description = row.accessibility_name
+		mark.accessibility_name = state_text
+		mark.accessibility_description = row.accessibility_name
+		text.accessibility_name = title
+		text.accessibility_description = row.accessibility_name
+		hint_label.accessibility_name = hint
+		hint_label.accessibility_description = row.accessibility_name
+
+	var total := _rows.size()
+	var complete := done >= total
+	if complete:
+		_progress.text = _t(
+			"base.ui.first_hour.progress_complete", "{done} of {total} done · complete",
+			{"done": str(done), "total": str(total)})
+	else:
+		_progress.text = _t(
+			"base.ui.first_hour.progress", "{done} of {total} done",
+			{"done": str(done), "total": str(total)})
+	_progress.accessibility_name = _t(
+		"base.ui.first_hour.a11y.progress", "First-hour progress")
+	_progress.accessibility_description = _bounded(_progress.text)
+
+	_body.visible = not _collapsed
+	_advice_label.text = _advice
+	_advice_label.visible = (not _collapsed) and _advice != ""
+	_advice_label.accessibility_description = _bounded(_advice)
+
+	_residents_label.text = _t(
+		"base.ui.first_hour.residents", "Residents {current}/{target}",
+		{"current": str(_residents), "target": str(RESIDENT_TARGET)})
+	_residents_label.accessibility_name = _residents_label.text
+	_residents_label.accessibility_description = _bounded(_residents_label.text)
+
+
+func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
+	if _i18n == null:
+		return fallback.format(values)
+	return str(_i18n.t(key, values))
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_DESCRIPTION_MAX:
+		return trimmed.substr(0, A11Y_DESCRIPTION_MAX).strip_edges()
+	return trimmed
+
+
+# --- state -----------------------------------------------------------------
+
+## Apply a live world snapshot. Keys: `road`, `hut`, `commit`, `finish`,
+## `residents` (booleans), `population` (int), `advice` (localized funds line).
+## Absent keys keep their current value.
+func refresh(state: Dictionary) -> void:
+	var previous := _state.duplicate()
+	for key in _state.keys():
+		if state.has(key):
+			_state[key] = bool(state[key])
+	if state.has("population"):
+		_residents = int(state["population"])
+	if state.has("advice"):
+		_advice = str(state["advice"])
+	var was_primed := _primed
+	_primed = true
+	var done_count := 0
+	for index in _rows.size():
+		var entry: Dictionary = _rows[index]
+		var id := str(entry["id"])
+		var checked := bool(_state.get(id, false))
+		if checked:
+			done_count += 1
+		if was_primed and checked and not bool(previous.get(id, false)):
+			step_completed.emit(id, _t(str(entry["title_key"]), str(entry["title"])))
+	_active = _rows.size()
+	for index in _rows.size():
+		var id := str((_rows[index] as Dictionary)["id"])
+		if not bool(_state.get(id, false)):
+			_active = index
+			break
+	_apply_state()
+	var complete := done_count >= _rows.size()
+	if not was_primed and complete:
+		# A guide opened onto an already-finished city must not fire a fake
+		# completion toast.
+		_complete_toasted = true
+	if complete and not _complete_toasted:
+		_complete_toasted = true
+		guide_completed.emit()
+
+
+func get_state() -> Dictionary:
+	return _state.duplicate()
+
+
+# --- open/close ------------------------------------------------------------
+
+func is_open() -> bool:
+	return _open
+
+
+## Show the card. The reveal fade is skipped entirely under Reduced motion
+## (`UiMotion.duration` returns 0), which is recorded for the smoke.
+func open() -> bool:
+	if _open:
+		return false
+	_apply_labels()
+	_open = true
+	visible = true
+	_last_reveal_instant = UiMotion.duration(OPEN_SECONDS) <= 0.0
+	if _last_reveal_instant:
+		_panel.modulate.a = 1.0
+	else:
+		UiMotion.fade_in(_panel, OPEN_SECONDS)
+	return true
+
+
+## Hide without writing a dismissal. Used by teardown; a later open still works.
+func close() -> bool:
+	if not _open:
+		return false
+	_open = false
+	visible = false
+	release_focus()
+	return true
+
+
+## Skip guide / permanent dismissal. Writes the per-profile flag before hiding
+## and emits `dismissed`. Returns false when the card was already closed.
+func skip() -> bool:
+	if not _open:
+		return false
+	mark_dismissed()
+	_open = false
+	visible = false
+	release_focus()
+	dismissed.emit()
+	return true
+
+
+# --- focus/input -----------------------------------------------------------
+
+func is_collapsed() -> bool:
+	return _collapsed
+
+
+func toggle_collapsed() -> void:
+	_collapsed = not _collapsed
+	_apply_labels()
+
+
+## F11 target. Focuses the collapse button so Tab/D-pad reaches Skip guide next.
+func focus_guide() -> bool:
+	if not _open or not visible:
+		return false
+	_collapse.grab_focus()
+	return focus_inside()
+
+
+func focus_inside() -> bool:
+	return (_collapse != null and _collapse.has_focus()) \
+		or (_skip != null and _skip.has_focus())
+
+
+## Shared Esc/B path: release focus but never dismiss. Returns true when the
+## guide owned focus, so the world hotkey does not also open the pause menu.
+func handle_action(action: String) -> bool:
+	if not _open:
+		return false
+	if action == "ui_cancel" and focus_inside():
+		release_focus()
+		return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if not _open or not focus_inside():
+		return
+	if event.is_action_pressed("ui_cancel"):
+		release_focus()
+		get_viewport().set_input_as_handled()
+
+
+# --- smoke interface -------------------------------------------------------
+
+func step_count() -> int:
+	return _rows.size()
+
+
+func step_id(index: int) -> String:
+	if index < 0 or index >= _rows.size():
+		return ""
+	return str((_rows[index] as Dictionary)["id"])
+
+
+func step_title(index: int) -> String:
+	if index < 0 or index >= _rows.size():
+		return ""
+	return str(((_rows[index] as Dictionary)["text"] as Label).text)
+
+
+func step_hint(index: int) -> String:
+	if index < 0 or index >= _rows.size():
+		return ""
+	return str(((_rows[index] as Dictionary)["hint_label"] as Label).text)
+
+
+func step_done(index: int) -> bool:
+	if index < 0 or index >= _rows.size():
+		return false
+	return bool(_state.get(str((_rows[index] as Dictionary)["id"]), false))
+
+
+func active_index() -> int:
+	return _active
+
+
+func is_complete() -> bool:
+	for index in _rows.size():
+		if not step_done(index):
+			return false
+	return true
+
+
+func progress_text() -> String:
+	return _progress.text if _progress != null else ""
+
+
+func residents_text() -> String:
+	return _residents_label.text if _residents_label != null else ""
+
+
+func advice_text() -> String:
+	return _advice_label.text if _advice_label != null else ""
+
+
+func advice_visible() -> bool:
+	return _advice_label != null and _advice_label.visible
+
+
+func title_text() -> String:
+	return _title.text if _title != null else ""
+
+
+func skip_text() -> String:
+	return _skip.text if _skip != null else ""
+
+
+func collapse_text() -> String:
+	return _collapse.text if _collapse != null else ""
+
+
+func last_reveal_instant() -> bool:
+	return _last_reveal_instant
+
+
+func focus_owner_path() -> String:
+	var owner := get_viewport().gui_get_focus_owner()
+	return "" if owner == null else str(owner.get_path())
+
+
+func accessibility_snapshot() -> Dictionary:
+	var rows: Array = []
+	for index in _rows.size():
+		var entry: Dictionary = _rows[index]
+		var row: VBoxContainer = entry["row"]
+		rows.append({
+			"index": index + 1,
+			"id": str(entry["id"]),
+			"title": str((entry["text"] as Label).text),
+			"hint": str((entry["hint_label"] as Label).text),
+			"done": step_done(index),
+			"name": row.accessibility_name,
+			"description": row.accessibility_description,
+		})
+	return {
+		"locale": _i18n.locale() if _i18n != null else "",
+		"title": {
+			"name": accessibility_name,
+			"description": accessibility_description,
+		},
+		"progress": {
+			"name": _progress.accessibility_name,
+			"description": _progress.accessibility_description,
+			"live": _progress.accessibility_live,
+		},
+		"advice": {
+			"name": _advice_label.accessibility_name,
+			"description": _advice_label.accessibility_description,
+		},
+		"residents": {
+			"name": _residents_label.accessibility_name,
+			"description": _residents_label.accessibility_description,
+		},
+		"skip": {
+			"name": _skip.accessibility_name,
+			"description": _skip.accessibility_description,
+			"focus_mode": _skip.focus_mode,
+		},
+		"collapse": {
+			"name": _collapse.accessibility_name,
+			"description": _collapse.accessibility_description,
+			"focus_mode": _collapse.focus_mode,
+		},
+		"rows": rows,
+	}
