@@ -264,3 +264,9 @@ The save picker gained a focusable **Sort** row: **Name** (slot order, the previ
 ### Wave 76 single M0 smoke list (2026-12-12)
 
 The local aggregate and CI no longer hold separate M0 smoke lists (Q-133). `scripts/m0_smoke_list.sh` is the only list: `scripts/smoke_m0.sh` reads `--names`, while a `m0-smokes-list` CI job publishes `--json` as the include matrix for `godot-m0-smokes`. `scripts/smoke_m0_list.sh` guards drift and prints `M0_LIST status=ok entries=16 missing=0 stale=0`; the aggregate still prints `M0_SMOKE status=ok smokes=16`. The per-smoke matrix legs are named `Godot M0 smokes (<name>)`, and an aggregate `Godot M0 smokes` job preserves the required check name.
+
+### Autosave cadence hot-swap (2026-12-12)
+
+- **Live cadence.** Settings now pushes an autosave change into the running world through a tiny shared `MenuSettings.autosave_bus` (no autoload). The world updates its interval, recomputes the Off/session gate, and resets the accumulator; a change never writes by itself, and Off leaves an in-flight async write alone. Marker: `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1`.
+- **Pause menu.** The in-game pause overlay exposes the same four Autosave choices, focusable by keyboard and gamepad; a change applies live and persists with the other pause settings (`PAUSE_MENU_SETTINGS checks=17`, `PAUSE_MENU checks=46`).
+- **Deferred.** The cadence is machine-global (no per-profile settings), and a future Settings redesign may add an explicit Apply/Cancel inside the pause overlay instead of the immediate-apply audio model.

@@ -66,13 +66,13 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| Master volume and mute | **Ready** | `PAUSE_MENU_SETTINGS checks=12` | — |
+| Master volume and mute | **Ready** | `PAUSE_MENU_SETTINGS checks=17` | — |
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Ready** | `MENU_CAMERA checks=14 sensitivity=1 invert=1 cancel=1` | — |
 | UI/text scale | **Ready** | `MENU_UI_SCALE checks=14`; `LAYOUT_150 status=ok checks=14 en=ok de=ok pseudo=ok scale=1.5` covers all 11 rows in EN, DE, and long pseudo text | Visual pass at 150% on minimum hardware |
 | Settings reset to defaults | **Ready** | `MENU_RESET checks=7 reset=1 cancel=1` | — |
-| Autosave cadence | **Ready** | Off/30 s/5 min/15 min, saved as `[gameplay] autosave_seconds` (`MENU_AUTOSAVE checks=16`); a running world picks the next change up on load | Hot-swap mid-session |
+| Autosave cadence | **Ready** | Off/30 s/5 min/15 min, saved as `[gameplay] autosave_seconds` (`MENU_AUTOSAVE checks=16`); a running world hot-swaps the live timer through the shared `MenuSettings.autosave_bus`, resets the accumulator, and never saves on the change itself (`AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1`); the pause menu exposes the same row (`PAUSE_MENU_SETTINGS checks=17`) | Per-profile cadence (settings are machine-global today) |
 | Slot readability | **Ready** | Thumbnail, population, and simulated-day sidecars on the picker, plus a focusable **Name/Population/Age** sort persisted as `[gameplay] slot_sort` (`MAIN_MENU_SLOTS`, `SLOT_META`, `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1`) | — |
 | Key rebinding | **Complete (movement)** | WASD/arrow schemes plus per-action capture with conflict/reserved rejection, Cancel restore, and reset (`MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`); other actions still use fixed keys | Non-movement actions (build, rotate, camera presets) have no rebinding UI |
 | Reduced motion | **Partial** | Campaign intro, settlement follow, and camera easing snap when On (`MENU_REDUCED_MOTION checks=16`) | UI has no tweens today; future animation must opt in |

@@ -48,8 +48,8 @@ const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
 const BUTTON_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit"]
-## Focus ring order: the six action buttons, then volume, then mute.
-const FOCUS_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "mute"]
+## Focus ring order: the six action buttons, then volume, autosave, and mute.
+const FOCUS_IDS := ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -103,6 +103,8 @@ var _settings_label: Label
 var _volume_label: Label
 var _volume_value: Label
 var _volume_slider: HSlider
+var _autosave_label: Label
+var _autosave_option: OptionButton
 var _mute_toggle: CheckButton
 
 ## Absolute persistence target; the smoke points this at an isolated file so it
@@ -110,6 +112,9 @@ var _mute_toggle: CheckButton
 var _settings_path: String = MenuSettings.SETTINGS_PATH
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
+## Live cadence mirrored from `MenuSettings`. Changing it applies to the running
+## world through the shared signal and persists with the other pause settings.
+var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _settings_dirty := false
 var _settings_saves := 0
 var _settings_save_failures := 0
@@ -260,11 +265,13 @@ func _build_ui() -> void:
 	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
 	column.add_child(_hint)
 
-	# The focus ring is the six buttons plus the volume slider and mute toggle.
+	# The focus ring is the six buttons plus the volume slider, autosave cadence,
+	# and mute toggle.
 	_focusables.clear()
 	for button in _buttons:
 		_focusables.append(button)
 	_focusables.append(_volume_slider)
+	_focusables.append(_autosave_option)
 	_focusables.append(_mute_toggle)
 	for index in _focusables.size():
 		var previous := _focusables[(index - 1 + _focusables.size()) % _focusables.size()]
@@ -332,12 +339,37 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_volume_value.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
 	volume_row.add_child(_volume_value)
 
+	var autosave_row := HBoxContainer.new()
+	autosave_row.name = "AutosaveRow"
+	autosave_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(autosave_row)
+
+	_autosave_label = Label.new()
+	_autosave_label.name = "AutosaveLabel"
+	_autosave_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_autosave_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_autosave_label.add_theme_font_size_override("font_size", 14)
+	autosave_row.add_child(_autosave_label)
+
+	_autosave_option = OptionButton.new()
+	_autosave_option.name = "Autosave"
+	_autosave_option.focus_mode = Control.FOCUS_ALL
+	_autosave_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_autosave_option.add_theme_font_size_override("font_size", 14)
+	for choice in MenuSettings.AUTOSAVE_CHOICES:
+		_autosave_option.add_item(
+			_t("base.ui.menu.settings.autosave." + str(choice), str(choice))
+		)
+	_autosave_option.item_selected.connect(_on_autosave_selected)
+	_autosave_option.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 1))
+	autosave_row.add_child(_autosave_option)
+
 	_mute_toggle = CheckButton.new()
 	_mute_toggle.name = "MuteToggle"
 	_mute_toggle.focus_mode = Control.FOCUS_ALL
 	_mute_toggle.add_theme_font_size_override("font_size", 15)
 	_mute_toggle.toggled.connect(_on_mute_toggled)
-	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 1))
+	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 2))
 	_settings_panel.add_child(_mute_toggle)
 
 
@@ -485,17 +517,23 @@ func _apply_labels() -> void:
 		_confirm_buttons[index].accessibility_name = confirm_label
 		_confirm_buttons[index].accessibility_description = _bounded(str(confirm_descriptions[confirm_id]))
 
-	_settings_label.text = _t("base.ui.pause.settings", "Audio")
+	_settings_label.text = _t("base.ui.pause.settings", "Gameplay & audio")
 	_settings_label.accessibility_name = _settings_label.text
 	_settings_label.accessibility_description = _bounded(
-		_t("base.ui.pause.a11y.audio", "Audio settings")
+		_t("base.ui.pause.a11y.audio", "Gameplay and audio settings")
 	)
 	_volume_label.text = _t("base.ui.pause.volume", "Volume")
 	_volume_label.accessibility_name = _volume_label.text
 	_volume_label.accessibility_description = _bounded(
 		_t("base.ui.pause.a11y.volume_label", "Master volume label")
 	)
+	_autosave_label.text = _t("base.ui.pause.autosave", "Autosave")
+	_autosave_label.accessibility_name = _autosave_label.text
+	_autosave_label.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.autosave_label", "Autosave cadence label")
+	)
 	_mute_toggle.text = _t("base.ui.pause.mute", "Mute")
+	_update_autosave_option_text()
 	_update_settings_labels()
 
 	var settings_name := _t("base.ui.pause.settings_button", "Settings")
@@ -534,12 +572,43 @@ func _update_settings_labels() -> void:
 		"Master volume, {volume} percent",
 		{"volume": str(_volume)}
 	))
+	var cadence := _autosave_choice_text()
+	_autosave_option.accessibility_name = _t("base.ui.pause.autosave", "Autosave")
+	_autosave_option.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.autosave",
+		"Autosave cadence: {value}",
+		{"value": cadence}
+	))
 	_mute_toggle.accessibility_name = _t("base.ui.pause.mute", "Mute")
 	_mute_toggle.accessibility_description = _bounded(_t(
 		"base.ui.pause.a11y.mute",
 		"Mute all game audio ({state})",
 		{"state": state}
 	))
+
+
+## Localized label for the currently selected cadence.
+func _autosave_choice_text() -> String:
+	return _t(
+		"base.ui.menu.settings.autosave." + str(_autosave_seconds),
+		str(_autosave_seconds)
+	)
+
+
+## Rebuild the four option labels after a locale change, then restore the
+## selection without firing `item_selected`.
+func _update_autosave_option_text() -> void:
+	if _autosave_option == null:
+		return
+	_updating_settings_ui = true
+	for index in MenuSettings.AUTOSAVE_CHOICES.size():
+		_autosave_option.set_item_text(index, _t(
+			"base.ui.menu.settings.autosave."
+			+ str(MenuSettings.AUTOSAVE_CHOICES[index]),
+			str(MenuSettings.AUTOSAVE_CHOICES[index])
+		))
+	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
+	_updating_settings_ui = false
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
@@ -582,6 +651,9 @@ func _load_settings() -> void:
 	var loaded: Dictionary = MenuSettings.load_from(_settings_path)
 	_volume = clampi(int(loaded.get("volume", MenuSettings.DEFAULT_VOLUME)), MenuSettings.MIN_VOLUME, MenuSettings.MAX_VOLUME)
 	_muted = bool(loaded.get("muted", MenuSettings.DEFAULT_MUTED))
+	# The running world owns the live cadence; the file is the persistence
+	# target, not the source, so an unsaved preview is never overwritten here.
+	_autosave_seconds = MenuSettings.sanitize_autosave(MenuSettings.autosave_seconds)
 	_settings_dirty = false
 	_sync_settings_ui()
 	_apply_audio()
@@ -591,6 +663,7 @@ func _load_settings() -> void:
 func _sync_settings_ui() -> void:
 	_updating_settings_ui = true
 	_volume_slider.value = float(_volume)
+	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
 	_mute_toggle.button_pressed = _muted
 	_updating_settings_ui = false
 	_update_settings_labels()
@@ -614,7 +687,10 @@ func _persist_settings() -> void:
 	if not _settings_dirty:
 		return
 	_settings_dirty = false
-	var error := MenuSettings.save_to(_settings_path, _volume, _muted)
+	var error := MenuSettings.save_to(
+		_settings_path, _volume, _muted, null, null, null, null, null, null, null,
+		_autosave_seconds
+	)
 	if error == OK:
 		_settings_saves += 1
 		return
@@ -638,6 +714,30 @@ func _on_volume_changed(value: float) -> void:
 func _on_volume_drag_ended(value_changed: bool) -> void:
 	if value_changed:
 		_persist_settings()
+
+
+## Apply the chosen cadence to the running world immediately (through
+## `MenuSettings`) and persist it once, matching the pause menu's audio model.
+func _on_autosave_selected(index: int) -> void:
+	if _updating_settings_ui:
+		return
+	if index < 0 or index >= MenuSettings.AUTOSAVE_CHOICES.size():
+		return
+	_autosave_seconds = MenuSettings.apply_autosave(MenuSettings.AUTOSAVE_CHOICES[index])
+	_settings_dirty = true
+	_update_settings_labels()
+	_persist_settings()
+
+
+## Keyboard/gamepad Left/Right and Enter step the option ring without opening
+## the popup, which keeps the headless and pad paths deterministic.
+func _cycle_autosave(step: int) -> void:
+	var index := MenuSettings.autosave_index(_autosave_seconds)
+	var next := wrapi(index + step, 0, MenuSettings.AUTOSAVE_CHOICES.size())
+	if next == index:
+		return
+	_autosave_option.select(next)
+	_on_autosave_selected(next)
 
 
 func _on_mute_toggled(pressed: bool) -> void:
@@ -723,6 +823,8 @@ func _activate() -> void:
 	match id:
 		"mute":
 			_mute_toggle.button_pressed = not _mute_toggle.button_pressed
+		"autosave":
+			_cycle_autosave(1)
 		"volume":
 			pass
 		_:
@@ -929,9 +1031,15 @@ func handle_key(code: int, shift: bool = false) -> bool:
 			if focused_id() == "volume":
 				_adjust_volume(-VOLUME_KEY_STEP)
 				return true
+			if focused_id() == "autosave":
+				_cycle_autosave(-1)
+				return true
 		KEY_RIGHT:
 			if focused_id() == "volume":
 				_adjust_volume(VOLUME_KEY_STEP)
+				return true
+			if focused_id() == "autosave":
+				_cycle_autosave(1)
 				return true
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			_activate()
@@ -972,9 +1080,15 @@ func handle_joy_button(button: int) -> bool:
 			if focused_id() == "volume":
 				_adjust_volume(-VOLUME_KEY_STEP)
 				return true
+			if focused_id() == "autosave":
+				_cycle_autosave(-1)
+				return true
 		JOY_BUTTON_DPAD_RIGHT:
 			if focused_id() == "volume":
 				_adjust_volume(VOLUME_KEY_STEP)
+				return true
+			if focused_id() == "autosave":
+				_cycle_autosave(1)
 				return true
 		JOY_BUTTON_A:
 			_activate()
@@ -1014,9 +1128,15 @@ func _input(event: InputEvent) -> void:
 		if focused_id() == "volume":
 			_adjust_volume(-VOLUME_KEY_STEP)
 			get_viewport().set_input_as_handled()
+		elif focused_id() == "autosave":
+			_cycle_autosave(-1)
+			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
 		if focused_id() == "volume":
 			_adjust_volume(VOLUME_KEY_STEP)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "autosave":
+			_cycle_autosave(1)
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
 		_activate()
@@ -1066,6 +1186,10 @@ func focus_order() -> Array:
 
 func volume() -> int:
 	return _volume
+
+
+func autosave_seconds() -> int:
+	return _autosave_seconds
 
 
 func muted() -> bool:
@@ -1133,10 +1257,13 @@ func accessibility_snapshot() -> Dictionary:
 		"buttons": buttons,
 		"settings": {
 			"volume": _a11y_entry(_volume_slider),
+			"autosave": _a11y_entry(_autosave_option),
 			"mute": _a11y_entry(_mute_toggle),
 			"label": _a11y_entry(_settings_label),
 			"volume_label": _a11y_entry(_volume_label),
+			"autosave_label": _a11y_entry(_autosave_label),
 			"value": _volume,
+			"autosave_seconds": _autosave_seconds,
 			"muted": _muted,
 			"focus_order": focus_order(),
 		},

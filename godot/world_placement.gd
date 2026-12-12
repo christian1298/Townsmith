@@ -515,6 +515,10 @@ var _async_save_target := ""
 var _async_save_show_modal := false
 var _async_save_result: Dictionary = {}
 var _save_indicator_remaining := 0.0
+## Session gate for the periodic write. Independent of the cadence so a world
+## started with Off can be turned back on by a Settings hot-swap; smokes and
+## headless runs keep it false.
+var _autosave_allowed := false
 var _autosave_enabled := false
 var starter_index := -1
 var starter_ids: Array = []
@@ -621,14 +625,19 @@ func _ready() -> void:
 	_setup_materialization()
 	_setup_heatmap()
 	_autosave_interval = MenuSettings.autosave_interval()
-	_autosave_enabled = _autosave_interval > 0.0 \
-		and not user_args.has("--scene-smoke") \
+	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
 		and not campaign_smoke \
 		and not user_args.has("--pause-smoke") \
 		and not user_args.has("--campaign-intro-smoke") \
 		and not user_args.has("--tutorial-skip-smoke") \
 		and not headless
+	_autosave_enabled = _autosave_allowed and _autosave_interval > 0.0
+	# Settings-to-world live cadence. The shared bus is a static object, not an
+	# autoload; disconnect in `_exit_tree` so a scene swap cannot leave a stale
+	# world listening.
+	if not MenuSettings.autosave_bus.changed.is_connected(_on_autosave_setting_changed):
+		MenuSettings.autosave_bus.changed.connect(_on_autosave_setting_changed)
 	if _ensure_blueprint():
 		if not campaign_active or not _select_campaign_starter():
 			_refresh_preview(true)
@@ -7347,8 +7356,22 @@ func _finish_save_failure(result: Dictionary) -> void:
 
 
 func _exit_tree() -> void:
+	if MenuSettings.autosave_bus.changed.is_connected(_on_autosave_setting_changed):
+		MenuSettings.autosave_bus.changed.disconnect(_on_autosave_setting_changed)
 	if _async_save_token != 0:
 		_join_async_save()
+
+
+## Apply a Settings cadence change to this running session. The accumulator is
+## reset so a shorter interval starts a fresh window instead of inheriting the
+## time already spent under the old cadence. Off only stops future ticks: an
+## in-flight async write keeps its token and is finished by `_tick_async_save`.
+## This never schedules a write; a save happens only from `_process` or an
+## explicit manual-save action.
+func _on_autosave_setting_changed(seconds: int) -> void:
+	_autosave_interval = maxf(0.0, float(seconds))
+	_autosave_accum = 0.0
+	_autosave_enabled = _autosave_allowed and _autosave_interval > 0.0
 
 
 ## True when the periodic autosave should write: never skip a failed target,
@@ -8276,7 +8299,7 @@ func _run_pause_smoke() -> void:
 		if label_name.is_empty() or label_desc.is_empty() or label_desc.length() > 160:
 			a11y_ok = false
 	var settings_entries: Dictionary = snapshot.get("settings", {}) as Dictionary
-	for key in ["volume", "mute", "label", "volume_label"]:
+	for key in ["volume", "autosave", "mute", "label", "volume_label", "autosave_label"]:
 		var entry: Dictionary = settings_entries.get(key, {}) as Dictionary
 		var label_name := str(entry.get("name", ""))
 		var label_desc := str(entry.get("description", ""))
@@ -8370,11 +8393,14 @@ func _run_pause_smoke() -> void:
 	# original bus state is restored before the marker.
 	if pause_menu.is_open():
 		pause_menu.resume()
+	# Pin the live cadence so the isolated settings-file assertion is stable on
+	# a developer machine whose real settings.cfg chose something else.
+	MenuSettings.apply_autosave(MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
 	settings_checks += 1
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
@@ -8403,6 +8429,32 @@ func _run_pause_smoke() -> void:
 	if not bool(persisted_volume.get("loaded", false)) \
 		or int(persisted_volume.get("volume", -1)) != volume_raised:
 		settings_status = "settings_persist_volume"
+	settings_checks += 1
+	# The pause menu exposes the same cadence row so a player can change it
+	# mid-session; the change reaches the live world and persists immediately.
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "autosave":
+		settings_status = "settings_focus_autosave"
+	settings_checks += 1
+	if pause_menu.autosave_seconds() != MenuSettings.DEFAULT_AUTOSAVE_SECONDS:
+		settings_status = "settings_autosave_load"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var persisted_autosave: Dictionary = MenuSettings.load_from(settings_path)
+	if pause_menu.autosave_seconds() != 300 \
+		or MenuSettings.autosave_seconds != 300 \
+		or not is_equal_approx(_autosave_interval, 300.0) \
+		or _autosave_accum != 0.0:
+		settings_status = "settings_autosave_apply"
+	settings_checks += 1
+	if int(persisted_autosave.get("autosave_seconds", -1)) != 300:
+		settings_status = "settings_autosave_persist"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_LEFT)
+	if pause_menu.autosave_seconds() != MenuSettings.DEFAULT_AUTOSAVE_SECONDS \
+		or MenuSettings.autosave_seconds != MenuSettings.DEFAULT_AUTOSAVE_SECONDS \
+		or not is_equal_approx(_autosave_interval, float(MenuSettings.DEFAULT_AUTOSAVE_SECONDS)):
+		settings_status = "settings_autosave_restore"
 	settings_checks += 1
 	pause_menu.handle_key(KEY_DOWN)
 	if pause_menu.focused_id() != "mute":

@@ -88,8 +88,10 @@ extends RefCounted
 ## 5 min, 15 min); anything else, including null and the wrong type, falls back
 ## to `30`, which is exactly the cadence shipped before this setting existed.
 ## It lives in `[gameplay]` and is read once per world load through
-## `ensure_autosave_loaded`; `0` disables the periodic write. Changing it takes
-## effect on the next world load, not in a running session.
+## `ensure_autosave_loaded`; `0` disables the periodic write. The live value is
+## pushed to a running world through `autosave_bus.changed` (a tiny static
+## registry, not an autoload), so applying a new cadence swaps the timer without
+## a reload. Applying is a preview: only `save_to` persists the value.
 ##
 ## `slot_sort` is the save-picker display order: `name` (slot order, default),
 ## `population` (highest population first), or `age` (highest simulated day
@@ -156,13 +158,22 @@ static var _color_mode_loaded := false
 static var reduced_motion := DEFAULT_REDUCED_MOTION
 static var _reduced_motion_loaded := false
 ## Autosave cadence in seconds (`0` = Off). Display order is the UI order; the
-## default keeps the shipped 30-second behaviour. The world reads
-## `ensure_autosave_loaded` once at setup, so a change applies to the next load
-## instead of swapping the timer mid-session.
+## default keeps the shipped 30-second behaviour. The world reads the current
+## value at setup, then `autosave_bus.changed` hot-swaps a later edit into the
+## running timer.
 const AUTOSAVE_CHOICES := [0, 30, 300, 900]
 const DEFAULT_AUTOSAVE_SECONDS := 30
 static var autosave_seconds := DEFAULT_AUTOSAVE_SECONDS
 static var _autosave_loaded := false
+
+## Tiny static notification registry. GDScript 4 has no static signals, so the
+## live world connects to this shared object's `changed` signal instead of the
+## menu or an autoload. There is one instance per script resource, which every
+## `preload("res://menu_settings.gd")` shares.
+class AutosaveBus:
+	signal changed(seconds: int)
+
+static var autosave_bus := AutosaveBus.new()
 ## Save-picker sort order. `name` keeps slot order; the other two read the
 ## display-only `slot-N.info.json` sidecars and never touch the save JSON.
 ## Missing values sort last, and ties fall back to slot order.
@@ -391,10 +402,17 @@ static func save_slot_sort(raw, path: String = SETTINGS_PATH) -> Error:
 	return config.save(path)
 
 
-## Set the live cadence and mark it loaded. Returns the applied seconds.
+## Set the live cadence and mark it loaded, then notify a running world when the
+## value actually changes. This is the preview/apply path only: it never writes
+## the settings file, so Cancel can restore the opening value without touching
+## disk. Returns the applied seconds.
 static func apply_autosave(raw) -> int:
-	autosave_seconds = sanitize_autosave(raw)
+	var next := sanitize_autosave(raw)
+	var changed := next != autosave_seconds
+	autosave_seconds = next
 	_autosave_loaded = true
+	if changed:
+		autosave_bus.changed.emit(autosave_seconds)
 	return autosave_seconds
 
 
@@ -693,7 +711,7 @@ static func save_to(
 	var invert_value = existing["invert_y"] if invert_y == null else invert_y
 	var color_value = existing["color_mode"] if color_mode == null else color_mode
 	var language_value = existing["language"] if language == null else language
-	var autosave_value = (
+	var autosave_value := sanitize_autosave(
 		existing["autosave_seconds"] if autosave_seconds == null else autosave_seconds
 	)
 	var reduced_motion_value = (
@@ -718,12 +736,18 @@ static func save_to(
 	config.set_value(
 		"accessibility", "reduced_motion", sanitize_reduced_motion(reduced_motion_value)
 	)
-	config.set_value("gameplay", "autosave_seconds", sanitize_autosave(autosave_value))
+	config.set_value("gameplay", "autosave_seconds", autosave_value)
 	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))
 	config.set_value(
 		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)
 	)
-	return config.save(path)
+	var error := config.save(path)
+	# A successful write is the authoritative "Save" action. Apply the just
+	# persisted cadence so a running world follows even if the caller wrote the
+	# file without previewing first; a failed write changes nothing live.
+	if error == OK:
+		apply_autosave(autosave_value)
+	return error
 
 
 ## Push volume/mute to the main bus. Bus 0 is the engine's master bus; the
