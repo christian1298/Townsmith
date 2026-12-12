@@ -238,6 +238,7 @@ jobs:
             smoke_editor_history \
             smoke_editor_onboarding \
             smoke_objective_card \
+            smoke_objective_card \
             smoke_editor_gamepad_dialogs \
             smoke_editor_library_save \
             smoke_editor_library_import \
