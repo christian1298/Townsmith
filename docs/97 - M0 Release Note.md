@@ -290,3 +290,11 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 ### Slot preview repair (2026-12-12)
 
 The slot picker gained a focusable **Repair previews** action and a pure `repair_previews(dir)` scan in `godot/save_slots.gd`. Missing images are generated as 128×72 RGBA PNGs from stable save facts (slot number, population, age, and a SHA-256 digest of the save bytes); an unreadable PNG is copied to `<thumb>.corrupt` and regenerated; a valid PNG keeps its exact bytes; a slot with no save is skipped. No viewport or clock is involved, so the same save and facts produce byte-identical output, and a second scan repairs nothing. The picker reports `Repaired 2 previews · replaced 1 corrupt` in its status line without closing or blocking. Marker: `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` (`scripts/smoke_thumb_repair.sh`, two identical runs).
+
+**Deferred.** A recorded physical-controller pass and pad shortcuts beyond the existing contracts for the dashboard, settlement, and chat panels.
+
+### Wave 78 non-movement action rebinding (2026-12-12)
+
+Settings gained **Rebind actions**, a compact list for Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2. Rows reuse the movement capture state machine with per-row capture, duplicate/reserved rejection, Escape cancel, Save persistence, and a **Reset actions** button. The keys live under `[actions]` in `user://input_bindings.cfg`; the movement scheme keys keep their existing names and values, so an older file without the section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same lookup, while defaults stay Enter/R/Delete/G. Marker: `ACTION_REBIND status=ok checks=58 actions=6 captured=1 conflict=1 cancel=1 persist=1 reset=1` (`MENU_ACTION_REBIND` covers the visible rows).
+
+- **Deferred.** Camera preset slots have no camera handler yet; menu/modal keys, debug F-keys, and the dashboard/simulation/save hotkeys remain fixed.

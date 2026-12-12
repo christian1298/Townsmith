@@ -224,6 +224,13 @@ const EDITOR_HELP_KEYS := [
 	"? / F12",
 ]
 
+## Effective key for a rebindable non-movement action. Hotkey handling and the
+## headless contract both go through this lookup, so a Settings rebind changes
+## the editor without a second binding table.
+static func bound_key(action: String) -> int:
+	return InputBindings.key_for_action(action)
+
+
 var _core
 var _i18n
 var _ui_root: Control
@@ -1036,6 +1043,29 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.keycode == KEY_N:
 				_open_new_confirm()
 				return
+		# Rebindable action keys. Defaults match the shipped shortcuts:
+		# Enter commits a shape or places, Delete removes under the crosshair,
+		# and Shift+G toggles snapping (plain G still toggles the visual grid).
+		# A rebound snap key toggles snapping without Shift.
+		var build_key := bound_key("build")
+		if (key == build_key or (build_key == KEY_ENTER and key == KEY_KP_ENTER)) \
+				and not _library_popup_open \
+				and not event.ctrl_pressed and not event.alt_pressed:
+			if _is_shape_mode():
+				_shape_point_under_crosshair()
+			else:
+				_place_under_crosshair()
+			return
+		if key == bound_key("delete") and not _library_popup_open \
+				and not event.ctrl_pressed and not event.alt_pressed:
+			_remove_under_crosshair()
+			return
+		var snap_key := bound_key("snap")
+		if key == snap_key and not _library_popup_open \
+				and not event.ctrl_pressed and not event.alt_pressed \
+				and (snap_key != KEY_G or event.shift_pressed):
+			_toggle_snap()
+			return
 		if key == KEY_V and not event.ctrl_pressed and not event.alt_pressed:
 			_toggle_selection_mode()
 			return
@@ -1066,12 +1096,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_line_mode()
 			else:
 				_toggle_locale()
-			return
-		# Enter sets the first point / completes a pending shape without the
-		# mouse, mirroring the right click. Esc cancels.
-		if (key == KEY_ENTER or key == KEY_KP_ENTER) and _is_shape_mode() \
-				and not event.ctrl_pressed and not event.alt_pressed:
-			_shape_point_under_crosshair()
 			return
 		# Mirror planes are free keys: M toggles X, Shift+M toggles Z.
 		if key == KEY_M and not event.ctrl_pressed and not event.alt_pressed:

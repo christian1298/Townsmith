@@ -263,6 +263,7 @@ const LAYOUT_150_ROWS := [
 	"ReducedMotionRow",
 	"PrivacyRow",
 	"MovementRow",
+	"RebindActionsRow",
 ]
 ## Documented pseudo-localization string bound (scripts/check_pseudo_locale.py).
 const LAYOUT_LONG_TEXT_BOUND := 120
@@ -356,6 +357,12 @@ var _movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_bindings := {}
 var _settings_rebind: Button
+var _settings_actions: Button
+var _actions_panel: VBoxContainer
+var _actions_reset: Button
+## action id -> row label / key button, in InputBindings.ACTION_SET order.
+var _action_labels: Dictionary = {}
+var _action_buttons: Dictionary = {}
 var _settings_capture: Label
 ## Index into InputBindings.ACTIONS while a capture sequence runs, else -1.
 var _capture_step := -1
@@ -452,6 +459,8 @@ func _ready() -> void:
 		_settings_path = "user://settings_keybinds_smoke.cfg"
 	if args.has("--key-capture-smoke"):
 		_settings_path = "user://settings_key_capture_smoke.cfg"
+	if args.has("--action-rebind-ui-smoke"):
+		_settings_path = "user://settings_action_rebind_smoke.cfg"
 	if args.has("--color-mode-smoke"):
 		_settings_path = "user://settings_color_mode_smoke.cfg"
 	if args.has("--language-pack-smoke"):
@@ -501,6 +510,10 @@ func _ready() -> void:
 	if args.has("--key-capture-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_key_capture_smoke")
+		return
+	if args.has("--action-rebind-ui-smoke"):
+		_smoke_mode = true
+		call_deferred("_run_action_rebind_ui_smoke")
 		return
 	if args.has("--color-mode-smoke"):
 		_smoke_mode = true
@@ -1719,6 +1732,69 @@ func _build_settings_overlay() -> void:
 	_settings_rebind.focus_entered.connect(_on_overlay_focus.bind(_settings_rebind))
 	rebind_row.add_child(_settings_rebind)
 
+	# Rebind actions row: opens a compact list with one row per non-movement
+	# action. Each row starts its own single-key capture through the same
+	# InputBindings state machine the movement sequence uses.
+	var actions_row := HBoxContainer.new()
+	actions_row.name = "RebindActionsRow"
+	actions_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(actions_row)
+	_settings_actions = Button.new()
+	_settings_actions.name = "RebindActions"
+	_settings_actions.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+	_settings_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_actions.focus_mode = Control.FOCUS_ALL
+	_settings_actions.add_theme_font_size_override("font_size", 16)
+	_settings_actions.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_actions.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_actions.pressed.connect(_on_actions_pressed)
+	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
+	actions_row.add_child(_settings_actions)
+
+	_actions_panel = VBoxContainer.new()
+	_actions_panel.name = "ActionsPanel"
+	_actions_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_actions_panel.add_theme_constant_override("separation", 6)
+	_actions_panel.visible = false
+	column.add_child(_actions_panel)
+	for action in InputBindings.ACTION_SET:
+		var action_row := HBoxContainer.new()
+		action_row.name = "ActionRow_" + str(action)
+		action_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+		_actions_panel.add_child(action_row)
+		var action_label := Label.new()
+		action_label.name = "ActionLabel_" + str(action)
+		action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		action_label.add_theme_font_size_override("font_size", 15)
+		action_label.add_theme_color_override("font_color", TEXT_COLOR)
+		action_row.add_child(action_label)
+		_action_labels[action] = action_label
+		var key_button := Button.new()
+		key_button.name = "ActionKey_" + str(action)
+		key_button.custom_minimum_size = Vector2(150, 32)
+		key_button.focus_mode = Control.FOCUS_ALL
+		key_button.add_theme_font_size_override("font_size", 15)
+		key_button.add_theme_color_override("font_color", ACCENT_COLOR)
+		key_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		key_button.pressed.connect(_on_action_rebind_pressed.bind(str(action)))
+		key_button.focus_entered.connect(_on_overlay_focus.bind(key_button))
+		_action_buttons[action] = key_button
+		action_row.add_child(key_button)
+	var action_reset_row := HBoxContainer.new()
+	action_reset_row.name = "ActionResetRow"
+	action_reset_row.alignment = BoxContainer.ALIGNMENT_END
+	_actions_panel.add_child(action_reset_row)
+	_actions_reset = Button.new()
+	_actions_reset.name = "ActionsReset"
+	_actions_reset.custom_minimum_size = Vector2(150, 32)
+	_actions_reset.focus_mode = Control.FOCUS_ALL
+	_actions_reset.add_theme_font_size_override("font_size", 15)
+	_actions_reset.add_theme_color_override("font_color", TEXT_COLOR)
+	_actions_reset.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_actions_reset.pressed.connect(_on_actions_reset)
+	_actions_reset.focus_entered.connect(_on_overlay_focus.bind(_actions_reset))
+	action_reset_row.add_child(_actions_reset)
+
 	_settings_capture = Label.new()
 	_settings_capture.name = "CaptureHint"
 	_settings_capture.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1783,9 +1859,10 @@ func _build_settings_overlay() -> void:
 	_settings_movement.focus_neighbor_top = _settings_privacy.get_path()
 	_settings_movement.focus_neighbor_bottom = _settings_rebind.get_path()
 	_settings_rebind.focus_neighbor_top = _settings_movement.get_path()
-	_settings_rebind.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_rebind.get_path()
+	_settings_rebind.focus_neighbor_bottom = _settings_actions.get_path()
+	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
+	_settings_actions.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_actions.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_reset.focus_neighbor_top = _settings_invert.get_path()
 	_settings_reset.focus_neighbor_bottom = _settings_save.get_path()
@@ -1797,6 +1874,22 @@ func _build_settings_overlay() -> void:
 	_settings_save.focus_neighbor_bottom = _settings_slider.get_path()
 	_settings_save.focus_neighbor_left = _settings_reset.get_path()
 	_settings_save.focus_neighbor_right = _settings_cancel.get_path()
+	var previous_action_control: Control = _settings_actions
+	for index in InputBindings.ACTION_SET.size():
+		var action := str(InputBindings.ACTION_SET[index])
+		var key_button: Button = _action_buttons[action]
+		key_button.focus_neighbor_top = previous_action_control.get_path()
+		previous_action_control = key_button
+		if index + 1 < InputBindings.ACTION_SET.size():
+			var next_action := str(InputBindings.ACTION_SET[index + 1])
+			key_button.focus_neighbor_bottom = (_action_buttons[next_action] as Button).get_path()
+		else:
+			key_button.focus_neighbor_bottom = _actions_reset.get_path()
+	_actions_reset.focus_neighbor_top = (
+		_action_buttons[InputBindings.ACTION_SET[InputBindings.ACTION_SET.size() - 1]] as Button
+	).get_path()
+	_actions_reset.focus_neighbor_bottom = _settings_cancel.get_path()
+	_action_buttons[InputBindings.ACTION_SET[0]].focus_neighbor_top = _settings_actions.get_path()
 
 	# Option text is a real audited pair (`main_menu.settings.option`). Explicit
 	# overrides keep the colour identical to the dark-theme default while making
@@ -1941,6 +2034,13 @@ func _apply_locale(locale: String) -> String:
 				"base.ui.menu.settings.movement." + str(InputBindings.SCHEMES[index])))
 	if _settings_rebind != null:
 		_settings_rebind.text = _i18n.t("base.ui.menu.settings.rebind")
+	if _settings_actions != null:
+		_settings_actions.text = _i18n.t("base.ui.menu.settings.actions")
+	if _actions_reset != null:
+		_actions_reset.text = _i18n.t("base.ui.menu.settings.actions.reset")
+	for action in InputBindings.ACTION_SET:
+		if _action_labels.has(action):
+			(_action_labels[action] as Label).text = _action_label(action)
 	_refresh_capture_row()
 	_settings_save.text = _i18n.t("base.ui.menu.settings.save")
 	_settings_reset.text = _i18n.t("base.ui.menu.settings.reset")
@@ -2087,6 +2187,23 @@ func _refresh_accessibility() -> void:
 		_i18n.t("base.ui.menu.a11y.rebind_hint")
 	)
 	_a11y_set(
+		_settings_actions,
+		_settings_actions.text,
+		_i18n.t("base.ui.menu.a11y.actions_hint")
+	)
+	for action in InputBindings.ACTION_SET:
+		if _action_buttons.has(action):
+			_a11y_set(
+				_action_buttons[action],
+				_action_label(action),
+				_key_label(InputBindings.key_for_action(action))
+			)
+	_a11y_set(
+		_actions_reset,
+		_actions_reset.text,
+		_i18n.t("base.ui.menu.a11y.actions_reset_hint")
+	)
+	_a11y_set(
 		_settings_capture,
 		_i18n.t("base.ui.menu.a11y.capture"),
 		(
@@ -2160,6 +2277,9 @@ func accessibility_snapshot() -> Dictionary:
 			"privacy_notice": _a11y_entry(_settings_privacy_notice, "label"),
 			"movement": _a11y_entry(_settings_movement, "option"),
 			"rebind": _a11y_entry(_settings_rebind, "button"),
+			"actions": _a11y_entry(_settings_actions, "button"),
+			"action_keys": _action_a11y_entries(),
+			"actions_reset": _a11y_entry(_actions_reset, "button"),
 			"capture": _a11y_entry(_settings_capture, "status"),
 			"save": _a11y_entry(_settings_save, "button"),
 			"cancel": _a11y_entry(_settings_cancel, "button"),
@@ -2171,6 +2291,14 @@ func accessibility_snapshot() -> Dictionary:
 		},
 		"menu_order": _ids.duplicate(),
 	}
+
+
+func _action_a11y_entries() -> Dictionary:
+	var entries := {}
+	for action in InputBindings.ACTION_SET:
+		if _action_buttons.has(action):
+			entries[action] = _a11y_entry(_action_buttons[action], "button")
+	return entries
 
 
 func _a11y_entry(control: Control, role: String) -> Dictionary:
@@ -3706,9 +3834,62 @@ func _on_rebind_pressed() -> void:
 	_refresh_capture_row()
 
 
+## Open or close the compact list of non-movement actions. Opening focuses the
+## first row so a keyboard-only or D-pad player can capture without a mouse.
+func _on_actions_pressed() -> void:
+	if _actions_panel == null:
+		return
+	InputBindings.cancel_capture()
+	_set_actions_open(not _actions_panel.visible)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+func _set_actions_open(open: bool) -> void:
+	if _actions_panel == null:
+		return
+	_actions_panel.visible = open
+	_settings_actions.focus_neighbor_bottom = (
+		(_action_buttons[InputBindings.ACTION_SET[0]] as Button).get_path()
+		if open else _settings_cancel.get_path()
+	)
+	_settings_cancel.focus_neighbor_top = (
+		_actions_reset.get_path() if open else _settings_actions.get_path()
+	)
+	if open:
+		var first: Button = _action_buttons[InputBindings.ACTION_SET[0]]
+		_ring_target = first
+		first.grab_focus()
+		_update_focus_ring()
+		call_deferred("_update_focus_ring")
+		var scroll := _settings_overlay.find_child("SettingsScroll", true, false)
+		if scroll is ScrollContainer:
+			(scroll as ScrollContainer).ensure_control_visible(first)
+	elif _settings_overlay != null and _settings_overlay.visible:
+		_ring_target = _settings_actions
+		_settings_actions.grab_focus()
+		_update_focus_ring()
+
+
+## Start a single-key capture for one non-movement action.
+func _on_action_rebind_pressed(action: String) -> void:
+	if _settings_overlay == null or not _settings_overlay.visible:
+		return
+	InputBindings.begin_capture(action)
+	_settings_status.text = ""
+	_refresh_capture_row()
+
+
+## Reset only the non-movement actions; movement keeps its current scheme.
+func _on_actions_reset() -> void:
+	InputBindings.reset_actions()
+	_settings_status.text = _i18n.t("base.ui.menu.settings.actions.reset_done")
+	_refresh_capture_row()
+
+
 ## Feed one key into the active capture. Reserved keys never bind, a key
-## already used by another movement action is rejected, and the last action
-## completes the sequence.
+## already used by another action is rejected, and the last movement action
+## completes that sequence (non-movement rows complete immediately).
 func _handle_capture_key(event: InputEventKey) -> void:
 	var action := InputBindings.capture_action()
 	if action.is_empty():
@@ -3731,16 +3912,40 @@ func _handle_capture_key(event: InputEventKey) -> void:
 	else:
 		if InputBindings.is_capturing():
 			var index := InputBindings.ACTIONS.find(action)
-			InputBindings.begin_capture(InputBindings.ACTIONS[index + 1])
-			_settings_status.text = ""
-		else:
+			if index >= 0 and index + 1 < InputBindings.ACTIONS.size():
+				InputBindings.begin_capture(InputBindings.ACTIONS[index + 1])
+				_settings_status.text = ""
+			else:
+				_settings_status.text = _i18n.t("base.ui.menu.settings.capture.done")
+		elif InputBindings.is_move_action(action):
 			_settings_status.text = _i18n.t("base.ui.menu.settings.capture.done")
+		else:
+			_settings_status.text = _i18n.t("base.ui.menu.settings.capture.action_done", {
+				"action": _action_label(action),
+			})
 	_movement_scheme = InputBindings.scheme()
 	_refresh_capture_row()
 
 
-## Keep the prompt label, the scheme dropdown, and the live preview in sync
-## with the capture state.
+## Localized label for one non-movement action.
+func _action_label(action: String) -> String:
+	return _i18n.t("base.ui.menu.settings.actions." + str(action))
+
+
+## Display name for a keycode. Falls back to the number when the engine has no
+## printable name (for example a media key on a headless build).
+func _key_label(keycode: int) -> String:
+	var code := int(keycode)
+	if code <= 0:
+		return "—"
+	var label := OS.get_keycode_string(code)
+	if label.is_empty():
+		return "#%d" % code
+	return label
+
+
+## Keep the prompt label, the scheme dropdown, the action key column, and the
+## live preview in sync with the capture state.
 func _refresh_capture_row() -> void:
 	if _settings_capture == null:
 		return
@@ -3748,9 +3953,16 @@ func _refresh_capture_row() -> void:
 	_settings_capture.visible = not action.is_empty()
 	if action.is_empty():
 		_settings_capture.text = ""
-	else:
+	elif InputBindings.is_move_action(action):
 		_settings_capture.text = "%s  %s" % [
 			_i18n.t("base.ui.menu.settings.capture." + action),
+			_i18n.t("base.ui.menu.settings.capture.hint"),
+		]
+	else:
+		_settings_capture.text = "%s  %s" % [
+			_i18n.t("base.ui.menu.settings.capture.action", {
+				"action": _action_label(action),
+			}),
 			_i18n.t("base.ui.menu.settings.capture.hint"),
 		]
 	_movement_scheme = InputBindings.scheme()
@@ -3759,6 +3971,11 @@ func _refresh_capture_row() -> void:
 		_applying_settings = true
 		_settings_movement.select(index)
 		_applying_settings = false
+	for action_key in InputBindings.ACTION_SET:
+		if _action_buttons.has(action_key):
+			(_action_buttons[action_key] as Button).text = _key_label(
+				InputBindings.key_for_action(action_key)
+			)
 	_refresh_accessibility()
 
 
@@ -3806,6 +4023,7 @@ func _open_settings() -> void:
 	_open_movement_scheme = _movement_scheme
 	_open_bindings = InputBindings.snapshot()
 	InputBindings.cancel_capture()
+	_set_actions_open(false)
 	_open_language = _language
 	_rebuild_language_options()
 	_applying_settings = true
@@ -3839,6 +4057,7 @@ func _open_settings() -> void:
 func _close_settings() -> void:
 	if _settings_overlay == null:
 		return
+	_set_actions_open(false)
 	_settings_overlay.visible = false
 	_set_menu_focusable(true)
 	_set_focus(_index_of("settings"))
@@ -3945,6 +4164,12 @@ func _back() -> void:
 	if _slots_overlay != null and _slots_overlay.visible:
 		_close_slot_picker()
 		return
+	if _actions_panel != null and _actions_panel.visible:
+		_set_actions_open(false)
+		_ring_target = _settings_actions
+		_settings_actions.grab_focus()
+		_update_focus_ring()
+		return
 	if _settings_overlay != null and _settings_overlay.visible:
 		_on_settings_cancel()
 		return
@@ -3952,6 +4177,19 @@ func _back() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Gamepad buttons are reserved like Escape/Tab/F-keys: the capture state
+	# machine only stores keycodes, so a pad press must be rejected rather than
+	# silently ignored.
+	if (
+		event is InputEventJoypadButton
+		and event.pressed
+		and _settings_overlay != null
+		and _settings_overlay.visible
+		and InputBindings.is_capturing()
+	):
+		_settings_status.text = _i18n.t("base.ui.menu.settings.capture.reserved")
+		get_viewport().set_input_as_handled()
+		return
 	if (
 		event is InputEventKey
 		and event.pressed
@@ -4818,6 +5056,98 @@ func _run_key_capture_smoke() -> void:
 	else:
 		push_error("Key capture smoke failed: %s" % status)
 		print("MENU_KEYCAPTURE status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
+
+## Headless proof for the Settings **Rebind actions** row. The standalone
+## action_rebind_smoke.gd owns the API contract; this checks the visible row,
+## per-row capture, conflict/reserved status, Escape cancel, and Reset.
+func _run_action_rebind_ui_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	var path := "user://action_rebind_ui_smoke.cfg"
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	InputBindings.load_bindings(path)
+
+	_open_settings()
+	checks += 1
+	if _settings_actions == null or not str(_settings_actions.text).contains("Rebind actions"):
+		status = "row"
+	_on_actions_pressed()
+	checks += 1
+	if not _actions_panel.visible or _action_buttons.size() != InputBindings.ACTION_SET.size():
+		status = "open"
+	checks += 1
+	if not (_action_buttons[InputBindings.ACTION_SET[0]] as Button).has_focus():
+		status = "focus"
+
+	_on_action_rebind_pressed("build")
+	checks += 1
+	if not InputBindings.is_capturing() or InputBindings.capture_action() != "build":
+		status = "capture_begin"
+	checks += 1
+	if not str(_settings_capture.text).contains("Build"):
+		status = "capture_prompt"
+	var event := InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_B
+	_handle_capture_key(event)
+	checks += 1
+	if InputBindings.key_for_action("build") != KEY_B or InputBindings.is_capturing():
+		status = "capture_key"
+	checks += 1
+	if not str(_settings_status.text).contains("Build key updated"):
+		status = "capture_done"
+
+	_on_action_rebind_pressed("rotate")
+	event = InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_B
+	_handle_capture_key(event)
+	checks += 1
+	if not str(_settings_status.text).contains("another action"):
+		status = "conflict"
+
+	_on_action_rebind_pressed("delete")
+	event = InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_F5
+	_handle_capture_key(event)
+	checks += 1
+	if not str(_settings_status.text).contains("reserved"):
+		status = "reserved"
+
+	var snap_before := InputBindings.key_for_action("snap")
+	_on_action_rebind_pressed("snap")
+	event = InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_ESCAPE
+	_handle_capture_key(event)
+	checks += 1
+	if InputBindings.key_for_action("snap") != snap_before \
+			or InputBindings.is_capturing():
+		status = "cancel"
+
+	_on_actions_reset()
+	checks += 1
+	for action in InputBindings.ACTION_SET:
+		if InputBindings.key_for_action(action) != InputBindings.default_action_key(action):
+			status = "reset"
+	checks += 1
+	if not str(_settings_status.text).contains("reset"):
+		status = "reset_status"
+
+	_on_settings_cancel()
+	InputBindings.load_bindings()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	if status == "ok":
+		print("MENU_ACTION_REBIND status=ok checks=%d rows=6 capture=1 conflict=1 reserved=1 cancel=1 reset=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Action rebind UI smoke failed: %s" % status)
+		print("MENU_ACTION_REBIND status=error checks=%d problem=%s" % [checks, status])
 		get_tree().quit(1)
 
 
