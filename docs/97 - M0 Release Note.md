@@ -181,7 +181,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Example mod.** A data-only `tutorial:town` pack validates on a clean root with one material, room, and prop (`MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`).
 - **Saves and soak.** Committed save goldens now run in CI (`SAVE_GOLDEN files=4 roundtrip=4`), and the deterministic soak smoke runs there too (`SOAK drift=0`).
 - **Performance.** `scripts/frame_probe.sh` records per-run and median FPS plus p50/p95/p99 frame times, hitches, route hash, and hardware; the headless smoke is evidence plumbing, not a hardware result.
-- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and blueprint dependency activation (read-only inspection and activation preview now ship; see Waves 77 and 78).
+- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and blueprint dependency activation (read-only inspection now ships; see Wave 77).
 
 ### Wave 71 release-operations evidence (2026-12-10)
 
@@ -297,6 +297,12 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 
 - **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
 
+### Wave 78 quit-to-main-menu confirmation (2026-12-12)
+
+**Main Menu** in the Esc overlay no longer changes scenes on the first press. It opens a Cancel-first modal in the same overlay, so the tree pause state is unchanged while the player decides. The body reads **Unsaved changes will be lost** when the world's existing dirty flag (`_autosave_should_write()`, the save-signature comparison the autosave skip already uses) reports a difference from the last save; a clean world gets plain copy. Confirm calls the main-menu path exactly once, closes the overlay, and unpauses before the scene change; it never auto-saves. Cancel, Esc, or pad B returns focus to the **Main Menu** row. The dialog uses the same 100 ms `UiMotion` fade/slide as the restart confirmation and settles instantly under Reduced motion. Contract: `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` (`scripts/smoke_quit_confirm.sh`).
+
+- **Deferred.** Quit-to-desktop still closes immediately; only the in-world **Main Menu** row asks first. Unsaved-copy text is deliberately short and does not list what changed.
+
 ### Wave 76 reduced-motion UI transitions (2026-12-12)
 
 Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
@@ -310,9 +316,3 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
-
-### Wave 78 blueprint activation preview (2026-12-12)
-
-`core_blueprint::preview_activation` is the pure, read-only answer to "what would happen if this package were activated?". It reuses `inspect` for the dependency list and adds stable blockers: `deps.missing` (a declaration is absent), `id.duplicate` (the active registry defines the same `(kind, id)` with different content), `kind.conflict` (another library package claims the same id), `content.mismatch` (the world recorded a different content identity), and `package.corrupt` (the bytes cannot be read). Output is sorted by code, then id, then detail and deduplicated; `would_load` is true only when there are no blockers and every dependency is present. Each package also reports the definitions it would add, sorted by `(kind, id)`.
-
-The bridge exposes the result as additive per-entry catalog fields (`preview_blockers`, `preview_adds`, `preview_would_load`) without a new FFI method. The browser's details pane now ends with a **Preview activation** section: blockers are localized EN/DE, the definition count is shown, and a clean package says it is ready to activate while activation itself stays disabled. The library index is the same catalog and the active registry is empty in the standalone browser, so missing dependencies and cross-package id claims are the checks that surface there; the core API covers all five codes for future live-registry callers. Marker: `BLUEPRINT_ACTIVATION_PREVIEW status=ok blockers=2 adds=3 ready=1 blocked=1 order=1`; the existing `BLUEPRINT_BROWSER checks=172 ... deps=1` and `BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=7` contracts stay green. This previews activation only; the loader remains deny-all and no package is applied.
