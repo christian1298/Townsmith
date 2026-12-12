@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless streamed-world placement scene smoke. Exercises the ghost preview,
 # water rejection, placement, save/load, and node rebuild without a display.
 set -euo pipefail

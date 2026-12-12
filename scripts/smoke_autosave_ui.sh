@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless smoke for the M0 autosave indicator and retry path (docs/94).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

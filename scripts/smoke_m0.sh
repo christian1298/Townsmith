@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Aggregated headless gate for the M0 first-settlement vertical slice
-# (docs/94). Runs the fifteen M0 smokes in sequence, writes each smoke's
-# output to its own log under an optional caller-supplied directory, and
-# prints a single summary line on stdout:
+# (docs/94). Runs the canonical M0 smoke list from scripts/m0_smoke_list.sh
+# in sequence, writes each smoke's output to its own log under an optional
+# caller-supplied directory, and prints a single summary line on stdout:
 #
 #   M0_SMOKE status=ok smokes=16 log=<dir>
 #
@@ -45,24 +45,16 @@ run_smoke() {
 	echo "$name ok ($log)" >&2
 }
 
-# Order groups the player loop: menu, campaign panel, world scene, pause menu,
-# controls overlay, playtest capture, autosave state, campaign feedback and
-# guided actions, balancing, then the save slots and the slot picker.
-run_smoke main_menu
-run_smoke campaign_panel
-run_smoke resume
-run_smoke world_scene
-run_smoke pause_menu
-run_smoke controls_help
-run_smoke playtest_capture
-run_smoke autosave_ui
-run_smoke autosave_dirty
-run_smoke autosave_async
-run_smoke campaign_intro
-run_smoke campaign_toast
-run_smoke campaign_trade
-run_smoke campaign_balance
-run_smoke save_slots
-run_smoke main_menu_slots
+# The canonical order lives in scripts/m0_smoke_list.sh; this aggregate owns
+# only execution, logging, and fail-fast behaviour.
+if ! list_names="$(bash "$ROOT/scripts/m0_smoke_list.sh" --names)"; then
+	echo "M0_SMOKE status=error step=list"
+	exit 1
+fi
+mapfile -t SMOKES <<<"$list_names"
 
-echo "M0_SMOKE status=ok smokes=16 log=$LOG_DIR"
+for name in "${SMOKES[@]}"; do
+	run_smoke "$name"
+done
+
+echo "M0_SMOKE status=ok smokes=${#SMOKES[@]} log=$LOG_DIR"

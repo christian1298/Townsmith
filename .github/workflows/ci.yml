@@ -492,14 +492,39 @@ jobs:
           path: ${{ runner.temp }}/network-smoke.log
           if-no-files-found: warn
 
-  # M0 first-settlement slice (docs/94 §9). Split from godot-smoke so the M0
-  # contracts have their own budget and log; setup matches the other Godot
-  # jobs. This job runs all fourteen contracts as individual steps so CI and
-  # the local aggregate scripts/smoke_m0.sh cannot drift: every smoke in that
-  # script has a step here (Q-133). A new M0 smoke still needs both edits.
-  godot-m0-smokes:
-    name: Godot M0 smokes
+  # M0 first-settlement slice (docs/94 §9). The canonical list lives in
+  # scripts/m0_smoke_list.sh; this list job publishes it as JSON and the
+  # smoke matrix consumes it. scripts/smoke_m0_list.sh guards against drift.
+  # The aggregate "Godot M0 smokes" job below keeps the branch-protection
+  # check name stable while the matrix legs are named per smoke.
+  m0-smokes-list:
+    name: M0 smoke list
     runs-on: ubuntu-latest
+    outputs:
+      smokes: ${{ steps.list.outputs.smokes }}
+      count: ${{ steps.list.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: M0 smoke list drift guard
+        run: bash ./scripts/smoke_m0_list.sh
+      - name: Publish canonical M0 smoke list
+        id: list
+        run: |
+          set -euo pipefail
+          json="$(bash ./scripts/m0_smoke_list.sh --json)"
+          count="$(bash ./scripts/m0_smoke_list.sh --names | wc -l)"
+          printf 'smokes=%s\n' "$json" >> "$GITHUB_OUTPUT"
+          printf 'count=%s\n' "$count" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$json"
+
+  godot-m0-smokes:
+    name: Godot M0 smokes (${{ matrix.name }})
+    needs: m0-smokes-list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.m0-smokes-list.outputs.smokes) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -536,106 +561,35 @@ jobs:
           if ! "$GODOT" --headless --path godot --import; then
             "$GODOT" --headless --path godot --import
           fi
-      - name: Main menu smoke
+      - name: ${{ matrix.name }} smoke
         shell: bash
         timeout-minutes: 20
         run: |
           set -o pipefail
-          bash ./scripts/smoke_main_menu.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Campaign panel smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_campaign_panel.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Resume smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_resume.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: World scene smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_world_scene.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Pause menu smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_pause_menu.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Controls help smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_controls_help.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Playtest capture smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_playtest_capture.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Autosave UI smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_autosave_ui.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Autosave dirty smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_autosave_dirty.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Autosave async smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_autosave_async.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Campaign intro smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_campaign_intro.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Campaign toast smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_campaign_toast.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Campaign trade smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_campaign_trade.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Campaign balance smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_campaign_balance.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Save slots smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_save_slots.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Main menu slots smoke
-        shell: bash
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          bash ./scripts/smoke_main_menu_slots.sh 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
-      - name: Upload M0 smoke log
+          bash "./${{ matrix.script }}" 2>&1 | tee -a "$RUNNER_TEMP/m0-smoke.log"
+      - name: Upload M0 smoke log (${{ matrix.name }})
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m0-smoke-log
+          name: m0-smoke-log-${{ matrix.name }}
           path: ${{ runner.temp }}/m0-smoke.log
           if-no-files-found: warn
+
+  godot-m0-smokes-gate:
+    name: Godot M0 smokes
+    needs: [m0-smokes-list, godot-m0-smokes]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every canonical M0 smoke
+        env:
+          LIST_RESULT: ${{ needs.m0-smokes-list.result }}
+          MATRIX_RESULT: ${{ needs.godot-m0-smokes.result }}
+        run: |
+          set -euo pipefail
+          echo "M0_SMOKES list=$LIST_RESULT matrix=$MATRIX_RESULT"
+          if [[ "$LIST_RESULT" != "success" || "$MATRIX_RESULT" != "success" ]]; then
+            echo "M0_SMOKES status=error list=$LIST_RESULT matrix=$MATRIX_RESULT" >&2
+            exit 1
+          fi
+          echo "M0_SMOKES status=ok"

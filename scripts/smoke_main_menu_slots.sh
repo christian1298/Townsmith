@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless contract for the three-slot picker on the main menu (docs/86).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

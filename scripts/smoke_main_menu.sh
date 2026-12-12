@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless smoke for the front-end shell (docs/86).
 #
 # Builds the debug GDExtension, imports once (with the usual single retry for a
