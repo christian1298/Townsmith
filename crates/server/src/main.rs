@@ -1366,6 +1366,7 @@ fn print_usage() {
             "Usage:\n",
             "  townsmith-server --listen PORT [options]\n",
             "  townsmith-server --version\n",
+            "  townsmith-server --stats --save PATH [--json]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
             "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
@@ -1824,6 +1825,39 @@ fn main() {
             );
             std::process::exit(2);
         }
+    }
+
+    // `--stats` reads one save and prints a summary. It never binds, rotates a
+    // backup, or writes; a missing or corrupt save exits non-zero.
+    if has_flag("--stats") {
+        let Some(path) = arg_value("--save") else {
+            eprintln!(
+                "SERVER_STATS status=error code=save.path_missing error=--stats requires --save PATH"
+            );
+            std::process::exit(2);
+        };
+        let path = PathBuf::from(path);
+        match townsmith_server::save::stats_save(&path) {
+            Ok(report) => {
+                if has_flag("--json") {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&report.json()).expect("stats json is serializable")
+                    );
+                } else {
+                    println!("{}", report.marker());
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "SERVER_STATS status=error path={} code={} error={error}",
+                    path.display(),
+                    error.code()
+                );
+                std::process::exit(1);
+            }
+        }
+        return;
     }
 
     if let Some(path) = arg_value("--verify-save") {
@@ -2491,6 +2525,42 @@ mod tests {
             version_marker("0.2.0", "deadbee", true),
             "SERVER_VERSION version=0.2.0 commit=deadbee dirty=1 status=ok"
         );
+    }
+
+    #[test]
+    fn stats_report_matches_the_migration_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../benchmarks/saves/migration_v1_min.json");
+        let report = townsmith_server::save::stats_save(&path).expect("fixture stats");
+        assert_eq!(report.population, 3277);
+        assert_eq!(report.buildings, 131);
+        assert_eq!(report.placements, 1);
+        assert_eq!(report.roads, 0);
+        assert_eq!(report.districts, 0);
+        let marker = report.marker();
+        assert!(marker.starts_with("SERVER_STATS status=ok version="));
+        assert!(marker.contains(" population=3277 "));
+        assert!(marker.contains(" districts=0 "));
+        let json = report.json();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["population"], 3277);
+        assert_eq!(json["bytes"], report.bytes);
+        assert_eq!(json["checksum"], report.checksum);
+    }
+
+    #[test]
+    fn stats_rejects_a_corrupt_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "townsmith_stats_{}_{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let error = townsmith_server::save::stats_save(&path).unwrap_err();
+        assert!(error.code().starts_with("save."));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use townsmith_server::world::DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS;

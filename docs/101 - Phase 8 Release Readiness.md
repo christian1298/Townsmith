@@ -112,6 +112,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Marketing trailer and store page | **Missing** | — | — |
 | Privacy and crash-consent copy | **Partial** | `[privacy] crash_reports` off/ask/always with EN/DE Settings copy and local-only reports (`PRIVACY_CONSENT status=ok default=ask off=1 ask=1 persist=1 capture=1`); [[107 - Privacy and Crash Consent]] | Platform crash upload, a native first-crash dialog, and localized store-policy copy remain external |
 | Rollback plan | **Ready** | Atomic `.bak`, `--save-rotate 0..=10` chain, `--verify-save` (`SERVER_VERIFY`), `scripts/rollback_check.sh` chain inventory (`ROLLBACK_CHECK status=ok`), and a deterministic rehearsal (`scripts/restore_drill.sh`: `RESTORE_DRILL status=ok steps=7 backups=4 corrupt=1 restore=1 verify=1 checksum=…`); [[106 - Rollback Runbook]] | A real drill on a staging server (its disk, permissions, live-service swap, and off-host copy) is still recommended |
+| Server world stats | **Ready** | `townsmith-server --stats --save PATH [--json]` loads a save read-only and prints counts, population, and checksum (`SERVER_STATS status=ok version=1 content=base bytes=… checksum=…`); [[104 - Dedicated Server Runbook]] | — |
 
 ## 3. Exit-criteria gate
 
