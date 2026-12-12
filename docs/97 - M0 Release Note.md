@@ -290,3 +290,11 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 ### Slot preview repair (2026-12-12)
 
 The slot picker gained a focusable **Repair previews** action and a pure `repair_previews(dir)` scan in `godot/save_slots.gd`. Missing images are generated as 128×72 RGBA PNGs from stable save facts (slot number, population, age, and a SHA-256 digest of the save bytes); an unreadable PNG is copied to `<thumb>.corrupt` and regenerated; a valid PNG keeps its exact bytes; a slot with no save is skipped. No viewport or clock is involved, so the same save and facts produce byte-identical output, and a second scan repairs nothing. The picker reports `Repaired 2 previews · replaced 1 corrupt` in its status line without closing or blocking. Marker: `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` (`scripts/smoke_thumb_repair.sh`, two identical runs).
+
+### Wave 78 right-to-left groundwork (2026-12-12)
+
+- **Resolver.** `LanguagePacks.direction(locale, packs)` returns `ltr`/`rtl` from the closed `ar`/`he`/`fa`/`ur` table (regions included). A pack `direction` field wins in either direction and an invalid value is skipped; unknown locales are ltr. `WorldI18n.direction()` resolves against the discovered packs.
+- **Godot.** `godot/ui_direction.gd` applies `Control.layout_direction` to the main-menu root and its Settings, slot-picker, and recovery overlay roots on every locale change; child containers, labels, option buttons, and anchored panels mirror with it. `UiDirection.mirror_anchors()` is the fallback for controls outside an RTL root.
+- **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
+- **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
+- **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.

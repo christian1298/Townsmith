@@ -148,6 +148,11 @@ const InputBindings = preload("res://input_bindings.gd")
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
+<<<<<<< HEAD
+=======
+const SaveSlots = preload("res://save_slots.gd")
+const UiDirection = preload("res://ui_direction.gd")
+>>>>>>> fa131d8 (feat(i18n): add right-to-left groundwork and layout smoke)
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -1956,7 +1961,23 @@ func _apply_locale(locale: String) -> String:
 	_refresh_slots_locale()
 	_refresh_slot_summary()
 	_refresh_hint()
+	_apply_direction()
 	return resolved
+
+
+## Mirror the menu's root containers when the resolved locale is RTL. The
+## settings rows, buttons, labels, and anchored children inherit
+## `layout_direction`, so this is the only production hook in this slice. The
+## focus ring is positioned from the focused control's global rect and follows
+## automatically. World HUDs, the editor, and 3D labels stay LTR-only.
+func _apply_direction() -> void:
+	if _i18n == null:
+		return
+	var direction: String = _i18n.direction()
+	UiDirection.apply_root(self, direction)
+	UiDirection.apply_root(_settings_overlay, direction)
+	UiDirection.apply_root(_slots_overlay, direction)
+	UiDirection.apply_root(_recover_overlay, direction)
 
 
 ## Localized hint for one menu entry. Hints may carry placeholders (the
