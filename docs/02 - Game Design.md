@@ -39,7 +39,7 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 - **Roads:** draw, upgrade, downgrade, intersections, sidewalks, bridges/tunnels later.
 - **Zoning:** residential, commercial, industrial, office; density; paint and erase.
 - **Place blueprint:** choose from the library, preview, rotate, snap, validate.
-- **Bulldoze:** target one building or road segment, review the name and refund, then remove it. A completed building refunds 100% of its material cost within the first 24 simulated hours after completion and 50% after that; an in-progress site refunds only the escrow already charged. A zero refund or a completed building asks for confirmation, and no bulldoze undo exists.
+- **Bulldoze:** target one building or road segment, review the name and refund, then remove it. A completed building refunds 100% of its material cost within the first 24 simulated hours after completion and 50% after that; an in-progress site refunds only the escrow already charged. Road segments follow the same window against the amount the segment actually charged. A zero refund or a completed building asks for confirmation, and no bulldoze undo exists.
 - **Terraform:** raise/lower/flatten/smooth, with slope limits. Expensive; affects water.
 - **Services:** place civic buildings and set their coverage/funding.
 - **Policies:** taxes, subsidies, bans, service budgets, district rules.
