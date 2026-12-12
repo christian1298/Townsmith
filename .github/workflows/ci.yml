@@ -94,6 +94,11 @@ jobs:
           cargo run -q -p townsmith-content -- list content/mods
           cargo run -q -p townsmith-content -- validate content/mods | tee "$RUNNER_TEMP/content-validate.txt"
           grep -q '^CONTENT_VALIDATE status=ok' "$RUNNER_TEMP/content-validate.txt"
+      - name: Pseudo-locale and string-bound guard
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_pseudo_guard.sh | tee "$RUNNER_TEMP/pseudo-guard.txt"
+          grep -q '^PSEUDO_GUARD status=ok' "$RUNNER_TEMP/pseudo-guard.txt"
       - name: Validate content schemas
         run: |
           set -euo pipefail
