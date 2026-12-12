@@ -2235,6 +2235,7 @@ func _apply_locale(locale: String) -> String:
 			_focus_index = next
 			_ring_target = _buttons[next]
 	_title_label.text = _i18n.t("base.ui.menu.title")
+	_apply_display_font()
 	_subtitle_label.text = _i18n.t("base.ui.menu.subtitle")
 	for index in _buttons.size():
 		_buttons[index].text = _i18n.t(str(_items[index]["label"]))
@@ -2368,6 +2369,19 @@ func _apply_direction() -> void:
 	UiDirection.apply_root(_settings_overlay, direction)
 	UiDirection.apply_root(_slots_overlay, direction)
 	UiDirection.apply_root(_recover_overlay, direction)
+
+
+## Pack `fonts.display` role for the title. The body role is already global
+## through the shared root theme; a built-in locale or a pack without a font
+## removes the override, restoring the exact default title.
+func _apply_display_font() -> void:
+	if _title_label == null or _i18n == null:
+		return
+	var display: Font = _i18n.display_font()
+	if display == null:
+		_title_label.remove_theme_font_override("font")
+	else:
+		_title_label.add_theme_font_override("font", display)
 
 
 ## Localized hint for one menu entry. Hints may carry placeholders, so

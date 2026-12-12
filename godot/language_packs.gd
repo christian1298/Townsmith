@@ -9,6 +9,8 @@ extends RefCounted
 ##       "name": "Français",
 ##       "version": 1,
 ##       "direction": "ltr",
+##       "font": "res://fonts/PackSans-Regular.ttf",
+##       "fallbacks": ["res://fonts/PackSans-Symbols.ttf"],
 ##       "keys": {
 ##         "base.ui.menu.title": "Villeforge"
 ##       }
@@ -17,7 +19,16 @@ extends RefCounted
 ## This file is pure: it never touches the scene tree, the locale table, the
 ## settings file, or the filesystem outside the pack directory. `WorldI18n`
 ## owns the resolved tables and the active locale; this module only turns
-## files into validated data.
+## files into validated data. Font entries are checked with `ResourceLoader`
+## (existence and FontFile type) but never applied here.
+##
+## Fonts (docs/16 §11): a pack may declare a single `font` string, a
+## `fonts` object with `body` / `display` roles, and an optional `fallbacks`
+## list. Every path must start with `res://`, exist, and load as a `FontFile`.
+## An invalid entry is dropped with a warning, the rest of the declaration is
+## kept when possible, and the pack is reported with `font_valid: false` plus
+## `font_errors: ["<field>:<reason>"]`; the pack's strings still load. A pack
+## without a font keeps `font_valid: true` and an empty declaration.
 ##
 ## Rules:
 ## - `code` matches `^[a-z]{2,3}(_[A-Z]{2})?$` and is not `en` or `de`;
@@ -53,6 +64,9 @@ const RESERVED_CODES := ["en", "de"]
 const RTL_LANGUAGES := ["ar", "he", "fa", "ur"]
 const DIRECTIONS := ["ltr", "rtl"]
 const DEFAULT_DIRECTION := "ltr"
+const FONT_ROLES := ["body", "display"]
+const MAX_FONT_PATH_LENGTH := 256
+const MAX_FALLBACKS := 4
 
 ## Test-only override used by `--language-pack-smoke`. Empty means
 ## `DEFAULT_DIR`. `WorldI18n.set_language_pack_dir` uses its own instance
@@ -69,9 +83,10 @@ static func pack_dir() -> String:
 
 
 ## Read every `*.json` in `dir` (default: `pack_dir()`). Returns
-## `{packs: [{code, name, keys}], skipped: [{file, reason}]}`; both arrays are
-## sorted. A missing directory is an empty result, not an error: a fresh
-## installation simply has no packs.
+## `{packs: [{code, name, direction, font, fallbacks, font_valid,
+## font_errors, keys}], skipped: [{file, reason}]}`; both arrays are sorted. A
+## missing directory is an empty result, not an error: a fresh installation
+## simply has no packs.
 static func load_all(dir: String = "") -> Dictionary:
 	var trimmed := dir.strip_edges()
 	var root := trimmed if not trimmed.is_empty() else pack_dir()
@@ -204,6 +219,11 @@ static func _read_pack(path: String) -> Dictionary:
 		if not direction.is_empty() and not DIRECTIONS.has(direction):
 			return {"reason": "invalid_value"}
 
+	# Optional per-pack fonts. A bad font never rejects the pack: its strings
+	# still load, the unusable entries are dropped, and `font_valid` reports the
+	# problem so diagnostics and the smoke can see it.
+	var font_spec := _read_fonts(data, code)
+
 	var raw_keys = data.get("keys", null)
 	if typeof(raw_keys) != TYPE_DICTIONARY:
 		return {"reason": "invalid_keys"}
@@ -230,9 +250,99 @@ static func _read_pack(path: String) -> Dictionary:
 			"name": name,
 			"version": version,
 			"direction": direction,
+			"font": font_spec["font"],
+			"fallbacks": font_spec["fallbacks"],
+			"font_valid": font_spec["font_valid"],
+			"font_errors": font_spec["font_errors"],
 			"keys": keys,
 		}
 	}
+
+
+## Validate the optional `font` / `fonts` / `fallbacks` fields. Returns
+## `{font: {body, display}, fallbacks, font_valid, font_errors}`. Invalid
+## entries are dropped and recorded; the caller decides how loudly to warn.
+static func _read_fonts(data: Dictionary, code: String) -> Dictionary:
+	var fonts := {"body": "", "display": ""}
+	var fallbacks: Array = []
+	var errors: PackedStringArray = PackedStringArray()
+
+	if data.has("font"):
+		var single := _validate_font_path(data["font"], "font")
+		if single.has("error"):
+			errors.append(str(single["error"]))
+		else:
+			fonts["body"] = str(single["path"])
+			fonts["display"] = str(single["path"])
+
+	if data.has("fonts"):
+		var raw_fonts = data["fonts"]
+		if typeof(raw_fonts) != TYPE_DICTIONARY:
+			errors.append("fonts:invalid_type")
+		else:
+			var role_map: Dictionary = raw_fonts
+			for raw_role in role_map.keys():
+				var role := str(raw_role).strip_edges().to_lower()
+				if not FONT_ROLES.has(role):
+					errors.append("fonts.%s:unknown_role" % str(raw_role))
+					continue
+				var role_result := _validate_font_path(role_map[raw_role], "fonts." + role)
+				if role_result.has("error"):
+					errors.append(str(role_result["error"]))
+				else:
+					fonts[role] = str(role_result["path"])
+			if fonts["display"].is_empty() and not fonts["body"].is_empty():
+				fonts["display"] = fonts["body"]
+
+	if data.has("fallbacks"):
+		var raw_fallbacks = data["fallbacks"]
+		if typeof(raw_fallbacks) != TYPE_ARRAY:
+			errors.append("fallbacks:invalid_type")
+		else:
+			var items: Array = raw_fallbacks
+			if items.size() > MAX_FALLBACKS:
+				errors.append("fallbacks:too_many")
+			for index in mini(items.size(), MAX_FALLBACKS):
+				var fallback := _validate_font_path(
+					items[index], "fallbacks[%d]" % index
+				)
+				if fallback.has("error"):
+					errors.append(str(fallback["error"]))
+				elif not fallbacks.has(str(fallback["path"])):
+					fallbacks.append(str(fallback["path"]))
+
+	if not errors.is_empty():
+		for error in errors:
+			push_warning(
+				"language pack '%s': %s; the entry is ignored and the default font is used"
+				% [code, error]
+			)
+	return {
+		"font": fonts,
+		"fallbacks": fallbacks,
+		"font_valid": errors.is_empty(),
+		"font_errors": errors,
+	}
+
+
+## One `res://` font path must exist and load as a FontFile. Returns
+## `{path}` or `{error}`; never loads anything else and never crashes.
+static func _validate_font_path(raw, field: String) -> Dictionary:
+	if typeof(raw) != TYPE_STRING:
+		return {"error": "%s:invalid_type" % field}
+	var path := str(raw).strip_edges()
+	if path.is_empty():
+		return {"error": "%s:empty" % field}
+	if path.length() > MAX_FONT_PATH_LENGTH:
+		return {"error": "%s:too_long" % field}
+	if not path.begins_with("res://") or path.contains(".."):
+		return {"error": "%s:not_res" % field}
+	if not ResourceLoader.exists(path):
+		return {"error": "%s:missing" % field}
+	var resource = load(path)
+	if not (resource is FontFile):
+		return {"error": "%s:not_font" % field}
+	return {"path": path}
 
 
 static func _has_code(packs: Array, code: String) -> bool:
