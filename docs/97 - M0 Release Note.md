@@ -84,7 +84,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 2. Balance values are provisional (`docs/94 §20`); tune from the playtest, not from guesses.
 3. Free-play after completion is a message and continued sandbox, not a second objective chain.
 4. Population, industry, and needs are simplified cohorts behind the dashboard; M0 does not add new simulation depth.
-5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder).
+5. Live content is readable but not yet consumed by placement costs or simulation (Phase 7 remainder). Validation now runs the same `core_city` loader/registry path as the runtime (`parity_matches_the_runtime_registry`, `CONTENT_PARITY`), so a clean pack tree and the runtime agree on packs, document counts, ID set, load order, and checksum.
 6. Multiplayer, mod-manager selection, and the WASM sandbox remain later phases.
 7. The M0 string audit found zero blockers; developer-only scenes stay English by design.
 8. Three numbered autosaving slots exist with a legacy `world.json` fallback, rename/delete in the picker, and an in-game save-to-slot action; a first-class Save As dialog is still deferred.
@@ -236,3 +236,7 @@ The editor voxel faces now sample a procedural five-layer texture array instead 
 The save picker gained a focusable **Sort** row: **Name** (slot order, the previous behaviour), **Population**, and **Age** (simulated days), both descending. Missing or invalid `slot-N.info.json` values sort last, ties fall back to slot number, and the choice persists as `[gameplay] slot_sort` with a safe Name fallback for a hand-edited bad value. Sorting is display-only, so rename/delete/duplicate still target the row's own slot file. Marker: `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1` (`MAIN_MENU_SLOTS checks=63`).
 
 - **Deferred.** A sort-direction toggle, sorting the pause-menu Save-to-slot cycle, and per-profile sort preferences.
+
+### Wave 76 content validation parity (2026-12-12)
+
+`townsmith-content validate` now calls `core_city::content_validate::validate_content_tree`, which runs the runtime path once: load order, one document read per pack, the `(kind, id)` merge conflict rule, `RuntimeContent::build`, cross-pack reference validation, and `documents_checksum`. The CLI JSON report gained a `registry` object (`packs`, `documents`, `ids`, `checksum`, per-kind `kinds`) beside the unchanged top-level fields and failure codes. `parity_matches_the_runtime_registry` compares the report against a registry built independently through `discover_packs` → `merge_content_documents` → `RuntimeContent::build` for `content/mods` and `examples/mod`; `scripts/smoke_content_parity.sh` prints `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` and runs in the CI content job. Still deferred: live-pack adoption by placement costs and simulation, and a mod-manager selection flow.

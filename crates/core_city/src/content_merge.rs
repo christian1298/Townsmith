@@ -54,6 +54,61 @@ pub struct MergedDocuments {
     pub sources: BTreeMap<String, String>,
 }
 
+/// One pack's parsed documents, kept beside the merged view.
+#[derive(Debug, Clone)]
+pub(crate) struct PackDocuments {
+    /// The pack the documents came from.
+    pub(crate) pack: ContentPack,
+    /// The six validated documents.
+    pub(crate) documents: ContentDocuments,
+}
+
+/// Every pack's documents in load order plus the merged view.
+#[derive(Debug, Clone)]
+pub(crate) struct DocumentSources {
+    /// Resolved pack ids, base-independent load order.
+    pub(crate) order: Vec<String>,
+    /// Documents of each pack, in the same order.
+    pub(crate) packs: Vec<PackDocuments>,
+    /// Merged definitions in deterministic `(kind, id)` order.
+    pub(crate) entries: Vec<DocumentEntry>,
+    /// `"<kind>:<id>"` → pack id that supplied the entry.
+    pub(crate) provenance: BTreeMap<String, String>,
+}
+
+impl DocumentSources {
+    /// Rebuild one [`ContentDocuments`] from the merged entries.
+    pub(crate) fn content_documents(&self) -> ContentDocuments {
+        entries_to_documents(&self.entries)
+    }
+}
+
+/// Why reading every pack's documents in load order failed.
+#[derive(Debug)]
+pub(crate) enum DocumentSourceError {
+    /// Discovery or load-order resolution failed.
+    Load(LoadError),
+    /// One pack's documents could not be read or validated.
+    Documents {
+        /// Pack that failed.
+        pack: String,
+        /// The document failure.
+        error: DocumentError,
+    },
+    /// Two packs define the same `(kind, id)` differently.
+    Conflict(ContentConflict),
+}
+
+impl From<DocumentSourceError> for MergeError {
+    fn from(error: DocumentSourceError) -> Self {
+        match error {
+            DocumentSourceError::Load(error) => Self::Load(error),
+            DocumentSourceError::Documents { error, .. } => Self::Documents(error),
+            DocumentSourceError::Conflict(conflict) => Self::Conflict(conflict),
+        }
+    }
+}
+
 impl MergedDocuments {
     /// Total number of merged definitions.
     #[must_use]
@@ -180,31 +235,36 @@ impl MergedDocuments {
     /// not re-validated here.
     #[must_use]
     pub fn content_documents(&self) -> ContentDocuments {
-        let mut documents = ContentDocuments::empty();
-        for entry in &self.entries {
-            match entry {
-                DocumentEntry::Material(definition) => {
-                    documents.materials.materials.push(definition.clone());
-                }
-                DocumentEntry::Prop(definition) => {
-                    documents.props.props.push(definition.clone());
-                }
-                DocumentEntry::Room(definition) => {
-                    documents.rooms.rooms.push(definition.clone());
-                }
-                DocumentEntry::Recipe(definition) => {
-                    documents.recipes.recipes.push(definition.clone());
-                }
-                DocumentEntry::Building(definition) => {
-                    documents.buildings.buildings.push(definition.clone());
-                }
-                DocumentEntry::Tech(definition) => {
-                    documents.tech.tech.push(definition.clone());
-                }
+        entries_to_documents(&self.entries)
+    }
+}
+
+/// Rebuild documents from merged entries in `(kind, id)` order.
+fn entries_to_documents(entries: &[DocumentEntry]) -> ContentDocuments {
+    let mut documents = ContentDocuments::empty();
+    for entry in entries {
+        match entry {
+            DocumentEntry::Material(definition) => {
+                documents.materials.materials.push(definition.clone());
+            }
+            DocumentEntry::Prop(definition) => {
+                documents.props.props.push(definition.clone());
+            }
+            DocumentEntry::Room(definition) => {
+                documents.rooms.rooms.push(definition.clone());
+            }
+            DocumentEntry::Recipe(definition) => {
+                documents.recipes.recipes.push(definition.clone());
+            }
+            DocumentEntry::Building(definition) => {
+                documents.buildings.buildings.push(definition.clone());
+            }
+            DocumentEntry::Tech(definition) => {
+                documents.tech.tech.push(definition.clone());
             }
         }
-        documents
     }
+    documents
 }
 
 /// A content ID defined differently by two packs.
@@ -347,6 +407,74 @@ pub fn merge_packs(packs: &[ContentPack]) -> Result<MergedContent, MergeError> {
     })
 }
 
+/// Read every pack's documents in deterministic load order.
+///
+/// This is the single parsing path behind [`merge_content_documents`] and
+/// [`crate::content_validate::validate_content_tree`], so the runtime registry
+/// and the validator see the same documents, the same merge rule, and the same
+/// failure attribution.
+///
+/// # Errors
+///
+/// Returns [`DocumentSourceError::Load`] for discovery/order failures,
+/// [`DocumentSourceError::Documents`] for an unreadable or invalid document in
+/// a known pack, and [`DocumentSourceError::Conflict`] when two packs disagree
+/// about one definition.
+pub(crate) fn read_document_sources(
+    packs: &[ContentPack],
+) -> Result<DocumentSources, DocumentSourceError> {
+    let order = resolve_load_order(packs).map_err(DocumentSourceError::Load)?;
+    let mut merged: BTreeMap<(crate::content_docs::DocumentKind, String), (DocumentEntry, String)> =
+        BTreeMap::new();
+    let mut pack_documents = Vec::with_capacity(order.len());
+    for pack_id in &order {
+        let pack = packs
+            .iter()
+            .find(|pack| &pack.id == pack_id)
+            .expect("resolve_load_order only returns known pack ids");
+        let documents = ContentDocuments::from_pack_dir(&pack.path).map_err(|error| {
+            DocumentSourceError::Documents {
+                pack: pack.id.clone(),
+                error,
+            }
+        })?;
+        for entry in document_entries(&documents) {
+            let key = (entry.kind(), entry.id().to_string());
+            match merged.get(&key) {
+                Some((existing, first_pack)) if existing != &entry => {
+                    return Err(DocumentSourceError::Conflict(ContentConflict {
+                        kind: key.0.as_str().to_string(),
+                        id: key.1,
+                        first_pack: first_pack.clone(),
+                        second_pack: pack.id.clone(),
+                    }));
+                }
+                Some(_) => {}
+                None => {
+                    merged.insert(key, (entry, pack.id.clone()));
+                }
+            }
+        }
+        pack_documents.push(PackDocuments {
+            pack: pack.clone(),
+            documents,
+        });
+    }
+
+    let mut provenance = BTreeMap::new();
+    let mut entries = Vec::with_capacity(merged.len());
+    for ((kind, id), (entry, pack_id)) in merged {
+        provenance.insert(format!("{kind}:{id}"), pack_id);
+        entries.push(entry);
+    }
+    Ok(DocumentSources {
+        order,
+        packs: pack_documents,
+        entries,
+        provenance,
+    })
+}
+
 /// Merge the content documents of packs in deterministic load order.
 ///
 /// Each pack's `materials.json`, `props.json`, and `rooms.json` is read with
@@ -362,74 +490,58 @@ pub fn merge_packs(packs: &[ContentPack]) -> Result<MergedContent, MergeError> {
 /// [`MergeError::Documents`] for an unreadable or invalid document, and
 /// [`MergeError::Conflict`] when two packs disagree about one definition.
 pub fn merge_content_documents(packs: &[ContentPack]) -> Result<MergedDocuments, MergeError> {
-    let order = resolve_load_order(packs)?;
-    let mut merged: BTreeMap<(crate::content_docs::DocumentKind, String), (DocumentEntry, String)> =
-        BTreeMap::new();
-    for pack_id in &order {
-        let pack = packs
-            .iter()
-            .find(|pack| &pack.id == pack_id)
-            .expect("resolve_load_order only returns known pack ids");
-        let documents = ContentDocuments::from_pack_dir(&pack.path)?;
-        for entry in document_entries(documents) {
-            let key = (entry.kind(), entry.id().to_string());
-            match merged.get(&key) {
-                Some((existing, first_pack)) if existing != &entry => {
-                    return Err(MergeError::Conflict(ContentConflict {
-                        kind: key.0.as_str().to_string(),
-                        id: key.1,
-                        first_pack: first_pack.clone(),
-                        second_pack: pack.id.clone(),
-                    }));
-                }
-                Some(_) => {}
-                None => {
-                    merged.insert(key, (entry, pack.id.clone()));
-                }
-            }
-        }
-    }
-
-    let mut sources = BTreeMap::new();
-    let mut entries = Vec::with_capacity(merged.len());
-    for ((kind, id), (entry, pack_id)) in merged {
-        sources.insert(format!("{kind}:{id}"), pack_id);
-        entries.push(entry);
-    }
+    let sources = read_document_sources(packs)?;
     Ok(MergedDocuments {
-        entries,
-        order,
-        sources,
+        entries: sources.entries,
+        order: sources.order,
+        sources: sources.provenance,
     })
 }
 
-/// Flatten one pack's documents into entries, consuming the documents.
-fn document_entries(documents: ContentDocuments) -> Vec<DocumentEntry> {
+/// Flatten one pack's documents into entries without consuming them.
+fn document_entries(documents: &ContentDocuments) -> Vec<DocumentEntry> {
     let mut entries = Vec::with_capacity(documents.len());
     entries.extend(
         documents
             .materials
             .materials
-            .into_iter()
+            .iter()
+            .cloned()
             .map(DocumentEntry::Material),
     );
-    entries.extend(documents.props.props.into_iter().map(DocumentEntry::Prop));
-    entries.extend(documents.rooms.rooms.into_iter().map(DocumentEntry::Room));
+    entries.extend(
+        documents
+            .props
+            .props
+            .iter()
+            .cloned()
+            .map(DocumentEntry::Prop),
+    );
+    entries.extend(
+        documents
+            .rooms
+            .rooms
+            .iter()
+            .cloned()
+            .map(DocumentEntry::Room),
+    );
     entries.extend(
         documents
             .recipes
             .recipes
-            .into_iter()
+            .iter()
+            .cloned()
             .map(DocumentEntry::Recipe),
     );
     entries.extend(
         documents
             .buildings
             .buildings
-            .into_iter()
+            .iter()
+            .cloned()
             .map(DocumentEntry::Building),
     );
-    entries.extend(documents.tech.tech.into_iter().map(DocumentEntry::Tech));
+    entries.extend(documents.tech.tech.iter().cloned().map(DocumentEntry::Tech));
     entries
 }
 

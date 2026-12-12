@@ -1,9 +1,11 @@
 //! `townsmith-content`: validate and list content pack trees.
 //!
-//! The tool is a thin shell over [`core_city::content_loader`]; it never
-//! touches a world, a save, or Godot. `check` fails closed with the loader's
-//! stable `content.*` code, so the same answer is usable by CI and by an
-//! operator before starting a server.
+//! The tool is a thin shell over [`core_city`]; it never touches a world, a
+//! save, or Godot. `validate` delegates to
+//! [`core_city::content_validate::validate_content_tree`], the same loader and
+//! registry path the server and Godot runtime use, and `check` fails closed
+//! with the loader's stable `content.*` code. The same answer is usable by CI
+//! and by an operator before starting a server.
 //!
 //! ```text
 //! townsmith-content check <dir> [--json]
@@ -15,10 +17,9 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use core_city::content_docs::{ContentDocuments, DocumentError};
 use core_city::content_loader::{discover_packs, resolve_load_order, ContentPack, LoadError};
-use core_city::content_merge::{merge_content_documents, MergeError};
-use core_city::runtime_content::RuntimeContent;
+use core_city::content_validate::{validate_content_tree, ContentTreeError};
+use core_city::runtime_content::DefinitionCounts;
 
 const USAGE: &str = "usage: townsmith-content <check|list|resolve> <dir> [--json]
        townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]";
@@ -115,23 +116,12 @@ fn run(args: &[String]) -> Result<(), u8> {
             Ok(())
         }
         "resolve" => {
-            let merged = match merge_content_documents(&packs) {
-                Ok(merged) => merged,
-                Err(error) => {
-                    return fail_code("resolve", error.code(), &error.to_string(), json);
-                }
+            let tree = match validate_content_tree(&packs) {
+                Ok(tree) => tree,
+                Err(error) => return fail_code("resolve", &error.code, &error.detail, json),
             };
-            let runtime = match RuntimeContent::build(
-                &ContentDocuments::empty(),
-                Some(&merged.content_documents()),
-            ) {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    return fail_code("resolve", error.code(), &error.to_string(), json);
-                }
-            };
-            let counts = runtime.definition_counts();
-            let checksum = runtime.documents_checksum();
+            let counts = tree.documents;
+            let checksum = tree.checksum;
             if json {
                 let value = serde_json::json!({
                     "status": "ok",
@@ -178,22 +168,6 @@ struct ValidateRequest {
     json: bool,
 }
 
-/// One pack after its typed documents were read and validated.
-struct ValidatedPack {
-    id: String,
-    version: String,
-    path: PathBuf,
-    documents: usize,
-    body: ContentDocuments,
-}
-
-/// A fail-closed `validate` result with pack attribution for diagnostics.
-struct ValidateFailure {
-    code: String,
-    pack: String,
-    detail: String,
-}
-
 fn run_validate(args: &[String]) -> Result<(), u8> {
     let request = match parse_validate_args(args) {
         Ok(request) => request,
@@ -205,97 +179,71 @@ fn run_validate(args: &[String]) -> Result<(), u8> {
         Ok(packs) => packs,
         Err(failure) => return report_validate_failure(&failure, json),
     };
-    let order = match resolve_load_order(&packs) {
-        Ok(order) => order,
-        Err(error) => return report_validate_failure(&load_failure(&error, &packs), json),
-    };
-    let ordered = match ordered_packs(&packs, &order) {
-        Ok(ordered) => ordered,
-        Err((code, message)) => {
-            return report_validate_failure(
-                &ValidateFailure {
-                    code: code.to_string(),
-                    pack: "-".to_string(),
-                    detail: message,
-                },
-                json,
-            )
-        }
+    let tree = match validate_content_tree(&packs) {
+        Ok(tree) => tree,
+        Err(failure) => return report_validate_failure(&failure, json),
     };
 
-    let mut validated = Vec::with_capacity(ordered.len());
-    let mut document_total = 0usize;
-    for pack in ordered {
-        let body = match ContentDocuments::from_pack_dir(&pack.path) {
-            Ok(body) => body,
-            Err(error) => {
-                return report_validate_failure(
-                    &ValidateFailure {
-                        code: error.code().to_string(),
-                        pack: pack.id.clone(),
-                        detail: one_line(&error.to_string()),
-                    },
-                    json,
-                )
-            }
-        };
-        let documents = document_count(&body);
-        document_total += documents;
-        validated.push(ValidatedPack {
-            id: pack.id.clone(),
-            version: pack.version.clone(),
-            path: pack.path.clone(),
-            documents,
-            body,
-        });
-    }
-
-    let merged = match merge_content_documents(&packs) {
-        Ok(merged) => merged,
-        Err(error) => {
-            return report_validate_failure(&merge_failure(error, &packs, &validated), json)
-        }
-    };
-    if let Err(error) = merged.content_documents().validate_references() {
-        return report_validate_failure(&reference_failure(&error, &validated), json);
-    }
-
+    let document_total = tree.document_files();
+    let key_total = tree.documents.total();
     if json {
-        let records: Vec<_> = validated
+        let records: Vec<_> = tree
+            .packs
             .iter()
             .map(|pack| {
                 serde_json::json!({
                     "id": pack.id,
                     "version": pack.version,
-                    "documents": pack.documents,
+                    "documents": pack.documents.document_files(),
                 })
             })
             .collect();
         let value = serde_json::json!({
             "status": "ok",
-            "packs": validated.len(),
+            "packs": tree.packs.len(),
             "documents": document_total,
-            "keys": merged.len(),
-            "order": order,
+            "keys": key_total,
+            "order": tree.order,
             "records": records,
+            "registry": {
+                "packs": tree.packs.len(),
+                "documents": key_total,
+                "ids": tree.ids,
+                "checksum": tree.checksum,
+                "kinds": counts_json(tree.documents),
+            },
         });
         println!("{value}");
     } else {
         println!(
             "CONTENT_VALIDATE status=ok packs={} documents={} keys={} order={}",
-            validated.len(),
+            tree.packs.len(),
             document_total,
-            merged.len(),
-            order.join(",")
+            key_total,
+            tree.order.join(",")
         );
-        for pack in &validated {
+        for pack in &tree.packs {
             println!(
                 "PACK id={} version={} documents={}",
-                pack.id, pack.version, pack.documents
+                pack.id,
+                pack.version,
+                pack.documents.document_files()
             );
         }
     }
     Ok(())
+}
+
+/// Per-kind counts for the JSON `registry.kinds` object.
+fn counts_json(counts: DefinitionCounts) -> serde_json::Value {
+    serde_json::json!({
+        "materials": counts.materials,
+        "props": counts.props,
+        "rooms": counts.rooms,
+        "recipes": counts.recipes,
+        "buildings": counts.buildings,
+        "tech": counts.tech,
+    })
 }
 
 fn parse_validate_args(args: &[String]) -> Result<ValidateRequest, String> {
@@ -350,7 +298,7 @@ fn non_empty<'a>(value: &'a str, option: &str) -> Result<&'a str, String> {
     Ok(value)
 }
 
-fn collect_packs(request: &ValidateRequest) -> Result<Vec<ContentPack>, ValidateFailure> {
+fn collect_packs(request: &ValidateRequest) -> Result<Vec<ContentPack>, ContentTreeError> {
     let mut packs = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
 
@@ -362,14 +310,14 @@ fn collect_packs(request: &ValidateRequest) -> Result<Vec<ContentPack>, Validate
         seen.push(key);
         match ContentPack::from_dir(dir) {
             Ok(pack) => packs.push(pack),
-            Err(error) => return Err(load_failure(&error, &packs)),
+            Err(error) => return Err(ContentTreeError::from_load(&error, &packs)),
         }
     }
 
     for root in &request.roots {
         let discovered = match discover_packs(root) {
             Ok(discovered) => discovered,
-            Err(error) => return Err(load_failure(&error, &packs)),
+            Err(error) => return Err(ContentTreeError::from_load(&error, &packs)),
         };
         for pack in discovered {
             let key = normalized_path(&pack.path);
@@ -387,101 +335,7 @@ fn normalized_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
-    left == right || normalized_path(left) == normalized_path(right)
-}
-
-fn load_failure(error: &LoadError, packs: &[ContentPack]) -> ValidateFailure {
-    let pack = error
-        .path()
-        .and_then(|path| {
-            packs
-                .iter()
-                .find(|pack| same_path(&pack.path, path))
-                .map(|pack| pack.id.clone())
-        })
-        .unwrap_or_else(|| "-".to_string());
-    ValidateFailure {
-        code: error.code().to_string(),
-        pack,
-        detail: one_line(&error.to_string()),
-    }
-}
-
-fn merge_failure(
-    error: MergeError,
-    packs: &[ContentPack],
-    validated: &[ValidatedPack],
-) -> ValidateFailure {
-    match &error {
-        MergeError::Load(load) => load_failure(load, packs),
-        MergeError::Conflict(conflict) => ValidateFailure {
-            code: error.code().to_string(),
-            pack: conflict.second_pack.clone(),
-            detail: one_line(&error.to_string()),
-        },
-        MergeError::Documents(document) => reference_failure(document, validated),
-        MergeError::Registry(_) => ValidateFailure {
-            code: error.code().to_string(),
-            pack: "-".to_string(),
-            detail: one_line(&error.to_string()),
-        },
-    }
-}
-
-/// Attribute a document error to the pack that owns it when the error names an
-/// entry, or to the pack whose directory contains the file for I/O errors.
-fn reference_failure(error: &DocumentError, validated: &[ValidatedPack]) -> ValidateFailure {
-    let pack = match error {
-        DocumentError::UnknownMaterial { entry, .. }
-        | DocumentError::UnknownRoom { entry, .. }
-        | DocumentError::UnknownBuilding { entry, .. }
-        | DocumentError::UnknownTech { entry, .. } => validated
-            .iter()
-            .find(|pack| document_defines(pack, entry))
-            .map(|pack| pack.id.clone()),
-        DocumentError::Io { path, .. } | DocumentError::TooLarge { path, .. } => validated
-            .iter()
-            .find(|pack| path.starts_with(&pack.path))
-            .map(|pack| pack.id.clone()),
-        _ => None,
-    }
-    .unwrap_or_else(|| "-".to_string());
-    ValidateFailure {
-        code: error.code().to_string(),
-        pack,
-        detail: one_line(&error.to_string()),
-    }
-}
-
-fn document_defines(pack: &ValidatedPack, id: &str) -> bool {
-    pack.body.materials.ids().any(|candidate| candidate == id)
-        || pack.body.props.ids().any(|candidate| candidate == id)
-        || pack.body.rooms.ids().any(|candidate| candidate == id)
-        || pack.body.recipes.ids().any(|candidate| candidate == id)
-        || pack.body.buildings.ids().any(|candidate| candidate == id)
-        || pack.body.tech.ids().any(|candidate| candidate == id)
-}
-
-fn document_count(documents: &ContentDocuments) -> usize {
-    [
-        documents.materials.is_empty(),
-        documents.props.is_empty(),
-        documents.rooms.is_empty(),
-        documents.recipes.is_empty(),
-        documents.buildings.is_empty(),
-        documents.tech.is_empty(),
-    ]
-    .into_iter()
-    .filter(|empty| !empty)
-    .count()
-}
-
-fn one_line(detail: &str) -> String {
-    detail.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn report_validate_failure(failure: &ValidateFailure, json: bool) -> Result<(), u8> {
+fn report_validate_failure(failure: &ContentTreeError, json: bool) -> Result<(), u8> {
     if json {
         let value = serde_json::json!({
             "status": "error",

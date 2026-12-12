@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use core_city::content_docs::ContentDocuments;
+use core_city::content_loader::{discover_packs, resolve_load_order};
+use core_city::content_merge::merge_content_documents;
+use core_city::content_validate::validate_content_tree;
+use core_city::runtime_content::{DefinitionCounts, RuntimeContent};
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct TempDir(PathBuf);
@@ -189,6 +195,12 @@ fn validate_unknown_material_fails_closed() {
     );
     assert!(stdout.contains("pack=bad:pack"), "{stdout}");
     assert!(stdout.contains("detail="), "{stdout}");
+
+    // The shared validator the runtime uses fails the same way.
+    let packs = discover_packs(dir.path()).expect("packs");
+    let error = validate_content_tree(&packs).expect_err("bad pack fails closed");
+    assert_eq!(error.code, "docs.unknown_material");
+    assert_eq!(error.pack, "bad:pack");
 }
 
 #[test]
@@ -281,4 +293,93 @@ fn resolve_json_reports_counts_and_checksum() {
         value["checksum"],
         "blake3:e19727bb71e409a2fda51a5392d296c757e6bf8b82aab7bdb01e7e9e707f69d2"
     );
+}
+
+/// The runtime view of a pack tree, built the way the server and Godot bridge
+/// load it: discover, resolve order, merge documents, then build
+/// [`RuntimeContent`] over an empty base.
+struct RuntimeRegistry {
+    packs: usize,
+    order: Vec<String>,
+    counts: DefinitionCounts,
+    ids: Vec<String>,
+    checksum: String,
+}
+
+fn runtime_registry(root: &Path) -> RuntimeRegistry {
+    let packs = discover_packs(root).expect("discover");
+    let order = resolve_load_order(&packs).expect("load order");
+    let merged = merge_content_documents(&packs).expect("merge");
+    let runtime = RuntimeContent::build(
+        &ContentDocuments::empty(),
+        Some(&merged.content_documents()),
+    )
+    .expect("runtime content");
+    RuntimeRegistry {
+        packs: packs.len(),
+        order,
+        counts: runtime.definition_counts(),
+        ids: runtime.definition_ids(),
+        checksum: runtime.documents_checksum(),
+    }
+}
+
+#[test]
+fn parity_matches_the_runtime_registry() {
+    for relative in ["../../content/mods", "../../examples/mod"] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        let (code, stdout, stderr) = run(&["validate", root.to_str().expect("utf8"), "--json"]);
+        assert_eq!(code, 0, "{relative}: {stdout}{stderr}");
+        let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("json");
+        let runtime = runtime_registry(&root);
+
+        assert_eq!(value["status"], "ok", "{relative}");
+        assert_eq!(value["packs"], runtime.packs, "{relative}");
+        assert_eq!(
+            value["order"],
+            serde_json::json!(runtime.order),
+            "{relative}"
+        );
+        assert_eq!(
+            value["keys"],
+            runtime.counts.total(),
+            "{relative}: merged keys"
+        );
+
+        let registry = &value["registry"];
+        assert_eq!(registry["packs"], runtime.packs, "{relative}");
+        assert_eq!(
+            registry["documents"],
+            runtime.counts.total(),
+            "{relative}: registry documents"
+        );
+        assert_eq!(
+            registry["ids"],
+            serde_json::json!(runtime.ids),
+            "{relative}: namespaced id set"
+        );
+        assert_eq!(
+            registry["checksum"], runtime.checksum,
+            "{relative}: checksum"
+        );
+
+        // Document counts per kind, both merged and per pack.
+        let kinds = &registry["kinds"];
+        assert_eq!(kinds["materials"], runtime.counts.materials, "{relative}");
+        assert_eq!(kinds["props"], runtime.counts.props, "{relative}");
+        assert_eq!(kinds["rooms"], runtime.counts.rooms, "{relative}");
+        assert_eq!(kinds["recipes"], runtime.counts.recipes, "{relative}");
+        assert_eq!(kinds["buildings"], runtime.counts.buildings, "{relative}");
+        assert_eq!(kinds["tech"], runtime.counts.tech, "{relative}");
+
+        let records = value["records"].as_array().expect("records");
+        let document_total: usize = records
+            .iter()
+            .map(|record| record["documents"].as_u64().expect("documents") as usize)
+            .sum();
+        assert_eq!(
+            value["documents"], document_total,
+            "{relative}: per-pack documents add up"
+        );
+    }
 }
