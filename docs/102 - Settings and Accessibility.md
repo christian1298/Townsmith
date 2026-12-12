@@ -347,8 +347,19 @@ duplicate detection, the allowed D-pad pair, and the boot line.
   silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
 - Right-to-left is groundwork only: `LanguagePacks.direction()` and the menu
   root/overlay mirroring are covered by `RTL_LAYOUT ... dir=1 mirror=1
-  fallback=1 pseudo=1`, but there are no RTL translations or per-pack fonts yet
-  and the world/editor HUDs stay LTR (docs/16 §11c).
+  fallback=1 pseudo=1`, but there are no RTL translations and the world/editor
+  HUDs stay LTR (docs/16 §11c).
+- Pack fonts are optional and accessibility-relevant: a pack may declare
+  `font` or `fonts.body` / `fonts.display` plus up to four `fallbacks`
+  (docs/16 §11d). The body font reaches the menu, world HUD, and editor through
+  the shared root theme, and the menu title uses the display role. Missing
+  glyphs fall through to the captured default font, so a partial or symbol-only
+  pack never renders blank text. An invalid or missing `res://` path warns,
+  sets `font_valid: false` on the pack, and keeps the default; a no-font pack
+  leaves the default theme, default-theme font, and fallback font untouched.
+  `PACK_FONTS status=ok checks=60 apply=1 fallback=1 invalid=1 rtl=1 default=1`
+  (`scripts/smoke_pack_fonts.sh`) covers this, including an RTL pack whose
+  numeric runs stay LTR and whose Latin glyphs use the fallback chain.
 
 ## 7. Testing
 
@@ -365,6 +376,7 @@ GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
+GODOT=/path/to/godot ./scripts/smoke_pack_fonts.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
 GODOT=/path/to/godot ./scripts/smoke_objective_card.sh

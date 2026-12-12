@@ -35,7 +35,7 @@ Server and bridge rejection codes stay raw (`settlement.*`, `player.*`, `content
 ## 2. Non-goals for v1
 
 - Full voiceover in every language.
-- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu mirroring, and smoke are groundwork only (see §11c); RTL translations, per-pack fonts, and world/editor HUD mirroring remain later work.
+- Full right-to-left UI at launch. The direction resolver, pseudo-RTL gate, main-menu mirroring, and smoke are groundwork only (see §11c); RTL translations, reviewed Arabic/Hebrew glyph coverage, and world/editor HUD mirroring remain later work. Per-pack fonts are supported (§11d).
 - Machine-translated launch text. German should be reviewed by a fluent speaker.
 - Translating server logs, console commands, IDs, or player chat.
 
@@ -163,7 +163,7 @@ Content data references keys, not display names:
 - Use a font fallback chain; do not ship a font that silently drops glyphs.
 - Test UI at 100%, 125%, and 150% text scale.
 - Avoid fixed-width buttons for labels; use wrapping and flexible layouts.
-- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); full RTL translation and per-pack fonts are still open.
+- Right-to-left support is a later architecture concern; keep text flow direction abstracted. The 2026-12-12 groundwork adds `LanguagePacks.direction()`, a pseudo-RTL generator, and main-menu `layout_direction` mirroring (§11c); per-pack fonts are supported (§11d), while full RTL translation and mirrored world/editor HUDs remain open.
 
 ## 10. Multiplayer
 
@@ -195,6 +195,8 @@ file). `en` and `de` are reserved and always win.
   "code": "fr",
   "name": "Français",
   "version": 1,
+  "font": "res://fonts/PackSans-Regular.ttf",
+  "fallbacks": ["res://fonts/PackSans-Symbols.ttf"],
   "keys": {
     "base.ui.menu.title": "Villeforge"
   }
@@ -217,9 +219,10 @@ file). `en` and `de` are reserved and always win.
   a directory change. Discovery is guarded once per process; scene changes
   reuse the table, explicit reloads replace it (never append), and removing a
   file restores the English fallback.
-- Packs are data only: no scripts, no fonts. Layout direction is one optional
-  `direction` field (`ltr` / `rtl`, §11c); RTL translations and per-pack fonts
-  remain open. Number/date separators stay EN/DE-only.
+- Packs are data only: no scripts. Layout direction is one optional
+  `direction` field (`ltr` / `rtl`, §11c); per-pack fonts are optional
+  `font` / `fonts` / `fallbacks` fields (§11d). RTL translations remain open.
+  Number/date separators stay EN/DE-only.
 - `LANGUAGE_PACK status=ok checks=11 packs=1 fallback=1`
   (`scripts/smoke_language_pack.sh`) covers discovery, apply, a missing-key
   fallback, a malformed skip, the UI row, Cancel, and persistence.
@@ -270,9 +273,9 @@ no clipping in the Language, Volume, UI scale, and Mouse sensitivity rows at
 **Still LTR-only.** The world HUD, dashboard, citizen panel, pause menu,
 settlement screen, chat panel, blueprint editor HUD/help/onboarding, benchmark
 and report screens, and every 3D label keep `layout_direction = ltr` in this
-slice. They also need RTL translation review, per-pack fonts with the required
-Arabic/Hebrew glyph coverage, and a manual RTL pass before any of them can be
-called mirrored.
+slice. They also need RTL translation review, reviewed Arabic/Hebrew glyph
+coverage (the pack-font application path exists, §11d), and a manual RTL pass
+before any of them can be called mirrored.
 
 **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` is the layout proxy:
 words are reversed, vowels accented, the visible text is still padded to the
@@ -280,6 +283,68 @@ same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
 after reversal. It prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34
 long=13 dir=rtl status=ok`; the default LTR marker is unchanged.
+
+## 11d. Per-pack fonts (2026-12-12)
+
+A pack can carry its own typography so a translation whose script the built-in
+font does not cover is readable without rebuilding the client.
+
+**Schema.** One pack file may declare any of:
+
+```json
+{
+  "code": "fr",
+  "font": "res://fonts/PackSans-Regular.ttf",
+  "fonts": {
+    "body": "res://fonts/PackSans-Regular.ttf",
+    "display": "res://fonts/PackSans-Display.ttf"
+  },
+  "fallbacks": ["res://fonts/PackSans-Symbols.ttf"],
+  "keys": { "base.ui.menu.title": "Villeforge" }
+}
+```
+
+- `font` is a single path that covers both roles. `fonts` may instead set
+  `body` and/or `display`; a missing display role inherits body. Up to four
+  `fallbacks` paths are accepted.
+- Every path must start with `res://`, must exist, and must load as a Godot
+  `FontFile`. Paths are validated by `LanguagePacks` when the pack is read.
+- An invalid entry is dropped with a warning. The pack's strings still load,
+  and the pack carries `font_valid: false` plus `font_errors`
+  (`<field>:missing|not_font|not_res|...`) for diagnostics and the smoke.
+  The UI keeps the default font for the invalid role; it never crashes or
+  blocks the menu.
+- A pack without a font reports `font_valid: true` and an empty declaration.
+
+**Application.** `godot/pack_fonts.gd` builds a `FontVariation` for the body
+(and, when supplied, the display role) and sets it as the root `Theme`
+default, the engine default-theme font, and `ThemeDB.fallback_font`. The
+fallback chain is: explicit pack `fallbacks`, then the exact
+`ThemeDB.fallback_font` captured on first apply. Missing glyphs therefore reach
+the default font. `WorldI18n` applies the active pack on construction and on
+every `set_locale()`; `reset()` restores the captured root theme, default theme
+font, and fallback font, so a built-in locale or a no-font pack keeps today's
+appearance byte-for-byte. The menu title opts into the `display` role; every
+other surface inherits the body role. Pack fonts apply to the menu, world HUD,
+dashboard, pause/settlement panels, and editor because they share the same
+root theme.
+
+**RTL.** `LanguagePacks.direction()` still owns direction. An RTL pack keeps
+its font while `UiDirection` mirrors the covered roots; numeric runs stay LTR
+inside the paragraph and Latin glyphs use the fallback chain. This does not
+claim reviewed Arabic/Hebrew shaping or mirrored world/editor layouts.
+
+**Test fixture.** `godot/tests/fonts/pack_test_body.ttf` and
+`pack_test_display.ttf` are synthetic box-glyph fonts generated by
+`scripts/gen_pack_test_font.py` (about 1.4 KB and 1.1 KB). The body font
+deliberately contains only `A` and digits so the smoke can prove Latin
+fallback; the display font contains `A` and `D`.
+
+`PACK_FONTS status=ok checks=60 apply=1 fallback=1 invalid=1 rtl=1 default=1`
+(`scripts/smoke_pack_fonts.sh`) covers loader validity, menu/world/editor
+application, the display role, missing-glyph fallback, RTL mirroring plus LTR
+numeric runs and Latin fallback, default restoration, and an invalid path that
+warns, reports the flag, and keeps the default.
 
 ## 12. Testing and CI
 

@@ -2434,6 +2434,7 @@ const TABLES := {
 }
 
 const LanguagePacks = preload("res://language_packs.gd")
+const PackFonts = preload("res://pack_fonts.gd")
 
 ## Built-in display names, deliberately outside `TABLES` so the gated
 ## editor/world key counts do not move when a pack is loaded.
@@ -2462,6 +2463,7 @@ var _override_table: Dictionary = {}
 func _init(locale: String = "") -> void:
 	ensure_language_packs_loaded()
 	_locale = _resolve_locale(locale)
+	PackFonts.apply_for(_packs, _locale)
 
 
 ## Switch the active locale. Codes such as `de_DE` map to their language and
@@ -2470,8 +2472,10 @@ func set_locale(locale: String) -> String:
 	var value := locale.strip_edges().to_lower().replace("-", "_")
 	if _pack_codes.has(value):
 		_locale = value
+		PackFonts.apply_for(_packs, _locale)
 		return _locale
 	_locale = _resolve_locale(locale)
+	PackFonts.apply_for(_packs, _locale)
 	return _locale
 
 
@@ -2511,6 +2515,10 @@ static func reload_language_packs() -> void:
 		_pack_codes.append(str((pack as Dictionary).get("code", "")))
 	_loaded_dir = root
 	_discovery_done = true
+	# A reload may remove the pack whose font is currently applied. Reset to
+	# the captured default; the next explicit `set_locale` applies the new
+	# pack's font. (During first construction this is a no-op.)
+	PackFonts.apply_for(_packs, DEFAULT_LOCALE)
 
 
 ## `_pack_dir` when set, otherwise the loader's default/override directory.
@@ -2590,6 +2598,21 @@ func direction() -> String:
 ## resolve to `ltr`; a pack `direction` field wins when present.
 static func direction_for(locale: String) -> String:
 	return LanguagePacks.direction(locale, _packs)
+
+
+## Display-role font of the active pack, or `null` for built-in locales and
+## packs without a font. The body role is global (`ThemeDB.fallback_font`);
+## the main menu opts into this display role for its title.
+func display_font() -> Font:
+	return PackFonts.display_font()
+
+
+## Resolved font declaration for `locale` (default: the active locale), for
+## diagnostics and the pack-font smoke. Paths are loader-validated; loading is
+## left to `PackFonts.apply_for`.
+func pack_font_spec(locale: String = "") -> Dictionary:
+	var code := locale if not locale.is_empty() else _locale
+	return PackFonts.spec_for(_packs, code)
 
 
 ## Replace every lookup with a smoke-generated table until cleared. This is a
