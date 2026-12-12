@@ -1,6 +1,6 @@
 extends Control
 
-## Standalone read-only mod/pack manager panel.
+## Standalone mod/pack manager panel with a local single-player selection.
 ##
 ## This page is deliberately outside the world scene and the in-game dashboard.
 ## By default it consumes `TownsmithCore.content_packs_json(dir)`:
@@ -19,22 +19,40 @@ extends Control
 ## an absolute path. The panel prints one source marker per smoke run so a
 ## caller can tell which path produced the rows.
 ##
-## `order` is authoritative: the list renders exactly that sequence and never
-## iterates the `packs` array for display order. A pack may carry `status`
-## (`ok`/`error`) and `message`; those messages and the top-level `errors`
-## array are shown in the read-only error section. A bridge error envelope
+## `order` is authoritative for display: the rows render exactly that sequence
+## and never iterate the `packs` array for display order. A pack may carry
+## `status` (`ok`/`error`) and `message`; those messages and the top-level
+## `errors` array are shown in the error section. A bridge error envelope
 ## (`{"status":"error","code":"content.*","message":"..."}`) is shown as the
-## read-only load error without inventing pack rows.
+## load error without inventing pack rows.
 ##
-## The panel is read-only by design. There are no enable/disable toggles, no
-## reordering controls, and no writes of any kind. The server owns pack order
-## and pack selection; the footer states this.
+## Single-player selection (D-034):
+##
+## - Every row is a focusable enable/disable toggle. The local choice is stored
+##   at `user://mods.cfg` as `[packs] enabled="id1,id2"` (trimmed, deduped, in
+##   discovered order) by **Save selection**. **Reset to all** re-enables every
+##   discovered pack and writes the file.
+## - A missing file means all discovered packs are enabled. An unknown id in
+##   the file is ignored with a warning line; it is never a crash.
+## - Rows keep the discovered order. There are no reordering controls.
+## - The applied set is the enabled subset of the resolved order. The bridge is
+##   still called once with the full directory; the filter is local because the
+##   bridge pack-list API has no `enabled` parameter. `--mods-json` fixtures use
+##   the same path.
+## - **Multiplayer stays server-authoritative.** The footer and the title's
+##   accessibility description state that the server owns order and selection;
+##   this file is only read by a local single-player session.
+##
+## A saved world records one D-034 pack identity. Before a world is opened,
+## `Refuse world save` compares that identity with the active selection and
+## shows the existing content-mismatch overlay with the missing/extra pack ids
+## when it differs. It never edits the save.
 ##
 ## Run:
 ##   godot --path godot res://mod_manager.tscn -- --mods-dir content/mods
 ##   godot --path godot res://mod_manager.tscn -- --mods-json /abs/packs.json
 ##   godot --headless --path godot res://mod_manager.tscn -- --smoke \
-##       --mods-dir /abs/content/mods
+##       --mods-dir /abs/content/mods --mods-cfg /tmp/mods.cfg
 ##
 ## Headless markers (one each):
 ##   MOD_MANAGER_SOURCE source=bridge packs=2
@@ -48,6 +66,8 @@ extends Control
 ## codes stay verbatim.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const ModSelection = preload("res://mod_selection.gd")
+const ContentMismatchScene = preload("res://content_mismatch_screen.tscn")
 
 const DEFAULT_PAYLOAD := "res://tests/mod_manager/packs.json"
 const DEFAULT_MODS_DIR := "content/mods"
@@ -71,8 +91,9 @@ const MAX_A11Y_DESCRIPTION := 200
 
 ## Deterministic focus/navigation actions. Up/Down step the pack selection in
 ## the payload's `order` sequence with wrap, Left/Right walk the focus ring,
-## Enter activates the focused control, and Escape returns to the pack list.
-## Nothing here mutates the payload or writes a file.
+## Enter toggles the focused pack (or presses the focused control), and Escape
+## returns to the pack list. S saves the selection and R resets it to all; the
+## pad uses Y/X for the same two actions.
 const GAMEPAD_ACTIONS := [
 	"ui_up",
 	"ui_down",
@@ -81,6 +102,7 @@ const GAMEPAD_ACTIONS := [
 	"ui_accept",
 	"ui_cancel",
 ]
+const EXTRA_ACTIONS := ["save_selection", "reset_selection"]
 const STICK_DEADZONE := 0.5
 const GAMEPAD_FOCUS_RING := ["list", "errors", "reload"]
 
@@ -89,6 +111,9 @@ var smoke_mode := false
 var _i18n
 var _payload_path := DEFAULT_PAYLOAD
 var _resolved_path := ""
+## Path for the persisted single-player selection; `user://mods.cfg` by default.
+## `--mods-cfg` overrides it so smokes never touch the player's real file.
+var _config_path := ModSelection.CONFIG_PATH
 var _load_error := ""
 ## Extra human-readable detail for a bridge error envelope. Empty otherwise.
 var _load_detail := ""
@@ -111,6 +136,21 @@ var _errors: Array = []
 var _selected_index := 0
 var _message_is_error := false
 
+## Enabled ids, always a subset of `_order` in discovered order.
+var _enabled_ids: Array = []
+## Enabled ids present in `_ordered_packs`, in discovered order: what a local
+## single-player session would pass to the content loader.
+var _applied_ids: Array = []
+## True when `user://mods.cfg` existed and carried `[packs] enabled`.
+var _selection_configured := false
+## Human-readable selection warnings, folded into `_errors` on load.
+var _selection_warnings: Array = []
+## The last world-save refusal result, if any. Smoke/diagnostic access only.
+var _world_refusal: Dictionary = {}
+## Smoke child instances set this so the panel builds its UI without starting a
+## nested `--smoke` run.
+var _suppress_smoke := false
+
 ## Whether the last handled navigation came from a gamepad action.
 var _gamepad_active := false
 ## Last accepted navigation action name. Diagnostic only.
@@ -123,9 +163,14 @@ var _title_label: Label
 var _subtitle_label: Label
 var _path_label: Label
 var _reload_button: Button
+var _save_button: Button
+var _reset_button: Button
+var _check_button: Button
+var _check_path := ""
 var _focus_label: Label
 var _state_label: Label
-var _list: ItemList
+var _rows_box: VBoxContainer
+var _rows: Array = []
 var _detail_title: Label
 var _detail_id: Label
 var _detail_version: Label
@@ -156,13 +201,25 @@ func _ready() -> void:
 	elif _bridge_unavailable:
 		_set_message("Bridge unavailable; using fixture payload.", false)
 	elif _source == "bridge":
-		_set_message("Read-only pack list loaded from the content bridge.", false)
+		_set_message("Pack list loaded from the content bridge.", false)
 	elif _raw_pack_count == 0 and _order.is_empty():
 		_set_message("No packs in this payload.", false)
 	else:
-		_set_message("Read-only payload loaded.", false)
-	if smoke_mode:
+		_set_message("Pack payload loaded.", false)
+	if not _check_path.is_empty():
+		check_world_save(_check_path)
+	if smoke_mode and not _suppress_smoke:
 		_run_smoke()
+
+
+## Configure a child instance before it enters the tree. `suppress_smoke` keeps
+## the panel from starting its own `--smoke` run when the mod-selection smoke is
+## the contract under test; `config_path` points the selection file at an
+## isolated temp path.
+func configure(suppress_smoke: bool, config_path: String = "") -> void:
+	_suppress_smoke = suppress_smoke
+	if not config_path.is_empty():
+		_config_path = config_path
 
 
 func _parse_args() -> void:
@@ -179,6 +236,12 @@ func _parse_args() -> void:
 		elif arg == "--mods-dir" and index + 1 < args.size():
 			index += 1
 			_mods_dir = args[index]
+		elif arg == "--mods-cfg" and index + 1 < args.size():
+			index += 1
+			_config_path = args[index]
+		elif arg == "--check-world" and index + 1 < args.size():
+			index += 1
+			_check_path = args[index]
 		index += 1
 
 
@@ -235,6 +298,10 @@ func _reset_payload() -> void:
 	_ordered_packs = []
 	_errors = []
 	_selected_index = 0
+	_enabled_ids = []
+	_applied_ids = []
+	_selection_configured = false
+	_selection_warnings = []
 
 
 func _load_payload() -> void:
@@ -432,6 +499,160 @@ func _apply_payload(payload: Dictionary) -> void:
 				]
 			)
 
+	_load_selection()
+	_refresh_applied()
+
+
+# --- Single-player selection -------------------------------------------------
+
+func _discovered_ids() -> Array:
+	var ids: Array = []
+	for value in _order:
+		var id := str(value).strip_edges()
+		if not id.is_empty() and not ids.has(id):
+			ids.append(id)
+	return ids
+
+
+## Read `mods.cfg`. A missing file leaves every discovered pack enabled; unknown
+## ids become warning lines in the error list rather than rows.
+func _load_selection() -> void:
+	var result := ModSelection.load_selection(_discovered_ids(), _config_path)
+	_enabled_ids = result["enabled"]
+	_selection_configured = bool(result["configured"])
+	_selection_warnings = result["warnings"]
+	for warning in _selection_warnings:
+		_errors.append("Selection: %s." % str(warning))
+
+
+## Recompute the applied set: enabled ids that actually appear in the resolved
+## order, in that authoritative order.
+func _refresh_applied() -> void:
+	_applied_ids = []
+	for pack_value in _ordered_packs:
+		var pack: Dictionary = pack_value
+		if bool(pack.get("_missing", false)):
+			continue
+		var id := str(pack.get("id", "")).strip_edges()
+		if id.is_empty():
+			continue
+		if _enabled_ids.has(id) and not _applied_ids.has(id):
+			_applied_ids.append(id)
+
+
+func _count_applied_expected() -> int:
+	var count := 0
+	for pack_value in _ordered_packs:
+		var pack: Dictionary = pack_value
+		if bool(pack.get("_missing", false)):
+			continue
+		if _enabled_ids.has(str(pack.get("id", "")).strip_edges()):
+			count += 1
+	return count
+
+
+## `order`-ordered enabled ids: the local single-player applied set.
+func applied_order() -> Array:
+	return _applied_ids.duplicate()
+
+
+func is_pack_enabled(id: String) -> bool:
+	return _enabled_ids.has(id)
+
+
+func enabled_ids() -> Array:
+	return _enabled_ids.duplicate()
+
+
+## Toggle one discovered pack. Unknown or missing ids are ignored. Returns true
+## when the id is a real, applied pack.
+func set_pack_enabled(id: String, enabled: bool) -> bool:
+	var target := str(id).strip_edges()
+	if target.is_empty() or not _order.has(target):
+		return false
+	if enabled:
+		if not _enabled_ids.has(target):
+			_enabled_ids.append(target)
+	else:
+		_enabled_ids.erase(target)
+	_normalize_enabled()
+	_refresh_applied()
+	_selection_configured = true
+	if not _load_error.is_empty():
+		return false
+	_update_row_states()
+	_refresh_state_label()
+	_update_focus_label()
+	_refresh_accessibility()
+	return true
+
+
+func _normalize_enabled() -> void:
+	var normalized: Array = []
+	for id in _discovered_ids():
+		if _enabled_ids.has(id):
+			normalized.append(id)
+	_enabled_ids = normalized
+
+
+## Write the current selection to `_config_path`. Only discovered ids are
+## written, trimmed, deduplicated, and in discovered order.
+func save_selection() -> bool:
+	var result := ModSelection.save_selection(
+		_enabled_ids, _discovered_ids(), _config_path
+	)
+	if not bool(result["ok"]):
+		_set_message(
+			"Cannot write selection (%s, error %d)."
+			% [_config_path, int(result["error"])],
+			true
+		)
+		return false
+	_selection_configured = true
+	_set_message(
+		"Saved selection to %s (%s enabled)."
+		% [_config_path, _i18n.format_int((result["ids"] as Array).size())],
+		false
+	)
+	return true
+
+
+## Re-enable every discovered pack and write that state.
+func reset_selection() -> bool:
+	_enabled_ids = _discovered_ids()
+	_refresh_applied()
+	_update_row_states()
+	_refresh_state_label()
+	_update_focus_label()
+	_refresh_accessibility()
+	var saved := save_selection()
+	if saved:
+		_set_message("Selection reset to all packs; saved to %s." % _config_path, false)
+	return saved
+
+
+## Compare a saved world's D-034 identity with the active selection. On a
+## mismatch, show the existing content-mismatch overlay with the missing/extra
+## pack ids and return the refusal. Nothing is opened, migrated, or written.
+func check_world_save(path: String) -> Dictionary:
+	var result := ModSelection.inspect_world_save(path, _enabled_ids)
+	if not bool(result["match"]):
+		_world_refusal = result
+		_show_content_mismatch(result)
+		_set_message(
+			"Refused world %s: %s" % [path, str(result["message"])], true
+		)
+	return result
+
+
+func _show_content_mismatch(result: Dictionary) -> void:
+	var screen = ContentMismatchScene.instantiate()
+	screen.name = "ContentMismatch"
+	screen.configure(true)
+	add_child(screen)
+	screen.set_failure(str(result["code"]), str(result["message"]), "")
+	_world_refusal = result
+
 
 func _stringify_error(value) -> String:
 	if value is Dictionary:
@@ -457,7 +678,7 @@ func _stringify_error(value) -> String:
 func _render() -> void:
 	if _selected_index < 0 or _selected_index >= _ordered_packs.size():
 		_selected_index = 0
-	_rebuild_list()
+	_rebuild_rows()
 	_render_selection()
 	_render_errors()
 	_refresh_state_label()
@@ -474,28 +695,107 @@ func _refresh_path_label() -> void:
 		path = _resolve_path(_payload_path)
 	if path.is_empty():
 		path = "—"
-	_path_label.text = "%s  ·  source %s" % [path, _source]
+	_path_label.text = "%s  ·  source %s  ·  selection %s" % [
+		path,
+		_source,
+		_config_path,
+	]
 
 
-func _rebuild_list() -> void:
-	if _list == null:
+## Build one focusable toggle per row. Selection order is fixed by `_order`;
+## toggling never changes the row sequence.
+func _rebuild_rows() -> void:
+	if _rows_box == null:
 		return
-	_list.clear()
+	for child in _rows_box.get_children():
+		_rows_box.remove_child(child)
+		child.queue_free()
+	_rows = []
 	for index in range(_ordered_packs.size()):
 		var pack: Dictionary = _ordered_packs[index]
-		_list.add_item(_row_text(pack, index))
-		_list.set_item_metadata(index, index)
-		if index == _selected_index:
-			_list.select(index)
+		var id := str(pack.get("id", "")).strip_edges()
+		var row := CheckButton.new()
+		row.focus_mode = Control.FOCUS_ALL
+		row.button_pressed = _enabled_ids.has(id) and not bool(pack.get("_missing", false))
+		row.text = _row_text(pack, index)
+		row.tooltip_text = (
+			"Include `%s` in the local single-player selection. "
+			+ "Order is fixed by the server/discovery order."
+		) % id
+		row.accessibility_name = "Enable pack %s" % id
+		row.accessibility_description = _row_a11y_description(pack, index)
+		row.toggled.connect(_on_row_toggled.bind(index))
+		row.focus_entered.connect(_on_row_focused.bind(index))
+		_rows_box.add_child(row)
+		_rows.append(row)
+
+
+func _row_a11y_description(pack: Dictionary, index: int) -> String:
+	var id := _text_or_dash(pack.get("id", ""))
+	var state := "enabled" if _enabled_ids.has(str(pack.get("id", ""))) else "disabled"
+	return _bounded(
+		"Pack %s at order position %s. %s. Press Enter or A to toggle; the row order is fixed."
+		% [id, _i18n.format_int(index + 1), state]
+	)
+
+
+func _on_row_toggled(pressed: bool, index: int) -> void:
+	if index < 0 or index >= _ordered_packs.size():
+		return
+	var pack: Dictionary = _ordered_packs[index]
+	var id := str(pack.get("id", "")).strip_edges()
+	if id.is_empty() or bool(pack.get("_missing", false)):
+		return
+	if pressed:
+		if not _enabled_ids.has(id):
+			_enabled_ids.append(id)
+	else:
+		_enabled_ids.erase(id)
+	_normalize_enabled()
+	_refresh_applied()
+	_selection_configured = true
+	_update_row_states()
+	_render_selection()
+	_refresh_state_label()
+	_refresh_accessibility()
+
+
+func _on_row_focused(index: int) -> void:
+	if index < 0 or index >= _ordered_packs.size():
+		return
+	if index == _selected_index:
+		return
+	_selected_index = index
+	_render_selection()
+	_update_focus_label()
+	_refresh_accessibility()
+
+
+## Refresh row labels/accessibility after a toggle without rebuilding (the
+## emitting CheckButton must not be freed inside its own signal).
+func _update_row_states() -> void:
+	for index in range(_rows.size()):
+		if index >= _ordered_packs.size():
+			continue
+		var row: CheckButton = _rows[index]
+		var pack: Dictionary = _ordered_packs[index]
+		var id := str(pack.get("id", "")).strip_edges()
+		var enabled := _enabled_ids.has(id) and not bool(pack.get("_missing", false))
+		if row.button_pressed != enabled:
+			row.set_pressed_no_signal(enabled)
+		row.text = _row_text(pack, index)
+		row.accessibility_description = _row_a11y_description(pack, index)
 
 
 func _row_text(pack: Dictionary, index: int) -> String:
 	var status := ""
+	var id := str(pack.get("id", "")).strip_edges()
 	if bool(pack.get("_missing", false)):
 		status = "  ·  MISSING"
 	elif str(pack.get("status", "ok")).strip_edges() == "error":
 		status = "  ·  ERROR"
-	return "#%s  %s  v%s  ·  namespace %s  ·  requires %s  ·  provides %s%s" % [
+	var state := "  ·  enabled" if _enabled_ids.has(id) else "  ·  disabled"
+	return "#%s  %s  v%s  ·  namespace %s  ·  requires %s  ·  provides %s%s%s" % [
 		str(index + 1),
 		_text_or_dash(pack.get("id", "")),
 		_text_or_dash(pack.get("version", "")),
@@ -503,6 +803,7 @@ func _row_text(pack: Dictionary, index: int) -> String:
 		_format_list(pack.get("requires", [])),
 		_format_list(pack.get("provides", [])),
 		status,
+		state,
 	]
 
 
@@ -528,7 +829,11 @@ func _render_selection() -> void:
 	_detail_requires.text = "Requires: %s" % _format_list(pack.get("requires", []))
 	_detail_provides.text = "Provides: %s" % _format_list(pack.get("provides", []))
 	_detail_path.text = "Path: %s" % _text_or_dash(pack.get("path", ""))
-	_detail_status.text = "Status: %s" % _status_text(pack)
+	var enabled := _enabled_ids.has(str(pack.get("id", "")).strip_edges())
+	var selection := "enabled" if enabled else "disabled"
+	if bool(pack.get("_missing", false)):
+		selection = "not selectable (missing from packs)"
+	_detail_status.text = "Status: %s · selection: %s" % [_status_text(pack), selection]
 
 
 func _render_errors() -> void:
@@ -547,10 +852,11 @@ func _render_errors() -> void:
 func _refresh_state_label() -> void:
 	if _state_label == null:
 		return
-	_state_label.text = "Format %s · %s %s · %s %s · order %s" % [
+	_state_label.text = "Format %s · %s %s · %s enabled · %s %s · order %s" % [
 		_i18n.format_int(_format_version),
 		_i18n.format_int(_ordered_packs.size()),
 		_plural(_ordered_packs.size(), "pack", "packs"),
+		_i18n.format_int(_applied_ids.size()),
 		_i18n.format_int(_errors.size()),
 		_plural(_errors.size(), "error", "errors"),
 		_order_text(),
@@ -623,21 +929,41 @@ func _on_reload_pressed() -> void:
 	_reload()
 
 
+func _on_save_pressed() -> void:
+	save_selection()
+
+
+func _on_reset_pressed() -> void:
+	reset_selection()
+
+
+func _on_check_pressed() -> void:
+	if not _check_path.is_empty():
+		check_world_save(_check_path)
+		return
+	var dialog := FileDialog.new()
+	dialog.title = "Refuse world save"
+	dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	dialog.access = FileDialog.ACCESS_FILESYSTEM
+	dialog.filters = PackedStringArray(["*.json ; Townsmith world save"])
+	dialog.file_selected.connect(
+		func(path: String) -> void:
+			_check_path = path
+			check_world_save(path)
+			dialog.queue_free()
+	)
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered_ratio(0.6)
+
+
 func _reload() -> void:
 	_load_payload()
 	_render()
 	if _load_error.is_empty():
-		_set_message("Reloaded read-only payload.", false)
+		_set_message("Reloaded pack payload and selection.", false)
 	else:
 		_set_message("Cannot read payload (%s)." % _load_error, true)
-
-
-func _on_list_selected(index: int) -> void:
-	if index < 0 or index >= _ordered_packs.size():
-		return
-	_selected_index = index
-	_render_selection()
-	_refresh_accessibility()
 
 
 # --- Focus and navigation ----------------------------------------------------
@@ -660,7 +986,8 @@ func _update_focus_label() -> void:
 	_focus_label.accessibility_name = "Focus"
 	var focus_text := (
 		"Current focus: %s. Up/Down steps packs; "
-		+ "Left/Right moves the focus ring; Enter activates; "
+		+ "Left/Right moves the focus ring; Enter toggles the focused pack; "
+		+ "S saves the selection, R resets to all; "
 		+ "Escape returns to the pack list."
 	) % _focus_display(_focus)
 	_focus_label.accessibility_description = _bounded(focus_text)
@@ -671,8 +998,7 @@ func _set_focus(focus: String) -> void:
 	_focus = focus
 	match focus:
 		"list":
-			if _list != null:
-				_list.grab_focus()
+			_focus_selected_row()
 		"errors":
 			if _errors_list != null:
 				_errors_list.grab_focus()
@@ -682,13 +1008,22 @@ func _set_focus(focus: String) -> void:
 	_update_focus_label()
 
 
+func _focus_selected_row() -> void:
+	if _selected_index < 0 or _selected_index >= _rows.size():
+		return
+	var row = _rows[_selected_index]
+	if row != null and is_instance_valid(row):
+		row.grab_focus()
+
+
 func _select_index(index: int) -> void:
 	if index < 0 or index >= _ordered_packs.size():
 		return
 	_selected_index = index
-	if _list != null:
-		_list.select(index)
+	if _focus == "list":
+		_focus_selected_row()
 	_render_selection()
+	_update_focus_label()
 	_refresh_accessibility()
 
 
@@ -714,12 +1049,32 @@ func gamepad_snapshot() -> Dictionary:
 		),
 		"packs": _ordered_packs.size(),
 		"order": _order_marker(),
+		"enabled": _enabled_marker(),
+		"applied": _applied_marker(),
 		"errors": _errors.size(),
 	}
 
 
+func _enabled_marker() -> String:
+	if _enabled_ids.is_empty():
+		return "none"
+	var parts := PackedStringArray()
+	for id in _enabled_ids:
+		parts.append(str(id))
+	return ",".join(parts)
+
+
+func _applied_marker() -> String:
+	if _applied_ids.is_empty():
+		return "none"
+	var parts := PackedStringArray()
+	for id in _applied_ids:
+		parts.append(str(id))
+	return ",".join(parts)
+
+
 func _dispatch_action(action: String) -> bool:
-	if not GAMEPAD_ACTIONS.has(action):
+	if not (GAMEPAD_ACTIONS.has(action) or EXTRA_ACTIONS.has(action)):
 		return false
 	var handled := false
 	match action:
@@ -735,6 +1090,10 @@ func _dispatch_action(action: String) -> bool:
 			handled = _accept_focused()
 		"ui_cancel":
 			handled = _cancel_focus()
+		"save_selection":
+			handled = save_selection()
+		"reset_selection":
+			handled = reset_selection()
 	if not handled:
 		return false
 	_gamepad_active = action != "ui_cancel"
@@ -752,8 +1111,7 @@ func _step_selection(step: int) -> bool:
 	else:
 		index = posmod(index + step, _ordered_packs.size())
 	_select_index(index)
-	if _list != null:
-		_list.grab_focus()
+	_focus_selected_row()
 	_update_focus_label()
 	return true
 
@@ -774,10 +1132,10 @@ func _accept_focused() -> bool:
 		"list":
 			if _ordered_packs.is_empty():
 				return false
-			_select_index(_selected_index)
-			if _list != null:
-				_list.grab_focus()
-			return true
+			var id := str((_ordered_packs[_selected_index] as Dictionary).get("id", ""))
+			if id.is_empty() or bool((_ordered_packs[_selected_index] as Dictionary).get("_missing", false)):
+				return false
+			return set_pack_enabled(id, not _enabled_ids.has(id))
 		"errors":
 			if _errors_list != null:
 				_errors_list.grab_focus()
@@ -790,8 +1148,7 @@ func _accept_focused() -> bool:
 
 func _cancel_focus() -> bool:
 	_focus = "list"
-	if _list != null:
-		_list.grab_focus()
+	_focus_selected_row()
 	_update_focus_label()
 	return true
 
@@ -822,6 +1179,10 @@ func _action_for_event(event: InputEvent) -> String:
 				return "ui_accept"
 			KEY_ESCAPE:
 				return "ui_cancel"
+			KEY_S:
+				return "save_selection"
+			KEY_R:
+				return "reset_selection"
 		return ""
 	if event is InputEventJoypadButton:
 		var button := event as InputEventJoypadButton
@@ -843,6 +1204,10 @@ func _action_for_event(event: InputEvent) -> String:
 				return "ui_left"
 			JOY_BUTTON_DPAD_RIGHT:
 				return "ui_right"
+			JOY_BUTTON_Y:
+				return "save_selection"
+			JOY_BUTTON_X:
+				return "reset_selection"
 		return ""
 	if event is InputEventJoypadMotion:
 		var motion := event as InputEventJoypadMotion
@@ -891,11 +1256,12 @@ func _build_ui() -> void:
 
 	_subtitle_label = Label.new()
 	_subtitle_label.text = (
-		"Read-only view of the resolved pack load order (docs/91 §8). "
-		+ "By default the rows come from the bridge `content_packs_json`; "
-		+ "a fixture JSON payload stands in when the bridge is unavailable. "
-		+ "The server owns order and selection. This panel never enables, "
-		+ "disables, reorders, or writes packs."
+		"Resolved pack load order (docs/91 §8) with a local single-player "
+		+ "selection. By default the rows come from the bridge "
+		+ "`content_packs_json`; a fixture JSON payload stands in when the "
+		+ "bridge is unavailable. Toggle a row, then Save selection. Rows keep "
+		+ "the discovered order; there are no reordering controls. The server "
+		+ "stays authoritative for order and selection in multiplayer."
 	)
 	_subtitle_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_subtitle_label.add_theme_font_size_override("font_size", 14)
@@ -917,8 +1283,9 @@ func _build_ui() -> void:
 
 	_footer_label = Label.new()
 	_footer_label.text = (
-		"Read-only: the server owns pack order. No enable/disable, reorder, "
-		+ "or write controls exist on this page."
+		"Single-player: this page writes the local selection to `mods.cfg`. "
+		+ "Multiplayer: the server remains authoritative for pack order and "
+		+ "selection; a client never enables, disables, or reorders packs there."
 	)
 	_footer_label.add_theme_color_override("font_color", MUTED_COLOR)
 	_footer_label.add_theme_font_size_override("font_size", 13)
@@ -953,9 +1320,35 @@ func _build_toolbar() -> Control:
 	_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(_path_label)
 
+	_save_button = Button.new()
+	_save_button.text = "Save selection"
+	_save_button.tooltip_text = (
+		"Writes [packs] enabled to the local mods.cfg. Multiplayer selection stays server-owned."
+	)
+	_save_button.focus_mode = Control.FOCUS_ALL
+	_save_button.pressed.connect(_on_save_pressed)
+	row.add_child(_save_button)
+
+	_reset_button = Button.new()
+	_reset_button.text = "Reset to all"
+	_reset_button.tooltip_text = "Re-enables every discovered pack and writes the selection."
+	_reset_button.focus_mode = Control.FOCUS_ALL
+	_reset_button.pressed.connect(_on_reset_pressed)
+	row.add_child(_reset_button)
+
+	_check_button = Button.new()
+	_check_button.text = "Refuse world save…"
+	_check_button.tooltip_text = (
+		"Compares a saved world's content identity with the active selection; mismatches open the content-mismatch screen."
+	)
+	_check_button.focus_mode = Control.FOCUS_ALL
+	_check_button.pressed.connect(_on_check_pressed)
+	row.add_child(_check_button)
+
 	_reload_button = Button.new()
 	_reload_button.text = "Reload file"
-	_reload_button.tooltip_text = "Re-reads the JSON payload from disk. No files are written."
+	_reload_button.tooltip_text = "Re-reads the JSON payload and mods.cfg. No files are written."
+	_reload_button.focus_mode = Control.FOCUS_ALL
 	_reload_button.pressed.connect(_on_reload_pressed)
 	row.add_child(_reload_button)
 
@@ -992,20 +1385,27 @@ func _build_list_panel() -> Control:
 
 	var hint := Label.new()
 	hint.text = (
-		"Rows follow the payload `order` array exactly. The server owns this "
-		+ "order; the panel does not reorder or enable/disable packs."
+		"Rows follow the payload `order` array exactly. Toggle a row to include "
+		+ "or exclude it from the local single-player selection; order stays as "
+		+ "discovered. The server remains authoritative in multiplayer."
 	)
 	hint.add_theme_color_override("font_color", MUTED_COLOR)
 	hint.add_theme_font_size_override("font_size", 12)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 
-	_list = ItemList.new()
-	_list.focus_mode = Control.FOCUS_ALL
-	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_list.item_selected.connect(_on_list_selected)
-	box.add_child(_list)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+
+	_rows_box = VBoxContainer.new()
+	_rows_box.name = "PackRows"
+	_rows_box.add_theme_constant_override("separation", 4)
+	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rows_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_rows_box)
 	return panel
 
 
@@ -1131,7 +1531,7 @@ func accessibility_snapshot() -> Dictionary:
 		"subtitle": _a11y_entry(_subtitle_label, "label"),
 		"path": _a11y_entry(_path_label, "status"),
 		"focus": _a11y_entry(_focus_label, "status"),
-		"list": _a11y_entry(_list, "list"),
+		"list": _a11y_entry(_rows_box, "list"),
 		"detail_title": _a11y_entry(_detail_title, "heading"),
 		"detail_id": _a11y_entry(_detail_id, "label"),
 		"detail_version": _a11y_entry(_detail_version, "label"),
@@ -1142,11 +1542,17 @@ func accessibility_snapshot() -> Dictionary:
 		"detail_status": _a11y_entry(_detail_status, "status"),
 		"errors_title": _a11y_entry(_errors_title, "heading"),
 		"errors": _a11y_entry(_errors_list, "list"),
+		"save_selection": _a11y_entry(_save_button, "button"),
+		"reset_selection": _a11y_entry(_reset_button, "button"),
+		"check_world": _a11y_entry(_check_button, "button"),
 		"reload": _a11y_entry(_reload_button, "button"),
 		"footer": _a11y_entry(_footer_label, "label"),
 		"state": _a11y_entry(_state_label, "status"),
 		"message": _a11y_entry(_message_label, "status"),
 	}
+	var toggles: Array = []
+	for row in _rows:
+		toggles.append(_a11y_entry(row, "toggle"))
 	var unlabelled: Array[String] = []
 	var longest := 0
 	var live := {}
@@ -1158,17 +1564,27 @@ func accessibility_snapshot() -> Dictionary:
 			unlabelled.append(str(key))
 		longest = maxi(longest, str(entry["description"]).length())
 		live[key] = entry["live"]
+	for entry in toggles:
+		var name := str(entry["name"]).strip_edges()
+		var description := str(entry["description"]).strip_edges()
+		if name.is_empty() or description.is_empty():
+			unlabelled.append("toggle:" + name)
+		longest = maxi(longest, description.length())
 	return {
 		"entries": entries,
+		"toggles": toggles,
 		"live": live,
 		"rows": _row_texts(),
 		"error_rows": _error_texts(),
 		"order": _order.duplicate(),
+		"enabled": _enabled_ids.duplicate(),
+		"applied": _applied_ids.duplicate(),
 		"counts": {
 			"total": entries.size(),
-			"labelled": entries.size() - unlabelled.size(),
+			"labelled": entries.size() + toggles.size() - unlabelled.size(),
 			"unlabelled": unlabelled,
 			"packs": _ordered_packs.size(),
+			"toggles": toggles.size(),
 			"errors": _errors.size(),
 			"max_description": longest,
 			"bound": MAX_A11Y_DESCRIPTION,
@@ -1178,10 +1594,9 @@ func accessibility_snapshot() -> Dictionary:
 
 func _row_texts() -> Array:
 	var rows: Array = []
-	if _list == null:
-		return rows
-	for index in _list.item_count:
-		rows.append(_list.get_item_text(index))
+	for row in _rows:
+		if row != null and is_instance_valid(row):
+			rows.append(row.text)
 	return rows
 
 
@@ -1199,33 +1614,38 @@ func _refresh_accessibility() -> void:
 		return
 	_title_label.accessibility_name = "Mod manager"
 	_title_label.accessibility_description = _bounded(
-		"Read-only mod and content-pack manager. The server owns pack order. "
-		+ "No enable, disable, reorder, or write action exists."
+		"Mod and content-pack manager. Single-player: toggle packs, Save "
+		+ "selection, or Reset to all. Multiplayer: the server remains "
+		+ "authoritative for pack order and selection."
 	)
 	if _subtitle_label != null:
 		_set_a11y_text(_subtitle_label, "About this panel", _subtitle_label.text)
 	if _path_label != null:
 		_path_label.accessibility_name = "Payload source"
 		_path_label.accessibility_description = _bounded(
-			"Pack source: %s. Path: %s. Read-only; no files are written."
+			"Pack source: %s. Path: %s. Selection file: %s."
 			% [
 				_source,
 				_resolved_path if not _resolved_path.is_empty() else "none",
+				_config_path,
 			]
 		)
 	if _focus_label != null:
 		_update_focus_label()
-	if _list != null:
-		_list.accessibility_name = "Packs in resolved load order"
+	if _rows_box != null:
+		_rows_box.accessibility_name = "Packs in resolved load order"
 		var selected_row := _selected_row_text()
-		_list.accessibility_description = _bounded(
-			"%s %s in resolved load order. Selected: %s." % [
+		_rows_box.accessibility_description = _bounded(
+			"%s %s in resolved load order; %s enabled; %s applied. Selected: %s."
+			% [
 				_i18n.format_int(_ordered_packs.size()),
 				_plural(_ordered_packs.size(), "pack", "packs"),
+				_i18n.format_int(_enabled_ids.size()),
+				_i18n.format_int(_applied_ids.size()),
 				selected_row if not selected_row.is_empty() else "none",
 			]
 		)
-		_list.accessibility_live = A11Y_LIVE_POLITE
+		_rows_box.accessibility_live = A11Y_LIVE_POLITE
 	if _detail_title != null:
 		_detail_title.accessibility_name = "Selected pack"
 		_set_a11y_text(_detail_title, "Selected pack", _detail_title.text)
@@ -1266,14 +1686,29 @@ func _refresh_accessibility() -> void:
 		_errors_list.accessibility_live = (
 			A11Y_LIVE_ASSERTIVE if not _errors.is_empty() else A11Y_LIVE_POLITE
 		)
+	if _save_button != null:
+		_save_button.accessibility_name = "Save selection"
+		_save_button.accessibility_description = _bounded(
+			"Writes [packs] enabled to the local mods.cfg. Single-player only; multiplayer stays server-authoritative."
+		)
+	if _reset_button != null:
+		_reset_button.accessibility_name = "Reset to all"
+		_reset_button.accessibility_description = _bounded(
+			"Re-enables every discovered pack and writes the selection."
+		)
+	if _check_button != null:
+		_check_button.accessibility_name = "Refuse world save"
+		_check_button.accessibility_description = _bounded(
+			"Compares a saved world's content identity with the active selection and shows the content-mismatch screen when they differ."
+		)
 	if _reload_button != null:
 		_reload_button.accessibility_name = "Reload file"
 		_reload_button.accessibility_description = _bounded(
-			"Re-reads the JSON payload from disk. No files are written."
+			"Re-reads the JSON payload and mods.cfg. No files are written."
 		)
 	if _footer_label != null:
-		_footer_label.accessibility_name = "Read-only notice"
-		_set_a11y_text(_footer_label, "Read-only notice", _footer_label.text)
+		_footer_label.accessibility_name = "Multiplayer authority notice"
+		_set_a11y_text(_footer_label, "Multiplayer authority notice", _footer_label.text)
 	if _state_label != null:
 		_state_label.accessibility_name = "Panel state"
 		_set_a11y_text(_state_label, "Panel state", _state_label.text)
@@ -1286,12 +1721,12 @@ func _refresh_accessibility() -> void:
 
 
 func _selected_row_text() -> String:
-	if _list == null:
+	if _selected_index < 0 or _selected_index >= _rows.size():
 		return ""
-	for index in _list.item_count:
-		if int(_list.get_item_metadata(index)) == _selected_index:
-			return _list.get_item_text(index)
-	return ""
+	var row = _rows[_selected_index]
+	if row == null or not is_instance_valid(row):
+		return ""
+	return row.text
 
 
 func _set_a11y_text(control: Control, name: String, fallback: String) -> void:
@@ -1314,14 +1749,26 @@ func _bounded(text: String) -> String:
 
 
 func _a11y_no_leak(snapshot: Dictionary) -> bool:
-	var entries: Dictionary = snapshot["entries"]
-	for key in entries:
-		var entry: Dictionary = entries[key]
-		for field in ["name", "description"]:
-			var text := str(entry[field])
-			if text.contains("!base.ui.") or text.begins_with("!"):
-				return false
+	var groups: Array = [snapshot["entries"]]
+	if snapshot.has("toggles"):
+		groups.append(snapshot["toggles"])
+	for group in groups:
+		if group is Dictionary:
+			for key in group:
+				var entry: Dictionary = group[key]
+				for field in ["name", "description"]:
+					if _a11y_text_leaks(str(entry[field])):
+						return false
+		elif group is Array:
+			for entry in group:
+				for field in ["name", "description"]:
+					if _a11y_text_leaks(str(entry[field])):
+						return false
 	return true
+
+
+func _a11y_text_leaks(text: String) -> bool:
+	return text.contains("!base.ui.") or text.begins_with("!")
 
 
 # --- Headless smoke ----------------------------------------------------------
@@ -1351,16 +1798,25 @@ func _run_smoke() -> void:
 		):
 			status = "order_%d" % index
 	checks += 1
-	if _list.item_count != _ordered_packs.size():
+	if _rows.size() != _ordered_packs.size():
 		status = "list_count"
 	checks += 1
-	for index in range(_list.item_count):
-		if int(_list.get_item_metadata(index)) != index:
-			status = "list_metadata"
+	for index in range(_rows.size()):
+		var row = _rows[index]
+		if row == null or not is_instance_valid(row):
+			status = "row_instance"
+			break
+		if bool(row.button_pressed) != _enabled_ids.has(
+			str((_ordered_packs[index] as Dictionary).get("id", "")).strip_edges()
+		):
+			status = "row_toggle"
 			break
 	checks += 1
 	if _selected_index != 0:
 		status = "selection"
+	checks += 1
+	if _applied_ids.size() != _count_applied_expected():
+		status = "applied"
 	checks += 1
 	if _errors_list.item_count != maxi(1, _errors.size()):
 		status = "errors_list"
@@ -1402,6 +1858,15 @@ func _run_smoke() -> void:
 	if status != "ok":
 		marker += " reason=" + status
 	print(marker)
+	print(
+		"MOD_MANAGER_SELECTION status=%s enabled=%s applied=%s configured=%d"
+		% [
+			"ok" if status == "ok" else "failed",
+			_enabled_marker(),
+			_applied_marker(),
+			1 if _selection_configured else 0,
+		]
+	)
 	if status != "ok":
 		push_error("Mod manager smoke failed: " + status)
 	get_tree().quit(0 if status == "ok" else 1)
@@ -1530,7 +1995,8 @@ func _run_a11y_smoke() -> Dictionary:
 	if status == "ok" and str(snap["live"]["errors"]) != expected_errors_live:
 		status = "live_errors"
 	checks += 1
-	if status == "ok" and str(snap["live"]["message"]) != "polite":
+	var expected_message_live := "assertive" if _message_is_error else "polite"
+	if status == "ok" and str(snap["live"]["message"]) != expected_message_live:
 		status = "live_message"
 	checks += 1
 	if status == "ok" and not _a11y_no_leak(snap):
