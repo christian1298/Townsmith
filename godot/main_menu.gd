@@ -39,8 +39,10 @@ extends Control
 ##
 ## Save slots: the campaign writes `user://world_placement/slots/slot-N.json`
 ## (N = 1..3); the pre-slot `world.json` remains a slot-1 fallback. A slot is
-## offered when it is a present JSON object. The picker shows three rows
-## (Slot 1..3) with `Empty`, `Corrupt save`, or name/date/size; the newest
+## offered when it is a present JSON object. The picker shows three cards
+## (Slot 1..3) with `Empty`, `Corrupt save`, or the city name, `Pop`, `Day`,
+## local save stamp, size, and an explicit `Occupied` marker; a field the
+## sidecars do not provide renders as `—`, never a fake zero. The newest
 ## readable slot is focused first. Choosing a readable row sets
 ## `AppState.set_slot(n)` and `AppState.resume_requested`, then opens the world
 ## scene. Empty and corrupt rows stay visible but disabled with a localized
@@ -50,7 +52,9 @@ extends Control
 ## `_probe_save_path()` treats a missing or zero-byte file as absent,
 ## unreadable JSON or a non-object root as corrupt, and a save above
 ## `SAVE_PARSE_LIMIT` as present without parsing. The picker and Continue share
-## `_slot_states`; there is no second probe path.
+## `_slot_states`; there is no second probe path. Each readable card's
+## `accessibility_name` is `city, day N, population N, saved <date>`; empty and
+## corrupt cards name their state instead.
 ##
 ## Sort: a focusable `Sort` row above the slots orders the display by `Name`
 ## (slot order, default), `Population`, or `Age` (simulated days), both
@@ -201,6 +205,9 @@ const SLOT_NAME_MAX := 24
 const SLOT_META_LIMIT := 4 * 1024
 ## The summary line is a hint, not an inventory: bound it to one short line.
 const SLOT_SUMMARY_MAX := 100
+## Rendered in place of a metadata value the sidecars do not provide. Never a
+## fake zero: an unreadable or absent value must look absent on the card.
+const MISSING_FIELD := "—"
 const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 const SMOKE_SLOTS_COPY_DIR := "menu_slots_copy_smoke"
@@ -1034,6 +1041,12 @@ func _slot_states() -> Array:
 		var info := _read_slot_info(slot)
 		state["population"] = int(info.get("population", -1))
 		state["age_days"] = int(info.get("age_days", -1))
+		# The rename sidecar is the player's label; a save-header `city_name`
+		# is the fallback. Empty means "unknown", never a fabricated name.
+		var city := str(state["name"])
+		if city.is_empty():
+			city = str(info.get("city_name", ""))
+		state["city"] = city
 		states.append(state)
 	return states
 
@@ -1109,9 +1122,12 @@ func _on_slot_sort_selected(index: int) -> void:
 	_update_focus_ring()
 
 
-## Local `YYYY-MM-DD HH:MM` stamp for the save hint.
+## Local `YYYY-MM-DD HH:MM` stamp for the save hint and card. Godot's unix
+## conversion is UTC, so the system time-zone bias is applied first; a save
+## written at 14:05 local must read 14:05, not 12:05.
 func _save_date_label(unix_time: int) -> String:
-	var stamp := Time.get_datetime_dict_from_unix_time(maxi(unix_time, 0))
+	var bias_seconds := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var stamp := Time.get_datetime_dict_from_unix_time(maxi(unix_time, 0) + bias_seconds)
 	return "%04d-%02d-%02d %02d:%02d" % [
 		int(stamp.get("year", 1970)),
 		int(stamp.get("month", 1)),
@@ -3238,23 +3254,41 @@ func _refresh_slot_rows() -> void:
 			continue
 
 		var detail: String = _i18n.t("base.ui.menu.slots.empty")
+		var card_name: String = _i18n.t(
+			"base.ui.menu.slots.a11y.empty_card", {"slot": slot}
+		)
 		if present and corrupt:
 			detail = _i18n.t("base.ui.menu.slots.corrupt")
+			card_name = _i18n.t("base.ui.menu.slots.a11y.corrupt_card", {"slot": slot})
 		elif readable:
-			var parts := PackedStringArray()
-			var name_text := str(entry.get("name", ""))
-			if not name_text.is_empty():
-				parts.append(name_text)
-			parts.append(_save_date_label(int(entry["modified_unix"])))
-			parts.append(_save_size_label(int(entry["size"])))
 			var population := int(entry.get("population", -1))
 			var age_days := int(entry.get("age_days", -1))
-			if population >= 0 and age_days >= 0:
-				parts.append(_i18n.t("base.ui.menu.slots.meta", {
-					"population": _i18n.format_int(population),
-					"day": _i18n.format_int(age_days),
-				}))
+			var population_text: String = (
+				_i18n.format_int(population) if population >= 0 else MISSING_FIELD
+			)
+			var day_text: String = (
+				_i18n.format_int(age_days) if age_days >= 0 else MISSING_FIELD
+			)
+			var city_text := str(entry.get("city", ""))
+			if city_text.is_empty():
+				city_text = MISSING_FIELD
+			var date := _save_date_label(int(entry["modified_unix"]))
+			var parts := PackedStringArray()
+			parts.append(city_text)
+			parts.append(_i18n.t("base.ui.menu.slots.meta", {
+				"population": population_text,
+				"day": day_text,
+			}))
+			parts.append(_i18n.t("base.ui.menu.slots.saved", {"date": date}))
+			parts.append(_save_size_label(int(entry["size"])))
+			parts.append(_i18n.t("base.ui.menu.slots.occupied"))
 			detail = " · ".join(parts)
+			card_name = _i18n.t("base.ui.menu.slots.a11y.card", {
+				"city": city_text,
+				"day": day_text,
+				"population": population_text,
+				"date": date,
+			})
 		var thumb_path := _slot_thumb_path(slot)
 		if present and not corrupt and FileAccess.file_exists(thumb_path):
 			var image := SaveSlots.load_thumbnail(thumb_path)
@@ -3277,7 +3311,7 @@ func _refresh_slot_rows() -> void:
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.focus_mode = Control.FOCUS_ALL
 		button.disabled = not readable
-		button.accessibility_name = button.text
+		button.accessibility_name = card_name
 		button.accessibility_description = _i18n.t(
 			"base.ui.menu.slots.a11y.row", {"slot": slot}
 		)

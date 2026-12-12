@@ -122,8 +122,12 @@ static func read_meta(root: String, slot: int) -> Dictionary:
 	return parsed
 
 
-## `{population, age_days}` or `{}`. Values outside the accepted range are
-## dropped, so a hand-edited or corrupted sidecar never renders as `-1`.
+## `{population, age_days, city_name}` or `{}`. Values outside the accepted
+## range are dropped, so a hand-edited or corrupted sidecar never renders as
+## `-1`. `day` is accepted as an alias for `age_days` and `city_name`/`name`
+## carry the city label, so a save-header writer can extend the sidecar
+## without a new reader. The picker still prefers the rename sidecar for the
+## displayed name.
 static func read_info(root: String, slot: int) -> Dictionary:
 	var path := info_path(root, slot)
 	if not FileAccess.file_exists(path):
@@ -143,14 +147,22 @@ static func read_info(root: String, slot: int) -> Dictionary:
 		return {}
 	var data: Dictionary = parsed
 	var result := {}
-	if data.has("population"):
-		var population := int(data.get("population", -1))
+	var population_value = data.get("population")
+	if typeof(population_value) == TYPE_INT or typeof(population_value) == TYPE_FLOAT:
+		var population := int(population_value)
 		if population >= 0 and population <= POPULATION_MAX:
 			result["population"] = population
-	if data.has("age_days"):
-		var age_days := int(data.get("age_days", -1))
+	var day_key := "age_days" if data.has("age_days") else "day"
+	var day_value = data.get(day_key)
+	if typeof(day_value) == TYPE_INT or typeof(day_value) == TYPE_FLOAT:
+		var age_days := int(day_value)
 		if age_days >= 0 and age_days <= AGE_DAYS_MAX:
 			result["age_days"] = age_days
+	var city_key := "city_name" if data.has("city_name") else "name"
+	if data.has(city_key):
+		var city_name := normalize_name(str(data.get(city_key, "")))
+		if not city_name.is_empty():
+			result["city_name"] = city_name
 	if data.has("thumbnail_pose") and typeof(data.get("thumbnail_pose")) == TYPE_DICTIONARY:
 		result[THUMB_POSE_KEY] = data.get(THUMB_POSE_KEY)
 	return result
