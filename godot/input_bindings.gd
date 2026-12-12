@@ -26,6 +26,17 @@ const ACTIONS := ["forward", "back", "left", "right"]
 ## non-movement set added by the action rebind row. Keeping them apart means a
 ## movement scheme change never resets `[actions]` and vice versa.
 const ACTION_SET := ["build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2"]
+## Fixed D-021 time controls. The world handles these directly (Space/1/2/4),
+## but the pause controls reference resolves them here so it never carries a
+## second key table of its own. They are intentionally absent from
+## `REBIND_ACTIONS`: time control is not rebindable yet.
+const TIME_ACTIONS := ["time_pause", "time_1x", "time_2x", "time_4x"]
+const TIME_KEYS := {
+	"time_pause": KEY_SPACE,
+	"time_1x": KEY_1,
+	"time_2x": KEY_2,
+	"time_4x": KEY_4,
+}
 const REBIND_ACTIONS := [
 	"forward", "back", "left", "right",
 	"build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2",
@@ -188,6 +199,20 @@ static func action_keys() -> Dictionary:
 
 static func default_action_key(action: String) -> int:
 	return int(DEFAULT_ACTION_KEYS.get(action, 0))
+
+
+## Fixed key for a time control, or `0` for an unknown id. See `TIME_ACTIONS`.
+static func time_key(action: String) -> int:
+	return int(TIME_KEYS.get(action, 0))
+
+
+## Reverse lookup used by the world's key handler, so the fixed time hotkeys
+## and the pause reference resolve from the same table.
+static func time_action_for(keycode: int) -> String:
+	for action in TIME_ACTIONS:
+		if int(TIME_KEYS[action]) == keycode:
+			return str(action)
+	return ""
 
 
 static func set_scheme(raw) -> String:
