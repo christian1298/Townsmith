@@ -21,6 +21,13 @@ extends RefCounted
 ## ones fall back to the recorded stamp `day 4 · 09:12`. Severity, message,
 ## and age are all localized; the screen-reader name uses comma separators
 ## (`Severity, message, time`) while the visible row uses `·`.
+##
+## A toast may also carry an optional world anchor: a position (or a cell) and
+## an optional radius. That anchor is the only thing that makes a row
+## actionable: the panel can close, resume the game, and ease the camera to the
+## recorded point. The payload is normalized to six finite numeric fields, so a
+## restored history focuses the same cell and its size cannot grow without
+## bound. Entries without an anchor stay read-only.
 
 const MAX_ENTRIES := 50
 const SIM_SECONDS_PER_DAY := 60.0
@@ -28,6 +35,14 @@ const MINUTES_PER_DAY := 1440
 const AGE_NOW_SECONDS := 60.0
 const AGE_STAMP_SECONDS := 3600.0
 const SEVERITIES := ["info", "warning", "error"]
+## A row's message is capped so the bounded history also has a bounded size.
+const MAX_TEXT_LENGTH := 240
+## Fixed world-anchor schema. Every stored focus has exactly these keys, so a
+## JSON round-trip is exact and one entry can never carry an arbitrary payload.
+const FOCUS_KEYS := ["x", "y", "z", "radius", "cell_x", "cell_z"]
+const MAX_ABS_COORD := 10000000.0
+const MAX_RADIUS_M := 5000.0
+const FOCUS_SNAP := 0.001
 
 var _entries: Array[Dictionary] = []
 var _i18n = null
@@ -41,17 +56,27 @@ func configure(p_i18n) -> void:
 
 ## Record one toast. Returns the stored entry (the existing one when the push
 ## collapsed into a duplicate; an empty dictionary when the text is blank).
-func record(text: String, severity: String = "info", now_seconds: float = 0.0) -> Dictionary:
-	var message := text.strip_edges()
+## `focus` is optional: a position dictionary, a cell, or a `Vector3` under
+## `position`, plus an optional `radius`. A malformed anchor is dropped instead
+## of guessed, and the row stays non-actionable.
+func record(
+	text: String,
+	severity: String = "info",
+	now_seconds: float = 0.0,
+	focus = {}
+) -> Dictionary:
+	var message := _bounded_text(text)
 	if message.is_empty():
 		return {}
 	var safe_severity := severity if SEVERITIES.has(severity) else "info"
 	var at := maxf(0.0, now_seconds) if is_finite(now_seconds) else 0.0
+	var safe_focus := sanitize_focus(focus)
 	if not _entries.is_empty():
 		var newest: Dictionary = _entries[0]
 		if str(newest.get("text", "")) == message \
 				and str(newest.get("severity", "")) == safe_severity \
-				and floori(float(newest.get("at_seconds", 0.0))) == floori(at):
+				and floori(float(newest.get("at_seconds", 0.0))) == floori(at) \
+				and same_focus(newest.get("focus", {}), safe_focus):
 			newest["count"] = int(newest.get("count", 1)) + 1
 			return newest
 	var clock := clock_at(at)
@@ -63,10 +88,166 @@ func record(text: String, severity: String = "info", now_seconds: float = 0.0) -
 		"time": str(clock.get("time", "00:00")),
 		"count": 1,
 	}
+	if not safe_focus.is_empty():
+		entry["focus"] = safe_focus
 	_entries.push_front(entry)
 	if _entries.size() > MAX_ENTRIES:
 		_entries.resize(MAX_ENTRIES)
 	return entry
+
+
+## Stable serialized form. The history stays presentation-only in the world
+## save, but this payload is the one documented shape a restore or a diagnostic
+## capture may round-trip. `restore()` is the matching reader.
+func to_payload() -> Dictionary:
+	return {
+		"version": 1,
+		"capacity": MAX_ENTRIES,
+		"entries": _entries.duplicate(true),
+	}
+
+
+## Replace the history from `to_payload()` output (or a bare entry array).
+## Malformed rows are skipped, the count is capped, and every stamp is derived
+## from `at_seconds` so a hand-edited day/time can never disagree. Returns
+## false only when the top-level payload has the wrong type.
+func restore(payload) -> bool:
+	var rows: Array = []
+	if payload is Dictionary:
+		var value = (payload as Dictionary).get("entries", [])
+		if value is Array:
+			rows = value
+	elif payload is Array:
+		rows = payload
+	else:
+		return false
+	_entries.clear()
+	for row in rows:
+		if _entries.size() >= MAX_ENTRIES:
+			break
+		if row is Dictionary:
+			var entry := _sanitize_entry(row)
+			if not entry.is_empty():
+				_entries.append(entry)
+	return true
+
+
+## Normalized anchor for one entry, or `{}` when it has none.
+func focus_target(entry: Dictionary) -> Dictionary:
+	return sanitize_focus(entry.get("focus", {}))
+
+
+## Whether activating this row can do anything. Only a valid anchor qualifies;
+## a row without one is read-only by construction.
+func has_focus(entry: Dictionary) -> bool:
+	return not sanitize_focus(entry.get("focus", {})).is_empty()
+
+
+static func focus_position(entry: Dictionary) -> Vector3:
+	var focus := sanitize_focus(entry.get("focus", {}))
+	if focus.is_empty():
+		return Vector3.ZERO
+	return Vector3(float(focus["x"]), float(focus["y"]), float(focus["z"]))
+
+
+## 1 m terrain cell the anchor sits in, or `(-1, -1)` for no anchor.
+static func focus_cell(entry: Dictionary) -> Vector2i:
+	var focus := sanitize_focus(entry.get("focus", {}))
+	if focus.is_empty():
+		return Vector2i(-1, -1)
+	return Vector2i(int(focus["cell_x"]), int(focus["cell_z"]))
+
+
+## Accept a position dictionary (`x`/`y`/`z` or `position` as Vector3/array), a
+## cell (`cell_x`/`cell_z`), plus an optional `radius`. Returns exactly
+## `FOCUS_KEYS`, or `{}` when the input is missing, non-finite, or out of
+## bounds. No coordinate is ever invented.
+static func sanitize_focus(value) -> Dictionary:
+	if not (value is Dictionary):
+		return {}
+	var source: Dictionary = value
+	var x := 0.0
+	var y := 0.0
+	var z := 0.0
+	var has_position := false
+	var position = source.get("position")
+	if position is Vector3:
+		var point := position as Vector3
+		x = point.x
+		y = point.y
+		z = point.z
+		has_position = true
+	elif position is Array and (position as Array).size() == 3:
+		var parts: Array = position
+		for part in parts:
+			if not (part is int or part is float):
+				return {}
+		x = float(parts[0])
+		y = float(parts[1])
+		z = float(parts[2])
+		has_position = true
+	elif position is PackedFloat32Array and (position as PackedFloat32Array).size() == 3:
+		var packed: PackedFloat32Array = position
+		x = packed[0]
+		y = packed[1]
+		z = packed[2]
+		has_position = true
+	elif source.has("x") and source.has("z"):
+		for key in ["x", "y", "z"]:
+			if source.has(key) and not (source[key] is int or source[key] is float):
+				return {}
+		x = float(source.get("x", 0.0))
+		y = float(source.get("y", 0.0))
+		z = float(source.get("z", 0.0))
+		has_position = true
+	elif source.has("cell_x") and source.has("cell_z"):
+		var cell_x = source.get("cell_x", -1)
+		var cell_z = source.get("cell_z", -1)
+		if not (cell_x is int or cell_x is float) or not (cell_z is int or cell_z is float):
+			return {}
+		x = float(int(cell_x)) + 0.5
+		z = float(int(cell_z)) + 0.5
+		y = float(source.get("y", 0.0))
+		has_position = true
+	if not has_position:
+		return {}
+	for number in [x, y, z]:
+		if not is_finite(float(number)) or absf(float(number)) > MAX_ABS_COORD:
+			return {}
+	if not (source.get("radius", 0.0) is int or source.get("radius", 0.0) is float):
+		return {}
+	var radius := float(source.get("radius", 0.0))
+	if not is_finite(radius):
+		return {}
+	radius = clampf(radius, 0.0, MAX_RADIUS_M)
+	# Millimetre snap keeps a JSON round-trip stable without inventing a cell.
+	x = snappedf(x, FOCUS_SNAP)
+	y = snappedf(y, FOCUS_SNAP)
+	z = snappedf(z, FOCUS_SNAP)
+	return {
+		"x": x,
+		"y": y,
+		"z": z,
+		"radius": radius,
+		"cell_x": floori(x),
+		"cell_z": floori(z),
+	}
+
+
+## True when two anchors describe the same normalized target, including "both
+## empty". Godot's Dictionary `==` is identity, so fields are compared here.
+static func same_focus(first, second) -> bool:
+	var a := sanitize_focus(first)
+	var b := sanitize_focus(second)
+	if a.is_empty() or b.is_empty():
+		return a.is_empty() and b.is_empty()
+	for key in FOCUS_KEYS:
+		if key == "cell_x" or key == "cell_z":
+			if int(a[key]) != int(b[key]):
+				return false
+		elif not is_equal_approx(float(a[key]), float(b[key])):
+			return false
+	return true
 
 
 ## Newest first. A deep copy keeps the panel from mutating the model (the
@@ -129,6 +310,7 @@ func format_entry(entry: Dictionary, now_seconds: float) -> Dictionary:
 		"severity": severity,
 		"age": age,
 		"count": count,
+		"actionable": has_focus(entry),
 	}
 
 
@@ -157,6 +339,42 @@ func severity_text(severity: String) -> String:
 	var key := "base.ui.notifications.severity." + severity
 	var fallback := severity.capitalize() if SEVERITIES.has(severity) else "Info"
 	return _t(key, fallback)
+
+
+## Trimmed, length-capped message. A very long line is truncated rather than
+## rejected, so a restored history stays bounded.
+static func _bounded_text(text: String) -> String:
+	var message := text.strip_edges()
+	if message.length() > MAX_TEXT_LENGTH:
+		message = message.substr(0, MAX_TEXT_LENGTH).strip_edges()
+	return message
+
+
+## One restored row: only known fields survive and the stamp is re-derived.
+static func _sanitize_entry(row: Dictionary) -> Dictionary:
+	var message := _bounded_text(str(row.get("text", "")))
+	if message.is_empty():
+		return {}
+	var severity := str(row.get("severity", "info"))
+	if not SEVERITIES.has(severity):
+		severity = "info"
+	var at := float(row.get("at_seconds", 0.0))
+	if not is_finite(at) or at < 0.0:
+		at = 0.0
+	var clock := clock_at(at)
+	var count := int(row.get("count", 1))
+	var entry := {
+		"text": message,
+		"severity": severity,
+		"at_seconds": at,
+		"day": int(clock.get("day", 1)),
+		"time": str(clock.get("time", "00:00")),
+		"count": maxi(1, count),
+	}
+	var focus := sanitize_focus(row.get("focus", {}))
+	if not focus.is_empty():
+		entry["focus"] = focus
+	return entry
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

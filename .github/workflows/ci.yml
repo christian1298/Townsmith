@@ -320,6 +320,7 @@ jobs:
             smoke_toast_a11y \
             smoke_bulldoze \
             smoke_toast_prefs \
+            smoke_toast_focus \
             smoke_save_thumb \
             smoke_photo_mode; do
             echo "== $smoke =="
