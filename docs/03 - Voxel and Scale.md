@@ -249,7 +249,7 @@ The editor already renders the accepted array path (`VOXEL_TEXTURE_ARRAY status=
 
 - `godot/voxel_materials.gd` builds five deterministic 16×16 RGBA8 tiles in code from the `ColorMode` palette, so no binary art asset is committed. Each tile is the flat palette colour plus a fixed-seed, zero-sum grain; the tile mean stays within 0.02 of the old flat colour.
 - The mesh path writes the material layer into `UV2.x` in `godot/editor.gd`; `godot/voxel_surface.gdshader` samples `sampler2DArray atlas` with a `filter_nearest` sampler and adds the existing world-space grain/mortar.
-- Switching the accessibility colour mode changes the array colours (`off` reproduces the shipped look). Authored tiles, per-material roughness/emissive, and resource-pack replacement remain follow-ups.
+- Switching the accessibility colour mode changes the array colours (`off` reproduces the shipped look). A resource pack can replace a palette tile with a data-only `voxel/tiles` document (`RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1`, [[17 - Materials and Structure]] §10.1). Authored (painted) tiles and per-material roughness/emissive remain follow-ups.
 - `godot/editor_grid.gd` is untouched: the build grid never samples the voxel material array.
 
 
