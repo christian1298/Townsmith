@@ -1,0 +1,8 @@
+{
+  "code": "fr",
+  "name": "Français",
+  "version": 1,
+  "keys": {
+    "base.ui.menu.title": "Villeforge de base"
+  }
+}

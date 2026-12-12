@@ -1,0 +1,8 @@
+{
+  "code": "fr",
+  "name": "Français",
+  "version": 2,
+  "keys": {
+    "base.ui.menu.title": "Villeforge rechargée"
+  }
+}

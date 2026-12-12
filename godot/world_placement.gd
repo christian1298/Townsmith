@@ -29,13 +29,15 @@ const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
+const ContentHotReload = preload("res://content_hot_reload.gd")
+const VoxelMaterials = preload("res://voxel_materials.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
-const BUTTON_COUNT_GUARD := 10
+const BUTTON_COUNT_GUARD := 11
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -532,6 +534,15 @@ var ui_layer: CanvasLayer
 ## In-game Esc overlay (docs/94). It owns the paused state and the four
 ## actions; the world supplies the save hook and remains the persistence owner.
 var pause_menu
+## In-game content-pack hot reload (docs/06 §6.4). `--resource-packs <dir>`
+## configures the stack; `--hot-reload` polls file changes once a second.
+var _content_reload = null
+var _content_watch := false
+var _content_watch_accum := 0.0
+var _content_pack_roots: Array = []
+## Monotonic world-loop counter sampled by the reload clock hook. A reload must
+## never change it (no simulated tick, no save).
+var _sim_ticks := 0
 ## Read-only `?` / F12 controls reference (docs/94 §23). It never pauses the
 ## tree; while open, this scene ignores world input and freezes the cameras.
 var controls_help
@@ -783,6 +794,7 @@ func _ready() -> void:
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
+	_setup_content_hot_reload(user_args)
 	# A New City hand-off is a fresh history, even if the hand-off reuses an
 	# instance; a loaded city clears it in `_load_world`.
 	if new_city:
@@ -921,6 +933,8 @@ func _process(delta: float) -> void:
 		_tick_async_save()
 		_tick_save_indicator(delta)
 		return
+	_sim_ticks += 1
+	_tick_content_watch(delta)
 	# The 3D world has no implicit focus owner. If a modal closed or a pointer
 	# click released focus, reclaim it for pad users without touching any other
 	# keyboard/mouse path (a rename field and the pause overlay are skipped).
@@ -1981,7 +1995,8 @@ func _setup_ui() -> void:
 		toast_center,
 		Callable(self, "_simulated_now"),
 		Callable(self, "_pause_report_context"),
-		Callable(self, "focus_notification")
+		Callable(self, "focus_notification"),
+		Callable(self, "_pause_reload_content")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -9435,6 +9450,146 @@ func _pause_report_context() -> Dictionary:
 	}
 
 
+## Configure in-game content hot reload (docs/06 §6.4).
+##
+## The pack root comes from `--resource-packs <dir>` or `user://packs.cfg`
+## `[packs] dir=...`. With no root the action still reloads language packs.
+## `--hot-reload` polls the configured files once a second and applies a
+## change with the same validation and identity rules as the pause action.
+func _setup_content_hot_reload(user_args: Array) -> void:
+	_content_watch = user_args.has("--hot-reload")
+	var raw := _content_arg_value(user_args, "--resource-packs")
+	if raw.is_empty():
+		raw = _content_pack_dir_setting()
+	var resolution := ContentHotReload.resolve_roots(raw)
+	if not bool(resolution.get("ok", false)):
+		if not raw.strip_edges().is_empty():
+			push_warning("world: %s" % str(resolution.get("error", "content pack setup failed")))
+		_content_pack_roots = []
+	else:
+		_content_pack_roots = resolution.get("roots", [])
+	_content_reload = ContentHotReload.new()
+	_content_reload.configure({
+		"roots": _content_pack_roots,
+		"language_dir": "",
+		"hooks": {
+			"apply_tiles": Callable(self, "_apply_content_tiles"),
+			"reload_strings": Callable(self, "_reload_content_strings"),
+			"refresh_hud": Callable(self, "_update_hud"),
+			"clock": Callable(self, "_content_clock"),
+		},
+	})
+	var primed: Dictionary = _content_reload.prime()
+	if not bool(primed.get("ok", false)):
+		push_warning(
+			"world: content pack stack failed to load: %s %s"
+			% [str(primed.get("code", "")), str(primed.get("reasons", []))]
+		)
+
+
+## Reload controller status for a smoke or diagnostic.
+func content_reload_status() -> Dictionary:
+	if _content_reload == null:
+		return {"ok": false, "code": "content.no_packs", "reasons": ["no reload controller"]}
+	return _content_reload.status()
+
+
+## Pause-menu action. One toast, one HUD refresh, no save, no clock step.
+func _pause_reload_content() -> Dictionary:
+	if _content_reload == null:
+		return {
+			"ok": false,
+			"code": "content.no_packs",
+			"reasons": ["content reload is not configured"],
+		}
+	var result: Dictionary = _content_reload.reload()
+	var ok := bool(result.get("ok", false))
+	if ok:
+		_show_campaign_toast(i18n.t("base.ui.pause.reload.toast_ok"), CAMPAIGN_TOAST_SECONDS, "info")
+	else:
+		_show_campaign_toast(
+			i18n.t("base.ui.pause.reload.toast_failed", {
+				"code": str(result.get("code", "content.reload_failed")),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"error"
+		)
+	return result
+
+
+## Tile side of a hot reload. The world has no voxel chunk meshes today, so a
+## node opts in by joining the `voxel_chunk` group with a `ShaderMaterial`
+## whose `atlas` parameter is the shared `Texture2DArray`; one pass updates
+## every visible chunk material without rebuilding geometry. Returns the number
+## of apply passes (0 when there is no chunk to update).
+func _apply_content_tiles(overrides: Dictionary) -> int:
+	var chunks := get_tree().get_nodes_in_group("voxel_chunk")
+	if chunks.is_empty():
+		return 0
+	var atlas := VoxelMaterials.build_texture_array("off", overrides)
+	var applied := 0
+	for node in chunks:
+		if not (node is MeshInstance3D):
+			continue
+		var material := (node as MeshInstance3D).material_override
+		if material is ShaderMaterial:
+			(material as ShaderMaterial).set_shader_parameter("atlas", atlas)
+			applied += 1
+	return 1 if applied > 0 else 0
+
+
+func _content_clock() -> int:
+	return _sim_ticks
+
+
+## A language reload resets the pack font to the captured default. Re-apply the
+## player's current locale so a pack font survives a string-only reload.
+func _reload_content_strings(_language_dir: String, _packs: Array) -> void:
+	if i18n != null:
+		i18n.set_locale(i18n.locale())
+
+
+func _tick_content_watch(delta: float) -> void:
+	if not _content_watch or _content_reload == null:
+		return
+	_content_watch_accum += delta
+	if _content_watch_accum < 1.0:
+		return
+	_content_watch_accum = 0.0
+	var result: Dictionary = _content_reload.poll()
+	if result.is_empty():
+		return
+	if bool(result.get("ok", false)):
+		_show_campaign_toast(i18n.t("base.ui.pause.reload.toast_ok"), CAMPAIGN_TOAST_SECONDS, "info")
+	else:
+		_show_campaign_toast(
+			i18n.t("base.ui.pause.reload.toast_failed", {
+				"code": str(result.get("code", "content.reload_failed")),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"error"
+		)
+
+
+func _content_arg_value(args: Array, name: String) -> String:
+	for index in args.size():
+		var value := str(args[index])
+		if value == name and index + 1 < args.size():
+			return str(args[index + 1])
+		if value.begins_with(name + "="):
+			return value.substr(name.length() + 1)
+	return ""
+
+
+## `user://packs.cfg` `[packs] dir=res://packs` opt-in for players/developers.
+## The value goes through the same safe `res://` translation as the CLI.
+func _content_pack_dir_setting() -> String:
+	var config := ConfigFile.new()
+	if config.load("user://packs.cfg") != OK:
+		return ""
+	return str(config.get_value("packs", "dir", ""))
+
+
 ## Pause-menu Restart City. The pause overlay has already dismissed itself and
 ## unpaused the tree; this marks a fresh campaign and reloads the world scene.
 ## Saved slots stay untouched until the next save, so a restart is recoverable.
@@ -11292,7 +11447,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "hot:ui",
+  "version": "1.0.2",
+  "namespace": "hot",
+  "name": "Hot Reload Missing Tile",
+  "overrides": {
+    "voxel/tiles": "missing.json"
+  }
+}

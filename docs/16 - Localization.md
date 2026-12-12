@@ -377,6 +377,17 @@ application, the display role, missing-glyph fallback, RTL mirroring plus LTR
 numeric runs and Latin fallback, default restoration, and an invalid path that
 warns, reports the flag, and keeps the default.
 
+## 11e. In-game hot reload (2026-12-12)
+
+The pause menu's **Reload content packs** action (and `--hot-reload` for
+developers) re-reads `user://languages` and the configured resource-pack stack
+without a restart. String edits apply to the live HUD; a malformed pack, a bad
+font, or an identity change refuses the whole reload and keeps the previous
+table. The full contract lives in [[06 - Modding and Resource Packs]] §6.4;
+`PACK_HOT_RELOAD status=ok checks=<n> tiles=1 strings=1 atomic=1 identity=1
+remesh=1 noclockskip=1` (`scripts/smoke_pack_hot_reload.sh`) is the headless
+gate.
+
 ## 12. Testing and CI
 
 - **Missing-key lint:** every `*_key` reference exists in English.

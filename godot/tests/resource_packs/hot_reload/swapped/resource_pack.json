@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "hot:other",
+  "version": "1.0.0",
+  "namespace": "hot",
+  "name": "Hot Reload Swapped",
+  "overrides": {
+    "voxel/tiles": "tiles.json"
+  }
+}

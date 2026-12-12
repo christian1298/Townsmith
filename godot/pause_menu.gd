@@ -80,9 +80,9 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "restart", "save_slot", "main_menu", "quit"]
+const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "main_menu", "quit"]
 ## Focus ring order: the action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -109,6 +109,10 @@ var _restart_callback := Callable()
 var _quit_callback := Callable()
 var _main_menu_callback := Callable()
 var _dirty_callback := Callable()
+var _reload_callback := Callable()
+var _reload_calls := 0
+var _reload_pending := false
+var _reload_reasons_value: Array = []
 var _main_menu_scene := MAIN_MENU_SCENE
 var _save_calls := 0
 var _save_slot_calls := 0
@@ -249,6 +253,8 @@ var _volume_slider: HSlider
 var _autosave_label: Label
 var _autosave_option: OptionButton
 var _mute_toggle: CheckButton
+var _reload_panel: VBoxContainer
+var _reload_reason_labels: Array[Label] = []
 
 ## Absolute persistence target; the smoke points this at an isolated file so it
 ## never touches the real `user://settings.cfg`.
@@ -305,7 +311,8 @@ func configure(
 	p_toast_center = null,
 	p_notification_clock := Callable(),
 	p_report_callback := Callable(),
-	p_notification_focus := Callable()
+	p_notification_focus := Callable(),
+	p_reload_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -318,6 +325,8 @@ func configure(
 	_main_menu_callback = p_main_menu_callback
 	_dirty_callback = p_dirty_callback
 	_report_callback = p_report_callback
+	_reload_callback = p_reload_callback
+	_reload_pending = false
 	# Keep the injected model on a later configure() that omits it (the
 	# pause-menu smoke reconfigures stubs without the notifications panel).
 	if p_toast_center != null:
@@ -428,6 +437,7 @@ func _build_ui() -> void:
 	settings_row.add_child(_settings_note)
 
 	_build_settings_row(column)
+	_build_reload_panel(column)
 
 	_status = Label.new()
 	_status.name = "Status"
@@ -470,6 +480,26 @@ func _build_ui() -> void:
 	_build_controls_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
+
+
+## Bounded reasons list for a refused content reload. Hidden until a failure
+## or the dirty-world confirmation needs a line. The status line carries the
+## one-sentence summary; this list carries the stable codes/reasons.
+func _build_reload_panel(column: VBoxContainer) -> void:
+	_reload_panel = VBoxContainer.new()
+	_reload_panel.name = "ReloadReasons"
+	_reload_panel.add_theme_constant_override("separation", 2)
+	_reload_panel.visible = false
+	column.add_child(_reload_panel)
+	for index in 8:
+		var label := Label.new()
+		label.name = "ReloadReason%d" % index
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.add_theme_font_size_override("font_size", 13)
+		label.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+		label.visible = false
+		_reload_panel.add_child(label)
+		_reload_reason_labels.append(label)
 
 
 func _build_settings_row(column: VBoxContainer) -> void:
@@ -1243,6 +1273,7 @@ func _apply_labels() -> void:
 		"notifications": _t("base.ui.notifications.button", "Notifications"),
 		"report": _t("base.ui.pause.report", "Report a problem"),
 		"controls": _t("base.ui.pause.controls", "Controls"),
+		"reload_packs": _t("base.ui.pause.reload", "Reload content packs"),
 		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
@@ -1255,6 +1286,7 @@ func _apply_labels() -> void:
 		"notifications": _t("base.ui.notifications.a11y.button", "Opens the notification history"),
 		"report": _t("base.ui.pause.a11y.report", "Collects a local bug report folder; nothing is uploaded"),
 		"controls": _t("base.ui.pause.a11y.controls", "Opens the read-only controls reference"),
+		"reload_packs": _t("base.ui.pause.a11y.reload", "Reloads resource and language packs without restarting the game or saving the settlement"),
 		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
@@ -2221,6 +2253,10 @@ func open() -> bool:
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
 	_status.accessibility_description = _bounded(_status.text)
+	_reload_pending = false
+	if _reload_panel != null:
+		_reload_panel.visible = false
+	_reload_reasons_value = []
 	_update_save_slot_label()
 	_load_settings()
 	get_tree().paused = true
@@ -2238,6 +2274,7 @@ func resume() -> bool:
 		return false
 	_persist_settings()
 	_open = false
+	_reload_pending = false
 	_confirm_open = false
 	_cancel_dialog_motion()
 	_confirm_root.visible = false
@@ -2345,6 +2382,8 @@ func _on_button_pressed(id: String) -> void:
 			open_report()
 		"controls":
 			open_controls()
+		"reload_packs":
+			_request_reload()
 		"restart":
 			open_restart_confirm()
 		"save_slot":
@@ -2353,6 +2392,88 @@ func _on_button_pressed(id: String) -> void:
 			open_quit_confirm()
 		"quit":
 			_quit()
+
+
+## One press with a dirty world arms the action and states that the reload
+## never saves; a second press performs it. A clean world reloads immediately.
+## The reload callback owns the pack stack; the menu only reports the result
+## and the reasons list.
+func _request_reload() -> void:
+	if not _reload_callback.is_valid():
+		_reload_pending = false
+		_show_reload_reasons([], _t(
+			"base.ui.pause.reload.unavailable",
+			"Content reload is not available in this session."
+		))
+		return
+	if not _reload_pending and _dirty_callback.is_valid() and bool(_dirty_callback.call()):
+		_reload_pending = true
+		_show_reload_reasons([], _t(
+			"base.ui.pause.reload.dirty",
+			"Unsaved changes are not saved by this action. Press again to reload content packs."
+		))
+		return
+	_reload_pending = false
+	_reload_calls += 1
+	var result = _reload_callback.call()
+	var status: Dictionary = result if typeof(result) == TYPE_DICTIONARY else {}
+	var ok := false
+	if typeof(result) == TYPE_DICTIONARY:
+		ok = bool(status.get("ok", false))
+	elif result != null:
+		ok = bool(result)
+	else:
+		ok = true
+	if ok:
+		_show_reload_reasons([], _t(
+			"base.ui.pause.reload.ok",
+			"Content packs reloaded: {packs} packs, {tiles} tiles, {strings} strings.",
+			{
+				"packs": str(int(status.get("packs", 0))),
+				"tiles": str(int(status.get("tiles", 0))),
+				"strings": str(int(status.get("strings", 0))),
+			}
+		))
+		return
+	var reasons: Array = []
+	for reason in status.get("reasons", []):
+		reasons.append(str(reason))
+	_show_reload_reasons(reasons, _t(
+		"base.ui.pause.reload.failed",
+		"Content reload refused: {code}",
+		{"code": str(status.get("code", "content.reload_failed"))}
+	))
+
+
+func _show_reload_reasons(reasons: Array, summary: String) -> void:
+	_status.text = summary
+	_status.accessibility_description = _bounded(summary)
+	_reload_reasons_value = reasons.duplicate()
+	for index in _reload_reason_labels.size():
+		var label := _reload_reason_labels[index]
+		label.visible = index < reasons.size()
+		label.text = str(reasons[index]) if index < reasons.size() else ""
+		label.accessibility_name = label.text
+	_reload_panel.visible = not reasons.is_empty()
+	_reload_panel.accessibility_name = _t("base.ui.pause.reload.reasons", "Reasons")
+	_reload_panel.accessibility_description = _bounded(summary)
+
+
+## Smokes: whether a dirty confirmation is armed and the last reasons list.
+func reload_pending() -> bool:
+	return _reload_pending
+
+
+func reload_reasons() -> Array:
+	return _reload_reasons_value.duplicate()
+
+
+func reload_call_count() -> int:
+	return _reload_calls
+
+
+func reload_status_text() -> String:
+	return _status.text
 
 
 func _save_now() -> void:
