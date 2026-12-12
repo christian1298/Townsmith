@@ -64,6 +64,7 @@ tags: [editor, roadmap, phase-7]
 | `EDITOR_THUMBNAIL status=ok checks=13 bytes=425 overwrite=1 fallback=1 crop=1` | HUD-free thumbnail capture |
 | `EDITOR_THUMBNAIL_REPAIR status=ok checks=14 repaired=2 skipped=0` | Regenerate missing previews from packages |
 | `EDITOR_LIBRARY_DELETE status=ok checks=17 deleted=1 cancel=1` | Delete a library package with confirmation |
+| `EDITOR_LIBRARY_EXPORT status=ok checks=16 exported=1 replace=1 cancel=1` | Export a library package with replace confirmation |
 | `EDITOR_BACK status=ok checks=9 menu=1 requests=1` | Confirmed return to the main menu |
 | `MAIN_MENU_SLOTS_COPY status=ok checks=18 copied=1 full=1` | Duplicate save slot from the picker |
 | `EDITOR_STATS status=ok checks=27 solids=1 quads=6 cost=0.4` | Live solids/quads/rooms/footprint/cost readout |
