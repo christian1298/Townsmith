@@ -13,7 +13,7 @@ tags:
 # 107 — Privacy and Crash Consent
 
 > [!summary]
-> Townsmith captures crash and support evidence **locally only**. There is no telemetry, no analytics, and no crash upload in this build. The player chooses `off`, `ask` (default), or `always`; `off` makes the crash wrapper write nothing. This note records what is collected, where it lives, what is never collected, how to delete it, and the store-submission checklist.
+> Townsmith captures crash and support evidence **locally only**. There is no telemetry, no analytics, and no crash upload in this build. The player chooses `off`, `ask` (default), or `always`; `off` makes the crash wrapper write nothing. A player-initiated **Report a problem** bundle is separate: Off still allows it, but excludes the save and logs (§8). This note records what is collected, where it lives, what is never collected, how to delete it, and the store-submission checklist.
 
 ## 1. Consent model
 
@@ -69,12 +69,21 @@ log_bundles/<UTC>.tar.gz
 
 `TOWNSMITH_USER_DIR` overrides that path for portable installs and tests.
 
+The manual pause-menu bundle is stored under the user data directory, not the
+checkout:
+
+```text
+~/.local/share/godot/app_userdata/Townsmith Phase 0/reports/<UTC>/
+```
+
+`TOWNSMITH_REPORT_DIR` overrides that root (§8).
+
 ## 4. What is never collected
 
 - No automatic network request, telemetry, analytics, advertising ID, or crash upload.
-- No save JSON, settlement names, blueprint contents, chat text, or player names.
+- No save JSON, settlement names, blueprint contents, chat text, or player names **in the automatic crash report**.
 - No account credentials or session tokens.
-- No screenshots, voxel data, or world checksums in the crash report.
+- No screenshots, voxel data, or world checksums in the crash report. The manual pause-menu bundle may include one optional screenshot and, with consent, the save/logs (§8).
 - No IP address, geolocation, or hardware serial.
 
 Logs can still contain paths, window titles, and error text produced by the game or driver. That is why the wrapper repeats the local-only warning and asks the player to review a report before attaching it to a bug report. Platform crash reporters and store SDKs are a separate decision; none ship in this slice.
@@ -127,10 +136,109 @@ PRIVACY_CONSENT status=ok default=ask off=1 ask=1 always=1 persist=1 capture=1
 
 It asserts the missing key defaults to `ask`, each value round-trips through `settings.cfg`, an invalid value falls back to `ask`, and `off` suppresses capture through the same shell predicate `crash_report.sh` sources. The wrapper smoke also covers the `off` marker and the `ask` capture path. CI runs the privacy smoke with the other settings contracts.
 
-## 8. Related
+## 8. Manual bug-report bundle (player-initiated)
+
+The pause menu's **Report a problem** action is a *manual* bundle. It is not a
+crash capture: the player starts it, reviews what will be included, and chooses
+**Write bundle**. It writes one local folder and reveals the absolute path in
+the pause status line. It never uploads, and it does not change the crash
+wrapper's behaviour.
+
+### 8.1 Contents
+
+```text
+user://reports/<YYYYMMDDTHHMMSSZ>/
+  manifest.json      version/commit, platform, locale, profile, tick/day,
+                     the consent mode, a redacted settings snapshot, and a
+                     per-file contents decision
+  log.txt            redacted tail of the most recent log (consent-gated)
+  save.json          read-only copy of the current save (consent-gated)
+  save-note.txt      "the city was not saved" note (consent-gated, unsaved)
+  screenshot.png     the current frame (optional, never consent-gated)
+```
+
+The manifest records decisions, not magic: `contents.save.reason` is
+`consent_off`, `consent_declined`, `unsaved`, or `too_large`; `contents.log`
+reports `included` or a reason. The settings snapshot drops whole
+`server`/`auth`/`account`/`network`/`credentials` sections, skips keys that look
+like tokens or passwords, and redacts every remaining string.
+
+### 8.2 Consent matrix
+
+| `[privacy] crash_reports` | Manual bundle | Save | Logs | Prompt |
+|---|---|---|---|---|
+| `off` | **Allowed** | Excluded | Excluded | None; the dialog says so. |
+| `ask` | Allowed | Only if the per-bundle checkbox is on (default off) | Same | One checkbox in the confirmation dialog. |
+| `always` | Allowed | Included | Included | None; the dialog says so. |
+
+The **Ask** checkbox is the single prompt for that bundle. It is not persisted
+and does not change the crash-wrapper setting. The **Off** case deliberately
+still produces a bundle: the player asked for it, and the manifest alone is
+useful without leaking the city or logs.
+
+### 8.3 Bounds, atomicity, reproducibility
+
+- **Save bound:** a save larger than 64 MiB is never copied. The manifest
+  records `reason: too_large`, the byte count, and the limit; the confirmation
+  preview says `save (too large; noted instead)`.
+- **Log bound:** at most the last 200 lines and 64 KiB.
+- **Atomic:** files are written into a sibling `<name>.partial` directory and
+  renamed into place only after `manifest.json` is flushed. Any failure removes
+  the partial tree, so a failed report never leaves a half-bundle.
+- **Reproducible:** for an unchanged world, two bundles have byte-identical
+  `manifest.json` apart from `timestamp` (and therefore the folder name). Key
+  order is sorted; paths, PNG byte sizes, and upload state are not recorded.
+- **Read-only save copy:** on POSIX the copied `save.json` is `0444`; Windows
+  uses the platform's copy permissions.
+
+### 8.4 Redaction rules
+
+- The home directory, the checkout root, and the Godot user-data directory are
+  replaced with `<home>` (longest prefix first).
+- `/home/<user>`, `/Users/<user>`, and `C:\Users\<user>` fragments are replaced
+  even when they do not match this machine's home.
+- `password`, `passwd`, `secret`, `token`, `api_key`, `access_key`,
+  `private_key`, `authorization`, `credential`, `session_id`, and `cookie`
+  values become `<redacted>`; `Bearer` tokens and URL userinfo are redacted too.
+- The manifest contains no absolute paths at all. The UI path reveal is the
+  only place an absolute folder is shown, and it is not written into a bundle.
+
+### 8.5 Storage and deletion
+
+The default root is `user://reports`, which resolves under the platform user
+data directory (see §3). `TOWNSMITH_REPORT_DIR=/path` overrides the root for a
+portable install or a support session. Delete individual
+`reports/<timestamp>/` folders, or the whole root, at any time:
+
+```bash
+rm -rf "$HOME/.local/share/godot/app_userdata/Townsmith Phase 0/reports"
+```
+
+Nothing needs to be revoked because nothing was uploaded. The bundle is not an
+archive and is not added to `log_bundles/`; attach the folder (or its files) to
+a bug report yourself after reviewing it.
+
+### 8.6 Testing
+
+```bash
+GODOT=/path/to/godot ./scripts/smoke_bug_bundle.sh
+```
+
+The smoke prints exactly (the check count grows with the script):
+
+```text
+BUG_BUNDLE status=ok checks=<n> write=1 manifest=1 redact=1 consent=1 bounds=1 pad=1 stable=1
+```
+
+It asserts the expected files, secret/home redaction, Off excluding save and
+logs, the 64 MiB note, Ask's one-time choice, pad reachability through the real
+pause modal, EN/DE relabelling, byte-stable manifests apart from the timestamp,
+and partial-directory cleanup on a forced failure.
+
+## 9. Related
 
 - [[101 - Phase 8 Release Readiness]] — release matrix and the external store/upload gaps.
 - [[102 - Settings and Accessibility]] — the settings schema and file location.
 - [[103 - Troubleshooting and Support Bundles]] — support bundles and the crash wrapper workflow.
-- [[100 - Manual Test Checklist]] — Route F includes the crash-report consent check.
+- [[100 - Manual Test Checklist]] — Routes E/F include the crash-consent and manual-bundle checks.
 - [[97 - M0 Release Note]] — what M0 ships and the remaining deferred items.

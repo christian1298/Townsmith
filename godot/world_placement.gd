@@ -32,6 +32,7 @@ const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const Profile = preload("res://profile.gd")
 const BUTTON_COUNT_GUARD := 9
 
 const SEED := 2026
@@ -1853,7 +1854,8 @@ func _setup_ui() -> void:
 		Callable(),
 		Callable(self, "_pause_world_dirty"),
 		toast_center,
-		Callable(self, "_simulated_now")
+		Callable(self, "_simulated_now"),
+		Callable(self, "_pause_report_context")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -8846,6 +8848,21 @@ func _pause_world_dirty() -> bool:
 	return _autosave_should_write()
 
 
+## Pause-menu Report a problem: the live tick/day, the current save target, and
+## the active profile. The bundle writer owns redaction and consent; this only
+## names the files the player is already looking at.
+func _pause_report_context() -> Dictionary:
+	var values := perf_hud_values()
+	return {
+		"tick": int(values.get("tick", 0)),
+		"day": int(values.get("day", 0)),
+		"save_path": save_path,
+		"settings_path": MenuSettings.active_settings_path(),
+		"profile": Profile.active_profile(),
+		"locale": i18n.locale(),
+	}
+
+
 ## Pause-menu Restart City. The pause overlay has already dismissed itself and
 ## unpaused the tree; this marks a fresh campaign and reloads the world scene.
 ## Saved slots stay untouched until the next save, so a restart is recoverable.
@@ -10454,7 +10471,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

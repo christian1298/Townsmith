@@ -15,9 +15,14 @@ extends CanvasLayer
 ## in-panel confirmation and, on confirm, hands off to the world's campaign
 ## bootstrap (docs/94 §38) rather than rebuilding state here; "Main Menu"
 ## unpauses before changing scenes; "Quit" closes the game. Focus wraps
-## through the seven buttons and then the audio settings (master volume and
+## through the nine buttons and then the audio settings (master volume and
 ## mute), and Up/Down, Left/Right on the volume row, Enter/A, Esc/B work on
 ## keyboard and gamepad.
+##
+## **Report a problem** (docs/107) opens the local bundle confirmation: the
+## screenshot toggle, the per-bundle save/logs consent for `ask`, and an exact
+## inclusion preview. Writing is local only; success reveals the absolute
+## folder path in the pause status, failure keeps the dialog open with copy.
 ##
 ## The Save As dialog is a third modal focus surface: three slot rows, a name
 ## field, Save, and Cancel. Activating an occupied slot's Save asks for an
@@ -57,6 +62,7 @@ const InputBindings = preload("res://input_bindings.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const SaveSlots = preload("res://save_slots.gd")
+const BugBundle = preload("res://bug_bundle.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
 ## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
@@ -73,9 +79,9 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit"]
-## Focus ring order: the eight action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
+const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "restart", "save_slot", "main_menu", "quit"]
+## Focus ring order: the nine action buttons, then volume, autosave, and mute.
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -200,6 +206,31 @@ var _save_as_confirm_title: Label
 var _save_as_confirm_body: Label
 var _save_as_confirm_buttons: Array[Button] = []
 
+## Bug-report bundle modal (docs/107). `_report_open` blocks the main ring;
+## `_report_focus` indexes the four controls. The bundle writer is a plain
+## `RefCounted`, and the world supplies tick/day/save through `_report_callback`.
+var _report_open := false
+var _report_focus := 0
+var _report_writes := 0
+var _report_failures := 0
+var _report_last_path := ""
+var _report_root := ""
+var _report_callback := Callable()
+var _report_root_panel: Control
+var _report_panel: PanelContainer
+var _report_title: Label
+var _report_hint: Label
+var _report_preview: Label
+var _report_privacy: Label
+var _report_status: Label
+var _report_screenshot_toggle: CheckButton
+var _report_consent_toggle: CheckButton
+var _report_write: Button
+var _report_cancel: Button
+var _report_focusables: Array[Control] = []
+var _report_tween: Tween = null
+var _report_panel_tween: Tween = null
+
 var _settings_panel: VBoxContainer
 var _settings_label: Label
 var _volume_label: Label
@@ -240,6 +271,8 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 90
 	_i18n = WorldI18n.new() if _i18n == null else _i18n
+	if _report_root.is_empty():
+		_report_root = BugBundle.default_root()
 	_build_ui()
 	_apply_labels()
 	_root.visible = false
@@ -260,7 +293,8 @@ func configure(
 	p_main_menu_callback := Callable(),
 	p_dirty_callback := Callable(),
 	p_toast_center = null,
-	p_notification_clock := Callable()
+	p_notification_clock := Callable(),
+	p_report_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -272,6 +306,7 @@ func configure(
 	_slot_states_callback = p_slot_states_callback
 	_main_menu_callback = p_main_menu_callback
 	_dirty_callback = p_dirty_callback
+	_report_callback = p_report_callback
 	# Keep the injected model on a later configure() that omits it (the
 	# pause-menu smoke reconfigures stubs without the notifications panel).
 	if p_toast_center != null:
@@ -396,7 +431,7 @@ func _build_ui() -> void:
 	_hint.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
 	column.add_child(_hint)
 
-	# The focus ring is the six buttons plus the volume slider, autosave cadence,
+	# The focus ring is the nine buttons plus the volume slider, autosave cadence,
 	# and mute toggle.
 	_focusables.clear()
 	for button in _buttons:
@@ -418,6 +453,7 @@ func _build_ui() -> void:
 	_build_quit_confirm_overlay()
 	_build_save_as_overlay()
 	_build_notifications_overlay()
+	_build_report_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
 
@@ -949,6 +985,138 @@ func _build_notifications_overlay() -> void:
 	_notifications_root.visible = false
 
 
+## Fifth modal layer: **Report a problem** (docs/107). It owns the one consent
+## prompt for `ask`, an optional screenshot toggle, and the exact inclusion
+## preview. Writing is local only; the dossier path is revealed in the pause
+## status after the dialog closes.
+func _build_report_overlay() -> void:
+	_report_root_panel = Control.new()
+	_report_root_panel.name = "ReportRoot"
+	_report_root_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_report_root_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_report_root_panel)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_report_root_panel.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_report_root_panel.add_child(center)
+
+	_report_panel = PanelContainer.new()
+	_report_panel.name = "ReportPanel"
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.07, 0.09, 0.13, 0.98)
+	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.8)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(22)
+	_report_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_report_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	_report_panel.add_child(column)
+
+	_report_title = Label.new()
+	_report_title.name = "Title"
+	_report_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_report_title.add_theme_font_size_override("font_size", 24)
+	_report_title.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	column.add_child(_report_title)
+
+	_report_hint = Label.new()
+	_report_hint.name = "Hint"
+	_report_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_report_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_report_hint.custom_minimum_size = Vector2(460.0, 0.0)
+	_report_hint.add_theme_font_size_override("font_size", 14)
+	_report_hint.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	column.add_child(_report_hint)
+
+	_report_privacy = Label.new()
+	_report_privacy.name = "Privacy"
+	_report_privacy.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_report_privacy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_report_privacy.custom_minimum_size = Vector2(460.0, 0.0)
+	_report_privacy.add_theme_font_size_override("font_size", 13)
+	_report_privacy.add_theme_color_override("font_color", Color(0.86, 0.82, 0.78))
+	column.add_child(_report_privacy)
+
+	_report_screenshot_toggle = CheckButton.new()
+	_report_screenshot_toggle.name = "Screenshot"
+	_report_screenshot_toggle.focus_mode = Control.FOCUS_ALL
+	_report_screenshot_toggle.add_theme_font_size_override("font_size", 15)
+	_report_screenshot_toggle.toggled.connect(_on_report_option_toggled)
+	column.add_child(_report_screenshot_toggle)
+
+	_report_consent_toggle = CheckButton.new()
+	_report_consent_toggle.name = "Consent"
+	_report_consent_toggle.focus_mode = Control.FOCUS_ALL
+	_report_consent_toggle.add_theme_font_size_override("font_size", 15)
+	_report_consent_toggle.toggled.connect(_on_report_option_toggled)
+	column.add_child(_report_consent_toggle)
+
+	_report_preview = Label.new()
+	_report_preview.name = "Preview"
+	_report_preview.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_report_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_report_preview.custom_minimum_size = Vector2(460.0, 0.0)
+	_report_preview.add_theme_font_size_override("font_size", 14)
+	_report_preview.add_theme_color_override("font_color", Color(0.75, 1.0, 0.75))
+	column.add_child(_report_preview)
+
+	var buttons := HBoxContainer.new()
+	buttons.name = "Buttons"
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 12)
+	column.add_child(buttons)
+
+	_report_write = Button.new()
+	_report_write.name = "Write"
+	_report_write.custom_minimum_size = Vector2(190.0, 40.0)
+	_report_write.focus_mode = Control.FOCUS_ALL
+	_report_write.add_theme_font_size_override("font_size", 17)
+	_report_write.pressed.connect(_write_report)
+	buttons.add_child(_report_write)
+
+	_report_cancel = Button.new()
+	_report_cancel.name = "Cancel"
+	_report_cancel.custom_minimum_size = Vector2(190.0, 40.0)
+	_report_cancel.focus_mode = Control.FOCUS_ALL
+	_report_cancel.add_theme_font_size_override("font_size", 17)
+	_report_cancel.pressed.connect(close_report)
+	buttons.add_child(_report_cancel)
+
+	_report_status = Label.new()
+	_report_status.name = "ReportStatus"
+	_report_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_report_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_report_status.custom_minimum_size = Vector2(460.0, 0.0)
+	_report_status.add_theme_color_override("font_color", ContrastAudit.PAUSE_STATUS_COLOR)
+	_report_status.accessibility_live = A11Y_LIVE_POLITE
+	column.add_child(_report_status)
+
+	_report_focusables = [
+		_report_screenshot_toggle,
+		_report_consent_toggle,
+		_report_write,
+		_report_cancel,
+	]
+	for index in _report_focusables.size():
+		_report_focusables[index].focus_entered.connect(
+			_on_report_focus_entered.bind(index)
+		)
+	_wire_closed_ring(_report_focusables)
+	_report_root_panel.visible = false
+
+
 ## Rebuild the scroll list from the history and rewire the closed focus ring
 ## (entry rows, then Clear all when enabled, then Close). The newest entry owns
 ## the initial focus so a keyboard/pad player lands on the message they missed.
@@ -1033,6 +1201,7 @@ func _apply_labels() -> void:
 		"save": _t("base.ui.pause.save", "Save Now"),
 		"save_as": _t("base.ui.pause.save_as", "Save As…"),
 		"notifications": _t("base.ui.notifications.button", "Notifications"),
+		"report": _t("base.ui.pause.report", "Report a problem"),
 		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
@@ -1043,6 +1212,7 @@ func _apply_labels() -> void:
 		"save": _t("base.ui.pause.a11y.save", "Saves the settlement immediately"),
 		"save_as": _t("base.ui.pause.a11y.save_as", "Opens the Save As dialog to choose a slot and a name"),
 		"notifications": _t("base.ui.notifications.a11y.button", "Opens the notification history"),
+		"report": _t("base.ui.pause.a11y.report", "Collects a local bug report folder; nothing is uploaded"),
 		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
@@ -1088,6 +1258,8 @@ func _apply_labels() -> void:
 	_apply_save_as_labels()
 
 	_apply_notifications_labels()
+
+	_apply_report_labels()
 
 	_settings_label.text = _t("base.ui.pause.settings", "Gameplay & audio")
 	_settings_label.accessibility_name = _settings_label.text
@@ -1379,6 +1551,366 @@ func _apply_notifications_labels() -> void:
 	)
 
 
+## Report-dialog chrome and the live inclusion preview. Privacy copy depends on
+## `[privacy] crash_reports`, so it is refreshed on every open as well.
+func _apply_report_labels() -> void:
+	if _report_root_panel == null:
+		return
+	var title := _t("base.ui.pause.report.title", "Report a problem")
+	_report_title.text = title
+	_report_title.accessibility_name = title
+	_report_title.accessibility_description = _bounded(
+		_t("base.ui.pause.report.a11y.title", "Local bug report bundle dialog")
+	)
+	_report_root_panel.accessibility_name = title
+	_report_root_panel.accessibility_description = _bounded(
+		_t("base.ui.pause.report.a11y.panel", "Collects local diagnostic files; nothing is uploaded")
+	)
+	_report_panel.accessibility_name = title
+	_report_hint.text = _t(
+		"base.ui.pause.report.hint",
+		"Creates one local folder with this report. Review it before sharing it. Nothing is uploaded."
+	)
+	_report_hint.accessibility_name = _report_hint.text
+	_report_hint.accessibility_description = _bounded(_report_hint.text)
+	_report_screenshot_toggle.text = _t(
+		"base.ui.pause.report.screenshot", "Include a screenshot of the current frame"
+	)
+	_report_screenshot_toggle.accessibility_name = _report_screenshot_toggle.text
+	_report_screenshot_toggle.accessibility_description = _bounded(
+		_t("base.ui.pause.report.a11y.screenshot", "Off by default; adds one PNG of the current frame")
+	)
+	_report_consent_toggle.text = _t(
+		"base.ui.pause.report.consent", "Include the current save and recent logs"
+	)
+	_report_write.text = _t("base.ui.pause.report.write", "Write bundle")
+	_report_write.accessibility_name = _report_write.text
+	_report_write.accessibility_description = _bounded(
+		_t("base.ui.pause.report.a11y.write", "Writes the listed files to a local folder")
+	)
+	_report_cancel.text = _t("base.ui.pause.report.cancel", "Cancel")
+	_report_cancel.accessibility_name = _report_cancel.text
+	_report_cancel.accessibility_description = _bounded(
+		_t("base.ui.pause.report.a11y.cancel", "Closes the report dialog without writing")
+	)
+	_report_status.accessibility_name = _t(
+		"base.ui.pause.report.a11y.status", "Report status"
+	)
+	_report_status.accessibility_description = _bounded(_report_status.text)
+	_refresh_report_preview()
+
+
+func _report_mode() -> String:
+	var state: Dictionary = MenuSettings.load_from(_settings_path)
+	return BugBundle.sanitize_mode(
+		state.get("crash_reports", MenuSettings.DEFAULT_CRASH_REPORTS)
+	)
+
+
+## World-owned tick/day/save plus the pause menu's own settings path and locale.
+func _report_context() -> Dictionary:
+	var context := {}
+	if _report_callback.is_valid():
+		var result = _report_callback.call()
+		if result is Dictionary:
+			context = (result as Dictionary).duplicate(true)
+	context["settings_path"] = _settings_path
+	if str(context.get("locale", "")).is_empty():
+		context["locale"] = _i18n.locale() if _i18n != null else OS.get_locale()
+	if str(context.get("profile", "")).is_empty():
+		context["profile"] = OS.get_environment("TOWNSMITH_PROFILE").to_lower()
+		if str(context["profile"]).is_empty():
+			context["profile"] = "default"
+	return context
+
+
+## `{present, size, fits}` for the current save, without copying anything.
+func _report_save_info() -> Dictionary:
+	var save_path := str(_report_context().get("save_path", ""))
+	var present := not save_path.is_empty() and FileAccess.file_exists(save_path)
+	var size := -1
+	if present:
+		var file := FileAccess.open(save_path, FileAccess.READ)
+		if file != null:
+			size = file.get_length()
+			file.close()
+	return {"present": present, "size": size, "fits": BugBundle.save_fits(size)}
+
+
+## The exact list the manifest/write step will produce for the current toggles.
+func _report_preview_items() -> Array:
+	var items: Array = ["manifest.json"]
+	if _report_screenshot_toggle != null and _report_screenshot_toggle.button_pressed:
+		items.append("screenshot.png")
+	var include := _report_include_save_logs()
+	if include:
+		var save := _report_save_info()
+		if not bool(save.get("present", false)):
+			items.append(_t("base.ui.pause.report.save_unsaved", "save (city not saved yet)"))
+		elif not bool(save.get("fits", true)):
+			items.append(_t("base.ui.pause.report.save_too_large", "save (too large; noted instead)"))
+		else:
+			items.append("save.json")
+		var log_path := str(_report_context().get("log_path", ""))
+		if log_path.is_empty():
+			log_path = BugBundle.new().find_log_path()
+		if not log_path.is_empty() and FileAccess.file_exists(log_path):
+			items.append("log.txt")
+		else:
+			items.append(_t("base.ui.pause.report.log_unavailable", "log (none found)"))
+	return items
+
+
+func _report_include_save_logs() -> bool:
+	match _report_mode():
+		"always":
+			return true
+		"ask":
+			return _report_consent_toggle != null and _report_consent_toggle.button_pressed
+		_:
+			return false
+
+
+## Recompute visibility (the ask-only consent row), labels, and the preview.
+func _refresh_report_preview() -> void:
+	if _report_root_panel == null:
+		return
+	var mode := _report_mode()
+	if _report_consent_toggle != null:
+		_report_consent_toggle.visible = mode == "ask"
+		_report_consent_toggle.accessibility_name = _t(
+			"base.ui.pause.report.consent", "Include the current save and recent logs"
+		)
+		_report_consent_toggle.accessibility_description = _bounded(
+			_t(
+				"base.ui.pause.report.a11y.consent",
+				"One-time choice for this bundle; off excludes both the save and the logs"
+			)
+		)
+	var privacy_text := ""
+	match mode:
+		"off":
+			privacy_text = _t(
+				"base.ui.pause.report.privacy_off",
+				"Privacy: crash reports are Off, so the save and logs are excluded."
+			)
+		"always":
+			privacy_text = _t(
+				"base.ui.pause.report.privacy_always",
+				"Privacy: crash reports are Always, so the save and logs are included."
+			)
+		_:
+			privacy_text = _t(
+				"base.ui.pause.report.privacy_ask",
+				"Privacy: Ask. Choose once whether this bundle includes the save and logs."
+			)
+	_report_privacy.text = privacy_text
+	_report_privacy.accessibility_name = privacy_text
+	_report_privacy.accessibility_description = _bounded(privacy_text)
+	var items := _report_preview_items()
+	var preview := _t(
+		"base.ui.pause.report.preview",
+		"Will include: {items}",
+		{"items": ", ".join(items)}
+	)
+	_report_preview.text = preview
+	_report_preview.accessibility_name = preview
+	_report_preview.accessibility_description = _bounded(preview)
+	_report_focusables = []
+	_report_focusables.append(_report_screenshot_toggle)
+	if mode == "ask":
+		_report_focusables.append(_report_consent_toggle)
+	_report_focusables.append(_report_write)
+	_report_focusables.append(_report_cancel)
+	_wire_closed_ring(_report_focusables)
+
+
+func _on_report_option_toggled(_pressed: bool) -> void:
+	_refresh_report_preview()
+
+
+## Point the writer at an isolated root. The smoke uses a private directory; an
+## empty path restores `user://reports`.
+func set_reports_root(path: String) -> void:
+	_report_root = path if not path.is_empty() else BugBundle.default_root()
+
+
+# --- report dialog ---------------------------------------------------------
+
+## Open the report dialog from the pause ring. One modal at a time; the ask
+## consent row starts unchecked so the player opts in explicitly.
+func open_report() -> bool:
+	if not _open or _report_open:
+		return false
+	if _confirm_open or _save_as_open or _quit_confirm_open or _notifications_open:
+		return false
+	_report_open = true
+	_report_screenshot_toggle.set_pressed_no_signal(false)
+	_report_consent_toggle.set_pressed_no_signal(false)
+	_report_status.text = _t(
+		"base.ui.pause.report.ready",
+		"Review the list, then choose Write bundle. Nothing is written yet."
+	)
+	_report_status.accessibility_description = _bounded(_report_status.text)
+	_refresh_report_preview()
+	_report_root_panel.visible = true
+	_report_root_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_set_report_focus(_report_focusables.size() - 1)
+	_cancel_report_motion()
+	_report_tween = UiMotion.fade_in(_report_root_panel, DIALOG_SECONDS)
+	_report_panel_tween = UiMotion.slide_in(_report_panel, Vector2(0.0, 10.0), DIALOG_SECONDS)
+	return true
+
+
+## Close without writing and return focus to the Report row.
+func close_report() -> bool:
+	if not _report_open:
+		return false
+	_report_open = false
+	_cancel_report_motion()
+	_report_root_panel.visible = false
+	_report_root_panel.modulate.a = 1.0
+	_set_focus(maxi(BUTTON_IDS.find("report"), 0))
+	return true
+
+
+## Write the bundle. With the screenshot toggle off this runs synchronously, so
+## the pad path and the smoke never depend on a rendered frame.
+func _write_report() -> void:
+	if not _report_open:
+		return
+	_report_write.disabled = true
+	var image: Image = null
+	if _report_screenshot_toggle.button_pressed:
+		image = await _capture_frame()
+	var builder := BugBundle.new()
+	builder.reports_root = _report_root
+	var result: Dictionary = builder.write({
+		"context": _report_context(),
+		"mode": _report_mode(),
+		"include_save_logs": _report_include_save_logs(),
+		"screenshot": image,
+	})
+	_report_write.disabled = false
+	if bool(result.get("ok", false)):
+		_report_writes += 1
+		_report_last_path = BugBundle.absolute_path(str(result.get("path", "")))
+		close_report()
+		_status.text = _t(
+			"base.ui.pause.report.written",
+			"Bundle written: {path}",
+			{"path": _report_last_path}
+		)
+		_status.tooltip_text = _report_last_path
+		_status.accessibility_description = _bounded(_status.text)
+		return
+	_report_failures += 1
+	_report_status.text = _t(
+		"base.ui.pause.report.failed", "The bundle could not be written."
+	)
+	_report_status.accessibility_description = _bounded(_report_status.text)
+
+
+## Hide the dialog for one drawn frame so the screenshot is the game, not the
+## report dialog. The response is captured after the frame is presented.
+func _capture_frame() -> Image:
+	var was_visible := _report_root_panel.visible
+	_report_root_panel.visible = false
+	await RenderingServer.frame_post_draw
+	var image := get_viewport().get_texture().get_image()
+	_report_root_panel.visible = was_visible
+	return image
+
+
+func _set_report_focus(index: int) -> void:
+	if _report_focusables.is_empty():
+		return
+	_report_focus = wrapi(index, 0, _report_focusables.size())
+	_report_focusables[_report_focus].grab_focus()
+
+
+func _move_report_focus(step: int) -> void:
+	_set_report_focus(_report_focus + step)
+
+
+func _on_report_focus_entered(index: int) -> void:
+	_report_focus = index
+
+
+func _report_focus_id() -> String:
+	if _report_focusables.is_empty():
+		return ""
+	var control := _report_focusables[clampi(_report_focus, 0, _report_focusables.size() - 1)]
+	if control == _report_screenshot_toggle:
+		return "report_screenshot"
+	if control == _report_consent_toggle:
+		return "report_consent"
+	if control == _report_write:
+		return "report_write"
+	if control == _report_cancel:
+		return "report_cancel"
+	return ""
+
+
+func _activate_report() -> void:
+	var id := _report_focus_id()
+	match id:
+		"report_screenshot":
+			_report_screenshot_toggle.button_pressed = not _report_screenshot_toggle.button_pressed
+		"report_consent":
+			_report_consent_toggle.button_pressed = not _report_consent_toggle.button_pressed
+		"report_write":
+			_write_report()
+		"report_cancel":
+			close_report()
+
+
+func _handle_report_key(code: int, shift: bool) -> bool:
+	match code:
+		KEY_UP:
+			_move_report_focus(-1)
+			return true
+		KEY_DOWN:
+			_move_report_focus(1)
+			return true
+		KEY_TAB:
+			_move_report_focus(-1 if shift else 1)
+			return true
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			_activate_report()
+			return true
+		KEY_ESCAPE:
+			close_report()
+			return true
+	return false
+
+
+func _handle_report_joy(button: int) -> bool:
+	match button:
+		JOY_BUTTON_DPAD_UP:
+			_move_report_focus(-1)
+			return true
+		JOY_BUTTON_DPAD_DOWN:
+			_move_report_focus(1)
+			return true
+		JOY_BUTTON_A:
+			_activate_report()
+			return true
+		JOY_BUTTON_B:
+			close_report()
+			return true
+	return false
+
+
+func _cancel_report_motion() -> void:
+	if _report_tween != null:
+		UiMotion.cancel(_report_tween, _report_root_panel, 1.0)
+		_report_tween = null
+	if _report_panel_tween != null:
+		UiMotion.cancel(_report_panel_tween, _report_panel, 1.0)
+		_report_panel_tween = null
+
+
 func _update_save_as_confirm_text() -> void:
 	if _save_as_confirm_title == null:
 		return
@@ -1635,6 +2167,10 @@ func open() -> bool:
 	_cancel_notifications_motion()
 	_notifications_root.visible = false
 	_notifications_root.modulate.a = 1.0
+	_report_open = false
+	_cancel_report_motion()
+	_report_root_panel.visible = false
+	_report_root_panel.modulate.a = 1.0
 	_root.visible = true
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
@@ -1672,6 +2208,10 @@ func resume() -> bool:
 	_cancel_notifications_motion()
 	_notifications_root.visible = false
 	_notifications_root.modulate.a = 1.0
+	_report_open = false
+	_cancel_report_motion()
+	_report_root_panel.visible = false
+	_report_root_panel.modulate.a = 1.0
 	_confirm_root.modulate.a = 1.0
 	get_tree().paused = false
 	if _open_tween != null:
@@ -1753,6 +2293,8 @@ func _on_button_pressed(id: String) -> void:
 			open_save_as()
 		"notifications":
 			open_notifications()
+		"report":
+			open_report()
 		"restart":
 			open_restart_confirm()
 		"save_slot":
@@ -2451,6 +2993,8 @@ func _quit() -> void:
 func handle_key(code: int, shift: bool = false) -> bool:
 	if not _open:
 		return false
+	if _report_open:
+		return _handle_report_key(code, shift)
 	if _notifications_open:
 		match code:
 			KEY_UP:
@@ -2544,6 +3088,8 @@ func handle_key(code: int, shift: bool = false) -> bool:
 func handle_joy_button(button: int) -> bool:
 	if not _open:
 		return false
+	if _report_open:
+		return _handle_report_joy(button)
 	if _notifications_open:
 		match button:
 			JOY_BUTTON_DPAD_UP:
@@ -2635,7 +3181,9 @@ func _input(event: InputEvent) -> void:
 		return
 	# Analog stick or remapped actions.
 	if event.is_action_pressed("ui_up"):
-		if _notifications_open:
+		if _report_open:
+			_move_report_focus(-1)
+		elif _notifications_open:
 			_move_notifications_focus(-1)
 		elif _save_as_open:
 			if _save_as_confirm:
@@ -2650,7 +3198,9 @@ func _input(event: InputEvent) -> void:
 			_move_focus(-1)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
-		if _notifications_open:
+		if _report_open:
+			_move_report_focus(1)
+		elif _notifications_open:
 			_move_notifications_focus(1)
 		elif _save_as_open:
 			if _save_as_confirm:
@@ -2691,13 +3241,17 @@ func _input(event: InputEvent) -> void:
 			_cycle_autosave(1)
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
-		if _notifications_open:
+		if _report_open:
+			_activate_report()
+		elif _notifications_open:
 			_activate_notifications()
 		else:
 			_activate()
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_cancel"):
-		if _notifications_open:
+		if _report_open:
+			close_report()
+		elif _notifications_open:
 			close_notifications()
 		elif _save_as_open:
 			if _save_as_confirm:
@@ -2716,6 +3270,8 @@ func _input(event: InputEvent) -> void:
 # --- smoke interface -------------------------------------------------------
 
 func focused_id() -> String:
+	if _report_open:
+		return _report_focus_id()
 	if _notifications_open:
 		return _notification_focus_id()
 	if _save_as_open:
@@ -2776,6 +3332,69 @@ func restart_text() -> String:
 
 func focus_order() -> Array:
 	return FOCUS_IDS.duplicate()
+
+
+func report_open() -> bool:
+	return _report_open
+
+
+func report_write_count() -> int:
+	return _report_writes
+
+
+func report_failure_count() -> int:
+	return _report_failures
+
+
+func report_last_path() -> String:
+	return _report_last_path
+
+
+## Stable view of the confirmation body for the smoke: the exact artifact list
+## and the privacy sentence currently shown.
+func report_preview() -> Dictionary:
+	return {
+		"items": _report_preview_items(),
+		"text": _report_preview.text if _report_preview != null else "",
+		"privacy": _report_privacy.text if _report_privacy != null else "",
+		"mode": _report_mode(),
+	}
+
+
+## Toggle one report option by id (`report_screenshot` / `report_consent`).
+func set_report_option(id: String, pressed: bool) -> void:
+	if id == "report_screenshot" and _report_screenshot_toggle != null:
+		_report_screenshot_toggle.set_pressed_no_signal(pressed)
+	elif id == "report_consent" and _report_consent_toggle != null:
+		_report_consent_toggle.set_pressed_no_signal(pressed)
+	_refresh_report_preview()
+
+
+func report_focus_order() -> Array:
+	var ids: Array = []
+	for control in _report_focusables:
+		if control == _report_screenshot_toggle:
+			ids.append("report_screenshot")
+		elif control == _report_consent_toggle:
+			ids.append("report_consent")
+		elif control == _report_write:
+			ids.append("report_write")
+		elif control == _report_cancel:
+			ids.append("report_cancel")
+	return ids
+
+
+func report_a11y() -> Dictionary:
+	return {
+		"title": _a11y_entry(_report_title),
+		"hint": _a11y_entry(_report_hint),
+		"preview": _a11y_entry(_report_preview),
+		"status": _a11y_entry(_report_status),
+		"screenshot": _a11y_entry(_report_screenshot_toggle),
+		"consent": _a11y_entry(_report_consent_toggle),
+		"write": _a11y_entry(_report_write),
+		"cancel": _a11y_entry(_report_cancel),
+	}
 
 
 func volume() -> int:
@@ -2999,6 +3618,7 @@ func accessibility_snapshot() -> Dictionary:
 		"hint": _a11y_entry(_hint),
 		"status": _a11y_entry(_status),
 		"notifications": notifications_snapshot(),
+		"report": report_a11y(),
 		"main_menu_target": _main_menu_scene,
 		"quit_target": "quit",
 	}
