@@ -134,7 +134,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - **Save guard.** A nested save while one is in flight is refused without changing state (`AUTOSAVE_UI checks=7 retry=ok`, #774).
 - **Editor evidence.** `--editor-playtest` now records the last saved package's solid count and rooms (`EDITOR_METRICS checks=20`), and `scripts/editor_playtest_session.sh` wraps a windowed session into a directory with `editor_metrics.json`, `godot.log`, and `editor_session.md` (#772).
 - **CI.** Every Wave 66/67 authoring contract runs in the `Godot headless smoke` job, including the playtest wrapper smoke; the remaining local-only contracts are listed in [[99 - Editor Roadmap]].
-- **Deferred.** Async autosave is profiled but not split: prepare is 0.27–0.44 ms, the durable write 19–45 ms, so the fsync/rename still runs on the main thread. A missing-thumbnail repair pass beyond the explicit missing state is also open.
+- **Deferred.** Async autosave is profiled but not split: prepare is 0.27–0.44 ms, the durable write 19–45 ms, so the fsync/rename still runs on the main thread.
 - **Verification.** Full gate on `d5c258d`: exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. Locale: editor 267 / world 796 / content 34, 0 missing. M0 aggregate: sixteen smokes.
 
 ### Wave 68 save, browser, and evidence wave (2026-12-08)
@@ -146,7 +146,7 @@ Run one recorded New City session to completion, then tune balance and close M0.
 - **Slots.** The picker duplicates the focused slot into the first free slot with byte-identical JSON and a fresh ` (copy)` sidecar; full slots are refused (`MAIN_MENU_SLOTS_COPY checks=18`, #784).
 - **Evidence.** `scripts/full_playtest_session.sh` captures world+editor in one folder with an index (`FULL_PLAYTEST_SESSION status=ok`, #783); `editor_session.md` explains Session/Actions/Details/last-save (#785); `bench_editor_remesh` measures ~78.5 ms full vs ~0.99 ms chunk-local (~79×) on the developer machine (#786).
 - **Gate.** Master `8618998`: exit 0, **2,424 tests** (2,408 unit/integration + 16 doctests, 93 binaries); the new binary is `editor_remesh`. M0 aggregate: `M0_SMOKE status=ok smokes=16`.
-- **Deferred.** Thumbnail repair/regeneration (missing previews stay an explicit state), authored textures, wider volumes, and the recorded human playtest.
+- **Deferred.** Authored textures, wider volumes, and the recorded human playtest.
 
 ### Tutorial skip and replay (2026-12-09)
 
@@ -286,3 +286,7 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 `godot/contrast_audit.gd` now owns the shared main-menu, pause, HUD, and editor tones plus a WCAG AA `AUDIT_ROWS` table. The widgets read those constants, `audit_rows(mode)` resolves the mode-dependent accents, and `scripts/smoke_contrast_audit.sh` evaluates all 25 pairs in `off`, `high_contrast`, `protanopia`, `deuteranopia`, and `tritanopia` while asserting white-on-black = 21.0 and same-colour = 1.0. Marker: `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4`. One `off` failure was fixed: the main-menu footer moved from 4.12:1 to 5.90:1; the HUD panel is now near-opaque so terrain cannot wash out its label; Settings accents follow the selected colour mode but keep the shipped gold in `off`. `MENU_COLOR_MODE checks=19` and `MAIN_MENU checksum=349ec532` are unchanged.
 
 - **Deferred.** A visual contrast pass on target hardware (the audit is mathematical, not a display measurement), plus authored voxel tiles and a full platform screen-reader pass.
+
+### Slot preview repair (2026-12-12)
+
+The slot picker gained a focusable **Repair previews** action and a pure `repair_previews(dir)` scan in `godot/save_slots.gd`. Missing images are generated as 128×72 RGBA PNGs from stable save facts (slot number, population, age, and a SHA-256 digest of the save bytes); an unreadable PNG is copied to `<thumb>.corrupt` and regenerated; a valid PNG keeps its exact bytes; a slot with no save is skipped. No viewport or clock is involved, so the same save and facts produce byte-identical output, and a second scan repairs nothing. The picker reports `Repaired 2 previews · replaced 1 corrupt` in its status line without closing or blocking. Marker: `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` (`scripts/smoke_thumb_repair.sh`, two identical runs).

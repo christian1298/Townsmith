@@ -147,6 +147,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
 | `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_thumb_repair.sh` | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_palette.sh` | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_doors.sh` | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` and `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` |
 | `cargo run -p townsmith-content -- validate content/mods` | `CONTENT_VALIDATE status=ok packs=2 documents=9 keys=19 order=…` + two `PACK` lines |
@@ -237,6 +238,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 > [!note] Slot previews and stats
 > After a successful save the game writes `slots/slot-N.thumb.png` (128×72) and `slots/slot-N.info.json` (`{population, age_days}`). The picker shows the thumbnail as a 64×36 row image and appends `Pop <n> · Day <n>` when both values are valid. A headless or empty viewport omits the thumbnail without failing the save, a malformed info sidecar just drops the numbers, and deleting a slot removes both with the save and name sidecar.
+>
+> **Repair previews** regenerates a missing image and replaces an unreadable one from the save itself; valid images keep their exact bytes. The old corrupt file is kept as `slot-N.thumb.png.corrupt`, the saves are never modified, and the status line reports the count without closing the picker.
 
 
 **Timebox:** 10–15 minutes. **Start:** a campaign with at least one placement (autosave arms only after a placement).
@@ -257,6 +260,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | C-10 | Quit, relaunch, and resume again. | The same settlement and objective state return. The world does not silently start a new city. |
 | C-13 | In the picker, switch **Sort** to Population, then Age, then back to Name; relaunch and reopen the picker. | Population lists the highest population first, Age the highest simulated day first, and rows without valid stats move last; equal values keep slot order. The choice survives a relaunch, and Rename after sorting still updates that row's own `slot-N.meta.json`. |
 | C-14 | Enter a world, place a building, press `Esc`, and change the **Autosave** row from 30 seconds to 5 minutes (and back to Off). Resume, wait a minute, then return to the pause menu and pick 30 seconds again. | The new cadence applies without leaving the world: the 5-minute setting does not fire after 30 s, Off stops periodic saves, re-enabling does not save instantly, and the pause-menu row always shows the live value. |
+| C-15 | Keep a copy of the `slots/` folder, delete one `slot-N.thumb.png`, overwrite another with a few text bytes, then press **Repair previews** (focusable with D-pad/Tab). | The missing and corrupt rows gain a preview, the corrupt file is preserved as `slot-N.thumb.png.corrupt`, and the valid row's PNG bytes are unchanged. The status line reports `Repaired 2 previews · replaced 1 corrupt`; the picker stays open and Resume/Delete still work. A second press reports `Previews are up to date`. |
 
 > [!warning] Do not "test" corruption on your only save
 > Corrupt-slot handling is already covered headlessly. If you want to try it manually, copy the `slots/` folder first and corrupt a copy. A corrupt slot should be visible as `Corrupt save`, non-resumable, and deletable — not silently loaded.
@@ -362,8 +366,6 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | F-4e | In **Settings**, switch **Movement keys** between WASD and Arrow keys, then Cancel; repeat and Save, restart, and move the camera. | Preview applies immediately; Cancel restores; Save persists across restart; both editor and world cameras use the chosen keys. |
 | F-4g | Run `./scripts/rollback_check.sh --save <world.json>` against a live save, then corrupt a copy and rerun. | Healthy: `current=ok`; corrupted: `current=invalid` with the newest verified backup named; exit 1. |
 | F-4f | Run `townsmith-server --version` and `./scripts/package_build.sh --dry-run /tmp/pkg`; compare `version`/`commit` with `./scripts/version.sh`. | All three agree; `dirty=1` on a modified tree; `version.json` sits in both `linux/` and `windows/`. |
->>>>>>> e7b24b1 (feat(build): stamp version and commit)
->>>>>>> b1b6c09 (feat(build): stamp version and commit)
 | F-4d | In **Settings**, change several values, press **Reset defaults**, then Cancel; repeat and Save. | The preview returns to defaults, Save persists them, Cancel restores the opening values, and the reset is not persisted on its own. |
 | F-4 | Press `Esc` for the pause menu and move through every row with the arrow keys (Tab where the control supports it), including the audio slider and mute. | Focus cycles in a predictable order, wraps at the ends, and the ring is always visible. Left/Right adjusts volume; Enter toggles mute; Esc resumes. |
 | F-4b | In Settings, cycle **UI scale** 100 → 125 → 150%, then Cancel; repeat and Save. | The window content scales live, Cancel restores the opening scale, Save persists it across a relaunch. |
@@ -461,7 +463,7 @@ Use one block per defect. Put the route step in the title so duplicates are obvi
 | Area | Status in this build | What to do |
 |---|---|---|
 | **Textures / atlas** | Surfaces use a procedural per-material texture array (16×16 tiles built in code from the palette) plus a triplanar grain/mortar shader. There is no authored art. | Do not report flat/procedural surfaces as missing art. Report a broken shader only if `EDITOR_SURFACE` or `VOXEL_TEXTURE_ARRAY` fails, or surfaces render magenta/untextured. |
-| **Thumbnail repair** | Thumbnails are written on save and shown by the browser; a save whose thumbnail failed has no repair/regenerate action, only the explicit missing state. | Report a wrong/blank thumbnail, not the absent repair button. |
+| **Thumbnail repair** | Slot previews now have a focusable **Repair previews** action that regenerates missing or corrupt PNGs from the save facts and keeps the old corrupt bytes as `.corrupt`. Blueprint library previews keep their existing editor repair action. | Report a preview that stays missing after Repair, a valid PNG whose bytes changed, or a save that was modified by the repair. |
 | **Async save** | The world autosave is synchronous; a ten-save probe records a ~20 ms median hitch (`AUTOSAVE_HITCH`). The profile shows serialization is 0.3–0.4 ms and the durable write 19–45 ms; the thread split is still open. | Expect a one-frame hitch every ~30 s. Report a freeze over ~1 s, a failed write, or a lost save — not the expected ~20 ms. |
 | **Recorded human playtest** | Still the only open M0 acceptance item. This checklist is how to produce that evidence. | Complete one 30–45 minute New City session, capture it, and attach the JSON/markdown/log. |
 | **Multiplayer** | The menu client is a debug path. A server is required; there is no account UI, matchmaking, or in-client vote command. | Start `townsmith-server --listen 47015` first. Use the server harness for votes and the HUD for authoritative pause state. Do not report missing matchmaking as an M0 bug. |
