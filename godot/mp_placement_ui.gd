@@ -119,11 +119,14 @@ static func load_catalog(
 	}
 
 ## Normalize one bridge entry into `{hash, id, name, bytes, bounds_m: Array,
-## footprint_m: Array, dependencies: Array, resolved: bool}`. `bounds_m` is
-## `[x, y, z]` and `footprint_m` is `[x, z]`, both finite-positive metres.
-## `dependencies` holds `{kind, id}` with kind `mod` or `resource_pack`, sorted
-## by the bridge. A bridge that predates the field yields `[]` and
-## `resolved = true`.
+## footprint_m: Array, dependencies: Array, resolved: bool}` plus the optional
+## read-only inspection fields `dependencies_resolved` and
+## `missing_dependencies`. `bounds_m` is `[x, y, z]` and `footprint_m` is
+## `[x, z]`, both finite-positive metres. `dependencies` holds
+## `{kind, id, present}` with kind `mod` or `resource_pack`, sorted by the
+## bridge. A bridge that predates the fields yields `[]`, `resolved = true`, and
+## no inspection keys; a declared dependency without `present` defaults to
+## missing.
 static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 	if typeof(raw) != TYPE_DICTIONARY:
 		return _entry_error(index, "type")
@@ -165,24 +168,39 @@ static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 			or dependency_id.contains(" ")
 		):
 			return _entry_error(index, "dependency")
-		dependencies.append({"kind": kind, "id": dependency_id})
+		dependencies.append({
+			"kind": kind,
+			"id": dependency_id,
+			"present": bool(dependency.get("present", false)),
+		})
 	var resolved := true
 	if entry.has("resolved"):
 		resolved = bool(entry.get("resolved"))
-	return {
-		"ok": true,
-		"error": "",
-		"entry": {
-			"hash": hash,
-			"id": id,
-			"name": name,
-			"bytes": bytes,
-			"bounds_m": [float(bounds[0]), float(bounds[1]), float(bounds[2])],
-			"footprint_m": [float(footprint[0]), float(footprint[1])],
-			"dependencies": dependencies,
-			"resolved": resolved,
-		},
+	var normalized := {
+		"hash": hash,
+		"id": id,
+		"name": name,
+		"bytes": bytes,
+		"bounds_m": [float(bounds[0]), float(bounds[1]), float(bounds[2])],
+		"footprint_m": [float(footprint[0]), float(footprint[1])],
+		"dependencies": dependencies,
+		"resolved": resolved,
 	}
+	if entry.has("dependencies_resolved"):
+		normalized["dependencies_resolved"] = bool(
+			entry.get("dependencies_resolved"))
+	if entry.has("missing_dependencies"):
+		var raw_missing: Variant = entry.get("missing_dependencies")
+		if typeof(raw_missing) != TYPE_ARRAY:
+			return _entry_error(index, "missing_dependencies")
+		var missing: Array = []
+		for raw_id in raw_missing:
+			var missing_id := str(raw_id)
+			if missing_id.is_empty() or missing_id.length() > 128:
+				return _entry_error(index, "missing_dependency")
+			missing.append(missing_id)
+		normalized["missing_dependencies"] = missing
+	return {"ok": true, "error": "", "entry": normalized}
 
 ## Ground footprint of `entry` after a 0/90/180/270 rotation. Invalid rotations
 ## fall back to 0 so a caller bug cannot produce a half-rotated box.

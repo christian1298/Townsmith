@@ -129,9 +129,10 @@ const STRINGS := {
 		"details_bytes": "Size: {bytes} B",
 		"details_footprint": "Footprint: {x} × {z} m",
 		"details_bounds": "Bounds: {x} × {y} × {z} m",
-		"details_deps": "Dependencies: {deps}",
+		"details_deps": "Dependencies:",
 		"details_deps_none": "Dependencies: none",
-		"details_deps_unresolved": "Unresolved: this package cannot be activated yet.",
+		"details_dep_present": "  {id} · present",
+		"details_dep_missing": "  {id} · missing",
 		"row_deps_suffix": " [deps]",
 		"preview_none": "No preview available.",
 		"preview_loaded": "Thumbnail loaded.",
@@ -222,9 +223,10 @@ const STRINGS := {
 		"details_bytes": "Größe: {bytes} B",
 		"details_footprint": "Grundfläche: {x} × {z} m",
 		"details_bounds": "Ausdehnung: {x} × {y} × {z} m",
-		"details_deps": "Abhängigkeiten: {deps}",
+		"details_deps": "Abhängigkeiten:",
 		"details_deps_none": "Abhängigkeiten: keine",
-		"details_deps_unresolved": "Ungelöst: Dieses Paket kann noch nicht aktiviert werden.",
+		"details_dep_present": "  {id} · vorhanden",
+		"details_dep_missing": "  {id} · fehlt",
 		"row_deps_suffix": " [Abhäng.]",
 		"preview_none": "Keine Vorschau verfügbar.",
 		"preview_loaded": "Miniatur geladen.",
@@ -939,28 +941,32 @@ func _update_details() -> void:
 		}),
 		_dependencies_text(entry),
 	])
-	if not bool(entry.get("resolved", true)):
-		parts.append(_t("details_deps_unresolved"))
 	_details_label.text = "\n".join(parts)
 
 
-## Details line for declared dependencies: the ids the package asks for, or an
-## explicit "none". Packs are prefixed so a mod and a pack sharing a namespace
-## stay distinguishable.
+## Details lines for declared dependencies: each id is shown with a present or
+## missing marker from the catalog's read-only local inspect. Packs are
+## prefixed so a mod and a pack sharing a namespace stay distinguishable.
 func _dependencies_text(entry: Dictionary) -> String:
 	var declared: Array = entry.get("dependencies", [])
-	var names := PackedStringArray()
+	if declared.is_empty():
+		return _t("details_deps_none")
+	var lines := PackedStringArray([_t("details_deps")])
 	for raw in declared:
 		if typeof(raw) != TYPE_DICTIONARY:
 			continue
 		var dependency: Dictionary = raw
 		var dependency_id := str(dependency.get("id", ""))
+		if dependency_id.is_empty():
+			continue
 		if str(dependency.get("kind", "mod")) == "resource_pack":
 			dependency_id = "pack:" + dependency_id
-		names.append(dependency_id)
-	if names.is_empty():
-		return _t("details_deps_none")
-	return _t("details_deps", {"deps": ", ".join(names)})
+		var marker := _t(
+			"details_dep_present" if bool(dependency.get("present", false)) else "details_dep_missing",
+			{"id": dependency_id}
+		)
+		lines.append(marker)
+	return "\n".join(lines)
 
 
 ## Show the 128px preview for the selected hash, or an explicit no-preview
@@ -1698,6 +1704,7 @@ func _run_smoke() -> void:
 	var state := {"status": "ok", "checks": 0}
 	var thumbs := 0
 	var missing := 0
+	var inspect_checks := 0
 	var base := OS.get_user_data_dir().path_join(SMOKE_DIR_NAME)
 	_remove_tree(base)
 	DirAccess.make_dir_recursive_absolute(base)
@@ -2052,12 +2059,14 @@ func _run_smoke() -> void:
 		deps_path,
 		"local:browser_smoke_deps",
 		"Smoke Deps",
-		PackedStringArray(["mymod"]),
+		PackedStringArray(["local:browser_smoke_alpha", "mymod"]),
 		PackedStringArray()
 	)
 	_expect(state, bool(save_deps.get("ok", false)), "save_deps")
 	var insert_deps: Dictionary = _core.blueprint_library_insert_with_dependencies(
-		library_root, deps_path, PackedStringArray(["mymod"])
+		library_root,
+		deps_path,
+		PackedStringArray(["local:browser_smoke_alpha", "mymod"])
 	)
 	_expect(state, bool(insert_deps.get("ok", false)), "insert_deps")
 
@@ -2084,7 +2093,7 @@ func _run_smoke() -> void:
 			if not (entry.get("dependencies", []) as Array).is_empty():
 				plain_empty = false
 	_expect(state, not deps_hash.is_empty(), "deps_listed")
-	_expect(state, deps_declared == 1, "deps_declared")
+	_expect(state, deps_declared == 2, "deps_declared")
 	_expect(state, not deps_resolved, "deps_unresolved")
 	_expect(state, plain_resolved, "deps_plain_resolved")
 	_expect(state, plain_empty, "deps_plain_empty")
@@ -2094,12 +2103,57 @@ func _run_smoke() -> void:
 		"deps_row_suffix"
 	)
 	_select_hash(deps_hash)
+	var deps_entry := _find_entry(deps_hash)
+	var present_line := _t(
+		"details_dep_present", {"id": "local:browser_smoke_alpha"}
+	)
+	var missing_line := _t("details_dep_missing", {"id": "mymod"})
 	_expect(state, _details_label.text.contains("mymod"), "deps_details")
 	_expect(
 		state,
-		_details_label.text.contains(_t("details_deps_unresolved")),
-		"deps_details_unresolved"
+		_details_label.text.contains(present_line),
+		"deps_present_marker"
 	)
+	inspect_checks += 1
+	_expect(
+		state,
+		_details_label.text.contains(missing_line),
+		"deps_missing_marker"
+	)
+	inspect_checks += 1
+	var present_index := _details_label.text.find(present_line)
+	var missing_index := _details_label.text.find(missing_line)
+	_expect(
+		state,
+		present_index >= 0 and missing_index > present_index,
+		"deps_inspect_order"
+	)
+	inspect_checks += 1
+	var inspect_present := 0
+	var inspect_missing := 0
+	for raw in deps_entry.get("dependencies", []):
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		if bool((raw as Dictionary).get("present", false)):
+			inspect_present += 1
+		else:
+			inspect_missing += 1
+	_expect(state, inspect_present == 1, "deps_inspect_present")
+	inspect_checks += 1
+	_expect(state, inspect_missing == 1, "deps_inspect_missing")
+	inspect_checks += 1
+	_expect(
+		state,
+		not bool(deps_entry.get("dependencies_resolved", true)),
+		"deps_inspect_unresolved"
+	)
+	inspect_checks += 1
+	_expect(
+		state,
+		(deps_entry.get("missing_dependencies", []) as Array) == ["mymod"],
+		"deps_inspect_missing_list"
+	)
+	inspect_checks += 1
 	_select_hash(alpha_hash)
 	_expect(
 		state,
@@ -2110,7 +2164,9 @@ func _run_smoke() -> void:
 	_select_hash(deps_hash)
 	_expect(
 		state,
-		_details_label.text.contains(str(STRINGS["de"]["details_deps_unresolved"])),
+		_details_label.text.contains(
+			_t("details_dep_missing", {"id": "mymod"})
+		),
 		"deps_details_de"
 	)
 	_set_locale("en")
@@ -2205,8 +2261,8 @@ func _run_smoke() -> void:
 	_expect(state, _details_label.text.contains("mymod"), "depsort_details")
 	_expect(
 		state,
-		_details_label.text.contains(_t("details_deps_unresolved")),
-		"depsort_details_unresolved"
+		_details_label.text.contains(_t("details_dep_missing", {"id": "mymod"})),
+		"depsort_details_missing"
 	)
 	_focus_list()
 	_handle_key_event(_smoke_key(KEY_G))
@@ -2251,6 +2307,7 @@ func _run_smoke() -> void:
 		print("BLUEPRINT_BROWSER status=ok checks=%d rows=%d thumbs=%d missing=%d filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1 depsort=1" % [
 			checks, output_rows, thumbs, missing
 		])
+		print("BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=%d" % inspect_checks)
 		get_tree().quit(0)
 		return
 	print(

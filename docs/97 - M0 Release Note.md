@@ -181,7 +181,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Example mod.** A data-only `tutorial:town` pack validates on a clean root with one material, room, and prop (`MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`).
 - **Saves and soak.** Committed save goldens now run in CI (`SAVE_GOLDEN files=4 roundtrip=4`), and the deterministic soak smoke runs there too (`SOAK drift=0`).
 - **Performance.** `scripts/frame_probe.sh` records per-run and median FPS plus p50/p95/p99 frame times, hitches, route hash, and hardware; the headless smoke is evidence plumbing, not a hardware result.
-- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and browser dependency inspection (blocked by the deny-all blueprint dependency load path).
+- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and blueprint dependency activation (read-only inspection now ships; see Wave 77).
 
 ### Wave 71 release-operations evidence (2026-12-10)
 
@@ -199,7 +199,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Corrupt-save recovery.** The menu offers an explicit Restore backup action when a corrupt save has a readable `.bak`; it keeps the bad primary as `.corrupt`, restores atomically, and enables Resume (`SAVE_RECOVERY status=ok checks=13 restored=1 cancel=1`).
 - **Small-screen layout.** Settings scrolls vertically; `LAYOUT_150 status=ok checks=21 en=ok de=ok scale=1.5` covers EN/DE at a 1280×720 window with 1.5 scale.
 - **Movement keys.** WASD or arrow schemes persist in `user://input_bindings.cfg`, apply to the editor and Mayor cameras, and reset with the other settings (`MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`).
-- **Deferred.** Colorblind/contrast modes, slot thumbnails, texture atlas, dependency-aware browsing/editor warnings, auth bans/kick, reconnect stress, per-profile settings, browser gallery/bulk delete, playtest triage, long-text pass, 1M dry-run, WASM host ABI, and the recorded human playtest.
+- **Deferred.** Colorblind/contrast modes, slot thumbnails, texture atlas, dependency activation (read-only browsing/editor inspection landed), auth bans/kick, reconnect stress, per-profile settings, browser gallery/bulk delete, playtest triage, long-text pass, 1M dry-run, WASM host ABI, and the recorded human playtest.
 
 ### Wave 73 accessibility, evidence, and authoring polish (2026-12-10)
 
@@ -276,3 +276,7 @@ The local aggregate and CI no longer hold separate M0 smoke lists (Q-133). `scri
 ### Wave 76 first-class Save As (2026-12-12)
 
 The pause menu gained **Save As…** directly after Save Now. It opens an in-panel dialog with three slot rows (name, `Pop n · Day n`, and an explicit `Occupied`/`Empty` marker), a name field, Save, and Cancel. Saving into a free slot writes the normal save, the `slot-N.meta.json` name sidecar, the `slot-N.info.json` population/day sidecar, and a thumbnail; an occupied slot raises an inline overwrite confirmation whose safe default is Cancel. Cancel and Esc write nothing and return focus to the Save As row. Save As uses the same world write and shared `godot/save_slots.gd` sidecar helpers as the picker and quick Save, and the chosen slot becomes the current quick-save target. Marker: `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1`. The M0 aggregate is now **seventeen smokes**; `PAUSE_MENU` stays `checks=41`.
+
+### Wave 77 blueprint dependency inspection (2026-12-12)
+
+`core_blueprint::inspect` answers the read-only question the deny-all loader could not: for every declared mod and resource pack, is a matching id present in the supplied local index? The browser renders one `present`/`missing` line per id in declared order instead of a single unresolved line (`BLUEPRINT_BROWSER checks=160 ... deps=1`; `BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=7`). The editor's `[deps]` refusal now names only the missing ids (`EDITOR_LIBRARY_DEPS status=ok checks=13 rows=2 blocked=1 loaded=1`). Inspection never loads, resolves, or mutates content; dependency activation remains deferred.

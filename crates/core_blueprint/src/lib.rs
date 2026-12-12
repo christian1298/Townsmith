@@ -22,9 +22,10 @@ pub mod package;
 
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
 pub use dependencies::{
-    declared as declared_dependencies, validate as validate_dependencies,
-    validate_with as validate_dependencies_with, DeclaredDependencies, DependencyIssue,
-    DependencyKind, DependencyReason,
+    declared as declared_dependencies, inspect as inspect_dependencies,
+    validate as validate_dependencies, validate_with as validate_dependencies_with,
+    DeclaredDependencies, DependencyIssue, DependencyKind, DependencyReason, DependencyStatus,
+    InspectionReport,
 };
 pub use error::BlueprintError;
 pub use format::{decode_voxels, encode_voxels, DecodedVoxels};
