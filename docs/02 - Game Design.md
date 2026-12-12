@@ -34,6 +34,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 - **Pause is a design freeze, not a menu.** It stops simulation progress only: citizens, construction, production, needs, economy, and day/night freeze. Players can still fly, inspect, place/remove buildings, edit blueprints, and plan for as long as they want. Construction progress starts when time resumes.
 - **No auto-resume timer.** In single-player, the pause lasts until you leave Architect Mode (or manually resume); in multiplayer, until an admin resumes or a resume vote passes.
 
+> [!note] HUD time controls
+> The world HUD now exposes these D-021 controls directly: a bottom-centre clock cluster with **Pause / 1× / 2× / 4×**, a visible paused banner that says editing is allowed, and **Space** + **1/2/4** keys. Single-player also auto-pauses on window-focus loss and never auto-resumes when focus returns; resuming is always explicit. In multiplayer the cluster is server-authoritative — a player without `time.control` sees the rate read-only, and the vote affordance appears only when a vote is possible. See [[102 - Settings and Accessibility]] §2.
+
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.
 - **Roads:** draw, upgrade, downgrade, intersections, sidewalks, bridges/tunnels later.
