@@ -74,12 +74,18 @@ var _open := false
 var _focus_index := 0
 
 var _root: Control
+var _panel: PanelContainer
 var _title: Label
 var _hint: Label
 var _status: Label
 var _buttons_box: VBoxContainer
 var _buttons: Array[Button] = []
 var _focusables: Array[Control] = []
+## The main-menu Settings overlay owns display, language, and input settings;
+## the pause overlay only has room for audio. This row states that boundary
+## instead of silently hiding the destination on keyboard/gamepad users.
+var _settings_button: Button
+var _settings_note: Label
 
 ## Restart confirmation. `_confirm_open` is the modal flag the input path and
 ## the smoke read; `_confirm_focus` indexes `CONFIRM_IDS`.
@@ -165,21 +171,21 @@ func _build_ui() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root.add_child(center)
 
-	var panel := PanelContainer.new()
-	panel.name = "Panel"
+	_panel = PanelContainer.new()
+	_panel.name = "Panel"
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = Color(0.07, 0.09, 0.12, 0.96)
 	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.65)
 	panel_style.set_border_width_all(1)
 	panel_style.set_corner_radius_all(8)
 	panel_style.set_content_margin_all(24)
-	panel.add_theme_stylebox_override("panel", panel_style)
-	center.add_child(panel)
+	_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_panel)
 
 	var column := VBoxContainer.new()
 	column.name = "Column"
 	column.add_theme_constant_override("separation", 10)
-	panel.add_child(column)
+	_panel.add_child(column)
 
 	_title = Label.new()
 	_title.name = "Title"
@@ -209,6 +215,32 @@ func _build_ui() -> void:
 		_buttons_box.add_child(button)
 		_buttons.append(button)
 
+	# The full Settings overlay lives in the front-end shell. The pause menu
+	# exposes audio only, so this row is deliberately disabled and explains
+	# the destination instead of pretending to open a second copy.
+	var settings_row := HBoxContainer.new()
+	settings_row.name = "SettingsRow"
+	settings_row.add_theme_constant_override("separation", 10)
+	column.add_child(settings_row)
+
+	_settings_button = Button.new()
+	_settings_button.name = "Item_settings"
+	_settings_button.custom_minimum_size = Vector2(BUTTON_WIDTH, BUTTON_HEIGHT)
+	_settings_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_settings_button.add_theme_font_size_override("font_size", 19)
+	_settings_button.disabled = true
+	_settings_button.focus_mode = Control.FOCUS_NONE
+	settings_row.add_child(_settings_button)
+
+	_settings_note = Label.new()
+	_settings_note.name = "SettingsNote"
+	_settings_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings_note.custom_minimum_size = Vector2(190.0, 0.0)
+	_settings_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_settings_note.add_theme_font_size_override("font_size", 13)
+	_settings_note.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	settings_row.add_child(_settings_note)
+
 	_build_settings_row(column)
 
 	_status = Label.new()
@@ -237,6 +269,10 @@ func _build_ui() -> void:
 		var next := _focusables[(index + 1) % _focusables.size()]
 		_focusables[index].focus_neighbor_top = previous.get_path()
 		_focusables[index].focus_neighbor_bottom = next.get_path()
+		# Tab and D-pad Left/Right use the same closed ring as Up/Down; the
+		# volume row still consumes Left/Right for its own value change.
+		_focusables[index].focus_neighbor_left = previous.get_path()
+		_focusables[index].focus_neighbor_right = next.get_path()
 
 	_build_confirm_overlay()
 
@@ -389,6 +425,10 @@ func _apply_labels() -> void:
 	_root.accessibility_name = title
 	_title.accessibility_name = title
 	_title.accessibility_description = _bounded(_t("base.ui.pause.a11y.title", title))
+	_panel.accessibility_name = title
+	_panel.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.panel", "Pause menu dialog")
+	)
 
 	var labels := {
 		"resume": _t("base.ui.pause.resume", "Resume"),
@@ -442,9 +482,34 @@ func _apply_labels() -> void:
 		_confirm_buttons[index].accessibility_description = _bounded(str(confirm_descriptions[confirm_id]))
 
 	_settings_label.text = _t("base.ui.pause.settings", "Audio")
+	_settings_label.accessibility_name = _settings_label.text
+	_settings_label.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.audio", "Audio settings")
+	)
 	_volume_label.text = _t("base.ui.pause.volume", "Volume")
+	_volume_label.accessibility_name = _volume_label.text
+	_volume_label.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.volume_label", "Master volume label")
+	)
 	_mute_toggle.text = _t("base.ui.pause.mute", "Mute")
 	_update_settings_labels()
+
+	var settings_name := _t("base.ui.pause.settings_button", "Settings")
+	_settings_button.text = settings_name
+	_settings_button.accessibility_name = settings_name
+	_settings_button.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.settings_disabled",
+		"Full settings are available from the Main Menu. Audio controls are available in this pause menu."
+	))
+	_settings_note.text = _t(
+		"base.ui.pause.settings_notice",
+		"Full settings: Main Menu. Audio is adjustable below."
+	)
+	_settings_note.accessibility_name = _t(
+		"base.ui.pause.a11y.settings_notice",
+		"Settings notice"
+	)
+	_settings_note.accessibility_description = _bounded(_settings_note.text)
 
 	_hint.text = _t("base.ui.pause.hint", "Up/Down or D-pad: focus · Left/Right: volume · Enter/A: choose · Esc/B: resume")
 	_hint.accessibility_name = _t("base.ui.pause.a11y.hint", "Pause menu controls")
@@ -604,8 +669,8 @@ func open() -> bool:
 	_confirm_open = false
 	_confirm_root.visible = false
 	_root.visible = true
-	_status.text = ""
-	_status.accessibility_description = ""
+	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
+	_status.accessibility_description = _bounded(_status.text)
 	_update_save_slot_label()
 	_load_settings()
 	get_tree().paused = true
@@ -824,8 +889,8 @@ func _quit() -> void:
 # --- input -----------------------------------------------------------------
 
 ## Keyboard/action path. Kept public so the headless smoke can drive the same
-## code without synthesising viewport events.
-func handle_key(code: int) -> bool:
+## code without synthesising viewport events. `shift` reverses Tab.
+func handle_key(code: int, shift: bool = false) -> bool:
 	if not _open:
 		return false
 	if _confirm_open:
@@ -835,6 +900,9 @@ func handle_key(code: int) -> bool:
 				return true
 			KEY_DOWN:
 				_move_confirm_focus(1)
+				return true
+			KEY_TAB:
+				_move_confirm_focus(-1 if shift else 1)
 				return true
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				_activate_confirm()
@@ -849,6 +917,9 @@ func handle_key(code: int) -> bool:
 			return true
 		KEY_DOWN:
 			_move_focus(1)
+			return true
+		KEY_TAB:
+			_move_focus(-1 if shift else 1)
 			return true
 		KEY_LEFT:
 			if focused_id() == "volume":
@@ -915,7 +986,7 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
-		if handle_key(code):
+		if handle_key(code, event.shift_pressed):
 			get_viewport().set_input_as_handled()
 		return
 	if event is InputEventJoypadButton and event.pressed:
@@ -1054,13 +1125,23 @@ func accessibility_snapshot() -> Dictionary:
 	return {
 		"locale": _i18n.locale() if _i18n != null else "",
 		"title": _a11y_entry(_title),
+		"panel": _a11y_entry(_panel),
 		"buttons": buttons,
 		"settings": {
 			"volume": _a11y_entry(_volume_slider),
 			"mute": _a11y_entry(_mute_toggle),
+			"label": _a11y_entry(_settings_label),
+			"volume_label": _a11y_entry(_volume_label),
 			"value": _volume,
 			"muted": _muted,
 			"focus_order": focus_order(),
+		},
+		"settings_row": {
+			"id": "settings",
+			"name": _settings_button.accessibility_name,
+			"description": _settings_button.accessibility_description,
+			"disabled": _settings_button.disabled,
+			"note": _settings_note.text,
 		},
 		"hint": _a11y_entry(_hint),
 		"status": _a11y_entry(_status),
@@ -1069,10 +1150,39 @@ func accessibility_snapshot() -> Dictionary:
 	}
 
 
+## Closed focus ring used by Tab, Up/Down, and the four gamepad directions.
+## Returns the ids in order plus one flag per neighbour direction so the smoke
+## can pin the cycle without reading private arrays.
+func focus_cycle() -> Dictionary:
+	var order: Array = []
+	var top_ok := true
+	var bottom_ok := true
+	var left_ok := true
+	var right_ok := true
+	var count := _focusables.size()
+	for index in count:
+		var control := _focusables[index]
+		order.append(str(FOCUS_IDS[index]))
+		var previous := _focusables[(index - 1 + count) % count]
+		var next := _focusables[(index + 1) % count]
+		top_ok = top_ok and control.focus_neighbor_top == previous.get_path()
+		bottom_ok = bottom_ok and control.focus_neighbor_bottom == next.get_path()
+		left_ok = left_ok and control.focus_neighbor_left == previous.get_path()
+		right_ok = right_ok and control.focus_neighbor_right == next.get_path()
+	return {
+		"order": order,
+		"top": top_ok,
+		"bottom": bottom_ok,
+		"left": left_ok,
+		"right": right_ok,
+	}
+
+
 func _a11y_entry(control: Control) -> Dictionary:
 	if control == null:
-		return {"name": "", "description": ""}
+		return {"name": "", "description": "", "live": 0}
 	return {
 		"name": control.accessibility_name,
 		"description": control.accessibility_description,
+		"live": control.accessibility_live,
 	}

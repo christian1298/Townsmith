@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - qa
@@ -145,7 +145,7 @@ Then the individual contracts:
 |---|---|
 | `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=7 focus=new_city ... checksum=349ec532` |
 | `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
-| `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=29` |
+| `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_save_slots.sh` | `SAVE_SLOTS status=ok checks=9 slots=3 current=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_palette.sh` | `EDITOR_PALETTE status=ok checks=73 chips=9 active=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_editor_doors.sh` | `EDITOR_DOOR status=ok checks=8 open=1 closed=1 blocked=1` and `EDITOR_DOOR_REDO status=ok checks=11 undo=1 redo=1` |
@@ -307,7 +307,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | # | Do this | Expected result |
 |---|---|---|
-| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume, Save Now, Restart City, Save to slot N, Main Menu, Quit, and the audio row. The world freezes (construction progress stops). |
+| E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume focused, Save Now, Restart City, Save to slot N, Main Menu, Quit, the audio row, and a Settings row explaining that full settings live in the Main Menu. Tab/Shift+Tab and D-pad cycle only the overlay; the world freezes (construction progress stops). |
 | E-2 | Wait 10–15 s, then Resume. | No time passes while paused; construction resumes from the same progress. There is no auto-resume. |
 | E-3 | While paused, check the audio slider and mute with Left/Right and Enter. | Volume/mute apply immediately; settings persist to `user://settings.cfg`; Esc/Resume still exits the overlay. |
 | E-4 | With the pause overlay open, move to **Main Menu** and activate it. | The game unpauses before the scene change; the menu appears without a frozen world behind it. |

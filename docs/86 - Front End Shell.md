@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - ui
@@ -113,7 +113,7 @@ values. Audio-only saves preserve it. `MENU_UI_SCALE status=ok checks=14
 scale=1 cancel=1` is the contract (`scripts/smoke_ui_scale.sh`).
 ## Pause restart (2026-12-09)
 
-The in-game pause overlay lists Resume, Save Now, **Restart City**, Save to slot N, Main Menu, Quit, and the audio row. Restart City opens a modal confirmation inside the overlay; Cancel is focused first and keeps the current campaign, while Restart reloads `world_placement.tscn` as a fresh New City campaign. The slot files are not modified until the next save. `PAUSE_MENU status=ok checks=34` pins the row, confirmation focus, cancel, and the unchanged audio settings contract.
+The in-game pause overlay lists Resume, Save Now, **Restart City**, Save to slot N, Main Menu, Quit, and the audio row. Restart City opens a modal confirmation inside the overlay; Cancel is focused first and keeps the current campaign, while Restart reloads `world_placement.tscn` as a fresh New City campaign. The slot files are not modified until the next save. `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` pins the row, confirmation focus, cancel, the unchanged audio contract, a polite open announcement, a closed forward/reverse Tab ring, a closed D-pad cycle, labelled panel/rows, and a disabled **Settings** row that points at the Main Menu overlay.
 
 ## Camera sensitivity and invert (2026-12-09)
 

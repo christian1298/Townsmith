@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-12
 tags:
   - townsmith
   - settings
@@ -71,7 +71,7 @@ The Settings overlay previews every change immediately. **Cancel** restores the 
 | Master volume | 0–100 | Applied to the Master bus; changes preview live and persist on drag end or Save. |
 | Mute | On / Off | Mutes the Master bus; persists immediately. |
 
-The pause menu exposes the same audio controls and a Save to slot action; it writes the same file.
+The pause menu exposes the same audio controls and a Save to slot action; it writes the same file. It also shows a disabled **Settings** row with an explanation: the full display/input overlay lives in the Main Menu, while audio stays adjustable in place.
 
 ## 4. Accessibility contracts
 
@@ -84,7 +84,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Controls help | `CONTROLS_HELP checks=19 rows=20` | Full keyboard reference and focus trap |
 | Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
-| Pause menu | `PAUSE_MENU checks=34` | Row focus, settings, save slot, restart confirmation |
+| Pause menu | `PAUSE_MENU checks=41 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. A full pad-only playthrough is still manual.
 

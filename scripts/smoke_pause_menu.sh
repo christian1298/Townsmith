@@ -16,7 +16,7 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 fi
 OUTPUT="$("$GODOT_BIN" --headless --path "$ROOT/godot" res://world_placement.tscn -- --pause-smoke 2>&1)"
 printf '%s\n' "$OUTPUT"
-if ! grep -qE '^PAUSE_MENU status=ok checks=[0-9]+$' <<<"$OUTPUT"; then
+if ! grep -qE '^PAUSE_MENU status=ok checks=[0-9]+ a11y=1 focus=1 pad=1$' <<<"$OUTPUT"; then
 	echo "Pause menu smoke failed: PAUSE_MENU marker mismatch" >&2
 	exit 1
 fi
