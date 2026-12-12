@@ -34,6 +34,7 @@
 mod bounded_read;
 
 pub mod advisor;
+pub mod budget;
 pub mod construction;
 pub mod content_docs;
 pub mod content_loader;
@@ -82,6 +83,10 @@ use std::fmt;
 
 pub use advisor::{
     advise, AdvisorInput, AdvisorMessage, AdvisorReport, Severity, MAX_ADVISOR_MESSAGES,
+};
+pub use budget::{
+    monthly_budget, rank_contributors, BudgetCategory, BudgetContributor, BudgetInput, BudgetKind,
+    BudgetLine, MonthlyBudget, MAX_CONTRIBUTORS, MONTH_DAYS,
 };
 pub use construction::{
     bulldoze_refund, campaign_phase_days_for, campaign_total_days_for, first_construction_payment,

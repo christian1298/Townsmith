@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-11-30
+updated: 2026-12-12
 tags:
   - townsmith
   - phase-3
@@ -27,6 +27,7 @@ In:
 - a pure `core_city::advisor` module with stable message codes, severity, title, detail, and named params;
 - rules for food, water, power, jobs, vacancies, happiness, commute, roads, construction, debt, and bankruptcy;
 - a `City Dashboard` overlay with population, district, policies, work, wellbeing, services, treasury, industry, roads, and construction sections;
+- an expandable monthly **Budget breakdown** under the dashboard body, rendered from the treasury ledger's own categories with signed amounts, ranked utility/service/loan contributors, a `—` fallback for categories with no monthly window, and EN/DE keyboard/pad rows (§5.11);
 - a District section that queries `district_summary` around the Mayor camera target or the selected building with a 256 m radius once per dashboard rebuild;
 - a Settlements section that lists every founded settlement in stable ascending-id order with name, owner, centre, radius, and a selected marker; `PageUp` / `PageDown` cycle a leading "none" entry plus every settlement, and an explicit selection overrides the District, Policies, and `F7` heatmap centres until cleared; a selected record adds a detail block under the list with its identity, its D-033 ownership/member/role/revision/tax-rate read model, the same 256 m district metrics, the smallest-id containing policy, and the district's completed/construction-site counts; `Shift+T` cycles an owned settlement's tax rate through `settlement_set_tax` (0 → 5 → … → 100 → 0), while unowned records reject locally without a bridge call; `Shift+C` claims the selected unowned record as the local `Mayor` player through `settlement_claim`; `Shift+Y` transfers the selected owned record to the lowest registered local player that is not the current owner through `settlement_transfer`; `Shift+X` releases the selected owned record through `settlement_release` after a second confirming press; `Shift+R` opens a rename overlay for the selected owned record and commits through `settlement_rename`; `Shift+I` invites the next local player, `Shift+M` cycles the lowest non-owner role, and `Shift+Delete` removes the lowest non-owner member after a second confirming press through the bridge membership mutations;
 - a Policies section that calls `district_policies_state` once per dashboard rebuild and reports the registered policy count plus the smallest-id policy whose inclusive XZ circle contains the same settlement/building/camera centre, with a compact keyboard editor for that policy (create default, remove, construction toggle, tax ±0.25, service funding ±0.25) through the existing bridge CRUD;
@@ -456,6 +457,16 @@ The selected settlement's detail block now lists the owner id and one row per me
 ### 5.10 Embedded settlement screen (`F10`)
 
 `F10` opens the production settlement shell as a shared-core overlay. The host calls `configure_shared(core, SEED)` before adding the scene, so list paging, detail, names, mutations, and the D-039 tax projection all read the live world store; no second `TownsmithCore` is created. The overlay owns the keyboard while visible, `Esc` or `F10` closes it, and the dashboard refreshes after close. The standalone `settlement_screen.tscn` still creates its own core when launched directly. The shared-core lifecycle is covered by `scripts/smoke_settlement_embed.sh` (`SETTLEMENT_EMBED_SMOKE status=ok ...`), and the full world smoke remains green.
+
+### 5.11 Monthly budget breakdown
+
+The dashboard's budget area gains an expandable **Budget breakdown** section (`godot/budget_breakdown.gd`) below the rich-text body. It is refreshed by `_update_dashboard` once per existing 0.5 s rebuild with one `budget_breakdown(SEED)` payload; there is no per-frame recompute and no new save field.
+
+The bridge builds the payload from `core_city::budget`, a pure accessor over the treasury's existing rates and the derived city counts. It reuses the ledger's own categories — resident tax, business tax, D-039 settlement tax, refunds, wages, building upkeep, utility upkeep, civic service funding, loan service, and construction — in a fixed income-then-expense order. Amounts are one 30-day game month at the current daily rates, so they match the treasury line's daily rates. District tax and service-funding weights are neutral in this projection, exactly as in `economy_state().daily_net`; applying live policy weights is a separate treasury change.
+
+Income rows render with a leading `+`, expense rows with `−`, and the total is the sum of the available signed rows. Expanding a row (Enter/A or a click on a focusable row) reveals up to three ranked contributors from data the stores already expose: operational utility sites by kind, operational civic service sites by kind, and outstanding loans. Rows with no split show the localized "No contributor detail" line. A category the ledger cannot window reads `—`, never a fabricated zero: `construction_spent` and refunds are cumulative today, so those two rows report `available=false` until the ledger gains month buckets. A closed treasury renders every row and the total as `—`.
+
+The period line reads `This month · day N of 30` (locale-formatted), and every row's screen-reader name carries the signed amount and the period phrase ("this month, 30 days"). All labels are keyed in EN/DE. The section is keyboard- and pad-navigable: Up/Down moves through the ten rows, Enter/A toggles the focused row, and Down from the last Demand & capacity row or Up from the first budget row crosses between the two sections. The headless contract is `scripts/smoke_budget_breakdown.sh` (`BUDGET_BREAKDOWN status=ok checks=85 income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1`); it covers both locales, signed amounts, the sum, contributors, the missing-category fallback, node reuse, and pad focus.
 
 ## 6. Smoke
 

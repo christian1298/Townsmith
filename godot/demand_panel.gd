@@ -175,6 +175,13 @@ func focus_first() -> bool:
 	return has_row_focus()
 
 
+func focus_last() -> bool:
+	if _rows.is_empty():
+		return false
+	_rows[_rows.size() - 1].grab_focus()
+	return has_row_focus()
+
+
 func has_row_focus() -> bool:
 	for row in _rows:
 		if row.has_focus():
