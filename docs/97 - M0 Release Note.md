@@ -296,3 +296,9 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 `godot/profile.gd` resolves a profile id from `--profile <id>` (user args, after `--`), then `TOWNSMITH_PROFILE`, then `default`; it lowercases and sanitizes to `[a-z0-9_-]{1,32}` and falls back to `default` for anything malformed. `MenuSettings`, `InputBindings`, and the editor prefs now read and write the resolved paths. `default` keeps `user://settings.cfg`, `user://input_bindings.cfg`, and `user://editor_prefs.cfg` byte-for-byte; a named profile uses `user://profiles/<id>/` and creates the directory only on its first save. An existing install is never copied or moved, and a named profile starts from built-in defaults. Contract: `PROFILE_SETTINGS status=ok checks=43 default=1 legacy=1 isolate=1 sanitize=1 persist=1` (`scripts/smoke_profile_settings.sh`, including a two-process restart).
 
 - **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
+
+### Wave 76 reduced-motion UI transitions (2026-12-12)
+
+Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
+
+- **Deferred.** A visual pass on target hardware; future animation must opt in through `UiMotion`. The main menu itself stays unanimated.
