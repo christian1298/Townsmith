@@ -564,9 +564,12 @@ impl SharedServer {
             }
             // D-041 ban/unban are listener state too: they persist a sidecar
             // file and revoke tokens, so they never reach the world evaluator
-            // or the journal.
+            // or the journal. IP ban/unban use the same file.
             Ok(command @ (ClientCommand::Ban { .. } | ClientCommand::Unban { .. })) => {
                 return self.handle_ban(connection_id, &command);
+            }
+            Ok(command @ (ClientCommand::BanIp { .. } | ClientCommand::UnbanIp { .. })) => {
+                return self.handle_ban_ip(connection_id, &command);
             }
             Ok(ClientCommand::ListBans) => {
                 return self.handle_list_bans(connection_id);
@@ -982,11 +985,144 @@ impl SharedServer {
         })
     }
 
+    /// Ban or unban one peer address (D-041).
+    ///
+    /// The listener half of the offline `--ban-ip`/`--ban-remove-ip` options:
+    /// same normalization, same `0600` atomic sidecar, and the same expiry
+    /// pruning before a write. The file is persisted first, then the installed
+    /// list is replaced so only a durable ban takes effect. A live session from
+    /// that address is evicted on its next non-exit command by the world's
+    /// pre-auth IP check, matching the identity ban path.
+    ///
+    /// Permission is decided before the address is validated, so a non-admin
+    /// always sees `role.forbidden` and never gets an address-validation oracle.
+    fn handle_ban_ip(&self, connection_id: u64, command: &ClientCommand) -> io::Result<Step> {
+        let (raw_ip, reason, banning, duration) = match command {
+            ClientCommand::BanIp {
+                ip,
+                reason,
+                duration,
+            } => (ip.clone(), reason.clone(), true, duration.clone()),
+            ClientCommand::UnbanIp { ip } => (ip.clone(), None, false, None),
+            _ => unreachable!("caller only routes ban_ip/unban_ip"),
+        };
+
+        let mut world = self.lock_world()?;
+        if !world.session_hello(connection_id) {
+            return Ok(reject_step(
+                crate::auth::codes::AUTH_REQUIRED,
+                "ban_ip requires an authenticated session",
+            ));
+        }
+        if world.session_role(connection_id) != ClientRole::Admin {
+            return Ok(reject_step(
+                crate::world::codes::FORBIDDEN,
+                "ban_ip requires the admin role",
+            ));
+        }
+        let Some(auth) = world.auth_mut() else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "ban_ip requires an operator ban file (--bans PATH)",
+            ));
+        };
+        let Some(path) = auth
+            .bans()
+            .and_then(|list| list.path().map(std::path::Path::to_path_buf))
+        else {
+            return Ok(reject_step(
+                crate::auth::codes::BAN_FILE_REQUIRED,
+                "ban_ip requires an operator ban file (--bans PATH)",
+            ));
+        };
+
+        let ip = match crate::auth::bans::normalize_ip(&raw_ip) {
+            Ok(ip) => ip,
+            Err(error) => return Ok(reject_step(error.code(), error.message())),
+        };
+
+        let mut list = auth.bans().cloned().unwrap_or_default();
+        let now = clock_secs();
+        let pruned = list.prune_expired(now);
+        let (expires_at, reason_text) = if banning {
+            let raw_duration = duration.as_deref().unwrap_or("never");
+            let expires_at = match crate::auth::bans::parse_ban_duration(raw_duration, now) {
+                Ok(expires_at) => expires_at,
+                Err(error) => return Ok(reject_step(error.code(), error.message())),
+            };
+            let reason_text = reason
+                .unwrap_or_else(|| "banned by an operator".to_string())
+                .trim()
+                .to_string();
+            if reason_text.is_empty()
+                || reason_text.chars().count() > crate::auth::bans::MAX_REASON_CHARS
+            {
+                return Ok(reject_step(
+                    crate::auth::codes::BAN_REASON_INVALID,
+                    "ban reason must be 1-200 characters",
+                ));
+            }
+            (expires_at, Some(reason_text))
+        } else {
+            (None, None)
+        };
+
+        let (changed, installed_expiry) = if banning {
+            if list.contains_ip(&ip) {
+                (
+                    false,
+                    list.record_for_ip(&ip)
+                        .and_then(|record| record.expires_at_unix),
+                )
+            } else {
+                match list.insert_ip_at(
+                    &ip,
+                    crate::auth::bans::IpBanRecord {
+                        reason: reason_text.unwrap_or_else(|| "banned by an operator".to_string()),
+                        created_at_unix: now,
+                        expires_at_unix: expires_at,
+                    },
+                    now,
+                ) {
+                    Ok(_) => (true, expires_at),
+                    Err(error) => return Ok(reject_step(error.code(), error.message())),
+                }
+            }
+        } else if list.remove_ip(&ip) {
+            (true, None)
+        } else {
+            (false, None)
+        };
+
+        if changed || !pruned.is_empty() {
+            if let Err(error) = list.save_at(&path, now) {
+                return Ok(reject_step(error.code(), error.message()));
+            }
+            auth.set_bans(list);
+        }
+        let ip_bans = auth.bans().map_or(0, |installed| installed.ip_len()) as u32;
+        drop(world);
+        Ok(Step {
+            responses: vec![ServerMessage::IpBanReport {
+                ip,
+                banned: banning,
+                changed,
+                ip_bans,
+                expires_at: installed_expiry,
+            }],
+            closed: false,
+            advanced: false,
+            authenticated: false,
+        })
+    }
+
     /// List installed bans (Admin only), pruning expired entries first.
     ///
     /// Read-only apart from expiry pruning: when a prune removes anything the
     /// shortened list is persisted before it is reported, so the file and the
-    /// live registry stay in step.
+    /// live registry stay in step. The page is bounded by
+    /// [`crate::auth::bans::BAN_LIST_PAGE_SIZE`]: identity bans first, then IP
+    /// bans, each in stable key order.
     fn handle_list_bans(&self, connection_id: u64) -> io::Result<Step> {
         let mut world = self.lock_world()?;
         if !world.session_hello(connection_id) {
@@ -1020,19 +1156,38 @@ impl SharedServer {
         }
 
         let installed = auth.bans().cloned().unwrap_or_default();
-        let mut bans = Vec::new();
-        for entry in installed.iter() {
-            bans.push(crate::protocol::BanListEntry {
+        let page = installed.page(crate::auth::bans::BAN_LIST_PAGE_SIZE);
+        let bans: Vec<crate::protocol::BanListEntry> = page
+            .entries
+            .into_iter()
+            .map(|entry| crate::protocol::BanListEntry {
                 account_id: entry.account_id.to_string(),
-                reason: entry.reason.clone(),
+                reason: entry.reason,
                 created_at: entry.created_at,
                 expires_at: entry.expires_at,
-            });
-        }
+            })
+            .collect();
+        let ip_bans: Vec<crate::protocol::IpBanListEntry> = page
+            .ip_entries
+            .into_iter()
+            .map(|(ip, record)| crate::protocol::IpBanListEntry {
+                ip,
+                reason: record.reason,
+                created_at: record.created_at_unix,
+                expires_at: record.expires_at_unix,
+            })
+            .collect();
         let count = bans.len() as u32;
+        let ip_count = ip_bans.len() as u32;
         drop(world);
         Ok(Step {
-            responses: vec![ServerMessage::BanListReport { bans, count }],
+            responses: vec![ServerMessage::BanListReport {
+                bans,
+                count,
+                ip_bans,
+                ip_count,
+                truncated: page.truncated,
+            }],
             closed: false,
             advanced: false,
             authenticated: false,
