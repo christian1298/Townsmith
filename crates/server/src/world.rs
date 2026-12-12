@@ -6444,6 +6444,54 @@ mod tests {
     }
 
     #[test]
+    fn cidr_range_blocks_auth_join_for_covered_peers_only() {
+        let now = 1_700_000_000;
+        // First and last host of a v4 /24 are denied through the normal
+        // admission path with the same generic code as an exact ban.
+        for peer in ["192.0.2.0", "192.0.2.255"] {
+            let mut world = auth_world(now);
+            world.set_session_ip(1, peer.parse().expect("peer ip"));
+            let bans = ip_ban("192.0.2.0/24", now, None);
+            world.auth_mut().expect("auth").set_bans(bans);
+            match world.apply(&ClientCommand::AuthJoin {
+                account: "alice".to_string(),
+                credential: "password123".to_string(),
+            }) {
+                ServerMessage::Reject { code, .. } => {
+                    assert_eq!(code, crate::auth::codes::AUTH_BANNED, "{peer}");
+                }
+                other => panic!("expected auth.banned for {peer}, got {other:?}"),
+            }
+            assert!(!world.hello_accepted(), "{peer} must not get a session");
+        }
+
+        // Just outside the range still joins.
+        for peer in ["192.0.1.255", "192.0.3.0"] {
+            let mut world = auth_world(now);
+            world.set_session_ip(1, peer.parse().expect("peer ip"));
+            let bans = ip_ban("192.0.2.0/24", now, None);
+            world.auth_mut().expect("auth").set_bans(bans);
+            join_as_alice(&mut world);
+            assert!(world.hello_accepted(), "{peer} is outside the range");
+        }
+
+        // A native v6 range uses the same path.
+        let mut world = auth_world(now);
+        world.set_session_ip(1, "2001:db8:1::dead".parse().expect("v6 peer"));
+        let bans = ip_ban("2001:db8::/32", now, None);
+        world.auth_mut().expect("auth").set_bans(bans);
+        match world.apply(&ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_BANNED);
+            }
+            other => panic!("expected auth.banned for the v6 range, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn auth_requires_join_before_plain_hello() {
         let mut world = auth_world(1_700_000_000);
         let before = world.checksum();

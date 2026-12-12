@@ -14,7 +14,8 @@
 //!   tokens, BLAKE3 hashes at rest, a 24 h absolute expiry, generation
 //!   rotation, and stale-generation family revocation, driven by an injected
 //!   clock (every call takes `now_secs`; there is no wall clock here).
-//! - [`bans`] — the operator ban file keyed by `account_id`. A ban is checked
+//! - [`bans`] — the operator ban file keyed by `account_id` and by exact-host
+//!   or CIDR network. A ban is checked
 //!   only after a password or token verifies, never before, so an
 //!   unauthenticated caller cannot use `auth.banned` to enumerate accounts.
 //!
@@ -186,8 +187,9 @@ impl AuthState {
     /// True when `ip` is banned at `now`.
     ///
     /// IP bans are checked before a credential is verified, so this is the
-    /// pre-auth half of the ban check. An unexpired record for the canonical
-    /// address (IPv4-mapped IPv6 folded to IPv4) blocks the connection.
+    /// pre-auth half of the ban check. An unexpired exact-host or CIDR record
+    /// covering the canonical address (IPv4-mapped IPv6 folded to IPv4) blocks
+    /// the connection.
     #[must_use]
     pub fn is_ip_banned(&self, ip: IpAddr, now: u64) -> bool {
         self.bans
@@ -537,6 +539,9 @@ pub mod codes {
     pub const BAN_REASON_INVALID: &str = "ban.reason_invalid";
     /// A `--ban-ip`/`--ban-remove-ip` address is not a valid IPv4/IPv6 literal.
     pub const BAN_IP_INVALID: &str = "ban.ip_invalid";
+    /// A CIDR prefix has a bad mask length, set host bits, or is wider than
+    /// `/8` (IPv4) or `/16` (IPv6).
+    pub const BAN_CIDR_INVALID: &str = "ban.cidr_invalid";
     /// The account file is not valid JSON or has the wrong shape.
     pub const ACCOUNT_FILE_INVALID: &str = "account.file_invalid";
     /// The account file uses a format version this server does not read.
@@ -675,6 +680,7 @@ mod tests {
             codes::BAN_FILE_REQUIRED,
             codes::BAN_REASON_INVALID,
             codes::BAN_IP_INVALID,
+            codes::BAN_CIDR_INVALID,
             codes::ACCOUNT_FILE_INVALID,
             codes::ACCOUNT_FILE_VERSION,
             codes::ACCOUNT_DUPLICATE,

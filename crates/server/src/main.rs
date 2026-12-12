@@ -24,7 +24,7 @@ use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
     hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
 };
-use townsmith_server::auth::bans::{normalize_ip, BanEntry, BanList, IpBanRecord};
+use townsmith_server::auth::bans::{BanEntry, BanList, IpBanNetwork, IpBanRecord};
 use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
@@ -897,8 +897,9 @@ fn ban_expiry_text(expires_at: Option<u64>) -> String {
 }
 
 /// `--ban-list [PATH]`: validate the ban file like startup, print one
-/// `BAN ...` or `BAN_IP ...` line per record in stable key order, then a
-/// `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary and exit.
+/// `BAN ...`, `BAN_IP ...`, or `BAN_CIDR ...` line per record in stable key
+/// order, then a `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary
+/// and exit. Exact hosts and CIDR ranges have distinct line kinds.
 ///
 /// Expired entries are pruned from the in-memory view with the current clock,
 /// so an old file lists only live bans. This is a read-only list, not a
@@ -925,10 +926,14 @@ fn run_ban_list(args: &[String]) -> ! {
             ban_expiry_text(entry.expires_at)
         );
     }
-    for (ip, record) in list.ip_iter() {
+    for (network, record) in list.ip_iter() {
+        let kind = if network.is_host() {
+            format!("BAN_IP ip={network}")
+        } else {
+            format!("BAN_CIDR cidr={network}")
+        };
         println!(
-            "BAN_IP ip={} created_at={} reason={} expires={}",
-            ip,
+            "{kind} created_at={} reason={} expires={}",
             record.created_at_unix,
             quote_ban_reason(&record.reason),
             ban_expiry_text(record.expires_at_unix)
@@ -1131,8 +1136,8 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
     std::process::exit(0);
 }
 
-/// `--ban-ip ADDR --bans PATH [--reason TEXT] [--for …]`: add one normalized
-/// IP ban, print a marker, and exit.
+/// `--ban-ip ADDR|CIDR --bans PATH [--reason TEXT] [--for …]`: add one
+/// normalized exact-host or CIDR ban, print a marker, and exit.
 fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
     const MARKER: &str = "SERVER_BAN_IP";
     let path = ban_file_path(args, MARKER, "--ban-ip");
@@ -1170,15 +1175,18 @@ fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
     std::process::exit(0);
 }
 
-/// `--ban-remove-ip ADDR --bans PATH`: remove one normalized IP ban and exit.
+/// `--ban-remove-ip ADDR|CIDR --bans PATH`: remove one exact normalized IP or
+/// range key and exit.
 ///
-/// An invalid address is an argument error (exit 2); removing an address that
-/// is not banned is a `removed=0` no-op that never rewrites the file.
+/// Removal is exact-key removal: removing `192.0.2.5` leaves a covering
+/// `192.0.2.0/24`, and removing the range leaves exact hosts inside it. An
+/// invalid address or prefix is an argument error (exit 2); removing a key
+/// that is not banned is a `removed=0` no-op that never rewrites the file.
 fn run_ban_remove_ip(args: &[String], raw_ip: &str) -> ! {
     const MARKER: &str = "SERVER_BAN_IP_REMOVE";
     let path = ban_file_path(args, MARKER, "--ban-remove-ip");
-    let ip = match normalize_ip(raw_ip) {
-        Ok(ip) => ip,
+    let ip = match IpBanNetwork::parse(raw_ip) {
+        Ok(ip) => ip.to_string(),
         Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
     };
     let now = clock_secs();
@@ -1458,7 +1466,8 @@ fn print_usage() {
             "  --bans PATH                Operator ban JSON, 0600 on Unix; requires --accounts\n",
             "                             Prints SERVER_BANS status=ok bans=N\n",
             "  --ban-list [PATH]          Validate the ban file and print one\n",
-            "                             BAN account=… or BAN_IP ip=… line per record\n",
+            "                             BAN account=…, BAN_IP ip=… (exact host), or\n",
+            "                             BAN_CIDR cidr=… (range) line per record\n",
             "                             with expires=<unix|never>, then SERVER_BANS\n",
             "                             status=ok bans=N ip_bans=M file=PATH\n",
             "                             (file=missing when absent), exit 0.\n",
@@ -1473,12 +1482,14 @@ fn print_usage() {
             "                             prints SERVER_BAN_REMOVE status=ok\n",
             "                             removed=0|1 bans=N. Removing an absent ban is\n",
             "                             a no-op with exit 0 and never rewrites the file\n",
-            "  --ban-ip ADDR              Add one IP ban to --bans and exit; same\n",
-            "                             --reason/--for options. IPv4-mapped IPv6 is\n",
-            "                             normalized to IPv4. Prints SERVER_BAN_IP\n",
-            "                             status=ok ip=… expires=… ip_bans=N path=…\n",
-            "  --ban-remove-ip ADDR       Remove one IP ban and exit; prints\n",
-            "                             SERVER_BAN_IP_REMOVE status=ok removed=0|1\n",
+            "  --ban-ip ADDR|CIDR         Add one exact-host or range IP ban to\n",
+            "                             --bans and exit; same --reason/--for options.\n",
+            "                             IPv4-mapped IPv6 is normalized to IPv4.\n",
+            "                             Prints SERVER_BAN_IP status=ok ip=…\n",
+            "                             expires=… ip_bans=N path=…\n",
+            "  --ban-remove-ip ADDR|CIDR  Remove one exact IP/range key and exit;\n",
+            "                             prints SERVER_BAN_IP_REMOVE\n",
+            "                             status=ok removed=0|1 ip_bans=N\n",
             "  --account-password-env VAR Password variable (default\n",
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
             "                             An id is derived from the normalized name\n",
