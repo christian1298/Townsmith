@@ -181,7 +181,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Example mod.** A data-only `tutorial:town` pack validates on a clean root with one material, room, and prop (`MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`).
 - **Saves and soak.** Committed save goldens now run in CI (`SAVE_GOLDEN files=4 roundtrip=4`), and the deterministic soak smoke runs there too (`SOAK drift=0`).
 - **Performance.** `scripts/frame_probe.sh` records per-run and median FPS plus p50/p95/p99 frame times, hitches, route hash, and hardware; the headless smoke is evidence plumbing, not a hardware result.
-- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and blueprint dependency activation (read-only inspection now ships; see Wave 77).
+- **Deferred.** WASM mod sandbox, export/package presets, key rebinding, colorblind/contrast modes, 24-hour four-player soak, save-slot thumbnails, texture atlas, and blueprint dependency activation (read-only inspection and activation preview now ship; see Waves 77 and 78).
 
 ### Wave 71 release-operations evidence (2026-12-10)
 
@@ -310,3 +310,9 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
+
+### Wave 78 blueprint activation preview (2026-12-12)
+
+`core_blueprint::preview_activation` is the pure, read-only answer to "what would happen if this package were activated?". It reuses `inspect` for the dependency list and adds stable blockers: `deps.missing` (a declaration is absent), `id.duplicate` (the active registry defines the same `(kind, id)` with different content), `kind.conflict` (another library package claims the same id), `content.mismatch` (the world recorded a different content identity), and `package.corrupt` (the bytes cannot be read). Output is sorted by code, then id, then detail and deduplicated; `would_load` is true only when there are no blockers and every dependency is present. Each package also reports the definitions it would add, sorted by `(kind, id)`.
+
+The bridge exposes the result as additive per-entry catalog fields (`preview_blockers`, `preview_adds`, `preview_would_load`) without a new FFI method. The browser's details pane now ends with a **Preview activation** section: blockers are localized EN/DE, the definition count is shown, and a clean package says it is ready to activate while activation itself stays disabled. The library index is the same catalog and the active registry is empty in the standalone browser, so missing dependencies and cross-package id claims are the checks that surface there; the core API covers all five codes for future live-registry callers. Marker: `BLUEPRINT_ACTIVATION_PREVIEW status=ok blockers=2 adds=3 ready=1 blocked=1 order=1`; the existing `BLUEPRINT_BROWSER checks=172 ... deps=1` and `BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=7` contracts stay green. This previews activation only; the loader remains deny-all and no package is applied.

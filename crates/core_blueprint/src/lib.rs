@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod activation;
 pub mod dependencies;
 pub mod error;
 pub mod format;
@@ -20,6 +21,10 @@ pub mod limits;
 pub mod metadata;
 pub mod package;
 
+pub use activation::{
+    preview_activation, ActivationDefinition, ActivationPackage, ActivationPreview, ActiveRegistry,
+    Blocker, BlockerCode, LibraryIndex, LibraryPackage, SavedPackage, KIND_BLUEPRINT,
+};
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
 pub use dependencies::{
     declared as declared_dependencies, inspect as inspect_dependencies,
