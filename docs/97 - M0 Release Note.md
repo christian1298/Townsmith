@@ -220,7 +220,7 @@ The pause menu gained **Restart City** after Save Now. It opens an in-panel conf
 - **Movement key capture.** Settings gained per-action **Rebind movement keys** capture on top of the WASD/arrow schemes: forward, back, left, right, with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults (`MENU_KEYCAPTURE checks=17 captured=1 conflict=1 cancel=1`).
 - **Grid snap.** The editor has a `Shift+G` snap toggle with 10 cm / 50 cm / 1 m steps, persisted in `user://editor_prefs.cfg`, applied to the cursor, shape points, and ghost (`GRID_SNAP checks=13 snap=1 off=1 persist=1`).
 - **First-run objectives.** A dismissible objective card (place a blueprint, build it, move a resident in) reads real counters and persists in `user://onboarding.cfg` (`OBJECTIVE_CARD checks=26 rows=3 dismiss=1 reopen=1`).
-- **Deferred.** Dependency activation, gamepad-only playthrough, restart/resume soak, crash consent, palette remap, and the recorded human playtest.
+- **Deferred.** Dependency activation, gamepad-only playthrough, restart/resume soak, palette remap, and the recorded human playtest.
 
 ### Wave 76 voxel texture array (2026-12-12)
 
@@ -240,3 +240,9 @@ The save picker gained a focusable **Sort** row: **Name** (slot order, the previ
 ### Wave 76 content validation parity (2026-12-12)
 
 `townsmith-content validate` now calls `core_city::content_validate::validate_content_tree`, which runs the runtime path once: load order, one document read per pack, the `(kind, id)` merge conflict rule, `RuntimeContent::build`, cross-pack reference validation, and `documents_checksum`. The CLI JSON report gained a `registry` object (`packs`, `documents`, `ids`, `checksum`, per-kind `kinds`) beside the unchanged top-level fields and failure codes. `parity_matches_the_runtime_registry` compares the report against a registry built independently through `discover_packs` → `merge_content_documents` → `RuntimeContent::build` for `content/mods` and `examples/mod`; `scripts/smoke_content_parity.sh` prints `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` and runs in the CI content job. Still deferred: live-pack adoption by placement costs and simulation, and a mod-manager selection flow.
+
+### Privacy and crash consent (2026-12-12)
+
+- **Setting.** Settings gained **Crash reports** with `off`, `ask` (default), and `always`, persisted as `[privacy] crash_reports`; EN/DE copy states that this build has no upload path (`PRIVACY_CONSENT status=ok default=ask off=1 ask=1 always=1 persist=1 capture=1`).
+- **Wrapper.** `scripts/crash_report.sh` reads the same setting through `scripts/privacy_consent.sh` (`--settings` / `TOWNSMITH_SETTINGS` / Godot user dir); `off` writes nothing and prints `CRASH_CONSENT skipped=1 reason=off` while still running the child. Reports stay local and now record the consent mode.
+- **Docs.** [[107 - Privacy and Crash Consent]] covers collected data, storage, deletion, and the store-submission checklist. Localized store-policy copy, platform crash upload, and a native first-crash dialog remain external.

@@ -409,5 +409,6 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[104 - Dedicated Server Runbook]] | Start, monitor, back up, soak, and recover a dedicated server | You operate or soak a server |
 | [[105 - Screen Reader Pass]] | Manual platform screen-reader procedure and report template | You run an accessibility pass |
 | [[106 - Rollback Runbook]] | Restoring a save after corruption; chain inventory and verification | Ops |
+| [[107 - Privacy and Crash Consent]] | Local crash evidence, opt-in modes, deletion, store-submission checklist | You ship or review privacy copy |
 | [[94 - Vertical Slice M0]] | First playable slice: New City, starter kit, five-step tutorial, pause/autosave | You work on the first playable campaign flow |
 | [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |

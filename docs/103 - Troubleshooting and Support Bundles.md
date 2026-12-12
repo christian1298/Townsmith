@@ -2,7 +2,7 @@
 title: Troubleshooting and Support Bundles
 project: Townsmith
 status: active
-updated: 2026-12-09
+updated: 2026-12-12
 tags:
   - townsmith
   - support
@@ -77,8 +77,11 @@ Override it with `TOWNSMITH_USER_DIR=/path` for a portable or test install.
 ```bash
 ./scripts/crash_report.sh --path godot res://world_placement.tscn
 ./scripts/crash_report.sh -- --playtest
+./scripts/crash_report.sh --settings /path/to/settings.cfg --path godot
 ./scripts/smoke_crash_report.sh
 ```
+
+The wrapper reads `[privacy] crash_reports` from the settings file (`--settings`, then `TOWNSMITH_SETTINGS`, then the Godot user directory). With `off` it runs the game but writes no log or report and prints `CRASH_CONSENT skipped=1 reason=off`; `ask` (default) and `always` capture locally. There is no upload path in this build.
 
 On success it prints `CRASH_REPORT status=clean path=<log>` and creates no report directory. On failure it prints `CRASH_REPORT status=captured path=<dir> exit=N` and writes `report.md`, `godot.log`, and `environment.txt` under `crash_reports/crash_<UTC>/` (gitignored). The wrapper is local-only: no network, no automatic upload, and no save copying. Attach the report directory to a bug report after reviewing it.
 
@@ -86,6 +89,7 @@ On success it prints `CRASH_REPORT status=clean path=<log>` and creates no repor
 
 - [[100 - Manual Test Checklist]] — routes and bug template.
 - [[102 - Settings and Accessibility]] — settings file schema and location.
+- [[107 - Privacy and Crash Consent]] — consent modes, local-only evidence, deletion, and store checklist.
 - [[75 - Save Load Stress]] — atomic writes and corruption behavior.
 - [[87 - Dedicated Server Operations]] — server logs and runbook.
 - [[101 - Phase 8 Release Readiness]] — crash-reporting gap and release gates.

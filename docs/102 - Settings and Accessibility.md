@@ -44,6 +44,9 @@ window_mode="windowed"
 vsync=true
 fps_cap=0
 ui_scale=1.0
+
+[privacy]
+crash_reports="ask"
 ```
 
 ## 2. Display settings
@@ -62,6 +65,7 @@ ui_scale=1.0
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. Read once per world load, so a change applies on the next load, not mid-session. |
 | Save slot sort | Name / Population / Age | Picker display order; stored as `[gameplay] slot_sort`. Population and Age sort descending, missing or invalid stats go last, ties fall back to slot number, and a hand-edited unknown value falls back to Name. Display-only: it never rewrites a save or sidecar. |
+| Crash reports | Off / Ask / Always | Stored as `[privacy] crash_reports`; **Ask** is the default. **Off** makes `scripts/crash_report.sh` write nothing and print `CRASH_CONSENT skipped=1 reason=off`. **Ask** and **Always** capture locally after a crash. There is no telemetry or upload path; see [[107 - Privacy and Crash Consent]]. |
 | Reset defaults | Button | Restores every setting in the preview; Save persists, Cancel still restores the opening snapshot. |
 
 The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.
@@ -116,6 +120,7 @@ GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
@@ -129,5 +134,6 @@ The settings smokes use isolated `user://` paths, so they never touch the real `
 - [[86 - Front End Shell]] — menus, scene map, slot picker.
 - [[100 - Manual Test Checklist]] — Route F covers UI and accessibility.
 - [[101 - Phase 8 Release Readiness]] — release-level gaps.
+- [[107 - Privacy and Crash Consent]] — crash-report consent, local evidence, deletion.
 - [[16 - Localization]] — EN/DE strings and number formatting.
 - [[30 - Editor Shell]] — editor focus and a11y model.

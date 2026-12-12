@@ -4,6 +4,7 @@
 # Usage:
 #   GODOT=/path/to/godot ./scripts/crash_report.sh [godot args...]
 #   GODOT=/path/to/godot ./scripts/crash_report.sh --out /tmp/incidents --headless
+#   ./scripts/crash_report.sh --settings /path/settings.cfg [godot args...]
 #   ./scripts/crash_report.sh --self-test
 #
 # Every run tees stdout/stderr to crash_reports/logs/godot_<UTC>.log. A non-zero
@@ -11,17 +12,25 @@
 # with report.md, godot.log and environment.txt. The wrapper never uploads
 # anything, never copies save contents, and returns the child's exit status so
 # callers can gate on it. Reports are local only and gitignored.
+#
+# The `[privacy] crash_reports` setting (`off`, `ask`, `always`) gates the
+# wrapper. `off` runs the child, writes no log or report, and prints
+# `CRASH_CONSENT skipped=1 reason=off`. The settings path comes from
+# `--settings`, then `TOWNSMITH_SETTINGS`, then the Godot user data directory.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SELF="$ROOT/scripts/crash_report.sh"
+# shellcheck source=privacy_consent.sh
+source "$ROOT/scripts/privacy_consent.sh"
 GODOT_BIN="${GODOT:-godot}"
 OUT_ROOT="${TOWNSMITH_CRASH_DIR:-$ROOT/crash_reports}"
+SETTINGS_FILE="${TOWNSMITH_SETTINGS:-}"
 SELF_TEST=0
 GODOT_ARGS=()
 
 usage() {
-	sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -37,6 +46,15 @@ while [[ $# -gt 0 ]]; do
 			;;
 		--out=*)
 			OUT_ROOT="${1#--out=}"
+			shift
+			;;
+		--settings)
+			[[ $# -ge 2 ]] || { echo "--settings needs a path" >&2; exit 2; }
+			SETTINGS_FILE="$2"
+			shift 2
+			;;
+		--settings=*)
+			SETTINGS_FILE="${1#--settings=}"
 			shift
 			;;
 		--help|-h)
@@ -76,6 +94,11 @@ user_dir() {
 	printf '%s\n' "${TOWNSMITH_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/godot/app_userdata/Townsmith Phase 0}"
 }
 
+# `--settings` wins, then `TOWNSMITH_SETTINGS`, then the Godot user directory.
+settings_path() {
+	printf '%s\n' "${SETTINGS_FILE:-$(user_dir)/settings.cfg}"
+}
+
 # Shared environment block: same fields as scripts/collect_logs.sh plus the
 # crash-specific result. Duplicated here because that script is unchanged.
 write_environment() {
@@ -94,7 +117,8 @@ write_environment() {
 		echo "godot_version=${GODOT_VERSION}"
 		echo "command=${CHILD_DISPLAY}"
 		echo "user_dir=$(user_dir)"
-		echo "settings=$(user_dir)/settings.cfg"
+		echo "settings=$(settings_path)"
+		echo "crash_reports=${CRASH_MODE}"
 		echo "save_dir=$(user_dir)/world_placement"
 	} > "$out"
 }
@@ -128,6 +152,7 @@ write_report() {
 		echo "| Worktree dirty | \`$BUILD_DIRTY\` |"
 		echo "| Godot | \`$GODOT_BIN\` (\`$GODOT_VERSION\`) |"
 		echo "| Host | \`$(uname -srm)\` |"
+		echo "| Crash consent | \`$CRASH_MODE\` |"
 		echo
 		echo "## Command"
 		echo
@@ -139,6 +164,13 @@ write_report() {
 		echo
 		echo "- \`godot.log\` — full stdout/stderr of the run (teed live)."
 		echo "- \`environment.txt\` — collected_at, exit code/signal, git, Godot, user paths."
+		echo
+		echo "## Consent"
+		echo
+		echo "The settings file recorded \`[privacy] crash_reports=$CRASH_MODE\`."
+		echo "Local crash reports only. Off: none. Ask: after a crash. Always:"
+		echo "automatic. No upload. This wrapper has no network or upload path;"
+		echo "review the log and environment before sharing them."
 		echo
 		echo "## Next steps"
 		echo
@@ -240,11 +272,28 @@ self_test() {
 	[[ "$(find "$tmp/out" -mindepth 1 -maxdepth 1 -type d -name 'crash_*' | wc -l)" -eq 2 ]] ||
 		fail "report-count"
 
+	# `[privacy] crash_reports=off` still runs the child but writes nothing.
+	CASE=consent_off
+	local off_settings="$tmp/off.cfg" off_out="$tmp/off.out" off_status=0
+	printf '[settings]\nversion=1\n\n[privacy]\ncrash_reports="off"\n' > "$off_settings"
+	set +e
+	TOWNSMITH_SETTINGS="$off_settings" CRASH_REPORT_TEST_CHILD='printf "off-child-marker\n"; exit 9' \
+		"$SELF" --out "$tmp/out" >"$off_out" 2>&1
+	off_status=$?
+	set -e
+	cat "$off_out"
+	[[ $off_status -eq 9 ]] || fail "consent-off-exit=$off_status"
+	grep -qx 'CRASH_CONSENT skipped=1 reason=off' "$off_out" || fail "consent-off-marker"
+	[[ "$(find "$tmp/out" -mindepth 1 -maxdepth 1 -type d -name 'crash_*' | wc -l)" -eq 2 ]] ||
+		fail "consent-off-report"
+	[[ "$(find "$tmp/out" -mindepth 1 -maxdepth 1 -type f -name 'godot_*' | wc -l)" -eq 0 ]] ||
+		fail "consent-off-log"
+
 	if [[ $failures -ne 0 ]]; then
 		echo "CRASH_REPORT_SELFTEST status=failed failures=$failures" >&2
 		exit 1
 	fi
-	echo "CRASH_REPORT_SELFTEST status=ok cases=3 captured=2 clean=1 signal=1"
+	echo "CRASH_REPORT_SELFTEST status=ok cases=4 captured=2 clean=1 signal=1 consent=1"
 }
 
 if [[ $SELF_TEST -eq 1 ]]; then
@@ -276,6 +325,23 @@ else
 		echo "Godot binary not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
 		exit 127
 	fi
+fi
+
+# The menu and this wrapper share `[privacy] crash_reports`; `off` must not
+# create the log directory or a report, but the wrapped process still runs.
+CRASH_MODE="$(privacy_mode_from_settings "$(settings_path)")"
+if ! privacy_capture_enabled "$CRASH_MODE"; then
+	echo "CRASH_CONSENT skipped=1 reason=off"
+	set +e
+	if [[ -n "${CRASH_REPORT_TEST_CHILD:-}" ]]; then
+		bash -c "$CRASH_REPORT_TEST_CHILD"
+		STATUS=$?
+	else
+		"$GODOT_BIN" --path "$ROOT/godot" ${GODOT_ARGS[@]+"${GODOT_ARGS[@]}"}
+		STATUS=$?
+	fi
+	set -e
+	exit "$STATUS"
 fi
 
 mkdir -p "$OUT_ROOT/logs"
@@ -310,6 +376,18 @@ mv "$RUN_LOG" "$REPORT/godot.log"
 LOG="$REPORT/godot.log"
 write_environment "$REPORT/environment.txt" "$STATUS" "$SIGNAL"
 write_report "$REPORT/report.md" "$STATUS" "$SIGNAL" "$LOG"
+
+# `ask` shows the consent copy on the first captured crash. The same copy is
+# in Settings; the menu reads the setting, this file is the local record.
+if [[ "$CRASH_MODE" == "ask" && ! -e "$OUT_ROOT/CONSENT.txt" ]]; then
+	{
+		echo "Townsmith crash reports are local only."
+		echo "Off: none. Ask: after a crash. Always: automatic. No upload."
+		echo "This build has no telemetry or network upload path."
+		echo "Delete crash_reports/ and log_bundles/ to remove local evidence."
+	} > "$OUT_ROOT/CONSENT.txt"
+	echo "CRASH_CONSENT mode=ask notice=first"
+fi
 
 echo "CRASH_REPORT status=captured path=$REPORT exit=$STATUS"
 exit "$STATUS"
