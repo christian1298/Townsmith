@@ -120,9 +120,11 @@ require_source_before_status() {
 }
 
 # Bridge-fed runs against the real content/mods tree, twice. `--mods-json` is
-# absent so the panel must call `TownsmithCore.content_packs_json`.
-run_manager "bridge-1" "$SMOKE_DIR/bridge-1.log" --mods-dir "$MODS_DIR"
-run_manager "bridge-2" "$SMOKE_DIR/bridge-2.log" --mods-dir "$MODS_DIR"
+# absent so the panel must call `TownsmithCore.content_packs_json`. Each run
+# gets an isolated, absent `mods.cfg`, so a developer's real selection can never
+# change the marker.
+run_manager "bridge-1" "$SMOKE_DIR/bridge-1.log" --mods-dir "$MODS_DIR" --mods-cfg "$SMOKE_DIR/mods.cfg"
+run_manager "bridge-2" "$SMOKE_DIR/bridge-2.log" --mods-dir "$MODS_DIR" --mods-cfg "$SMOKE_DIR/mods.cfg"
 
 for log in "$SMOKE_DIR/bridge-1.log" "$SMOKE_DIR/bridge-2.log"; do
 	require_exactly_once "$log" "$BRIDGE_SOURCE" "MOD_MANAGER_SOURCE bridge"
@@ -135,8 +137,8 @@ require_deterministic "$SMOKE_DIR/bridge-1.log" "$SMOKE_DIR/bridge-2.log" "bridg
 
 # Fixture runs, twice. `--mods-json` outranks the bridge and the source marker
 # must say so.
-run_manager "fixture-1" "$SMOKE_DIR/fixture-1.log" --mods-json "$PACKS_JSON"
-run_manager "fixture-2" "$SMOKE_DIR/fixture-2.log" --mods-json "$PACKS_JSON"
+run_manager "fixture-1" "$SMOKE_DIR/fixture-1.log" --mods-json "$PACKS_JSON" --mods-cfg "$SMOKE_DIR/mods.cfg"
+run_manager "fixture-2" "$SMOKE_DIR/fixture-2.log" --mods-json "$PACKS_JSON" --mods-cfg "$SMOKE_DIR/mods.cfg"
 
 for log in "$SMOKE_DIR/fixture-1.log" "$SMOKE_DIR/fixture-2.log"; do
 	require_exactly_once "$log" "$FIXTURE_SOURCE" "MOD_MANAGER_SOURCE fixture"
@@ -148,13 +150,13 @@ done
 require_deterministic "$SMOKE_DIR/fixture-1.log" "$SMOKE_DIR/fixture-2.log" "fixture"
 
 # Error fixture: the panel renders the pack and reports exactly one error.
-run_manager "errors" "$SMOKE_DIR/errors.log" --mods-json "$ERRORS_JSON"
+run_manager "errors" "$SMOKE_DIR/errors.log" --mods-json "$ERRORS_JSON" --mods-cfg "$SMOKE_DIR/mods.cfg"
 require_exactly_once "$SMOKE_DIR/errors.log" "$ERROR_SOURCE" "MOD_MANAGER_SOURCE error fixture"
 require_exactly_once "$SMOKE_DIR/errors.log" "$ERROR_CONTRACT" "MOD_MANAGER error fixture"
 require_exactly_once "$SMOKE_DIR/errors.log" "$A11Y_CONTRACT" "MOD_MANAGER_A11Y error fixture"
 
 # Empty fixture: exactly the empty marker, never a populated marker.
-run_manager "empty" "$SMOKE_DIR/empty.log" --mods-json "$EMPTY_JSON"
+run_manager "empty" "$SMOKE_DIR/empty.log" --mods-json "$EMPTY_JSON" --mods-cfg "$SMOKE_DIR/mods.cfg"
 require_exactly_once "$SMOKE_DIR/empty.log" "$EMPTY_SOURCE" "MOD_MANAGER_SOURCE empty fixture"
 require_exactly_once "$SMOKE_DIR/empty.log" "$EMPTY_CONTRACT" "MOD_MANAGER_EMPTY"
 if grep -Eq '^MOD_MANAGER status=' "$SMOKE_DIR/empty.log"; then
