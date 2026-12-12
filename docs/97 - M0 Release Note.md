@@ -233,7 +233,7 @@ The atlas cost on the remesh path is now measured: `editor_remesh --runs 5 --atl
 ### Wave 76 expiring and IP bans (2026-12-12)
 
 - **Server.** Identity bans take an optional expiry (`--for 30m|24h|7d|never`, plus the legacy `--ban-minutes`); single-address IP bans live in the same `0600` sidecar and are normalized (`::ffff:1.2.3.4` → `1.2.3.4`). Expired records stop blocking immediately, are dropped on load with the injected clock, and are pruned again on write. `--ban-list` prints both kinds with `expires=<unix|never>`; `--ban-ip`/`--ban-remove-ip` manage IP records offline; `auth_join` and `resume` consult the IP list before credentials. Legacy files without expiry or `ip_bans` re-save byte-identically (`BAN_EXPIRY status=ok identity=1 ip=1 expired=1 permanent=1`).
-- **Deferred.** CIDR/network bans, `created_by`, and a served IP-ban command.
+- **Deferred.** CIDR/network bans and `created_by`.
 
 ### Wave 76 sortable save list (2026-12-12)
 
@@ -310,3 +310,8 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
+
+### Wave 77 served IP bans (2026-12-12)
+
+- **Server.** Admin sessions can now manage IP bans live, not only offline. `ban_ip { ip, reason?, duration? }` accepts `30m|24h|7d|never` through the same parser as `--for`, normalizes IPv4-mapped IPv6 and whitespace, persists to the existing `0600` atomic sidecar before installing it, and answers `ip_ban_report`; `unban_ip { ip }` removes it; `list_bans` returns one 50-record page with identity bans first, then IP bans, each in stable key order and with `expires_at` absent meaning permanent (`truncated` flags more). A live session from a banned address is evicted on its next non-exit command, and a fresh `auth_join`/`resume` is refused with `auth.banned`. Non-admins get `role.forbidden` before address validation; a malformed address is `ban.ip_invalid` with no state change. Marker: `SERVED_BANS status=ok admin=1 ip=1 evict=1 reject=1 list=1 unban=1 deny=1` (`scripts/smoke_served_bans.sh`).
+- **Deferred.** CIDR/network bans and `created_by`.

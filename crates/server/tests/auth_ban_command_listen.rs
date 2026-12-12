@@ -374,12 +374,21 @@ fn admin_can_list_bans_and_duration_is_reported() {
 
     admin.send(&ClientCommand::ListBans);
     match admin.recv() {
-        ServerMessage::BanListReport { bans, count } => {
+        ServerMessage::BanListReport {
+            bans,
+            count,
+            ip_bans,
+            ip_count,
+            truncated,
+        } => {
             assert_eq!(count, 1);
             assert_eq!(bans.len(), 1);
             assert_eq!(bans[0].account_id, mayor_id);
             assert_eq!(bans[0].reason, "one minute");
             assert_eq!(bans[0].expires_at, Some(expires_at));
+            assert!(ip_bans.is_empty());
+            assert_eq!(ip_count, 0);
+            assert!(!truncated);
         }
         other => panic!("expected ban_list_report, got {other:?}"),
     }
