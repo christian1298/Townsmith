@@ -2,7 +2,7 @@
 title: Dedicated Server Runbook
 project: Townsmith
 status: active
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - server
@@ -45,6 +45,34 @@ packaged binary with no checkout reports `commit=unknown dirty=0`.
 detection, which is how release builds stamp a clean identity. `--dry-run`
 (`./scripts/package_build.sh --dry-run DIR`) writes the same values to
 `version.json` next to each exported binary.
+
+### Package manifest
+
+Every export or dry-run directory also gets `manifest.json` beside
+`version.json`:
+
+- `version`, `commit`, `dirty`, `built_unix`, `target`, and `godot_version`
+  identify the build. `target` is `linux`, `windows`, `all`, or `dryrun`.
+- `files` is a path-sorted array of `{path, bytes, sha256}` for the exported
+  artifact and any other top-level package files. The volatile `version.json`
+  and `manifest.json` are excluded so two builds of the same tree hash the
+  same artifacts.
+- `license` is the text of `LICENSE` when present, otherwise the literal
+  `"unset"`. License choice is tracked as Q-136 in [[09 - Open Questions]].
+
+The dry-run path prints exactly one summary line:
+
+```text
+PACKAGE_MANIFEST status=ok version=0.1.0 commit=a1d9a10 target=dryrun files=0 license=unset
+```
+
+`scripts/smoke_package_manifest.sh` runs two dry-runs and compares the
+manifests byte-for-byte apart from `built_unix`, then verifies path order,
+byte counts, and sha256 values:
+
+```text
+PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1
+```
 
 ## 2. Start
 

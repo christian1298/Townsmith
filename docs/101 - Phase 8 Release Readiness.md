@@ -106,7 +106,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes, save goldens, deterministic soak smoke | — |
 | Reproducible benchmark scenes | **Ready** | docs/15 fixed routes/settings | Minimum-spec hardware run |
-| Store build and packaging | **Partial** | Linux/Windows export presets + `PACKAGE_BUILD status=ok`; local 72 MiB Linux export verified | Version stamping, signing, store metadata, CI templates |
+| Store build and packaging | **Partial** | Linux/Windows export presets + `PACKAGE_BUILD status=ok`; reproducible `manifest.json` beside `version.json` (`PACKAGE_MANIFEST status=ok ... target=dryrun`) with `PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1`; local 72 MiB Linux export verified | Code signing, store metadata, CI templates, and license/NOTICE choice ([[09 - Open Questions]] Q-136) |
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
 | Marketing trailer and store page | **Missing** | — | — |
 | Privacy and crash-consent copy | **Missing** | — | Localized consent + docs |

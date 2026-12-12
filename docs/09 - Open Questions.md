@@ -444,6 +444,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | **Q-051** | Is a demo/vertical slice needed for funding or marketing? | Build the vertical slice regardless; use it as a demo if needed | Normal |
 | **Q-052** | Minimum hardware target? | Define in Phase 0; mid-range 2024–2026 desktop at 1080p/60 | High |
 | **Q-101** | What are the top three usability issues from the 30-minute vertical-slice playtest? | Run the route in [[66 - Playtest Kit]] with a fresh tester, build a house without reading docs, and record the issues before closing Phase 1 | High |
+| **Q-136** | Which license covers the game binaries and mod-facing content, and is a NOTICE/third-party attribution file required for store submission? | **Open.** No `LICENSE` file is committed, so the package manifest records `license=unset`. Choose the license and any NOTICE/attribution policy before store submission. | High |
 
 ## Technical questions
 
@@ -535,7 +536,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-028–Q-032 | Multiplayer |
 | Q-033–Q-039 | Modding |
 | Q-040–Q-048 | Simulation |
-| Q-049–Q-052, Q-101 | Production and business |
+| Q-049–Q-052, Q-101, Q-136 | Production and business |
 | Q-053–Q-058 | Technical |
 | Q-059–Q-061 | Art and content |
 | Q-062–Q-072 | Scale, living world, and worldgen |
@@ -559,3 +560,4 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-133 | M0 smoke aggregate versus CI step-list parity |
 | Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (answered 2026-12-12 by D-047) |
 | Q-135 | Per-tick `emit_event` queue bound and overflow behaviour (answered 2026-12-12 by D-048) |
+| Q-136 | Game binary and mod-facing content license; NOTICE/attribution requirement (store submission) |

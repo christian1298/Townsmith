@@ -127,6 +127,11 @@ jobs:
           set -euo pipefail
           ./scripts/smoke_version.sh | tee "$RUNNER_TEMP/version.txt"
           grep -q '^VERSION_SMOKE status=ok' "$RUNNER_TEMP/version.txt"
+      - name: Package manifest reproducibility
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_package_manifest.sh | tee "$RUNNER_TEMP/package-manifest.txt"
+          grep -q '^PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1' "$RUNNER_TEMP/package-manifest.txt"
       - name: Content CLI tests
         run: cargo test -q -p townsmith-content
 
