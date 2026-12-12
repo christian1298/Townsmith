@@ -93,9 +93,10 @@ This keeps one checklist: a sandbox save can become a campaign save and vice ver
 ## 6a. First-hour guide
 
 New City also opens a compact, non-modal **first-hour guide** in the top-right
-corner. It is deliberately narrower than the five-step settlement tutorial: it
-teaches the exact controls for the first road and first hut, then hands back to
-the settlement objectives. Resume never opens it.
+corner. It is deliberately narrower than a full tutorial: it teaches the exact
+controls for the first road and first hut, then continues past the first
+building into utilities, civic service, and the treasury. Resume never opens
+it (a save keeps its stored ticks).
 
 | Step | Live state that completes it | Control the card names |
 |---|---|---|
@@ -104,13 +105,21 @@ the settlement objectives. Resume never opens it.
 | Commit the construction | that starter has a real placement/construction site | click a cell, or `A` on a pad |
 | Wait for it to finish | the site reports `complete` | wait, or `C` if crew-stalled |
 | Reach 5 residents | the household/city summary reports population ≥ 5 | wait, and place another hut if the first is full |
+| Connect water and power | a completed home lies inside both a water and a power site radius | `U` twice on a completed job building |
+| Build a school or clinic | an operational school/clinic radius covers a completed home | `K` on a completed job building |
+| Check your monthly budget | the dashboard's treasury block has rendered (there is no separate monthly panel) | `F1` |
 
 The card advances itself on false → true edges and shows one short
 confirmation toast per step. It is collapsible, never pauses the tree, and only
 its own panel stops pointer input. **Skip guide** writes a per-profile
 `first_hour.cfg` dismissal, so a later New City on the same profile stays
-quiet. `F11` (or pad **Back**) focuses the card; Tab/D-pad moves between
-Collapse and Skip; Esc/B releases focus without dismissing.
+quiet. Completion is sticky per profile and save slot
+(`[objectives] completed_slot_<slot>`); **Reset steps** clears it, and a
+genuine New City clears that slot's list. `F11` (or
+pad **Back**) focuses the card; Tab/D-pad moves between the controls;
+Esc/B releases focus without dismissing. **Show me** appears only where a
+stable target exists: it selects the nearest completed job building for the
+utility and service rows, and opens the dashboard for the budget row.
 
 If the selected hut's 3% first installment is above the treasury balance, the
 card names the real way forward: `L` for the emergency loan when one is

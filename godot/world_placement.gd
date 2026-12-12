@@ -20,6 +20,7 @@ const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const FirstHourGuide = preload("res://first_hour_guide.gd")
 const FirstHourSmoke = preload("res://first_hour_smoke.gd")
+const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
@@ -503,6 +504,9 @@ var _first_hour_hut_id := -1
 var _first_hour_scanned := false
 var _first_hour_toast_calls := 0
 var _first_hour_complete_toasted := false
+## The treasury block has rendered at least once this session. The budget step
+## has no separate monthly panel on this branch; opening F1 counts.
+var _first_hour_budget_seen := false
 var status_label: Label
 var modal_label: Label
 var dashboard_panel: PanelContainer
@@ -865,6 +869,9 @@ func _ready() -> void:
 		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
 	if user_args.has("--first-hour-smoke"):
 		FirstHourSmoke.new().run(self)
+		return
+	if user_args.has("--first-hour-service-smoke"):
+		FirstHourServiceSmoke.new().run(self)
 		return
 	# A fresh New City launch gets the first-hour guide and the one-shot
 	# fly-in. Resume never reopens either: loading a save is not a new city.
@@ -1464,6 +1471,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_save_as_smoke")
 	elif args.has("--first-hour-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("first_hour_smoke")
+	elif args.has("--first-hour-service-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("first_hour_service_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	world_root = user_dir
@@ -1542,6 +1551,8 @@ func _legacy_save_path() -> String:
 
 func _select_slot(slot: int) -> void:
 	selected_slot = AppState.set_slot(slot)
+	if first_hour_guide != null:
+		first_hour_guide.set_slot(selected_slot)
 	if not explicit_save:
 		save_path = slot_path(selected_slot)
 	_reload_camera_presets()
@@ -1851,7 +1862,10 @@ func _setup_ui() -> void:
 	first_hour_guide.configure(i18n)
 	first_hour_guide.step_completed.connect(_on_first_hour_step_completed)
 	first_hour_guide.guide_completed.connect(_on_first_hour_completed)
+	first_hour_guide.show_me_requested.connect(_on_first_hour_show_me)
+	first_hour_guide.reset_requested.connect(_on_first_hour_reset)
 	layer.add_child(first_hour_guide)
+	first_hour_guide.set_slot(AppState.selected_slot)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -4091,6 +4105,10 @@ func _start_first_hour_guide() -> bool:
 	_first_hour_hut_id = -1
 	_first_hour_scanned = false
 	_first_hour_complete_toasted = false
+	# A New City starts that slot's objective store fresh; a reloaded city
+	# never opens the guide, so only genuine new campaigns clear it.
+	FirstHourGuide.clear_stored(AppState.selected_slot)
+	first_hour_guide.set_slot(AppState.selected_slot)
 	var opened: bool = first_hour_guide.open()
 	_refresh_first_hour_guide()
 	return opened or first_hour_guide.is_open()
@@ -4144,6 +4162,13 @@ func _first_hour_state() -> Dictionary:
 		finish = site.is_empty() or bool(site.get("complete", false))
 	var city: Dictionary = core.city_summary()
 	var population := int(city.get("population", 0))
+	var coverage := _first_hour_coverage_state()
+	var water := bool(coverage.get("water", false)) and bool(coverage.get("power", false))
+	var service := bool(coverage.get("service", false))
+	var home_point: Vector2 = coverage.get("home_point", Vector2(FIXTURE_X, FIXTURE_Z))
+	var jobs: Array = coverage.get("jobs", [])
+	var water_target := _first_hour_nearest_job(jobs, home_point, false)
+	var service_target := _first_hour_nearest_job(jobs, home_point, true)
 	var advice := ""
 	if not commit:
 		if selected_hut:
@@ -4156,9 +4181,138 @@ func _first_hour_state() -> Dictionary:
 		"commit": commit,
 		"finish": finish,
 		"residents": population >= FirstHourGuide.RESIDENT_TARGET,
+		"water": water,
+		"service": service,
+		"budget": _first_hour_budget_seen,
 		"population": population,
 		"advice": advice,
+		"targets": {
+			"water": water_target >= 0,
+			"service": service_target >= 0,
+			"budget": true,
+		},
 	}
+
+
+## Completed homes and job buildings plus utility/civic coverage. Everything is
+## read from the live bridge state (placements, construction, utilities,
+## services); no flag is trusted and nothing is mutated.
+func _first_hour_coverage_state() -> Dictionary:
+	var placements: Dictionary = core.world_placements()
+	var construction := _construction_index()
+	var homes: Array = []
+	var jobs: Array = []
+	for placement in placements.get("placements", []):
+		var id := int(placement.get("id", -1))
+		if id < 0:
+			continue
+		var site: Dictionary = construction.get(id, {})
+		if not site.is_empty() and not bool(site.get("complete", false)):
+			continue
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		if center.size() != 3:
+			continue
+		var is_home := int(placement.get("resident_capacity", 0)) > 0
+		var has_jobs := int(placement.get("job_slots", 0)) > 0
+		var entry := {
+			"id": id,
+			"x": float(center[0]),
+			"z": float(center[2]),
+			"home": is_home,
+			"blueprint_id": str(placement.get("blueprint_id", "")),
+		}
+		if is_home:
+			homes.append(entry)
+		if has_jobs:
+			jobs.append(entry)
+	var utilities: Dictionary = core.utilities_state()
+	var services: Dictionary = core.services_state()
+	var home_point := Vector2(FIXTURE_X, FIXTURE_Z)
+	if not homes.is_empty():
+		home_point = Vector2(float(homes[0].get("x", FIXTURE_X)), float(homes[0].get("z", FIXTURE_Z)))
+	var utility_sites: Array = utilities.get("sites", [])
+	var service_sites: Array = services.get("sites", [])
+	return {
+		"water": _first_hour_sites_cover(utility_sites, "water", homes),
+		"power": _first_hour_sites_cover(utility_sites, "power", homes),
+		"service": _first_hour_sites_cover(service_sites, "school", homes)
+			or _first_hour_sites_cover(service_sites, "clinic", homes),
+		"homes": homes,
+		"jobs": jobs,
+		"home_point": home_point,
+	}
+
+
+## True when one operational site of `kind` covers at least one completed home.
+func _first_hour_sites_cover(sites: Array, kind: String, homes: Array) -> bool:
+	if homes.is_empty():
+		return false
+	for site in sites:
+		if str(site.get("kind", "")) != kind:
+			continue
+		if float(site.get("build_days_remaining", 0.0)) > 0.0:
+			continue
+		for home in homes:
+			if _first_hour_site_covers(site, home):
+				return true
+	return false
+
+
+func _first_hour_site_covers(site: Dictionary, home: Dictionary) -> bool:
+	var radius := float(site.get("radius_m", 0.0))
+	var dx := float(site.get("center_x", 0.0)) - float(home.get("x", 0.0))
+	var dz := float(site.get("center_z", 0.0)) - float(home.get("z", 0.0))
+	return dx * dx + dz * dz <= radius * radius
+
+
+## Nearest completed job building to a point. The service target prefers a
+## school or clinic blueprint so Show me points at the natural place to press K.
+func _first_hour_nearest_job(jobs: Array, from: Vector2, prefer_civic := false) -> int:
+	var best := -1
+	var best_distance := INF
+	for pass_index in 2:
+		for job in jobs:
+			var blueprint_id := str(job.get("blueprint_id", ""))
+			var civic := blueprint_id == "base:school" or blueprint_id == "base:clinic"
+			if prefer_civic and pass_index == 0 and not civic:
+				continue
+			var dx := float(job.get("x", 0.0)) - from.x
+			var dz := float(job.get("z", 0.0)) - from.y
+			var distance := dx * dx + dz * dz
+			if distance < best_distance:
+				best_distance = distance
+				best = int(job.get("id", -1))
+		if best >= 0:
+			return best
+	return best
+
+
+func _on_first_hour_show_me(id: String) -> void:
+	match id:
+		"budget":
+			if not dashboard_visible:
+				_toggle_dashboard()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.budget"))
+			return
+		"water", "service":
+			var coverage := _first_hour_coverage_state()
+			var home_point: Vector2 = coverage.get(
+				"home_point", Vector2(FIXTURE_X, FIXTURE_Z)
+			)
+			var target := _first_hour_nearest_job(
+				coverage.get("jobs", []), home_point, id == "service"
+			)
+			if target < 0:
+				return
+			_select_placement(target)
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.%s" % id))
+
+
+## Reset steps on the card also drops the session's treasury acknowledgement,
+## so the budget step is not instantly re-derived from stale UI state.
+func _on_first_hour_reset() -> void:
+	_first_hour_budget_seen = false
+	_refresh_first_hour_guide()
 
 
 ## Funds guard: the bridge charges a 3% first installment when a placement is
@@ -6188,6 +6342,9 @@ func _toggle_dashboard() -> bool:
 			demand_panel.focus_first()
 	else:
 		_ensure_focus_owner()
+	# The treasury acknowledgement is a guide input, so reflect it immediately
+	# instead of waiting for the HUD cadence.
+	_refresh_first_hour_guide()
 	return dashboard_visible
 
 ## Builds one hidden Label proxy. Kept explicit so the three nodes share the
@@ -6312,6 +6469,10 @@ func _update_dashboard() -> void:
 		dashboard_policy_hint.text = i18n.t("base.ui.dashboard.policy_hint")
 	var city: Dictionary = core.city_summary()
 	var economy: Dictionary = core.economy_state()
+	if dashboard_visible and bool(economy.get("open", false)):
+		# The treasury block is this branch's finance surface; the budget step
+		# completes the first time it is shown.
+		_first_hour_budget_seen = true
 	var industry: Dictionary = core.industry_state()
 	var utilities: Dictionary = core.utilities_state()
 	var services: Dictionary = core.services_state()

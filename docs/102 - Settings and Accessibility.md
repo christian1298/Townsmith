@@ -213,8 +213,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
-| First-hour guide | `FIRST_HOUR status=ok checks=28 steps=5 road=1 hut=1 commit=1 finish=1 residents=1 skip=1 pad=1` | Live road/placement/construction/population completion, New-City-only gate, per-profile Skip persistence, EN/DE copy, bounded per-step screen-reader labels, F11/pad Back focus, collapse, and Reduced-motion instant reveal |
-
+| First-hour guide | `FIRST_HOUR status=ok checks=28 steps=5 road=1 hut=1 commit=1 finish=1 residents=1 skip=1 pad=1`; `FIRST_HOUR_SERVICE status=ok checks=23 steps=8 water=1 service=1 budget=1 persist=1 reset=1 pad=1` | Live road/placement/construction/population, utility-coverage, civic-coverage, and treasury completion; New-City-only gate; per-profile Skip persistence; per-slot sticky completion with Reset; Show me only where a stable target exists; EN/DE copy; bounded per-step screen-reader labels plus a live progress region; F11/pad Back focus; collapse; and Reduced-motion instant reveal |
 | Controls help | `CONTROLS_HELP checks=19 rows=22` | Full keyboard reference and focus trap |
 | Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Time controls | `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` | Clock is a status label (not a live region, so it does not spam every tick); the pause banner and authority hint are polite live regions; rate changes announce `Simulation speed N×`; the pause reason is stated; a non-admin server cluster is read-only with the vote affordance only when allowed; keyboard Space/1/2/4 and pad Back/A/D-pad reach every control |
@@ -250,7 +249,7 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 | Y | Open the blueprint library picker (content-addressed packages) |
 | Back | Toggle bulldoze mode; A arms/removes, B/Esc cancels |
 | Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
-| Back | Focus the first-hour guide (same as `F11`); D-pad + A reaches Collapse and **Skip guide**, B releases focus |
+| Back | Focus the first-hour guide (same as `F11`); D-pad + A reaches Collapse, Show me, **Reset steps**, and **Skip guide**, B releases focus |
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged. `X` now toggles bulldoze mode and the developer terrain raise moved to `Ctrl+X`; Shift+X keeps the dashboard settlement-release chord.
 

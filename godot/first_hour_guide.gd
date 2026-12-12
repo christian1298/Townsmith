@@ -2,17 +2,18 @@ extends Control
 
 ## Non-modal first-hour guide for a new city (docs/94, docs/100).
 ##
-## A compact card pinned to the top-right. It walks five real milestones —
+## A compact card pinned to the top-right. It walks eight real milestones —
 ## place a road, choose a hut blueprint, commit the hut (placement), let the
-## construction finish, and reach five residents — and advances as the live
-## city state satisfies each one. The card never pauses the tree and never
-## covers the screen: only its own panel stops pointer input, so clicks outside
-## the card still reach the world.
+## construction finish, reach five residents, connect water and power to a
+## home, put a school or clinic within reach of a home, and open the treasury —
+## and advances as the live city state satisfies each one. The card never
+## pauses the tree and never covers the screen: only its own panel stops
+## pointer input, so clicks outside the card still reach the world.
 ##
 ## The world owns the state and supplies it through `refresh(state)`. This node
 ## is presentation plus transition detection: it emits `step_completed` once
 ## per false -> true edge (never for progress already present at open), and
-## `guide_completed` once when the fifth step lands. The caller localizes the
+## `guide_completed` once when the last step lands. The caller localizes the
 ## toast copy.
 ##
 ## Dismissal is permanent per profile (`profile.gd`, docs/102): `default` uses
@@ -22,26 +23,42 @@ extends Control
 ## guide** link and `skip()` write that flag.
 ##
 ## Keyboard/gamepad: F11 focuses the card through the world scene; Tab/Shift+Tab
-## and the D-pad move between the collapse and skip controls, and Enter/A
-## activates the focused one. Esc/B releases focus without dismissing. Every
-## row carries a bounded screen-reader label naming its step, control, and
-## state. The reveal fade goes through `UiMotion`, so Reduced motion makes it
-## instant (no Tween is created).
+## and the D-pad move between the collapse, Show me, Reset, and Skip controls,
+## and Enter/A activates the focused one. Esc/B releases focus without
+## dismissing. Every row carries a bounded screen-reader label naming its step,
+## control, and state. The reveal fade goes through `UiMotion`, so Reduced
+## motion makes it instant (no Tween is created).
 ##
 ## Collapsing is session-only; it hides the body but keeps the title, progress,
-## residents line, and Skip guide link visible.
+## residents line, Reset steps, and Skip guide links visible.
+##
+## Post-build steps (docs/94 §6a, docs/100): the card continues past the first
+## building with water/power coverage of a home, a school or clinic that covers
+## a home, and opening the treasury/finance surface (the dashboard's treasury
+## block; there is no separate monthly-budget panel on this branch). Each row
+## can carry a **Show me** link when the live world has a stable target, and a
+## **Reset steps** link clears the stored completions for the current slot.
+##
+## Completion is sticky per profile **and save slot** (`[objectives]
+## completed_slot_<slot>`), exactly like the editor objective card's
+## `[objectives] completed` list: a `true` snapshot is remembered, a later
+## `false` does not erase it, and only Reset clears it (a genuine New City
+## clears that slot's list too). A live milestone still counts even before it
+## is written. Reset keeps the Skip dismissal.
 
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
 
 const CONFIG_FILE := "first_hour.cfg"
 const CONFIG_SECTION := "first_hour"
+const OBJECTIVES_SECTION := "objectives"
 const DISMISSED_KEY := "dismissed"
 const PANEL_WIDTH := 344.0
 const TOP_MARGIN := 16.0
 const OPEN_SECONDS := 0.12
 const A11Y_DESCRIPTION_MAX := 160
 const RESIDENT_TARGET := 5
+const SLOT_COUNT := 3
 
 ## Stable step ids, localized title keys, and the exact control for each row.
 const STEPS := [
@@ -80,11 +97,34 @@ const STEPS := [
 		"title": "Reach 5 residents",
 		"hint": "Wait for residents to move in. Place another hut if the first one is full.",
 	},
+	{
+		"id": "water",
+		"title_key": "base.ui.first_hour.step.water",
+		"hint_key": "base.ui.first_hour.hint.water",
+		"title": "Connect water and power to your first home",
+		"hint": "Select a completed job building near your homes, then press U twice.",
+	},
+	{
+		"id": "service",
+		"title_key": "base.ui.first_hour.step.service",
+		"hint_key": "base.ui.first_hour.hint.service",
+		"title": "Build a school or clinic near your homes",
+		"hint": "Select a completed job building near your homes, then press K.",
+	},
+	{
+		"id": "budget",
+		"title_key": "base.ui.first_hour.step.budget",
+		"hint_key": "base.ui.first_hour.hint.budget",
+		"title": "Check your monthly budget",
+		"hint": "Press F1 to open the dashboard's treasury and daily balance.",
+	},
 ]
 
 signal step_completed(id: String, title: String)
 signal guide_completed
 signal dismissed
+signal show_me_requested(id: String)
+signal reset_requested
 
 var _i18n
 var _open := false
@@ -95,6 +135,9 @@ var _active := 0
 var _residents := 0
 var _advice := ""
 var _last_reveal_instant := true
+var _slot := 1
+var _completed: Dictionary = {}
+var _targets: Dictionary = {}
 
 var _panel: PanelContainer
 var _title: Label
@@ -104,15 +147,29 @@ var _body: VBoxContainer
 var _rows: Array = []
 var _advice_label: Label
 var _residents_label: Label
+var _reset: LinkButton
 var _skip: LinkButton
 
-var _state := {"road": false, "hut": false, "commit": false, "finish": false, "residents": false}
+var _state := {
+	"road": false,
+	"hut": false,
+	"commit": false,
+	"finish": false,
+	"residents": false,
+	"water": false,
+	"service": false,
+	"budget": false,
+}
 
 
 func _ready() -> void:
 	if _i18n == null:
 		_i18n = load("res://world_i18n.gd").new()
+	var root := get_node_or_null("/root/AppState")
+	if root != null:
+		_slot = clampi(int(root.selected_slot), 1, SLOT_COUNT)
 	_build_ui()
+	_load_persisted()
 	_apply_labels()
 	visible = false
 
@@ -162,6 +219,74 @@ static func clear_dismissal() -> void:
 	var path := config_path()
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+# --- persisted completion (per profile and save slot) -----------------------
+
+## Stable key for one save slot's completion list.
+static func completed_key(slot: int) -> String:
+	return "completed_slot_%d" % clampi(slot, 1, SLOT_COUNT)
+
+
+## Completion ids recorded for a slot, in stored order. A missing or unreadable
+## file returns an empty list.
+static func load_completed(slot: int) -> Array:
+	var config := ConfigFile.new()
+	if config.load(config_path()) != OK:
+		return []
+	var stored = config.get_value(OBJECTIVES_SECTION, completed_key(slot), [])
+	var ids: Array = []
+	if stored is Array:
+		for id in stored:
+			ids.append(str(id))
+	return ids
+
+
+## Test/replay helper: erase stored completions. `slot = 0` clears every slot;
+## a positive slot clears only that one. The dismissal flag is untouched.
+static func clear_stored(slot := 0) -> void:
+	var config := ConfigFile.new()
+	if config.load(config_path()) != OK:
+		return
+	if not config.has_section(OBJECTIVES_SECTION):
+		return
+	if slot <= 0:
+		config.erase_section(OBJECTIVES_SECTION)
+	else:
+		config.erase_section_key(OBJECTIVES_SECTION, completed_key(slot))
+	config.save(config_path())
+
+
+## Select the save slot whose completion list this card shows. The world calls
+## this after the slot is chosen; a standalone launch keeps slot 1.
+func set_slot(slot: int) -> void:
+	_slot = clampi(slot, 1, SLOT_COUNT)
+	_load_persisted()
+	if _title != null:
+		_apply_state()
+
+
+func _load_persisted() -> void:
+	_completed.clear()
+	for id in load_completed(_slot):
+		if _state.has(id):
+			_completed[str(id)] = true
+			_state[str(id)] = true
+
+
+func _save_progress() -> void:
+	var ids: Array = []
+	for step in STEPS:
+		var id := str(step["id"])
+		if _completed.has(id):
+			ids.append(id)
+	var config := ConfigFile.new()
+	config.load(config_path())
+	config.set_value(OBJECTIVES_SECTION, completed_key(_slot), ids)
+	var dir := config_path().get_base_dir()
+	if dir != "":
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	config.save(config_path())
 
 
 # --- ui --------------------------------------------------------------------
@@ -264,8 +389,16 @@ func _build_ui() -> void:
 		hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
 		row.add_child(hint)
 
+		var action := LinkButton.new()
+		action.name = "ShowMe"
+		action.focus_mode = Control.FOCUS_ALL
+		action.visible = false
+		var step_id := str(step["id"])
+		action.pressed.connect(func() -> void: show_me_requested.emit(step_id))
+		row.add_child(action)
+
 		_rows.append({
-			"id": str(step["id"]),
+			"id": step_id,
 			"title_key": str(step["title_key"]),
 			"hint_key": str(step["hint_key"]),
 			"title": str(step["title"]),
@@ -274,6 +407,7 @@ func _build_ui() -> void:
 			"mark": mark,
 			"text": text,
 			"hint_label": hint,
+			"action": action,
 		})
 
 	_advice_label = Label.new()
@@ -295,6 +429,12 @@ func _build_ui() -> void:
 	_residents_label.add_theme_font_size_override("font_size", 12)
 	_residents_label.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
 	footer.add_child(_residents_label)
+
+	_reset = LinkButton.new()
+	_reset.name = "Reset"
+	_reset.focus_mode = Control.FOCUS_ALL
+	_reset.pressed.connect(reset)
+	footer.add_child(_reset)
 
 	_skip = LinkButton.new()
 	_skip.name = "Skip"
@@ -318,7 +458,7 @@ func _apply_labels() -> void:
 	_panel.accessibility_name = accessibility_name
 	accessibility_description = _bounded(_t(
 		"base.ui.first_hour.a11y.description",
-		"Five steps: road, hut, commit, finish, five residents. Press F11 to focus the guide."))
+		"Eight steps: build, then water and power, a school, and the budget. F11 focuses."))
 	_panel.accessibility_description = accessibility_description
 	_title.accessibility_name = accessibility_name
 	_title.accessibility_description = accessibility_description
@@ -329,6 +469,11 @@ func _apply_labels() -> void:
 		"Expand guide" if _collapsed else "Collapse guide")
 	_collapse.accessibility_description = _bounded(_t(
 		"base.ui.first_hour.a11y.collapse", "Collapse or expand the guide"))
+
+	_reset.text = _t("base.ui.first_hour.reset", "Reset steps")
+	_reset.accessibility_name = _reset.text
+	_reset.accessibility_description = _bounded(_t(
+		"base.ui.first_hour.a11y.reset", "Clears the recorded steps for this save"))
 
 	_skip.text = _t("base.ui.first_hour.skip", "Skip guide")
 	_skip.accessibility_name = _skip.text
@@ -343,6 +488,12 @@ func _apply_labels() -> void:
 		var hint := _t(str(entry["hint_key"]), str(entry["hint"]))
 		(entry["text"] as Label).text = title
 		(entry["hint_label"] as Label).text = hint
+		var action: LinkButton = entry["action"]
+		action.text = _t("base.ui.first_hour.show_me", "Show me")
+		action.accessibility_name = _bounded(_t(
+			"base.ui.first_hour.a11y.show_me", "Show me where: {title}", {"title": title}))
+		action.accessibility_description = _bounded(_t(
+			"base.ui.first_hour.a11y.show_me.hint", "Selects the target for this step"))
 	_apply_state()
 
 
@@ -395,6 +546,12 @@ func _apply_state() -> void:
 		text.accessibility_description = row.accessibility_name
 		hint_label.accessibility_name = hint
 		hint_label.accessibility_description = row.accessibility_name
+		var action: LinkButton = entry["action"]
+		var has_target := bool(_targets.get(key, false))
+		action.visible = (not checked) and has_target
+		if action.visible:
+			action.accessibility_name = _bounded(_t(
+				"base.ui.first_hour.a11y.show_me", "Show me where: {title}", {"title": title}))
 
 	var total := _rows.size()
 	var complete := done >= total
@@ -438,17 +595,24 @@ func _bounded(text: String) -> String:
 # --- state -----------------------------------------------------------------
 
 ## Apply a live world snapshot. Keys: `road`, `hut`, `commit`, `finish`,
-## `residents` (booleans), `population` (int), `advice` (localized funds line).
-## Absent keys keep their current value.
+## `residents`, `water`, `service`, `budget` (booleans), `population` (int),
+## `advice` (localized funds line), and `targets` (per-step Show me
+## availability). Absent keys keep their current value. A live `true` is
+## recorded in the per-slot objective store; a later `false` never erases it.
 func refresh(state: Dictionary) -> void:
 	var previous := _state.duplicate()
 	for key in _state.keys():
-		if state.has(key):
-			_state[key] = bool(state[key])
+		if state.has(key) and bool(state[key]):
+			_state[key] = true
+			if not _completed.has(key):
+				_completed[key] = true
+				_save_progress()
 	if state.has("population"):
 		_residents = int(state["population"])
 	if state.has("advice"):
 		_advice = str(state["advice"])
+	if state.has("targets"):
+		_targets = (state["targets"] as Dictionary).duplicate()
 	var was_primed := _primed
 	_primed = true
 	var done_count := 0
@@ -479,6 +643,22 @@ func refresh(state: Dictionary) -> void:
 
 func get_state() -> Dictionary:
 	return _state.duplicate()
+
+
+## Clear the recorded steps for this save slot and re-arm every row. The Skip
+## dismissal is intentionally kept. The world also clears its transient budget
+## acknowledgement through `reset_requested`, then re-derives live truth.
+func reset() -> void:
+	_completed.clear()
+	for key in _state.keys():
+		_state[key] = false
+	_targets.clear()
+	clear_stored(_slot)
+	_primed = true
+	_complete_toasted = false
+	_active = 0
+	_apply_state()
+	reset_requested.emit()
 
 
 # --- open/close ------------------------------------------------------------
@@ -546,8 +726,31 @@ func focus_guide() -> bool:
 
 
 func focus_inside() -> bool:
-	return (_collapse != null and _collapse.has_focus()) \
-		or (_skip != null and _skip.has_focus())
+	if _collapse != null and _collapse.has_focus():
+		return true
+	if _skip != null and _skip.has_focus():
+		return true
+	if _reset != null and _reset.has_focus():
+		return true
+	for entry in _rows:
+		var action: LinkButton = entry["action"]
+		if action != null and action.visible and action.has_focus():
+			return true
+	return false
+
+
+## Focus one row's Show me link (smoke/pad helper). Returns false when the row
+## has no action or the action is currently hidden.
+func focus_action(id: String) -> bool:
+	for entry in _rows:
+		if str(entry["id"]) != id:
+			continue
+		var action: LinkButton = entry["action"]
+		if action == null or not action.visible or action.focus_mode == Control.FOCUS_NONE:
+			return false
+		action.grab_focus()
+		return action.has_focus()
+	return false
 
 
 ## Shared Esc/B path: release focus but never dismiss. Returns true when the
@@ -597,6 +800,31 @@ func step_done(index: int) -> bool:
 	if index < 0 or index >= _rows.size():
 		return false
 	return bool(_state.get(str((_rows[index] as Dictionary)["id"]), false))
+
+
+## True when the row currently shows its Show me link.
+func step_has_action(index: int) -> bool:
+	if index < 0 or index >= _rows.size():
+		return false
+	var action: LinkButton = (_rows[index] as Dictionary)["action"]
+	return action != null and action.visible
+
+
+## Press a row's Show me link like a click/A. Returns false when hidden.
+func press_action(index: int) -> bool:
+	if not step_has_action(index):
+		return false
+	var action: LinkButton = (_rows[index] as Dictionary)["action"]
+	action.pressed.emit()
+	return true
+
+
+func reset_text() -> String:
+	return _reset.text if _reset != null else ""
+
+
+func slot() -> int:
+	return _slot
 
 
 func active_index() -> int:
@@ -658,6 +886,7 @@ func accessibility_snapshot() -> Dictionary:
 			"title": str((entry["text"] as Label).text),
 			"hint": str((entry["hint_label"] as Label).text),
 			"done": step_done(index),
+			"action": step_has_action(index),
 			"name": row.accessibility_name,
 			"description": row.accessibility_description,
 		})
@@ -684,6 +913,11 @@ func accessibility_snapshot() -> Dictionary:
 			"name": _skip.accessibility_name,
 			"description": _skip.accessibility_description,
 			"focus_mode": _skip.focus_mode,
+		},
+		"reset": {
+			"name": _reset.accessibility_name,
+			"description": _reset.accessibility_description,
+			"focus_mode": _reset.focus_mode,
 		},
 		"collapse": {
 			"name": _collapse.accessibility_name,
