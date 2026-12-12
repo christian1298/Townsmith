@@ -7674,6 +7674,14 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open() or not pause_menu.is_open() or not get_tree().paused:
 		status = "open"
 	checks += 1
+	if pause_menu.focused_id() != "resume":
+		status = "focus_start"
+	checks += 1
+	var open_status: Dictionary = pause_menu.accessibility_snapshot().get("status", {}) as Dictionary
+	if int(open_status.get("live", 0)) != 1 \
+		or str(open_status.get("description", "")).is_empty():
+		status = "live_region"
+	checks += 1
 	var autosave_before := _autosave_accum
 	var tick_before := construction_tick_accum
 	_process(1.0)
@@ -7685,6 +7693,36 @@ func _run_pause_smoke() -> void:
 	checks += 1
 	if not pause_menu.open():
 		status = "reopen"
+	checks += 1
+	var expected_cycle: Array = pause_menu.focus_order()
+	var tab_seen: Array = []
+	for _step in expected_cycle.size():
+		tab_seen.append(pause_menu.focused_id())
+		pause_menu.handle_key(KEY_TAB)
+	if tab_seen != expected_cycle or pause_menu.focused_id() != "resume":
+		status = "tab_cycle"
+	checks += 1
+	pause_menu.handle_key(KEY_TAB, true)
+	if pause_menu.focused_id() != "mute":
+		status = "tab_reverse"
+	pause_menu.handle_key(KEY_TAB)
+	if pause_menu.focused_id() != "resume":
+		status = "tab_forward"
+	checks += 1
+	var pad_seen: Array = []
+	for _step in expected_cycle.size():
+		pad_seen.append(pause_menu.focused_id())
+		pause_menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
+	if pad_seen != expected_cycle or pause_menu.focused_id() != "resume":
+		status = "pad_cycle"
+	checks += 1
+	var cycle_info: Dictionary = pause_menu.focus_cycle()
+	if cycle_info.get("order", []) != expected_cycle \
+		or not bool(cycle_info.get("top", false)) \
+		or not bool(cycle_info.get("bottom", false)) \
+		or not bool(cycle_info.get("left", false)) \
+		or not bool(cycle_info.get("right", false)):
+		status = "focus_neighbors"
 	checks += 1
 	var first_focus: String = pause_menu.focused_id()
 	pause_menu.handle_key(KEY_DOWN)
@@ -7736,21 +7774,64 @@ func _run_pause_smoke() -> void:
 		status = "quit_calls"
 	checks += 1
 	var snapshot: Dictionary = pause_menu.accessibility_snapshot()
-	var a11y_ok := not str((snapshot.get("title", {}) as Dictionary).get("name", "")).is_empty()
+	var a11y_ok := true
+	for key in ["title", "panel", "hint", "status"]:
+		var entry: Dictionary = snapshot.get(key, {}) as Dictionary
+		var label_name := str(entry.get("name", ""))
+		var label_desc := str(entry.get("description", ""))
+		if label_name.is_empty() or label_desc.is_empty() or label_desc.length() > 160:
+			a11y_ok = false
+	var settings_entries: Dictionary = snapshot.get("settings", {}) as Dictionary
+	for key in ["volume", "mute", "label", "volume_label"]:
+		var entry: Dictionary = settings_entries.get(key, {}) as Dictionary
+		var label_name := str(entry.get("name", ""))
+		var label_desc := str(entry.get("description", ""))
+		if label_name.is_empty() or label_desc.is_empty() or label_desc.length() > 160:
+			a11y_ok = false
 	for entry in snapshot.get("buttons", []):
 		var button: Dictionary = entry
-		if str(button.get("name", "")).is_empty() or str(button.get("description", "")).length() > 160:
+		var button_desc := str(button.get("description", ""))
+		if str(button.get("name", "")).is_empty() or button_desc.is_empty() \
+			or button_desc.length() > 160:
 			a11y_ok = false
 	if not a11y_ok:
 		status = "a11y"
 	checks += 1
+	var settings_row: Dictionary = snapshot.get("settings_row", {}) as Dictionary
+	var row_desc := str(settings_row.get("description", ""))
+	if not bool(settings_row.get("disabled", false)) \
+		or str(settings_row.get("name", "")).is_empty() \
+		or row_desc.is_empty() or row_desc.length() > 160 \
+		or str(settings_row.get("note", "")).is_empty():
+		status = "settings_row"
+	checks += 1
+	var en_buttons: Dictionary = {}
+	for entry in snapshot.get("buttons", []):
+		var button: Dictionary = entry
+		en_buttons[str(button.get("id", ""))] = str(button.get("name", ""))
+	var en_row_name := str(settings_row.get("name", ""))
+	var en_row_note := str(settings_row.get("note", ""))
 	var en_title := str((snapshot.get("title", {}) as Dictionary).get("name", ""))
 	i18n.set_locale("de")
 	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"))
-	var de_title := str((pause_menu.accessibility_snapshot().get("title", {}) as Dictionary).get("name", ""))
+	var de_snapshot: Dictionary = pause_menu.accessibility_snapshot()
+	var de_title := str((de_snapshot.get("title", {}) as Dictionary).get("name", ""))
+	var locale_ok := not de_title.is_empty() and de_title != en_title
+	for entry in de_snapshot.get("buttons", []):
+		var button: Dictionary = entry
+		var id := str(button.get("id", ""))
+		var de_name := str(button.get("name", ""))
+		if de_name.is_empty() or de_name == str(en_buttons.get(id, "")):
+			locale_ok = false
+	var de_row: Dictionary = de_snapshot.get("settings_row", {}) as Dictionary
+	if str(de_row.get("name", "")).is_empty() \
+		or str(de_row.get("name", "")) == en_row_name \
+		or str(de_row.get("note", "")).is_empty() \
+		or str(de_row.get("note", "")) == en_row_note:
+		locale_ok = false
 	i18n.set_locale("en")
 	pause_menu.configure(i18n, Callable(self, "_pause_smoke_save"), "res://main_menu.tscn", Callable(self, "_pause_smoke_quit"), Callable(self, "_pause_smoke_save_slot"))
-	if de_title.is_empty() or de_title == en_title:
+	if not locale_ok:
 		status = "locale"
 	checks += 1
 
@@ -7869,7 +7950,7 @@ func _run_pause_smoke() -> void:
 		print("PAUSE_MENU_SETTINGS status=error checks=%d problem=%s" % [settings_checks, settings_status])
 
 	if status == "ok":
-		print("PAUSE_MENU status=ok checks=%d" % checks)
+		print("PAUSE_MENU status=ok checks=%d a11y=1 focus=1 pad=1" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Pause menu smoke failed: " + status)
