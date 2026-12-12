@@ -11,27 +11,47 @@ extends Control
 ## `moved_in` booleans, or the smoke supplies a dictionary through
 ## `set_state`. A missing key stays unchecked rather than being guessed.
 ##
-## Dismissal persists `objective_card_dismissed=true` in `user://onboarding.cfg`
-## under the `onboarding` section. `is_dismissed()` reads it every time, so a
-## reload never reopens an acknowledged card; an explicit **Show objectives**
-## request calls `open()` and ignores the flag. `close()` hides without writing,
-## which is what the editor uses when the controls overlay takes over.
+## State persists per profile in the same layout as the other settings
+## (`profile.gd`, docs/102): `default` keeps `user://onboarding.cfg`; a named
+## profile uses `user://profiles/<id>/onboarding.cfg`.
+##
+## `objective_card_dismissed=true` under `[onboarding]` records a dismissal.
+## `[objectives] completed=["placed", ...]` records met targets and
+## `minimized=true` records the collapsed/expanded state. `is_dismissed()`,
+## `is_minimized()`, and `get_completed()` read the file every time, so a
+## reload never drops a completion or reopens an acknowledged card; an explicit
+## **Show objectives** request calls `open()` and ignores the dismissal flag.
+## `close()` hides without writing, which is what the editor uses when the
+## controls overlay takes over. `reset()` deletes the stored state and re-arms
+## the card; the editor's controls/settings overlay owns the user-facing
+## **Reset objectives** action.
+##
+## Completion is sticky: a provider that reports `true` persists the row, and a
+## later `false` does not erase an already-met target. Only `reset()` clears it.
 ##
 ## The card never pauses the tree and owns no volume edit or history batch. The
 ## editor blocks its own hotkeys while the card is open, exactly like the other
-## modals.
+## modals. The open/close fade goes through `UiMotion`, so Reduced motion makes
+## it instant.
 ##
-## Mouse: the full-rect root stops clicks from reaching the volume; the Dismiss
-## button takes focus. Keyboard/gamepad: Tab reaches Dismiss, Enter/Space or
-## the `ui_accept` action activates it, Esc and `ui_cancel` dismiss. Rows are
-## exposed as a labeled checklist ("Step 1 of 3 ... Done."), the progress line
-## is a polite live region, and every description is bounded (≤160 chars).
+## Mouse: the full-rect root stops clicks from reaching the volume; Dismiss
+## takes focus. Keyboard/gamepad: Tab and Left/Right reach Minimise and
+## Dismiss, Enter/Space or `ui_accept` activates the focused button, Esc and
+## `ui_cancel` dismiss. Rows are exposed as a labeled checklist ("Step 1 of 3
+## ... Done."), the progress line is a polite live region, and every
+## description is bounded (≤160 chars).
 
 const EditorI18n = preload("res://editor_i18n.gd")
+const Profile = preload("res://profile.gd")
+const UiMotion = preload("res://ui_motion.gd")
 
-const CONFIG_PATH := "user://onboarding.cfg"
 const CONFIG_SECTION := "onboarding"
+const OBJECTIVES_SECTION := "objectives"
 const DISMISSED_KEY := "objective_card_dismissed"
+const COMPLETED_KEY := "completed"
+const MINIMIZED_KEY := "minimized"
+const OPEN_SECONDS := 0.12
+const CLOSE_SECONDS := 0.10
 const A11Y_DESCRIPTION_MAX := 160
 
 ## Stable row ids and their localized title keys.
@@ -52,14 +72,19 @@ var _intro: Label
 var _progress: Label
 var _rows_box: VBoxContainer
 var _row_nodes: Array = []
+var _minimize: Button
 var _dismiss: Button
 
 var _state := {"placed": false, "built": false, "moved_in": false}
+var _completed: Dictionary = {}
+var _minimized := false
 var _provider: Callable
+var _tween: Tween = null
 
 
 func _ready() -> void:
 	_i18n = EditorI18n.new() if _i18n == null else _i18n
+	_load_persisted()
 	_build_ui()
 	_apply_labels()
 	visible = false
@@ -82,11 +107,26 @@ func set_provider(provider: Callable) -> void:
 
 
 ## Direct state injection for the smoke and for a host that already has the
-## three booleans. Unknown keys are ignored.
+## three booleans. A `true` value is remembered in the profile file; a `false`
+## value only clears a row that was never completed. Only `reset()` erases a
+## recorded completion. Unknown keys are ignored.
 func set_state(state: Dictionary) -> void:
+	var changed := false
 	for key in _state.keys():
-		if state.has(key):
-			_state[key] = bool(state[key])
+		if not state.has(key):
+			continue
+		var value := bool(state[key])
+		if value:
+			if not bool(_state[key]):
+				changed = true
+			_state[key] = true
+			if not _completed.has(key):
+				_completed[key] = true
+				changed = true
+		elif not _completed.has(key):
+			_state[key] = false
+	if changed:
+		_save_progress()
 	_apply_state()
 
 
@@ -94,7 +134,8 @@ func get_state() -> Dictionary:
 	return _state.duplicate()
 
 
-## Re-read the provider (when present) and repaint the checklist.
+## Re-read the provider (when present) and repaint the checklist. Completed
+## rows stay completed even if the host's live counters are lower this launch.
 func refresh() -> void:
 	if _provider.is_valid():
 		var supplied = _provider.call()
@@ -106,20 +147,113 @@ func refresh() -> void:
 
 # --- persistence -----------------------------------------------------------
 
+func _config_path() -> String:
+	return Profile.onboarding_path()
+
+
+func _read_config() -> ConfigFile:
+	var config := ConfigFile.new()
+	config.load(_config_path())
+	return config
+
+
+func _write_config(config: ConfigFile) -> void:
+	var path := _config_path()
+	var dir := path.get_base_dir()
+	if not dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
+	config.save(path)
+
+
+func _load_persisted() -> void:
+	var config := _read_config()
+	_minimized = bool(config.get_value(OBJECTIVES_SECTION, MINIMIZED_KEY, false))
+	var done = config.get_value(OBJECTIVES_SECTION, COMPLETED_KEY, [])
+	if done is PackedStringArray or done is Array:
+		for key in done:
+			var id := str(key)
+			if _state.has(id):
+				_completed[id] = true
+				_state[id] = true
+
+
+## Persist completed rows and the collapsed/expanded state without touching the
+## dismissal flag or unrelated keys.
+func _save_progress() -> void:
+	var config := _read_config()
+	var done: Array = []
+	for key in _state.keys():
+		if _completed.has(key):
+			done.append(str(key))
+	config.set_value(OBJECTIVES_SECTION, COMPLETED_KEY, done)
+	config.set_value(OBJECTIVES_SECTION, MINIMIZED_KEY, _minimized)
+	_write_config(config)
+
+
 ## True once a dismissal wrote `objective_card_dismissed = true`. A missing or
 ## unreadable file counts as not dismissed.
 func is_dismissed() -> bool:
-	var config := ConfigFile.new()
-	if config.load(CONFIG_PATH) != OK:
-		return false
+	var config := _read_config()
 	return bool(config.get_value(CONFIG_SECTION, DISMISSED_KEY, false))
 
 
 func mark_dismissed() -> void:
-	var config := ConfigFile.new()
-	config.load(CONFIG_PATH)
+	var config := _read_config()
 	config.set_value(CONFIG_SECTION, DISMISSED_KEY, true)
-	config.save(CONFIG_PATH)
+	config.set_value(OBJECTIVES_SECTION, MINIMIZED_KEY, _minimized)
+	_write_config(config)
+
+
+## The rows currently recorded as met, in stable row order.
+func get_completed() -> Array:
+	var done: Array = []
+	for entry in ROWS:
+		var id := str(entry["id"])
+		if _completed.has(id):
+			done.append(id)
+	return done
+
+
+func completed_count() -> int:
+	return get_completed().size()
+
+
+func has_completed() -> bool:
+	return not _completed.is_empty()
+
+
+func is_minimized() -> bool:
+	return _minimized
+
+
+## Collapse or expand the checklist without dismissing the card. The choice
+## persists per profile, so a reload opens in the same shape.
+func set_minimized(value: bool) -> void:
+	if _minimized == value:
+		return
+	_minimized = value
+	_save_progress()
+	_apply_minimized()
+	_apply_labels()
+
+
+func toggle_minimized() -> void:
+	set_minimized(not _minimized)
+
+
+## Clear dismissal, completion, and the collapsed state, then re-arm the card.
+## The caller decides whether to reopen it (the editor's Reset objectives
+## action does).
+func reset() -> void:
+	var path := ProjectSettings.globalize_path(_config_path())
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	_completed.clear()
+	_minimized = false
+	for key in _state.keys():
+		_state[key] = false
+	_apply_minimized()
+	_apply_labels()
 
 
 # --- ui --------------------------------------------------------------------
@@ -222,13 +356,29 @@ func _build_ui() -> void:
 	var buttons := HBoxContainer.new()
 	buttons.name = "Buttons"
 	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	buttons.add_theme_constant_override("separation", 8)
 	column.add_child(buttons)
+
+	_minimize = Button.new()
+	_minimize.name = "Minimize"
+	_minimize.focus_mode = Control.FOCUS_ALL
+	_minimize.pressed.connect(toggle_minimized)
+	buttons.add_child(_minimize)
 
 	_dismiss = Button.new()
 	_dismiss.name = "Dismiss"
 	_dismiss.focus_mode = Control.FOCUS_ALL
 	_dismiss.pressed.connect(dismiss)
 	buttons.add_child(_dismiss)
+
+	_minimize.focus_next = _dismiss.get_path()
+	_minimize.focus_previous = _dismiss.get_path()
+	_minimize.focus_neighbor_right = _dismiss.get_path()
+	_minimize.focus_neighbor_left = _dismiss.get_path()
+	_dismiss.focus_next = _minimize.get_path()
+	_dismiss.focus_previous = _minimize.get_path()
+	_dismiss.focus_neighbor_right = _minimize.get_path()
+	_dismiss.focus_neighbor_left = _minimize.get_path()
 
 
 func _apply_labels() -> void:
@@ -256,13 +406,32 @@ func _apply_labels() -> void:
 		"base.editor.objectives.a11y.intro",
 		"A three-step checklist: place a blueprint, build it, and move a resident in."))
 
+	var minimize_text := _t(
+		"base.editor.objectives.expand" if _minimized else "base.editor.objectives.minimize",
+		"Expand" if _minimized else "Minimise")
+	_minimize.text = minimize_text
+	_minimize.accessibility_name = minimize_text
+	_minimize.accessibility_description = _bounded(_t(
+		"base.editor.objectives.a11y.minimize" if not _minimized
+		else "base.editor.objectives.a11y.expand",
+		"Collapse the checklist" if not _minimized else "Show the checklist"))
+
 	var dismiss_text := _t("base.editor.objectives.dismiss", "Dismiss")
 	_dismiss.text = dismiss_text
 	_dismiss.accessibility_name = dismiss_text
 	_dismiss.accessibility_description = _bounded(_t(
 		"base.editor.objectives.a11y.dismiss", "Close the objectives card"))
 
+	_apply_minimized()
 	_apply_state()
+
+
+func _apply_minimized() -> void:
+	if _intro == null:
+		return
+	_intro.visible = not _minimized
+	_progress.visible = not _minimized
+	_rows_box.visible = not _minimized
 
 
 func _apply_state() -> void:
@@ -344,7 +513,10 @@ func open() -> bool:
 	refresh()
 	_open = true
 	visible = true
+	_apply_minimized()
 	_dismiss.grab_focus()
+	UiMotion.cancel(_tween, _panel, 1.0)
+	_tween = UiMotion.fade_in(_panel, OPEN_SECONDS)
 	return true
 
 
@@ -355,8 +527,8 @@ func close() -> bool:
 	if not _open:
 		return false
 	_open = false
-	visible = false
 	release_focus()
+	_hide()
 	return true
 
 
@@ -367,22 +539,53 @@ func dismiss() -> bool:
 		return false
 	mark_dismissed()
 	_open = false
-	visible = false
 	release_focus()
+	_hide()
 	dismissed.emit()
 	return true
 
 
+func _hide() -> void:
+	UiMotion.cancel(_tween, _panel, 1.0)
+	_tween = UiMotion.fade_out(_panel, CLOSE_SECONDS)
+	if _tween == null:
+		visible = false
+	else:
+		_tween.finished.connect(_on_hide_finished, CONNECT_ONE_SHOT)
+
+
+func _on_hide_finished() -> void:
+	if not _open:
+		visible = false
+		_panel.modulate.a = 1.0
+
+
+## True while the open/close fade is running. Under Reduced motion the
+## transition is applied in one frame, so this is always false.
+func motion_active() -> bool:
+	return UiMotion.is_active(_panel)
+
+
 # --- input -----------------------------------------------------------------
 
-## Keyboard path shared by `_input` and the smoke. Esc, Enter, KP Enter, and
-## Space all dismiss: the card has one action.
-func handle_key(code: int) -> bool:
+## Keyboard path shared by `_input` and the smoke. Esc dismisses; Enter,
+## KP Enter, and Space activate the focused button (Minimise or Dismiss); Tab
+## and Shift+Tab cycle the two buttons.
+func handle_key(code: int, shift := false) -> bool:
 	if not _open:
 		return false
 	match code:
-		KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+		KEY_ESCAPE:
 			dismiss()
+			return true
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			_activate_focused()
+			return true
+		KEY_TAB:
+			var next := _dismiss if _minimize.has_focus() else _minimize
+			if shift:
+				next = _minimize if _dismiss.has_focus() else _dismiss
+			next.grab_focus()
 			return true
 	return false
 
@@ -391,10 +594,27 @@ func handle_key(code: int) -> bool:
 func handle_action(action: String) -> bool:
 	if not _open:
 		return false
-	if action == "ui_cancel" or action == "ui_accept":
-		dismiss()
-		return true
+	match action:
+		"ui_cancel":
+			dismiss()
+			return true
+		"ui_accept":
+			_activate_focused()
+			return true
+		"ui_left", "ui_right":
+			if _minimize.has_focus():
+				_dismiss.grab_focus()
+			else:
+				_minimize.grab_focus()
+			return true
 	return false
+
+
+func _activate_focused() -> void:
+	if _minimize != null and _minimize.has_focus():
+		toggle_minimized()
+	else:
+		dismiss()
 
 
 func _input(event: InputEvent) -> void:
@@ -402,15 +622,14 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var code: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
-		if handle_key(code):
+		if handle_key(code, event.shift_pressed):
 			get_viewport().set_input_as_handled()
 			return
 	if event.is_action_pressed("ui_cancel") or event.is_action_pressed("ui_accept"):
-		dismiss()
+		handle_action("ui_cancel" if event.is_action_pressed("ui_cancel") else "ui_accept")
 		get_viewport().set_input_as_handled()
 		return
-	# Tab is left to the engine so Dismiss is reached by normal focus
-	# navigation; clicks are swallowed by the full-rect control.
+	# Clicks are swallowed by the full-rect control.
 
 
 # --- smoke interface -------------------------------------------------------
@@ -461,6 +680,18 @@ func dismiss_focus_mode() -> int:
 	return _dismiss.focus_mode if _dismiss != null else Control.FOCUS_NONE
 
 
+func minimize_text() -> String:
+	return _minimize.text
+
+
+func minimize_focused() -> bool:
+	return _minimize != null and _minimize.has_focus()
+
+
+func minimize_focus_mode() -> int:
+	return _minimize.focus_mode if _minimize != null else Control.FOCUS_NONE
+
+
 func focus_owner_path() -> String:
 	var owner := get_viewport().gui_get_focus_owner()
 	return "" if owner == null else str(owner.get_path())
@@ -499,6 +730,11 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _rows_box.accessibility_description,
 		},
 		"rows": rows,
+		"minimize": {
+			"name": _minimize.accessibility_name,
+			"description": _minimize.accessibility_description,
+			"focus_mode": _minimize.focus_mode,
+		},
 		"dismiss": {
 			"name": _dismiss.accessibility_name,
 			"description": _dismiss.accessibility_description,

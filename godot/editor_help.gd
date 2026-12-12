@@ -17,12 +17,21 @@ extends CanvasLayer
 ## Scroll: Up/Down, Page Up/Page Down, Home/End, or the wheel. Esc closes.
 ## `_input` consumes the keys while open so editor hotkeys never see them.
 ##
+## The footer actions mirror the objectives card: **Show objectives** reopens
+## it and **Reset objectives** asks the editor to clear the per-profile card
+## state (with a confirmation when a step was already completed). Tab and
+## Left/Right reach the two buttons; Enter/Space or `ui_accept` activates the
+## focused one.
+##
 ## Screen-reader semantics: the title, hint, each group heading, and every row
 ## (`<action>` name, `Keys: <keys>` description) carry a localized name and a
 ## bounded description (≤160 chars). The panel takes focus on open and releases
 ## it on close, so no other control is left focused.
 
 const EditorI18n = preload("res://editor_i18n.gd")
+
+signal show_objectives_requested
+signal reset_objectives_requested
 
 const A11Y_DESCRIPTION_MAX := 160
 ## One wheel notch or one line key scrolls this many pixels.
@@ -90,6 +99,9 @@ var _scroll: ScrollContainer
 var _columns: VBoxContainer
 var _group_nodes: Array = []
 var _row_nodes: Array = []
+var _actions: HBoxContainer
+var _show_objectives: Button
+var _reset_objectives: Button
 
 
 func _ready() -> void:
@@ -181,6 +193,37 @@ func _build_ui() -> void:
 	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
 	column.add_child(_hint)
 
+	_actions = HBoxContainer.new()
+	_actions.name = "Actions"
+	_actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	_actions.add_theme_constant_override("separation", 8)
+	column.add_child(_actions)
+
+	_show_objectives = _add_action_button("ShowObjectives")
+	_show_objectives.pressed.connect(show_objectives_requested.emit)
+	_reset_objectives = _add_action_button("ResetObjectives")
+	_reset_objectives.pressed.connect(reset_objectives_requested.emit)
+
+	_show_objectives.focus_next = _reset_objectives.get_path()
+	_show_objectives.focus_previous = _root.get_path()
+	_show_objectives.focus_neighbor_left = _root.get_path()
+	_show_objectives.focus_neighbor_right = _reset_objectives.get_path()
+	_reset_objectives.focus_next = _root.get_path()
+	_reset_objectives.focus_previous = _show_objectives.get_path()
+	_reset_objectives.focus_neighbor_left = _show_objectives.get_path()
+	_reset_objectives.focus_neighbor_right = _root.get_path()
+	_root.focus_next = _show_objectives.get_path()
+	_root.focus_previous = _reset_objectives.get_path()
+
+
+func _add_action_button(node_name: String) -> Button:
+	var button := Button.new()
+	button.name = node_name
+	button.focus_mode = Control.FOCUS_ALL
+	button.add_theme_font_size_override("font_size", 15)
+	_actions.add_child(button)
+	return button
+
 
 func _build_group(group: Dictionary) -> void:
 	var box := VBoxContainer.new()
@@ -271,6 +314,20 @@ func _apply_labels() -> void:
 		"base.editor.controls.a11y.hint",
 		"Scroll with the arrow keys or Page Up and Page Down. Escape closes it."
 	))
+
+	var show_text := _t("base.editor.objectives.show", "Show objectives")
+	_show_objectives.text = show_text
+	_show_objectives.accessibility_name = show_text
+	_show_objectives.accessibility_description = _bounded(_t(
+		"base.editor.objectives.a11y.show",
+		"Close the controls and show the first steps objectives"))
+
+	var reset_text := _t("base.editor.objectives.reset", "Reset objectives")
+	_reset_objectives.text = reset_text
+	_reset_objectives.accessibility_name = reset_text
+	_reset_objectives.accessibility_description = _bounded(_t(
+		"base.editor.objectives.a11y.reset",
+		"Clear completed objective steps and show the card again"))
 
 
 func _group_title_key(id: String) -> String:
@@ -386,7 +443,16 @@ func _input(event: InputEvent) -> void:
 		# Swallow clicks so the volume and HUD never see them.
 		get_viewport().set_input_as_handled()
 		return
-	if event.is_action_pressed("ui_up"):
+	if event.is_action_pressed("ui_right"):
+		_focus_action(1)
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_left"):
+		_focus_action(-1)
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_accept"):
+		if handle_action("ui_accept"):
+			get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("ui_up"):
 		_scroll_by(-SCROLL_STEP)
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_down"):
@@ -403,10 +469,64 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## Focus the first action when neither button has focus; otherwise step through
+## the two-button ring. Used by Left/Right and the smoke.
+func _focus_action(direction: int) -> void:
+	if _show_objectives.has_focus():
+		if direction > 0:
+			_reset_objectives.grab_focus()
+		else:
+			_show_objectives.grab_focus()
+	elif _reset_objectives.has_focus():
+		if direction > 0:
+			_show_objectives.grab_focus()
+		else:
+			_reset_objectives.grab_focus()
+	else:
+		_show_objectives.grab_focus()
+
+
+## Gamepad/action path shared by `_input` and the smoke. A activates the
+## focused footer button; B closes.
+func handle_action(action: String) -> bool:
+	if not _open:
+		return false
+	match action:
+		"ui_cancel":
+			close()
+			return true
+		"ui_left":
+			_focus_action(-1)
+			return true
+		"ui_right":
+			_focus_action(1)
+			return true
+		"ui_accept":
+			if _show_objectives.has_focus():
+				show_objectives_requested.emit()
+				return true
+			if _reset_objectives.has_focus():
+				reset_objectives_requested.emit()
+				return true
+	return false
+
+
 # --- smoke interface -------------------------------------------------------
 
 func row_count() -> int:
 	return _row_nodes.size()
+
+
+func action_count() -> int:
+	return _actions.get_child_count()
+
+
+func show_objectives_text() -> String:
+	return _show_objectives.text
+
+
+func reset_objectives_text() -> String:
+	return _reset_objectives.text
 
 
 func group_ids() -> Array:

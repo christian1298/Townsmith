@@ -30,12 +30,13 @@ On this Linux workstation:
 ~/.local/share/godot/app_userdata/Townsmith Phase 0/settings.cfg
 ```
 
-A named profile scopes the same three files under one directory:
+A named profile scopes the same persistence files under one directory:
 
 ```text
 user://profiles/<id>/settings.cfg
 user://profiles/<id>/input_bindings.cfg
 user://profiles/<id>/editor_prefs.cfg
+user://profiles/<id>/onboarding.cfg
 ```
 
 Pick the profile with the `--profile <id>` user argument (the args after `--`)
@@ -57,6 +58,8 @@ TOWNSMITH_PROFILE=work godot --path godot
 ```
 
 The `MenuSettings` helper (`godot/menu_settings.gd`) owns the schema. It writes only the keys it owns, preserves unrelated sections on an audio-only save, and falls back to defaults when a value is missing, out of range, or from a future file version.
+
+The editor objective card uses the same profile layout for its own state file (`onboarding.cfg`): the `default` profile keeps the legacy `user://onboarding.cfg`, and a named profile writes `user://profiles/<id>/onboarding.cfg`. It stores `[onboarding] objective_card_dismissed`, `[objectives] completed` (row ids such as `placed`/`built`), and `[objectives] minimized`. A missing file is a first run. Completion is sticky across restarts, Minimise/Expand persists, and **Help → Reset objectives** removes the file and re-arms the card; the reset asks for confirmation only when a row was already completed. **New City** clears the live profile's file too, so a fresh campaign starts the card over. The editor's card maps completion to the signals it actually owns (a blueprint load/library insert and the first committed edit); the move-in row has no editor population source and stays pending there rather than guessing a world value (`OBJECTIVE_CARD ... persist=1 complete=1 reset=1 first=1`).
 
 ```ini
 [settings]
@@ -121,6 +124,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Controls help | `CONTROLS_HELP checks=19 rows=21` | Full keyboard reference and focus trap |
 | Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
+| Editor objective card | `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | Dismiss and Minimise are focusable; completed-row names update to “Done”; progress stays a polite live region; descriptions stay ≤160 chars |
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
@@ -188,6 +192,7 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 | Pause restart dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Quit-to-main-menu dialog | `fade_in` + `slide_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 | Save As dialog | `fade_in` + `slide_in` | 100 ms | Instant; the selected slot row is focused before the tween starts |
+| Editor objective card | `fade_in`/`fade_out` | 120 ms open, 100 ms close | Instant; Dismiss is focused before the fade starts |
 | Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
 
 The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
@@ -224,6 +229,7 @@ GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion_ui.sh
+GODOT=/path/to/godot ./scripts/smoke_objective_card.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh

@@ -131,21 +131,24 @@ func _run_default_checks(expected: String) -> bool:
 	ok = _check(
 		str(legacy["settings"]) == "user://settings.cfg"
 		and str(legacy["input_bindings"]) == "user://input_bindings.cfg"
-		and str(legacy["editor_prefs"]) == "user://editor_prefs.cfg",
+		and str(legacy["editor_prefs"]) == "user://editor_prefs.cfg"
+		and str(legacy["onboarding"]) == "user://onboarding.cfg",
 		"default_paths"
 	) and ok
 	var named := Profile.profile_paths("Work_1")
 	ok = _check(
 		str(named["settings"]) == "user://profiles/work_1/settings.cfg"
 		and str(named["input_bindings"]) == "user://profiles/work_1/input_bindings.cfg"
-		and str(named["editor_prefs"]) == "user://profiles/work_1/editor_prefs.cfg",
+		and str(named["editor_prefs"]) == "user://profiles/work_1/editor_prefs.cfg"
+		and str(named["onboarding"]) == "user://profiles/work_1/onboarding.cfg",
 		"named_paths"
 	) and ok
 	var invalid := Profile.profile_paths("../evil")
 	ok = _check(
 		str(invalid["settings"]) == "user://settings.cfg"
 		and str(invalid["input_bindings"]) == "user://input_bindings.cfg"
-		and str(invalid["editor_prefs"]) == "user://editor_prefs.cfg",
+		and str(invalid["editor_prefs"]) == "user://editor_prefs.cfg"
+		and str(invalid["onboarding"]) == "user://onboarding.cfg",
 		"invalid_paths"
 	) and ok
 	return ok

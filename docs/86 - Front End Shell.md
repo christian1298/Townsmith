@@ -216,11 +216,16 @@ pre-capture snapshot and Reset defaults returns to WASD.
 After the controls onboarding, a fresh editor profile shows a dismissible card
 with three checklist rows: **Place a blueprint**, **Build it**, and **Move a
 resident in**. Rows read the editor's own counters; a counter the editor does
-not track stays unchecked rather than being guessed. **Dismiss** writes
-`objective_card_dismissed=true` under `[onboarding]` in
-`user://onboarding.cfg`, so the card does not return on reload; a future
-**Show objectives** action reopens it. The card is a passive overlay: it never
-pauses the tree, edits the volume, or adds undo history. Keyboard/gamepad:
-Tab reaches Dismiss, Enter/Space or `ui_accept` activates it, Esc and
-`ui_cancel` dismiss. `OBJECTIVE_CARD status=ok checks=26 rows=3 dismiss=1
-reopen=1` (`scripts/smoke_objective_card.sh`).
+not track stays unchecked rather than being guessed, and a met row stays met
+across reloads. **Dismiss** writes `objective_card_dismissed=true` under
+`[onboarding]` in `user://onboarding.cfg` (profile-scoped for a named
+profile), so the card does not return on reload; **Help → Show objectives**
+reopens it. The `[objectives]` section stores completed row ids and the
+Minimise/Expand choice. **Help → Reset objectives** clears that state and
+re-arms the card, asking for confirmation only when a step was completed. The
+card is a passive overlay: it never pauses the tree, edits the volume, or adds
+undo history, and its fade goes through `UiMotion` so Reduced motion makes it
+instant. Keyboard/gamepad: Tab/Left/Right reach Minimise and Dismiss,
+Enter/Space or `ui_accept` activates the focused button, Esc and `ui_cancel`
+dismiss. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1
+persist=1 complete=1 reset=1 first=1` (`scripts/smoke_objective_card.sh`).
