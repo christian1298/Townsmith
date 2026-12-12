@@ -2,7 +2,7 @@
 title: Phase 7 Modding Plan
 project: Townsmith
 status: active
-updated: 2026-12-04
+updated: 2026-12-12
 tags:
   - townsmith
   - modding
@@ -183,10 +183,10 @@ D-045 is **Accepted (2026-12-04)**. It defines one opt-in live pack per server w
 
 **Still open.**
 
-1. Simulation and placement do not consult live material/prop/room/building definitions for costs, footprints, or production. That is the next behavioral slice; it needs a decision on which base values a live definition may override.
-2. Live-pack placement save/load roundtrip beyond the existing v3 identity matrix (a placed live building through save → load → placement checksum).
+1. Placement material cost now uses live material `cost_per_litre` values; footprints, production, prop/room/building costs, and simulation still do not. The next behavioral slice needs a decision on which other base values a live definition may override.
+2. Live-pack placement save/load roundtrip beyond the existing v3 identity matrix (a placed live building through save → load → placement checksum); the derived material cost itself round-trips.
 3. Mod-manager single-live-pack selection UI, its a11y/gamepad path, and EN/DE strings.
-4. CI live-placement smoke.
+4. CI live-placement smoke: `scripts/smoke_live_pack_pricing.sh` covers the pricing path; a placed-live-building save/load smoke is still open.
 5. D-036 compatibility and D-037 migration fixtures stay Proposed; D-044 sandbox stays Proposed.
 
 The live base layer is deliberately empty because built-in content is not expressed as documents; the runtime checksum covers the live pack only.

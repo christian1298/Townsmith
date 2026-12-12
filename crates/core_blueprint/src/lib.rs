@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cost;
 pub mod dependencies;
 pub mod error;
 pub mod format;
@@ -21,6 +22,10 @@ pub mod metadata;
 pub mod package;
 
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
+pub use cost::{
+    count_blueprint_materials, estimate_material_cost, CostEstimate, MaterialCostLine,
+    MaterialPrice, MaterialPriceTable,
+};
 pub use dependencies::{
     declared as declared_dependencies, inspect as inspect_dependencies,
     validate as validate_dependencies, validate_with as validate_dependencies_with,

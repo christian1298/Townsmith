@@ -28,8 +28,9 @@ use std::path::PathBuf;
 use std::thread;
 
 use core_blueprint::{
-    load_tsbp_with_dependency_issues, load_tsbp_with_dependency_provider_issues, BlueprintLibrary,
-    BlueprintLibraryError, DependencyKind,
+    estimate_material_cost, load_tsbp_with_dependency_issues,
+    load_tsbp_with_dependency_provider_issues, BlueprintLibrary, BlueprintLibraryError,
+    DependencyKind, MaterialPrice, MaterialPriceTable,
 };
 use core_city::construction::{
     first_construction_payment, settle_first_installment, ConstructionError, ConstructionStore,
@@ -51,6 +52,7 @@ use core_city::settlement_tax::{resolve_settlement_tax, SettlementTaxSite};
 use core_city::structure_age_error;
 use core_city::{EditBatchError, PlacedBlueprintEdit, VoxelEdit, VoxelEditError};
 use core_voxel::coords::VOXEL_SIZE_M;
+use core_voxel::MaterialId;
 
 use crate::auth::accounts::{AccountId, AccountRole};
 use crate::auth::token::SessionFamily;
@@ -2206,6 +2208,63 @@ impl ServerWorld {
         self.runtime_content.as_deref()
     }
 
+    /// Build the numeric price table from the active live pack, when present.
+    ///
+    /// Numeric voxel material ids index the registry's authored palette:
+    /// `index + 1` maps to [`core_city::runtime_content::RuntimeContent::material_palette`]
+    /// order. A base-only world has no runtime content and keeps the authored
+    /// package cost.
+    fn live_material_prices(
+        &self,
+    ) -> Result<Option<MaterialPriceTable>, core_city::pricing::MaterialPriceError> {
+        let Some(runtime) = self.runtime_content.as_deref() else {
+            return Ok(None);
+        };
+        let palette = core_city::pricing::material_palette_prices(runtime)?;
+        if palette.is_empty() {
+            return Ok(None);
+        }
+        let mut table = MaterialPriceTable::new();
+        for (index, (id, unit)) in palette.into_iter().enumerate() {
+            let Some(material) = MaterialId::try_from(index + 1).ok() else {
+                break;
+            };
+            table.insert(material, MaterialPrice { id, unit });
+        }
+        Ok(Some(table))
+    }
+
+    /// Charge price for a loaded blueprint.
+    ///
+    /// Base-only worlds return the authored `stats.material_cost` unchanged.
+    /// A live pack must price every counted material, so a package can never
+    /// substitute a client-authored low cost once the pack is active.
+    fn placement_material_cost(
+        &self,
+        blueprint: &core_blueprint::Blueprint,
+    ) -> Result<f64, String> {
+        let prices = self
+            .live_material_prices()
+            .map_err(|error| format!("{}: {error}", error.code()))?;
+        let Some(prices) = prices else {
+            return Ok(blueprint.metadata.stats.material_cost);
+        };
+        let estimate = estimate_material_cost(blueprint, Some(&prices));
+        estimate.derived.ok_or_else(|| {
+            let unpriced = estimate
+                .per_material
+                .iter()
+                .filter(|line| line.unit.is_none())
+                .map(|line| line.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "blueprint material cost cannot be derived from the live content registry: \
+                 unpriced {unpriced}"
+            )
+        })
+    }
+
     /// Active content identity hash, if the world runs a content pack.
     ///
     /// The listener passes this to [`Self::apply_rollback_save`] so a boundary
@@ -3474,6 +3533,18 @@ impl ServerWorld {
                 format!("blueprint package {hash} is inconsistent: {message}"),
             );
         }
+        // A live pack owns placement prices. Recompute from the voxel counts
+        // and the registry; never charge the package's authored number when a
+        // pack is active. Base-only worlds keep the authored cost byte-for-byte.
+        let material_cost = match self.placement_material_cost(&blueprint) {
+            Ok(cost) => cost,
+            Err(message) => {
+                return reject_with(
+                    crate::protocol::codes::PLACEMENT_PACKAGE_INVALID,
+                    format!("blueprint package {hash} cannot be priced: {message}"),
+                )
+            }
+        };
         let request = PlacementRequest {
             blueprint_id: metadata.id.clone(),
             blueprint_hash: hash.clone(),
@@ -3483,7 +3554,7 @@ impl ServerWorld {
             center_x: x as f32,
             center_z: z as f32,
             rotation_deg,
-            material_cost: metadata.stats.material_cost,
+            material_cost,
             resident_capacity: metadata.stats.resident_capacity,
             job_slots: metadata.stats.job_slots,
             solid_voxels: metadata.solid_voxels,
@@ -8983,6 +9054,47 @@ mod tests {
         hash
     }
 
+    /// Write a package whose volume carries `count` voxels of `material`.
+    fn write_priced_package(
+        dir: &PlacementTempDir,
+        id: &str,
+        authored_cost: f64,
+        material: core_voxel::MaterialId,
+        count: u32,
+    ) -> String {
+        let library_root = dir.library();
+        std::fs::create_dir_all(&library_root).expect("library root");
+        let mut volume =
+            VoxelVolume::new(VolumeConfig::new(1, 1, 1).expect("config")).expect("volume");
+        let mut written = 0u32;
+        'fill: for z in 0..32 {
+            for y in 0..32 {
+                for x in 0..32 {
+                    if written == count {
+                        break 'fill;
+                    }
+                    volume
+                        .set_voxel(VolumePos::new(x, y, z), material)
+                        .expect("voxel");
+                    written += 1;
+                }
+            }
+        }
+        assert_eq!(written, count, "the test volume holds the requested count");
+        let mut metadata = BlueprintMetadata::new(id, "Priced House");
+        metadata.stats.material_cost = authored_cost;
+        metadata.stats.resident_capacity = 2;
+        metadata.stats.job_slots = 1;
+        let blueprint = Blueprint::new(metadata, volume);
+        let package = dir.path().join(format!("{}.tsbp", id.replace(':', "_")));
+        let hash = save_tsbp_with_hash(&package, &blueprint).expect("save package");
+        BlueprintLibrary::new(&library_root)
+            .expect("open library")
+            .insert_file(&package)
+            .expect("insert package");
+        hash
+    }
+
     fn write_dependency_package(dir: &PlacementTempDir, id: &str, mods: &[&str]) -> String {
         let library_root = dir.library();
         std::fs::create_dir_all(&library_root).expect("library root");
@@ -10769,6 +10881,100 @@ mod tests {
             "a restored world starts without a registry"
         );
         assert_eq!(loaded.checksum(), checksum, "the checksum round-trips");
+    }
+
+    #[test]
+    fn base_only_placement_keeps_the_authored_cost_and_checksum() {
+        let dir = PlacementTempDir::new("base-pricing");
+        let hash = write_priced_package(&dir, "townsmith:base_price", 1_000.0, 1, 5);
+
+        let mut world = placement_world(&dir);
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, _, _, _) = expect_placement_result(&placed);
+        assert_eq!(view.material_cost, 1_000.0);
+        let checksum = world.checksum();
+
+        let save = world.to_save_json_pretty().expect("save json");
+        let reloaded = ServerWorld::from_save_json(&save).expect("load");
+        assert_eq!(
+            reloaded.checksum(),
+            checksum,
+            "base-only checksum is stable"
+        );
+        assert_eq!(
+            reloaded.placements.as_ref().expect("placements").placements[0].material_cost,
+            1_000.0,
+            "the authored package cost survives a base-only save"
+        );
+    }
+
+    #[test]
+    fn an_empty_runtime_registry_keeps_the_authored_cost() {
+        let dir = PlacementTempDir::new("empty-pricing");
+        let hash = write_priced_package(&dir, "townsmith:empty_price", 1_000.0, 1, 5);
+        let mut world = placement_world(&dir);
+        world.set_runtime_content(Some(std::sync::Arc::new(
+            core_city::runtime_content::RuntimeContent::default(),
+        )));
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, _, _, _) = expect_placement_result(&placed);
+        assert_eq!(view.material_cost, 1_000.0);
+    }
+
+    #[test]
+    fn a_live_pack_overrides_a_forged_low_authored_cost() {
+        let dir = PlacementTempDir::new("live-pricing");
+        // The package claims a thousandth of a unit; the pack's first material
+        // (copper:copper_ingot) costs 0.3 per litre and the volume has 1,000 L.
+        let hash = write_priced_package(&dir, "townsmith:forged_price", 0.001, 1, 1_000);
+        let mut world = placement_world(&dir);
+        world.set_runtime_content(Some(live_runtime_content()));
+
+        let starting_balance = world.economy.balance;
+        let placed = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (view, _, _, _) = expect_placement_result(&placed);
+        assert_eq!(
+            view.material_cost, 300.0,
+            "the server recomputes 1,000 × 0.3"
+        );
+        assert_ne!(
+            view.material_cost, 0.001,
+            "the forged authored cost is never charged"
+        );
+        let expected = first_construction_payment(300.0);
+        assert!((starting_balance - world.economy.balance - expected).abs() < 1e-9);
+
+        let checksum = world.checksum();
+        let save = world.to_save_json_pretty().expect("save json");
+        let reloaded = ServerWorld::from_save_json(&save).expect("load");
+        assert_eq!(reloaded.checksum(), checksum, "derived cost round-trips");
+        assert_eq!(
+            reloaded.placements.as_ref().expect("placements").placements[0].material_cost,
+            300.0,
+            "the saved placement keeps the derived cost"
+        );
+    }
+
+    #[test]
+    fn a_live_pack_rejects_an_unpriced_blueprint_material() {
+        let dir = PlacementTempDir::new("live-unpriced");
+        let hash = write_priced_package(&dir, "townsmith:unpriced", 1_000.0, 9, 1);
+        let mut world = placement_world(&dir);
+        world.set_runtime_content(Some(live_runtime_content()));
+
+        let (code, message) = placement_rejection(&mut world, &hash);
+        assert_eq!(code, crate::protocol::codes::PLACEMENT_PACKAGE_INVALID);
+        assert!(
+            message.contains("unpriced material:9"),
+            "the rejection names the unpriced material: {message}"
+        );
+        assert!(
+            world
+                .placements
+                .as_ref()
+                .is_none_or(|store| store.placements.is_empty()),
+            "a rejected placement stores nothing"
+        );
     }
 
     #[test]

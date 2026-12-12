@@ -32,6 +32,7 @@ use townsmith_server::journal_cli;
 use townsmith_server::listen::{run_listen, run_rollback_smoke, run_save_load_smoke, ListenConfig};
 use townsmith_server::load_smoke;
 use townsmith_server::placement::{run_placement_smoke, write_placement_fixture};
+use townsmith_server::pricing_smoke::run_live_pack_pricing_smoke;
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
 use townsmith_server::save::{ContentIdentity, LoadedWorld};
 use townsmith_server::settlement_smoke::run_settlement_smoke;
@@ -467,6 +468,7 @@ fn plan_content_packs(dir: &Path) -> Result<ContentPacksReport, ContentPacksStar
 struct LivePack {
     identity: ContentIdentity,
     definitions: usize,
+    runtime: Arc<RuntimeContent>,
 }
 
 /// Resolve exactly one pack and build its runtime definition set.
@@ -498,6 +500,7 @@ fn plan_live_pack(dir: &Path, pack_id: &str) -> Result<LivePack, ContentPacksSta
             documents_checksum: runtime.documents_checksum(),
         },
         definitions: runtime.definition_counts().total(),
+        runtime: Arc::new(runtime),
     })
 }
 
@@ -1368,7 +1371,7 @@ fn print_usage() {
             "  townsmith-server --version\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --live-pricing-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
             "\n",
@@ -1377,6 +1380,13 @@ fn print_usage() {
             "                             commit, and dirty flag, then exit 0. Never\n",
             "                             loads a save, binds a listener, or reads env\n",
             "                             files; TOWNSMITH_VERSION/COMMIT/DIRTY override\n",
+            "\n",
+            "Placement pricing smoke (D-045):\n",
+            "  --live-pricing-smoke       Price a base-only package by its authored\n",
+            "                             cost, then price it from the committed\n",
+            "                             copper:age pack and override a forged low\n",
+            "                             authored cost. Prints one\n",
+            "                             LIVE_PACK_PRICING status=ok line; no socket\n",
             "\n",
             "Rollback smoke (D-040):\n",
             "  --rollback-smoke           Serve one Admin session on an ephemeral port\n",
@@ -1777,6 +1787,24 @@ fn main() {
         return;
     }
 
+    if has_flag("--live-pricing-smoke") {
+        match run_live_pack_pricing_smoke() {
+            Ok(report) => println!(
+                "LIVE_PACK_PRICING status=ok base={} pack={} forged={} derived={} checksum={}",
+                u8::from(report.base),
+                u8::from(report.pack),
+                u8::from(report.forged),
+                u8::from(report.derived),
+                report.checksum
+            ),
+            Err(error) => {
+                eprintln!("LIVE_PACK_PRICING status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if let Some(root) = arg_value("--placement-fixture") {
         let path = PathBuf::from(&root);
         match write_placement_fixture(&path) {
@@ -2137,6 +2165,12 @@ fn run_listen_mode(port: &str, args: &[String]) {
 
     let mut world = world;
     world.set_role(role);
+    // D-045/D-034: the live runtime registry is process configuration. Install
+    // it after any load so placement prices and content lookups use the same
+    // pack the save identity was checked against.
+    if let Some(live) = &live_pack {
+        world.set_runtime_content(Some(Arc::clone(&live.runtime)));
+    }
     // D-041: an operator-supplied account store turns on the authenticated
     // join. Tokens are minted against the wall clock and refreshed per command
     // by the listener; without `--accounts` the dev handshake stays open.
