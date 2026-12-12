@@ -53,6 +53,16 @@ extends Control
 ## falls back to `Name`. Sorting is display-only: every row action carries its
 ## slot number, so rename/delete/duplicate still target the same file.
 ##
+## Previews: after a save the world scene writes `slot-N.thumb.png` (128x72).
+## A headless save or an interrupted write leaves the slot without one, and a
+## truncated PNG is unreadable. The picker's focusable **Repair previews**
+## action scans the three slots without touching the saves: missing images are
+## generated deterministically from the slot, population, age, and save bytes,
+## unreadable images are copied to `<thumb>.corrupt` and regenerated, and valid
+## images are left byte-identical. Results land in the picker status line; the
+## picker never closes or blocks. See `save_slots.gd` and
+## `THUMB_REPAIR status=ok checks=N slots=3 repaired=2 skipped=1 corrupt=1 stable=1`.
+##
 ## Corrupt save recovery: the atomic world save rotates the previous valid
 ## primary to `<path>.bak`. When the primary is unreadable but that sibling is
 ## a readable JSON object, the menu adds a conditional `Restore Backup` entry
@@ -132,12 +142,12 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const SaveSlots = preload("res://save_slots.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
-const SaveSlots = preload("res://save_slots.gd")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -361,6 +371,7 @@ var _slots_sort_label: Label
 var _slots_sort: OptionButton
 var _slots_status_label: Label
 var _slots_duplicate: Button
+var _slots_repair: Button
 var _slots_cancel: Button
 var _slot_rows_box: VBoxContainer
 ## slot number (1..3) -> Button, rebuilt when the row model changes.
@@ -766,6 +777,28 @@ func _duplicate_focused_slot() -> Dictionary:
 	}))
 	_refresh_slot_rows()
 	_focus_slot_row(target)
+	return result
+
+
+## Repair previews for all three slots. The scan is bounded to three small
+## files and never touches a save; the result is reported in the status line
+## while focus stays on the footer action, so the picker cannot be blocked.
+func _repair_slot_previews() -> Dictionary:
+	var result := SaveSlots.repair_previews(_slot_root_dir())
+	_refresh_slot_rows()
+	var repaired := int(result.get("repaired", 0))
+	var corrupt := int(result.get("corrupt", 0))
+	if repaired <= 0:
+		_set_slot_status(_i18n.t("base.ui.menu.slots.repair_clean"))
+	elif corrupt > 0:
+		_set_slot_status(_i18n.t("base.ui.menu.slots.repair_result_corrupt", {
+			"count": repaired,
+			"corrupt": corrupt,
+		}))
+	else:
+		_set_slot_status(_i18n.t("base.ui.menu.slots.repair_result", {
+			"count": repaired,
+		}))
 	return result
 
 
@@ -2475,6 +2508,15 @@ func _build_slots_overlay() -> void:
 	_slots_duplicate.focus_entered.connect(_on_overlay_focus.bind(_slots_duplicate))
 	footer.add_child(_slots_duplicate)
 
+	_slots_repair = Button.new()
+	_slots_repair.name = "SlotsRepair"
+	_slots_repair.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
+	_slots_repair.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slots_repair.focus_mode = Control.FOCUS_ALL
+	_slots_repair.pressed.connect(_repair_slot_previews)
+	_slots_repair.focus_entered.connect(_on_overlay_focus.bind(_slots_repair))
+	footer.add_child(_slots_repair)
+
 	_slots_cancel = Button.new()
 	_slots_cancel.name = "SlotsCancel"
 	_slots_cancel.custom_minimum_size = Vector2(0, BUTTON_HEIGHT)
@@ -2495,6 +2537,11 @@ func _refresh_slots_locale() -> void:
 		_slots_duplicate.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.duplicate")
 		_slots_duplicate.accessibility_description = _i18n.t(
 			"base.ui.menu.slots.a11y.duplicate_hint")
+	if _slots_repair != null:
+		_slots_repair.text = _i18n.t("base.ui.menu.slots.repair")
+		_slots_repair.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.repair")
+		_slots_repair.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.repair_hint")
 	if _slots_sort != null:
 		_slots_sort_label.text = _i18n.t("base.ui.menu.slots.sort")
 		var selected := _slot_sort_index()
@@ -2560,7 +2607,7 @@ func _refresh_slot_rows() -> void:
 			detail = " · ".join(parts)
 		var thumb_path := _slot_thumb_path(slot)
 		if present and not corrupt and FileAccess.file_exists(thumb_path):
-			var image := Image.load_from_file(thumb_path)
+			var image := SaveSlots.load_thumbnail(thumb_path)
 			if image != null and not image.is_empty():
 				var thumb := TextureRect.new()
 				thumb.name = "SlotThumb%d" % slot
@@ -2756,6 +2803,31 @@ func _wire_slot_row_focus() -> void:
 		_slots_cancel.focus_neighbor_bottom = first[0].get_path()
 		last[last.size() - 1].focus_neighbor_bottom = _slots_cancel.get_path()
 		first[0].focus_neighbor_top = last[0].get_path()
+	var footer_controls: Array = []
+	if _slots_duplicate != null:
+		footer_controls.append(_slots_duplicate)
+	if _slots_repair != null:
+		footer_controls.append(_slots_repair)
+	if _slots_cancel != null:
+		footer_controls.append(_slots_cancel)
+	for index in footer_controls.size():
+		var control: Control = footer_controls[index]
+		control.focus_neighbor_left = footer_controls[
+			(index - 1 + footer_controls.size()) % footer_controls.size()
+		].get_path()
+		control.focus_neighbor_right = footer_controls[
+			(index + 1) % footer_controls.size()
+		].get_path()
+		if row_count > 0:
+			var last_controls: Array = row_controls[row_count - 1]
+			var first_controls: Array = row_controls[0]
+			control.focus_neighbor_top = last_controls[
+				last_controls.size() - 1
+			].get_path()
+			control.focus_neighbor_bottom = first_controls[0].get_path()
+		elif _slots_sort != null:
+			control.focus_neighbor_top = _slots_sort.get_path()
+			control.focus_neighbor_bottom = _slots_sort.get_path()
 	if _slots_sort != null:
 		# The sort row sits above the slots: Down enters the first row, Up wraps
 		# to Cancel, and Cancel's Up/Down includes the sort control so D-pad
@@ -3191,6 +3263,12 @@ func _run_slots_smoke() -> void:
 		"base.ui.menu.slots.a11y.rename_hint",
 		"base.ui.menu.slots.a11y.delete_hint",
 		"base.ui.menu.slots.a11y.confirm_hint",
+		"base.ui.menu.slots.repair",
+		"base.ui.menu.slots.repair_result",
+		"base.ui.menu.slots.repair_result_corrupt",
+		"base.ui.menu.slots.repair_clean",
+		"base.ui.menu.slots.a11y.repair",
+		"base.ui.menu.slots.a11y.repair_hint",
 		"base.ui.menu.slots.a11y.cancel",
 		"base.ui.menu.slots.sort",
 		"base.ui.menu.slots.sort.name",

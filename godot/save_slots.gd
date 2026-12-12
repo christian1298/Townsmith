@@ -11,6 +11,14 @@ extends RefCounted
 ## The helper is stateless: every function takes the campaign root directory
 ## (Godot's `user://world_placement`, or an isolated smoke fixture) so callers
 ## own their own path policy.
+##
+## Preview repair for the picker is also here: `repair_previews(root)` scans the
+## three slots without touching a save. A missing thumbnail is generated from
+## stable save facts; an unreadable PNG is copied to `<thumb>.corrupt` and
+## regenerated; a readable PNG keeps its exact bytes; a free slot is skipped.
+## Generation is procedural and deterministic (128x72 RGBA, derived from the
+## slot number, population, age, and a SHA-256 digest of the save bytes), so the
+## same save and facts always produce byte-identical PNGs.
 
 const SLOT_DIR := "slots"
 const SLOT_FILE_TEMPLATE := "slot-%d.json"
@@ -24,6 +32,12 @@ const SLOT_NAME_MAX := 24
 const SLOT_META_LIMIT := 4 * 1024
 const POPULATION_MAX := 10_000_000
 const AGE_DAYS_MAX := 100_000
+## Suffix for the read-only copy kept beside a replaced, unreadable preview.
+const CORRUPT_SUFFIX := ".corrupt"
+const PREVIEW_WIDTH := 128
+const PREVIEW_HEIGHT := 72
+const PREVIEW_FORMAT := Image.FORMAT_RGBA8
+const PREVIEW_VERSION := "townsmith-slot-preview-v1"
 
 
 static func clamp_slot(slot: int) -> int:
@@ -139,6 +153,204 @@ static func write_meta(root: String, slot: int, name: String) -> bool:
 		"updated_unix": int(Time.get_unix_time_from_system()),
 	}))
 	file.close()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	return DirAccess.rename_absolute(temp, path) == OK
+
+
+## Scan all three slots in `root` (the campaign directory holding `slots/`).
+## Returns `{repaired, skipped, corrupt}`. `corrupt` counts unreadable previews
+## found and preserved; they are also included in `repaired` when regenerated.
+static func repair_previews(root: String) -> Dictionary:
+	var repaired := 0
+	var skipped := 0
+	var corrupt := 0
+	for slot in range(1, SLOT_COUNT + 1):
+		if not is_occupied(root, slot):
+			skipped += 1
+			continue
+		var thumb := thumb_path(root, slot)
+		var had_corrupt := false
+		if FileAccess.file_exists(thumb):
+			if load_thumbnail(thumb) != null:
+				skipped += 1
+				continue
+			had_corrupt = true
+			corrupt += 1
+			_keep_corrupt_copy(thumb)
+		var info := read_info(root, slot)
+		var save_hash := _sha256(slot_path(root, slot))
+		if save_hash.is_empty():
+			# The save disappeared between the probe and the hash.
+			skipped += 1
+			if had_corrupt:
+				corrupt -= 1
+			continue
+		var image := generate_preview(
+			slot,
+			int(info.get("population", 0)),
+			int(info.get("age_days", 0)),
+			save_hash,
+		)
+		if _write_png_atomic(image, thumb):
+			repaired += 1
+	return {"repaired": repaired, "skipped": skipped, "corrupt": corrupt}
+
+
+## Deterministic 128x72 RGBA skyline. `save_hash` is the SHA-256 hex digest of
+## the save bytes; population and age only bias height and palette, so a
+## metadata edit still yields a stable, distinct image for the same save.
+static func generate_preview(
+	slot: int,
+	population: int,
+	age_days: int,
+	save_hash: String
+) -> Image:
+	var seed_bytes := _seed_bytes(slot, population, age_days, save_hash)
+	var image := Image.create(PREVIEW_WIDTH, PREVIEW_HEIGHT, false, PREVIEW_FORMAT)
+	var horizon := 40 + int(seed_bytes[0]) % 9
+	var sky_top := Color8(
+		18 + int(seed_bytes[1]) % 26,
+		26 + int(seed_bytes[2]) % 30,
+		42 + int(seed_bytes[3]) % 42,
+		255,
+	)
+	var sky_bottom := Color8(
+		72 + int(seed_bytes[4]) % 50,
+		92 + int(seed_bytes[5]) % 50,
+		118 + int(seed_bytes[6]) % 50,
+		255,
+	)
+	var ground_top := Color8(
+		42 + int(seed_bytes[7]) % 26,
+		54 + int(seed_bytes[8]) % 26,
+		40 + int(seed_bytes[9]) % 22,
+		255,
+	)
+	var ground_bottom := Color8(
+		20 + int(seed_bytes[10]) % 18,
+		28 + int(seed_bytes[11]) % 18,
+		22 + int(seed_bytes[12]) % 14,
+		255,
+	)
+	for y in PREVIEW_HEIGHT:
+		var color: Color
+		if y < horizon:
+			color = sky_top.lerp(sky_bottom, float(y) / float(maxi(horizon - 1, 1)))
+		else:
+			color = ground_top.lerp(
+				ground_bottom,
+				float(y - horizon) / float(maxi(PREVIEW_HEIGHT - horizon - 1, 1)),
+			)
+		for x in PREVIEW_WIDTH:
+			image.set_pixel(x, y, color)
+
+	# A handful of hash-derived blocks reads as a settlement silhouette and is
+	# still stable: block i uses only fixed indices into the 32-byte digest.
+	var population_boost := clampi(population / 250, 0, 14)
+	var block_count := 14
+	var block_width := PREVIEW_WIDTH / block_count
+	for block in block_count:
+		var h0 := int(seed_bytes[(block * 5 + 13) % 32])
+		var h1 := int(seed_bytes[(block * 5 + 14) % 32])
+		var h2 := int(seed_bytes[(block * 5 + 15) % 32])
+		var width := block_width + h1 % 4
+		var x0 := block * block_width - h2 % 3
+		var height := 8 + int(h0 % 16) + population_boost + int(age_days % 7)
+		height = mini(height, horizon - 2)
+		var top := horizon - height
+		var wall := Color8(
+			30 + h0 % 40,
+			38 + h1 % 42,
+			46 + h2 % 44,
+			255,
+		)
+		var lit := Color8(
+			180 + h2 % 52,
+			150 + h0 % 54,
+			86 + h1 % 48,
+			255,
+		)
+		for y in range(top, horizon):
+			for x in range(maxi(x0, 0), mini(x0 + width, PREVIEW_WIDTH)):
+				image.set_pixel(x, y, wall)
+				if (x + y + block) % 7 == 0 and y > top + 1:
+					image.set_pixel(x, y, lit)
+	return image
+
+
+static func _seed_bytes(slot: int, population: int, age_days: int, save_hash: String) -> PackedByteArray:
+	var ctx := HashingContext.new()
+	var started := ctx.start(HashingContext.HASH_SHA256)
+	if started != OK:
+		return PackedByteArray()
+	ctx.update(
+		(
+			"%s|%d|%d|%d|%s"
+			% [PREVIEW_VERSION, slot, maxi(population, 0), maxi(age_days, 0), save_hash]
+		).to_utf8_buffer()
+	)
+	return ctx.finish()
+
+
+static func _sha256(path: String) -> String:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return ""
+	var ctx := HashingContext.new()
+	if ctx.start(HashingContext.HASH_SHA256) != OK:
+		file.close()
+		return ""
+	var remaining := file.get_length()
+	while remaining > 0:
+		var chunk := file.get_buffer(mini(remaining, 64 * 1024))
+		if chunk.is_empty():
+			break
+		ctx.update(chunk)
+		remaining -= chunk.size()
+	file.close()
+	return ctx.finish().hex_encode()
+
+
+## Load a slot thumbnail only when the file starts with the PNG signature.
+## This keeps the picker's corrupt-image path quiet: a text or truncated file
+## is reported as unreadable without making the PNG loader log an error.
+static func load_thumbnail(path: String) -> Image:
+	if not FileAccess.file_exists(path):
+		return null
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return null
+	var magic := file.get_buffer(8)
+	file.close()
+	if magic.size() != 8:
+		return null
+	if magic != PackedByteArray([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]):
+		return null
+	var image := Image.new()
+	if image.load(path) != OK or image.is_empty():
+		return null
+	return image
+
+
+static func _keep_corrupt_copy(thumb: String) -> void:
+	var bytes := FileAccess.get_file_as_bytes(thumb)
+	var aside := thumb + CORRUPT_SUFFIX
+	DirAccess.make_dir_recursive_absolute(aside.get_base_dir())
+	var file := FileAccess.open(aside, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_buffer(bytes)
+	file.close()
+
+
+static func _write_png_atomic(image: Image, path: String) -> bool:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var temp := path + ".tmp"
+	if image.save_png(temp) != OK:
+		if FileAccess.file_exists(temp):
+			DirAccess.remove_absolute(temp)
+		return false
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
 	return DirAccess.rename_absolute(temp, path) == OK

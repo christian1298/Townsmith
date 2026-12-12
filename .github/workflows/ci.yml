@@ -275,6 +275,7 @@ jobs:
             smoke_editor_snap \
             smoke_editor_library_bulk \
             smoke_editor_library_deps \
+            smoke_thumb_repair \
             smoke_editor_thumb_repair \
             smoke_editor_thumbnail \
             smoke_editor_metrics \
