@@ -2786,10 +2786,7 @@ mod tests {
 
     #[test]
     fn stats_rejects_a_corrupt_save() {
-        let dir = std::env::temp_dir().join(format!(
-            "townsmith_stats_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("townsmith_stats_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bad.json");
         std::fs::write(&path, b"{not json").unwrap();

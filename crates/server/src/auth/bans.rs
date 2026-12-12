@@ -608,7 +608,9 @@ impl BanList {
     /// The stored record for `ip`, if the address has one (expired or not).
     #[must_use]
     pub fn record_for_ip(&self, ip: &str) -> Option<&IpBanRecord> {
-        IpBanNetwork::parse(ip).ok().and_then(|key| self.ip_bans.get(&key))
+        IpBanNetwork::parse(ip)
+            .ok()
+            .and_then(|key| self.ip_bans.get(&key))
     }
 
     /// True when `ip` is covered by an active record at `now`.
