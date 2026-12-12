@@ -30,6 +30,22 @@ Before exposing a world:
 - Decide save location and disk quota. Writes above **256 MiB** fail with `save.too_large` before `.tmp`/`.bak`; reads accept 512 MiB.
 - Configure accounts/TLS only when remote players are expected; never ship the loopback/dev defaults to the internet.
 
+## 1a. Build identity
+
+`townsmith-server --version` prints one line and exits:
+
+```text
+SERVER_VERSION version=0.1.0 commit=a1d9a10 dirty=0 status=ok
+```
+
+The version is the workspace crate version, the commit is the surrounding
+checkout's short SHA, and `dirty=1` means tracked or untracked edits exist. A
+packaged binary with no checkout reports `commit=unknown dirty=0`.
+`TOWNSMITH_VERSION`, `TOWNSMITH_COMMIT`, and `TOWNSMITH_DIRTY` override the
+detection, which is how release builds stamp a clean identity. `--dry-run`
+(`./scripts/package_build.sh --dry-run DIR`) writes the same values to
+`version.json` next to each exported binary.
+
 ## 2. Start
 
 ```bash

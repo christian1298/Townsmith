@@ -122,6 +122,11 @@ jobs:
           set -euo pipefail
           cargo run -q -p townsmith-server -- --check-content-packs content/mods --live-pack copper:age | tee "$RUNNER_TEMP/content-live.txt"
           grep -q '^SERVER_CONTENT_LIVE pack=copper:age' "$RUNNER_TEMP/content-live.txt"
+      - name: Version and commit stamping
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_version.sh | tee "$RUNNER_TEMP/version.txt"
+          grep -q '^VERSION_SMOKE status=ok' "$RUNNER_TEMP/version.txt"
       - name: Content CLI tests
         run: cargo test -q -p townsmith-content
 
