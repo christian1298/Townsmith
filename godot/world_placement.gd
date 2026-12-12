@@ -20,6 +20,7 @@ const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
+const ToastCenter = preload("res://toast_center.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const SaveSlots = preload("res://save_slots.gd")
@@ -27,7 +28,7 @@ const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
-const BUTTON_COUNT_GUARD := 8
+const BUTTON_COUNT_GUARD := 9
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -238,6 +239,10 @@ static func bound_key(action: String) -> int:
 
 var core
 var i18n
+## Bounded in-memory toast history (docs/102). Presentation-only: it never
+## enters the save file and `reset_notification_history()` clears it when a
+## city loads or a new one starts.
+var toast_center = ToastCenter.new()
 var streamer
 var camera: Camera3D
 var mayor_camera
@@ -633,6 +638,7 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
+	toast_center.configure(i18n)
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
@@ -642,6 +648,10 @@ func _ready() -> void:
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
+	# A New City hand-off is a fresh history, even if the hand-off reuses an
+	# instance; a loaded city clears it in `_load_world`.
+	if new_city:
+		reset_notification_history()
 	_setup_ghost()
 	_setup_selection()
 	_setup_roads()
@@ -1607,7 +1617,9 @@ func _setup_ui() -> void:
 		Callable(self, "_pause_save_as"),
 		Callable(self, "_pause_slot_states"),
 		Callable(),
-		Callable(self, "_pause_world_dirty")
+		Callable(self, "_pause_world_dirty"),
+		toast_center,
+		Callable(self, "_simulated_now")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -3372,12 +3384,28 @@ func _run_campaign_smoke() -> void:
 	get_tree().quit(0)
 
 
-func _show_campaign_toast(text: String, seconds := CAMPAIGN_TOAST_SECONDS) -> void:
+func _show_campaign_toast(
+	text: String, seconds := CAMPAIGN_TOAST_SECONDS, severity := "info"
+) -> void:
+	# Every toast the game shows lands in the pause overlay's history first, so
+	# the line is recallable even after it fades (docs/102).
+	toast_center.record(text, severity, _game_seconds)
 	if campaign_toast == null:
 		return
 	campaign_toast.text = text
 	campaign_toast.visible = true
 	campaign_toast_remaining = maxf(0.0, seconds)
+
+
+## Simulated clock source for the notification history's age text.
+func _simulated_now() -> float:
+	return _game_seconds
+
+
+## The history is presentation-only. Both in-place city load and the new-city
+## bootstrap clear it; a fresh scene starts empty by construction.
+func reset_notification_history() -> void:
+	toast_center.clear()
 
 
 func _tick_campaign_toast(delta: float) -> void:
@@ -8138,6 +8166,7 @@ func _load_world(from_menu := false) -> bool:
 	_clear_selection()
 	_clear_placed_nodes()
 	_last_save_signature = ""
+	reset_notification_history()
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
@@ -8719,7 +8748,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
