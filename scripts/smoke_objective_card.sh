@@ -25,7 +25,7 @@ if [[ $GODOT_STATUS -ne 0 ]]; then
 	exit 1
 fi
 LINE="$(grep "OBJECTIVE_CARD " <<<"$OUTPUT" | tail -1 || true)"
-if [[ ! "$LINE" =~ ^OBJECTIVE_CARD\ status=ok\ checks=[0-9]+\ rows=3\ dismiss=1\ reopen=1$ ]]; then
+if [[ ! "$LINE" =~ ^OBJECTIVE_CARD\ status=ok\ checks=[0-9]+\ rows=3\ dismiss=1\ reopen=1\ persist=1\ complete=1\ reset=1\ first=1$ ]]; then
 	echo "Objective card contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi

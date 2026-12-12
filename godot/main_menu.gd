@@ -142,6 +142,7 @@ extends Control
 
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const Profile = preload("res://profile.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
@@ -2399,6 +2400,9 @@ func _on_button_pressed(item_id: String) -> void:
 		_open_recovery_confirm()
 		return
 	if item_id == "new_city":
+		# A new campaign re-arms the editor's first-run objective card. The
+		# editor file is the only state this path owns; world saves are separate.
+		Profile.clear_onboarding()
 		var new_city_scene := _target_scene(item_id)
 		AppState.new_city_requested = true
 		var new_city_error := get_tree().change_scene_to_file(new_city_scene)
