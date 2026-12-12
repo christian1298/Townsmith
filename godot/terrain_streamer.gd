@@ -9,6 +9,7 @@ extends Node3D
 ## chunk is committed first. LOD is distance-based.
 
 const WaterBody = preload("res://water_body.gd")
+const ChunkBudget = preload("res://chunk_budget.gd")
 
 const CHUNK_METERS := 256.0
 const CHUNK_CELLS := 256
@@ -30,6 +31,11 @@ const CHECKSUM_PRIME := 16777619
 @export var full_detail_radius: int = 0
 @export var half_detail_radius: int = 1
 @export var far_detail_step: int = 4
+## Maximum time spent committing ready chunk meshes per frame. A positive value
+## defers the overflow deterministically (stable priority order, previous mesh
+## left visible); zero disables the cap. The default is chosen from the
+## `chunk_budget_v1` measurement in docs/15.
+@export var rebuild_budget_ms: float = 2.0
 
 var core: TownsmithCore
 var terrain_material: StandardMaterial3D
@@ -57,6 +63,19 @@ var commit_barrier := false
 ## Optional full commit log for deterministic smoke comparisons.
 var track_commit_sequence := false
 var commit_sequence: Array[Vector2i] = []
+## Chunk rebuild profiler. Timings are only collected while active; the
+## benchmark scene starts it after warm-up and stops it before writing JSON.
+var rebuild_profile_active := false
+var rebuild_profile_frames := 0
+var rebuild_profile_frames_with_rebuilds := 0
+var rebuild_profile_rebuilt := 0
+var rebuild_profile_samples_ms: Array[float] = []
+var rebuild_profile_total_ms := 0.0
+var rebuild_profile_deferred := 0
+var rebuild_profile_budget_hits := 0
+var rebuild_profile_committed_max := 0
+var rebuild_profile_queue_total := 0
+var rebuild_profile_queue_max := 0
 
 func _ready() -> void:
 	view_radius = maxi(view_radius, 0)
@@ -66,6 +85,7 @@ func _ready() -> void:
 	full_detail_radius = maxi(full_detail_radius, 0)
 	half_detail_radius = maxi(half_detail_radius, full_detail_radius)
 	far_detail_step = clampi(far_detail_step, 1, CHUNK_CELLS)
+	rebuild_budget_ms = maxf(rebuild_budget_ms, 0.0)
 
 	if core == null:
 		core = TownsmithCore.new()
@@ -134,6 +154,11 @@ func _process(_delta: float) -> void:
 	_commit_ready(center)
 	_request_jobs(center)
 	_unload_outside(center)
+	if rebuild_profile_active:
+		rebuild_profile_frames += 1
+		var depth := queue.size() + ready_chunks.size()
+		rebuild_profile_queue_total += depth
+		rebuild_profile_queue_max = maxi(rebuild_profile_queue_max, depth)
 	if is_instance_valid(water):
 		water.follow(camera)
 
@@ -223,42 +248,28 @@ func _stage_chunk(coord: Vector2i, step: int, mesh: ArrayMesh, generation: int) 
 		"generation": generation,
 	}
 
-## Apply at most COMMIT_BUDGET ready chunks. The selection order depends only
-## on the current center and chunk coords, never on which worker finished first:
-## nearest Chebyshev ring, then squared distance, then coord.x, then coord.z.
+## Apply at most COMMIT_BUDGET ready chunks, and stop early when the per-frame
+## rebuild time budget is spent. The selection order depends only on the current
+## center and chunk coords, never on which worker finished first: nearest
+## Chebyshev ring, then squared distance, then coord.x, then coord.z. Overflow
+## stays in `ready_chunks`, so a deferred chunk keeps its previous mesh.
 func _commit_ready(center: Vector2i) -> void:
 	if ready_chunks.is_empty():
 		return
 	if commit_barrier and (not in_flight.is_empty() or not queue.is_empty()):
 		return
 
-	var candidates: Array[Dictionary] = []
+	var coords: Array[Vector2i] = []
 	for key in ready_chunks.keys():
-		var coord: Vector2i = key
-		var dx := coord.x - center.x
-		var dz := coord.y - center.y
-		candidates.append({
-			"coord": coord,
-			"ring": maxi(absi(dx), absi(dz)),
-			"distance": dx * dx + dz * dz,
-		})
-	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		if int(a["ring"]) != int(b["ring"]):
-			return int(a["ring"]) < int(b["ring"])
-		if int(a["distance"]) != int(b["distance"]):
-			return int(a["distance"]) < int(b["distance"])
-		var ca: Vector2i = a["coord"]
-		var cb: Vector2i = b["coord"]
-		if ca.x != cb.x:
-			return ca.x < cb.x
-		return ca.y < cb.y
-	)
+		coords.append(key)
+	coords = ChunkBudget.sort_coords(coords, center)
 
+	var commit_start_us := Time.get_ticks_usec()
 	var committed := 0
-	for candidate in candidates:
+	var budget_hit := false
+	for coord in coords:
 		if committed >= COMMIT_BUDGET:
-			return
-		var coord: Vector2i = candidate["coord"]
+			break
 		if not ready_chunks.has(coord):
 			continue
 		var data: Dictionary = ready_chunks[coord]
@@ -272,6 +283,26 @@ func _commit_ready(center: Vector2i) -> void:
 		ready_chunks.erase(coord)
 		_apply_chunk(coord, step, data["mesh"], int(data["generation"]))
 		committed += 1
+		if ChunkBudget.budget_reached(Time.get_ticks_usec() - commit_start_us, rebuild_budget_ms, committed):
+			budget_hit = true
+			break
+
+	if rebuild_profile_active and committed > 0:
+		var elapsed_ms := float(Time.get_ticks_usec() - commit_start_us) / 1000.0
+		rebuild_profile_rebuilt += committed
+		rebuild_profile_frames_with_rebuilds += 1
+		rebuild_profile_committed_max = maxi(rebuild_profile_committed_max, committed)
+		rebuild_profile_total_ms += elapsed_ms
+		rebuild_profile_samples_ms.append(elapsed_ms)
+	if budget_hit and rebuild_profile_active:
+		# Count the staged chunks left for later frames. They stay in priority
+		# order and are re-sorted identically on the next frame.
+		var deferred_now := 0
+		for coord in coords:
+			if ready_chunks.has(coord) and _is_desired(coord, center):
+				deferred_now += 1
+		rebuild_profile_deferred += deferred_now
+		rebuild_profile_budget_hits += 1
 
 func _request_jobs(center: Vector2i) -> void:
 	var deferred: Array[Vector2i] = []
@@ -338,6 +369,52 @@ func commit_sequence_text() -> String:
 		parts.append("%d,%d" % [coord.x, coord.y])
 	return ";".join(parts)
 
+## Begin a profiling window. Safe to call repeatedly; each call resets the
+## window so a benchmark can discard warm-up work.
+func start_rebuild_profile() -> void:
+	rebuild_profile_active = true
+	rebuild_profile_frames = 0
+	rebuild_profile_frames_with_rebuilds = 0
+	rebuild_profile_rebuilt = 0
+	rebuild_profile_samples_ms.clear()
+	rebuild_profile_total_ms = 0.0
+	rebuild_profile_deferred = 0
+	rebuild_profile_budget_hits = 0
+	rebuild_profile_committed_max = 0
+	rebuild_profile_queue_total = 0
+	rebuild_profile_queue_max = 0
+
+## Close the profiling window and return its summary. Does not assert frames or
+## rebuild counts: an empty window is valid, just not useful evidence.
+func finish_rebuild_profile() -> Dictionary:
+	rebuild_profile_active = false
+	return rebuild_profile()
+
+func rebuild_profile() -> Dictionary:
+	var sorted := rebuild_profile_samples_ms.duplicate()
+	sorted.sort()
+	var frames := rebuild_profile_frames
+	return {
+		"status": "ok",
+		"budget_ms": rebuild_budget_ms,
+		"frames": frames,
+		"frames_with_rebuilds": rebuild_profile_frames_with_rebuilds,
+		"rebuilt": rebuild_profile_rebuilt,
+		"rebuilt_per_frame_mean": float(rebuild_profile_rebuilt) / maxf(float(rebuild_profile_frames_with_rebuilds), 1.0),
+		"rebuilt_per_frame_max": rebuild_profile_committed_max,
+		"total_ms": rebuild_profile_total_ms,
+		"mean_ms": rebuild_profile_total_ms / maxf(float(rebuild_profile_frames_with_rebuilds), 1.0),
+		"p50_ms": ChunkBudget.percentile(sorted, 0.50),
+		"p95_ms": ChunkBudget.percentile(sorted, 0.95),
+		"max_ms": sorted[sorted.size() - 1] if not sorted.is_empty() else 0.0,
+		"deferred": rebuild_profile_deferred,
+		"budget_hits": rebuild_profile_budget_hits,
+		"dropped": chunks_dropped + rebuild_profile_deferred,
+		"queue_depth": queue.size() + ready_chunks.size(),
+		"queue_depth_mean": float(rebuild_profile_queue_total) / maxf(float(frames), 1.0),
+		"queue_depth_max": rebuild_profile_queue_max,
+	}
+
 func stats() -> Dictionary:
 	return {
 		"chunks_loaded": chunks.size(),
@@ -351,6 +428,8 @@ func stats() -> Dictionary:
 		"dirty": dirty.size(),
 		"commit_count": chunks_applied,
 		"commit_checksum": commit_checksum_hex(),
+		"rebuild_budget_ms": rebuild_budget_ms,
+		"rebuild": rebuild_profile(),
 	}
 
 func _hash_commit(coord: Vector2i, step: int) -> void:
