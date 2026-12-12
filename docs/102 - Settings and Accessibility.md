@@ -97,12 +97,26 @@ crash_reports="ask"
 | Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2 with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. Stored under `[actions]` in `user://input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same map; the camera preset slots persist but have no camera handler yet. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
-| Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The pause menu exposes the same row. |
+| Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The main menu shows the same row **disabled** with an inline explanation until a city is open; the pause menu exposes it enabled. |
 | Save slot sort | Name / Population / Age | Picker display order; stored as `[gameplay] slot_sort`. Population and Age sort descending, missing or invalid stats go last, ties fall back to slot number, and a hand-edited unknown value falls back to Name. Display-only: it never rewrites a save or sidecar. |
 | Crash reports | Off / Ask / Always | Stored as `[privacy] crash_reports`; **Ask** is the default. **Off** makes `scripts/crash_report.sh` write nothing and print `CRASH_CONSENT skipped=1 reason=off`. **Ask** and **Always** capture locally after a crash. There is no telemetry or upload path; see [[107 - Privacy and Crash Consent]]. |
 | Reset defaults | Button | Restores every setting in the preview; Save persists, Cancel still restores the opening snapshot. |
 
 The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.
+
+### 2.1 Main-menu settings surface
+
+The front-end **Settings** row opens the same panel the pause menu points at, with no world, profile scene, or slot picker loaded. It carries display, audio, language, accessibility, crash consent, movement scheme, per-action rebind rows, and a **Controls reference** button that reopens the world's read-only key list (`?`/F12) without a city. Every change previews live (volume/mute on the Master bus, window mode, VSync, FPS cap, UI scale, colour mode, language strings in the menu behind the overlay); **Save** writes the active profile and **Cancel** restores the pre-open snapshot and re-applies the restored language strings. Esc/B cancels and returns focus to the Settings button that opened the panel.
+
+Rows that cannot show their effect without a city are kept visible and disabled instead of hidden, so the menu matches the in-game panel:
+
+| Row | In the main menu | In the pause menu |
+|---|---|---|
+| Autosave cadence | Disabled with the localized explanation "Autosave runs while a city is open; change it in the pause menu." Skipped by Tab/D-pad focus and untouched by **Reset defaults**. | Enabled; a change hot-swaps the running timer. |
+
+This mirrors the pause menu's own disabled **Settings** row, which explains that the full panel lives in the Main Menu. Opening the panel fades in through `ui_motion.gd` (120 ms); with **Reduced motion** On the overlay is fully visible in the same frame with the first row already focused.
+
+Headless contract: `scripts/smoke_menu_settings.sh` runs with `--profile menu_settings_smoke`, writes only `user://profiles/menu_settings_smoke/`, removes it again, and prints `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1`. A run without that profile refuses to write anything.
 
 ## 3. Audio settings
 
@@ -120,6 +134,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Surface | Marker | What it asserts |
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
+| Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
 | Controls help | `CONTROLS_HELP checks=19 rows=21` | Full keyboard reference and focus trap |
@@ -255,6 +270,7 @@ GODOT=/path/to/godot ./scripts/smoke_vsync_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
+GODOT=/path/to/godot ./scripts/smoke_menu_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
