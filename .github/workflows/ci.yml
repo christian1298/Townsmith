@@ -9,6 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  markers:
+    name: Conflict markers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A conflict marker that reaches the default branch silently corrupts
+      # docs and source; this guard makes it a hard failure instead.
+      - name: Fail on conflict markers
+        run: |
+          if grep -rIn --exclude-dir=.git -E '^(<<<<<<< |>>>>>>> )' .; then
+            echo "CONFLICT_MARKERS status=error"
+            exit 1
+          fi
+          echo "CONFLICT_MARKERS status=ok"
+
   rust:
     name: Rust
     runs-on: ubuntu-latest
