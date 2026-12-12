@@ -269,7 +269,7 @@ const LAYOUT_LONG_TEXT_BOUND := 120
 
 var _i18n
 var _smoke_mode := false
-var _settings_path := MenuSettings.SETTINGS_PATH
+var _settings_path := MenuSettings.active_settings_path()
 ## Campaign save the menu probes (the smoke redirects it to a fixture).
 var _save_file_path := ""
 ## Directory holding `slots/slot-N.json` and the legacy `world.json`.
