@@ -146,6 +146,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_main_menu.sh` | `MAIN_MENU status=ok buttons=8 focus=new_city ... checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
 | `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=41 a11y=1 focus=1 pad=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_time_controls.sh` | `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_toast_center.sh` | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh` | `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_quit_confirm.sh` | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` |
@@ -331,14 +332,16 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | # | Do this | Expected result |
 |---|---|---|
 | E-1 | In the world, press `Esc` with no modal/panel open. | The pause overlay opens with Resume focused, Save Now, Save As…, Restart City, Save to slot N, Main Menu, Quit, the audio row, and a Settings row explaining that full settings live in the Main Menu. Tab/Shift+Tab and D-pad cycle only the overlay; the world freezes (construction progress stops). |
+| E-1b | Look at the bottom-centre HUD cluster and press `Space`, then `1` / `2` / `4`. | The cluster shows `Day N · HH:MM`, a Pause button, and 1×/2×/4×. Space toggles a visible **PAUSED** banner (`editing allowed`); 1/2/4 resume explicitly at that speed. While paused, place and remove a building: the edit succeeds and construction progress stays frozen. Pressing a rate while paused is an explicit resume. |
+| E-1c | With the cluster visible, switch to another window and come back. | Losing focus auto-pauses with the **window lost focus** banner; returning focus does **not** resume. Only Pause, a rate button, or an admin/vote action resumes. Headless evidence: `TIME_CONTROLS status=ok checks=<n> pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` (`scripts/smoke_time_controls.sh`). |
 | E-2 | Wait 10–15 s, then Resume. | No time passes while paused; construction resumes from the same progress. There is no auto-resume. |
 | E-3 | While paused, check the audio slider and mute with Left/Right and Enter. | Volume/mute apply immediately; settings persist to `user://settings.cfg`; Esc/Resume still exits the overlay. |
 | E-4 | With the pause overlay open, move to **Main Menu** and activate it. | A confirmation opens with Cancel focused (safe default). Cancel or Esc returns to the Main Menu row without leaving; confirm unpauses before the scene change so the menu appears without a frozen world behind it. |
 | E-4b | Reopen pause, choose **Restart City**, then Cancel; repeat and confirm. | Cancel keeps placements, the founding state, and the current city. Confirm reloads a fresh New City campaign at the founding site; saved slots keep the old city until the next save. |
 | E-4c | Place a building (or let a minute pass) so the world is dirty, open **Main Menu**, and read the dialog; save, reopen it, and confirm. | Dirty world: the copy says **Unsaved changes will be lost** and confirming does not auto-save. Clean world: plain copy. Confirm leaves once; Cancel, Esc, or pad B keeps the world open with focus back on the Main Menu row. |
 
-> [!note] D-021 auto-pause is not wired into the M0 world scene
-> M0 has no local server process, and the Architect entry is a read-only inspection view. The shipped single-player pause is the `Esc` overlay (tree pause). The accepted D-021 "entering Architect auto-pauses the server" behavior belongs to the server path; do not report its absence in M0 as a regression. See [[05 - Multiplayer]] and D-021 in [[10 - Decisions]].
+> [!note] D-021 local time controls, not an Architect auto-pause
+> The bottom-centre HUD cluster now exposes the accepted D-021 single-player controls: pause/1×/2×/4×, a visible paused banner, and focus-loss auto-pause with no auto-resume. The Architect entry remains a read-only inspection view and does **not** auto-pause; the design freeze is manual (Space or the cluster) or caused by focus loss. Simulation stops while editing continues. See [[05 - Multiplayer]] and D-021 in [[10 - Decisions]].
 
 **Multiplayer (only with a server)**
 
@@ -353,7 +356,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | E-11 | Run `./scripts/smoke_cidr_bans.sh`. | The offline CLI adds IPv4 and IPv6 CIDR ranges; `--ban-list` shows ranges as `BAN_CIDR` distinct from exact-host `BAN_IP`, expired ranges are pruned, malformed prefixes exit 2 with `ban.cidr_invalid`, and exact/range removal stays independent. The script ends with `CIDR_BANS status=ok v4=1 v6=1 boundary=1 expired=1 malformed=1 precedence=1`. No listener or accounts file is needed. |
 
 > [!warning] The vote UI is not wired into the shipped client
-> The 3D client displays authoritative pause state and can host a developer time-vote panel in a smoke, but it sends no vote command. A missing vote button in the client is a known scope gap, not an E-route blocker. The UI route for votes is the automated seven-connection harness and the server protocol.
+> The 3D client displays authoritative pause state and can host a developer time-vote panel in a smoke, but it sends no vote command. The same client is a short-lived deterministic exchange and does not mount the HUD time cluster. The cluster's `MODE_SERVER` contract — read-only unless `time.control`, vote affordance only when the host reports one is possible, and admin signal → existing `time_control` command — is covered by `TIME_CONTROLS` and the protocol/vote harnesses. Wiring the cluster into a long-lived multiplayer gameplay client remains a known scope gap, not an E-route blocker.
 
 **Pass / Fail / Notes:**
 

@@ -20,6 +20,7 @@ const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
+const TimeControlsScene = preload("res://time_controls.tscn")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -50,6 +51,7 @@ const GAMEPAD_ACTIONS := [
 	"library",
 	"save",
 	"bulldoze",
+	"time_focus",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -497,6 +499,17 @@ var controls_help
 ## Opt-in developer performance HUD (F3). Off by default and remembered per
 ## profile; the overlay owns its own values and throttle.
 var perf_hud
+## Visible D-021 time controls. The world owns simulation time; the cluster is
+## presentation plus requests. `time_paused` is the design freeze (simulation
+## stops, editing continues), not `get_tree().paused`.
+var time_controls
+var time_paused := false
+var time_rate := 1
+var time_pause_reason := ""
+var time_controls_accum := 0.0
+## Focus-loss auto-pause is a single-player contract. Headless smokes and the
+## paused overlay's own tree pause stay out of it.
+var focus_auto_pause_enabled := false
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -535,6 +548,7 @@ const CONTROLS_HELP_KEYS := [
 	"F1",
 	"F2",
 	"Shift+F3 / F6 / F7 / F8",
+	"Space / 1 / 2 / 4",
 	"N",
 	"F5 / F9",
 	"F10",
@@ -686,6 +700,9 @@ func _ready() -> void:
 	CameraPresets.ensure_actions()
 	var user_args := OS.get_cmdline_user_args()
 	var headless := DisplayServer.get_name() == "headless"
+	# D-021 single-player auto-pause: only an interactive session can lose
+	# window focus. Smoke harnesses drive `_on_application_focus_lost()` directly.
+	focus_auto_pause_enabled = not headless and not user_args.has("--scene-smoke")
 	var campaign_smoke := user_args.has("--campaign-smoke")
 	var campaign_perf_smoke := user_args.has("--campaign-perf-smoke")
 	var tutorial_skip_smoke := user_args.has("--tutorial-skip-smoke")
@@ -781,6 +798,9 @@ func _ready() -> void:
 		AppState.resume_requested = false
 		_load_world(true)
 	_update_hud()
+	if user_args.has("--time-controls-smoke"):
+		_run_time_controls_smoke()
+		return
 	if AppState.new_city_requested \
 		and not user_args.has("--scene-smoke") \
 		and not headless:
@@ -889,9 +909,17 @@ func _process(delta: float) -> void:
 			_refresh_heatmap()
 	else:
 		heatmap_refresh_accum = 0.0
-	if lifecycle_clock_enabled:
-		_advance_lifecycle_clock(delta)
-	construction_tick_accum += delta
+	var sim_delta := 0.0
+	if not time_paused:
+		sim_delta = delta * float(time_rate)
+	if sim_delta > 0.0:
+		if lifecycle_clock_enabled:
+			_advance_lifecycle_clock(sim_delta)
+		construction_tick_accum += sim_delta
+	else:
+		# A paused clock is a design freeze: drop any partial tick instead of
+		# banking it for a burst when the player resumes.
+		construction_tick_accum = 0.0
 	# A long frame stall must not silently vanish into `fmod`. Clamp the backlog
 	# to exactly what one frame can consume, then step it; the remainder of a
 	# pathological stall is dropped by this explicit clamp, not by truncation.
@@ -905,6 +933,12 @@ func _process(delta: float) -> void:
 	hud_refresh_accum = minf(hud_refresh_accum + delta, HUD_REFRESH_SECONDS)
 	if hud_dirty and hud_refresh_accum >= HUD_REFRESH_SECONDS:
 		_update_hud()
+	# The clock cluster refreshes at 4 Hz even while paused, when construction
+	# ticks no longer mark the main HUD dirty.
+	time_controls_accum += delta
+	if time_controls_accum >= 0.25:
+		time_controls_accum = 0.0
+		_refresh_time_controls()
 	industry_time += delta
 	var industry_bob := sin(industry_time * 2.0) * 0.15
 	var worker_bob := 0.8 + absf(sin(industry_time * 3.0)) * 0.35
@@ -1001,6 +1035,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.physical_keycode == KEY_F12 \
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
+			return
+		# D-021 HUD controls: Space toggles the design freeze and 1/2/4 set the
+		# rate. Camera preset chords and lot-zone keys are handled above or
+		# skipped by the helper.
+		if _handle_time_control_key(event):
 			return
 		# Shift+X is a two-press release; Shift+Delete is a two-press member
 		# removal. Every other key cancels a pending arm before its normal
@@ -1796,6 +1835,25 @@ func _setup_ui() -> void:
 	add_child(perf_hud)
 	perf_hud.configure(self)
 
+	# Visible D-021 time controls. Bottom centre, above the pad build strip and
+	# clear of the left citizen panel and right dashboard. It never grabs focus
+	# on its own; the pad can move focus here with Back (see `_input`).
+	time_controls = TimeControlsScene.instantiate()
+	time_controls.name = "TimeControls"
+	time_controls.anchor_left = 0.5
+	time_controls.anchor_right = 0.5
+	time_controls.anchor_top = 1.0
+	time_controls.anchor_bottom = 1.0
+	time_controls.offset_left = -300.0
+	time_controls.offset_right = 300.0
+	time_controls.offset_top = -122.0
+	time_controls.offset_bottom = -58.0
+	layer.add_child(time_controls)
+	time_controls.configure(i18n)
+	time_controls.pause_requested.connect(_on_time_pause_requested)
+	time_controls.rate_requested.connect(_on_time_rate_requested)
+	time_controls.vote_requested.connect(_on_time_vote_requested)
+
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
 ## mouse users keep the existing click-to-place path untouched.
@@ -2015,6 +2073,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "bulldoze"
 			JOY_BUTTON_START:
 				return "save"
+			JOY_BUTTON_BACK:
+				return "time_focus"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -2052,6 +2112,17 @@ func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
 	var handled := false
+	# While the time cluster owns focus, the normal pad navigation and A
+	# belong to the GUI: let the event fall through instead of moving the
+	# ghost or placing. B returns focus to the build strip (it does not open
+	# the pause overlay from inside the cluster).
+	if time_controls != null and time_controls.has_control_focus():
+		if action in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept"]:
+			return false
+		if action == "ui_cancel":
+			if _build_pad != null:
+				_build_pad.grab_focus()
+			return not time_controls.has_control_focus()
 	if _library_picker_open:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
@@ -2087,10 +2158,13 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = _open_pause_menu()
 			"bulldoze":
 				handled = _toggle_bulldoze_mode()
+			"time_focus":
+				handled = time_controls != null and time_controls.focus_first()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
-		_ensure_focus_owner()
+		if action != "time_focus":
+			_ensure_focus_owner()
 	return handled
 
 
@@ -5174,6 +5248,119 @@ func _update_hud() -> void:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error})
 		elif heatmap_peak <= 0.0:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.empty")
+	_refresh_time_controls()
+
+
+## Push the authoritative local time state and clock into the visible cluster.
+## The world owns `time_paused` / `time_rate`; the cluster only presents them.
+func _refresh_time_controls() -> void:
+	if time_controls == null:
+		return
+	var values := perf_hud_values()
+	var day := int(values.get("day", 0))
+	var seconds := fmod(maxf(_game_seconds, 0.0), LIFECYCLE_SECONDS_PER_DAY)
+	var total_minutes := floori((seconds / LIFECYCLE_SECONDS_PER_DAY) * 1440.0)
+	var time_text := "%02d:%02d" % [total_minutes / 60, total_minutes % 60]
+	var reason := time_pause_reason if time_paused else ""
+	if time_controls.is_paused() != time_paused \
+			or time_controls.rate() != time_rate \
+			or time_controls.pause_reason() != reason:
+		time_controls.set_local_state(time_paused, time_rate, reason)
+	time_controls.set_clock(day, time_text)
+
+
+func _on_time_pause_requested(paused: bool) -> void:
+	_apply_time_pause(paused, "manual")
+
+
+func _on_time_rate_requested(rate: int) -> void:
+	_apply_time_rate(rate)
+
+
+## Single-player has no vote path. The affordance is hidden in local mode, so
+## this is only a defensive no-op; multiplayer hosts wire the signal to their
+## own `time_vote` command.
+func _on_time_vote_requested() -> void:
+	pass
+
+
+## D-021 design freeze. This stops simulation ticks; it does not set
+## `get_tree().paused`, so input, camera, place, remove, and build all continue.
+func _apply_time_pause(paused: bool, reason: String = "manual") -> bool:
+	time_paused = paused
+	time_pause_reason = reason if paused else ""
+	if paused:
+		construction_tick_accum = 0.0
+	_refresh_time_controls()
+	return true
+
+
+## Choosing a speed is an explicit resume. There is no auto-resume path.
+func _apply_time_rate(rate: int) -> bool:
+	if rate not in [1, 2, 4]:
+		return false
+	time_rate = rate
+	time_paused = false
+	time_pause_reason = ""
+	construction_tick_accum = 0.0
+	_refresh_time_controls()
+	return true
+
+
+## Single-player D-021 auto-pause. Only focus loss pauses; focus return never
+## resumes, and the paused overlay (tree pause) keeps its own state.
+func _on_application_focus_lost() -> void:
+	if not focus_auto_pause_enabled:
+		return
+	if pause_menu != null and pause_menu.is_open():
+		return
+	if time_paused:
+		return
+	_apply_time_pause(true, "focus")
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_on_application_focus_lost()
+
+
+## Read-only contract used by `--time-controls-smoke`.
+func time_control_snapshot() -> Dictionary:
+	return {
+		"paused": time_paused,
+		"rate": time_rate,
+		"reason": time_pause_reason,
+		"cluster": time_controls.snapshot() if time_controls != null else {},
+		"camera_controls": true,
+	}
+
+
+## Space toggles the design freeze and 1/2/4 set the rate. Guarded against text
+## fields, lot-zone hotkeys, and modifier chords (camera presets own those).
+func _handle_time_control_key(event: InputEventKey) -> bool:
+	if not event.pressed or event.echo:
+		return false
+	if event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	if owner is LineEdit or owner is TextEdit:
+		return false
+	match event.physical_keycode:
+		KEY_SPACE:
+			_apply_time_pause(not time_paused, "manual")
+			return true
+		KEY_1, KEY_2, KEY_4:
+			if lot_mode:
+				return false
+			if event.physical_keycode == KEY_1:
+				_apply_time_rate(1)
+			elif event.physical_keycode == KEY_2:
+				_apply_time_rate(2)
+			else:
+				_apply_time_rate(4)
+			return true
+	return false
+
 
 func _toggle_citizen_panel() -> bool:
 	citizen_visible = not citizen_visible
@@ -9389,6 +9576,360 @@ func _run_slot_smoke() -> void:
 	else:
 		printerr("SAVE_SLOTS_FAIL " + ",".join(problems))
 		print("SAVE_SLOTS status=error checks=%d problems=%s" % [checks, ",".join(problems)])
+		get_tree().quit(1)
+
+
+func _run_time_controls_smoke() -> void:
+	i18n.set_locale("en")
+	var checks := 0
+	var failures: Array[String] = []
+	var groups := {
+		"pause": true, "rate": true, "focus": true,
+		"edit": true, "frozen": true, "server": true, "vote": true,
+	}
+	var pause_requests: Array = []
+	var rate_requests: Array = []
+	var vote_requests: Array = []
+	if time_controls == null:
+		failures.append("cluster_missing")
+	else:
+		time_controls.pause_requested.connect(func(value: bool) -> void: pause_requests.append(value))
+		time_controls.rate_requested.connect(func(value: int) -> void: rate_requests.append(value))
+		time_controls.vote_requested.connect(func() -> void: vote_requests.append(true))
+	focus_auto_pause_enabled = true
+	lifecycle_clock_enabled = true
+	get_tree().paused = false
+	time_rate = 1
+	time_paused = false
+	time_pause_reason = ""
+	_apply_time_rate(1)
+	_refresh_time_controls()
+	checks += 1
+	if time_controls.is_paused() or time_controls.rate() != 1:
+		failures.append("initial_state")
+		groups["pause"] = false
+		groups["rate"] = false
+
+	# --- Rate multiplies elapsed simulated time on a fixed clock -------------
+	var rates: Array = [1, 2, 4]
+	var elapsed: Dictionary = {}
+	for rate_value in rates:
+		_game_seconds = 0.0
+		construction_tick_accum = 0.0
+		_apply_time_rate(rate_value)
+		for _step in 4:
+			_process(0.25)
+		elapsed[rate_value] = _game_seconds
+		checks += 1
+		if absf(float(elapsed[rate_value]) - float(rate_value)) > 0.01:
+			failures.append("rate_%d_elapsed_%s" % [rate_value, str(elapsed[rate_value])])
+			groups["rate"] = false
+	if failures.is_empty() and not (
+		absf(float(elapsed[1]) * 2.0 - float(elapsed[2])) < 0.01
+		and absf(float(elapsed[1]) * 4.0 - float(elapsed[4])) < 0.01
+	):
+		failures.append("rate_ratio")
+		groups["rate"] = false
+	checks += 1
+
+	# A construction site gives the freeze a real progress value.
+	_apply_time_rate(1)
+	var placed: Dictionary = core.world_place_blueprint(
+		SEED, blueprint_path, FIXTURE_X, FIXTURE_Z, 0.0)
+	checks += 1
+	var site_id := int(placed.get("placement", {}).get("id", -1))
+	if not bool(placed.get("ok", false)):
+		failures.append("place_site")
+		groups["frozen"] = false
+	var site_before := _construction_site_for(site_id)
+	if site_before.is_empty():
+		failures.append("site_missing")
+		groups["frozen"] = false
+
+	# --- Pause freezes construction and citizen ticks ------------------------
+	var frozen_seconds := _game_seconds
+	var frozen_progress := float(site_before.get("progress", 0.0))
+	var frozen_days := lifecycle_days_total
+	_apply_time_pause(true, "manual")
+	checks += 1
+	if not time_controls.is_paused():
+		failures.append("pause_not_visible")
+		groups["pause"] = false
+		groups["frozen"] = false
+	for _step in 8:
+		_process(0.5)
+	var site_after := _construction_site_for(site_id)
+	checks += 1
+	if absf(_game_seconds - frozen_seconds) > 0.0001:
+		failures.append("pause_clock_moved")
+		groups["frozen"] = false
+	checks += 1
+	if not site_after.is_empty() and absf(float(site_after.get("progress", 0.0)) - frozen_progress) > 0.0001:
+		failures.append("pause_progress_moved")
+		groups["frozen"] = false
+	checks += 1
+	if lifecycle_days_total != frozen_days:
+		failures.append("pause_citizen_moved")
+		groups["frozen"] = false
+	checks += 1
+	if construction_tick_accum != 0.0:
+		failures.append("pause_accum")
+		groups["frozen"] = false
+	checks += 1
+	if not bool(time_controls.snapshot().get("paused_banner_visible", false)):
+		failures.append("pause_banner_hidden")
+		groups["pause"] = false
+
+	# --- Editing while paused still works ------------------------------------
+	var placements_before: int = int(core.world_placement_count())
+	var edit_targets := [
+		Vector2(FIXTURE_X + 20.0, FIXTURE_Z),
+		Vector2(FIXTURE_X, FIXTURE_Z + 20.0),
+		Vector2(FIXTURE_X + 20.0, FIXTURE_Z + 20.0),
+		Vector2(FIXTURE_X + 40.0, FIXTURE_Z),
+	]
+	var edit_placed: Dictionary = {}
+	for target in edit_targets:
+		var attempt: Dictionary = core.world_place_blueprint(
+			SEED, blueprint_path, target.x, target.y, 0.0)
+		if bool(attempt.get("ok", false)):
+			edit_placed = attempt
+			break
+	checks += 1
+	if edit_placed.is_empty() or core.world_placement_count() != placements_before + 1:
+		failures.append("paused_place")
+		groups["edit"] = false
+	var edit_id := int(edit_placed.get("placement", {}).get("id", -1))
+	var removed: bool = core.world_remove_placement(edit_id) if edit_id >= 0 else false
+	checks += 1
+	if not removed or core.world_placement_count() != placements_before:
+		failures.append("paused_remove")
+		groups["edit"] = false
+	checks += 1
+	if time_controls.is_paused() == false:
+		failures.append("edit_resumed_clock")
+		groups["edit"] = false
+
+	# --- Explicit resume continues construction ------------------------------
+	_apply_time_pause(false, "manual")
+	construction_tick_accum = 0.0
+	var resume_seconds := _game_seconds
+	for _step in 8:
+		_process(0.25)
+	var site_resumed := _construction_site_for(site_id)
+	checks += 1
+	if _game_seconds <= resume_seconds + 0.5:
+		failures.append("resume_clock")
+		groups["pause"] = false
+	checks += 1
+	if site_resumed.is_empty() or float(site_resumed.get("progress", 0.0)) <= frozen_progress:
+		failures.append("resume_progress")
+		groups["frozen"] = false
+
+	# --- Focus loss auto-pauses; focus return never resumes -------------------
+	_apply_time_rate(2)
+	checks += 1
+	if time_controls.rate() != 2 or time_controls.is_paused():
+		failures.append("focus_prepare")
+		groups["focus"] = false
+	_on_application_focus_lost()
+	checks += 1
+	if not time_paused or time_pause_reason != "focus":
+		failures.append("focus_not_paused")
+		groups["focus"] = false
+	checks += 1
+	if not str(time_controls.snapshot().get("paused_banner", "")).contains("focus"):
+		failures.append("focus_banner")
+		groups["focus"] = false
+	_notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	checks += 1
+	if not time_paused or time_controls.rate() != 2:
+		failures.append("focus_auto_resumed")
+		groups["focus"] = false
+	checks += 1
+	if pause_requests.size() != 0:
+		failures.append("focus_command_leak")
+		groups["focus"] = false
+	_apply_time_pause(false, "manual")
+
+	# --- Server authority: read-only client, vote only when allowed ----------
+	_apply_time_rate(1)
+	# The world is single-player; temporarily detach its local handlers so the
+	# server-mode presses test the component contract (the multiplayer host
+	# sends `time_control` and waits for the snapshot instead).
+	time_controls.pause_requested.disconnect(_on_time_pause_requested)
+	time_controls.rate_requested.disconnect(_on_time_rate_requested)
+	time_controls.set_mode("server")
+	time_controls.set_server_state(false, 1, false, true, true, false, false, "")
+	checks += 1
+	var read_only: Dictionary = time_controls.snapshot()
+	if bool(read_only.get("can_control", true)) or bool(read_only.get("pause_enabled", true)):
+		failures.append("server_control_enabled")
+		groups["server"] = false
+	checks += 1
+	if bool(read_only.get("rate_enabled", {}).get(4, true)):
+		failures.append("server_rate_enabled")
+		groups["server"] = false
+	checks += 1
+	var pause_emits_before := pause_requests.size()
+	var rate_emits_before := rate_requests.size()
+	if time_controls.press_pause():
+		failures.append("server_pause_emitted")
+		groups["server"] = false
+	checks += 1
+	if time_controls.press_rate(4):
+		failures.append("server_rate_emitted")
+		groups["server"] = false
+	checks += 1
+	if pause_requests.size() != pause_emits_before or rate_requests.size() != rate_emits_before:
+		failures.append("server_signal_leak")
+		groups["server"] = false
+	checks += 1
+	if time_controls.rate() != 1 or time_controls.is_paused():
+		failures.append("server_local_mutation")
+		groups["server"] = false
+
+	# Vote affordance appears only when possible.
+	checks += 1
+	if not bool(read_only.get("vote_visible", false)) or not bool(read_only.get("vote_enabled", false)):
+		failures.append("vote_missing")
+		groups["vote"] = false
+	if not time_controls.press_vote() or vote_requests.size() != 1:
+		failures.append("vote_not_emitted")
+		groups["vote"] = false
+	checks += 1
+	time_controls.set_server_state(false, 1, false, true, true, true, false, "")
+	checks += 1
+	if bool(time_controls.snapshot().get("vote_visible", true)):
+		failures.append("vote_visible_open")
+		groups["vote"] = false
+	time_controls.set_server_state(false, 1, false, true, true, false, true, "")
+	checks += 1
+	if bool(time_controls.snapshot().get("vote_visible", true)):
+		failures.append("vote_visible_cooldown")
+		groups["vote"] = false
+	time_controls.set_server_state(false, 1, false, false, true, false, false, "")
+	checks += 1
+	if bool(time_controls.snapshot().get("vote_visible", true)):
+		failures.append("vote_visible_no_permission")
+		groups["vote"] = false
+
+	# Admin sends the existing command signals and still never mutates locally.
+	time_controls.set_server_state(false, 1, true, true, false, false, false, "")
+	time_controls.set_vote_action("pause")
+	checks += 1
+	var admin: Dictionary = time_controls.snapshot()
+	if not bool(admin.get("pause_enabled", false)):
+		failures.append("admin_pause_disabled")
+		groups["server"] = false
+	var admin_rate_before := rate_requests.size()
+	checks += 1
+	if not time_controls.press_rate(2):
+		failures.append("admin_rate_missing")
+		groups["server"] = false
+	checks += 1
+	if rate_requests.size() != admin_rate_before + 1 or int(rate_requests[-1]) != 2:
+		failures.append("admin_rate_command")
+		groups["server"] = false
+	checks += 1
+	if time_controls.rate() != 1:
+		failures.append("admin_local_mutation")
+		groups["server"] = false
+	time_controls.set_mode("local")
+	time_controls.set_local_state(time_paused, time_rate, time_pause_reason)
+	time_controls.set_vote_action("")
+	time_controls.pause_requested.connect(_on_time_pause_requested)
+	time_controls.rate_requested.connect(_on_time_rate_requested)
+
+	# --- Keyboard and pad ----------------------------------------------------
+	var space := InputEventKey.new()
+	space.pressed = true
+	space.physical_keycode = KEY_SPACE
+	checks += 1
+	if not _handle_time_control_key(space) or not time_paused:
+		failures.append("key_space")
+		groups["pause"] = false
+	var key_two := InputEventKey.new()
+	key_two.pressed = true
+	key_two.physical_keycode = KEY_2
+	checks += 1
+	if not _handle_time_control_key(key_two) or time_paused or time_rate != 2:
+		failures.append("key_2")
+		groups["rate"] = false
+	var lot_was := lot_mode
+	lot_mode = true
+	checks += 1
+	if _handle_time_control_key(key_two):
+		failures.append("key_lot_leak")
+		groups["rate"] = false
+	lot_mode = lot_was
+	_apply_time_rate(1)
+
+	checks += 1
+	if not time_controls.focus_first() or not time_controls.has_control_focus():
+		failures.append("pad_focus")
+		groups["pause"] = false
+	checks += 1
+	if _dispatch_gamepad("ui_accept"):
+		failures.append("pad_accept_stolen")
+		groups["pause"] = false
+	checks += 1
+	if not _dispatch_gamepad("ui_cancel") or time_controls.has_control_focus():
+		failures.append("pad_cancel")
+		groups["pause"] = false
+
+	# --- Clock, a11y, reduced motion ----------------------------------------
+	time_controls.set_clock(3, "07:30")
+	checks += 1
+	var clock_snapshot: Dictionary = time_controls.snapshot()
+	if not str(clock_snapshot.get("clock_text", "")).contains("Day 3") \
+			or not str(clock_snapshot.get("clock_text", "")).contains("07:30"):
+		failures.append("clock_text")
+		groups["pause"] = false
+	time_controls.set_local_state(true, 1, "manual")
+	var voice: Dictionary = time_controls.accessibility_snapshot()
+	checks += 1
+	if str(voice.get("clock", {}).get("live", "")) != "off" \
+			or str(voice.get("paused", {}).get("live", "")) != "polite":
+		failures.append("a11y_live")
+		groups["pause"] = false
+	checks += 1
+	if str(voice.get("pause", {}).get("name", "")).is_empty() \
+			or str(voice.get("rate_2", {}).get("description", "")).find("2") < 0:
+		failures.append("a11y_names")
+		groups["pause"] = false
+	time_controls.set_local_state(false, 1, "")
+	time_controls.press_rate(2)
+	checks += 1
+	if not str(time_controls.snapshot().get("announcement", "")).contains("2"):
+		failures.append("a11y_rate_announce")
+		groups["rate"] = false
+	checks += 1
+	if str(time_controls.snapshot().get("motion", "")) != "instant":
+		failures.append("reduced_motion")
+		groups["rate"] = false
+	_apply_time_rate(1)
+	time_controls.set_local_state(time_paused, time_rate, time_pause_reason)
+
+	var ok := failures.is_empty() and checks > 0
+	for group in groups.keys():
+		if not bool(groups[group]):
+			ok = false
+	if ok:
+		print("TIME_CONTROLS status=ok checks=%d pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1" % checks)
+		get_tree().quit(0)
+	else:
+		printerr("TIME_CONTROLS_FAIL %s checks=%d" % [",".join(failures), checks])
+		print("TIME_CONTROLS status=error checks=%d pause=%d rate=%d focus=%d edit=%d frozen=%d server=%d vote=%d" % [
+			checks,
+			1 if groups["pause"] else 0,
+			1 if groups["rate"] else 0,
+			1 if groups["focus"] else 0,
+			1 if groups["edit"] else 0,
+			1 if groups["frozen"] else 0,
+			1 if groups["server"] else 0,
+			1 if groups["vote"] else 0,
+		])
 		get_tree().quit(1)
 
 
