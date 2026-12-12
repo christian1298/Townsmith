@@ -24,6 +24,7 @@ extends RefCounted
 ##     [accessibility]
 ##     color_mode = "off"
 ##     reduced_motion = false
+##     toast_announcements = "polite"
 ##
 ##     [gameplay]
 ##     autosave_seconds = 30
@@ -66,6 +67,15 @@ extends RefCounted
 ## overlay motion is unchanged). When true, camera smoothing and the campaign
 ## intro snap to their final pose instead of interpolating; the world scene
 ## reads `ensure_reduced_motion_loaded` once at setup.
+##
+## `toast_announcements` is one of `TOAST_ANNOUNCEMENT_MODES` (`off`,
+## `polite`, `assertive`) and defaults to `polite`, so old files gain
+## screen-reader toast announcements without a migration. `polite` announces
+## informational/completion toasts politely and errors assertively;
+## `assertive` makes every announcement assertive; `off` silences them. The
+## world reads the live value at setup; it lives in `[accessibility]`, is per
+## profile like every other setting, and unknown/wrong-typed values fall back
+## to `polite`.
 ##
 ## `color_mode` is one of `ColorMode.MODES` (`off`, `high_contrast`,
 ## `protanopia`, `deuteranopia`, `tritanopia`). Unknown strings, wrong types,
@@ -154,6 +164,10 @@ const DEFAULT_LANGUAGE := "en"
 ## Reduced motion is off by default, so a missing file keeps the shipped
 ## interpolation. The live value is `reduced_motion`.
 const DEFAULT_REDUCED_MOTION := false
+## Screen-reader toast announcements: off / polite / assertive. Polite is the
+## default and still makes errors assertive; see `toast_a11y.gd`.
+const TOAST_ANNOUNCEMENT_MODES := ["off", "polite", "assertive"]
+const DEFAULT_TOAST_ANNOUNCEMENTS := "polite"
 ## Live values the cameras read. Updated by `apply_camera_look` and
 ## `load_camera_look`; never written outside this file.
 static var look_sensitivity := DEFAULT_SENSITIVITY
@@ -167,6 +181,10 @@ static var _color_mode_loaded := false
 ## `apply_reduced_motion` and `load_reduced_motion`; never written elsewhere.
 static var reduced_motion := DEFAULT_REDUCED_MOTION
 static var _reduced_motion_loaded := false
+## Live toast-announcement mode read by the world. Updated by
+## `apply_toast_announcements` and `load_toast_announcements`.
+static var toast_announcements := DEFAULT_TOAST_ANNOUNCEMENTS
+static var _toast_announcements_loaded := false
 ## Autosave cadence in seconds (`0` = Off). Display order is the UI order; the
 ## default keeps the shipped 30-second behaviour. The world reads the current
 ## value at setup, then `autosave_bus.changed` hot-swaps a later edit into the
@@ -407,6 +425,39 @@ static func ensure_reduced_motion_loaded(path: String = ACTIVE_PATH) -> bool:
 	return load_reduced_motion(path)
 
 
+## One of `TOAST_ANNOUNCEMENT_MODES`; anything else (including null and the
+## wrong type) falls back to `polite`.
+static func sanitize_toast_announcements(raw) -> String:
+	var value := str(raw).strip_edges().to_lower() if raw != null else ""
+	return value if TOAST_ANNOUNCEMENT_MODES.has(value) else DEFAULT_TOAST_ANNOUNCEMENTS
+
+
+## Set the live mode and mark it loaded. Returns the applied mode.
+static func apply_toast_announcements(raw) -> String:
+	toast_announcements = sanitize_toast_announcements(raw)
+	_toast_announcements_loaded = true
+	return toast_announcements
+
+
+## Read `[accessibility] toast_announcements` from `path` into the live value.
+static func load_toast_announcements(path: String = ACTIVE_PATH) -> String:
+	var state := load_from(path)
+	return apply_toast_announcements(
+		state.get("toast_announcements", DEFAULT_TOAST_ANNOUNCEMENTS)
+	)
+
+
+## Load the mode once per process; a world opened directly calls this at setup.
+static func ensure_toast_announcements_loaded(path: String = ACTIVE_PATH) -> String:
+	if _toast_announcements_loaded:
+		return toast_announcements
+	return load_toast_announcements(path)
+
+
+static func toast_announcements_index(raw) -> int:
+	return TOAST_ANNOUNCEMENT_MODES.find(sanitize_toast_announcements(raw))
+
+
 ## One of `AUTOSAVE_CHOICES`; numbers outside the list, other types, and null
 ## are the default (30). A float that matches a choice is accepted.
 static func sanitize_autosave(raw) -> int:
@@ -645,6 +696,7 @@ static func defaults() -> Dictionary:
 		"color_mode": DEFAULT_COLOR_MODE,
 		"language": DEFAULT_LANGUAGE,
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
+		"toast_announcements": DEFAULT_TOAST_ANNOUNCEMENTS,
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"slot_sort": DEFAULT_SLOT_SORT,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
@@ -655,7 +707,8 @@ static func defaults() -> Dictionary:
 ## Read `path` and return
 ## `{version, volume, muted, window_mode, vsync, fps_cap, ui_scale,
 ## sensitivity, invert_y, color_mode, language, reduced_motion,
-## autosave_seconds, crash_reports, loaded}`. `loaded` is true only when the
+## toast_announcements, autosave_seconds, crash_reports, loaded}`. `loaded` is
+## true only when the
 ## file was read and accepted, so callers can tell a defaults fallback from a
 ## real save.
 static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
@@ -701,6 +754,11 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	result["reduced_motion"] = sanitize_reduced_motion(
 		config.get_value("accessibility", "reduced_motion", DEFAULT_REDUCED_MOTION)
 	)
+	result["toast_announcements"] = sanitize_toast_announcements(
+		config.get_value(
+			"accessibility", "toast_announcements", DEFAULT_TOAST_ANNOUNCEMENTS
+		)
+	)
 	result["autosave_seconds"] = sanitize_autosave(
 		config.get_value("gameplay", "autosave_seconds", DEFAULT_AUTOSAVE_SECONDS)
 	)
@@ -736,7 +794,8 @@ static func save_to(
 	reduced_motion = null,
 	language = null,
 	slot_sort = null,
-	crash_reports = null
+	crash_reports = null,
+	toast_announcements_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -767,6 +826,11 @@ static func save_to(
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
 	)
+	var toast_announcements_mode = (
+		existing["toast_announcements"]
+		if toast_announcements_value == null
+		else toast_announcements_value
+	)
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -781,6 +845,11 @@ static func save_to(
 	config.set_value("ui", "language", sanitize_language(language_value))
 	config.set_value(
 		"accessibility", "reduced_motion", sanitize_reduced_motion(reduced_motion_value)
+	)
+	config.set_value(
+		"accessibility",
+		"toast_announcements",
+		sanitize_toast_announcements(toast_announcements_mode)
 	)
 	config.set_value("gameplay", "autosave_seconds", autosave_value)
 	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))

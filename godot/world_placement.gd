@@ -21,6 +21,7 @@ const CampaignBalance = preload("res://campaign_balance.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const ToastCenter = preload("res://toast_center.gd")
+const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const PauseMenuScene = preload("res://pause_menu.tscn")
 const SaveSlots = preload("res://save_slots.gd")
@@ -243,6 +244,9 @@ var i18n
 ## enters the save file and `reset_notification_history()` clears it when a
 ## city loads or a new one starts.
 var toast_center = ToastCenter.new()
+## Screen-reader queue for the same toasts (docs/102). The live region is a
+## zero-alpha Label: present in the accessibility tree, absent from the frame.
+var toast_a11y = ToastA11y.new()
 var streamer
 var camera: Camera3D
 var mayor_camera
@@ -569,6 +573,9 @@ var _campaign_marker_hidden := false
 # Campaign toast presentation. The baseline fields start at -1 and are seeded
 # from the first derived state read, so loading a save never replays a toast.
 var campaign_toast: Label
+## Dedicated live region for toast announcements. Kept out of the focus order,
+## pointer input, and the rendered frame; see `_make_a11y_proxy`.
+var campaign_toast_a11y: Label
 var campaign_toast_remaining := 0.0
 var _campaign_prev_completed := -1
 ## Tutorial skip is a small local preference, not campaign state. The derived
@@ -639,6 +646,7 @@ func _ready() -> void:
 		and not headless
 	i18n = WorldI18n.new()
 	toast_center.configure(i18n)
+	toast_a11y.configure(MenuSettings.ensure_toast_announcements_loaded())
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
@@ -764,6 +772,7 @@ func _process(delta: float) -> void:
 		and not settlement_screen_visible:
 		_ensure_focus_owner()
 	_tick_campaign_toast(delta)
+	_tick_toast_a11y(delta)
 	_tick_campaign_intro(delta)
 	_tick_async_save()
 	_tick_save_indicator(delta)
@@ -1496,6 +1505,18 @@ func _setup_ui() -> void:
 	campaign_toast.add_theme_constant_override("outline_size", 4)
 	campaign_toast.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.1, 0.9))
 	layer.add_child(campaign_toast)
+
+	# Dedicated screen-reader live region for the same toasts (docs/102). It is
+	# a zero-alpha, 1x1 proxy outside the focus order and pointer input, so it
+	# announces without drawing and never moves a screenshot or bench checksum.
+	campaign_toast_a11y = _make_a11y_proxy("CampaignToastA11y")
+	campaign_toast_a11y.accessibility_name = i18n.t(
+		"base.ui.notifications.a11y.live", "Notification announcements"
+	)
+	campaign_toast_a11y.accessibility_description = i18n.t(
+		"base.ui.notifications.a11y.live_hint", "Transient game notifications"
+	)
+	layer.add_child(campaign_toast_a11y)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -3395,6 +3416,47 @@ func _show_campaign_toast(
 	campaign_toast.text = text
 	campaign_toast.visible = true
 	campaign_toast_remaining = maxf(0.0, seconds)
+	# Only a toast that is actually shown is announced: a suppressed or
+	# display-disabled toast never reaches the live region either.
+	toast_a11y.announce(text, severity, _game_seconds)
+
+
+## Live announcement settings change (Accessibility). The world reads the
+## profile value at setup; this method lets the menu or a contract preview it
+## without a scene reload.
+func set_toast_announcements(mode) -> String:
+	var applied: String = toast_a11y.set_mode(mode)
+	if campaign_toast_a11y != null:
+		if applied == "off":
+			campaign_toast_a11y.text = ""
+			campaign_toast_a11y.accessibility_live = ToastA11y.A11Y_LIVE_OFF
+		elif not toast_a11y.current_text().is_empty():
+			campaign_toast_a11y.accessibility_live = toast_a11y.current_level()
+	return applied
+
+
+func toast_announcements() -> String:
+	return toast_a11y.mode()
+
+
+## One queued announcement at a time, held for `ToastA11y.HOLD_SECONDS` so a
+## rapid burst cannot interrupt the line already being read.
+func _tick_toast_a11y(delta: float) -> void:
+	if campaign_toast_a11y == null:
+		return
+	var current: Dictionary = toast_a11y.tick(delta)
+	if current.is_empty():
+		if not campaign_toast_a11y.text.is_empty():
+			campaign_toast_a11y.text = ""
+			campaign_toast_a11y.accessibility_live = ToastA11y.A11Y_LIVE_OFF
+		return
+	var next_text := str(current.get("text", ""))
+	if next_text == campaign_toast_a11y.text:
+		return
+	campaign_toast_a11y.accessibility_live = toast_a11y.level_for(
+		str(current.get("severity", "info"))
+	)
+	campaign_toast_a11y.text = next_text
 
 
 ## Simulated clock source for the notification history's age text.
@@ -3406,6 +3468,16 @@ func _simulated_now() -> float:
 ## bootstrap clear it; a fresh scene starts empty by construction.
 func reset_notification_history() -> void:
 	toast_center.clear()
+	_clear_toast_a11y()
+
+
+## Drop queued announcements when the history resets or the tutorial hides
+## its toasts. The live region is cleared so no stale line is read later.
+func _clear_toast_a11y() -> void:
+	toast_a11y.reset_queue()
+	if campaign_toast_a11y != null:
+		campaign_toast_a11y.text = ""
+		campaign_toast_a11y.accessibility_live = ToastA11y.A11Y_LIVE_OFF
 
 
 func _tick_campaign_toast(delta: float) -> void:
@@ -3474,6 +3546,7 @@ func _toggle_tutorial_skip() -> void:
 	_tutorial_skipped = not _tutorial_skipped
 	_save_tutorial_skip()
 	if _tutorial_skipped:
+		_clear_toast_a11y()
 		_campaign_prev_completed = -1
 		if campaign_panel != null:
 			campaign_panel.hide_now()
