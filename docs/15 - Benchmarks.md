@@ -721,6 +721,45 @@ EDITOR_REMESH_ATLAS mode=chunk baseline_ms=0.9718 atlas_ms=0.9733 delta_pct=0.16
 
 Advisory record: `benchmarks/baselines/editor_remesh_atlas.json` (Ryzen 9 7950X, release build, not a gate; `benchmarks/results/` stays local and gitignored by convention). `scripts/smoke_editor_remesh_atlas.sh` asserts the marker shape and prints `EDITOR_REMESH_ATLAS_SMOKE status=ok mode=1 uv2=1 delta=<pct>`.
 
+## Chunk rebuild budget (2026-12-12)
+
+`./scripts/bench_chunk_budget.sh --runs 3` flies the fixed `chunk_budget_v1` route (`benchmarks/routes/chunk_budget_v1.json`) over the seed-2026 Phase 0 terrain: a 2 × 2 chunk loop, 4 s warm-up, 24 s measured. `TerrainStreamer` keeps its existing 5 × 5 view (`view_radius=2`, `keep_radius=3`), two finished results polled per frame, and at most four commits per frame. The profiler records every frame in the measured window:
+
+| Field | Meaning |
+|---|---|
+| `frames` | Process frames in the measured window |
+| `frames_with_rebuilds` | Frames that applied at least one ready chunk |
+| `rebuilt` | Chunks applied in the window |
+| `rebuilt_per_frame_mean` / `rebuilt_per_frame_max` | Per-frame commit count on frames that rebuilt |
+| `p50_ms` / `p95_ms` / `max_ms` | Per-rebuild-frame commit time (candidate sort + mesh apply), not worker generation |
+| `deferred` | Chunk commits left staged because a frame hit the time budget |
+| `dropped` | `chunks_dropped` (stale/out-of-range) plus `deferred` |
+| `queue_depth_mean` / `queue_depth_max` | `queue.size() + ready_chunks.size()` after each frame |
+
+The time budget is checked after each apply and always allows at least one chunk. Overflow stays in `ready_chunks` in the same priority order (nearest Chebyshev ring, then squared distance, then `x`, then `z`), so a deferred chunk keeps its previous mesh and is retried next frame. The profiler is exposed through the streamer's developer `stats()["rebuild"]` block and the benchmark JSON; it is not a permanent HUD row.
+
+Headless runs print exactly one marker:
+
+```text
+CHUNK_BUDGET status=ok frames=3448 rebuilt=92 p50=0.066 p95=0.106 max=0.506 dropped=0 budget_ms=2.000
+```
+
+**Measured baseline** (`benchmarks/baselines/chunk_budget.json`, Ryzen 9 7950X, headless Godot 4.7.2, debug extension, 3-run median):
+
+| Metric | Before (budget 0) | After (budget 2 ms) |
+|---|---:|---:|
+| Frames | 3446 | 3448 |
+| Rebuilt | 92 | 92 |
+| p50 | 0.066 ms | 0.066 ms |
+| p95 | 0.106 ms | 0.106 ms |
+| max | 0.461 ms | 0.506 ms |
+| Deferred | 0 | 0 |
+| Queue depth max | 14 | 14 |
+
+**No functional tuning.** The existing four-commit cap already bounds rebuild applies: the measured p95 is ~0.11 ms and the median max ~0.5 ms, about 0.02% of the 24 s window. Lowering the budget to 0.5 ms only moved the median max to 0.60 ms (one apply can exceed the budget before the check) and deferred 0–1 chunks, so it was not justified. The 2 ms default is a defensive guard (≈19× measured p95, ≈4× measured max, below one eighth of a 60 FPS frame); it deferred 0 chunks. A forced `--budget-ms 0.05` probe shows the mechanism: 24 deferrals, the same 92 chunks rebuilt, and no work lost.
+
+`./scripts/smoke_chunk_budget.sh` runs the deterministic contracts headless: priority-order stability, percentile math, the budget gate, marker field order, and a deferred chunk keeping its old mesh. It prints `CHUNK_BUDGET_SMOKE status=ok budget=1 defer=1 stable=1 marker=1`. Headless apply times are CPU-side; GPU mesh upload still needs a display-backed run, and the committed baseline is not a CI gate.
+
 ## Deterministic long-session soak (2026-12-09)
 
 `cargo run -p townsmith-bench --bin soak -- --smoke` advances one game day with a forced save/load checkpoint; the full run defaults to 30 days with a checkpoint every 5, then reports tick count, RSS start/end, stalled construction, `.tmp` residue, and checksum drift. Floats are rounded to three decimals before hashing so JSON round-trip noise is not reported as drift. `scripts/soak_session.sh --smoke` prints `SOAK days=1 ... drift=0 status=ok`; the full script also writes a JSON report under `benchmarks/results/soak/`. A long run is evidence for docs/101, not a frame-rate gate.

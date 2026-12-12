@@ -1,0 +1,52 @@
+{
+  "format_version": 1,
+  "bench": "chunk_budget",
+  "generated_at": "2026-12-12T19:39:04Z",
+  "advisory": true,
+  "gate": false,
+  "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+  "notes": "Advisory developer-machine reference, not a CI gate. Headless Godot 4.7.2, debug GDExtension, seed 2026, fixed chunk_budget_v1 route. Rebuild apply times are CPU-side; the headless dummy renderer does not measure GPU mesh upload. The time budget is a defensive guard chosen at ~16x the measured p95 and ~5x the measured max; it deferred 0 chunks. The machine-independent pins are the route id, seed, scene shape, rebuilt count (92), and commit count (117); p50/p95/max vary with host load, and free-flight commit checksums vary with frame-boundary chunk crossings (same expectation as the streaming flyover).",
+  "command": "./scripts/bench_chunk_budget.sh --runs 3 --budget-ms 2.0",
+  "runs": 3,
+  "scene": {
+    "route": "chunk_budget_v1",
+    "seed": 2026,
+    "view_radius": 2,
+    "keep_radius": 3,
+    "builds_per_frame": 2,
+    "max_in_flight": 4,
+    "duration_s": 24,
+    "warmup_s": 4
+  },
+  "budget_ms": 2.0,
+  "results": {
+    "frames": 3448,
+    "frames_with_rebuilds": 60,
+    "rebuilt": 92,
+    "rebuilt_per_frame_mean": 1.533,
+    "rebuilt_per_frame_max": 2,
+    "p50_ms": 0.066,
+    "p95_ms": 0.106,
+    "max_ms": 0.506,
+    "mean_ms": 0.0753,
+    "total_ms": 4.669,
+    "deferred": 0,
+    "budget_hits": 0,
+    "queue_depth_mean": 0.362,
+    "queue_depth_max": 14,
+    "frame_ms_p50": 6.9,
+    "frame_ms_p95": 6.953,
+    "commit_counts": [117, 117, 117]
+  },
+  "before_tuning": {
+    "budget_ms": 0.0,
+    "frames": 3446,
+    "frames_with_rebuilds": 54,
+    "rebuilt": 92,
+    "p50_ms": 0.066,
+    "p95_ms": 0.106,
+    "max_ms": 0.461,
+    "deferred": 0,
+    "queue_depth_max": 14
+  }
+}

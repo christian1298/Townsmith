@@ -1,0 +1,13 @@
+{
+  "id": "chunk_budget_v1",
+  "description": "Chunk rebuild budget route. A fixed 2 x 2 chunk loop over the seed-2026 Phase 0 terrain; crosses chunk and LOD boundaries so the streamer rebuilds meshes throughout the measured window.",
+  "duration_seconds": 24,
+  "warmup_seconds": 4,
+  "waypoints": [
+    { "t": 0.0, "position": [128, 90, 128], "look_at": [128, 28, 128], "fov": 70 },
+    { "t": 0.25, "position": [512, 90, 128], "look_at": [512, 28, 256], "fov": 70 },
+    { "t": 0.5, "position": [512, 100, 512], "look_at": [384, 28, 512], "fov": 70 },
+    { "t": 0.75, "position": [128, 90, 512], "look_at": [128, 28, 384], "fov": 70 },
+    { "t": 1.0, "position": [128, 90, 128], "look_at": [256, 28, 128], "fov": 70 }
+  ]
+}

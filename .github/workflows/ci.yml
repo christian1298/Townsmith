@@ -428,6 +428,12 @@ jobs:
           else
             echo "== smoke_mp_chat (skipped: script not present) ==" | tee -a "$RUNNER_TEMP/godot-smoke.log"
           fi
+      - name: Run chunk rebuild budget smoke
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          bash ./scripts/smoke_chunk_budget.sh 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
       - name: Upload smoke log
         if: always()
         uses: actions/upload-artifact@v4
