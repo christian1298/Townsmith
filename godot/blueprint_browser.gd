@@ -31,6 +31,8 @@ extends Control
 ## refreshes that leave the library checksum unchanged. Final marker:
 ##   BLUEPRINT_BROWSER status=ok checks=<N> rows=3 thumbs=1 missing=1
 ##   filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1 depsort=1
+##   BLUEPRINT_ACTIVATION_PREVIEW status=ok blockers=<N> adds=<N>
+##   ready=1 blocked=1 order=1
 ##
 ## EN and DE strings live in the local `STRINGS` table, matching the standalone
 ## scene pattern; the smoke asserts key parity, non-empty values, and a German
@@ -133,6 +135,18 @@ const STRINGS := {
 		"details_deps_none": "Dependencies: none",
 		"details_dep_present": "  {id} · present",
 		"details_dep_missing": "  {id} · missing",
+		"preview_heading": "Preview activation",
+		"preview_ready": "Ready to activate. Activation is not enabled in this build.",
+		"preview_blocked": "Activation blocked ({count}):",
+		"preview_adds": "Would add {count} definition(s):",
+		"preview_adds_none": "Would add no definitions.",
+		"preview_add_line": "  {kind}: {id}",
+		"preview_block_deps_missing": "  {id} · missing dependency (deps.missing)",
+		"preview_block_id_duplicate": "  {id} · already active with different content (id.duplicate)",
+		"preview_block_kind_conflict": "  {id} · claimed by another library package (kind.conflict)",
+		"preview_block_content_mismatch": "  {id} · world content differs (content.mismatch)",
+		"preview_block_package_corrupt": "  Package bytes are unreadable (package.corrupt)",
+		"preview_block_other": "  {code} · {id}",
 		"row_deps_suffix": " [deps]",
 		"preview_none": "No preview available.",
 		"preview_loaded": "Thumbnail loaded.",
@@ -165,7 +179,7 @@ const STRINGS := {
 		"a11y_summary_name": "Library summary",
 		"a11y_summary_desc": "Package count, total bytes, and library checksum.",
 		"a11y_details_name": "Selected blueprint",
-		"a11y_details_desc": "Id, hash, size, footprint, and bounds of the selected package.",
+		"a11y_details_desc": "Id, hash, size, footprint, bounds, dependencies, and read-only activation preview of the selected package.",
 		"a11y_state_name": "Library state",
 		"a11y_state_desc": "Empty, loaded, or error state for the current root.",
 		"a11y_message_name": "Browser status",
@@ -227,6 +241,18 @@ const STRINGS := {
 		"details_deps_none": "Abhängigkeiten: keine",
 		"details_dep_present": "  {id} · vorhanden",
 		"details_dep_missing": "  {id} · fehlt",
+		"preview_heading": "Aktivierungsvorschau",
+		"preview_ready": "Bereit zur Aktivierung. Die Aktivierung ist in diesem Build nicht verfügbar.",
+		"preview_blocked": "Aktivierung blockiert ({count}):",
+		"preview_adds": "Würde {count} Definition(en) hinzufügen:",
+		"preview_adds_none": "Würde keine Definitionen hinzufügen.",
+		"preview_add_line": "  {kind}: {id}",
+		"preview_block_deps_missing": "  {id} · fehlende Abhängigkeit (deps.missing)",
+		"preview_block_id_duplicate": "  {id} · bereits aktiv mit anderem Inhalt (id.duplicate)",
+		"preview_block_kind_conflict": "  {id} · von einem anderen Bibliothekspaket beansprucht (kind.conflict)",
+		"preview_block_content_mismatch": "  {id} · Weltinhalt weicht ab (content.mismatch)",
+		"preview_block_package_corrupt": "  Paketdaten nicht lesbar (package.corrupt)",
+		"preview_block_other": "  {code} · {id}",
 		"row_deps_suffix": " [Abhäng.]",
 		"preview_none": "Keine Vorschau verfügbar.",
 		"preview_loaded": "Miniatur geladen.",
@@ -259,7 +285,7 @@ const STRINGS := {
 		"a11y_summary_name": "Bibliotheksübersicht",
 		"a11y_summary_desc": "Paketanzahl, Gesamtbytes und Bibliotheks-Prüfsumme.",
 		"a11y_details_name": "Ausgewählte Blaupause",
-		"a11y_details_desc": "Kennung, Hash, Größe, Grundfläche und Ausdehnung des ausgewählten Pakets.",
+		"a11y_details_desc": "Kennung, Hash, Größe, Grundfläche, Ausdehnung, Abhängigkeiten und schreibgeschützte Aktivierungsvorschau des ausgewählten Pakets.",
 		"a11y_state_name": "Bibliothekszustand",
 		"a11y_state_desc": "Leer-, Lade- oder Fehlerzustand für die aktuelle Wurzel.",
 		"a11y_message_name": "Browser-Status",
@@ -940,8 +966,60 @@ func _update_details() -> void:
 			"z": _i18n.format_float(float(bounds[2]), 1),
 		}),
 		_dependencies_text(entry),
+		"",
+		_activation_preview_text(entry),
 	])
 	_details_label.text = "\n".join(parts)
+
+
+## Details section for the read-only activation preview. Blockers come from the
+## catalog's per-entry preview in stable code/id order; adds are the definitions
+## activation would contribute. Activation itself is never offered here.
+func _activation_preview_text(entry: Dictionary) -> String:
+	var blockers: Array = entry.get("preview_blockers", [])
+	var adds: Array = entry.get("preview_adds", [])
+	var lines := PackedStringArray([_t("preview_heading")])
+	if blockers.is_empty():
+		lines.append(_t("preview_ready"))
+	else:
+		lines.append(_t("preview_blocked", {
+			"count": _i18n.format_int(blockers.size()),
+		}))
+		for raw in blockers:
+			if typeof(raw) != TYPE_DICTIONARY:
+				continue
+			lines.append(_preview_blocker_text(raw))
+	if adds.is_empty():
+		lines.append(_t("preview_adds_none"))
+	else:
+		lines.append(_t("preview_adds", {
+			"count": _i18n.format_int(adds.size()),
+		}))
+		for raw in adds:
+			if typeof(raw) != TYPE_DICTIONARY:
+				continue
+			var add: Dictionary = raw
+			var add_id := str(add.get("id", ""))
+			if add_id.is_empty():
+				continue
+			lines.append(_t("preview_add_line", {
+				"kind": str(add.get("kind", "")),
+				"id": add_id,
+			}))
+	return "\n".join(lines)
+
+
+## Localized human line for one blocker. Unknown codes fall back to the code and
+## id so a newer bridge code is still visible instead of being dropped.
+func _preview_blocker_text(blocker: Dictionary) -> String:
+	var code := str(blocker.get("code", ""))
+	var blocker_id := str(blocker.get("id", ""))
+	var key := "preview_block_" + code.replace(".", "_")
+	if code.is_empty() or not STRINGS["en"].has(key):
+		return _t("preview_block_other", {"code": code, "id": blocker_id})
+	if code == "package.corrupt":
+		return _t(key)
+	return _t(key, {"id": blocker_id})
 
 
 ## Details lines for declared dependencies: each id is shown with a present or
@@ -1705,6 +1783,8 @@ func _run_smoke() -> void:
 	var thumbs := 0
 	var missing := 0
 	var inspect_checks := 0
+	var preview_blocker_total := 0
+	var preview_add_total := 0
 	var base := OS.get_user_data_dir().path_join(SMOKE_DIR_NAME)
 	_remove_tree(base)
 	DirAccess.make_dir_recursive_absolute(base)
@@ -2059,14 +2139,14 @@ func _run_smoke() -> void:
 		deps_path,
 		"local:browser_smoke_deps",
 		"Smoke Deps",
-		PackedStringArray(["local:browser_smoke_alpha", "mymod"]),
+		PackedStringArray(["local:browser_smoke_alpha", "mymod", "zzz_missing"]),
 		PackedStringArray()
 	)
 	_expect(state, bool(save_deps.get("ok", false)), "save_deps")
 	var insert_deps: Dictionary = _core.blueprint_library_insert_with_dependencies(
 		library_root,
 		deps_path,
-		PackedStringArray(["local:browser_smoke_alpha", "mymod"])
+		PackedStringArray(["local:browser_smoke_alpha", "mymod", "zzz_missing"])
 	)
 	_expect(state, bool(insert_deps.get("ok", false)), "insert_deps")
 
@@ -2093,7 +2173,7 @@ func _run_smoke() -> void:
 			if not (entry.get("dependencies", []) as Array).is_empty():
 				plain_empty = false
 	_expect(state, not deps_hash.is_empty(), "deps_listed")
-	_expect(state, deps_declared == 2, "deps_declared")
+	_expect(state, deps_declared == 3, "deps_declared")
 	_expect(state, not deps_resolved, "deps_unresolved")
 	_expect(state, plain_resolved, "deps_plain_resolved")
 	_expect(state, plain_empty, "deps_plain_empty")
@@ -2140,7 +2220,7 @@ func _run_smoke() -> void:
 			inspect_missing += 1
 	_expect(state, inspect_present == 1, "deps_inspect_present")
 	inspect_checks += 1
-	_expect(state, inspect_missing == 1, "deps_inspect_missing")
+	_expect(state, inspect_missing == 2, "deps_inspect_missing")
 	inspect_checks += 1
 	_expect(
 		state,
@@ -2150,7 +2230,7 @@ func _run_smoke() -> void:
 	inspect_checks += 1
 	_expect(
 		state,
-		(deps_entry.get("missing_dependencies", []) as Array) == ["mymod"],
+		(deps_entry.get("missing_dependencies", []) as Array) == ["mymod", "zzz_missing"],
 		"deps_inspect_missing_list"
 	)
 	inspect_checks += 1
@@ -2168,6 +2248,114 @@ func _run_smoke() -> void:
 			_t("details_dep_missing", {"id": "mymod"})
 		),
 		"deps_details_de"
+	)
+	_set_locale("en")
+	_select_hash(alpha_hash)
+
+	# --- Activation preview: every entry carries a read-only blocker list and
+	# the definitions it would add; the details pane renders both. ---
+	var ready_entries := 0
+	var blocked_entries := 0
+	var preview_order_ok := true
+	var blocker_rank := {
+		"deps.missing": 0,
+		"id.duplicate": 1,
+		"kind.conflict": 2,
+		"content.mismatch": 3,
+		"package.corrupt": 4,
+	}
+	for entry in _entries:
+		var blockers: Array = entry.get("preview_blockers", [])
+		var adds: Array = entry.get("preview_adds", [])
+		preview_blocker_total += blockers.size()
+		preview_add_total += adds.size()
+		if bool(entry.get("preview_would_load", false)):
+			ready_entries += 1
+			if not blockers.is_empty():
+				preview_order_ok = false
+		else:
+			blocked_entries += 1
+			if blockers.is_empty():
+				preview_order_ok = false
+		if adds.size() != 1:
+			preview_order_ok = false
+		elif typeof(adds[0]) != TYPE_DICTIONARY:
+			preview_order_ok = false
+		else:
+			var add: Dictionary = adds[0]
+			if str(add.get("kind", "")) != "blueprint":
+				preview_order_ok = false
+			if str(add.get("id", "")) != str(entry.get("id", "")):
+				preview_order_ok = false
+		var previous_rank := -1
+		var previous_id := ""
+		for raw in blockers:
+			if typeof(raw) != TYPE_DICTIONARY:
+				preview_order_ok = false
+				continue
+			var blocker: Dictionary = raw
+			var code := str(blocker.get("code", ""))
+			var blocker_id := str(blocker.get("id", ""))
+			var rank := int(blocker_rank.get(code, 99))
+			if rank < previous_rank:
+				preview_order_ok = false
+			if rank == previous_rank and blocker_id < previous_id:
+				preview_order_ok = false
+			previous_rank = rank
+			previous_id = blocker_id
+	_expect(state, ready_entries == 2, "preview_ready_entries")
+	_expect(state, blocked_entries == 1, "preview_blocked_entries")
+	_expect(state, preview_blocker_total == 2, "preview_blocker_count")
+	_expect(state, preview_add_total == 3, "preview_add_count")
+	_expect(state, preview_order_ok, "preview_order")
+
+	_select_hash(deps_hash)
+	_expect(state, _details_label.text.contains(_t("preview_heading")), "preview_heading")
+	_expect(
+		state,
+		_details_label.text.contains(
+			_t("preview_block_deps_missing", {"id": "mymod"})
+		),
+		"preview_missing_mymod"
+	)
+	_expect(
+		state,
+		_details_label.text.contains(
+			_t("preview_block_deps_missing", {"id": "zzz_missing"})
+		),
+		"preview_missing_zzz"
+	)
+	var preview_mymod := _details_label.text.find(
+		_t("preview_block_deps_missing", {"id": "mymod"})
+	)
+	var preview_zzz := _details_label.text.find(
+		_t("preview_block_deps_missing", {"id": "zzz_missing"})
+	)
+	_expect(
+		state,
+		preview_mymod >= 0 and preview_zzz > preview_mymod,
+		"preview_order_text"
+	)
+	_select_hash(alpha_hash)
+	_expect(state, _details_label.text.contains(_t("preview_ready")), "preview_ready_text")
+	_expect(
+		state,
+		_details_label.text.contains(
+			_t("preview_add_line", {
+				"kind": "blueprint",
+				"id": "local:browser_smoke_alpha",
+			})
+		),
+		"preview_add_line"
+	)
+	_set_locale("de")
+	_select_hash(deps_hash)
+	_expect(
+		state,
+		_details_label.text.contains(
+			_t("preview_block_deps_missing", {"id": "mymod"})
+		),
+		"preview_de"
 	)
 	_set_locale("en")
 	_select_hash(alpha_hash)
@@ -2308,6 +2496,10 @@ func _run_smoke() -> void:
 			checks, output_rows, thumbs, missing
 		])
 		print("BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=%d" % inspect_checks)
+		print(
+			"BLUEPRINT_ACTIVATION_PREVIEW status=ok blockers=%d adds=%d ready=1 blocked=1 order=1"
+			% [preview_blocker_total, preview_add_total]
+		)
 		get_tree().quit(0)
 		return
 	print(

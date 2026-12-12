@@ -121,11 +121,14 @@ static func load_catalog(
 ## Normalize one bridge entry into `{hash, id, name, bytes, bounds_m: Array,
 ## footprint_m: Array, dependencies: Array, resolved: bool}` plus the optional
 ## read-only inspection fields `dependencies_resolved` and
-## `missing_dependencies`. `bounds_m` is `[x, y, z]` and `footprint_m` is
-## `[x, z]`, both finite-positive metres. `dependencies` holds
-## `{kind, id, present}` with kind `mod` or `resource_pack`, sorted by the
-## bridge. A bridge that predates the fields yields `[]`, `resolved = true`, and
-## no inspection keys; a declared dependency without `present` defaults to
+## `missing_dependencies`, and the optional activation-preview fields
+## `preview_blockers`, `preview_adds`, and `preview_would_load`. `bounds_m` is
+## `[x, y, z]` and `footprint_m` is `[x, z]`, both finite-positive metres.
+## `dependencies` holds `{kind, id, present}` with kind `mod` or
+## `resource_pack`, sorted by the bridge. `preview_blockers` holds
+## `{code, id, detail}` in stable order; `preview_adds` holds `{kind, id}`.
+## A bridge that predates the fields yields `[]`, `resolved = true`, and no
+## inspection/preview keys; a declared dependency without `present` defaults to
 ## missing.
 static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 	if typeof(raw) != TYPE_DICTIONARY:
@@ -200,6 +203,59 @@ static func normalize_entry(raw: Variant, index: int) -> Dictionary:
 				return _entry_error(index, "missing_dependency")
 			missing.append(missing_id)
 		normalized["missing_dependencies"] = missing
+	if entry.has("preview_blockers"):
+		var raw_blockers: Variant = entry.get("preview_blockers")
+		if typeof(raw_blockers) != TYPE_ARRAY:
+			return _entry_error(index, "preview_blockers")
+		var blockers: Array = []
+		for raw_blocker in raw_blockers:
+			if typeof(raw_blocker) != TYPE_DICTIONARY:
+				return _entry_error(index, "preview_blocker_type")
+			var blocker: Dictionary = raw_blocker
+			var code := str(blocker.get("code", ""))
+			if (
+				code.is_empty()
+				or code.length() > 64
+				or code.contains(" ")
+				or code != code.to_lower()
+			):
+				return _entry_error(index, "preview_blocker_code")
+			var blocker_id := str(blocker.get("id", ""))
+			if blocker_id.length() > 128 or blocker_id.contains(" "):
+				return _entry_error(index, "preview_blocker_id")
+			var detail := str(blocker.get("detail", ""))
+			if detail.length() > 256:
+				return _entry_error(index, "preview_blocker_detail")
+			blockers.append({
+				"code": code,
+				"id": blocker_id,
+				"detail": detail,
+			})
+		normalized["preview_blockers"] = blockers
+	if entry.has("preview_adds"):
+		var raw_adds: Variant = entry.get("preview_adds")
+		if typeof(raw_adds) != TYPE_ARRAY:
+			return _entry_error(index, "preview_adds")
+		var adds: Array = []
+		for raw_add in raw_adds:
+			if typeof(raw_add) != TYPE_DICTIONARY:
+				return _entry_error(index, "preview_add_type")
+			var add: Dictionary = raw_add
+			var add_kind := str(add.get("kind", ""))
+			var add_id := str(add.get("id", ""))
+			if (
+				add_kind.is_empty()
+				or add_kind.length() > 64
+				or add_kind.contains(" ")
+				or add_id.is_empty()
+				or add_id.length() > 128
+				or add_id.contains(" ")
+			):
+				return _entry_error(index, "preview_add")
+			adds.append({"kind": add_kind, "id": add_id})
+		normalized["preview_adds"] = adds
+	if entry.has("preview_would_load"):
+		normalized["preview_would_load"] = bool(entry.get("preview_would_load"))
 	return {"ok": true, "error": "", "entry": normalized}
 
 ## Ground footprint of `entry` after a 0/90/180/270 rotation. Invalid rotations

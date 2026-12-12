@@ -2014,11 +2014,14 @@ impl TownsmithCore {
     /// `root_path` follows [`Self::blueprint_library_summary`]. The result is
     /// read-only and stateless: `ok`, library summary fields, `entry_count`,
     /// `skipped`, and `entries[{hash, id, name, bytes, bounds_m,
-    /// footprint_m, dependencies[{kind, id}], resolved}]`, sorted by hash. A
-    /// package that cannot be revalidated is skipped, not returned as a
+    /// footprint_m, dependencies[{kind, id}], resolved, preview_blockers[{code,
+    /// id, detail}], preview_adds[{kind, id}], preview_would_load}]`, sorted by
+    /// hash. A package that cannot be revalidated is skipped, not returned as a
     /// partially trusted entry. A package that only *declares* dependencies is
-    /// listed with `resolved = false`; the catalog never resolves them. No
-    /// world, placement, or blueprint checksum changes.
+    /// listed with `resolved = false`; the catalog never resolves them. The
+    /// activation preview is read-only: it reports blockers and the definitions
+    /// the package would add without loading or activating anything. No world,
+    /// placement, or blueprint checksum changes.
     #[func]
     fn blueprint_library_entries(&self, root_path: GString) -> VarDictionary {
         match placement_ui::blueprint_library_entries_from_arg(&root_path.to_string()) {
