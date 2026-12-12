@@ -56,6 +56,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Corruption and truncation corpus | **Ready** | Save/blueprint corruption corpora; menu backup restore (`SAVE_RECOVERY checks=13`) | — |
 | Cross-version migration | **Partial** | `SAVE_MIGRATION file=migration_v1_min.json migrated=1 roundtrip=1 status=ok`; docs/75 §7.5 | A released old build to migrate from |
 | Crash reporting and logging | **Partial** | `scripts/collect_logs.sh` support bundle; `scripts/crash_report.sh` local capture gated by `[privacy] crash_reports` (`CRASH_REPORT_SMOKE status=ok`; `CRASH_CONSENT skipped=1 reason=off`) | Platform crash upload, opt-in telemetry, and a native first-crash dialog remain external |
+| In-game bug report bundle | **Ready** | Pause **Report a problem** writes a bounded, atomic, redacted folder under `user://reports/<timestamp>/` with `manifest.json`, an optional screenshot, and consent-gated `save.json`/`log.txt`; Off still allows a manifest-only bundle, Ask prompts once per bundle, Always includes both; two unchanged-world bundles have byte-identical manifests apart from the timestamp (`BUG_BUNDLE status=ok checks=118 write=1 manifest=1 redact=1 consent=1 bounds=1 pad=1 stable=1`); [[107 - Privacy and Crash Consent]] §8 | A native folder picker and an upload/share path remain external; the screenshot is local only |
 
 ### Onboarding and tutorial
 
