@@ -120,6 +120,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | 2-player and 4-player co-op | **Partial** | Loopback/interest/vote smokes; `RECONNECT_STRESS clients=4 rounds=3`; `SOAK_24H_SMOKE` wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
 | Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban with expiry, served `ban_ip`/`unban_ip`/`list_bans` with expiry and a bounded page, single-address IP bans, `--ban-list`/`--ban-add`/`--ban-remove`/`--ban-ip`/`--ban-remove-ip` CLI (`auth_ban_command_listen`, `served_ban_ip_listen`, `ban_cli`, `BAN_EXPIRY`, `SERVED_BANS`) | CIDR/network bans, `created_by`, production cert flow |
+| Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban with expiry, exact and IPv4/IPv6 CIDR IP bans, `--ban-list`/`--ban-add`/`--ban-remove`/`--ban-ip`/`--ban-remove-ip` CLI (`auth_ban_command_listen`, `ban_cli`, `BAN_EXPIRY`, `CIDR_BANS`) | `created_by`, served IP-ban command, production cert flow |
 
 ### Release operations
 
