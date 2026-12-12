@@ -97,11 +97,56 @@ Optional, only when deliberately enabled:
 
 Readiness is the `SERVER_LISTEN status=ok address=...` marker. Do not send clients until it appears.
 
+## 2a. Process status
+
+`townsmith-server --status` prints one operational snapshot and exits. It reads
+the heartbeat file the listener writes; it never binds a socket, connects to a
+running server, loads a world, locks anything, or writes a file.
+
+| Option | Meaning |
+|---|---|
+| `--status` | Read the heartbeat and print the one-line marker |
+| `--json` | Print the same fields as JSON plus `uptime`, `bytes`, `last_save_unix`, `save_path`, `updated_unix`, `pid`, `stale`, and `heartbeat_error` |
+| `--status-file PATH` | Read (or, with `--listen`, write) this heartbeat instead of the default |
+| `--save PATH` | Use `<PATH>.status.json` as the default heartbeat path |
+
+```text
+SERVER_STATUS status=ok version=0.1.0 commit=a1d9a10 tick=42 day=1 clients=2 agents=0 cohorts=0 population=3277 tps=0.4 save=world.json
+```
+
+- **Exit codes:** `0` means a fresh, complete snapshot; `1` means `partial`
+  (missing, stale, corrupt, oversized, or an unknown field); `2` means a usage
+  error. Unknown fields print `-` in text and `null` in JSON.
+- **Heartbeat file:** the listener refreshes `<save>.status.json` (for example
+  `world.json.status.json`) every second, or `--status-file PATH`. Without a
+  save it writes `townsmith-server.status.json` in the system temp directory;
+  two save-less listeners on one host share that name, so pass `--status-file`
+  when that matters.
+  Writes are atomic through `<file>.tmp` + rename, capped at 64 KiB, and never
+  part of a save, the world checksum, or the protocol.
+- **Freshness:** a heartbeat older than 10 seconds is stale. It still shows the
+  last known counters, but the overall status becomes `partial`; a stopped
+  server therefore stops reporting `ok` shortly after exit.
+- **Honest gaps:** `agents` and `cohorts` are `0` because the served world has no
+  per-agent or per-cohort layer yet; they are exact active counts, not
+  estimates. `tps` is measured across the last heartbeat window (first sample
+  `0.0`), never a configured target. `clients` counts hello-complete players.
+
+The smoke starts a real listener, reads a fresh `ok`, validates the JSON shape,
+stops the server, ages the heartbeat with `touch`, and checks the `partial` and
+usage exits:
+
+```bash
+./scripts/smoke_server_status.sh
+SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1
+```
+
 ## 3. Monitor
 
 | Signal | Where | Action |
 |---|---|---|
 | Tick advancing | server log / `server_status` | If stalled, capture logs and restart into the last good save |
+| Live process snapshot | `townsmith-server --status [--json]` | `partial` or `-` means the heartbeat is missing/stale; check the process and `--status-file` |
 | Checksum stable across save/load | `SOAK` / `SAVE_GOLDEN` markers | Drift is a release blocker |
 | Save failures | `save.*` codes | Check disk, permissions, and the 256 MiB cap |
 | Client rejections | server log | Content mismatch, auth, lock, or protocol version |

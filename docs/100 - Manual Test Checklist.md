@@ -207,6 +207,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | `./target/release/townsmith-server --verify-save PATH` | `SERVER_VERIFY status=ok version=… content=… checksum=… bytes=…` |
 | `./target/release/townsmith-server --stats --save PATH [--json]` | `SERVER_STATS status=ok version=… buildings=… roads=… placements=… population=… checksum=…` |
+| `./target/release/townsmith-server --status --save PATH` (or `--status-file PATH`) while the server runs | `SERVER_STATUS status=ok version=… commit=… tick=… day=… clients=… agents=… cohorts=… population=… tps=… save=world.json` and exit 0; `--json` carries `uptime`, `bytes`, and `last_save_unix`. A stopped server or a missing heartbeat prints `status=partial` with `-` for unknown fields and exits 1. `scripts/smoke_server_status.sh` prints `SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1` |
 
 **Pass / Fail / Notes:**
 
