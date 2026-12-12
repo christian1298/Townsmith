@@ -61,6 +61,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
 | M0 campaign tutorial | **Ready** | Five derived objectives, `CAMPAIGN_PANEL checks=19` | — |
+| Guided first hour | **Ready** | Non-modal five-step card driven by the real road/placement/construction/household state (`FIRST_HOUR status=ok checks=28 steps=5 road=1 hut=1 commit=1 finish=1 residents=1 skip=1 pad=1`); EN/DE, bounded per-step screen-reader labels, F11/pad Back focus, Reduced-motion instant reveal, per-profile Skip persistence, and a funds warning that names the L loan or the cheaper Tent | A recorded human session using it without help |
 | Tutorial skip and replay | **Ready** | `CAMPAIGN_SKIP checks=9 skip=1 replay=1` | — |
 | Editor first-run card | **Ready** | `EDITOR_ONBOARDING checks=22` | — |
 | Editor objective card state | **Ready** | Per-profile dismissal, completed rows, and Minimise/Expand persist; Help → Reset objectives clears them with a completion-only confirmation. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1 persist=1 complete=1 reset=1 first=1` | — |

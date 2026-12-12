@@ -18,6 +18,8 @@ const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
+const FirstHourGuide = preload("res://first_hour_guide.gd")
+const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const ToastCenter = preload("res://toast_center.gd")
@@ -49,6 +51,7 @@ const GAMEPAD_ACTIONS := [
 	"rotate",
 	"library",
 	"save",
+	"guide",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -406,6 +409,14 @@ var construction_material: StandardMaterial3D
 
 var hud: Label
 var campaign_panel: PanelContainer
+## Non-modal first-hour guide (docs/94). The world owns its live state and
+## supplies it through `_refresh_first_hour_guide`; the card owns presentation,
+## collapse, dismissal, and the step-completion signals.
+var first_hour_guide
+var _first_hour_hut_id := -1
+var _first_hour_scanned := false
+var _first_hour_toast_calls := 0
+var _first_hour_complete_toasted := false
 var status_label: Label
 var modal_label: Label
 var dashboard_panel: PanelContainer
@@ -481,6 +492,7 @@ const CONTROLS_HELP_KEYS := [
 	"F5 / F9",
 	"F10",
 	"? / F12",
+	"F11 / Back",
 	"Ctrl+1..4 / Shift+1..4",
 	"M",
 ]
@@ -727,9 +739,13 @@ func _ready() -> void:
 		and not headless:
 		AppState.new_city_requested = false
 		_set_modal(i18n.t("base.ui.campaign.welcome"), false)
-	# A fresh New City launch gets the one-shot fly-in. `new_city` already
-	# excludes resume, `--scene-smoke`, and headless; the smoke never reaches it.
+	if user_args.has("--first-hour-smoke"):
+		FirstHourSmoke.new().run(self)
+		return
+	# A fresh New City launch gets the first-hour guide and the one-shot
+	# fly-in. Resume never reopens either: loading a save is not a new city.
 	if new_city and not AppState.resume_requested:
+		_start_first_hour_guide()
 		_start_campaign_intro()
 	if user_args.has("--tutorial-skip-smoke"):
 		_run_tutorial_skip_smoke()
@@ -934,6 +950,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.physical_keycode == KEY_F12 \
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
+			return
+		# F11 focuses the first-hour card. It is deliberately not a modal
+		# toggle: the card stays visible and the world keeps running.
+		if event.physical_keycode == KEY_F11:
+			_focus_first_hour_guide()
 			return
 		# Shift+X is a two-press release; Shift+Delete is a two-press member
 		# removal. Every other key cancels a pending arm before its normal
@@ -1185,6 +1206,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_async_save_smoke")
 	elif args.has("--save-as-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_save_as_smoke")
+	elif args.has("--first-hour-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("first_hour_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	world_root = user_dir
@@ -1517,6 +1540,15 @@ func _setup_ui() -> void:
 		"base.ui.notifications.a11y.live_hint", "Transient game notifications"
 	)
 	layer.add_child(campaign_toast_a11y)
+	# The first-hour guide is a compact top-right card, not a modal: its root
+	# passes pointer input through and it never pauses the tree. The world owns
+	# the live state; the card only renders and detects step edges.
+	first_hour_guide = FirstHourGuide.new()
+	first_hour_guide.name = "FirstHourGuide"
+	first_hour_guide.configure(i18n)
+	first_hour_guide.step_completed.connect(_on_first_hour_step_completed)
+	first_hour_guide.guide_completed.connect(_on_first_hour_completed)
+	layer.add_child(first_hour_guide)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -1838,6 +1870,10 @@ func _input(event: InputEvent) -> void:
 		return
 	if settlement_screen_visible or settlement_rename_visible:
 		return
+	# While the first-hour card owns focus, leave D-pad/A/B to Godot's GUI
+	# navigation so the pad can reach Collapse and Skip guide.
+	if first_hour_guide != null and first_hour_guide.focus_inside():
+		return
 	# Shoulder + D-pad is the pad equivalent of Ctrl/Shift+1..4. Focus does not
 	# matter here: `_input` runs before GUI focus routing, and a plain D-pad
 	# press falls through to the existing ghost-movement dispatcher.
@@ -1867,6 +1903,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "library"
 			JOY_BUTTON_START:
 				return "save"
+			JOY_BUTTON_BACK:
+				return "guide"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -1934,6 +1972,8 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = _open_library_picker()
 			"save":
 				handled = _open_pause_menu()
+			"guide":
+				handled = _focus_first_hour_guide()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -3315,6 +3355,9 @@ func _select_starter(index: int, announce := true) -> bool:
 		_set_modal(i18n.t("base.ui.modal.starter_package_rejected"), true)
 		return false
 	_refresh_preview(true)
+	# A hut selection is itself the second first-hour step; advancing it here
+	# keeps the card honest even if the player clicks before the HUD cadence.
+	_refresh_first_hour_guide()
 	if announce:
 		_set_modal(
 			i18n.t("base.ui.modal.starter_selected", {
@@ -3457,6 +3500,188 @@ func _tick_toast_a11y(delta: float) -> void:
 		str(current.get("severity", "info"))
 	)
 	campaign_toast_a11y.text = next_text
+
+
+# --- first-hour guide ------------------------------------------------------
+
+## Gate for the guide. A new city opens it; Resume, a sandbox launch, and a
+## per-profile dismissal never do. The smoke drives this directly.
+func _first_hour_should_start(
+	new_city: bool, resume_requested: bool, dismissed: bool
+) -> bool:
+	return new_city and not resume_requested and not dismissed
+
+
+## Open the guide for a fresh New City and seed it from the live world. Returns
+## false when the profile already dismissed it (or the HUD was never built).
+func _start_first_hour_guide() -> bool:
+	if first_hour_guide == null:
+		return false
+	if not _first_hour_should_start(
+		true, AppState.resume_requested, FirstHourGuide.is_dismissed()
+	):
+		return false
+	_first_hour_hut_id = -1
+	_first_hour_scanned = false
+	_first_hour_complete_toasted = false
+	var opened: bool = first_hour_guide.open()
+	_refresh_first_hour_guide()
+	return opened or first_hour_guide.is_open()
+
+
+func _focus_first_hour_guide() -> bool:
+	if first_hour_guide == null:
+		return false
+	return bool(first_hour_guide.focus_guide())
+
+
+## A hut is a curated residential starter. The sandbox's default acceptance
+## house is intentionally excluded so the guide teaches the starter cycle.
+func _first_hour_is_hut(info: Dictionary) -> bool:
+	var id := str(info.get("id", ""))
+	return id.begins_with("base:") and int(info.get("resident_capacity", 0)) > 0
+
+
+func _note_first_hour_placement(placement: Dictionary) -> void:
+	if placement.is_empty() or _first_hour_hut_id >= 0:
+		return
+	var info := _info_for_path(_placement_blueprint_path(placement, blueprint_path))
+	if _first_hour_is_hut(info):
+		_first_hour_hut_id = int(placement.get("id", -1))
+		_first_hour_scanned = true
+
+
+## One scan for a guide that opens on a city where a hut already exists (for
+## example a restarted New City on an existing store). Later placements update
+## the cache through `_note_first_hour_placement` instead of rescanning.
+func _first_hour_find_hut() -> int:
+	var state: Dictionary = core.world_placements()
+	for placement in state.get("placements", []):
+		var info := _info_for_path(_placement_blueprint_path(placement, blueprint_path))
+		if _first_hour_is_hut(info):
+			return int(placement.get("id", -1))
+	return -1
+
+
+func _first_hour_state() -> Dictionary:
+	var selected_info := _info_for_path(blueprint_path)
+	var selected_hut := _first_hour_is_hut(selected_info)
+	if _first_hour_hut_id < 0 and not _first_hour_scanned:
+		_first_hour_scanned = true
+		_first_hour_hut_id = _first_hour_find_hut()
+	var hut_id := _first_hour_hut_id
+	var commit := hut_id >= 0
+	var finish := false
+	if commit:
+		var site := _construction_site_for(hut_id)
+		finish = site.is_empty() or bool(site.get("complete", false))
+	var city: Dictionary = core.city_summary()
+	var population := int(city.get("population", 0))
+	var advice := ""
+	if not commit:
+		if selected_hut:
+			advice = _first_hour_funds_advice(selected_info)
+		else:
+			advice = _first_hour_cheapest_advice()
+	return {
+		"road": core.road_count() > 0,
+		"hut": selected_hut or commit,
+		"commit": commit,
+		"finish": finish,
+		"residents": population >= FirstHourGuide.RESIDENT_TARGET,
+		"population": population,
+		"advice": advice,
+	}
+
+
+## Funds guard: the bridge charges a 3% first installment when a placement is
+## committed. If the treasury cannot cover it, name a real way forward (the L
+## loan, or the cheaper Tent from the same starter catalog); otherwise say to
+## save up. The guide is never a dead end.
+func _first_hour_funds_advice(info: Dictionary) -> String:
+	if int(info.get("resident_capacity", 0)) <= 0:
+		return ""
+	var need := snappedf(float(info.get("material_cost", 0.0)) * 0.03, 0.01)
+	var economy: Dictionary = core.economy_state()
+	var balance := float(economy.get("balance", STARTING_TREASURY))
+	if balance + 0.0001 >= need:
+		return ""
+	var id := str(info.get("id", ""))
+	var name := _starter_display(id, id)
+	var lines: Array[String] = [
+		i18n.t("base.ui.first_hour.funds.need", {
+			"name": name,
+			"need": i18n.format_float(need, 0),
+			"balance": i18n.format_float(balance, 0),
+		}),
+	]
+	if bool(economy.get("can_borrow", true)):
+		lines.append(i18n.t("base.ui.first_hour.funds.loan", {
+			"amount": i18n.format_float(LOAN_AMOUNT, 0),
+		}))
+	else:
+		lines.append(i18n.t("base.ui.first_hour.funds.save"))
+	var cheaper := _first_hour_cheaper_hut(id, float(info.get("material_cost", 0.0)))
+	if cheaper != "":
+		lines.append(i18n.t("base.ui.first_hour.funds.cheaper", {"name": cheaper}))
+	return " ".join(lines)
+
+
+## While the player has not selected a hut yet, warn early only when even the
+## cheapest available starter is out of reach.
+func _first_hour_cheapest_advice() -> String:
+	var catalog: Dictionary = core.starter_library(SEED)
+	if not bool(catalog.get("ok", false)):
+		return ""
+	var cheapest := {}
+	for item in catalog.get("items", []):
+		if not bool(item.get("available", false)) or int(item.get("resident_capacity", 0)) <= 0:
+			continue
+		if cheapest.is_empty() \
+				or float(item.get("material_cost", 0.0)) < float(cheapest.get("material_cost", 0.0)):
+			cheapest = item
+	if cheapest.is_empty():
+		return ""
+	return _first_hour_funds_advice(cheapest)
+
+
+func _first_hour_cheaper_hut(current_id: String, current_cost: float) -> String:
+	var catalog: Dictionary = core.starter_library(SEED)
+	if not bool(catalog.get("ok", false)):
+		return ""
+	var best_name := ""
+	var best_cost := current_cost
+	for item in catalog.get("items", []):
+		var id := str(item.get("id", ""))
+		var cost := float(item.get("material_cost", 0.0))
+		if id == current_id or not bool(item.get("available", false)):
+			continue
+		if int(item.get("resident_capacity", 0)) <= 0:
+			continue
+		if cost >= best_cost - 0.001:
+			continue
+		best_cost = cost
+		best_name = _starter_display(id, str(item.get("name", id)))
+	return best_name
+
+
+func _refresh_first_hour_guide() -> void:
+	if first_hour_guide == null or not first_hour_guide.is_open():
+		return
+	first_hour_guide.refresh(_first_hour_state())
+
+
+func _on_first_hour_step_completed(_id: String, title: String) -> void:
+	_first_hour_toast_calls += 1
+	_show_campaign_toast(i18n.t("base.ui.first_hour.toast", {"title": title}))
+
+
+func _on_first_hour_completed() -> void:
+	if _first_hour_complete_toasted:
+		return
+	_first_hour_complete_toasted = true
+	_first_hour_toast_calls += 1
+	_show_campaign_toast(i18n.t("base.ui.first_hour.toast.done"))
 
 
 ## Simulated clock source for the notification history's age text.
@@ -4960,6 +5185,7 @@ func _update_hud() -> void:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error})
 		elif heatmap_peak <= 0.0:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.empty")
+	_refresh_first_hour_guide()
 
 func _toggle_citizen_panel() -> bool:
 	citizen_visible = not citizen_visible
@@ -7232,11 +7458,14 @@ func _place_at_target() -> bool:
 		_set_modal(i18n.t("base.ui.modal.placement_failed", {"error": preview_error}), true)
 		_update_hud()
 		return false
-	_add_placement_visual(result.get("placement", {}))
+	var placement: Dictionary = result.get("placement", {})
+	_add_placement_visual(placement)
+	_note_first_hour_placement(placement)
 	if campaign_active:
 		_hide_campaign_marker()
 	_set_modal(i18n.t("base.ui.modal.construction_site"), false)
 	_refresh_preview(true)
+	_refresh_first_hour_guide()
 	return true
 
 func _add_placement_visual(placement: Dictionary, site_override: Dictionary = {}) -> void:
@@ -8240,6 +8469,13 @@ func _load_world(from_menu := false) -> bool:
 	_clear_placed_nodes()
 	_last_save_signature = ""
 	reset_notification_history()
+	# A loaded city is not a fresh founding: retire a guide left open by an
+	# earlier New City and clear its placement cache for the new store.
+	if first_hour_guide != null:
+		first_hour_guide.close()
+	_first_hour_hut_id = -1
+	_first_hour_scanned = false
+	_first_hour_complete_toasted = false
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
