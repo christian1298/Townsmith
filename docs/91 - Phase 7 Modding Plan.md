@@ -2,7 +2,7 @@
 title: Phase 7 Modding Plan
 project: Townsmith
 status: active
-updated: 2026-12-04
+updated: 2026-12-12
 tags:
   - townsmith
   - modding
@@ -109,15 +109,15 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
 
 1. Apply merged content documents to the live server registry (`--content-packs`) while keeping the base-only default and the save schema frozen.
 2. Add build/recipe/tech consumption to the simulation behind a flag, then a migration fixture for D-036/D-037.
-3. Add enable/disable and reordering to the mod manager, fed by `content_packs_json`, with EN/DE once the surface is player-facing.
+3. Keep the mod manager's local enable/disable selection in sync with any future server pack-selection contract; EN/DE once the surface is player-facing (the local single-player selection landed in Wave 78).
 4. Apply resource-pack overrides to the world and blueprint scenes, with a missing-asset placeholder on every path.
 5. Resolve Q-033 via D-044, then schedule the sandbox slice.
 
-## 8. Mod manager panel (read-only, 2026-12-04)
+## 8. Mod manager panel (selection, 2026-12-12)
 
-`godot/mod_manager.gd` + `godot/mod_manager.tscn` render one payload and nothing else. The panel is a stand-in consumer for the future bridge read; it does not discover packs, validate dependencies, change order, or touch a save. Reuse the deterministic fixture and smoke in `godot/tests/mod_manager/` and `scripts/smoke_mod_manager.sh`.
+`godot/mod_manager.gd` + `godot/mod_manager.tscn` render one payload and own a local single-player selection. The panel does not discover packs, validate dependencies, or change order. Reuse the deterministic fixture and smoke in `godot/tests/mod_manager/`, `scripts/smoke_mod_manager.sh`, and `scripts/smoke_mod_selection.sh`.
 
-**Payload contract.** The bridge `content_packs_json` read will return the same shape; the panel currently reads it from `--mods-json PATH` (absolute, or a `res://` path resolved with `ProjectSettings.globalize_path`).
+**Payload contract.** The bridge `content_packs_json` read returns the same shape; the panel can also read it from `--mods-json PATH` (absolute, or a `res://` path resolved with `ProjectSettings.globalize_path`).
 
 ```json
 {"format_version":1,
@@ -128,11 +128,13 @@ Six slices, in dependency order. Each lands as its own worktree/PR with docs.
  "errors":[]}
 ```
 
-- `order` is authoritative. The list renders exactly that sequence; it never iterates `packs` for display order. A pack absent from `order` is hidden and reported as a structural error.
-- A pack may carry `status` (`ok`/`error`) and `message`. Top-level `errors` entries and per-pack `status:error` messages are shown in the read-only error section.
+- `order` is authoritative. The rows render exactly that sequence; the panel never iterates `packs` for display order. A pack absent from `order` is hidden and reported as a structural error.
+- A pack may carry `status` (`ok`/`error`) and `message`. Top-level `errors` entries and per-pack `status:error` messages are shown in the error section.
 - `format_version` must be `1`. A malformed or unsupported payload prints `MOD_MANAGER status=failed` and exits non-zero in `--smoke`.
 
-**Read-only rule.** There are no enable/disable toggles, no reorder controls, and no writes. The server owns load order and pack selection; the footer states this. The only action is a read-only reload of the same JSON file. Keyboard/gamepad focus is display-only: Up/Down steps packs in `order` with wrap, Left/Right walks the focus ring (`list`, `errors`, `reload`), Enter activates, Escape returns to the pack list.
+**Local selection rule.** Every row is a focusable enable/disable toggle; `S`/pad Y saves, `R`/pad X resets to all. The choice persists in `user://mods.cfg` as `[packs] enabled="id1,id2"`, trimmed, deduplicated, and written in discovered order. A missing file means all discovered packs are enabled. Unknown ids are ignored with a warning line and never crash. There are no reorder controls, and multiplayer remains server-authoritative for order and selection.
+
+**World identity.** A D-034 saved world is compared with the active selection before it is opened. A disabled recorded pack refuses the open through the existing content-mismatch overlay with the missing/extra pack ids. Only pack ids are compared locally; the bridge still verifies checksums on a real load.
 
 **Smoke contract.** `scripts/smoke_mod_manager.sh` runs the two-pack fixture twice plus the error and empty fixtures headless. Each marker must appear exactly once per run:
 
@@ -142,11 +144,11 @@ MOD_MANAGER_A11Y status=ok checks=<n>
 MOD_MANAGER_EMPTY status=ok
 ```
 
-The error fixture prints `MOD_MANAGER status=ok packs=1 order=example:copper_age errors=1`. The two-pack runs also diff every `MOD_MANAGER*` line, proving the order, counts, focus model, and screen-reader labels are deterministic. No `!key!` fallback is allowed; the panel is English-only developer text until the shared localization slice covers it.
+`scripts/smoke_mod_selection.sh` drives the same panel with an isolated cfg and prints `MOD_SELECTION status=ok checks=35 toggle=1 persist=1 apply=1 reset=1 mismatch=1 deny=1`. The error fixture prints `MOD_MANAGER status=ok packs=1 order=example:copper_age errors=1`. The two-pack runs also diff every `MOD_MANAGER*` line, proving the order, counts, focus model, and screen-reader labels are deterministic. No `!key!` fallback is allowed; the panel is English-only developer text until the shared localization slice covers it.
 
-**Feed status (2026-12-04).** The bridge `content_packs_json(dir)` read (#657) returns this payload in load order and is covered by `godot_ext` unit tests. The panel still takes `--mods-json` so its smoke stays hermetic; wiring the bridge call into the scene is the remaining step.
+**Feed status (2026-12-12).** The bridge `content_packs_json(dir)` read (#657) returns this payload in load order and is covered by `godot_ext` unit tests. The panel consumes the bridge by default and filters the returned `order` locally; `--mods-json` keeps its smoke hermetic.
 
-**Localization deferral.** Mod-manager localization was attempted and reverted: the panel is a developer scene, D-022 applies to player-facing UI, and adding 73 unused EN/DE keys ahead of a player surface would leave dead strings. The panel stays English-only until enable/disable makes it player-facing; see [[16 - Localization]].
+**Localization deferral.** Mod-manager localization was attempted and reverted: the panel is a developer scene, D-022 applies to player-facing UI, and adding 73 unused EN/DE keys ahead of a player surface would leave dead strings. The panel stays English-only until the selection surface becomes player-facing; see [[16 - Localization]].
 
 ## 9. Wave 49 reconciliation (2026-12-04)
 
@@ -166,7 +168,7 @@ Merged at `9c85149`. The full gate and measured test total are recorded in [[00 
 
 Done in wave 50: the Copper Age pack now ships a recipe, building, and tech node (#665); the mod manager reads the bridge feed by default with a source marker and fixture fallback (#666); and the 3D world scene applies resource overrides to road/building materials with a missing-asset placeholder (#667). Not done, with reasons: mod-manager enable/disable/reorder (needs a server selection contract); live document application (D-045 **accepted**; implementation starts with core runtime resolution and outer save v3, see [[93 - Live Content and Save Identity]]); EN/DE mod manager (developer-only surface, reverted); sandbox (D-044 Proposed).
 
-**Later bridge wiring.** `content_packs_json` replaces the JSON file read and keeps the same `format_version`/`order`/`packs`/`errors` contract. Enable/disable and reordering remain out of scope: the server order is the only order a client sees.
+**Later bridge wiring.** `content_packs_json` replaces the JSON file read and keeps the same `format_version`/`order`/`packs`/`errors` contract. The local single-player selection filters that order in GDScript (the bridge list API has no `enabled` parameter); reordering remains out of scope because the resolved order is the only order a client sees. Multiplayer selection stays server-owned.
 
 ## 10. Live content and save identity (proposed, 2026-12-04)
 

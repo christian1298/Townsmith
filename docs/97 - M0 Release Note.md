@@ -310,3 +310,11 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
+
+### Wave 78 local pack selection (2026-12-12)
+
+The mod manager is no longer read-only for single-player. Every pack row is a focusable enable/disable toggle (keyboard, pad, and screen-reader names), with **Save selection**, **Reset to all**, and **Refuse world save…** actions. The choice persists in `user://mods.cfg` as `[packs] enabled="id1,id2"`, trimmed, deduplicated, and written in discovered order; a missing file enables every discovered pack and an unknown id is ignored with a warning line. Rows keep the resolved order and there are still no reorder controls. The panel reads the same bridge payload once and filters its `order` locally, because the bridge pack-list API has no `enabled` parameter; `--mods-json` fixtures use the identical path.
+
+A saved world's D-034 `content.pack_id` is compared with the active selection before the world is opened. If the pack is now disabled, the existing content-mismatch overlay shows the missing/extra pack ids and the open is refused; only ids are compared locally and the bridge still verifies checksums on a real load. The footer and accessibility copy state that multiplayer remains server-authoritative. Marker: `MOD_SELECTION status=ok checks=35 toggle=1 persist=1 apply=1 reset=1 mismatch=1 deny=1` (`scripts/smoke_mod_selection.sh`); the existing `MOD_MANAGER` markers and `scripts/smoke_mod_manager.sh` are unchanged.
+
+- **Deferred.** Live-pack adoption by placement costs and simulation, a server-side pack-selection contract/UI, and EN/DE while the panel stays developer-only.
