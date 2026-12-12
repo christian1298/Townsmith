@@ -401,6 +401,7 @@ var _recover_dialog: ConfirmationDialog
 
 
 func _ready() -> void:
+	InputBindings.ensure_gamepad_bindings()
 	var args := OS.get_cmdline_user_args()
 	if args.has("--menu-smoke"):
 		_remove_smoke_fixture()

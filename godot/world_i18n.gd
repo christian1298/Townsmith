@@ -417,6 +417,17 @@ const TABLES := {
 		"base.ui.chat.ignore_full": "Ignore list is full ({max} names).",
 		"base.ui.chat.ignored_count": "Ignored: {count}",
 
+		# Pad-only build loop and its blueprint library picker.
+		"base.ui.world.build_pad": "Gamepad: D-pad / stick move · X rotate · A place · Y library · Start pause/save",
+		"base.ui.world.build_pad_a11y": "Build pad",
+		"base.ui.world.build_pad_desc": "Stick moves the ghost. X rotates. A places. Y opens the library. Start opens pause/save.",
+		"base.ui.world.library.title": "Blueprint library",
+		"base.ui.world.library.hint": "D-pad select · A load · B close",
+		"base.ui.world.library.close": "Close",
+		"base.ui.world.library.empty": "No blueprints in the library yet.",
+		"base.ui.world.library.count": "{count} blueprint(s)",
+		"base.ui.world.library.error": "Could not read the library: {code}",
+		"base.ui.world.library.load_failed": "This blueprint could not be loaded.",
 		# Modal messages: selection, placement, crew, save/load.
 		"base.ui.modal.select_building": "Select a building first (RMB)",
 		"base.ui.modal.select_building_full": "Select a building first (right-click)",
@@ -1400,6 +1411,17 @@ const TABLES := {
 		"base.ui.chat.gamepad_help": "Gamepad-Steuerung",
 		"base.ui.chat.status": "Status",
 
+		# Gamepad-Bauablauf und Bauplanbibliothek.
+		"base.ui.world.build_pad": "Gamepad: Steuerkreuz/Stick bewegen · X drehen · A platzieren · Y Bibliothek · Start Pause/Speichern",
+		"base.ui.world.build_pad_a11y": "Bauleiste",
+		"base.ui.world.build_pad_desc": "Stick bewegt den Geist. X dreht. A platziert. Y öffnet die Bibliothek. Start öffnet Pause/Speichern.",
+		"base.ui.world.library.title": "Bauplanbibliothek",
+		"base.ui.world.library.hint": "Steuerkreuz wählen · A laden · B schließen",
+		"base.ui.world.library.close": "Schließen",
+		"base.ui.world.library.empty": "Noch keine Baupläne in der Bibliothek.",
+		"base.ui.world.library.count": "{count} Bauplan/Baupläne",
+		"base.ui.world.library.error": "Bibliothek konnte nicht gelesen werden: {code}",
+		"base.ui.world.library.load_failed": "Dieser Bauplan konnte nicht geladen werden.",
 		# Modalmeldungen: Auswahl, Platzierung, Crew, Speichern/Laden.
 		"base.ui.modal.select_building": "Zuerst ein Gebäude auswählen (RMB)",
 		"base.ui.modal.select_building_full": "Zuerst ein Gebäude auswählen (Rechtsklick)",

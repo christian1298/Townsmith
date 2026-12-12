@@ -20,6 +20,16 @@ const SCHEME_KEYS := {
 ## and Enter/Tab are focus keys the settings overlay relies on.
 const RESERVED_KEYS := [KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER, KEY_TAB]
 
+## Godot 4.7 ships the D-pad and left stick on the built-in `ui_*` actions but
+## leaves Accept/Cancel keyboard-only. A gamepad player cannot leave the main
+## menu without them, so add the two standard face buttons once per process.
+## The helper is idempotent: a project override or a repeated call never adds a
+## duplicate event, and no custom action is invented.
+const GAMEPAD_DEFAULTS := {
+	"ui_accept": [JOY_BUTTON_A],
+	"ui_cancel": [JOY_BUTTON_B],
+}
+
 ## `capture_key` result codes. `CAPTURE_OK` mirrors the Godot `OK` value.
 const CAPTURE_OK := 0
 ## The key is reserved for menu/navigation.
@@ -35,6 +45,29 @@ static var _custom_keys := {}
 static var _capture_action := ""
 static var _capture_backup := {}
 static var _loaded := false
+
+
+## Add the standard Accept/Cancel face buttons to the built-in actions missing
+## them. Safe to call from every scene: an existing event (project override or
+## a previous call) is left untouched.
+static func ensure_gamepad_bindings() -> void:
+	for action in GAMEPAD_DEFAULTS:
+		if not InputMap.has_action(action):
+			continue
+		for raw_button in GAMEPAD_DEFAULTS[action]:
+			var button := int(raw_button)
+			if _has_joy_button(action, button):
+				continue
+			var event := InputEventJoypadButton.new()
+			event.button_index = button
+			InputMap.action_add_event(action, event)
+
+
+static func _has_joy_button(action: String, button: int) -> bool:
+	for event in InputMap.action_get_events(action):
+		if event is InputEventJoypadButton and event.button_index == button:
+			return true
+	return false
 
 
 ## `custom` is only a real scheme when all four keys are present and distinct;

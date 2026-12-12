@@ -35,6 +35,7 @@ const EditorMetrics = preload("res://editor_metrics.gd")
 const EditorGrid = preload("res://editor_grid.gd")
 const EditorColorMode = preload("res://color_mode.gd")
 const EditorMenuSettings = preload("res://menu_settings.gd")
+const InputBindings = preload("res://input_bindings.gd")
 const EditorVoxelMaterials = preload("res://voxel_materials.gd")
 ## Procedural world-space detail plus a per-material texture array for the
 ## voxel volume (docs/94 §31, docs/03 §6). One shader is shared by every chunk;
@@ -443,6 +444,7 @@ func _palette_active_color() -> Color:
 
 
 func _ready() -> void:
+	InputBindings.ensure_gamepad_bindings()
 	_i18n = EditorI18n.new()
 	_metrics = EditorMetrics.new()
 	_load_editor_prefs()
