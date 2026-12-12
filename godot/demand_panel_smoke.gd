@@ -132,7 +132,7 @@ func _ready() -> void:
 	var de_jobs := panel.row_text("jobs")
 	var de_utilities := panel.row_text("utilities")
 	var de_utility_detail := panel.row_detail_text("utilities")
-	locale_ok = _expect(de_housing.contains("Wohnraum") and de_housing.contains("Knapp"), "locale.de_housing") and locale_ok
+	locale_ok = _expect(de_housing.contains("Wohnungen") and de_housing.contains("Knapp"), "locale.de_housing") and locale_ok
 	locale_ok = _expect(de_jobs.contains("Arbeitsplätze") and de_jobs.contains("Knapp"), "locale.de_jobs") and locale_ok
 	locale_ok = _expect(de_utilities.contains("Versorgung") and de_utility_detail.contains("Wasser"), "locale.de_utilities") and locale_ok
 	locale_ok = _expect(not de_housing.contains("!base.ui.") and not de_jobs.contains("!base.ui.") and not de_utilities.contains("!base.ui."), "locale.no_missing_keys") and locale_ok

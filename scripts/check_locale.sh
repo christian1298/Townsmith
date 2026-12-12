@@ -9,6 +9,8 @@
 #   2. Each locale meets its file's key floor (ratchet floor).
 #   3. No value is empty or whitespace-only.
 #   4. `{0}` / `{name}` placeholder sets match between EN and DE per key.
+#   5. Every EN key also exists in DE (the missing count is reported, and the
+#      floors are pinned to the current table sizes so a silent key loss fails).
 #
 # Usage:
 #   scripts/check_locale.sh            # both tables, independent floors
@@ -16,10 +18,10 @@
 #   scripts/check_locale.sh --self-test
 #
 # Default success prints one line per table plus a summary:
-#   LOCALE_CHECK file=godot/editor_i18n.gd keys=111 min=111 status=ok
-#   LOCALE_CHECK file=godot/world_i18n.gd keys=265 min=265 status=ok
-#   LOCALE_CHECK file=godot/content_i18n.gd keys=34 min=34 status=ok
-#   LOCALE_CHECK editor=111 world=265 content=34 status=ok
+#   LOCALE_CHECK file=godot/editor_i18n.gd keys=335 min=335 missing_de=0 missing_en=0 status=ok
+#   LOCALE_CHECK file=godot/world_i18n.gd keys=1196 min=1196 missing_de=0 missing_en=0 status=ok
+#   LOCALE_CHECK file=godot/content_i18n.gd keys=34 min=34 missing_de=0 missing_en=0 status=ok
+#   LOCALE_CHECK editor=335 world=1196 content=34 missing_de=0 status=ok
 #
 # Single-file success keeps the original contract:
 #   LOCALE_CHECK keys=111 status=ok
@@ -33,8 +35,8 @@ SCRIPT="$ROOT/scripts/$(basename "${BASH_SOURCE[0]}")"
 EDITOR_FILE="$ROOT/godot/editor_i18n.gd"
 WORLD_FILE="$ROOT/godot/world_i18n.gd"
 CONTENT_FILE="$ROOT/godot/content_i18n.gd"
-EDITOR_MIN_KEYS=111
-WORLD_MIN_KEYS=265
+EDITOR_MIN_KEYS=335
+WORLD_MIN_KEYS=1196
 CONTENT_MIN_KEYS=34
 LOCALES=(en de)
 
@@ -114,11 +116,14 @@ floor_for_file() {
 }
 
 # Validate one file. Issues land in "$TMP/issues"; the EN key count is left in
-# AUDIT_COUNT (0 when the table could not be read).
+# AUDIT_COUNT (0 when the table could not be read) and the EN/DE missing counts
+# in AUDIT_MISSING_DE / AUDIT_MISSING_EN.
 audit_file() {
 	local file="$1" min="$2" locale keys_file count duplicates marker
 	: > "$TMP/issues"
 	AUDIT_COUNT=0
+	AUDIT_MISSING_DE=0
+	AUDIT_MISSING_EN=0
 	marker="$(marker_for_file "$file")"
 
 	if [[ ! -f "$file" ]]; then
@@ -147,17 +152,30 @@ audit_file() {
 	fi
 
 	if [[ -s "$TMP/en.tsv" && -s "$TMP/de.tsv" ]]; then
-		local missing_de missing_en
-		missing_de="$(missing_keys en de | head -n 20)"
-		missing_en="$(missing_keys de en | head -n 20)"
-		if [[ -n "$missing_de" || -n "$missing_en" ]]; then
-			add_issue "EN and DE key sets differ"
+		local missing_de missing_en missing_de_count missing_en_count
+		missing_de="$(missing_keys en de)"
+		missing_en="$(missing_keys de en)"
+		missing_de_count=0
+		missing_en_count=0
+		if [[ -n "$missing_de" ]]; then
+			missing_de_count="$(printf '%s\n' "$missing_de" | wc -l | tr -d ' ')"
+		fi
+		if [[ -n "$missing_en" ]]; then
+			missing_en_count="$(printf '%s\n' "$missing_en" | wc -l | tr -d ' ')"
+		fi
+		AUDIT_MISSING_DE="$missing_de_count"
+		AUDIT_MISSING_EN="$missing_en_count"
+		if (( missing_de_count > 0 )); then
+			add_issue "DE is missing $missing_de_count key(s) that exist in EN"
 			while IFS= read -r key; do
 				[[ -n "$key" ]] && add_issue "  missing in DE: $key"
-			done <<< "$missing_de"
+			done <<< "$(printf '%s\n' "$missing_de" | awk 'NR <= 20')"
+		fi
+		if (( missing_en_count > 0 )); then
+			add_issue "EN is missing $missing_en_count key(s) that exist in DE"
 			while IFS= read -r key; do
 				[[ -n "$key" ]] && add_issue "  missing in EN: $key"
-			done <<< "$missing_en"
+			done <<< "$(printf '%s\n' "$missing_en" | awk 'NR <= 20')"
 		fi
 
 		for locale in "${LOCALES[@]}"; do
@@ -260,41 +278,48 @@ relative_to_root() {
 # Default mode: both tables, independent floors, one deterministic line each.
 check_all() {
 	local failed=0 editor_count=0 world_count=0 content_count=0 status=ok
+	local editor_missing=0 world_missing=0 content_missing=0
 
 	if audit_file "$EDITOR_FILE" "$EDITOR_MIN_KEYS"; then
 		editor_count="$AUDIT_COUNT"
-		echo "LOCALE_CHECK file=$(relative_to_root "$EDITOR_FILE") keys=$editor_count min=$EDITOR_MIN_KEYS status=ok"
+		editor_missing="$AUDIT_MISSING_DE"
+		echo "LOCALE_CHECK file=$(relative_to_root "$EDITOR_FILE") keys=$editor_count min=$EDITOR_MIN_KEYS missing_de=$AUDIT_MISSING_DE missing_en=$AUDIT_MISSING_EN status=ok"
 	else
 		failed=1
 		editor_count="$AUDIT_COUNT"
-		echo "LOCALE_CHECK file=$(relative_to_root "$EDITOR_FILE") keys=$editor_count min=$EDITOR_MIN_KEYS status=fail"
+		editor_missing="$AUDIT_MISSING_DE"
+		echo "LOCALE_CHECK file=$(relative_to_root "$EDITOR_FILE") keys=$editor_count min=$EDITOR_MIN_KEYS missing_de=$AUDIT_MISSING_DE missing_en=$AUDIT_MISSING_EN status=fail"
 		report_issues "$EDITOR_FILE"
 	fi
 
 	if audit_file "$WORLD_FILE" "$WORLD_MIN_KEYS"; then
 		world_count="$AUDIT_COUNT"
-		echo "LOCALE_CHECK file=$(relative_to_root "$WORLD_FILE") keys=$world_count min=$WORLD_MIN_KEYS status=ok"
+		world_missing="$AUDIT_MISSING_DE"
+		echo "LOCALE_CHECK file=$(relative_to_root "$WORLD_FILE") keys=$world_count min=$WORLD_MIN_KEYS missing_de=$AUDIT_MISSING_DE missing_en=$AUDIT_MISSING_EN status=ok"
 	else
 		failed=1
 		world_count="$AUDIT_COUNT"
-		echo "LOCALE_CHECK file=$(relative_to_root "$WORLD_FILE") keys=$world_count min=$WORLD_MIN_KEYS status=fail"
+		world_missing="$AUDIT_MISSING_DE"
+		echo "LOCALE_CHECK file=$(relative_to_root "$WORLD_FILE") keys=$world_count min=$WORLD_MIN_KEYS missing_de=$AUDIT_MISSING_DE missing_en=$AUDIT_MISSING_EN status=fail"
 		report_issues "$WORLD_FILE"
 	fi
 
 	if audit_file "$CONTENT_FILE" "$CONTENT_MIN_KEYS"; then
 		content_count="$AUDIT_COUNT"
-		echo "LOCALE_CHECK file=$(relative_to_root "$CONTENT_FILE") keys=$content_count min=$CONTENT_MIN_KEYS status=ok"
+		content_missing="$AUDIT_MISSING_DE"
+		echo "LOCALE_CHECK file=$(relative_to_root "$CONTENT_FILE") keys=$content_count min=$CONTENT_MIN_KEYS missing_de=$AUDIT_MISSING_DE missing_en=$AUDIT_MISSING_EN status=ok"
 	else
 		failed=1
 		content_count="$AUDIT_COUNT"
-		echo "LOCALE_CHECK file=$(relative_to_root "$CONTENT_FILE") keys=$content_count min=$CONTENT_MIN_KEYS status=fail"
+		content_missing="$AUDIT_MISSING_DE"
+		echo "LOCALE_CHECK file=$(relative_to_root "$CONTENT_FILE") keys=$content_count min=$CONTENT_MIN_KEYS missing_de=$AUDIT_MISSING_DE missing_en=$AUDIT_MISSING_EN status=fail"
 		report_issues "$CONTENT_FILE"
 	fi
 
 	if (( failed )); then
 		status=fail
 	fi
-	echo "LOCALE_CHECK editor=$editor_count world=$world_count content=$content_count status=$status"
+	echo "LOCALE_CHECK editor=$editor_count world=$world_count content=$content_count missing_de=$((editor_missing + world_missing + content_missing)) status=$status"
 	(( ! failed ))
 }
 
@@ -382,11 +407,15 @@ self_test() {
 	remove_key "$valid" de base.test.key_096 > "$dir/missing_de.gd"
 	expect_fail missing_de "$dir/missing_de.gd" "$EDITOR_MIN_KEYS" \
 		"missing in DE: base.test.key_096"
+	expect_fail missing_de_count "$dir/missing_de.gd" "$EDITOR_MIN_KEYS" \
+		"DE is missing 1 key(s) that exist in EN"
 
 	awk '{ print } $0 == "\t\"de\": {" { print "\t\t\"base.test.extra\": \"Extra {0}\"," }' \
 		"$valid" > "$dir/extra_de.gd"
 	expect_fail extra_de "$dir/extra_de.gd" "$EDITOR_MIN_KEYS" \
 		"missing in EN: base.test.extra"
+	expect_fail extra_de_count "$dir/extra_de.gd" "$EDITOR_MIN_KEYS" \
+		"EN is missing 1 key(s) that exist in DE"
 
 	set_value "$valid" de base.test.key_005 "" > "$dir/empty_value.gd"
 	expect_fail empty_value "$dir/empty_value.gd" "$EDITOR_MIN_KEYS" \
@@ -431,7 +460,7 @@ self_test() {
 	expect_fail content_too_few "$dir/content_too_few/content_i18n.gd" "$CONTENT_MIN_KEYS" \
 		"minimum is $CONTENT_MIN_KEYS"
 
-	echo "LOCALE_SELF_TEST cases=12 status=ok"
+	echo "LOCALE_SELF_TEST cases=14 status=ok"
 }
 
 case "${1:-}" in

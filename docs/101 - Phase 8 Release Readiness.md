@@ -109,7 +109,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 | Item | Status | Evidence | Missing |
 |---|---|---|---|
-| EN/DE key parity and pseudo-locale | **Ready** | `LOCALE_CHECK editor=335 world=1208 content=34`; pseudo-locale green | — |
 | Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
 | Content pack validation | **Ready** | `townsmith-content validate` runs the shared `core_city` loader/registry path; `parity_matches_the_runtime_registry` pins packs, per-kind documents, id set, order, and checksum; `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` (`scripts/smoke_content_parity.sh`) | Live-pack adoption: placement costs and simulation still do not consume pack definitions (Phase 7 remainder) |
 | Live-pack placement pricing | **Ready** | A live pack's `materials.json` `cost_per_litre` prices placements from counted voxels; base-only worlds keep the authored `stats.material_cost` byte-for-byte. The server recomputes and overrides a forged low authored cost (`LIVE_PACK_PRICING status=ok base=1 pack=1 forged=1 derived=1 checksum=18157d67c4bc8305`, `scripts/smoke_live_pack_pricing.sh`); [[17 - Materials and Structure]] §9.1 | Footprints, production, and simulation prices; bridge live pricing |

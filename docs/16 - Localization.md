@@ -1,7 +1,7 @@
 ---
 title: Localization
 project: Townsmith
-status: proposed
+status: active
 updated: 2026-12-12
 tags:
   - townsmith
@@ -16,7 +16,12 @@ tags:
 > Every user-facing string is externalized from the first implementation. English is the source language; German ships at launch. Additional languages are added through language packs, including community/mod packs later.
 
 > [!info] Coverage audit
-> [[69 - Localization Audit]] inventories the remaining hard-coded strings (HUD, dashboard shell and body, tutorial, content names, advisor, errors), separates player-facing from developer-only text, proposes key names and interpolation rules, and defines the phased migration and smoke/CI gate. It reflects the inline 111-key editor table and 708-key `godot/world_i18n.gd` table at the time of that audit (current totals: see [[96 - M0 String Audit]] §10); there is no `godot/locale/` at this commit. HUD shell/status/body, dashboard shell/body (including the settlement selector and compact policy editor), role-player modals, advisor titles/details, content names, and EN/DE number formatting are keyed; developer-only debug text remains English; content names resolve through the content table. The static gate (`scripts/check_locale.sh`) parses all three tables with independent floors (editor 111, world 708, content 34). The standalone developer chat panel uses the `base.ui.chat.*` keys, and the standalone settlement editor uses the `base.ui.settlement_editor.*` keys for its title, form/report labels, action/status/error lines, and empty/help text. The dashboard settlement tax control uses `base.ui.dashboard.settlement_tax.*`. The chat panel exposes `set_locale()` as a test hook that resolves `de_DE` to `de`, falls back to English for unsupported locales, and never touches entries or `last_seq`. Player names and message bodies stay raw. A separate data-only `godot/content_i18n.gd` table holds 34 EN / 34 DE display-name keys for starters, utilities, industries, services, and tutorial steps. The static gate parses it with a 34-key floor and the same parity/placeholder checks; the HUD, citizen panel, starter/industry/service modals, and 3D labels resolve through it; the scene smoke checks `content_ui=ok`. `WorldI18n.format_int`/`format_float` provide EN/DE grouping and decimal separators; HUD and dashboard quantities now use them, while ids, coordinates, seeds, advisor detail parameters, the citizen panel, and the loan modal stay raw. Smoke checks `number_i18n=ok` including a dashboard grouped value. The content schema gate validates **4 schema files / 41 entries** (`CONTENT_SCHEMA files=4 entries=41 status=ok`). There is no `godot/locale/` at this commit.
+> [[69 - Localization Audit]] inventories the remaining hard-coded strings (HUD, dashboard shell and body, tutorial, content names, advisor, errors), separates player-facing from developer-only text, proposes key names and interpolation rules, and defines the phased migration and smoke/CI gate. It reflects the inline 111-key editor table and 708-key `godot/world_i18n.gd` table at the time of that audit (current totals: see [[96 - M0 String Audit]] §10); there is no `godot/locale/` at this commit. HUD shell/status/body, dashboard shell/body (including the settlement selector and compact policy editor), role-player modals, advisor titles/details, content names, and EN/DE number formatting are keyed; developer-only debug text remains English; content names resolve through the content table. The static gate (`scripts/check_locale.sh`) parses all three tables with independent floors pinned to the current table sizes (editor 335, world 1,196, content 34) and reports a missing-EN/missing-DE count per table. The standalone developer chat panel uses the `base.ui.chat.*` keys, and the standalone settlement editor uses the `base.ui.settlement_editor.*` keys for its title, form/report labels, action/status/error lines, and empty/help text. The dashboard settlement tax control uses `base.ui.dashboard.settlement_tax.*`. The chat panel exposes `set_locale()` as a test hook that resolves `de_DE` to `de`, falls back to English for unsupported locales, and never touches entries or `last_seq`. Player names and message bodies stay raw. A separate data-only `godot/content_i18n.gd` table holds 34 EN / 34 DE display-name keys for starters, utilities, industries, services, and tutorial steps. The static gate parses it with a 34-key floor and the same parity/placeholder checks; the HUD, citizen panel, starter/industry/service modals, and 3D labels resolve through it; the scene smoke checks `content_ui=ok`. `WorldI18n.format_int`/`format_float` provide EN/DE grouping and decimal separators; HUD and dashboard quantities now use them, while ids, coordinates, seeds, advisor detail parameters, the citizen panel, and the loan modal stay raw. Smoke checks `number_i18n=ok` including a dashboard grouped value. The content schema gate validates **4 schema files / 41 entries** (`CONTENT_SCHEMA files=4 entries=41 status=ok`). There is no `godot/locale/` at this commit.
+
+> [!info] German completeness pass (2026-12-12)
+> All **1,565 gated runtime keys** (335 editor + 1,196 world + 34 content) plus the blueprint browser's **98-key** inline EN/DE table now carry a reviewed German value. `scripts/check_locale.sh` prints `LOCALE_CHECK editor=335 world=1196 content=34 missing_de=0 status=ok`; the per-file floors are pinned to those counts, so removing a key without updating the table fails the gate. The pass removed formal `Sie`, English leftovers (`Blueprint`, `Crew`, `Master-Lautstärke`, `Banner`, `LMB/RMB`), and split terminology (Blaupause/Bauplan, Wohnraum/Wohnungen, Stellen/Arbeitsplätze). It covers the first-settlement guide, camera presets, demand panel, notification centre and categories, toast announcements, time controls, bulldoze, road runs, save thumbnails, settings, keybind conflicts, and pack fonts.
+>
+> **Scope:** the standalone mod manager remains a developer-only English surface (GD-03); it has no player-facing keys. Photo mode, the bug-report bundle, and pack hot reload are not on `master` at this commit, so they add their EN/DE keys when they land. Player names, chat bodies, ids, and protocol codes stay raw.
 
 ## 1. Goals
 
@@ -25,6 +30,32 @@ tags:
 - Let each player choose their language independently, including in multiplayer.
 - Make language packs **data**, not code, so mods and community translators can add languages without rebuilding the game.
 - Keep the door open for more languages, right-to-left scripts, and voiceover later.
+
+### German glossary (2026-12-12)
+
+One German term per concept across menu, HUD, editor, and docs. Use informal **du**, sentence case, and imperative buttons. Hyphenate compounds only where the established table already does (`Bauplan-Editor`, `Bauplan-Name`, `Bauplan-Netz`) and keep the closed compound elsewhere (`Bauplanbibliothek`).
+
+| Concept | German | Notes |
+|---|---|---|
+| blueprint | **Bauplan** (pl. Baupläne) | `.tsbp` package is a **Bauplanpaket**; never `Blueprint` or `Blaupause` |
+| district | **Stadtteil** | not `Bezirk` or `Distrikt` |
+| settlement | **Siedlung** | city is **Stadt**; the tutorial founds a Siedlung |
+| treasury | **Staatskasse** | descriptive balance lines may say **Saldo** |
+| bulldoze | **Abriss** | verb **abreißen**; never `Bulldoze` in player text |
+| autosave | **Automatisch speichern** | row label and a11y text use the same phrase |
+| residents | **Bewohner** | population is **Bevölkerung**; citizens as a panel are **Bürger** |
+| housing | **Wohnungen** | counts read `{n} Wohnungen`, not `Wohnraum` |
+| jobs | **Arbeitsplätze** | `Stellen` is only for a physical site count, now **Anlagen** |
+| construction crew | **Bautrupp** | not `Crew` |
+| civic service | **Bürgerdienst** (pl. Bürgerdienste) | the dashboard section and action messages agree |
+| utility | **Versorgung**; site **Anlage** | water and power are `Wasser` and `Strom` |
+| lot | **Grundstück** | zone is **Grundstückszone** |
+| road run | **Straßenlauf** | drag-run mode and its undo toast |
+| demand / needs | **Nachfrage** / **Bedarf** | the F1 panel is `Nachfrage & Kapazität` |
+| notification | **Benachrichtigung** | transient banner is **Einblendung**; the list is **Verlauf** |
+| camera preset / view | **Kameravoreinstellung** / **Kameraansicht** | presets are rebound; views 1–4 are stored per save |
+| keybind conflict | **Tastenkonflikt** | row action is `{action} zurücksetzen` |
+| save slot / save file | **Slot** / **Spielstand** | a Slot holds a Spielstand; picker rows say Spielstand |
 
 ### Production settlement surface
 
@@ -281,7 +312,7 @@ before any of them can be called mirrored.
 words are reversed, vowels accented, the visible text is still padded to the
 same 130% target, and the result is wrapped in bidi controls (`RLI RLM « ... »
 PDI`). Placeholders survive byte-identically and their set is still checked
-after reversal. It prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34
+after reversal. It prints `PSEUDO_LOCALE_RTL editor=335 world=1196 content=34
 long=13 dir=rtl status=ok`; the default LTR marker is unchanged.
 
 ## 11d. Per-pack fonts (2026-12-12)
@@ -351,7 +382,7 @@ warns, reports the flag, and keeps the default.
 - **Missing-key lint:** every `*_key` reference exists in English.
 - **Duplicate-key lint:** no duplicate keys in a namespace.
 - **Placeholder lint:** placeholders match across languages.
-- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=291 world=883 content=34 long=13 status=ok`.
+- **Pseudo-localization:** `scripts/check_pseudo_locale.py` generates accented, 130%-length text, preserves placeholders, checks EN/DE parity, and enforces a 120-character limit with a long-string allowlist. It is wired into default `scripts/check_locale.sh` and prints `PSEUDO_LOCALE editor=335 world=1196 content=34 long=13 status=ok`.
 - **CI guard:** `scripts/smoke_pseudo_guard.sh` runs the gate at `--max-length 120`, re-runs its self-test, and prints `PSEUDO_GUARD status=ok max_length=120`. The Content validation job runs it, so a new over-long or parity-breaking string fails the PR instead of only the release checklist.
 - **German UI pass:** screenshots of the main menus, build tools, city dashboard, and notifications.
 - **Plural tests:** 0/1/2/many for counts.
