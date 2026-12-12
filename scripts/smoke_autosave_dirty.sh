@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless smoke for the unchanged-world autosave skip (docs/94 §32).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless contract for the M0 campaign toast (docs/94 §18).
 set -euo pipefail
 

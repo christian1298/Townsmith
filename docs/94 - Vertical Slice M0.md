@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-08
+updated: 2026-12-12
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -112,12 +112,13 @@ The M0 contracts run as one headless gate:
 TMPDIR=/path/to/tmp GODOT=/path/to/godot ./scripts/smoke_m0.sh [log-dir]
 ```
 
-`scripts/smoke_m0.sh` runs the sixteen smokes in order — main menu, campaign
-panel, resume, world scene, pause menu, controls help, playtest capture,
-autosave state, autosave dirty, autosave async, campaign intro, campaign toast, campaign trade,
-campaign balance, save slots, and the main-menu slot picker — writes each one's output
-under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one summary
-line on stdout:
+`scripts/smoke_m0.sh` reads the canonical list in `scripts/m0_smoke_list.sh`
+and runs the sixteen smokes in order — main menu, campaign panel, resume,
+world scene, pause menu, controls help, playtest capture, autosave state,
+autosave dirty, autosave async, campaign intro, campaign toast, campaign trade,
+campaign balance, save slots, and the main-menu slot picker — writes each one's
+output under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one
+summary line on stdout:
 
 ```text
 M0_SMOKE status=ok smokes=16 log=<dir>
@@ -129,21 +130,24 @@ It fails fast on the first non-zero step and prints
 Every smoke uses its own isolated save directory, so the order groups the
 player loop for readability rather than sharing state.
 
-The **Godot M0 smokes** job (`.github/workflows/ci.yml`) does not call the
-aggregate; it runs the same sixteen contracts as individual steps in the same
-order — main menu, campaign panel, resume, world scene, pause menu, controls
-help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign
-toast, campaign trade, campaign balance, save slots, and main-menu slots. Each step has a
-20-minute timeout and appends to a shared `m0-smoke.log`, uploaded as the
-`m0-smoke-log` artifact even when a step fails. The job performs the standard
-Godot setup: build `godot_ext`, copy the library into `godot/bin/`, and import
-the project once before the smokes.
+The **Godot M0 smokes** job (`.github/workflows/ci.yml`) does not duplicate the
+list either. A small `m0-smokes-list` job runs
+`scripts/m0_smoke_list.sh --json`, publishes it as a job output, and the smoke
+job consumes it with
+`strategy.matrix.include: ${{ fromJson(needs.m0-smokes-list.outputs.smokes) }}`.
+Each matrix leg runs one contract with the same twenty-minute timeout and
+appends to its own `m0-smoke.log`, uploaded as the `m0-smoke-log-<name>`
+artifact even when a step fails. A final `Godot M0 smokes` aggregate job keeps
+the required check name stable even though the matrix legs are named per
+smoke. The job performs the standard Godot setup: build `godot_ext`, copy the
+library into `godot/bin/`, and import the project once before the smokes.
 
-CI and the aggregate now cover the same sixteen contracts, but they still hold
-separate lists: a new M0 smoke must be added to both `scripts/smoke_m0.sh` and
-the `godot-m0-smokes` job. Closing the list itself (for example, CI calling the
-aggregate with one step per smoke) is tracked as Q-133 in
-[[09 - Open Questions]].
+`scripts/smoke_m0_list.sh` is the drift guard. It requires every marked
+`# m0-smoke` script to appear in the list and every listed entry to exist, stay
+marked, be tracked, and keep git mode 100755; it prints
+`M0_LIST status=ok entries=16 missing=0 stale=0` and runs in the
+`m0-smokes-list` CI job. Adding an M0 smoke is therefore one list edit plus the
+header marker, not two independent lists (Q-133, answered 2026-12-12).
 
 The editor authoring contracts are separate from this M0 list. The same
 `godot-smoke` job also runs all sixteen editor contracts in one bounded step
@@ -204,7 +208,7 @@ Esc in the world scene (with no modal, panel, or mode consuming it) opens an in-
 | M0.5 completion | Merged; free-play message at tutorial complete + population 10 (#687) |
 | M0.6 playtest | Profile merged (#690); a recorded human session is still open |
 | Pause menu | Merged; Esc overlay with save/resume/main-menu/quit (#693) |
-| CI | `scripts/smoke_m0.sh` and the `Godot M0 smokes` job each run all sixteen smokes |
+| CI | One canonical list (`scripts/m0_smoke_list.sh`) feeds both `scripts/smoke_m0.sh` and the `Godot M0 smokes` CI matrix; `M0_LIST` guards drift |
 
 **Still open:** a recorded first-session playtest (M0.6), difficulty/economy balance from that session, free-play polish, and the external Phase 5/6 evidence. The five-step tutorial is functional content, not a final campaign.
 

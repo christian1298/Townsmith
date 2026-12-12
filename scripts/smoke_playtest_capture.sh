@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless smoke for the standalone Q-101 playtest capture form.
 #
 # Runs `godot/playtest_capture.tscn` twice with `--smoke --output <tmp>`, checks

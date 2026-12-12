@@ -461,7 +461,6 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | **Q-104** | Materialization policy: distance-only or selection/event priority, and the exact radii and hysteresis? | Selection > story > distance; 80 m in, 120 m out; 64 changes per tick | High |
 | **Q-105** | Death and replacement: does a named death reduce aggregate population, and at what rates? | Yes for named slots; off in default benchmarks; dedicated lifecycle profile | High |
 | **Q-106** | Household composition: singles, couples, or families in the first slice, and who owns the budget? | Household owns the budget; named members share it; no family tree | Normal |
-| **Q-133** | How do the M0 smoke aggregate (`scripts/smoke_m0.sh`) and the CI `godot-m0-smokes` job stay in sync? | **Open drift risk, closed for now.** CI runs all fifteen smokes as individual steps and the aggregate runs the same fifteen, so the lists match today; both still hold separate lists, so a new M0 smoke must be added to both files. A future change can call the aggregate from CI or derive the step list from it. | Normal |
 
 ## Art and content questions
 
@@ -518,6 +517,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | **Q-118** | How are renamed or removed content IDs migrated in saves and blueprints, and who owns the mapping? | Every pack manifest declares a monotonic `content_version` and explicit per-format `from -> to` maps; base migrations ship with the game. Unmapped IDs fail the load with no substitution or deletion. Applying a migration is an explicit save rewrite with a result summary, and saves and blueprints share the same map. **Proposed (D-037); no loader code yet.** | 2026-11-24 | D-037 |
 | **Q-134** | Which content kinds may the script host `read_definition` return, and how is that view versioned when a live pack changes? | Exactly six kinds, named by their pack document section: `materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`. Each carries schema version 1 (`READ_DEFINITION_SCHEMA_VERSION`), matching `CONTENT_DOC_FORMAT_VERSION`. The view is pinned to the world's single live-pack identity at host construction, so a pack change is invisible until reload. Unknown kind, malformed ID, and absent ID return `abi.unknown_kind`, `abi.invalid_id`, and `abi.unknown_id` with no partial read. | 2026-12-12 | D-047 |
 | **Q-135** | Does `emit_event` need a per-tick queue bound, and what happens on overflow? | Yes: 256 events per script instance per tick and 4096 globally per tick. FIFO drop-newest, with a per-instance per-tick dropped counter surfaced in the host result and one warn log per instance per session. Overflow never fails the tick; drain order is `(script id, emission index)`. | 2026-12-12 | D-048 |
+| **Q-133** | How do the M0 smoke aggregate (`scripts/smoke_m0.sh`) and the CI `godot-m0-smokes` job stay in sync? | One canonical list in `scripts/m0_smoke_list.sh` (`--names` for the aggregate, `--json` for CI). The CI `m0-smokes-list` job publishes it as a matrix include for `godot-m0-smokes`, and `scripts/smoke_m0_list.sh` fails when a marked `# m0-smoke` script is missing from the list or a listed entry is absent, unmarked, untracked, or not mode 100755. Process-only; no ADR. | 2026-12-12 | — |
 
 ## How to answer a question
 
@@ -557,7 +557,7 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-130 | Live content pack adoption, switching, and dropping (D-045) |
 | Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred) |
 | Q-132 | Per-IP handshake-attempt budget (D-041 follow-up) |
-| Q-133 | M0 smoke aggregate versus CI step-list parity |
+| Q-133 | M0 smoke aggregate versus CI step-list parity (answered 2026-12-12; one canonical list, process-only) |
 | Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (answered 2026-12-12 by D-047) |
 | Q-135 | Per-tick `emit_event` queue bound and overflow behaviour (answered 2026-12-12 by D-048) |
 | Q-136 | Game binary and mod-facing content license; NOTICE/attribution requirement (store submission) |

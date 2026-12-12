@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless contract for the M0 first-settlement panel (docs/94).
 set -euo pipefail
 

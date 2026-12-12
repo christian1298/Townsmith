@@ -76,7 +76,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 - `scripts/smoke_m0.sh`: sixteen headless smokes, `M0_SMOKE status=ok smokes=16`.
 - Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=63 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
-- CI runs all sixteen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, pause menu, controls help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign toast, campaign trade, campaign balance, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` remains the one-command local gate over the same list.
+- CI consumes the same canonical list (scripts/m0_smoke_list.sh): the M0 smoke list job publishes it, the matrix joins each smoke, and the aggregate check name stays stable. `scripts/smoke_m0_list.sh` prints `M0_LIST status=ok entries=16 missing=0 stale=0` and fails on drift.
 
 ## 5. Known gaps
 
@@ -260,3 +260,7 @@ The save picker gained a focusable **Sort** row: **Name** (slot order, the previ
 `InputBindings.ensure_gamepad_bindings()` adds A/B to the built-in `ui_accept`/`ui_cancel` actions once per process, so a pad can leave the main menu. `world_placement.tscn` gained a focusable build strip and a pad-only blueprint library picker: D-pad or the left stick moves the ghost, X rotates, A places, Y opens the library, Start opens pause/save, and B resumes. A new headless contract drives the real menu and world nodes with synthetic joypad button and motion events: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` (`scripts/smoke_gamepad_playthrough.sh`). Keyboard, mouse, and the existing pad contracts are unchanged.
 
 **Deferred.** A recorded physical-controller pass, non-movement rebinding for build actions, and pad shortcuts beyond the existing contracts for the dashboard, settlement, and chat panels.
+
+### Wave 76 single M0 smoke list (2026-12-12)
+
+The local aggregate and CI no longer hold separate M0 smoke lists (Q-133). `scripts/m0_smoke_list.sh` is the only list: `scripts/smoke_m0.sh` reads `--names`, while a `m0-smokes-list` CI job publishes `--json` as the include matrix for `godot-m0-smokes`. `scripts/smoke_m0_list.sh` guards drift and prints `M0_LIST status=ok entries=16 missing=0 stale=0`; the aggregate still prints `M0_SMOKE status=ok smokes=16`. The per-smoke matrix legs are named `Godot M0 smokes (<name>)`, and an aggregate `Godot M0 smokes` job preserves the required check name.

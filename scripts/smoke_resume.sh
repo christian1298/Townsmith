@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# m0-smoke
 # Headless resume smoke: place one blueprint, save, reload, and require exactly
 # one placement to survive. Proves the M0 save slot path without a display.
 set -euo pipefail
