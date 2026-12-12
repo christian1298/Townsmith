@@ -310,3 +310,9 @@ Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gat
 - **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
 - **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
 - **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
+
+### Wave 78 non-movement action rebinding (2026-12-12)
+
+Settings gained **Rebind actions**, a compact list for Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2. Rows reuse the movement capture state machine with per-row capture, duplicate/reserved rejection, Escape cancel, Save persistence, and a **Reset actions** button. The keys live under `[actions]` in `user://input_bindings.cfg`; the movement scheme keys keep their existing names and values, so an older file without the section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same lookup, while defaults stay Enter/R/Delete/G. Marker: `ACTION_REBIND status=ok checks=58 actions=6 captured=1 conflict=1 cancel=1 persist=1 reset=1` (`MENU_ACTION_REBIND` covers the visible rows).
+
+- **Deferred.** Camera preset slots have no camera handler yet; menu/modal keys, debug F-keys, and the dashboard/simulation/save hotkeys remain fixed.

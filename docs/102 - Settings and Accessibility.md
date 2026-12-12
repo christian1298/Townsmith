@@ -89,6 +89,9 @@ crash_reports="ask"
 | Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in the active profile's `input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
+
+| Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, and Camera preset 2 with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. Stored under `[actions]` in `user://input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap and the world reads Build/Rotate/Delete from the same map; the camera preset slots persist but have no camera handler yet. |
+| Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The pause menu exposes the same row. |
 | Save slot sort | Name / Population / Age | Picker display order; stored as `[gameplay] slot_sort`. Population and Age sort descending, missing or invalid stats go last, ties fall back to slot number, and a hand-edited unknown value falls back to Name. Display-only: it never rewrites a save or sidecar. |
@@ -189,7 +192,7 @@ The main menu itself is not animated, and benchmark camera routes remain measure
 
 ## 5. What is not shipped yet
 
-- Movement supports WASD or arrow keys; arbitrary per-action rebinding is still open.
+- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, and two camera preset slots are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and dashboard/simulation/save hotkeys stay fixed.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
 - Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
@@ -213,6 +216,7 @@ GODOT=/path/to/godot ./scripts/smoke_vsync_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
+GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
