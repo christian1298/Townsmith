@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "id": "tiles:override",
+  "version": "1.0.0",
+  "namespace": "tiles",
+  "name": "Tiles Override",
+  "overrides": {
+    "voxel/tiles": "tiles.json"
+  }
+}

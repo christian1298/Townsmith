@@ -25,18 +25,34 @@ extends RefCounted
 ## `effective` here means "resolved to a real Texture2D". `all_keys()` is the
 ## union of every declared key, including keys that fell back to a placeholder.
 ##
+## `voxel/tiles` is the one non-texture presentation key: it names a JSON tile
+## document inside the pack. `tile_overrides()` returns its validated entries
+## keyed by editor palette material id (docs/17 §10.1). A malformed entry is
+## rejected individually, so the targeted layer keeps its procedural tile.
+##
 ## Usage:
 ##   var packs := preload("res://resource_packs.gd").new()
 ##   var status := packs.load_stack(["res://packs/alpha", "res://packs/beta"])
 ##   var icon := packs.resolve("icon/build")
+##   var tiles := packs.tile_overrides()
 ##
 ## See `docs/06 - Modding and Resource Packs.md` §6.
+
+const VoxelMaterials = preload("res://voxel_materials.gd")
 
 const MANIFEST_FILE := "resource_pack.json"
 const FORMAT_VERSION := 1
 const MAX_OVERRIDES := 2048
 
+## Logical key for the optional voxel tile document.
+const TILES_KEY := "voxel/tiles"
+const TILE_DOC_FORMAT_VERSION := 1
+const MAX_TILE_DOC_ENTRIES := 16
+const MAX_TILE_DOC_BYTES := 65536
+
 const ALLOWED_FIELDS := ["format_version", "id", "version", "namespace", "name", "overrides"]
+const TILE_ALLOWED_FIELDS := ["format_version", "tiles"]
+const TILE_ENTRY_FIELDS := ["material", "pattern", "color", "rows", "cells"]
 
 const PLACEHOLDER_SIZE := 8
 const PLACEHOLDER_A := Color(0.55, 0.20, 0.55, 1.0)
@@ -47,6 +63,9 @@ var _effective: Dictionary = {}
 var _suppliers: Dictionary = {}
 var _status: Dictionary = {}
 var _placeholder: Texture2D = null
+var _tiles: Dictionary = {}
+var _tile_rejected := 0
+var _tile_error := ""
 
 ## Load and stack manifests from pack root directories (`res://...`).
 ##
@@ -106,10 +125,23 @@ func load_stack(paths: Array) -> Dictionary:
 			}
 
 	var missing := 0
+	_tiles = {}
+	_tile_rejected = 0
+	_tile_error = ""
 	var keys: Array = _effective.keys()
 	keys.sort()
 	for key in keys:
 		var entry: Dictionary = _effective[key]
+		if key == TILES_KEY:
+			var loaded_tiles := _load_tiles(String(entry["path"]))
+			_tiles = loaded_tiles["tiles"]
+			_tile_rejected = int(loaded_tiles["rejected"])
+			_tile_error = String(loaded_tiles["error_code"])
+			entry["texture"] = null
+			entry["missing"] = not bool(loaded_tiles["loaded"])
+			if bool(entry["missing"]):
+				missing += 1
+			continue
 		var texture := _load_texture(String(entry["path"]))
 		if texture == null:
 			missing += 1
@@ -128,6 +160,9 @@ func load_stack(paths: Array) -> Dictionary:
 		"keys": _effective.size(),
 		"effective": _effective.size() - missing,
 		"missing": missing,
+		"tiles": _tiles.size(),
+		"tiles_rejected": _tile_rejected,
+		"tile_error": _tile_error,
 	}
 	return _status.duplicate(true)
 
@@ -135,8 +170,23 @@ func load_stack(paths: Array) -> Dictionary:
 ## missing key. The placeholder is deterministic and shared per instance.
 func resolve(key: String) -> Texture2D:
 	if _effective.has(key):
-		return _effective[key]["texture"]
+		var texture: Texture2D = _effective[key]["texture"]
+		if texture != null:
+			return texture
 	return _placeholder_texture()
+
+## Validated voxel tile overrides for the last stack, keyed by integer editor
+## palette material id. Deep-copied so a caller cannot mutate loader state.
+func tile_overrides() -> Dictionary:
+	return _tiles.duplicate(true)
+
+## Tile-document status from the last stack load.
+func tile_status() -> Dictionary:
+	return {
+		"tiles": _tiles.size(),
+		"rejected": _tile_rejected,
+		"error_code": _tile_error,
+	}
 
 ## True when `key` is declared but its asset could not be loaded. Unknown keys
 ## are also reported missing because they resolve to the placeholder.
@@ -185,6 +235,9 @@ func _reset() -> void:
 	_packs = []
 	_effective = {}
 	_suppliers = {}
+	_tiles = {}
+	_tile_rejected = 0
+	_tile_error = ""
 	_status = {
 		"ok": false,
 		"error_code": "",
@@ -193,6 +246,9 @@ func _reset() -> void:
 		"keys": 0,
 		"effective": 0,
 		"missing": 0,
+		"tiles": 0,
+		"tiles_rejected": 0,
+		"tile_error": "",
 	}
 
 func _fail(code: String, message: String) -> Dictionary:
@@ -312,6 +368,120 @@ func _load_texture(path: String) -> Texture2D:
 	if resource is Texture2D:
 		return resource
 	return null
+
+## Read and validate a `voxel/tiles` document. The path was already validated
+## by the manifest override rules (relative, no traversal, joined to a
+## `res://` pack root), so this only reads the resolved file.
+##
+## Returns `{ok, loaded, tiles, rejected, error_code, error}`. A malformed
+## document loads no entries; a malformed entry is skipped and counted, leaving
+## the rest of the document usable.
+func _load_tiles(path: String) -> Dictionary:
+	var result := {
+		"ok": false,
+		"loaded": false,
+		"tiles": {},
+		"rejected": 0,
+		"error_code": "",
+		"error": "",
+	}
+	if not path.begins_with("res://") or not FileAccess.file_exists(path):
+		result["error_code"] = "resource.tile_io"
+		result["error"] = "cannot read tile document %s" % path
+		return result
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		result["error_code"] = "resource.tile_io"
+		result["error"] = "cannot open tile document %s" % path
+		return result
+	var text := file.get_as_text()
+	file.close()
+	if text.length() > MAX_TILE_DOC_BYTES:
+		result["error_code"] = "resource.tile_too_large"
+		result["error"] = "tile document %s is %d bytes; the limit is %d" % [
+			path, text.length(), MAX_TILE_DOC_BYTES]
+		return result
+	var parser := JSON.new()
+	if parser.parse(text) != OK:
+		result["error_code"] = "resource.tile_invalid"
+		result["error"] = "malformed JSON in %s: %s" % [path, parser.get_error_message()]
+		return result
+	if typeof(parser.data) != TYPE_DICTIONARY:
+		result["error_code"] = "resource.tile_invalid"
+		result["error"] = "tile document %s must be a JSON object" % path
+		return result
+	var data: Dictionary = parser.data
+	for field in data.keys():
+		if not TILE_ALLOWED_FIELDS.has(String(field)):
+			result["error_code"] = "resource.tile_invalid"
+			result["error"] = "tile document %s has unknown field %s" % [path, String(field)]
+			return result
+	var raw_version: Variant = data.get("format_version", null)
+	if typeof(raw_version) != TYPE_INT and typeof(raw_version) != TYPE_FLOAT:
+		result["error_code"] = "resource.tile_invalid"
+		result["error"] = "tile document %s must use format_version %d" % [
+			path, TILE_DOC_FORMAT_VERSION]
+		return result
+	if int(raw_version) != TILE_DOC_FORMAT_VERSION or float(raw_version) != float(int(raw_version)):
+		result["error_code"] = "resource.tile_invalid"
+		result["error"] = "tile document %s must use format_version %d" % [
+			path, TILE_DOC_FORMAT_VERSION]
+		return result
+	var raw: Variant = data.get("tiles", null)
+	if typeof(raw) != TYPE_ARRAY:
+		result["error_code"] = "resource.tile_invalid"
+		result["error"] = "tile document %s needs a tiles array" % path
+		return result
+	var entries: Array = raw
+	if entries.size() > MAX_TILE_DOC_ENTRIES:
+		result["error_code"] = "resource.tile_too_many"
+		result["error"] = "tile document %s has %d entries; the limit is %d" % [
+			path, entries.size(), MAX_TILE_DOC_ENTRIES]
+		return result
+
+	result["loaded"] = true
+	var tiles: Dictionary = {}
+	var rejected := 0
+	var first_code := ""
+	var first_error := ""
+	for index in entries.size():
+		var entry: Variant = entries[index]
+		var code := ""
+		var material_id := -1
+		if typeof(entry) != TYPE_DICTIONARY:
+			code = VoxelMaterials.ERR_INVALID_SPEC
+		else:
+			var spec: Dictionary = entry
+			for field in spec.keys():
+				if not TILE_ENTRY_FIELDS.has(String(field)):
+					code = VoxelMaterials.ERR_INVALID_SPEC
+					break
+			if code.is_empty():
+				var raw_material: Variant = spec.get("material", null)
+				if typeof(raw_material) != TYPE_INT and typeof(raw_material) != TYPE_FLOAT:
+					code = VoxelMaterials.ERR_UNKNOWN_MATERIAL
+				elif float(raw_material) != floor(float(raw_material)):
+					code = VoxelMaterials.ERR_UNKNOWN_MATERIAL
+				else:
+					material_id = int(raw_material)
+					code = VoxelMaterials.tile_override_error(material_id, spec)
+			if code.is_empty() and tiles.has(material_id):
+				code = "resource.tile_duplicate"
+		if code.is_empty():
+			var accepted: Dictionary = entry
+			tiles[material_id] = accepted.duplicate(true)
+			continue
+		rejected += 1
+		if first_code.is_empty():
+			first_code = code
+			first_error = "tile entry %d in %s rejected: %s" % [index, path, code]
+
+	result["ok"] = rejected == 0
+	result["tiles"] = tiles
+	result["rejected"] = rejected
+	result["error_code"] = first_code
+	result["error"] = first_error
+	return result
 
 func _placeholder_texture() -> Texture2D:
 	if _placeholder != null:
