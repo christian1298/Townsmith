@@ -217,3 +217,7 @@ Settings gained per-action **Rebind movement keys** capture on top of the WASD/a
 ### Wave 75 editor objective card (2026-12-12)
 
 The editor shows a first-run **objective card** (place a blueprint, build it, move a resident in) driven by real counters, dismissible and persisted in `user://onboarding.cfg` (`OBJECTIVE_CARD status=ok checks=26 rows=3 dismiss=1 reopen=1`).
+
+### Wave 75 first-run objectives (2026-12-12)
+
+The editor shows a dismissible objective card (place → build → move in) driven by real editor counters; dismissal persists in `user://onboarding.cfg` (`OBJECTIVE_CARD status=ok checks=26 rows=3 dismiss=1 reopen=1`).
