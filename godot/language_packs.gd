@@ -8,6 +8,7 @@ extends RefCounted
 ##       "code": "fr",
 ##       "name": "Français",
 ##       "version": 1,
+##       "direction": "ltr",
 ##       "keys": {
 ##         "base.ui.menu.title": "Villeforge"
 ##       }
@@ -22,6 +23,7 @@ extends RefCounted
 ## - `code` matches `^[a-z]{2,3}(_[A-Z]{2})?$` and is not `en` or `de`;
 ## - `name` is optional (defaults to the code), a string of 1..64 visible chars;
 ## - `version` is optional; a non-number is ignored and becomes 1;
+## - `direction` is optional (`ltr` / `rtl`); an unknown value is rejected;
 ## - `keys` is a non-empty object of string key to non-empty string value;
 ## - unknown top-level fields are ignored, so later pack revisions stay
 ##   loadable by an older client;
@@ -45,6 +47,12 @@ const MAX_KEY_LENGTH := 120
 const MAX_NAME_LENGTH := 64
 const DEFAULT_VERSION := 1
 const RESERVED_CODES := ["en", "de"]
+## Closed list of right-to-left primary language subtags. Regions inherit the
+## script (`ar_SA`, `he_IL`, `fa_IR`, `ur_PK`, ...). A pack `direction` field
+## always wins over this table; unknown locales resolve to `ltr`.
+const RTL_LANGUAGES := ["ar", "he", "fa", "ur"]
+const DIRECTIONS := ["ltr", "rtl"]
+const DEFAULT_DIRECTION := "ltr"
 
 ## Test-only override used by `--language-pack-smoke`. Empty means
 ## `DEFAULT_DIR`. `WorldI18n.set_language_pack_dir` uses its own instance
@@ -109,6 +117,34 @@ static func valid_code(code: String) -> bool:
 	return true
 
 
+## Resolve the text/layout direction for a locale code.
+##
+## `packs` is the loaded pack array from `load_all()` (or `WorldI18n`'s
+## discovered packs). An explicit pack `direction` field wins, so a pack can
+## ship an RTL locale with `ltr` content or override a table default. Without a
+## match, the closed `RTL_LANGUAGES` table decides, and unknown codes are ltr.
+static func direction(locale: String, packs: Array = []) -> String:
+	var code := _normalize_locale(locale)
+	var language := code.get_slice("_", 0)
+	for pack in packs:
+		if typeof(pack) != TYPE_DICTIONARY:
+			continue
+		var entry: Dictionary = pack
+		var pack_code := _normalize_locale(str(entry.get("code", "")))
+		if pack_code != code and pack_code != language:
+			continue
+		var pack_direction := str(entry.get("direction", "")).strip_edges().to_lower()
+		if DIRECTIONS.has(pack_direction):
+			return pack_direction
+	if RTL_LANGUAGES.has(language):
+		return "rtl"
+	return DEFAULT_DIRECTION
+
+
+static func _normalize_locale(locale: String) -> String:
+	return locale.strip_edges().to_lower().replace("-", "_")
+
+
 static func _json_files(root: String) -> PackedStringArray:
 	var dir := DirAccess.open(root)
 	if dir == null:
@@ -157,6 +193,17 @@ static func _read_pack(path: String) -> Dictionary:
 	if typeof(raw_version) == TYPE_INT or typeof(raw_version) == TYPE_FLOAT:
 		version = int(raw_version)
 
+	# Optional per-pack direction. Omitted means "use the locale table"; an
+	# explicit value is validated so a typo cannot silently mirror the wrong UI.
+	var direction := ""
+	if data.has("direction"):
+		var raw_direction = data["direction"]
+		if typeof(raw_direction) != TYPE_STRING:
+			return {"reason": "invalid_value"}
+		direction = str(raw_direction).strip_edges().to_lower()
+		if not direction.is_empty() and not DIRECTIONS.has(direction):
+			return {"reason": "invalid_value"}
+
 	var raw_keys = data.get("keys", null)
 	if typeof(raw_keys) != TYPE_DICTIONARY:
 		return {"reason": "invalid_keys"}
@@ -177,7 +224,15 @@ static func _read_pack(path: String) -> Dictionary:
 		if value.is_empty() or value.length() > MAX_VALUE_LENGTH or _has_control(value):
 			return {"reason": "invalid_value"}
 		keys[key] = value
-	return {"pack": {"code": code, "name": name, "version": version, "keys": keys}}
+	return {
+		"pack": {
+			"code": code,
+			"name": name,
+			"version": version,
+			"direction": direction,
+			"keys": keys,
+		}
+	}
 
 
 static func _has_code(packs: Array, code: String) -> bool:
