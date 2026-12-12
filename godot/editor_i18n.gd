@@ -90,6 +90,12 @@ const TABLES := {
 		# Build grid and dimension ruler.
 		"base.editor.grid.readout": "x {0}  y {1}  z {2}  ·  {3} m",
 		"base.editor.grid.readout_none": "no cell in reach",
+		"base.editor.snap.toggle": "Snap",
+		"base.editor.snap.tooltip": "Quantize the placement cursor to the grid (Shift+G).",
+		"base.editor.snap.a11y": "Grid snap",
+		"base.editor.snap.a11y_hint": "Toggles cursor snapping. Shift+G toggles it. The step list sets the spacing.",
+		"base.editor.snap.step_tooltip": "Snap spacing for the placement cursor.",
+		"base.editor.snap.step_a11y": "Snap step",
 
 		# Selection.
 		"base.editor.status.selection_on": "Selection mode: right click corner A, then B  (V exits)",
@@ -424,6 +430,12 @@ const TABLES := {
 		# Bauraster und Maßlineal.
 		"base.editor.grid.readout": "x {0}  y {1}  z {2}  ·  {3} m",
 		"base.editor.grid.readout_none": "keine Zelle in Reichweite",
+		"base.editor.snap.toggle": "Raster",
+		"base.editor.snap.tooltip": "Setzt den Platzierungszeiger auf das Raster (Shift+G).",
+		"base.editor.snap.a11y": "Rasterfang",
+		"base.editor.snap.a11y_hint": "Schaltet den Rasterfang um. Shift+G schaltet ihn. Die Schrittliste setzt den Abstand.",
+		"base.editor.snap.step_tooltip": "Rasterabstand für den Platzierungszeiger.",
+		"base.editor.snap.step_a11y": "Rasterschritt",
 
 		# Auswahl.
 		"base.editor.status.selection_on": "Auswahlmodus: Rechtsklick Ecke A, dann B  (V beendet)",
