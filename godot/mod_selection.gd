@@ -79,6 +79,346 @@ static func sanitize(ids, discovered: Array) -> Dictionary:
 	return {"enabled": enabled, "unknown": unknown}
 
 
+## Split one `requires` entry into its ID and optional exact version pin.
+##
+## Returns `{"ok": true, "id": "...", "version": "", "pinned": false}`, or
+## `{"ok": false, "reason": "..."}` for an empty, malformed, or multi-`@`
+## token. IDs use the same grammar as pack IDs.
+static func parse_requirement(token: String) -> Dictionary:
+	var trimmed := token.strip_edges()
+	if trimmed.is_empty():
+		return {"ok": false, "reason": "requirement must not be empty"}
+	var id := trimmed
+	var version := ""
+	var at := trimmed.find("@")
+	if at >= 0:
+		id = trimmed.substr(0, at)
+		version = trimmed.substr(at + 1)
+		if version.is_empty():
+			return {"ok": false, "reason": "version pin after '@' must not be empty"}
+		if version.find("@") >= 0:
+			return {"ok": false, "reason": "requirement must contain at most one '@'"}
+	if not _is_valid_pack_id(id):
+		return {"ok": false, "reason": "id must match ^[a-z0-9_]+(:[a-z0-9_]+)?$"}
+	return {"ok": true, "id": id, "version": version, "pinned": not version.is_empty()}
+
+
+static func _is_valid_pack_id(id: String) -> bool:
+	var parts := id.split(":")
+	if parts.size() < 1 or parts.size() > 2:
+		return false
+	for part in parts:
+		if str(part).is_empty():
+			return false
+		for index in range(str(part).length()):
+			var code := str(part).unicode_at(index)
+			var valid := (
+				(code >= 97 and code <= 122)
+				or (code >= 48 and code <= 57)
+				or code == 95
+			)
+			if not valid:
+				return false
+	return true
+
+
+static func _namespace_of(id: String) -> String:
+	var parts := id.split(":")
+	return str(parts[0])
+
+
+static func _closure_error(
+	code: String,
+	pack: String,
+	dependency: String,
+	required: String,
+	found: String,
+	message: String,
+	cycle: Array = []
+) -> Dictionary:
+	var missing: Array = []
+	if not dependency.is_empty():
+		missing.append(dependency)
+	return {
+		"ok": false,
+		"code": code,
+		"enabled": [],
+		"closure": [],
+		"order": [],
+		"added": [],
+		"missing": missing,
+		"pack": pack,
+		"dependency": dependency,
+		"required": required,
+		"found": found,
+		"cycle": cycle,
+		"message": message,
+	}
+
+
+## Build the ID and `provides` provider map for a payload's packs.
+##
+## Returns `{"by_id": {...}, "providers": {...}, "error": {...}}`. A token
+## provided by two different packs is `content.duplicate_id`.
+static func _pack_lookup(packs: Array) -> Dictionary:
+	var by_id := {}
+	for value in packs:
+		if not (value is Dictionary):
+			continue
+		var pack: Dictionary = value
+		var id := str(pack.get("id", "")).strip_edges()
+		if id.is_empty():
+			continue
+		by_id[id] = pack
+	var providers := {}
+	for id in by_id:
+		providers[id] = id
+		var raw = (by_id[id] as Dictionary).get("provides", [])
+		if not (raw is Array):
+			continue
+		for value in raw:
+			var token := str(value).strip_edges()
+			if token.is_empty():
+				continue
+			if providers.has(token) and providers[token] != id:
+				return {
+					"by_id": by_id,
+					"providers": providers,
+					"error": _closure_error(
+						"content.duplicate_id",
+						str(id),
+						token,
+						"",
+						"",
+						"provided id `%s` is claimed by more than one pack" % token,
+					),
+				}
+			providers[token] = id
+	return {"by_id": by_id, "providers": providers, "error": {}}
+
+
+## Resolve the transitive closure of a requested enabled selection.
+##
+## `packs` is the payload's pack array (each with `id`, `version`, optional
+## `provides` and `requires`). Requirements are exact IDs with an optional
+## `@version` pin; the `base` namespace is always present and is a no-op.
+## Required packs are pulled in automatically, cycles and self-requirements are
+## `content.dependency_cycle`, a missing provider is
+## `content.dependency_missing`, and a mismatched pin is
+## `content.dependency_version`; every error names the requiring pack and the
+## dependency.
+##
+## Returns:
+## `{"ok", "code", "enabled", "closure", "order", "added", "missing", "pack",
+## "dependency", "required", "found", "cycle", "message"}`. `enabled`,
+## `closure`, and `added` are in payload (discovered) order, so repeated calls
+## and reversed input produce the same arrays.
+static func resolve_closure(packs: Array, enabled: Array) -> Dictionary:
+	var lookup := _pack_lookup(packs)
+	var lookup_error: Dictionary = lookup["error"]
+	if not lookup_error.is_empty():
+		return lookup_error
+	var by_id: Dictionary = lookup["by_id"]
+	var providers: Dictionary = lookup["providers"]
+
+	var requested_set := {}
+	for value in enabled:
+		var requested := str(value).strip_edges()
+		if requested.is_empty() or not by_id.has(requested):
+			continue
+		requested_set[requested] = true
+	var enabled_order: Array = []
+	for value in packs:
+		if not (value is Dictionary):
+			continue
+		var id := str((value as Dictionary).get("id", "")).strip_edges()
+		if requested_set.has(id):
+			enabled_order.append(id)
+
+	# 1 = on the DFS stack, 2 = complete. Iterative so a hostile chain cannot
+	# exhaust the GDScript call stack.
+	var state := {}
+	var closure_set := {}
+	var stack: Array = []
+	var failure := {}
+	var push := func(id: String) -> void:
+		state[id] = 1
+		var requirements: Array = []
+		var raw = (by_id[id] as Dictionary).get("requires", [])
+		if raw is Array:
+			for value in raw:
+				requirements.append(str(value))
+		stack.append({"id": id, "requires": requirements, "index": 0})
+
+	for id in enabled_order:
+		if state.has(id):
+			continue
+		push.call(id)
+		while not stack.is_empty() and failure.is_empty():
+			var frame: Dictionary = stack[stack.size() - 1]
+			var requirements: Array = frame["requires"]
+			var index: int = int(frame["index"])
+			if index >= requirements.size():
+				stack.pop_back()
+				state[frame["id"]] = 2
+				closure_set[frame["id"]] = true
+				continue
+			frame["index"] = index + 1
+			var token: String = requirements[index]
+			var parsed := parse_requirement(token)
+			if not bool(parsed["ok"]):
+				failure = _closure_error(
+					"content.invalid_manifest",
+					str(frame["id"]),
+					"",
+					"",
+					"",
+					"pack %s has invalid requirement %s" % [frame["id"], token],
+				)
+				break
+			var dependency: String = parsed["id"]
+			if _namespace_of(dependency) == "base":
+				continue
+			if not providers.has(dependency):
+				failure = _closure_error(
+					"content.dependency_missing",
+					str(frame["id"]),
+					dependency,
+					"",
+					"",
+					"pack %s requires missing pack %s" % [frame["id"], dependency],
+				)
+				break
+			var provider_id: String = str(providers[dependency])
+			var provider: Dictionary = by_id[provider_id]
+			var found := str(provider.get("version", "")).strip_edges()
+			if bool(parsed["pinned"]) and found != str(parsed["version"]):
+				failure = _closure_error(
+					"content.dependency_version",
+					str(frame["id"]),
+					dependency,
+					str(parsed["version"]),
+					found,
+					"pack %s requires %s %s but found %s"
+					% [frame["id"], dependency, parsed["version"], found],
+				)
+				break
+			var dependency_state := int(state.get(provider_id, 0))
+			if dependency_state == 1:
+				var start := -1
+				for stack_index in range(stack.size()):
+					if str(stack[stack_index]["id"]) == provider_id:
+						start = stack_index
+						break
+				var cycle: Array = []
+				if start >= 0:
+					for cycle_index in range(start, stack.size()):
+						cycle.append(str(stack[cycle_index]["id"]))
+				cycle.append(provider_id)
+				failure = _closure_error(
+					"content.dependency_cycle",
+					str(frame["id"]),
+					provider_id,
+					"",
+					"",
+					"dependency cycle: " + " -> ".join(cycle),
+					cycle,
+				)
+				break
+			if dependency_state == 0:
+				push.call(provider_id)
+
+	if not failure.is_empty():
+		return failure
+
+	# Dependency-first order with an ascending-ID tie-break, matching the core
+	# loader. This keeps the closure independent of the payload array order.
+	var dependencies := {}
+	var dependents := {}
+	for value in packs:
+		if not (value is Dictionary):
+			continue
+		var id := str((value as Dictionary).get("id", "")).strip_edges()
+		if not closure_set.has(id):
+			continue
+		var required: Array = []
+		var raw = (value as Dictionary).get("requires", [])
+		if raw is Array:
+			for raw_value in raw:
+				var parsed_requirement := parse_requirement(str(raw_value))
+				if not bool(parsed_requirement["ok"]):
+					continue
+				var dependency: String = parsed_requirement["id"]
+				if _namespace_of(dependency) == "base" or not providers.has(dependency):
+					continue
+				var provider_id: String = str(providers[dependency])
+				if provider_id != id and closure_set.has(provider_id) and not required.has(provider_id):
+					required.append(provider_id)
+					if not dependents.has(provider_id):
+						dependents[provider_id] = []
+					if not (dependents[provider_id] as Array).has(id):
+						(dependents[provider_id] as Array).append(id)
+		dependencies[id] = required
+
+	var in_degree := {}
+	var ready: Array = []
+	for id in closure_set:
+		in_degree[id] = (dependencies.get(id, []) as Array).size()
+		if int(in_degree[id]) == 0:
+			ready.append(str(id))
+	ready.sort()
+	var closure_order: Array = []
+	while not ready.is_empty():
+		var id: String = str(ready.pop_front())
+		closure_order.append(id)
+		for dependent in dependents.get(id, []):
+			var dependent_id := str(dependent)
+			in_degree[dependent_id] = int(in_degree.get(dependent_id, 0)) - 1
+			if int(in_degree[dependent_id]) == 0:
+				ready.append(dependent_id)
+		ready.sort()
+	var added: Array = []
+	for id in closure_order:
+		if not requested_set.has(id):
+			added.append(id)
+	return {
+		"ok": true,
+		"code": "",
+		"enabled": enabled_order,
+		"closure": closure_order,
+		"order": closure_order,
+		"added": added,
+		"missing": [],
+		"pack": "",
+		"dependency": "",
+		"required": "",
+		"found": "",
+		"cycle": [],
+		"message": "",
+	}
+
+
+## Packs in `enabled`'s closure that require `target` directly or transitively.
+##
+## Used by the panel to ask before disabling a required pack. Returns an empty
+## array when `target` is not part of a resolvable closure.
+static func required_by(packs: Array, enabled: Array, target: String) -> Array:
+	var resolved := resolve_closure(packs, enabled)
+	if not bool(resolved["ok"]):
+		return []
+	var closure: Array = resolved["closure"]
+	if not closure.has(target):
+		return []
+	var dependents: Array = []
+	for id in closure:
+		if str(id) == target:
+			continue
+		var single := resolve_closure(packs, [id])
+		if bool(single["ok"]) and (single["closure"] as Array).has(target):
+			dependents.append(str(id))
+	return dependents
+
+
 ## Read the persisted selection.
 ##
 ## Returns `{"enabled": [...], "unknown": [...], "configured": bool,
@@ -116,12 +456,30 @@ static func load_selection(discovered: Array, path: String = CONFIG_PATH) -> Dic
 
 ## Persist a selection. Only discovered ids are written; unknown ids are
 ## dropped. Writes in discovered order and keeps any unrelated cfg sections.
+##
+## When `packs` is supplied, the resolved requirement closure is written instead
+## of the raw toggles, so a required pack enabled on a dependent's behalf is
+## recorded. A resolvable `packs` set that produces an error (missing or
+## version-incompatible requirement, cycle) writes nothing and returns
+## `ok=false` with the stable `code`/`message`.
 static func save_selection(
-	enabled, discovered: Array, path: String = CONFIG_PATH
+	enabled, discovered: Array, path: String = CONFIG_PATH, packs: Array = []
 ) -> Dictionary:
 	var everything := all_ids(discovered)
 	var cleaned := sanitize(enabled, everything)
 	var ids: Array = cleaned["enabled"]
+	if not packs.is_empty():
+		var resolved := resolve_closure(packs, ids)
+		if not bool(resolved["ok"]):
+			return {
+				"ok": false,
+				"ids": [],
+				"unknown": cleaned["unknown"],
+				"error": -1,
+				"code": str(resolved["code"]),
+				"message": str(resolved["message"]),
+			}
+		ids = (resolved["closure"] as Array).duplicate()
 	var config := ConfigFile.new()
 	if FileAccess.file_exists(path):
 		config.load(path)
@@ -151,7 +509,11 @@ static func _join(ids: Array) -> String:
 ##
 ## - no `content`, outer v1: base-only world, compatible with any selection
 ##   (packs are additive and the load is a `legacy_unbound` warning);
-## - `content` present, recorded pack enabled: compatible;
+## - `content` present, recorded pack enabled and no other pack enabled:
+##   compatible;
+## - `content` present, recorded pack enabled plus another pack (for example a
+##   newly required pack pulled into the closure): `content_pack_mismatch`,
+##   because D-034 records one pack and the world's pack set changed;
 ## - `content` present, recorded pack disabled: `content_pack_missing` with the
 ##   missing pack and the extra enabled packs;
 ## - malformed or contradictory header: `content_identity_*`.
@@ -186,6 +548,12 @@ static func compare_identity(
 	if outer_version < 2:
 		return _mismatch("content_identity_unexpected", [pack_id], [], pack_id)
 	if active.has(pack_id):
+		var extra: Array = []
+		for id in active:
+			if id != pack_id:
+				extra.append(id)
+		if not extra.is_empty():
+			return _mismatch("content_pack_mismatch", [], extra, pack_id)
 		return {
 			"match": true,
 			"code": "content_identity_match",

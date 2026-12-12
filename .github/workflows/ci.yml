@@ -346,7 +346,8 @@ jobs:
             smoke_mod_selection \
             smoke_menu_settings \
             smoke_keybind_conflicts \
-            smoke_pack_fonts; do
+            smoke_pack_fonts \
+            smoke_mod_requires; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
