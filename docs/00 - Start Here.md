@@ -410,5 +410,6 @@ These block or shape the next phase. Full list and assumptions: [[09 - Open Ques
 | [[105 - Screen Reader Pass]] | Manual platform screen-reader procedure and report template | You run an accessibility pass |
 | [[106 - Rollback Runbook]] | Restoring a save after corruption; chain inventory and verification | Ops |
 | [[107 - Privacy and Crash Consent]] | Local crash evidence, opt-in modes, deletion, store-submission checklist | You ship or review privacy copy |
+| [[108 - M0 Gate Evidence]] | Rehearsed M0 gate: smoke markers, Rust/server/save/determinism evidence, permission caveat, and the one remaining external playtest | You verify or review M0 release readiness |
 | [[94 - Vertical Slice M0]] | First playable slice: New City, starter kit, five-step tutorial, pause/autosave | You work on the first playable campaign flow |
 | [[95 - Code Audit Findings]] | Second full-codebase audit (2026-12-05): 51 confirmed findings with fixes + regression tests; four areas in progress | You check code health or plan the fix session |
