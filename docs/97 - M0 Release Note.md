@@ -254,3 +254,9 @@ The save picker gained a focusable **Sort** row: **Name** (slot order, the previ
 `scripts/restore_drill.sh` rehearses the [[106 - Rollback Runbook]] procedure against a real chain: five saves through the listen path with `--save-rotate 4`, checksum-ordered backups, a truncated primary that `--verify-save` refuses, then copy-aside restores from `.bak` and `.bak.1`. It prints `RESTORE_DRILL status=ok steps=7 backups=4 corrupt=1 restore=1 verify=1 checksum=…`, echoes every command as `RESTORE_DRILL_CMD`, and confines itself to a temp workspace. The four-case stub self-test covers the happy path plus the missing-backup (3), unreadable-backup (4), and corrupt-chain (5) exits (`RESTORE_DRILL_SELFTEST status=ok cases=4`); `scripts/smoke_restore_drill.sh` runs in the CI Rust job.
 
 - **Deferred.** A live drill on a staging host with its real disk, permissions, running-service swap, and an off-host backup copy.
+
+### Wave 77 gamepad-only build loop (2026-12-12)
+
+`InputBindings.ensure_gamepad_bindings()` adds A/B to the built-in `ui_accept`/`ui_cancel` actions once per process, so a pad can leave the main menu. `world_placement.tscn` gained a focusable build strip and a pad-only blueprint library picker: D-pad or the left stick moves the ghost, X rotates, A places, Y opens the library, Start opens pause/save, and B resumes. A new headless contract drives the real menu and world nodes with synthetic joypad button and motion events: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` (`scripts/smoke_gamepad_playthrough.sh`). Keyboard, mouse, and the existing pad contracts are unchanged.
+
+**Deferred.** A recorded physical-controller pass, non-movement rebinding for build actions, and pad shortcuts beyond the existing contracts for the dashboard, settlement, and chat panels.

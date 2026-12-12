@@ -78,7 +78,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Reduced motion | **Partial** | Campaign intro, settlement follow, and camera easing snap when On (`MENU_REDUCED_MOTION checks=16`) | UI has no tweens today; future animation must opt in |
 | Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accents, plus the voxel texture-array palette remap (`MENU_COLOR_MODE checks=19`, `VOXEL_TEXTURE_ARRAY ... cvd=1`) | Per-widget contrast audit |
 | Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
-| Gamepad coverage | **Partial** | Editor palette/dialogs, menus, chat, settlement screens | Full pad-only playthrough |
+| Gamepad coverage | **Ready** | Editor palette/dialogs, menus, chat, settlement screens, and a pad-only build loop (`GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`) | Recorded physical-controller pass; non-movement rebinding for build actions |
 
 ### Localization
 

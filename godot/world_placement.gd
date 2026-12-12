@@ -13,6 +13,8 @@ const MayorCamera = preload("res://mayor_camera.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const ContentI18n = preload("res://content_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const InputBindings = preload("res://input_bindings.gd")
+const MpPlacementUi = preload("res://mp_placement_ui.gd")
 const CampaignPanel = preload("res://campaign_panel.gd")
 const CampaignBalance = preload("res://campaign_balance.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -24,6 +26,27 @@ const SEED := 2026
 const FIXTURE_X := 169.0
 const FIXTURE_Z := 125.0
 const DEFAULT_BLUEPRINT := "acceptance_house.tsbp"
+## Pad-only build loop (docs/101 gamepad coverage). The D-pad or left stick
+## moves the ghost, X rotates it, A commits, Y opens the blueprint library,
+## Start opens the pause overlay (where Save Now lives), and B is the same
+## back/pause gesture as Esc.
+const GAMEPAD_ACTIONS := [
+	"ui_up",
+	"ui_down",
+	"ui_left",
+	"ui_right",
+	"ui_accept",
+	"ui_cancel",
+	"rotate",
+	"library",
+	"save",
+]
+const GAMEPAD_DEADZONE := 0.5
+const GAMEPAD_GHOST_STEP_M := 2.0
+## `user://blueprints/library` is the same content-addressed store the editor
+## and browser use. `--library-root` overrides it for the isolated smoke.
+const LIBRARY_DIR := "user://blueprints/library"
+const LIBRARY_MAX_ROWS := 8
 # M0 campaign starter kit (docs/94). The order is deliberate: the workshop
 # supplies the lumber camp jobs, the cottage supplies housing, and the school
 # is the fifth tutorial step. Cycling filters this list through the catalog's
@@ -387,6 +410,23 @@ var pause_menu
 ## Read-only `?` / F12 controls reference (docs/94 §23). It never pauses the
 ## tree; while open, this scene ignores world input and freezes the cameras.
 var controls_help
+
+## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
+## guarantees a focus owner while the 3D world has no modal; the library picker
+## is a second focus surface built from the same content-addressed packages the
+## editor uses.
+var _build_pad: Button
+var _library_root := ""
+var _library_picker_root: Control
+var _library_picker_list: VBoxContainer
+var _library_picker_status: Label
+var _library_picker_close: Button
+var _library_picker_open := false
+var _library_selection := 0
+var _library_rows: Array[Button] = []
+var _gamepad_active := false
+var _last_gamepad_action := ""
+var _stick_held := false
 ## Keys the reference may document. A token rendered by the overlay that is
 ## missing here fails `--controls-help-smoke`, so the list cannot advertise a
 ## binding the world does not have. Kept beside `_unhandled_input`, which is the
@@ -541,6 +581,7 @@ var preview_valid := false
 var preview_error := ""
 
 func _ready() -> void:
+	InputBindings.ensure_gamepad_bindings()
 	var user_args := OS.get_cmdline_user_args()
 	var headless := DisplayServer.get_name() == "headless"
 	var campaign_smoke := user_args.has("--campaign-smoke")
@@ -653,6 +694,9 @@ func _ready() -> void:
 		_run_scene_smoke()
 		return
 
+	# A pad-only session lands here with no focused Control (the 3D world has
+	# no buttons), so the build strip owns focus until a modal takes it.
+	_ensure_focus_owner()
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -662,6 +706,12 @@ func _process(delta: float) -> void:
 	# a direct call (the smoke checks construction and autosave do not advance).
 	if get_tree().paused:
 		return
+	# The 3D world has no implicit focus owner. If a modal closed or a pointer
+	# click released focus, reclaim it for pad users without touching any other
+	# keyboard/mouse path (a rename field and the pause overlay are skipped).
+	if not _focus_owner_ok() and not settlement_rename_visible \
+		and not settlement_screen_visible:
+		_ensure_focus_owner()
 	_tick_campaign_toast(delta)
 	_tick_campaign_intro(delta)
 	_tick_async_save()
@@ -1078,6 +1128,11 @@ func _resolve_paths() -> void:
 		blueprint_path = user_dir.path_join(DEFAULT_BLUEPRINT)
 	else:
 		blueprint_path = _absolute_arg(blueprint_path)
+	_library_root = _arg_value("--library-root")
+	if _library_root == "":
+		_library_root = ProjectSettings.globalize_path(LIBRARY_DIR)
+	else:
+		_library_root = _absolute_arg(_library_root)
 
 func slot_path(slot: int) -> String:
 	return slot_dir.path_join(SLOT_FILE_TEMPLATE % AppState.clamp_slot(slot))
@@ -1339,6 +1394,9 @@ func _setup_ui() -> void:
 	citizen_text.custom_minimum_size = Vector2(380.0, 280.0)
 	citizen_panel.add_child(citizen_text)
 
+	_setup_build_pad(layer)
+	_setup_library_picker(layer)
+
 	pause_menu = PauseMenuScene.instantiate()
 	pause_menu.name = "PauseMenu"
 	add_child(pause_menu)
@@ -1357,6 +1415,438 @@ func _setup_ui() -> void:
 	controls_help.name = "ControlsHelp"
 	add_child(controls_help)
 	controls_help.configure(i18n)
+
+## Visible, focusable HUD strip for the pad build loop. It is a Button so the
+## native focus ring reads on every platform, but pointer input passes through:
+## mouse users keep the existing click-to-place path untouched.
+func _setup_build_pad(layer: CanvasLayer) -> void:
+	_build_pad = Button.new()
+	_build_pad.name = "BuildPad"
+	_build_pad.text = i18n.t("base.ui.world.build_pad")
+	_build_pad.focus_mode = Control.FOCUS_ALL
+	_build_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_build_pad.anchor_left = 0.5
+	_build_pad.anchor_right = 0.5
+	_build_pad.anchor_top = 1.0
+	_build_pad.anchor_bottom = 1.0
+	_build_pad.offset_left = -420.0
+	_build_pad.offset_right = 420.0
+	_build_pad.offset_top = -54.0
+	_build_pad.offset_bottom = -14.0
+	_build_pad.add_theme_font_size_override("font_size", 14)
+	_build_pad.add_theme_color_override("font_color", Color(0.78, 0.84, 0.9))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	_build_pad.add_theme_stylebox_override("focus", ring)
+	_build_pad.accessibility_name = i18n.t("base.ui.world.build_pad_a11y")
+	_build_pad.accessibility_description = i18n.t("base.ui.world.build_pad_desc")
+	_build_pad.pressed.connect(_on_build_pad_pressed)
+	layer.add_child(_build_pad)
+
+
+func _on_build_pad_pressed() -> void:
+	# Keyboard Enter on the focused strip is a harmless focus refresh; the
+	# actual build/rotate/library actions come from the pad dispatcher.
+	_ensure_focus_owner(_build_pad)
+
+
+## Modal blueprint picker. Rows are the editor's content-addressed library
+## packages, so a pad player can choose a blueprint without leaving the world.
+func _setup_library_picker(layer: CanvasLayer) -> void:
+	_library_picker_root = Control.new()
+	_library_picker_root.name = "BlueprintLibraryPicker"
+	_library_picker_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_library_picker_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_library_picker_root.visible = false
+	layer.add_child(_library_picker_root)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_library_picker_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_library_picker_root.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.name = "Panel"
+	panel.custom_minimum_size = Vector2(520.0, 0.0)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
+	panel_style.border_color = Color(0.98, 0.78, 0.25, 0.7)
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(20)
+	panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 8)
+	panel.add_child(column)
+
+	var title := Label.new()
+	title.name = "Title"
+	title.text = i18n.t("base.ui.world.library.title")
+	title.add_theme_font_size_override("font_size", 20)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(title)
+
+	_library_picker_status = Label.new()
+	_library_picker_status.name = "Status"
+	_library_picker_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_library_picker_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(_library_picker_status)
+
+	var scroll := ScrollContainer.new()
+	scroll.name = "Scroll"
+	scroll.custom_minimum_size = Vector2(470.0, 220.0)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	column.add_child(scroll)
+
+	_library_picker_list = VBoxContainer.new()
+	_library_picker_list.name = "Rows"
+	_library_picker_list.add_theme_constant_override("separation", 6)
+	scroll.add_child(_library_picker_list)
+
+	var hint := Label.new()
+	hint.name = "Hint"
+	hint.text = i18n.t("base.ui.world.library.hint")
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
+	column.add_child(hint)
+
+	_library_picker_close = Button.new()
+	_library_picker_close.name = "LibraryClose"
+	_library_picker_close.text = i18n.t("base.ui.world.library.close")
+	_library_picker_close.focus_mode = Control.FOCUS_ALL
+	_library_picker_close.custom_minimum_size = Vector2(0.0, 38.0)
+	_library_picker_close.pressed.connect(_close_library_picker)
+	column.add_child(_library_picker_close)
+
+
+## One focus owner at every step. If the current owner is gone, hidden, or not
+## focusable, take focus with `preferred` or the build strip. Kept on the world
+## scene (not an autoload) because it owns these controls.
+func _ensure_focus_owner(preferred: Control = null) -> bool:
+	if not is_inside_tree() or get_viewport() == null:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	if owner != null and is_instance_valid(owner) and owner.is_inside_tree() \
+		and owner.is_visible_in_tree() and owner.focus_mode != Control.FOCUS_NONE:
+		return true
+	var target := preferred
+	if target == null or not is_instance_valid(target) or not target.is_inside_tree() \
+		or not target.is_visible_in_tree() or target.focus_mode == Control.FOCUS_NONE:
+		target = _build_pad
+	if target == null or not is_instance_valid(target) or not target.is_inside_tree() \
+		or not target.is_visible_in_tree() or target.focus_mode == Control.FOCUS_NONE:
+		return false
+	target.grab_focus()
+	return get_viewport().gui_get_focus_owner() == target
+
+
+func _focus_owner_ok() -> bool:
+	if not is_inside_tree() or get_viewport() == null:
+		return false
+	var owner := get_viewport().gui_get_focus_owner()
+	return owner != null and is_instance_valid(owner) and owner.is_inside_tree() \
+		and owner.is_visible_in_tree() and owner.focus_mode != Control.FOCUS_NONE
+
+
+# --- Gamepad build loop ----------------------------------------------------
+
+## Synthetic/smoke entry point plus the shared dispatcher for live joypad input.
+## Only pad actions are accepted; keyboard and mouse behavior is unchanged.
+func gamepad_action(action: String) -> Dictionary:
+	_dispatch_gamepad(action)
+	return gamepad_snapshot()
+
+
+func gamepad_snapshot() -> Dictionary:
+	return {
+		"active": _gamepad_active,
+		"last_action": _last_gamepad_action,
+		"focus": str(get_viewport().gui_get_focus_owner().name) \
+			if get_viewport() != null and get_viewport().gui_get_focus_owner() != null else "",
+		"focus_ok": _focus_owner_ok(),
+		"library_open": _library_picker_open,
+		"library_rows": _library_rows.size(),
+		"library_selection": _library_selection,
+		"target_x": target_x,
+		"target_z": target_z,
+		"rotation": rotation_deg,
+		"placements": core.world_placement_count() if core != null else -1,
+		"pause_open": pause_menu != null and pause_menu.is_open(),
+	}
+
+
+func _input(event: InputEvent) -> void:
+	if not (event is InputEventJoypadButton or event is InputEventJoypadMotion):
+		return
+	if pause_menu != null and pause_menu.is_open():
+		return
+	if controls_help != null and controls_help.is_open():
+		return
+	if settlement_screen_visible or settlement_rename_visible:
+		return
+	var action := _gamepad_action_for_event(event)
+	if action.is_empty():
+		return
+	if _dispatch_gamepad(action):
+		get_viewport().set_input_as_handled()
+
+
+func _gamepad_action_for_event(event: InputEvent) -> String:
+	if event is InputEventJoypadButton:
+		var button := event as InputEventJoypadButton
+		if not button.pressed:
+			return ""
+		match button.button_index:
+			JOY_BUTTON_A:
+				return "ui_accept"
+			JOY_BUTTON_B:
+				return "ui_cancel"
+			JOY_BUTTON_X:
+				return "rotate"
+			JOY_BUTTON_Y:
+				return "library"
+			JOY_BUTTON_START:
+				return "save"
+			JOY_BUTTON_DPAD_UP:
+				return "ui_up"
+			JOY_BUTTON_DPAD_DOWN:
+				return "ui_down"
+			JOY_BUTTON_DPAD_LEFT:
+				return "ui_left"
+			JOY_BUTTON_DPAD_RIGHT:
+				return "ui_right"
+		for action in GAMEPAD_ACTIONS:
+			if InputMap.event_is_action(button, action):
+				return action
+		return ""
+	if event is InputEventJoypadMotion:
+		var motion := event as InputEventJoypadMotion
+		if motion.axis != JOY_AXIS_LEFT_X and motion.axis != JOY_AXIS_LEFT_Y:
+			return ""
+		if absf(motion.axis_value) < GAMEPAD_DEADZONE:
+			_stick_held = false
+			return ""
+		if _stick_held:
+			return ""
+		_stick_held = true
+		if motion.axis == JOY_AXIS_LEFT_X:
+			return "ui_right" if motion.axis_value > 0.0 else "ui_left"
+		return "ui_down" if motion.axis_value > 0.0 else "ui_up"
+	return ""
+
+
+func _dispatch_gamepad(action: String) -> bool:
+	if not GAMEPAD_ACTIONS.has(action):
+		return false
+	var handled := false
+	if _library_picker_open:
+		handled = _gamepad_library_dialog(action)
+	elif pause_menu != null and pause_menu.is_open():
+		handled = _gamepad_pause_dialog(action)
+	else:
+		match action:
+			"ui_up":
+				handled = _move_ghost(0.0, -1.0)
+			"ui_down":
+				handled = _move_ghost(0.0, 1.0)
+			"ui_left":
+				handled = _move_ghost(-1.0, 0.0)
+			"ui_right":
+				handled = _move_ghost(1.0, 0.0)
+			"ui_accept":
+				handled = _place_at_target()
+			"ui_cancel":
+				handled = _open_pause_menu()
+			"rotate":
+				handled = _rotate_placement()
+			"library":
+				handled = _open_library_picker()
+			"save":
+				handled = _open_pause_menu()
+	if handled:
+		_gamepad_active = action != "ui_cancel"
+		_last_gamepad_action = action
+		_ensure_focus_owner()
+	return handled
+
+
+func _gamepad_pause_dialog(action: String) -> bool:
+	if pause_menu == null:
+		return false
+	var button := -1
+	match action:
+		"ui_up":
+			button = JOY_BUTTON_DPAD_UP
+		"ui_down":
+			button = JOY_BUTTON_DPAD_DOWN
+		"ui_left":
+			button = JOY_BUTTON_DPAD_LEFT
+		"ui_right":
+			button = JOY_BUTTON_DPAD_RIGHT
+		"ui_accept":
+			button = JOY_BUTTON_A
+		"ui_cancel":
+			button = JOY_BUTTON_B
+	if button < 0:
+		return false
+	return pause_menu.handle_joy_button(button)
+
+
+func _move_ghost(dx: float, dz: float) -> bool:
+	if mode != "mayor":
+		return false
+	target_x += dx * GAMEPAD_GHOST_STEP_M
+	target_z += dz * GAMEPAD_GHOST_STEP_M
+	# The mayor camera is the source of the ghost target every frame; move the
+	# orbit target with the pad so `_process` does not snap the ghost back.
+	if mayor_camera != null:
+		mayor_camera.target.x = target_x
+		mayor_camera.target.z = target_z
+		var ground: float = core.world_height_at(SEED, target_x, target_z)
+		if ground >= 0.0:
+			mayor_camera.target.y = ground
+		mayor_camera.refresh()
+	_refresh_preview(true)
+	return true
+
+
+func _rotate_placement() -> bool:
+	rotation_deg = (rotation_deg + 90) % 360
+	_refresh_preview(true)
+	return true
+
+
+# --- Blueprint library picker ---------------------------------------------
+
+func _open_library_picker() -> bool:
+	if _library_picker_open:
+		return true
+	_refresh_library_rows()
+	_library_picker_open = true
+	_library_picker_root.visible = true
+	if not _library_rows.is_empty():
+		_library_selection = 0
+		_library_rows[0].grab_focus()
+	else:
+		_library_picker_close.grab_focus()
+	_ensure_focus_owner(_library_picker_close if _library_rows.is_empty() else _library_rows[0])
+	return true
+
+
+func _close_library_picker() -> void:
+	if not _library_picker_open:
+		return
+	_library_picker_open = false
+	_library_picker_root.visible = false
+	_ensure_focus_owner()
+
+
+func _refresh_library_rows() -> void:
+	for row in _library_rows:
+		if is_instance_valid(row):
+			_library_picker_list.remove_child(row)
+			row.queue_free()
+	_library_rows.clear()
+	_library_selection = 0
+	var catalog: Dictionary = MpPlacementUi.load_catalog(core, _library_root)
+	if not bool(catalog.get("ok", false)):
+		_library_picker_status.text = i18n.t("base.ui.world.library.error", {
+			"code": str(catalog.get("error", "catalog_failed")),
+		})
+		return
+	var entries: Array = catalog.get("entries", [])
+	_library_picker_status.text = i18n.t("base.ui.world.library.empty") \
+		if entries.is_empty() else i18n.t("base.ui.world.library.count", {
+			"count": i18n.format_int(entries.size()),
+		})
+	for index in mini(entries.size(), LIBRARY_MAX_ROWS):
+		var entry: Dictionary = entries[index]
+		var hash := str(entry.get("hash", ""))
+		var base := hash.trim_prefix(MpPlacementUi.BLUEPRINT_HASH_PREFIX)
+		var path := _library_root.path_join(base.substr(0, 2)).path_join(base + ".tsbp")
+		var row := Button.new()
+		row.name = "Blueprint%d" % index
+		row.text = "%s · %s" % [str(entry.get("name", hash)), base.substr(0, 8)]
+		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row.focus_mode = Control.FOCUS_ALL
+		row.custom_minimum_size = Vector2(0.0, 38.0)
+		row.set_meta("path", path)
+		row.accessibility_name = row.text
+		row.pressed.connect(_on_library_row_pressed.bind(path))
+		_library_picker_list.add_child(row)
+		_library_rows.append(row)
+	_wire_library_focus()
+
+
+func _wire_library_focus() -> void:
+	var ring: Array[Control] = []
+	ring.append_array(_library_rows)
+	ring.append(_library_picker_close)
+	for index in ring.size():
+		var previous := ring[(index - 1 + ring.size()) % ring.size()]
+		var next := ring[(index + 1) % ring.size()]
+		ring[index].focus_neighbor_top = previous.get_path()
+		ring[index].focus_neighbor_bottom = next.get_path()
+
+
+func _gamepad_library_dialog(action: String) -> bool:
+	match action:
+		"ui_up":
+			_move_library_selection(-1)
+			return true
+		"ui_down":
+			_move_library_selection(1)
+			return true
+		"ui_accept":
+			_activate_library_selection()
+			return true
+		"ui_cancel":
+			_close_library_picker()
+			return true
+	return true
+
+
+func _move_library_selection(step: int) -> void:
+	if _library_rows.is_empty():
+		_library_picker_close.grab_focus()
+		return
+	_library_selection = posmod(_library_selection + step, _library_rows.size())
+	_library_rows[_library_selection].grab_focus()
+
+
+func _activate_library_selection() -> void:
+	if _library_rows.is_empty():
+		_close_library_picker()
+		return
+	var row := _library_rows[clampi(_library_selection, 0, _library_rows.size() - 1)]
+	_on_library_row_pressed(str(row.get_meta("path", "")))
+
+
+func _on_library_row_pressed(path: String) -> void:
+	if path.is_empty():
+		return
+	blueprint_path = path
+	if not _ensure_blueprint():
+		_library_picker_status.text = i18n.t("base.ui.world.library.load_failed")
+		return
+	_refresh_preview(true)
+	_close_library_picker()
+
 
 func _setup_ghost() -> void:
 	ghost = Node3D.new()
@@ -7224,6 +7714,10 @@ func _run_autosave_ui_smoke() -> void:
 ## leaves the save successful and simply omits the image.
 func _capture_slot_thumbnail() -> void:
 	if save_path.is_empty():
+		return
+	# The dummy headless renderer returns a texture whose image cannot be read;
+	# the thumbnail is optional, so skip it rather than logging a render error.
+	if DisplayServer.get_name() == "headless":
 		return
 	var viewport := get_viewport()
 	if viewport == null:

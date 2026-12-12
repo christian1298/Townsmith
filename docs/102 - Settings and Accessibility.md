@@ -91,8 +91,24 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Editor | `BLUEPRINT_EDITOR_A11Y checks=144 labelled=24` | 15 core controls, nine palette chips, grid readout, first-run card, 160-character bounds |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=41 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation |
+| World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 
-Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. A full pad-only playthrough is still manual.
+Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
+
+### Gamepad build loop
+
+`InputBindings.ensure_gamepad_bindings()` adds the standard **A**/**B** face buttons to the built-in `ui_accept`/`ui_cancel` actions once per process (idempotent, no custom action). The world placement scene exposes:
+
+| Pad control | Action |
+|---|---|
+| D-pad / left stick | Move the placement ghost (2 m steps) and orbit the mayor camera with it |
+| A | Place the selected blueprint |
+| B | Open the pause overlay / resume from pause |
+| X | Rotate the ghost 90° |
+| Y | Open the blueprint library picker (content-addressed packages) |
+| Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
+
+Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
 
 ## 5. What is not shipped yet
 
@@ -123,6 +139,7 @@ GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
+GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```

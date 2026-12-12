@@ -36,6 +36,7 @@ extends CanvasLayer
 
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
+const InputBindings = preload("res://input_bindings.gd")
 
 const MAIN_MENU_SCENE := "res://main_menu.tscn"
 const BUTTON_WIDTH := 320.0
@@ -116,6 +117,7 @@ var _updating_settings_ui := false
 
 
 func _ready() -> void:
+	InputBindings.ensure_gamepad_bindings()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	layer = 90
 	_i18n = WorldI18n.new() if _i18n == null else _i18n
@@ -347,6 +349,9 @@ func _build_confirm_overlay() -> void:
 	_confirm_root.name = "ConfirmRoot"
 	_confirm_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_confirm_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Attach before wiring focus neighbors: `get_path()` is only meaningful for
+	# a node that is already inside the scene tree.
+	_root.add_child(_confirm_root)
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
@@ -416,7 +421,6 @@ func _build_confirm_overlay() -> void:
 		_confirm_buttons[index].focus_neighbor_bottom = next.get_path()
 
 	_confirm_root.visible = false
-	_root.add_child(_confirm_root)
 
 
 func _apply_labels() -> void:
