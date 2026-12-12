@@ -49,6 +49,10 @@ fi
 BUILD_VERSION="$(./scripts/version.sh | sed -n 's/.*version=\([^ ]*\).*/\1/p')"
 BUILD_COMMIT="$(./scripts/version.sh | sed -n 's/.*commit=\([^ ]*\).*/\1/p')"
 BUILD_DIRTY="$(./scripts/version.sh | sed -n 's/.*dirty=\([^ ]*\).*/\1/p')"
+BUILD_UNIX="$(date -u +%s)"
+
+LICENSE_FILE="$ROOT/LICENSE"
+if [[ -f "$LICENSE_FILE" ]]; then LICENSE_STATE=present; else LICENSE_STATE=unset; fi
 
 write_version_json() {
 	local dir="$1"
@@ -56,8 +60,62 @@ write_version_json() {
 	printf '{\n  "version": "%s",\n  "commit": "%s",\n  "dirty": %s,\n  "built_unix": %s\n}\n' \
 		"$BUILD_VERSION" "$BUILD_COMMIT" \
 		"$([[ "$BUILD_DIRTY" == "1" ]] && echo true || echo false)" \
-		"$(date -u +%s)" > "$dir/version.json"
+		"$BUILD_UNIX" > "$dir/version.json"
 	echo "PACKAGE_VERSION version=$BUILD_VERSION commit=$BUILD_COMMIT dirty=$BUILD_DIRTY path=$dir/version.json"
+}
+
+# Write a deterministic manifest beside version.json. The volatile
+# version.json/manifest.json are excluded so repeated builds hash the shipped
+# artifacts, not the timestamp. Sets MANIFEST_FILES to the listed file count.
+write_manifest() {
+	local dir="$1" target="$2"
+	mkdir -p "$dir"
+	MANIFEST_FILES="$(PKG_DIR="$dir" PKG_TARGET="$target" \
+		PKG_VERSION="$BUILD_VERSION" PKG_COMMIT="$BUILD_COMMIT" \
+		PKG_DIRTY="$BUILD_DIRTY" PKG_UNIX="$BUILD_UNIX" \
+		PKG_GODOT="$GODOT_VERSION" PKG_LICENSE_FILE="$LICENSE_FILE" \
+		python3 - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+
+root = Path(os.environ["PKG_DIR"])
+license_file = Path(os.environ["PKG_LICENSE_FILE"])
+license_value = "unset"
+if license_file.is_file():
+    license_value = license_file.read_text(encoding="utf-8", errors="replace").strip()
+
+# version.json carries built_unix and manifest.json cannot hash itself.
+excluded = {"version.json", "manifest.json"}
+files = []
+for entry in sorted(root.iterdir(), key=lambda p: p.name):
+    if entry.name in excluded or not entry.is_file() or entry.is_symlink():
+        continue
+    data = entry.read_bytes()
+    files.append({
+        "path": entry.name,
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    })
+files.sort(key=lambda item: item["path"])
+
+manifest = {
+    "version": os.environ["PKG_VERSION"],
+    "commit": os.environ["PKG_COMMIT"],
+    "dirty": os.environ["PKG_DIRTY"] == "1",
+    "built_unix": int(os.environ["PKG_UNIX"]),
+    "target": os.environ["PKG_TARGET"],
+    "godot_version": os.environ["PKG_GODOT"],
+    "files": files,
+    "license": license_value,
+}
+(root / "manifest.json").write_text(
+    json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+)
+print(len(files))
+PY
+)"
 }
 
 # A real export needs the GDExtension next to the project. Build the release
@@ -120,7 +178,12 @@ PY
 if [[ "$MODE" == "dryrun" ]]; then
 	DRY_DIR="${DRY_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/townsmith-package.XXXXXX")}"
 	write_version_json "$DRY_DIR/linux"
+	write_manifest "$DRY_DIR/linux" "dryrun"
+	LINUX_FILES="$MANIFEST_FILES"
 	write_version_json "$DRY_DIR/windows"
+	write_manifest "$DRY_DIR/windows" "dryrun"
+	WINDOWS_FILES="$MANIFEST_FILES"
+	echo "PACKAGE_MANIFEST status=ok version=$BUILD_VERSION commit=$BUILD_COMMIT target=dryrun files=$((LINUX_FILES + WINDOWS_FILES)) license=$LICENSE_STATE"
 	echo "PACKAGE_BUILD status=ok presets=2 templates=$TEMPLATES mode=dryrun dir=$DRY_DIR"
 	exit 0
 fi
@@ -149,6 +212,8 @@ build_target() {
 	fi
 	stat -c 'PACKAGE_BUILD_ARTIFACT preset=%n bytes=%s' "$abs" 2>/dev/null || true
 	write_version_json "$ROOT/build/$subdir"
+	write_manifest "$ROOT/build/$subdir" "$TARGET"
+	echo "PACKAGE_MANIFEST status=ok version=$BUILD_VERSION commit=$BUILD_COMMIT target=$TARGET files=$MANIFEST_FILES license=$LICENSE_STATE"
 }
 
 case "$TARGET" in
