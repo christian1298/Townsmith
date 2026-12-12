@@ -302,3 +302,11 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 Reduced motion now reaches the UI itself. `godot/ui_motion.gd` is the single gate (`duration()` returns `0.0` when the setting is On, otherwise clamps to 150 ms), and four real surfaces opt in: the Esc pause menu open/close, the Save As dialog, the pause restart-confirmation dialog, and the campaign objective panel when it returns after `Shift+K` replay. Focus is claimed before the transition starts, and `cancel()` writes the target alpha/resting position so a control is never stranded mid-fade. Marker: `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`, CI settings loop).
 
 - **Deferred.** A visual pass on target hardware; future animation must opt in through `UiMotion`. The main menu itself stays unanimated.
+
+### Wave 78 right-to-left groundwork (2026-12-12)
+
+- **Resolver.** `LanguagePacks.direction(locale, packs)` returns `ltr`/`rtl` from the closed `ar`/`he`/`fa`/`ur` table (regions included). A pack `direction` field wins in either direction and an invalid value is skipped; unknown locales are ltr. `WorldI18n.direction()` resolves against the discovered packs.
+- **Godot.** `godot/ui_direction.gd` applies `Control.layout_direction` to the main-menu root and its Settings, slot-picker, and recovery overlay roots on every locale change; child containers, labels, option buttons, and anchored panels mirror with it. `UiDirection.mirror_anchors()` is the fallback for controls outside an RTL root.
+- **Pseudo-RTL.** `scripts/check_pseudo_locale.py --rtl` reverses words, keeps placeholders, adds `RLI`/`RLM`/`PDI` bidi controls, and prints `PSEUDO_LOCALE_RTL editor=324 world=960 content=34 long=13 dir=rtl status=ok`.
+- **Smoke.** `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`) covers the resolver, pack override, mirrored roots, and no clipping in the Language/Volume/UI-scale/Sensitivity rows at 100% and 150%.
+- **Deferred.** RTL translations, per-pack fonts with Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, and a recorded RTL visual pass. The main menu is the only production surface mirrored in this slice.
