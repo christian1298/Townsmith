@@ -21,6 +21,8 @@ const CampaignBalance = preload("res://campaign_balance.gd")
 const FirstHourGuide = preload("res://first_hour_guide.gd")
 const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
+const BuildingDetail = preload("res://building_detail.gd")
+const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
@@ -59,6 +61,7 @@ const GAMEPAD_ACTIONS := [
 	"bulldoze",
 	"time_focus",
 	"guide",
+	"detail",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -507,6 +510,12 @@ var _first_hour_complete_toasted := false
 ## The treasury block has rendered at least once this session. The budget step
 ## has no separate monthly panel on this branch; opening F1 counts.
 var _first_hour_budget_seen := false
+## Read-only selected-building detail card (docs/100, docs/101). The world
+## assembles the state from bridge reads; the card never mutates anything.
+var building_detail
+var building_detail_refresh_accum := 0.0
+var _starter_categories: Dictionary = {}
+var _starter_categories_loaded := false
 var status_label: Label
 var modal_label: Label
 var dashboard_panel: PanelContainer
@@ -872,6 +881,8 @@ func _ready() -> void:
 		return
 	if user_args.has("--first-hour-service-smoke"):
 		FirstHourServiceSmoke.new().run(self)
+	if user_args.has("--building-detail-smoke"):
+		BuildingDetailSmoke.new().run(self)
 		return
 	# A fresh New City launch gets the first-hour guide and the one-shot
 	# fly-in. Resume never reopens either: loading a save is not a new city.
@@ -981,6 +992,13 @@ func _process(delta: float) -> void:
 			_update_citizen_panel()
 	else:
 		citizen_refresh_accum = 0.0
+	if building_detail != null and building_detail.is_open():
+		building_detail_refresh_accum += delta
+		if building_detail_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
+			building_detail_refresh_accum = 0.0
+			_update_building_detail()
+	else:
+		building_detail_refresh_accum = 0.0
 	if heatmap_visible:
 		heatmap_refresh_accum += delta
 		if heatmap_refresh_accum >= HEATMAP_REFRESH_SECONDS:
@@ -1163,6 +1181,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			_return_to_mayor()
 			return
 		if event.physical_keycode == KEY_ESCAPE:
+			if building_detail != null and building_detail.is_open():
+				_close_building_detail()
+				return
 			if follow_active:
 				_stop_follow(i18n.t("base.ui.citizen.follow_stopped"))
 			elif citizen_visible:
@@ -1204,6 +1225,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# The selected-building card owns B (close) and E (focus) while it is
+			# open. B otherwise cycles the starter blueprint; that is unchanged
+			# when the card is closed.
+			if building_detail != null and building_detail.is_open():
+				if event.physical_keycode == KEY_B and not event.shift_pressed:
+					_close_building_detail()
+					return
+				if event.physical_keycode == KEY_E and not event.ctrl_pressed:
+					_focus_building_detail()
+					return
 			# Ctrl+Z undoes the last committed road run. The ids are bridge
 			# state; a loaded world clears the run, so undo never removes a
 			# segment the player did not place in this session.
@@ -1866,6 +1897,10 @@ func _setup_ui() -> void:
 	first_hour_guide.reset_requested.connect(_on_first_hour_reset)
 	layer.add_child(first_hour_guide)
 	first_hour_guide.set_slot(AppState.selected_slot)
+	building_detail = BuildingDetail.new()
+	building_detail.name = "BuildingDetail"
+	building_detail.configure(i18n)
+	layer.add_child(building_detail)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -2060,6 +2095,7 @@ func _photo_hud_items() -> Array:
 		campaign_toast,
 		dashboard_panel,
 		citizen_panel,
+		building_detail,
 		settlement_rename_panel,
 		_library_picker_root,
 		_save_status_label,
@@ -2310,6 +2346,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "time_focus"
 			JOY_BUTTON_RIGHT_STICK:
 				return "guide"
+			JOY_BUTTON_RIGHT_SHOULDER:
+				return "detail"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -2349,6 +2387,10 @@ func _dispatch_gamepad(action: String) -> bool:
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
+	# B closes the selected-building card and returns focus to the build strip
+	# before the normal cancel path can open the pause overlay.
+	if building_detail != null and building_detail.is_open() and action == "ui_cancel":
+		return _close_building_detail()
 	var handled := false
 	# While the time cluster owns focus, the normal pad navigation and A
 	# belong to the GUI: let the event fall through instead of moving the
@@ -2413,6 +2455,8 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = time_controls != null and time_controls.focus_first()
 			"guide":
 				handled = _focus_first_hour_guide()
+			"detail":
+				handled = _focus_building_detail()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -6044,6 +6088,8 @@ func _toggle_citizen_panel() -> bool:
 		citizen_panel.visible = citizen_visible
 	citizen_refresh_accum = 0.0
 	if citizen_visible:
+		if building_detail != null:
+			building_detail.close()
 		_update_citizen_panel()
 	return citizen_visible
 
@@ -6052,6 +6098,185 @@ func _close_citizen_panel() -> void:
 	if citizen_panel != null:
 		citizen_panel.visible = false
 	citizen_refresh_accum = 0.0
+
+
+# --- Selected-building details (read-only) ---------------------------------
+#
+# The card is built from bridge reads only: `world_placements` for name,
+# footprint and blueprint; `world_bulldoze_preview` for completion, phase,
+# progress, residents and workers; `construction_sites` for crew, material and
+# trade; and the population runtime for resident/job capacity. Nothing here
+# writes a placement, site, household, treasury, or save.
+
+## Category code from the starter catalog for a blueprint id, or "" when the
+## id is not a starter. Cached: the catalog is static for the session.
+func _starter_category(id: String) -> String:
+	if id == "":
+		return ""
+	if not _starter_categories_loaded:
+		var catalog: Dictionary = core.starter_library(SEED)
+		if bool(catalog.get("ok", false)):
+			_starter_categories_loaded = true
+			for item in catalog.get("items", []):
+				_starter_categories[str(item.get("id", ""))] = str(item.get("category", ""))
+	return str(_starter_categories.get(id, ""))
+
+
+func _show_building_detail() -> bool:
+	if building_detail == null or selected_id < 0:
+		return false
+	var state := _building_detail_state()
+	if state.is_empty():
+		building_detail.close()
+		return false
+	if citizen_visible:
+		_close_citizen_panel()
+	return building_detail.show_state(state)
+
+
+func _update_building_detail() -> void:
+	if building_detail == null or not building_detail.is_open():
+		return
+	if selected_id < 0:
+		building_detail.close()
+		return
+	var state := _building_detail_state()
+	if state.is_empty():
+		building_detail.close()
+	else:
+		building_detail.refresh(state)
+
+
+## Esc/B path. The building stays selected; focus returns to the world's build
+## strip, which is the stable keyboard/pad owner for the 3D selection.
+func _close_building_detail() -> bool:
+	if building_detail == null or not building_detail.is_open():
+		return false
+	building_detail.close()
+	_ensure_focus_owner(_build_pad)
+	return true
+
+
+func _focus_building_detail() -> bool:
+	if building_detail == null or not building_detail.is_open():
+		return false
+	return building_detail.focus_panel()
+
+
+func _building_detail_state() -> Dictionary:
+	if selected_id < 0:
+		return {}
+	var placement := _selected_placement()
+	if placement.is_empty():
+		return {}
+	var placement_id := selected_id
+	var preview: Dictionary = core.world_bulldoze_preview(SEED, placement_id)
+	if not bool(preview.get("ok", false)):
+		return {}
+	var site := _construction_site_for(placement_id)
+	var complete := bool(preview.get("complete", true))
+	var missing: Dictionary = {}
+
+	var state: Dictionary = {
+		"id": placement_id,
+		"name": _starter_display(
+			str(placement.get("blueprint_id", "")),
+			str(placement.get("name", ""))),
+		"blueprint_id": str(placement.get("blueprint_id", "")),
+	}
+	if str(state["name"]).strip_edges() == "":
+		missing["name"] = "base.ui.building_detail.missing.name_unknown"
+	if str(state["blueprint_id"]).strip_edges() == "":
+		missing["blueprint"] = "base.ui.building_detail.missing.no_blueprint"
+
+	var category := _starter_category(str(state["blueprint_id"]))
+	if category != "":
+		state["kind"] = category
+	else:
+		missing["kind"] = "base.ui.building_detail.missing.kind_unknown"
+
+	var footprint: PackedFloat32Array = placement.get("footprint", PackedFloat32Array())
+	if footprint.size() == 2:
+		state["footprint"] = footprint
+	else:
+		missing["footprint"] = "base.ui.building_detail.missing.footprint_unknown"
+
+	if site.is_empty():
+		missing["phase"] = "base.ui.building_detail.missing.no_construction_record"
+		missing["progress"] = "base.ui.building_detail.missing.no_construction_record"
+		missing["crew"] = "base.ui.building_detail.missing.no_construction_record"
+		missing["materials"] = "base.ui.building_detail.missing.no_construction_record"
+	else:
+		var phase := str(site.get("phase", ""))
+		if phase != "":
+			state["phase"] = phase
+		else:
+			missing["phase"] = "base.ui.building_detail.missing.phase_unknown"
+		if site.has("progress"):
+			state["progress"] = float(site.get("progress", 0.0))
+			if site.has("phase_progress"):
+				state["phase_progress"] = float(site.get("phase_progress", 0.0))
+		else:
+			missing["progress"] = "base.ui.building_detail.missing.progress_unknown"
+		var trade := str(site.get("trade", ""))
+		if trade != "":
+			state["crew"] = {
+				"trade": trade,
+				"assigned": int(site.get("crew_assigned", 0)),
+				"required": int(site.get("crew_required", 0)),
+			}
+		else:
+			missing["crew"] = "base.ui.building_detail.missing.no_trade"
+		var required := int(site.get("materials_required", 0))
+		if required > 0:
+			state["materials"] = {
+				"required": required,
+				"delivered": int(site.get("materials_delivered", 0)),
+			}
+		else:
+			missing["materials"] = "base.ui.building_detail.missing.no_materials"
+
+	# Next inspection is the modeled final inspection phase; there is no
+	# scheduled inspection time in the v0 state, so absent means `—` + reason.
+	if not site.is_empty():
+		var phase := str(site.get("phase", ""))
+		if phase == "inspection":
+			state["inspection"] = {
+				"status": "in_progress",
+				"progress": float(site.get("phase_progress", 0.0)),
+			}
+		elif phase == "complete":
+			missing["inspection"] = "base.ui.building_detail.missing.inspection_complete"
+		elif phase != "":
+			missing["inspection"] = "base.ui.building_detail.missing.inspection_not_scheduled"
+		else:
+			missing["inspection"] = "base.ui.building_detail.missing.no_construction_record"
+	elif complete:
+		missing["inspection"] = "base.ui.building_detail.missing.inspection_complete"
+	else:
+		missing["inspection"] = "base.ui.building_detail.missing.no_construction_record"
+
+	var resident_capacity := int(placement.get("resident_capacity", 0))
+	var job_slots := int(placement.get("job_slots", 0))
+	if not complete:
+		missing["occupancy"] = "base.ui.building_detail.missing.occupancy_after_completion"
+	elif resident_capacity <= 0 and job_slots <= 0:
+		missing["occupancy"] = "base.ui.building_detail.missing.no_capacity"
+	else:
+		var population: Dictionary = core.population_state()
+		if not bool(population.get("open", false)):
+			missing["occupancy"] = "base.ui.building_detail.missing.population_closed"
+		else:
+			state["occupancy"] = {
+				"residents": int(preview.get("residents", 0)),
+				"resident_capacity": resident_capacity,
+				"workers": int(preview.get("workers", 0)),
+				"job_slots": job_slots,
+			}
+
+	missing["services"] = "base.ui.building_detail.missing.services_not_tracked"
+	state["missing"] = missing
+	return state
 
 func _toggle_follow() -> bool:
 	if follow_active:
@@ -8100,6 +8325,7 @@ func _select_placement(id: int) -> bool:
 		_update_citizen_panel()
 	if bulldoze_mode:
 		_refresh_bulldoze_target(true)
+	_show_building_detail()
 	return true
 
 func _clear_selection() -> void:
@@ -8108,6 +8334,8 @@ func _clear_selection() -> void:
 	district_focus_selection = false
 	if selection_box != null:
 		selection_box.visible = false
+	if building_detail != null:
+		building_detail.close()
 	_update_hud()
 	if citizen_visible:
 		_update_citizen_panel()
@@ -9402,6 +9630,8 @@ func _tick_named_lifecycle(days: float) -> Dictionary:
 	_update_hud()
 	if citizen_visible:
 		_update_citizen_panel()
+	if building_detail != null and building_detail.is_open():
+		_update_building_detail()
 	if materialization_visible:
 		_step_materialization()
 	return result

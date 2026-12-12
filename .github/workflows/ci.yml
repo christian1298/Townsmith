@@ -405,7 +405,8 @@ jobs:
             smoke_road_drag \
             smoke_time_controls \
             smoke_first_hour \
-            smoke_first_hour_service; do
+            smoke_first_hour_service \
+            smoke_building_detail; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
