@@ -150,7 +150,7 @@ var _mute_toggle: CheckButton
 
 ## Absolute persistence target; the smoke points this at an isolated file so it
 ## never touches the real `user://settings.cfg`.
-var _settings_path: String = MenuSettings.SETTINGS_PATH
+var _settings_path: String = MenuSettings.active_settings_path()
 var _volume := MenuSettings.DEFAULT_VOLUME
 var _muted := MenuSettings.DEFAULT_MUTED
 ## Live cadence mirrored from `MenuSettings`. Changing it applies to the running
@@ -201,7 +201,7 @@ func configure(
 ## Point persistence at another `ConfigFile`. The smoke uses an isolated path;
 ## an empty path restores the shared default.
 func set_settings_path(path: String) -> void:
-	_settings_path = path if not path.is_empty() else MenuSettings.SETTINGS_PATH
+	_settings_path = path if not path.is_empty() else MenuSettings.active_settings_path()
 
 
 func _build_ui() -> void:

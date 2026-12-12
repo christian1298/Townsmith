@@ -113,8 +113,18 @@ extends RefCounted
 ## the rest is pure and is exercised directly by `--menu-smoke`,
 ## `--display-settings-smoke`, `--vsync-smoke`, `--ui-scale-smoke`, and
 ## `--camera-settings-smoke`.
+##
+## Persistence is per profile (`profile.gd`, docs/102): `default` keeps
+## `user://settings.cfg` byte-for-byte and a named profile uses
+## `user://profiles/<id>/settings.cfg`. Every function that takes a `path`
+## accepts `ACTIVE_PATH` (the default) to use the live profile, or an explicit
+## path (the smokes do this) unchanged. An explicit empty path still means an
+## invalid target, as before.
 
 const SETTINGS_PATH := "user://settings.cfg"
+## Sentinel for "resolve the live profile's path". Never handed to ConfigFile.
+const ACTIVE_PATH := "@active"
+const Profile = preload("res://profile.gd")
 const ColorMode = preload("res://color_mode.gd")
 const PrivacyConsent = preload("res://privacy_consent.gd")
 const VERSION := 1
@@ -189,6 +199,34 @@ static var _crash_reports_loaded := false
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
+
+
+## `@active` resolves to the live profile; every other string is returned
+## unchanged, so explicit paths (including `""`) keep their old meaning.
+static func _resolve_path(path: String) -> String:
+	if path == ACTIVE_PATH:
+		return Profile.settings_path()
+	return path
+
+
+## The live profile id (`default` when no flag/env is set).
+static func active_profile() -> String:
+	return Profile.active_profile()
+
+
+## The three paths for `id`; see `profile.gd`. Sanitizes the id.
+static func profile_paths(id: String) -> Dictionary:
+	return Profile.profile_paths(id)
+
+
+## The live profile's settings file.
+static func active_settings_path() -> String:
+	return Profile.settings_path()
+
+
+## The live profile's editor preferences file.
+static func active_editor_prefs_path() -> String:
+	return Profile.editor_prefs_path()
 
 
 ## Whole-number volume in 0..100. Numbers round and clamp; anything else is
@@ -320,14 +358,14 @@ static func apply_color_mode(raw) -> String:
 
 
 ## Read `[accessibility] color_mode` from `path` into the live value.
-static func load_color_mode(path: String = SETTINGS_PATH) -> String:
+static func load_color_mode(path: String = ACTIVE_PATH) -> String:
 	var state := load_from(path)
 	return apply_color_mode(state.get("color_mode", DEFAULT_COLOR_MODE))
 
 
 ## Load the color mode once per process. A scene opened directly (the editor)
 ## never passes through the menu's settings load, so it calls this in `_ready`.
-static func ensure_color_mode_loaded(path: String = SETTINGS_PATH) -> String:
+static func ensure_color_mode_loaded(path: String = ACTIVE_PATH) -> String:
 	if _color_mode_loaded:
 		return color_mode
 	return load_color_mode(path)
@@ -349,7 +387,7 @@ static func apply_reduced_motion(raw) -> bool:
 
 
 ## Read `[accessibility] reduced_motion` from `path` into the live value.
-static func load_reduced_motion(path: String = SETTINGS_PATH) -> bool:
+static func load_reduced_motion(path: String = ACTIVE_PATH) -> bool:
 	var state := load_from(path)
 	return apply_reduced_motion(
 		state.get("reduced_motion", DEFAULT_REDUCED_MOTION)
@@ -358,7 +396,7 @@ static func load_reduced_motion(path: String = SETTINGS_PATH) -> bool:
 
 ## Load the flag once per process. A world or editor scene opened directly
 ## never passes through the menu's settings load, so it calls this at setup.
-static func ensure_reduced_motion_loaded(path: String = SETTINGS_PATH) -> bool:
+static func ensure_reduced_motion_loaded(path: String = ACTIVE_PATH) -> bool:
 	if _reduced_motion_loaded:
 		return reduced_motion
 	return load_reduced_motion(path)
@@ -388,7 +426,8 @@ static func sanitize_slot_sort(raw) -> String:
 ## (including a developer's real volume/display choices). A missing or
 ## unreadable file starts from an empty ConfigFile; the value is sanitized so a
 ## bad token can never reach the file.
-static func save_slot_sort(raw, path: String = SETTINGS_PATH) -> Error:
+static func save_slot_sort(raw, path: String = ACTIVE_PATH) -> Error:
+	path = _resolve_path(path)
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
 	var dir := path.get_base_dir()
@@ -417,14 +456,14 @@ static func apply_autosave(raw) -> int:
 
 
 ## Read `[gameplay] autosave_seconds` from `path` into the live value.
-static func load_autosave(path: String = SETTINGS_PATH) -> int:
+static func load_autosave(path: String = ACTIVE_PATH) -> int:
 	var state := load_from(path)
 	return apply_autosave(state.get("autosave_seconds", DEFAULT_AUTOSAVE_SECONDS))
 
 
 ## Load the cadence once per process. The world scene calls this at setup so a
 ## world opened without the menu still honours the saved choice.
-static func ensure_autosave_loaded(path: String = SETTINGS_PATH) -> int:
+static func ensure_autosave_loaded(path: String = ACTIVE_PATH) -> int:
 	if _autosave_loaded:
 		return autosave_seconds
 	return load_autosave(path)
@@ -455,7 +494,7 @@ static func apply_crash_reports(raw) -> String:
 
 
 ## Read `[privacy] crash_reports` from `path` into the live value.
-static func load_crash_reports(path: String = SETTINGS_PATH) -> String:
+static func load_crash_reports(path: String = ACTIVE_PATH) -> String:
 	var state := load_from(path)
 	return apply_crash_reports(
 		state.get("crash_reports", DEFAULT_CRASH_REPORTS)
@@ -465,7 +504,7 @@ static func load_crash_reports(path: String = SETTINGS_PATH) -> String:
 ## Load the consent mode once per process. The menu's settings load and the
 ## standalone smoke call this; the wrapper reads the same key via
 ## `scripts/privacy_consent.sh`.
-static func ensure_crash_reports_loaded(path: String = SETTINGS_PATH) -> String:
+static func ensure_crash_reports_loaded(path: String = ACTIVE_PATH) -> String:
 	if _crash_reports_loaded:
 		return crash_reports
 	return load_crash_reports(path)
@@ -507,7 +546,7 @@ static func apply_camera_look(sensitivity_raw, invert_raw) -> Dictionary:
 
 ## Read `[input]` from `path` into the live values. Called by the menu when it
 ## loads settings and by `ensure_camera_look_loaded`.
-static func load_camera_look(path: String = SETTINGS_PATH) -> Dictionary:
+static func load_camera_look(path: String = ACTIVE_PATH) -> Dictionary:
 	var state := load_from(path)
 	return apply_camera_look(
 		state.get("sensitivity", DEFAULT_SENSITIVITY),
@@ -519,7 +558,7 @@ static func load_camera_look(path: String = SETTINGS_PATH) -> Dictionary:
 ## a world scene) never passes through the menu's settings load, so its camera
 ## calls this in `_ready`. Missing or broken files fall back to the defaults and
 ## never touch the display.
-static func ensure_camera_look_loaded(path: String = SETTINGS_PATH) -> Dictionary:
+static func ensure_camera_look_loaded(path: String = ACTIVE_PATH) -> Dictionary:
 	if _look_loaded:
 		return {"sensitivity": safe_look_sensitivity(), "invert_y": look_invert_y}
 	return load_camera_look(path)
@@ -614,7 +653,8 @@ static func defaults() -> Dictionary:
 ## autosave_seconds, crash_reports, loaded}`. `loaded` is true only when the
 ## file was read and accepted, so callers can tell a defaults fallback from a
 ## real save.
-static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
+static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
+	path = _resolve_path(path)
 	var result := defaults()
 	if path.is_empty() or not FileAccess.file_exists(path):
 		return result
@@ -693,6 +733,7 @@ static func save_to(
 	slot_sort = null,
 	crash_reports = null
 ) -> Error:
+	path = _resolve_path(path)
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
 	var dir := path.get_base_dir()

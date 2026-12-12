@@ -290,3 +290,9 @@ The pause menu gained **Save As…** directly after Save Now. It opens an in-pan
 ### Slot preview repair (2026-12-12)
 
 The slot picker gained a focusable **Repair previews** action and a pure `repair_previews(dir)` scan in `godot/save_slots.gd`. Missing images are generated as 128×72 RGBA PNGs from stable save facts (slot number, population, age, and a SHA-256 digest of the save bytes); an unreadable PNG is copied to `<thumb>.corrupt` and regenerated; a valid PNG keeps its exact bytes; a slot with no save is skipped. No viewport or clock is involved, so the same save and facts produce byte-identical output, and a second scan repairs nothing. The picker reports `Repaired 2 previews · replaced 1 corrupt` in its status line without closing or blocking. Marker: `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` (`scripts/smoke_thumb_repair.sh`, two identical runs).
+
+### Wave 78 per-profile settings storage (2026-12-12)
+
+`godot/profile.gd` resolves a profile id from `--profile <id>` (user args, after `--`), then `TOWNSMITH_PROFILE`, then `default`; it lowercases and sanitizes to `[a-z0-9_-]{1,32}` and falls back to `default` for anything malformed. `MenuSettings`, `InputBindings`, and the editor prefs now read and write the resolved paths. `default` keeps `user://settings.cfg`, `user://input_bindings.cfg`, and `user://editor_prefs.cfg` byte-for-byte; a named profile uses `user://profiles/<id>/` and creates the directory only on its first save. An existing install is never copied or moved, and a named profile starts from built-in defaults. Contract: `PROFILE_SETTINGS status=ok checks=43 default=1 legacy=1 isolate=1 sanitize=1 persist=1` (`scripts/smoke_profile_settings.sh`, including a two-process restart).
+
+- **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.

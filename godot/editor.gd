@@ -253,7 +253,9 @@ const SNAP_STEPS: Array[float] = [0.1, 0.5, 1.0]
 const SNAP_PREFS_PATH := "user://editor_prefs.cfg"
 var snap_enabled := false
 var snap_step_m := 0.1
-var _snap_prefs_path := SNAP_PREFS_PATH
+## Per-profile prefs (docs/102): `default` keeps `user://editor_prefs.cfg`,
+## a named profile uses `user://profiles/<id>/editor_prefs.cfg`.
+var _snap_prefs_path := EditorMenuSettings.active_editor_prefs_path()
 var _snap_row: HBoxContainer
 var _snap_toggle: CheckButton
 var _snap_step_option: OptionButton
@@ -4665,6 +4667,9 @@ func _load_editor_prefs() -> void:
 
 
 func _save_editor_prefs() -> void:
+	var dir := _snap_prefs_path.get_base_dir()
+	if not dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(dir)
 	var config := ConfigFile.new()
 	config.set_value("editor", "snap_enabled", snap_enabled)
 	config.set_value("editor", "snap_step_m", snap_step_m)
