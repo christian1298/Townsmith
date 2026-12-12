@@ -94,7 +94,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
 | Example mod on a clean install | **Ready** | `MOD_EXAMPLE status=ok entries=3 pack=tutorial:town`; `examples/mod/` | A released build + store install path |
-| WASM mod sandbox | **Partial** | Deny-by-default validator (`MOD_SANDBOX checks=19 imports=0`); host ABI v0 specified with **D-046 (Proposed)** and `crates/core_city/src/mod_abi.rs` (6 tests) | Accepted ADR, execution runtime, import activation |
+| WASM mod sandbox | **Partial** | Deny-by-default validator (`MOD_SANDBOX checks=19 imports=0`); host ABI v0 specified with **D-046 (Proposed)**; the content-kind allowlist (**D-047**, six kinds + schema version + pinned view) and event bounds (**D-048**, 256/4096, drop-newest) are accepted and enforced as types in `crates/core_city/src/mod_abi.rs` (15 tests) | D-046 acceptance, execution runtime, import activation |
 | 2-player and 4-player co-op | **Partial** | Loopback/interest/vote smokes; `RECONNECT_STRESS clients=4 rounds=3`; `SOAK_24H_SMOKE` wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
 | Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban, `--ban-list`/`--ban-remove` CLI (`auth_ban_command_listen`, `ban_cli`) | Expiring bans, IP bans, production cert flow |

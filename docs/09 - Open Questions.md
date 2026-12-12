@@ -2,7 +2,7 @@
 title: Open Questions
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-12
 tags:
   - townsmith
   - questions
@@ -212,6 +212,8 @@ These support D-033, whose core data model and first server/bridge slices are im
 | **Q-039** | How are modded blueprints shared? | Bundled with the mod or published separately; hash in the manifest | Normal |
 
 **Q-033 proposed answer:** D-044 (WASM-only sandbox). WASM via `wasmtime` would be the only untrusted behavior runtime for v1 — no Lua, no WASI, no host filesystem/network, fuel and memory metering per tick, deterministic RNG/clock handles, server-only execution, a hashed `script` entry in the pack manifest, and no native mods. The question stays open until the ADR is accepted; Q-035 and Q-037 remain open.
+
+**Script-host ABI follow-ups:** Q-134 (content kinds and versioning) is answered by D-047 (Accepted 2026-12-12), and Q-135 (event queue bounds and overflow) by D-048 (Accepted 2026-12-12). See the Answered table.
 
 ## Content identity questions
 
@@ -513,6 +515,8 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | **Q-111** | What is the stable player identity source — a server-issued per-save id, Steam ID, account/password, or the current display name? | Server-issued per-save `PlayerId(u64)`, with the display name as a mutable label; Steam/account authentication later. A free-form owner string is never identity. | 2026-11-24 | D-033 |
 | **Q-116** | How stable must a pack checksum be across pack versions, and can a save accept a compatible newer pack? | Exact `pack_checksum` remains the default. A pack may declare a bounded list of prior pack/registry checksum pairs plus a `compatibility_reason`; loading one requires an explicit opt-in and records the accepted prior checksum. No version ranges, auto-accept, or silent rewrite; a changed `registry_checksum` still fails unless the exact pair is listed. **Proposed (D-036); no loader code yet.** | 2026-11-24 | D-036 |
 | **Q-118** | How are renamed or removed content IDs migrated in saves and blueprints, and who owns the mapping? | Every pack manifest declares a monotonic `content_version` and explicit per-format `from -> to` maps; base migrations ship with the game. Unmapped IDs fail the load with no substitution or deletion. Applying a migration is an explicit save rewrite with a result summary, and saves and blueprints share the same map. **Proposed (D-037); no loader code yet.** | 2026-11-24 | D-037 |
+| **Q-134** | Which content kinds may the script host `read_definition` return, and how is that view versioned when a live pack changes? | Exactly six kinds, named by their pack document section: `materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`. Each carries schema version 1 (`READ_DEFINITION_SCHEMA_VERSION`), matching `CONTENT_DOC_FORMAT_VERSION`. The view is pinned to the world's single live-pack identity at host construction, so a pack change is invisible until reload. Unknown kind, malformed ID, and absent ID return `abi.unknown_kind`, `abi.invalid_id`, and `abi.unknown_id` with no partial read. | 2026-12-12 | D-047 |
+| **Q-135** | Does `emit_event` need a per-tick queue bound, and what happens on overflow? | Yes: 256 events per script instance per tick and 4096 globally per tick. FIFO drop-newest, with a per-instance per-tick dropped counter surfaced in the host result and one warn log per instance per session. Overflow never fails the tick; drain order is `(script id, emission index)`. | 2026-12-12 | D-048 |
 
 ## How to answer a question
 
@@ -553,5 +557,5 @@ These support D-041 (Accepted 2026-11-30) and [[83 - Remote Transport and Authen
 | Q-131 | TLS channel binding versus cross-connection resume (AUTH-03 deferred) |
 | Q-132 | Per-IP handshake-attempt budget (D-041 follow-up) |
 | Q-133 | M0 smoke aggregate versus CI step-list parity |
-| Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (D-046) |
-| Q-135 | Per-tick `emit_event` queue bound and overflow behaviour (D-046) |
+| Q-134 | Content kinds exposed by the script host `read_definition` and their versioning (answered 2026-12-12 by D-047) |
+| Q-135 | Per-tick `emit_event` queue bound and overflow behaviour (answered 2026-12-12 by D-048) |

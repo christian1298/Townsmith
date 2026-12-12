@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-12
 tags:
   - townsmith
   - adr
@@ -64,6 +64,8 @@ tags:
 | D-044 | WASM is the only untrusted behavior sandbox in v1 | Proposed | 2026-12-03 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-045 | One opt-in live content pack per server world, saved as outer v3 | Accepted | 2026-12-04 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[87 - Save Schema Freeze]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 | D-046 | Sandboxed script host ABI v0 is a small, deterministic, capability-free call set | Proposed | 2026-12-10 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
+| D-047 | `read_definition` exposes a closed, versioned content-kind allowlist | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
+| D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 
 ---
 
@@ -2650,12 +2652,131 @@ D-044 makes WASM the only untrusted behavior sandbox and keeps it proposed: `mod
 
 ### Open questions
 
-- **Q-134:** which content kinds may `read_definition` return, and how is that view versioned when a live pack changes?
-- **Q-135:** does `emit_event` need a bounded queue per tick, and what happens on overflow?
+- **Q-134:** which content kinds may `read_definition` return, and how is that view versioned when a live pack changes? — **Answered 2026-12-12 by D-047 (Accepted).**
+- **Q-135:** does `emit_event` need a bounded queue per tick, and what happens on overflow? — **Answered 2026-12-12 by D-048 (Accepted).**
 
 ### Review trigger
 
 Accept before any runtime or interpreter dependency is added, before `ALLOWED_HOST_IMPORTS` becomes non-empty, or before a script is allowed to run on the authoritative server. Revisit if a mod needs persistence, assets, or cross-mod calls.
+
+---
+
+## D-047 — `read_definition` exposes a closed, versioned content-kind allowlist
+
+**Status:** Accepted · **Date:** 2026-12-12 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]]
+
+### Context
+
+D-046 fixes five host calls but leaves Q-134 open: `read_definition` takes a kind string and an ID, and nothing yet says which kinds are legal, how their schemas are versioned, or what happens when the live pack changes. The content layer already has a closed set: `DocumentKind::ALL` in `crates/core_city/src/content_docs.rs` defines six validated document kinds, `RuntimeContent` (D-045) resolves exactly one base layer plus one live pack, and the bridge `content_definition` call already uses the plural document section names.
+
+Job trades (D-018/D-023), district policy (D-030/D-031), and localization (D-022) are code- or user-pack-defined and have no validated content-document schema. A script that could ask for an arbitrary kind would need a second content contract; a view that followed a pack change mid-tick would make replay depend on when the script ran. Both outcomes conflict with D-006, D-042, D-045, and D-020.
+
+### Decision
+
+1. **Closed allowlist of six kinds**, using the pack document section names: `materials`, `props`, `rooms`, `recipes`, `buildings`, `tech`. No other kind is exposed in v0: not `jobs`, `policies`, `locales`, blueprints, `.tsbp` packages, or arbitrary JSON. The list is `DEFINITION_KINDS` in `crates/core_city/src/mod_abi.rs` and is tied one-to-one to `DocumentKind::ALL`.
+2. **Each kind carries an integer schema version.** v0 is `READ_DEFINITION_SCHEMA_VERSION = 1` for all six, matching `CONTENT_DOC_FORMAT_VERSION`. Every successful read returns the kind's version alongside its bytes. A kind bumps its own version when its JSON schema changes; adding or removing a kind is a new ADR.
+3. **The view is pinned at host construction.** `DefinitionView` captures one `DefinitionViewPin` — the world's single live pack ID, version, and documents checksum (D-045), or the base-only identity — and never re-resolves it. A pack change mid-session is invisible until the host is rebuilt or the world is reloaded.
+4. **Typed failures, no partial reads.** An unknown kind returns `abi.unknown_kind`, a malformed or non-namespaced ID returns `abi.invalid_id`, and an ID absent from the pinned view returns `abi.unknown_id`. A failed read returns no bytes and never falls back to another kind, another pack, or the base layer.
+5. **Determinism.** For the same pinned pack and ID, the bytes are identical across calls and runs; the host serializes definitions in the canonical document order and encoding already used by the D-042 merge. IDs follow D-006 (`namespace:path`); there are no aliases or case folding.
+6. **Read-only.** `read_definition` returns bytes only. It does not execute content, mutate the registry, or open a write path; Q-035 still governs writes.
+
+### Consequences
+
+**Positive**
+
+- The ABI's content surface is exactly the validated document set, so a script cannot reach a second, unvalidated content contract.
+- Pinning the identity makes replay independent of pack changes and keeps D-020 goldens meaningful.
+- Returning a per-kind schema version lets a script reject a document shape it does not understand without host-side shims.
+- Unknown kinds and IDs fail closed with stable codes, and the absence of partial reads keeps the guest memory contract simple.
+
+**Negative**
+
+- Scripts cannot read jobs, district policy, locale strings, blueprints, or `.tsbp` metadata. Those need a content schema and a new ADR first.
+- Pinning means a long session cannot observe a hot-reloaded pack; the operator must restart the host, consistent with D-045's reload rule.
+- Six kinds times a schema version is a compatibility matrix the validator and every host implementation must keep current.
+- The wire names are plural while `DocumentKind::as_str` is singular; the mapping lives in one table and must not drift.
+
+**Neutral**
+
+- Base-only worlds pin a base identity and expose the same six kinds; nothing changes for worlds without a live pack.
+- The call count and byte budgets are unchanged from D-046; this ADR only constrains the payload behind `read_definition`.
+- No runtime is enabled by this ADR. `mod_sandbox::ALLOWED_HOST_IMPORTS` stays empty until the D-044/D-046 gate opens.
+
+### Alternatives considered
+
+- **Expose every registry key, including jobs/policy/locale.** Rejected: those collections have no versioned document schema, so a script would depend on internal Rust shapes or user-pack strings that are not part of the content identity.
+- **Expose blueprints and `.tsbp` packages.** Rejected: they are binary packages with their own hash and library rules (D-027/D-032), not content definitions, and reading them would widen the capability surface beyond a definition view.
+- **Live lookup against the current pack on every call.** Rejected: a mid-tick pack swap would change results by emission order and break replay determinism (D-020).
+- **One global schema version rather than per-kind versions.** Rejected: it forces every kind to move together and makes a single document change look like a full ABI break.
+- **Open-ended `kind` string with a JSON envelope.** Rejected: it defeats per-kind validation and reintroduces a second schema contract.
+
+### Open questions
+
+- **Q-035:** how much simulation may a script write? Remains open; this ADR is read-only.
+- **Q-130:** live-pack adoption and switching. Remains open; the pin assumes one pack per world for the session.
+
+### Review trigger
+
+Revisit when a script needs a seventh kind, when a content document schema changes version, when Q-130 allows a pack switch without a restart, or when a runtime actually implements `read_definition`. The code contract is `DEFINITION_KINDS` plus the `DefinitionView` tests in `crates/core_city/src/mod_abi.rs`.
+
+---
+
+## D-048 — `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow
+
+**Status:** Accepted · **Date:** 2026-12-12 · **Affects:** [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]]
+
+### Context
+
+D-046 specifies `emit_event(topic, payload)` as a deterministic call but leaves Q-135 open: a script can emit without limit, so one buggy or hostile instance could grow host memory without bound and starve every other instance in the tick. Rejecting the call or aborting the tick would turn a content bug into a simulation failure, which D-044 explicitly forbids. The queue therefore needs fixed caps, a defined overflow policy, and an observable counter that keeps headless replay deterministic.
+
+### Decision
+
+1. **Fixed caps.** At most **256 events per script instance per tick** (`MAX_EVENTS_PER_INSTANCE_PER_TICK`) and **4096 events globally per tick** (`MAX_EVENTS_PER_TICK`) across all instances. Both are ceilings, not targets.
+2. **FIFO drop-newest.** When either cap is reached, the new event is dropped, already-queued events keep their contents and order, and `push` returns `Dropped { reason: InstanceCap | GlobalCap }`. Overflow never returns an error and never fails or shortens the tick.
+3. **Observable drop counter.** Each instance tracks the events it dropped in the current tick (`dropped()`) and since host construction (`dropped_total()`); the per-tick counter is surfaced in the host result. A dropped event consumes no global budget slot.
+4. **One warn log per instance per session.** The first overflow in a session emits one warning with the instance ID and cumulative dropped count (`EventOverflow`); later overflows increment counters silently. `take_warning()` returns `Some` at most once per queue lifetime, and the latch survives tick resets.
+5. **Deterministic order.** Each push consumes the next per-instance emission index, accepted or dropped, so accepted events keep stable indices. Draining sorts instances by script ID and each queue FIFO, giving `(script id, emission index)` order independent of host storage order (`drain_in_order`).
+6. **Per-tick reset, session latch.** `begin_tick()` clears queued events, emission indices, and the per-tick drop counter; the cumulative counter and warning latch persist for the session.
+7. **Orthogonal to payload limits.** Topic and payload bytes remain bounded by `MAX_CALL_BYTES`; the event caps bound count, not size.
+
+### Consequences
+
+**Positive**
+
+- Host memory per tick is bounded by 4096 small events regardless of script behavior.
+- The tick always completes, so a content bug cannot stall the simulation or desync clients.
+- Drop-newest preserves accepted history and makes the counter the signal, which is simpler to reason about than evicting older events.
+- Sorting by script ID and emission index makes event order reproducible for replay and tests.
+
+**Negative**
+
+- A script that legitimately needs more than 256 events per tick must batch or ask the operator for a future higher cap.
+- Dropped events are lost, not deferred; a script cannot detect which event was dropped from the return value alone, only that one was.
+- Drop-newest can starve a late emitter when an earlier instance exhausts the global budget.
+- The warning is deliberately once per session, so repeated overflow is visible only through counters after the first log.
+
+**Neutral**
+
+- Scripts that never overflow behave as if there were no queue.
+- The payload byte budget and host-call count are unchanged from D-046.
+- No runtime is enabled by this ADR; the queue type is a host-side contract to implement.
+
+### Alternatives considered
+
+- **Drop-oldest.** Keeps the most recent events but silently rewrites the accepted prefix, which makes "what did the script observe" harder to reconstruct and can invalidate an already-emitted index.
+- **Block or return a hard error on overflow.** Rejected: it turns load into a tick failure and contradicts D-044's continue-the-simulation rule.
+- **Unbounded queue with a post-tick truncation.** Rejected: memory grows with the offending script before the truncation runs, and ordering across instances becomes ambiguous.
+- **Per-event byte cap only.** Rejected: many tiny events still exhaust memory; the count cap is the actual bound.
+- **Warn on every overflow.** Rejected: a hot loop would flood the log and make the first, useful warning unreadable.
+
+### Open questions
+
+- **Q-035:** whether scripts may ever write simulation state. Remains open; this ADR bounds notifications only.
+- **Q-130:** pack adoption and switching. Remains open and unrelated to event caps.
+
+### Review trigger
+
+Revisit when a real script needs more than 256 events per tick, when the 4096 global budget cannot cover the active instance count, or when a runtime implements `emit_event`. The code contract is `EventQueue` plus the cap, overflow, counter, warning, and drain-order tests in `crates/core_city/src/mod_abi.rs`.
 
 ---
 
