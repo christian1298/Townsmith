@@ -310,7 +310,8 @@ jobs:
             smoke_autosave \
             smoke_autosave_hotswap \
             smoke_reduced_motion \
-            smoke_privacy_consent; do
+            smoke_privacy_consent \
+            smoke_profile_settings; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

@@ -4,10 +4,17 @@
 ## from the Settings row. The custom keys are stored alongside the scheme in
 ## the same file so a partial capture can never claim `custom` without all
 ## four distinct keys. The file is stored separately from `settings.cfg` so a
-## reset of audio/display settings does not silently change movement.
+## reset of audio/display settings does not silently change movement. Like the
+## settings file, bindings are per profile (`profile.gd`, docs/102): `default`
+## keeps `user://input_bindings.cfg`, a named profile uses
+## `user://profiles/<id>/input_bindings.cfg`, and the profiles directory is
+## created on the first save.
 extends RefCounted
 
 const PATH := "user://input_bindings.cfg"
+## Sentinel for "resolve the live profile's path"; never written to disk.
+const ACTIVE_PATH := "@active"
+const Profile = preload("res://profile.gd")
 const SCHEMES := ["wasd", "arrows", "custom"]
 const DEFAULT_SCHEME := "wasd"
 const CUSTOM_SCHEME := "custom"
@@ -200,7 +207,9 @@ static func _clear_capture() -> void:
 	_capture_backup = {}
 
 
-static func load_bindings(path: String = PATH) -> String:
+static func load_bindings(path: String = ACTIVE_PATH) -> String:
+	if path == ACTIVE_PATH:
+		path = Profile.input_bindings_path()
 	_scheme = DEFAULT_SCHEME
 	_custom_keys = {}
 	_clear_capture()
@@ -217,7 +226,9 @@ static func load_bindings(path: String = PATH) -> String:
 	return _scheme
 
 
-static func save_bindings(path: String = PATH) -> Error:
+static func save_bindings(path: String = ACTIVE_PATH) -> Error:
+	if path == ACTIVE_PATH:
+		path = Profile.input_bindings_path()
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
 	var dir := path.get_base_dir()

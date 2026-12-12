@@ -17,7 +17,8 @@ tags:
 
 ## 1. Settings file
 
-Settings live in Godot's user data directory:
+Settings live in Godot's user data directory. The `default` profile keeps the
+legacy file:
 
 ```text
 user://settings.cfg
@@ -27,6 +28,32 @@ On this Linux workstation:
 
 ```text
 ~/.local/share/godot/app_userdata/Townsmith Phase 0/settings.cfg
+```
+
+A named profile scopes the same three files under one directory:
+
+```text
+user://profiles/<id>/settings.cfg
+user://profiles/<id>/input_bindings.cfg
+user://profiles/<id>/editor_prefs.cfg
+```
+
+Pick the profile with the `--profile <id>` user argument (the args after `--`)
+or the `TOWNSMITH_PROFILE` environment variable; the flag wins. Ids are
+lowercased and sanitized to `[a-z0-9_-]{1,32}`. `Work_1` becomes `work_1`;
+anything else, including `../evil`, falls back to `default`. An existing
+install keeps its legacy `user://settings.cfg` as `default` — it is never
+copied or moved. A named profile starts from built-in defaults on first use,
+and its directory is created lazily by the first save (a load never creates
+it).
+
+```bash
+# Default profile (legacy paths; unchanged)
+godot --path godot
+
+# Named profile
+godot --path godot -- --profile work
+TOWNSMITH_PROFILE=work godot --path godot
 ```
 
 The `MenuSettings` helper (`godot/menu_settings.gd`) owns the schema. It writes only the keys it owns, preserves unrelated sections on an audio-only save, and falls back to defaults when a value is missing, out of range, or from a future file version.
@@ -59,7 +86,7 @@ crash_reports="ask"
 | UI scale | 100% / 125% / 150% | Sets `SceneTree.root.content_scale_factor`, so menus, HUD, and the 3D view scale together. |
 | Camera sensitivity | 0.25x–3.0x (step 0.05) | Shared mouse-look multiplier for the editor/architect camera. |
 | Invert Y | On / Off | Flips vertical look only. |
-| Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in `user://input_bindings.cfg`. |
+| Movement keys | WASD / Arrow keys / Custom | Shared by the editor and world cameras; stored in the active profile's `input_bindings.cfg`. |
 | Rebind movement keys | Button | Captures Forward → Back → Left → Right in order; reserved keys and duplicates are rejected, Esc cancels the sequence. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
@@ -153,7 +180,7 @@ The audit found one shipped failure in `off`: the main-menu footer at `(0.45, 0.
 - Reduced motion covers the two eased surfaces that exist today (campaign intro dolly and settlement-follow weight); the menu has no tweens to shorten, and benchmark camera routes are measurement harnesses and stay deterministic.
 - Still open: a visual contrast pass on target hardware and authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
-- No per-profile settings; all settings are global for the machine user.
+- Settings files are per profile (`--profile` / `TOWNSMITH_PROFILE`), but there is no in-game profile picker yet; launch with a flag to switch. Saves, slots, and the crash-report wrapper still use their existing global paths.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated
   string that grows past the 120-character bound fails the contract instead of
   silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
@@ -174,6 +201,7 @@ GODOT=/path/to/godot ./scripts/smoke_autosave.sh
 GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
+GODOT=/path/to/godot ./scripts/smoke_profile_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
@@ -181,7 +209,7 @@ GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```
 
-The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
+The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
 
 ## 7. Related
 
