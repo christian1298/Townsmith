@@ -69,6 +69,9 @@ const FOCUS_IDS := ["resume", "save", "save_as", "restart", "save_slot", "main_m
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
+## Quit-to-main-menu confirmation ring. Cancel is first for the same
+## safe-default reason as Restart City.
+const QUIT_CONFIRM_IDS := ["quit_cancel", "quit_confirm"]
 ## Save As dialog ring: three slot rows, the name field, Save, then Cancel.
 const SAVE_AS_IDS := ["slot_1", "slot_2", "slot_3", "name", "save", "cancel"]
 ## Overwrite confirmation ring. Cancel is first for the same safe-default
@@ -87,11 +90,14 @@ var _save_as_callback := Callable()
 var _slot_states_callback := Callable()
 var _restart_callback := Callable()
 var _quit_callback := Callable()
+var _main_menu_callback := Callable()
+var _dirty_callback := Callable()
 var _main_menu_scene := MAIN_MENU_SCENE
 var _save_calls := 0
 var _save_slot_calls := 0
 var _restart_calls := 0
 var _quit_calls := 0
+var _main_menu_calls := 0
 ## The slot the next "Save to slot N" press writes; advances after a success.
 var _save_slot := 1
 var _open := false
@@ -120,6 +126,19 @@ var _confirm_panel: PanelContainer
 var _confirm_title: Label
 var _confirm_body: Label
 var _confirm_buttons: Array[Button] = []
+
+## Quit-to-main-menu confirmation. A separate modal surface from Restart City
+## so each dialog owns its copy and its own return row. `_quit_dirty` is
+## snapshotted when the dialog opens, so the copy cannot change underneath the
+## player while they are deciding.
+var _quit_confirm_open := false
+var _quit_confirm_focus := 0
+var _quit_dirty := false
+var _quit_root: Control
+var _quit_panel: PanelContainer
+var _quit_title: Label
+var _quit_body: Label
+var _quit_buttons: Array[Button] = []
 
 ## Save As dialog. `_save_as_open` is the modal flag the input path and the
 ## smoke read; `_save_as_confirm` is the overwrite step inside it.
@@ -175,6 +194,8 @@ var _panel_tween: Tween = null
 var _close_tween: Tween = null
 var _dialog_tween: Tween = null
 var _dialog_panel_tween: Tween = null
+var _quit_tween: Tween = null
+var _quit_panel_tween: Tween = null
 var _save_as_tween: Tween = null
 var _save_as_panel_tween: Tween = null
 
@@ -200,7 +221,9 @@ func configure(
 	p_save_slot_callback := Callable(),
 	p_restart_callback := Callable(),
 	p_save_as_callback := Callable(),
-	p_slot_states_callback := Callable()
+	p_slot_states_callback := Callable(),
+	p_main_menu_callback := Callable(),
+	p_dirty_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -210,6 +233,8 @@ func configure(
 	_quit_callback = p_quit_callback
 	_save_as_callback = p_save_as_callback
 	_slot_states_callback = p_slot_states_callback
+	_main_menu_callback = p_main_menu_callback
+	_dirty_callback = p_dirty_callback
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
@@ -347,6 +372,7 @@ func _build_ui() -> void:
 		_focusables[index].focus_neighbor_right = next.get_path()
 
 	_build_confirm_overlay()
+	_build_quit_confirm_overlay()
 	_build_save_as_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
@@ -520,6 +546,83 @@ func _build_confirm_overlay() -> void:
 		_confirm_buttons[index].focus_neighbor_bottom = next.get_path()
 
 	_confirm_root.visible = false
+
+## Modal layer for "Main Menu". It mirrors the Restart City confirmation,
+## starts on Cancel, and deliberately does not touch the tree pause state until
+## the player confirms. Kept inside the same overlay so a headless run creates
+## no extra `Window`.
+func _build_quit_confirm_overlay() -> void:
+	_quit_root = Control.new()
+	_quit_root.name = "QuitConfirmRoot"
+	_quit_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_quit_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Attach before wiring focus neighbours: `get_path()` needs a tree parent.
+	_root.add_child(_quit_root)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_quit_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_quit_root.add_child(center)
+
+	_quit_panel = PanelContainer.new()
+	_quit_panel.name = "QuitConfirm"
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = ContrastAudit.PAUSE_CONFIRM_BG
+	panel_style.border_color = ContrastAudit.PAUSE_CONFIRM_BORDER
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(22)
+	_quit_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_quit_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	_quit_panel.add_child(column)
+
+	_quit_title = Label.new()
+	_quit_title.name = "Title"
+	_quit_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_quit_title.add_theme_font_size_override("font_size", 24)
+	_quit_title.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_TITLE_COLOR)
+	column.add_child(_quit_title)
+
+	_quit_body = Label.new()
+	_quit_body.name = "Body"
+	_quit_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_quit_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_quit_body.custom_minimum_size = Vector2(420.0, 0.0)
+	_quit_body.add_theme_font_size_override("font_size", 14)
+	_quit_body.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_BODY_COLOR)
+	column.add_child(_quit_body)
+
+	var row := HBoxContainer.new()
+	row.name = "Buttons"
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	column.add_child(row)
+
+	for index in QUIT_CONFIRM_IDS.size():
+		var button := Button.new()
+		button.name = "Item_" + str(QUIT_CONFIRM_IDS[index])
+		button.custom_minimum_size = Vector2(160.0, 40.0)
+		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_font_size_override("font_size", 17)
+		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+		button.pressed.connect(_on_quit_confirm_pressed.bind(str(QUIT_CONFIRM_IDS[index])))
+		button.focus_entered.connect(_on_quit_confirm_focus_entered.bind(index))
+		row.add_child(button)
+		_quit_buttons.append(button)
+
+	_wire_closed_ring(_quit_buttons)
+	_quit_root.visible = false
 
 ## Third modal layer for "Save As…". Kept inside the same overlay so the tree
 ## stays paused and no extra `Window` is created in a headless run. The root is
@@ -773,6 +876,8 @@ func _apply_labels() -> void:
 		_confirm_buttons[index].accessibility_name = confirm_label
 		_confirm_buttons[index].accessibility_description = _bounded(str(confirm_descriptions[confirm_id]))
 
+	_apply_quit_confirm_labels()
+
 	_apply_save_as_labels()
 
 	_settings_label.text = _t("base.ui.pause.settings", "Gameplay & audio")
@@ -893,6 +998,59 @@ func _update_save_slot_label() -> void:
 		"Saves the settlement to slot {slot}",
 		{"slot": str(_save_slot)}
 	))
+
+
+## Dialog chrome and button copy for the quit-to-menu confirmation. The body is
+## refreshed separately because it depends on the live dirty flag.
+func _apply_quit_confirm_labels() -> void:
+	if _quit_root == null:
+		return
+	_quit_title.text = _t("base.ui.pause.quit_confirm.title", "Leave to the main menu?")
+	_quit_title.accessibility_name = _quit_title.text
+	_quit_title.accessibility_description = _bounded(_quit_title.text)
+	_quit_root.accessibility_name = _quit_title.text
+	_quit_root.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.quit_confirm_body", "Main menu warning")
+	)
+	_quit_panel.accessibility_name = _quit_title.text
+	var quit_labels := {
+		"quit_cancel": _t("base.ui.pause.quit_confirm.cancel", "Cancel"),
+		"quit_confirm": _t("base.ui.pause.quit_confirm.confirm", "Main Menu"),
+	}
+	var quit_descriptions := {
+		"quit_cancel": _t("base.ui.pause.a11y.quit_confirm_cancel", "Keeps the current world open"),
+		"quit_confirm": _t(
+			"base.ui.pause.a11y.quit_confirm_confirm",
+			"Leaves the world and opens the main menu"
+		),
+	}
+	for index in _quit_buttons.size():
+		var id := str(QUIT_CONFIRM_IDS[index])
+		var label := str(quit_labels[id])
+		_quit_buttons[index].text = label
+		_quit_buttons[index].accessibility_name = label
+		_quit_buttons[index].accessibility_description = _bounded(str(quit_descriptions[id]))
+	_update_quit_confirm_text()
+
+
+## Plain copy when the world matches its last save; the explicit warning when
+## the world's existing dirty flag reports unsaved changes. The dialog never
+## triggers a save, so confirming with a dirty world is a real loss.
+func _update_quit_confirm_text() -> void:
+	if _quit_body == null:
+		return
+	_quit_body.text = _t(
+		"base.ui.pause.quit_confirm.body_dirty",
+		"Unsaved changes will be lost."
+	) if _quit_dirty else _t(
+		"base.ui.pause.quit_confirm.body",
+		"Return to the main menu? Your last save is kept."
+	)
+	_quit_body.accessibility_name = _t(
+		"base.ui.pause.a11y.quit_confirm_body", "Main menu warning"
+	)
+	_quit_body.accessibility_description = _bounded(_quit_body.text)
+	_quit_panel.accessibility_description = _bounded(_quit_body.text)
 
 
 ## Dialog chrome and the overwrite question. Row text is refreshed separately
@@ -1206,6 +1364,9 @@ func open() -> bool:
 	_confirm_open = false
 	_confirm_root.visible = false
 	_cancel_dialog_motion()
+	_quit_confirm_open = false
+	_cancel_quit_motion()
+	_quit_root.visible = false
 	_save_as_open = false
 	_save_as_confirm = false
 	_cancel_save_as_motion()
@@ -1235,6 +1396,10 @@ func resume() -> bool:
 	_confirm_open = false
 	_cancel_dialog_motion()
 	_confirm_root.visible = false
+	_quit_confirm_open = false
+	_cancel_quit_motion()
+	_quit_root.visible = false
+	_quit_root.modulate.a = 1.0
 	_save_as_open = false
 	_save_as_confirm = false
 	_cancel_save_as_motion()
@@ -1285,6 +1450,9 @@ func _on_focus_entered(index: int) -> void:
 
 
 func _activate() -> void:
+	if _quit_confirm_open:
+		_activate_quit_confirm()
+		return
 	if _save_as_open:
 		_activate_save_as()
 		return
@@ -1318,7 +1486,7 @@ func _on_button_pressed(id: String) -> void:
 		"save_slot":
 			_save_to_slot()
 		"main_menu":
-			_open_main_menu()
+			open_quit_confirm()
 		"quit":
 			_quit()
 
@@ -1678,6 +1846,106 @@ func close_restart_confirm() -> bool:
 	return true
 
 
+# --- quit-to-main-menu confirmation ---------------------------------------
+
+## Show the confirmation and move focus to Cancel. Returns false when the menu
+## is closed or another modal is already up. The dirty flag is snapshotted so
+## the body copy matches the world state at the moment the player asked.
+func open_quit_confirm() -> bool:
+	if not _open or _confirm_open or _save_as_open or _quit_confirm_open:
+		return false
+	_quit_confirm_open = true
+	_quit_dirty = _world_dirty()
+	_update_quit_confirm_text()
+	_quit_root.visible = true
+	_quit_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_set_quit_focus(0)
+	_cancel_quit_motion()
+	_quit_tween = UiMotion.fade_in(_quit_root, DIALOG_SECONDS)
+	_quit_panel_tween = UiMotion.slide_in(_quit_panel, Vector2(0.0, 10.0), DIALOG_SECONDS)
+	return true
+
+
+## Dismiss the confirmation without leaving and return to the Main Menu row.
+## Nothing is saved, unpaused, or changed.
+func close_quit_confirm() -> bool:
+	if not _quit_confirm_open:
+		return false
+	_quit_confirm_open = false
+	_cancel_quit_motion()
+	_quit_root.visible = false
+	_quit_root.modulate.a = 1.0
+	_set_focus(maxi(BUTTON_IDS.find("main_menu"), 0))
+	return true
+
+
+## Confirm leaves the world through the configured main-menu callback, or the
+## menu's own scene-change path when the world supplied none. The overlay closes
+## and unpauses first, exactly like Restart City, so the destination scene never
+## appears behind a frozen world. No save is attempted.
+func _leave_to_main_menu() -> void:
+	_quit_confirm_open = false
+	_cancel_quit_motion()
+	_quit_root.visible = false
+	_quit_root.modulate.a = 1.0
+	_open = false
+	_cancel_open_motion()
+	_root.visible = false
+	get_tree().paused = false
+	_main_menu_calls += 1
+	if _main_menu_callback.is_valid():
+		_main_menu_callback.call()
+		return
+	_open_main_menu()
+
+
+func _on_quit_confirm_pressed(id: String) -> void:
+	if id == "quit_confirm":
+		_leave_to_main_menu()
+	else:
+		close_quit_confirm()
+
+
+func _set_quit_focus(index: int) -> void:
+	if _quit_buttons.is_empty():
+		return
+	_quit_confirm_focus = wrapi(index, 0, _quit_buttons.size())
+	_quit_buttons[_quit_confirm_focus].grab_focus()
+
+
+func _move_quit_focus(step: int) -> void:
+	_set_quit_focus(_quit_confirm_focus + step)
+
+
+func _on_quit_confirm_focus_entered(index: int) -> void:
+	_quit_confirm_focus = index
+
+
+func _activate_quit_confirm() -> void:
+	if _quit_confirm_focus_id() == "quit_confirm":
+		_leave_to_main_menu()
+	else:
+		close_quit_confirm()
+
+
+## The world-owned dirty read. An invalid callback (a bare menu or the smoke)
+## reports clean so the plain copy is deterministic.
+func _world_dirty() -> bool:
+	if not _dirty_callback.is_valid():
+		return false
+	return bool(_dirty_callback.call())
+
+
+## Cancel both quit-dialog transitions and restore the modal's resting pose.
+func _cancel_quit_motion() -> void:
+	if _quit_tween != null:
+		UiMotion.cancel(_quit_tween, _quit_root, 1.0)
+		_quit_tween = null
+	if _quit_panel_tween != null:
+		UiMotion.cancel(_quit_panel_tween, _quit_panel, 1.0)
+		_quit_panel_tween = null
+
+
 ## Cancel both Save As transitions and restore the modal's resting pose.
 func _cancel_save_as_motion() -> void:
 	if _save_as_tween != null:
@@ -1783,6 +2051,7 @@ func _cancel_open_motion() -> void:
 		UiMotion.cancel(_close_tween, _root, 1.0)
 		_close_tween = null
 	_cancel_save_as_motion()
+	_cancel_quit_motion()
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
@@ -1803,6 +2072,24 @@ func handle_key(code: int, shift: bool = false) -> bool:
 		return false
 	if _save_as_open:
 		return _handle_save_as_key(code, shift)
+	if _quit_confirm_open:
+		match code:
+			KEY_UP:
+				_move_quit_focus(-1)
+				return true
+			KEY_DOWN:
+				_move_quit_focus(1)
+				return true
+			KEY_TAB:
+				_move_quit_focus(-1 if shift else 1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_quit_confirm()
+				return true
+			KEY_ESCAPE:
+				close_quit_confirm()
+				return true
+		return false
 	if _confirm_open:
 		match code:
 			KEY_UP:
@@ -1860,6 +2147,21 @@ func handle_joy_button(button: int) -> bool:
 		return false
 	if _save_as_open:
 		return _handle_save_as_joy(button)
+	if _quit_confirm_open:
+		match button:
+			JOY_BUTTON_DPAD_UP:
+				_move_quit_focus(-1)
+				return true
+			JOY_BUTTON_DPAD_DOWN:
+				_move_quit_focus(1)
+				return true
+			JOY_BUTTON_A:
+				_activate_quit_confirm()
+				return true
+			JOY_BUTTON_B:
+				close_quit_confirm()
+				return true
+		return false
 	if _confirm_open:
 		match button:
 			JOY_BUTTON_DPAD_UP:
@@ -1924,6 +2226,8 @@ func _input(event: InputEvent) -> void:
 				_move_save_as_confirm_focus(-1)
 			else:
 				_move_save_as_focus(-1)
+		elif _quit_confirm_open:
+			_move_quit_focus(-1)
 		elif _confirm_open:
 			_move_confirm_focus(-1)
 		else:
@@ -1935,6 +2239,8 @@ func _input(event: InputEvent) -> void:
 				_move_save_as_confirm_focus(1)
 			else:
 				_move_save_as_focus(1)
+		elif _quit_confirm_open:
+			_move_quit_focus(1)
 		elif _confirm_open:
 			_move_confirm_focus(1)
 		else:
@@ -1971,6 +2277,8 @@ func _input(event: InputEvent) -> void:
 				_cancel_save_as_confirm()
 			else:
 				close_save_as()
+		elif _quit_confirm_open:
+			close_quit_confirm()
 		elif _confirm_open:
 			close_restart_confirm()
 		else:
@@ -1983,6 +2291,8 @@ func _input(event: InputEvent) -> void:
 func focused_id() -> String:
 	if _save_as_open:
 		return _save_as_focus_id()
+	if _quit_confirm_open:
+		return _quit_confirm_focus_id()
 	if _confirm_open:
 		return _confirm_focus_id()
 	if _focusables.is_empty():
@@ -1994,6 +2304,30 @@ func _confirm_focus_id() -> String:
 	if _confirm_buttons.is_empty():
 		return ""
 	return str(CONFIRM_IDS[clampi(_confirm_focus, 0, CONFIRM_IDS.size() - 1)])
+
+
+func _quit_confirm_focus_id() -> String:
+	if _quit_buttons.is_empty():
+		return ""
+	return str(QUIT_CONFIRM_IDS[
+		clampi(_quit_confirm_focus, 0, QUIT_CONFIRM_IDS.size() - 1)
+	])
+
+
+func quit_confirm_open() -> bool:
+	return _quit_confirm_open
+
+
+func quit_confirm_body_text() -> String:
+	return _quit_body.text if _quit_body != null else ""
+
+
+func quit_confirm_dirty() -> bool:
+	return _quit_dirty
+
+
+func main_menu_call_count() -> int:
+	return _main_menu_calls
 
 
 func confirm_open() -> bool:
