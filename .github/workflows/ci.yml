@@ -314,7 +314,8 @@ jobs:
             smoke_perf_hud \
             smoke_toast_center \
             smoke_toast_a11y \
-            smoke_bulldoze; do
+            smoke_bulldoze \
+            smoke_toast_prefs; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
