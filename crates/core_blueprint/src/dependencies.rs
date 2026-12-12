@@ -5,7 +5,9 @@
 //! Callers that know which content packs are active (for example the bridge
 //! once it passes its live pack ids) can opt into a narrower check with
 //! [`validate`], and callers that can also report the kind of each active id
-//! can use [`validate_with`].
+//! can use [`validate_with`]. Read-only callers that only need to explain why a
+//! package cannot activate use [`inspect`], which reports every declared id as
+//! present or missing without loading or mutating anything.
 
 use crate::metadata::Dependencies;
 
@@ -123,6 +125,131 @@ pub fn declared(dependencies: &Dependencies) -> DeclaredDependencies {
         mods: normalize_all(&dependencies.mods),
         resource_packs: normalize_all(&dependencies.resource_packs),
     }
+}
+
+/// One declared dependency and whether the supplied local index can satisfy it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyStatus {
+    /// Required content id, trimmed.
+    pub id: String,
+    /// Kind the package declares for this id.
+    pub kind: DependencyKind,
+    /// `true` when a matching id of the same kind is available locally.
+    pub present: bool,
+}
+
+/// Read-only result of [`inspect`].
+///
+/// `dependencies` keeps the [`declared`] order: mods first, then resource
+/// packs, each sorted by id. Both lists are already trimmed, deduplicated, and
+/// free of empty entries and `base`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectionReport {
+    /// Every normalized declaration, in stable display order.
+    pub dependencies: Vec<DependencyStatus>,
+    /// `true` when every declaration is present.
+    pub resolved: bool,
+    /// Missing ids in the same order as `dependencies`.
+    pub missing: Vec<String>,
+}
+
+impl Default for InspectionReport {
+    fn default() -> Self {
+        Self {
+            dependencies: Vec::new(),
+            resolved: true,
+            missing: Vec::new(),
+        }
+    }
+}
+
+impl InspectionReport {
+    /// Number of declarations the supplied index satisfies.
+    #[must_use]
+    pub fn present_count(&self) -> usize {
+        self.dependencies
+            .iter()
+            .filter(|status| status.present)
+            .count()
+    }
+
+    /// Number of declarations the supplied index cannot satisfy.
+    #[must_use]
+    pub fn missing_count(&self) -> usize {
+        self.missing.len()
+    }
+}
+
+/// Inspect declared dependencies against the ids available locally.
+///
+/// This is a read-only explanation, not a load: it never opens a package,
+/// reads content, resolves a registry, or mutates any state. It is the
+/// counterpart of [`validate`] for a browser that must show *which* declared
+/// ids are present and which are missing.
+///
+/// Declarations use exactly the [`declared`] normalization: ids are trimmed,
+/// empty entries and the always-present `base` namespace are dropped, and the
+/// remainder is sorted and deduplicated. `available_mods` and `available_packs`
+/// are trimmed and filtered the same way. A declaration is `present` when it
+/// uses the dependency grammar and an available id of the declared kind
+/// matches it on exact string equality or namespace equality (`mymod` vs
+/// `mymod:pack`; both sides split at the first `:`), the same matching rule as
+/// [`validate`]. Malformed declarations stay in the report as missing so a
+/// browser can show what the package asked for.
+///
+/// `resolved` is `true` only when every declaration is present. With no
+/// `available_packs`, a mods-only package agrees with [`validate`]: inspecting
+/// `available_mods` yields the same `resolved` value as validating the same
+/// active ids. Resource packs can resolve here when a caller supplies
+/// `available_packs`, which [`validate`] cannot do without a kind provider.
+#[must_use]
+pub fn inspect(
+    dependencies: &Dependencies,
+    available_mods: &[String],
+    available_packs: &[String],
+) -> InspectionReport {
+    let declared = declared(dependencies);
+    let mods: Vec<&str> = available_mods
+        .iter()
+        .filter_map(|id| normalize(id))
+        .collect();
+    let packs: Vec<&str> = available_packs
+        .iter()
+        .filter_map(|id| normalize(id))
+        .collect();
+
+    let mut statuses = Vec::with_capacity(declared.len());
+    for id in declared.mods {
+        statuses.push(DependencyStatus {
+            present: available_contains(&mods, &id),
+            id,
+            kind: DependencyKind::Mod,
+        });
+    }
+    for id in declared.resource_packs {
+        statuses.push(DependencyStatus {
+            present: available_contains(&packs, &id),
+            id,
+            kind: DependencyKind::ResourcePack,
+        });
+    }
+
+    let resolved = statuses.iter().all(|status| status.present);
+    let missing = statuses
+        .iter()
+        .filter(|status| !status.present)
+        .map(|status| status.id.clone())
+        .collect();
+    InspectionReport {
+        dependencies: statuses,
+        resolved,
+        missing,
+    }
+}
+
+/// Whether one normalized declaration matches an available id of its kind.
+fn available_contains(available: &[&str], required: &str) -> bool {
+    is_valid_dependency_id(required) && available.iter().any(|id| matches_id(id, required))
 }
 
 /// Validate the declared dependencies against the active content ids.
@@ -312,7 +439,10 @@ fn is_content_path_byte(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate, validate_with, DependencyIssue, DependencyKind, DependencyReason};
+    use super::{
+        inspect, validate, validate_with, DependencyIssue, DependencyKind, DependencyReason,
+        DependencyStatus, InspectionReport,
+    };
     use crate::metadata::Dependencies;
 
     fn dependencies(mods: &[&str], resource_packs: &[&str]) -> Dependencies {
@@ -320,6 +450,30 @@ mod tests {
             mods: mods.iter().map(|id| (*id).to_string()).collect(),
             resource_packs: resource_packs.iter().map(|id| (*id).to_string()).collect(),
             ..Dependencies::default()
+        }
+    }
+
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    fn status(id: &str, kind: DependencyKind, present: bool) -> DependencyStatus {
+        DependencyStatus {
+            id: id.to_string(),
+            kind,
+            present,
+        }
+    }
+
+    fn report(
+        dependencies: &[DependencyStatus],
+        resolved: bool,
+        missing: &[&str],
+    ) -> InspectionReport {
+        InspectionReport {
+            dependencies: dependencies.to_vec(),
+            resolved,
+            missing: ids(missing),
         }
     }
 
@@ -621,5 +775,166 @@ mod tests {
         let deps = dependencies(&["", "  ", "base"], &["base", ""]);
         let provider = |_: &str, _: DependencyKind| panic!("provider should not be consulted");
         assert_eq!(validate_with(&deps, &[], Some(&provider)), Ok(()));
+    }
+
+    #[test]
+    fn inspect_reports_all_present() {
+        let deps = dependencies(&["mymod"], &["terrain_pack"]);
+        assert_eq!(
+            inspect(&deps, &ids(&["mymod"]), &ids(&["terrain_pack"]),),
+            report(
+                &[
+                    status("mymod", DependencyKind::Mod, true),
+                    status("terrain_pack", DependencyKind::ResourcePack, true),
+                ],
+                true,
+                &[],
+            )
+        );
+    }
+
+    #[test]
+    fn inspect_reports_one_missing_mod() {
+        let deps = dependencies(&["mymod"], &[]);
+        assert_eq!(
+            inspect(&deps, &[], &[]),
+            report(
+                &[status("mymod", DependencyKind::Mod, false)],
+                false,
+                &["mymod"],
+            )
+        );
+    }
+
+    #[test]
+    fn inspect_reports_one_missing_pack() {
+        let deps = dependencies(&[], &["terrain_pack"]);
+        assert_eq!(
+            inspect(&deps, &[], &[]),
+            report(
+                &[status("terrain_pack", DependencyKind::ResourcePack, false)],
+                false,
+                &["terrain_pack"],
+            )
+        );
+    }
+
+    #[test]
+    fn inspect_reports_mixed_presence() {
+        let deps = dependencies(&["present_mod", "missing_mod"], &["present_pack"]);
+        assert_eq!(
+            inspect(&deps, &ids(&["present_mod"]), &ids(&["present_pack"]),),
+            report(
+                &[
+                    status("missing_mod", DependencyKind::Mod, false),
+                    status("present_mod", DependencyKind::Mod, true),
+                    status("present_pack", DependencyKind::ResourcePack, true),
+                ],
+                false,
+                &["missing_mod"],
+            )
+        );
+    }
+
+    #[test]
+    fn inspect_uses_namespace_matching_like_validate() {
+        let deps = dependencies(&["mymod"], &[]);
+        assert!(inspect(&deps, &ids(&["mymod:furniture"]), &[]).resolved);
+        let deps = dependencies(&["mymod:furniture"], &[]);
+        assert!(inspect(&deps, &ids(&["mymod"]), &[]).resolved);
+        let packs = dependencies(&[], &["terrain"]);
+        assert!(inspect(&packs, &[], &ids(&["terrain:hires"])).resolved);
+    }
+
+    #[test]
+    fn inspect_ignores_blank_and_base_ids() {
+        let deps = dependencies(&["", "  ", "base", " mymod "], &["base", "", "  "]);
+        assert_eq!(
+            inspect(&deps, &ids(&["mymod"]), &[]),
+            report(&[status("mymod", DependencyKind::Mod, true)], true, &[],),
+            "blank and base declarations are dropped, available ids are trimmed"
+        );
+        assert_eq!(
+            inspect(
+                &dependencies(&[], &[]),
+                &ids(&["", "base"]),
+                &ids(&["base"])
+            ),
+            InspectionReport::default()
+        );
+    }
+
+    #[test]
+    fn inspect_deduplicates_and_keeps_declared_order() {
+        let deps = dependencies(
+            &["zeta", "alpha", "alpha", " mymod ", "mymod"],
+            &["beta", "alpha", "alpha"],
+        );
+        let report = inspect(&deps, &ids(&["alpha"]), &ids(&["alpha", "beta"]));
+        assert_eq!(
+            report.dependencies,
+            vec![
+                status("alpha", DependencyKind::Mod, true),
+                status("mymod", DependencyKind::Mod, false),
+                status("zeta", DependencyKind::Mod, false),
+                status("alpha", DependencyKind::ResourcePack, true),
+                status("beta", DependencyKind::ResourcePack, true),
+            ],
+            "mods stay before resource packs, each list sorted by id"
+        );
+        assert_eq!(report.missing, ids(&["mymod", "zeta"]));
+        assert_eq!(report.present_count(), 3);
+        assert_eq!(report.missing_count(), 2);
+    }
+
+    #[test]
+    fn inspect_treats_malformed_ids_as_missing() {
+        let deps = dependencies(&["Foo:bar"], &["Terrain-pack"]);
+        let report = inspect(&deps, &ids(&["Foo:bar"]), &ids(&["Terrain-pack"]));
+        assert!(!report.resolved);
+        assert_eq!(
+            report.missing,
+            ids(&["Foo:bar", "Terrain-pack"]),
+            "matching available ids do not make malformed declarations valid"
+        );
+        assert!(report.dependencies.iter().all(|status| !status.present));
+    }
+
+    #[test]
+    fn inspect_resolved_agrees_with_validate_for_mods() {
+        let deps = dependencies(&["mymod", "other"], &[]);
+        for active in [
+            vec![],
+            ids(&["mymod"]),
+            ids(&["mymod:furniture"]),
+            ids(&["mymod", "other"]),
+        ] {
+            let active_refs: Vec<&str> = active.iter().map(String::as_str).collect();
+            assert_eq!(
+                inspect(&deps, &active, &[]).resolved,
+                validate(&deps, &active_refs).is_ok(),
+                "inspection and validation disagree for {active:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn inspect_resolves_packs_that_validate_cannot() {
+        let deps = dependencies(&[], &["terrain_pack"]);
+        assert_eq!(
+            validate(&deps, &["terrain_pack"]),
+            Err(vec![issue(
+                "terrain_pack",
+                DependencyReason::MissingResourcePack
+            )]),
+            "legacy validation has no resource-pack registry"
+        );
+        assert!(inspect(&deps, &[], &ids(&["terrain_pack"])).resolved);
+        let provider = |_: &str, kind: DependencyKind| kind == DependencyKind::ResourcePack;
+        assert_eq!(
+            validate_with(&deps, &["terrain_pack"], Some(&provider)),
+            Ok(()),
+            "kind-aware validation agrees with inspection when the pack is available"
+        );
     }
 }

@@ -4167,10 +4167,13 @@ func _refresh_library_popup() -> void:
 			int(entry.get("bytes", 0)),
 		])
 		var dependency_ids := _library_dependency_ids(entry)
+		var missing_ids := _library_missing_dependency_ids(entry)
 		var unresolved := not bool(entry.get("resolved", true))
 		_library_row_dependencies[hash] = {
 			"unresolved": unresolved,
 			"deps": dependency_ids,
+			"missing": missing_ids,
+			"inspection_resolved": bool(entry.get("dependencies_resolved", false)),
 		}
 		if unresolved:
 			base_text += " " + _i18n.t("base.editor.library.deps_suffix")
@@ -4223,6 +4226,37 @@ func _library_dependency_ids(entry: Dictionary) -> String:
 		if str(dependency.get("kind", "mod")) == "resource_pack":
 			dependency_id = "pack:" + dependency_id
 		names.append(dependency_id)
+	return ", ".join(names)
+
+
+## Missing dependency ids for one catalog entry, in declared order and with the
+## same `pack:` prefix as the full list. A bridge that predates the local
+## inspection fields falls back to every declared id so the refusal stays
+## explicit instead of becoming generic.
+func _library_missing_dependency_ids(entry: Dictionary) -> String:
+	if not entry.has("missing_dependencies"):
+		return _library_dependency_ids(entry)
+	var missing: Array = entry.get("missing_dependencies", [])
+	if missing.is_empty():
+		return ""
+	var missing_set := {}
+	for raw in missing:
+		missing_set[str(raw)] = true
+	var names := PackedStringArray()
+	for raw in entry.get("dependencies", []):
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var dependency: Dictionary = raw
+		var dependency_id := str(dependency.get("id", ""))
+		if not missing_set.has(dependency_id):
+			continue
+		var label := dependency_id
+		if str(dependency.get("kind", "mod")) == "resource_pack":
+			label = "pack:" + label
+		names.append(label)
+		missing_set.erase(dependency_id)
+	for leftover in missing_set:
+		names.append(str(leftover))
 	return ", ".join(names)
 
 
@@ -4517,7 +4551,13 @@ func _on_library_row_pressed(hash: String) -> void:
 		return
 	var declaration: Dictionary = _library_row_dependencies.get(hash, {})
 	if bool(declaration.get("unresolved", false)):
-		var deps_text := _bounded_to(str(declaration.get("deps", "")), 80)
+		var missing_text := str(declaration.get("missing", ""))
+		if missing_text.is_empty() and bool(declaration.get("inspection_resolved", false)):
+			_library_popup_status.text = _i18n.t(
+				"base.editor.library.deps_blocked_deferred")
+			return
+		var deps_text := _bounded_to(
+			missing_text if not missing_text.is_empty() else str(declaration.get("deps", "")), 80)
 		_library_popup_status.text = _i18n.t(
 			"base.editor.library.deps_blocked", {"deps": deps_text})
 		return
@@ -9310,14 +9350,14 @@ func _run_library_deps_smoke() -> void:
 		deps_path,
 		"local:editor_deps",
 		"Editor Deps",
-		PackedStringArray(["mymod"]),
+		PackedStringArray(["local", "mymod"]),
 		PackedStringArray()
 	)
 	checks += 1
 	if status == "ok" and not bool(saved.get("ok", false)):
 		status = "save_deps"
 	var inserted: Dictionary = _core.blueprint_library_insert_with_dependencies(
-		root, deps_path, PackedStringArray(["mymod"])
+		root, deps_path, PackedStringArray(["local", "mymod"])
 	)
 	checks += 1
 	if status == "ok" and not bool(inserted.get("ok", false)):
@@ -9356,6 +9396,15 @@ func _run_library_deps_smoke() -> void:
 	checks += 1
 	if status == "ok" and not _library_popup_status.text.contains("mymod"):
 		status = "deps_status"
+	checks += 1
+	if status == "ok" and _library_popup_status.text.contains("local"):
+		status = "deps_status_present"
+	checks += 1
+	var missing_ids := str(
+		(_library_row_dependencies.get(deps_hash, {}) as Dictionary).get("missing", "")
+	)
+	if status == "ok" and missing_ids != "mymod":
+		status = "deps_missing_ids"
 	var en_status: String = _library_popup_status.text
 	_i18n.set_locale("de")
 	_apply_locale(false)

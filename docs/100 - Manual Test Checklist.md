@@ -167,7 +167,8 @@ The M0 aggregate is headless (no display needed). The editor smokes build the de
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_metadata.sh` | `EDITOR_METADATA status=ok checks=21` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_history.sh` | `EDITOR_HISTORY_PANEL status=ok checks=18 rows=5 undo=1 redo=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_library_save.sh` | `EDITOR_LIBRARY_SAVE status=ok checks=15 inserted=1 existing=1` |
-> | `GODOT=/path/to/godot ./scripts/smoke_blueprint_browser.sh` | `BLUEPRINT_BROWSER status=ok checks=154 rows=3 thumbs=1 missing=1 filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1 depsort=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_editor_library_deps.sh` | `EDITOR_LIBRARY_DEPS status=ok checks=13 rows=2 blocked=1 loaded=1` |
+> | `GODOT=/path/to/godot ./scripts/smoke_blueprint_browser.sh` | `BLUEPRINT_BROWSER status=ok checks=160 rows=3 thumbs=1 missing=1 filter=1 keys=1 sort=1 copy=1 deps=1 gallery=1 depsort=1` and `BLUEPRINT_DEPS_INSPECT status=ok present=1 missing=1 order=1 checks=7` |
 > | `./scripts/memory_probe.sh --scenario all --smoke` | `MEMORY_PROBE_SMOKE status=ok scenarios=3` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_thumbnail.sh` | `EDITOR_THUMBNAIL status=ok checks=11 bytes=425 overwrite=1 fallback=1` |
 > | `GODOT=/path/to/godot ./scripts/smoke_editor_onboarding.sh` | `EDITOR_ONBOARDING status=ok checks=22 first=1 seen=1` |
@@ -395,8 +396,9 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | G-9 | In the editor **Library** popup, select a package and press **Export**; press it again. | The first press writes the `.tsbp` and its thumbnail to the export folder; the second asks before replacing. Cancel keeps the old bytes; Replace overwrites. The library and volume are unchanged. |
 | G-11 | Start the editor on a fresh profile; dismiss the objective card; restart; then reopen it from Help. | Three rows show **Place a blueprint / Build it / Move a resident in**; rows tick as those actions happen; Dismiss hides the card and a restart does not show it; Help → Show objectives reopens it. |
 | G-8 | In the editor library popup, hold Shift and click two rows (or Ctrl+A), then press Delete. | The button reads `Delete (2)`, the confirmation names the count, and confirming removes exactly those two while the rest stay. Esc once clears the marks; Esc again closes the popup. |
-| G-4c | In the editor **Library** popup, look for a row with a `[deps]` suffix and select it. | The package is not loaded; the status names the declared ids and says it cannot be placed yet. The current volume is unchanged. |
-| G-4b | Add a package that declares a mod dependency to the browser root (the smoke fixture writes one). | The row still appears, with a `[deps]` suffix; details list the declared ids and the explicit `Unresolved` line. It is not placed by the placement UI. |
+| G-4c | In the editor **Library** popup, look for a row with a `[deps]` suffix and select it. | The package is not loaded; the status names only the declared ids that are missing locally and says it cannot be placed yet. The current volume is unchanged. |
+| G-4b | Add a package that declares mod dependencies to the browser root (the smoke fixture writes one present and one missing id). | The row still appears, with a `[deps]` suffix; details list each declared id with a `present` or `missing` marker and no `Unresolved` summary line. It is not placed by the placement UI. |
+| G-4d | In the browser, compare a package that declares an id present in the library index with one that declares an unknown id, then open the editor **Library** popup. | The browser marks the first `present` and the second `missing` in declared order; the editor refusal names only the unknown id. Dependency activation itself is still deferred. |
 | G-5 | With the browser open, use only the keyboard: Up/Down, Home/End, Tab between filter and list, Esc twice. | Selection wraps and jumps; Tab moves focus; the first Esc clears a non-empty filter and the second leaves the browser. Enter does not modify anything. |
 | G-6 | Point the editor at an unwritable library root (`--library-root /proc/townsmith-none`), save with **Add to library**. | The editor warns about the library/thumbnail failure but the `.tsbp` file save still succeeds. This is expected, not a blocker. |
 

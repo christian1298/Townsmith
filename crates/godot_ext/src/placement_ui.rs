@@ -5,7 +5,10 @@
 //! module only reads metadata from already-stored packages; it never inserts,
 //! rewrites, downloads, or mutates a library or world.
 
-use core_blueprint::{inspect_archive, BlueprintLibrary, BlueprintLibraryError, LibrarySummary};
+use core_blueprint::{
+    inspect_archive, inspect_dependencies as inspect, BlueprintLibrary, BlueprintLibraryError,
+    Dependencies, DependencyKind, LibrarySummary,
+};
 use godot::prelude::*;
 
 use super::{
@@ -29,6 +32,12 @@ pub(crate) struct PlacementLibraryEntry {
     pub footprint_m: [f32; 2],
     /// Dependencies the package declares, mods first then resource packs.
     pub dependencies: Vec<PlacementDependency>,
+    /// `true` when every declared id matches a package id in this catalog.
+    /// This is a read-only presence hint; it never activates content.
+    pub dependencies_resolved: bool,
+    /// Declared ids with no matching package id in this catalog, in declared
+    /// order. Empty when the package declares nothing or every id is present.
+    pub missing_dependencies: Vec<String>,
     /// `true` when the package declares nothing to resolve. A declaring
     /// package is always `false` here: the catalog reports its dependencies but
     /// cannot activate them.
@@ -42,6 +51,8 @@ pub(crate) struct PlacementDependency {
     pub kind: &'static str,
     /// Declared content id.
     pub id: String,
+    /// `true` when a package id in the same catalog matches this declaration.
+    pub present: bool,
 }
 
 /// Catalog plus summary and skipped-entry count.
@@ -104,12 +115,14 @@ pub(crate) fn collect_catalog(
                 .map(|id| PlacementDependency {
                     kind: "mod",
                     id: id.clone(),
+                    present: false,
                 }),
         );
         dependencies.extend(inspection.dependencies.resource_packs.iter().map(|id| {
             PlacementDependency {
                 kind: "resource_pack",
                 id: id.clone(),
+                present: false,
             }
         }));
         catalog.push(PlacementLibraryEntry {
@@ -119,9 +132,47 @@ pub(crate) fn collect_catalog(
             bytes: entry.bytes,
             bounds_m: bounds,
             footprint_m: [bounds[0], bounds[2]],
-            resolved: inspection.dependencies.is_empty(),
             dependencies,
+            dependencies_resolved: true,
+            missing_dependencies: Vec::new(),
+            resolved: inspection.dependencies.is_empty(),
         });
+    }
+
+    // The catalog is the browser's local index: a declared id counts as
+    // present when another package in this same catalog has a matching id or
+    // namespace. This is display-only and never resolves or loads content.
+    let available: Vec<String> = catalog.iter().map(|entry| entry.id.clone()).collect();
+    for entry in &mut catalog {
+        let dependencies = Dependencies {
+            mods: entry
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.kind == "mod")
+                .map(|dependency| dependency.id.clone())
+                .collect(),
+            resource_packs: entry
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.kind == "resource_pack")
+                .map(|dependency| dependency.id.clone())
+                .collect(),
+            ..Dependencies::default()
+        };
+        let report = inspect(&dependencies, &available, &available);
+        for dependency in &mut entry.dependencies {
+            let kind = if dependency.kind == "resource_pack" {
+                DependencyKind::ResourcePack
+            } else {
+                DependencyKind::Mod
+            };
+            dependency.present = report
+                .dependencies
+                .iter()
+                .any(|status| status.id == dependency.id && status.kind == kind && status.present);
+        }
+        entry.dependencies_resolved = report.resolved;
+        entry.missing_dependencies = report.missing;
     }
 
     Ok(PlacementLibraryCatalog {
@@ -161,9 +212,16 @@ pub(crate) fn blueprint_library_entries_from_arg(
             let mut declared = VarDictionary::new();
             declared.set("kind", &GString::from(dependency.kind));
             declared.set("id", &GString::from(dependency.id.as_str()));
+            declared.set("present", dependency.present);
             dependencies.push(&declared);
         }
         item.set("dependencies", &dependencies);
+        let mut missing = VarArray::new();
+        for dependency in &entry.missing_dependencies {
+            missing.push(&GString::from(dependency.as_str()));
+        }
+        item.set("dependencies_resolved", entry.dependencies_resolved);
+        item.set("missing_dependencies", &missing);
         item.set("resolved", entry.resolved);
         array.push(&item);
     }
@@ -275,9 +333,12 @@ mod tests {
             vec![PlacementDependency {
                 kind: "mod",
                 id: "mymod".to_string(),
+                present: false,
             }]
         );
         assert!(!declared.resolved);
+        assert!(!declared.dependencies_resolved);
+        assert_eq!(declared.missing_dependencies, vec!["mymod".to_string()]);
         assert!(!declared.dependencies.is_empty());
 
         let plain = catalog
@@ -287,6 +348,56 @@ mod tests {
             .expect("plain entry");
         assert!(plain.dependencies.is_empty());
         assert!(plain.resolved);
+        assert!(plain.dependencies_resolved);
+        assert!(plain.missing_dependencies.is_empty());
+    }
+
+    #[test]
+    fn catalog_marks_dependencies_present_against_the_local_index() {
+        let temp = TempDir::new();
+        let root = temp.path().join("library");
+        fs::create_dir_all(&root).expect("root");
+        let library = BlueprintLibrary::new(&root).expect("library");
+
+        write_package(&temp.path().join("plain.tsbp"), "base:plain", 4);
+        library
+            .insert_file(&temp.path().join("plain.tsbp"))
+            .expect("insert plain");
+
+        write_dependency_package(
+            &temp.path().join("deps.tsbp"),
+            "local:deps",
+            &["base", "base:plain", "mymod"],
+        );
+        library
+            .insert_file_with_dependencies(&temp.path().join("deps.tsbp"), &["base:plain", "mymod"])
+            .expect("insert dependency package");
+
+        let catalog = collect_catalog(&library).expect("catalog");
+        let declared = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == "local:deps")
+            .expect("dependency entry");
+        assert_eq!(
+            declared.dependencies,
+            vec![
+                PlacementDependency {
+                    kind: "mod",
+                    id: "base:plain".to_string(),
+                    present: true,
+                },
+                PlacementDependency {
+                    kind: "mod",
+                    id: "mymod".to_string(),
+                    present: false,
+                },
+            ],
+            "base is dropped, the local package id is present, mymod is missing"
+        );
+        assert_eq!(declared.missing_dependencies, vec!["mymod".to_string()]);
+        assert!(!declared.dependencies_resolved);
+        assert!(!declared.resolved, "declarations still block activation");
     }
 
     #[test]
