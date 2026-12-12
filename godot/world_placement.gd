@@ -676,7 +676,7 @@ func _ready() -> void:
 		and not user_args.has("--scene-smoke") \
 		and not headless:
 		AppState.resume_requested = false
-		_load_world()
+		_load_world(true)
 	_update_hud()
 	if AppState.new_city_requested \
 		and not user_args.has("--scene-smoke") \
@@ -7897,7 +7897,7 @@ func _touch_slot_info() -> void:
 	file.close()
 
 
-func _load_world() -> bool:
+func _load_world(from_menu := false) -> bool:
 	var source := _load_source_path()
 	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
@@ -7907,6 +7907,13 @@ func _load_world() -> bool:
 			if error_code in ["corrupt_save", "invalid_json"]
 			else i18n.t("base.ui.modal.load_failed", {"error": error_code})
 		)
+		if from_menu:
+			# A menu-initiated Continue/Load Game owns the failure: return to
+			# the menu with the localized reason instead of leaving a modal in
+			# a world that never loaded.
+			AppState.menu_load_error = message
+			call_deferred("_return_to_menu_after_load_error")
+			return false
 		_set_modal(message, true)
 		_update_hud()
 		return false
@@ -7942,6 +7949,15 @@ func _load_world() -> bool:
 	}), false)
 	_refresh_preview(true)
 	return true
+
+
+## Deferred because the menu-initiated call runs inside this scene's `_ready`.
+## The menu consumes `AppState.menu_load_error` and shows it inline.
+func _return_to_menu_after_load_error() -> void:
+	var error := get_tree().change_scene_to_file("res://main_menu.tscn")
+	if error != OK:
+		push_error("world_placement: could not return to the menu (error %d)" % error)
+
 
 func _set_modal(message: String, is_error: bool) -> void:
 	if modal_label == null:
