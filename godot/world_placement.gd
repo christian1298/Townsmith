@@ -722,6 +722,7 @@ func _ready() -> void:
 	i18n = WorldI18n.new()
 	toast_center.configure(i18n)
 	toast_a11y.configure(MenuSettings.ensure_toast_announcements_loaded())
+	MenuSettings.ensure_notification_prefs_loaded()
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
@@ -1430,7 +1431,7 @@ func _store_camera_preset(index: int) -> bool:
 	_reload_camera_presets()
 	_show_campaign_toast(i18n.t("base.ui.camera.view_saved", {
 		"view": i18n.format_int(index + 1),
-	}), CAMERA_PRESET_TOAST_SECONDS)
+	}), CAMERA_PRESET_TOAST_SECONDS, "info", "system")
 	return true
 
 
@@ -3691,19 +3692,26 @@ func _run_campaign_smoke() -> void:
 
 
 func _show_campaign_toast(
-	text: String, seconds := CAMPAIGN_TOAST_SECONDS, severity := "info"
-) -> void:
-	# Every toast the game shows lands in the pause overlay's history first, so
-	# the line is recallable even after it fades (docs/102).
-	toast_center.record(text, severity, _game_seconds)
-	if campaign_toast == null:
-		return
+	text: String, seconds := CAMPAIGN_TOAST_SECONDS, severity := "info", category := "system"
+) -> bool:
+	# An error is a system event even if the caller labelled its flavour as
+	# construction/economy: the System/errors category must never lose it.
+	var safe_category := "system" if str(severity) == "error" else MenuSettings.notification_category(category)
+	var show_banner := MenuSettings.notification_banner_enabled(safe_category)
+	var record_history := MenuSettings.notification_history_enabled(safe_category, severity)
+	# Every toast that is allowed to keep history lands in the pause overlay's
+	# history, even when the banner for its category is off (docs/102).
+	if record_history:
+		toast_center.record(text, severity, _game_seconds)
+	if not show_banner or campaign_toast == null:
+		return false
 	campaign_toast.text = text
 	campaign_toast.visible = true
 	campaign_toast_remaining = maxf(0.0, seconds)
 	# Only a toast that is actually shown is announced: a suppressed or
 	# display-disabled toast never reaches the live region either.
 	toast_a11y.announce(text, severity, _game_seconds)
+	return true
 
 
 ## Live announcement settings change (Accessibility). The world reads the
@@ -3810,13 +3818,22 @@ func _update_campaign_feedback(campaign_state: Dictionary, tutorial: Dictionary)
 			if bool(step.get("done", false)) and not _campaign_done_ids.has(id):
 				title = _tutorial_display(id, str(step.get("title", id)))
 		if not title.is_empty():
-			_show_campaign_toast(i18n.t("base.ui.campaign.toast.complete", {"title": title}))
+			_show_campaign_toast(
+				i18n.t("base.ui.campaign.toast.complete", {"title": title}),
+				CAMPAIGN_TOAST_SECONDS, "info", "construction"
+			)
 	if population >= 1 and _campaign_prev_population < 1 and not _campaign_first_resident_toasted:
 		_campaign_first_resident_toasted = true
-		_show_campaign_toast(i18n.t("base.ui.campaign.toast.first_resident"))
+		_show_campaign_toast(
+			i18n.t("base.ui.campaign.toast.first_resident"),
+			CAMPAIGN_TOAST_SECONDS, "info", "citizens"
+		)
 	if bool(campaign_state.get("complete", false)) and not _campaign_complete_toasted:
 		_campaign_complete_toasted = true
-		_show_campaign_toast(i18n.t("base.ui.campaign.toast.all_complete"))
+		_show_campaign_toast(
+			i18n.t("base.ui.campaign.toast.all_complete"),
+			CAMPAIGN_TOAST_SECONDS, "info", "system"
+		)
 	_campaign_prev_completed = completed
 	_campaign_prev_population = population
 	_campaign_done_ids = done_ids
@@ -3902,7 +3919,7 @@ func _maybe_show_campaign_trade_toast(placement: Dictionary) -> void:
 	_show_campaign_toast(i18n.t("base.ui.campaign.toast.press", {
 		"key": keys[_campaign_guided_step],
 		"title": _tutorial_display(_campaign_guided_step, _campaign_guided_step),
-	}))
+	}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
 
 
 func _start_campaign_intro() -> void:
@@ -4131,7 +4148,7 @@ func _run_campaign_trade_smoke() -> void:
 func _run_campaign_toast_smoke() -> void:
 	var checks := 0
 	var status := "ok"
-	_show_campaign_toast("toast-probe", CAMPAIGN_TOAST_SECONDS)
+	_show_campaign_toast("toast-probe", CAMPAIGN_TOAST_SECONDS, "info", "construction")
 	checks += 1
 	if campaign_toast == null or not campaign_toast.visible:
 		status = "show"

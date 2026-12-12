@@ -33,6 +33,13 @@ extends RefCounted
 ##     [privacy]
 ##     crash_reports = "ask"
 ##
+##     [notifications]
+##     construction = "banner_history"
+##     economy = "banner_history"
+##     citizens = "banner_history"
+##     multiplayer = "banner_history"
+##     system = "banner_history"
+##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
 ## (100 / unmuted / windowed / vsync on / uncapped / 100% UI scale) and never
@@ -76,6 +83,15 @@ extends RefCounted
 ## world reads the live value at setup; it lives in `[accessibility]`, is per
 ## profile like every other setting, and unknown/wrong-typed values fall back
 ## to `polite`.
+##
+## `notification_prefs` maps the five toast categories (`construction`,
+## `economy`, `citizens`, `multiplayer`, `system`) to `off`, `banner`, or
+## `banner_history`, persisted under `[notifications]`. `banner` shows the
+## transient line but writes no history row; `banner_history` does both. The
+## `system` category always records `error` severities even when its banner is
+## off, so a failure can never be silenced completely. The world sink reads the
+## live dictionary on every toast, so a preview applies without a restart.
+## Missing, unknown, or wrong-typed values fall back to the all-on default.
 ##
 ## `color_mode` is one of `ColorMode.MODES` (`off`, `high_contrast`,
 ## `protanopia`, `deuteranopia`, `tritanopia`). Unknown strings, wrong types,
@@ -168,6 +184,20 @@ const DEFAULT_REDUCED_MOTION := false
 ## default and still makes errors assertive; see `toast_a11y.gd`.
 const TOAST_ANNOUNCEMENT_MODES := ["off", "polite", "assertive"]
 const DEFAULT_TOAST_ANNOUNCEMENTS := "polite"
+## Per-category notification preferences (docs/102). Every category defaults to
+## `banner_history`, matching the shipped behaviour before the setting existed.
+const NOTIFICATION_CATEGORIES := [
+	"construction", "economy", "citizens", "multiplayer", "system",
+]
+const NOTIFICATION_MODES := ["off", "banner", "banner_history"]
+const DEFAULT_NOTIFICATION_MODE := "banner_history"
+const DEFAULT_NOTIFICATION_PREFS := {
+	"construction": DEFAULT_NOTIFICATION_MODE,
+	"economy": DEFAULT_NOTIFICATION_MODE,
+	"citizens": DEFAULT_NOTIFICATION_MODE,
+	"multiplayer": DEFAULT_NOTIFICATION_MODE,
+	"system": DEFAULT_NOTIFICATION_MODE,
+}
 ## Live values the cameras read. Updated by `apply_camera_look` and
 ## `load_camera_look`; never written outside this file.
 static var look_sensitivity := DEFAULT_SENSITIVITY
@@ -185,6 +215,10 @@ static var _reduced_motion_loaded := false
 ## `apply_toast_announcements` and `load_toast_announcements`.
 static var toast_announcements := DEFAULT_TOAST_ANNOUNCEMENTS
 static var _toast_announcements_loaded := false
+## Live per-category notification preferences read by the world's toast sink.
+## Updated by `apply_notification_pref(s)`/`load_notification_prefs`.
+static var notification_prefs: Dictionary = DEFAULT_NOTIFICATION_PREFS.duplicate()
+static var _notification_prefs_loaded := false
 ## Autosave cadence in seconds (`0` = Off). Display order is the UI order; the
 ## default keeps the shipped 30-second behaviour. The world reads the current
 ## value at setup, then `autosave_bus.changed` hot-swaps a later edit into the
@@ -458,6 +492,90 @@ static func toast_announcements_index(raw) -> int:
 	return TOAST_ANNOUNCEMENT_MODES.find(sanitize_toast_announcements(raw))
 
 
+## One of `NOTIFICATION_MODES`; null, wrong types, and unknown tokens fall back
+## to `banner_history`, so a hand-edited file cannot hide history by accident.
+static func sanitize_notification_mode(raw) -> String:
+	var value := str(raw).strip_edges().to_lower() if raw != null else ""
+	return value if NOTIFICATION_MODES.has(value) else DEFAULT_NOTIFICATION_MODE
+
+
+## Known category or `system`, so an internal caller cannot introduce a sixth
+## bucket or a null key.
+static func notification_category(category) -> String:
+	var value := str(category).strip_edges().to_lower() if category != null else ""
+	return value if NOTIFICATION_CATEGORIES.has(value) else "system"
+
+
+## A complete five-key dictionary with every value sanitized. Missing keys and
+## non-dictionary input become the defaults instead of aborting.
+static func sanitize_notification_prefs(raw) -> Dictionary:
+	var source = raw if typeof(raw) == TYPE_DICTIONARY else {}
+	var result := DEFAULT_NOTIFICATION_PREFS.duplicate()
+	for category in NOTIFICATION_CATEGORIES:
+		result[category] = sanitize_notification_mode(
+			source.get(category, DEFAULT_NOTIFICATION_MODE)
+		)
+	return result
+
+
+## Replace the live preferences atomically. This is the preview path used by
+## the menu and Cancel/Reset; it never writes the settings file.
+static func apply_notification_prefs(raw) -> Dictionary:
+	notification_prefs = sanitize_notification_prefs(raw)
+	_notification_prefs_loaded = true
+	return notification_prefs.duplicate()
+
+
+## Preview one category change; the next toast sees it without a restart.
+static func apply_notification_pref(category, raw) -> String:
+	var key := notification_category(category)
+	var mode := sanitize_notification_mode(raw)
+	notification_prefs[key] = mode
+	_notification_prefs_loaded = true
+	return mode
+
+
+## Current mode for a category; never null and never out of range.
+static func notification_mode(category) -> String:
+	var key := notification_category(category)
+	return sanitize_notification_mode(
+		notification_prefs.get(key, DEFAULT_NOTIFICATION_MODE)
+	)
+
+
+## Whether this category may show a transient banner right now.
+static func notification_banner_enabled(category) -> bool:
+	return notification_mode(category) != "off"
+
+
+## Whether this event may write a history row. `system` errors are always
+## recorded, even when the category's banner is off, so failures cannot vanish.
+static func notification_history_enabled(category, severity := "info") -> bool:
+	var key := notification_category(category)
+	if key == "system" and str(severity) == "error":
+		return true
+	return notification_mode(key) == "banner_history"
+
+
+static func notification_mode_index(raw) -> int:
+	return NOTIFICATION_MODES.find(sanitize_notification_mode(raw))
+
+
+## Read all five `[notifications]` keys from `path` into the live dictionary.
+static func load_notification_prefs(path: String = ACTIVE_PATH) -> Dictionary:
+	var state := load_from(path)
+	return apply_notification_prefs(
+		state.get("notification_prefs", DEFAULT_NOTIFICATION_PREFS)
+	)
+
+
+## Load once per process; a world opened directly calls this at setup.
+static func ensure_notification_prefs_loaded(path: String = ACTIVE_PATH) -> Dictionary:
+	if _notification_prefs_loaded:
+		return notification_prefs.duplicate()
+	return load_notification_prefs(path)
+
+
 ## One of `AUTOSAVE_CHOICES`; numbers outside the list, other types, and null
 ## are the default (30). A float that matches a choice is accepted.
 static func sanitize_autosave(raw) -> int:
@@ -697,6 +815,7 @@ static func defaults() -> Dictionary:
 		"language": DEFAULT_LANGUAGE,
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"toast_announcements": DEFAULT_TOAST_ANNOUNCEMENTS,
+		"notification_prefs": DEFAULT_NOTIFICATION_PREFS.duplicate(),
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"slot_sort": DEFAULT_SLOT_SORT,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
@@ -759,6 +878,12 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 			"accessibility", "toast_announcements", DEFAULT_TOAST_ANNOUNCEMENTS
 		)
 	)
+	var notification_values := {}
+	for category in NOTIFICATION_CATEGORIES:
+		notification_values[category] = config.get_value(
+			"notifications", category, DEFAULT_NOTIFICATION_MODE
+		)
+	result["notification_prefs"] = sanitize_notification_prefs(notification_values)
 	result["autosave_seconds"] = sanitize_autosave(
 		config.get_value("gameplay", "autosave_seconds", DEFAULT_AUTOSAVE_SECONDS)
 	)
@@ -795,7 +920,8 @@ static func save_to(
 	language = null,
 	slot_sort = null,
 	crash_reports = null,
-	toast_announcements_value = null
+	toast_announcements_value = null,
+	notification_prefs_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -831,6 +957,14 @@ static func save_to(
 		if toast_announcements_value == null
 		else toast_announcements_value
 	)
+	var notification_values = (
+		existing["notification_prefs"]
+		if notification_prefs_value == null
+		else notification_prefs_value
+	)
+	var notification_prefs_sanitized := sanitize_notification_prefs(
+		notification_values
+	)
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -851,6 +985,12 @@ static func save_to(
 		"toast_announcements",
 		sanitize_toast_announcements(toast_announcements_mode)
 	)
+	for category in NOTIFICATION_CATEGORIES:
+		config.set_value(
+			"notifications",
+			category,
+			str(notification_prefs_sanitized[category])
+		)
 	config.set_value("gameplay", "autosave_seconds", autosave_value)
 	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))
 	config.set_value(
@@ -862,6 +1002,7 @@ static func save_to(
 	# file without previewing first; a failed write changes nothing live.
 	if error == OK:
 		apply_autosave(autosave_value)
+		apply_notification_prefs(notification_prefs_sanitized)
 	return error
 
 

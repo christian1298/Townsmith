@@ -395,6 +395,14 @@ var _toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _open_toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _settings_announcements_label: Label
 var _settings_announcements: OptionButton
+## Per-category toast preferences (docs/102). The snapshot mirrors every other
+## setting: preview applies live, Cancel restores the opening dictionary, Save
+## persists it under [notifications].
+var _notification_prefs: Dictionary = MenuSettings.DEFAULT_NOTIFICATION_PREFS.duplicate()
+var _open_notification_prefs: Dictionary = MenuSettings.DEFAULT_NOTIFICATION_PREFS.duplicate()
+var _settings_notifications_section: Label
+var _settings_notification_labels: Dictionary = {}
+var _settings_notification_rows: Dictionary = {}
 var _crash_reports := MenuSettings.DEFAULT_CRASH_REPORTS
 var _open_crash_reports := MenuSettings.DEFAULT_CRASH_REPORTS
 var _settings_privacy_label: Label
@@ -1877,6 +1885,45 @@ func _build_settings_overlay() -> void:
 	)
 	announcements_row.add_child(_settings_announcements)
 
+	# Notification categories (docs/102). Five fixed rows share one Off /
+	# Banner / Banner+history mode list; the world reads the live dictionary on
+	# the next toast, so a preview needs no restart. The System/errors row
+	# explains that errors always stay in history even when banners are off.
+	_settings_notifications_section = Label.new()
+	_settings_notifications_section.name = "NotificationsSection"
+	_settings_notifications_section.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_settings_notifications_section.add_theme_font_size_override("font_size", 16)
+	_settings_notifications_section.add_theme_color_override("font_color", TITLE_COLOR)
+	column.add_child(_settings_notifications_section)
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		var notification_row := HBoxContainer.new()
+		notification_row.name = "Notification" + category.capitalize() + "Row"
+		notification_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+		column.add_child(notification_row)
+		var notification_label := Label.new()
+		notification_label.name = "Notification" + category.capitalize() + "Label"
+		notification_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		notification_label.add_theme_font_size_override("font_size", 16)
+		notification_label.add_theme_color_override("font_color", TEXT_COLOR)
+		notification_row.add_child(notification_label)
+		_settings_notification_labels[category] = notification_label
+		var notification_option := OptionButton.new()
+		notification_option.name = "Notification" + category.capitalize()
+		notification_option.focus_mode = Control.FOCUS_ALL
+		notification_option.add_theme_font_size_override("font_size", 16)
+		for mode in MenuSettings.NOTIFICATION_MODES:
+			notification_option.add_item(
+				_i18n.t("base.ui.menu.settings.notifications.mode." + str(mode))
+			)
+		notification_option.item_selected.connect(
+			_on_notification_pref_selected.bind(category)
+		)
+		notification_option.focus_entered.connect(
+			_on_overlay_focus.bind(notification_option)
+		)
+		notification_row.add_child(notification_option)
+		_settings_notification_rows[category] = notification_option
+
 	var privacy_row := HBoxContainer.new()
 	privacy_row.name = "PrivacyRow"
 	privacy_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2111,8 +2158,28 @@ func _build_settings_overlay() -> void:
 	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
 	_settings_motion.focus_neighbor_bottom = _settings_announcements.get_path()
 	_settings_announcements.focus_neighbor_top = _settings_motion.get_path()
-	_settings_announcements.focus_neighbor_bottom = _settings_privacy.get_path()
-	_settings_privacy.focus_neighbor_top = _settings_announcements.get_path()
+	var notification_controls: Array[Control] = []
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		if _settings_notification_rows.has(category):
+			notification_controls.append(_settings_notification_rows[category])
+	if not notification_controls.is_empty():
+		_settings_announcements.focus_neighbor_bottom = notification_controls[0].get_path()
+		for index in notification_controls.size():
+			var control: Control = notification_controls[index]
+			control.focus_neighbor_top = (
+				_settings_announcements.get_path()
+				if index == 0
+				else notification_controls[index - 1].get_path()
+			)
+			control.focus_neighbor_bottom = (
+				_settings_privacy.get_path()
+				if index + 1 == notification_controls.size()
+				else notification_controls[index + 1].get_path()
+			)
+		_settings_privacy.focus_neighbor_top = notification_controls[-1].get_path()
+	else:
+		_settings_announcements.focus_neighbor_bottom = _settings_privacy.get_path()
+		_settings_privacy.focus_neighbor_top = _settings_announcements.get_path()
 	_settings_privacy.focus_neighbor_bottom = _settings_movement.get_path()
 	_settings_movement.focus_neighbor_top = _settings_privacy.get_path()
 	_settings_movement.focus_neighbor_bottom = _settings_rebind.get_path()
@@ -2174,6 +2241,15 @@ func _build_settings_overlay() -> void:
 		option.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		option.add_theme_color_override("font_hover_color", TITLE_COLOR)
 		option.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		if not _settings_notification_rows.has(category):
+			continue
+		var notification_option: OptionButton = _settings_notification_rows[category]
+		notification_option.add_theme_color_override(
+			"font_color", ContrastAudit.CONTROL_TEXT_COLOR
+		)
+		notification_option.add_theme_color_override("font_hover_color", TITLE_COLOR)
+		notification_option.add_theme_color_override("font_focus_color", TITLE_COLOR)
 
 
 func _settings_button(node_name: String) -> Button:
@@ -2298,6 +2374,22 @@ func _apply_locale(locale: String) -> String:
 				"base.ui.menu.settings.announcements."
 				+ str(MenuSettings.TOAST_ANNOUNCEMENT_MODES[index])
 			))
+	if _settings_notifications_section != null:
+		_settings_notifications_section.text = _i18n.t(
+			"base.ui.menu.settings.notifications.section"
+		)
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		if _settings_notification_labels.has(category):
+			(_settings_notification_labels[category] as Label).text = _i18n.t(
+				"base.ui.menu.settings.notifications." + str(category)
+			)
+		if _settings_notification_rows.has(category):
+			var notification_option: OptionButton = _settings_notification_rows[category]
+			for index in MenuSettings.NOTIFICATION_MODES.size():
+				notification_option.set_item_text(index, _i18n.t(
+					"base.ui.menu.settings.notifications.mode."
+					+ str(MenuSettings.NOTIFICATION_MODES[index])
+				))
 	if _settings_privacy_label != null:
 		_settings_privacy_label.text = _i18n.t("base.ui.menu.settings.privacy")
 	if _settings_privacy != null:
@@ -2501,6 +2593,25 @@ func _refresh_accessibility() -> void:
 		_settings_announcements_label.text,
 		_i18n.t("base.ui.menu.a11y.announcements_hint")
 	)
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		if not _settings_notification_rows.has(category):
+			continue
+		var hint_key := (
+			"base.ui.menu.a11y.notifications_system_hint"
+			if str(category) == "system"
+			else "base.ui.menu.a11y.notifications_hint"
+		)
+		_a11y_set(
+			_settings_notification_rows[category],
+			_i18n.t("base.ui.menu.settings.notifications." + str(category)),
+			_i18n.t(hint_key)
+		)
+	if _settings_notifications_section != null:
+		_a11y_set(
+			_settings_notifications_section,
+			_settings_notifications_section.text,
+			_i18n.t("base.ui.menu.a11y.notifications_hint")
+		)
 	_a11y_set(
 		_settings_privacy_notice,
 		_i18n.t("base.ui.menu.a11y.privacy_notice"),
@@ -2630,6 +2741,7 @@ func accessibility_snapshot() -> Dictionary:
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
 			"announcements": _a11y_entry(_settings_announcements, "option"),
+			"notifications": _notification_a11y_entries(),
 			"privacy": _a11y_entry(_settings_privacy, "option"),
 			"privacy_notice": _a11y_entry(_settings_privacy_notice, "label"),
 			"movement": _a11y_entry(_settings_movement, "option"),
@@ -2656,6 +2768,16 @@ func _action_a11y_entries() -> Dictionary:
 	for action in InputBindings.ACTION_SET:
 		if _action_buttons.has(action):
 			entries[action] = _a11y_entry(_action_buttons[action], "button")
+	return entries
+
+
+func _notification_a11y_entries() -> Dictionary:
+	var entries := {}
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		if _settings_notification_rows.has(category):
+			entries[category] = _a11y_entry(
+				_settings_notification_rows[category], "option"
+			)
 	return entries
 
 
@@ -4035,6 +4157,9 @@ func _load_settings() -> void:
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		state.get("toast_announcements", MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS)
 	)
+	_notification_prefs = MenuSettings.apply_notification_prefs(
+		state.get("notification_prefs", MenuSettings.DEFAULT_NOTIFICATION_PREFS)
+	)
 	_slot_sort = MenuSettings.sanitize_slot_sort(
 		state.get("slot_sort", MenuSettings.DEFAULT_SLOT_SORT)
 	)
@@ -4178,6 +4303,24 @@ func _on_toast_announcements_selected(index: int) -> void:
 	)
 	if _applying_settings:
 		return
+	_refresh_accessibility()
+
+
+## Preview one category. The live dictionary is what the world sink reads on
+## the next toast, so this applies immediately and is never persisted here.
+func _on_notification_pref_selected(index: int, category: String) -> void:
+	if index < 0 or index >= MenuSettings.NOTIFICATION_MODES.size():
+		return
+	var mode: String = MenuSettings.apply_notification_pref(
+		category, MenuSettings.NOTIFICATION_MODES[index]
+	)
+	_notification_prefs = MenuSettings.notification_prefs.duplicate()
+	if _applying_settings:
+		return
+	if mode == "off" and category == "system":
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.notifications.errors_note"
+		)
 	_refresh_accessibility()
 
 
@@ -4536,6 +4679,18 @@ func _vsync_option_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
 
+## Reflect `_notification_prefs` in the five dropdowns without re-emitting the
+## selection handlers (OptionButton.select does not fire item_selected).
+func _select_notification_prefs() -> void:
+	for category in MenuSettings.NOTIFICATION_CATEGORIES:
+		if not _settings_notification_rows.has(category):
+			continue
+		var option: OptionButton = _settings_notification_rows[category]
+		option.select(MenuSettings.notification_mode_index(
+			_notification_prefs.get(category, MenuSettings.DEFAULT_NOTIFICATION_MODE)
+		))
+
+
 func _open_settings() -> void:
 	if _settings_overlay == null:
 		return
@@ -4551,6 +4706,7 @@ func _open_settings() -> void:
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
 	_open_toast_announcements = _toast_announcements
+	_open_notification_prefs = _notification_prefs.duplicate()
 	_open_crash_reports = _crash_reports
 	_open_movement_scheme = _movement_scheme
 	_open_bindings = InputBindings.snapshot()
@@ -4574,6 +4730,7 @@ func _open_settings() -> void:
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
 	)
+	_select_notification_prefs()
 	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
@@ -4643,6 +4800,9 @@ func _on_settings_reset() -> void:
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		defaults["toast_announcements"]
 	)
+	_notification_prefs = MenuSettings.apply_notification_prefs(
+		defaults["notification_prefs"]
+	)
 	_crash_reports = MenuSettings.apply_crash_reports(defaults["crash_reports"])
 	InputBindings.cancel_capture()
 	_movement_scheme = InputBindings.reset_defaults()
@@ -4668,6 +4828,7 @@ func _on_settings_reset() -> void:
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
 	)
+	_select_notification_prefs()
 	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
 	_settings_movement.select(InputBindings.SCHEMES.find(_movement_scheme))
 	_applying_settings = false
@@ -4685,7 +4846,8 @@ func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
-		_language, _slot_sort, _crash_reports, _toast_announcements
+		_language, _slot_sort, _crash_reports, _toast_announcements,
+		_notification_prefs
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -4714,6 +4876,9 @@ func _on_settings_cancel() -> void:
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		_open_toast_announcements
+	)
+	_notification_prefs = MenuSettings.apply_notification_prefs(
+		_open_notification_prefs
 	)
 	_crash_reports = MenuSettings.apply_crash_reports(_open_crash_reports)
 	InputBindings.cancel_capture()

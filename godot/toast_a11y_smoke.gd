@@ -226,7 +226,7 @@ func _run() -> void:
 	)
 	_check(
 		_menu._settings_announcements.focus_neighbor_bottom
-		== _menu._settings_privacy.get_path(),
+		== (_menu._settings_notification_rows["construction"] as Control).get_path(),
 		"toggle.ui_focus_bottom"
 	)
 	var snapshot: Dictionary = _menu.accessibility_snapshot()

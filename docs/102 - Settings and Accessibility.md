@@ -77,6 +77,13 @@ ui_scale=1.0
 
 [privacy]
 crash_reports="ask"
+
+[notifications]
+construction="banner_history"
+economy="banner_history"
+citizens="banner_history"
+multiplayer="banner_history"
+system="banner_history"
 ```
 
 ## 2. Display settings
@@ -105,6 +112,31 @@ crash_reports="ask"
 | Reset defaults | Button | Restores every setting in the preview; Save persists, Cancel still restores the opening snapshot. |
 
 The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.
+
+### 2.1 Notification categories
+
+Five per-profile categories control the transient toast line and the
+pause-overlay history independently. They live under `[notifications]` in the
+same `settings.cfg`; a missing key, an unknown token, or the wrong type falls
+back to **Banner + history**, so a hand-edited file cannot crash startup or
+silently hide failures.
+
+| Category | Default | Off | Banner | Banner + history |
+|---|---|---|---|---|
+| Construction | Banner + history | No banner, no history row | Banner only | Banner and history |
+| Economy | Banner + history | No banner, no history row | Banner only | Banner and history |
+| Citizens and needs | Banner + history | No banner, no history row | Banner only | Banner and history |
+| Multiplayer and chat | Banner + history | No banner, no history row | Banner only | Banner and history |
+| System and errors | Banner + history | No banner; **errors still keep history** | Banner only; errors still keep history | Banner and history |
+
+The world's toast sink consults the live dictionary on every event, so a
+change applies to the next toast without a restart. **Banner** deliberately
+writes no history row; **Banner + history** records one. Errors are treated as
+System/errors even when a caller labels their flavour differently, so an error
+is never fully silenced: with banners Off it is still recallable in
+**Notifications**. Cancel restores every category to the opening snapshot and
+Reset restores the defaults; only **Save** persists the section. Headless
+evidence: `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1`.
 
 ### 2.1 Main-menu settings surface
 
@@ -136,6 +168,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Surface | Marker | What it asserts |
 |---|---|---|
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
+| Notification categories | `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1` | Five category rows are focus stops in the Settings ring, EN/DE labels and option text, bounded descriptions, live preview, Cancel restore, Save persistence, and the errors-always-history rule |
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
@@ -386,6 +419,9 @@ GODOT=/path/to/godot ./scripts/smoke_ui_scale.sh
 GODOT=/path/to/godot ./scripts/smoke_settings_reset.sh
 GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_menu_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_prefs.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
