@@ -310,6 +310,7 @@ jobs:
             smoke_rp_tiles \
             smoke_editor_chunk_mesh \
             smoke_quit_confirm \
+            smoke_controls_overlay \
             smoke_pack_discovery \
             smoke_demand_panel \
             smoke_perf_hud \

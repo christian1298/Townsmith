@@ -34,7 +34,7 @@ const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
-const BUTTON_COUNT_GUARD := 9
+const BUTTON_COUNT_GUARD := 10
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -5695,21 +5695,22 @@ func _handle_time_control_key(event: InputEventKey) -> bool:
 	var owner := get_viewport().gui_get_focus_owner()
 	if owner is LineEdit or owner is TextEdit:
 		return false
-	match event.physical_keycode:
-		KEY_SPACE:
-			_apply_time_pause(not time_paused, "manual")
-			return true
-		KEY_1, KEY_2, KEY_4:
-			if lot_mode:
-				return false
-			if event.physical_keycode == KEY_1:
-				_apply_time_rate(1)
-			elif event.physical_keycode == KEY_2:
-				_apply_time_rate(2)
-			else:
-				_apply_time_rate(4)
-			return true
-	return false
+	var action := InputBindings.time_action_for(event.physical_keycode)
+	if action.is_empty():
+		return false
+	if action == "time_pause":
+		_apply_time_pause(not time_paused, "manual")
+		return true
+	if lot_mode:
+		return false
+	match action:
+		"time_1x":
+			_apply_time_rate(1)
+		"time_2x":
+			_apply_time_rate(2)
+		"time_4x":
+			_apply_time_rate(4)
+	return true
 
 
 func _toggle_citizen_panel() -> bool:
@@ -10913,7 +10914,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):

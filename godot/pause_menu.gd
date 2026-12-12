@@ -63,6 +63,7 @@ const ContrastAudit = preload("res://contrast_audit.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const BugBundle = preload("res://bug_bundle.gd")
+const ControlsOverlay = preload("res://controls_overlay.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
 ## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
@@ -79,9 +80,9 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "restart", "save_slot", "main_menu", "quit"]
-## Focus ring order: the nine action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
+const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "restart", "save_slot", "main_menu", "quit"]
+## Focus ring order: the action buttons, then volume, autosave, and mute.
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -157,6 +158,11 @@ var _notifications_tween: Tween = null
 var _notifications_panel_tween: Tween = null
 var _toast_center = null
 var _notification_clock := Callable()
+
+## Read-only controls reference (docs/102 §2.2). It is a modal inside the same
+## overlay, owns its own scroll/focus surface, and never changes the pause
+## state. Closing it returns focus to the `controls` row.
+var _controls = null
 
 ## Restart confirmation. `_confirm_open` is the modal flag the input path and
 ## the smoke read; `_confirm_focus` indexes `CONFIRM_IDS`.
@@ -454,6 +460,7 @@ func _build_ui() -> void:
 	_build_save_as_overlay()
 	_build_notifications_overlay()
 	_build_report_overlay()
+	_build_controls_overlay()
 
 	_root.accessibility_name = _t("base.ui.pause.title", "Paused")
 
@@ -1115,6 +1122,15 @@ func _build_report_overlay() -> void:
 		)
 	_wire_closed_ring(_report_focusables)
 	_report_root_panel.visible = false
+## Fifth modal layer: the read-only **Controls** reference (docs/102 §2.2).
+## The list itself is owned by `controls_overlay.gd`, which reads the live
+## binding model; this overlay only adds it above the other modals and restores
+## focus to the row when it closes.
+func _build_controls_overlay() -> void:
+	_controls = ControlsOverlay.new()
+	_controls.name = "ControlsOverlay"
+	_controls.closed.connect(_on_controls_closed)
+	_root.add_child(_controls)
 
 
 ## Rebuild the scroll list from the history and rewire the closed focus ring
@@ -1202,6 +1218,7 @@ func _apply_labels() -> void:
 		"save_as": _t("base.ui.pause.save_as", "Save As…"),
 		"notifications": _t("base.ui.notifications.button", "Notifications"),
 		"report": _t("base.ui.pause.report", "Report a problem"),
+		"controls": _t("base.ui.pause.controls", "Controls"),
 		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
@@ -1213,6 +1230,7 @@ func _apply_labels() -> void:
 		"save_as": _t("base.ui.pause.a11y.save_as", "Opens the Save As dialog to choose a slot and a name"),
 		"notifications": _t("base.ui.notifications.a11y.button", "Opens the notification history"),
 		"report": _t("base.ui.pause.a11y.report", "Collects a local bug report folder; nothing is uploaded"),
+		"controls": _t("base.ui.pause.a11y.controls", "Opens the read-only controls reference"),
 		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
@@ -1260,6 +1278,8 @@ func _apply_labels() -> void:
 	_apply_notifications_labels()
 
 	_apply_report_labels()
+	if _controls != null:
+		_controls.configure(_i18n)
 
 	_settings_label.text = _t("base.ui.pause.settings", "Gameplay & audio")
 	_settings_label.accessibility_name = _settings_label.text
@@ -2171,6 +2191,8 @@ func open() -> bool:
 	_cancel_report_motion()
 	_report_root_panel.visible = false
 	_report_root_panel.modulate.a = 1.0
+	if _controls != null and _controls.is_open():
+		_controls.close()
 	_root.visible = true
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_status.text = _t("base.ui.pause.opened", "Paused. Resume is focused.")
@@ -2212,6 +2234,8 @@ func resume() -> bool:
 	_cancel_report_motion()
 	_report_root_panel.visible = false
 	_report_root_panel.modulate.a = 1.0
+	if _controls != null and _controls.is_open():
+		_controls.close()
 	_confirm_root.modulate.a = 1.0
 	get_tree().paused = false
 	if _open_tween != null:
@@ -2295,6 +2319,8 @@ func _on_button_pressed(id: String) -> void:
 			open_notifications()
 		"report":
 			open_report()
+		"controls":
+			open_controls()
 		"restart":
 			open_restart_confirm()
 		"save_slot":
@@ -2878,6 +2904,41 @@ func _notification_focus_id() -> String:
 	return "notification_%d" % index if index >= 0 else ""
 
 
+# --- controls reference ----------------------------------------------------
+
+## Show the read-only reference inside the already-open pause overlay. The tree
+## pause state is untouched: it was set by `open()` and the panel inherits it.
+## Focus moves into the panel before the short fade starts.
+func open_controls() -> bool:
+	if not _open or _controls == null:
+		return false
+	if _confirm_open or _save_as_open or _quit_confirm_open or _notifications_open:
+		return false
+	if _controls.is_open():
+		return false
+	_controls.configure(_i18n)
+	return _controls.open(_i18n)
+
+
+## Hide the reference and return focus to the Controls row.
+func close_controls() -> bool:
+	if _controls == null:
+		return false
+	return _controls.close()
+
+
+func controls_open() -> bool:
+	return _controls != null and _controls.is_open()
+
+
+func controls_overlay():
+	return _controls
+
+
+func _on_controls_closed() -> void:
+	_set_focus(maxi(BUTTON_IDS.find("controls"), 0))
+
+
 ## Cancel both dialog transitions and restore the modal's resting pose.
 func _cancel_dialog_motion() -> void:
 	if _dialog_tween != null:
@@ -2975,6 +3036,8 @@ func _cancel_open_motion() -> void:
 	_cancel_save_as_motion()
 	_cancel_quit_motion()
 	_cancel_notifications_motion()
+	if _controls != null and _controls.is_open():
+		_controls.close()
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
@@ -2995,6 +3058,8 @@ func handle_key(code: int, shift: bool = false) -> bool:
 		return false
 	if _report_open:
 		return _handle_report_key(code, shift)
+	if _controls != null and _controls.is_open():
+		return _controls.handle_key(code, shift)
 	if _notifications_open:
 		match code:
 			KEY_UP:
@@ -3090,6 +3155,8 @@ func handle_joy_button(button: int) -> bool:
 		return false
 	if _report_open:
 		return _handle_report_joy(button)
+	if _controls != null and _controls.is_open():
+		return _controls.handle_joy_button(button)
 	if _notifications_open:
 		match button:
 			JOY_BUTTON_DPAD_UP:
@@ -3178,6 +3245,23 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton and event.pressed:
 		if handle_joy_button(event.button_index):
 			get_viewport().set_input_as_handled()
+		return
+	# Controls reference is modal: wheel/scroll keys stay inside it and every
+	# other pointer event is swallowed before the world or panel sees it.
+	if _controls != null and _controls.is_open():
+		if event is InputEventMouseButton and event.pressed:
+			_controls.handle_wheel(event.button_index)
+		elif event is InputEventMouseMotion:
+			pass
+		else:
+			for action in [
+				"ui_up", "ui_down", "ui_page_up", "ui_page_down",
+				"ui_accept", "ui_cancel",
+			]:
+				if event.is_action_pressed(action):
+					_controls.handle_action(action)
+					break
+		get_viewport().set_input_as_handled()
 		return
 	# Analog stick or remapped actions.
 	if event.is_action_pressed("ui_up"):
@@ -3619,6 +3703,9 @@ func accessibility_snapshot() -> Dictionary:
 		"status": _a11y_entry(_status),
 		"notifications": notifications_snapshot(),
 		"report": report_a11y(),
+		"controls": (
+			_controls.accessibility_snapshot() if _controls != null else {}
+		),
 		"main_menu_target": _main_menu_scene,
 		"quit_target": "quit",
 	}

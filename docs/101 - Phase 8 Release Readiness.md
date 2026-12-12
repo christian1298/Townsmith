@@ -45,7 +45,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 ### Saves and recovery
 
-| Item | Status | Evidence | Missing |
 |---|---|---|---|
 | Atomic world save and backup | **Ready** | `save.rs` matrices, `.tmp`/`.bak` rotation, docs/75 | — |
 | Async durable write off the main thread | **Ready** | `AUTOSAVE_ASYNC checks=13` | — |
@@ -60,7 +59,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 ### Onboarding and tutorial
 
-| Item | Status | Evidence | Missing |
 |---|---|---|---|
 | M0 campaign tutorial | **Ready** | Five derived objectives, `CAMPAIGN_PANEL checks=19` | — |
 | Bulldoze with refunds | **Ready** | Target, red outline, exact quote, confirmation-only rules, resident displacement, and authoritative treasury refunds through `Economy::refund_construction`; `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` (`scripts/smoke_bulldoze.sh`); [[02 - Game Design]] §demolition | Recorded physical-controller demolition pass; road charging (the current slice places roads free, so a road refund is 0) |
@@ -73,7 +71,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 ### Settings, input, and accessibility
 
-| Item | Status | Evidence | Missing |
 |---|---|---|---|
 | Master volume and mute | **Ready** | `PAUSE_MENU_SETTINGS checks=17` | — |
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
@@ -95,6 +92,9 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Notification category preferences | **Ready** | Five per-profile categories (Construction, Economy, Citizens/needs, Multiplayer/chat, System/errors) with Off / Banner / Banner+history; the world sink reads the live `[notifications]` dictionary on the next toast, Banner skips the history row, and System/errors always records errors even with banners Off (`TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1`); Category rows are focus stops with EN/DE labels and Cancel/Reset/Save semantics, docs/102 | Multiplayer/chat and economy call sites are wired to their categories as those surfaces emit toasts |
 | Photo mode | **Ready** | `P` (or pad **L3**) hides every HUD/overlay/outline, freezes the sim exactly like a pause, and keeps the camera live while refusing edits. `F12` in the mode writes `user://screenshots/<city>-<day>-<tick>.png` with a naming toast; the hint (3 s, then fade) and toast are excluded from the capture. Exit restores the exact prior visibility (including a hidden HUD), the perf-HUD preference, and the remembered 1x/2x/4x rate; entry/exit announce once through a zero-alpha live region (`PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1`, `scripts/smoke_photo_mode.sh`); render checksum unchanged while off; docs/102 §4 | Recorded GPU screenshot read and physical-controller pass on target hardware |
 | Colorblind and contrast options | **Partial** | Off/High contrast/three CVD modes for UI and editor accents, the voxel texture-array palette remap (`MENU_COLOR_MODE checks=19`, `VOXEL_TEXTURE_ARRAY ... cvd=1`), and a per-widget WCAG audit in all five modes (`CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4`) | Visual pass on target hardware |
+
+| Save slot cards | **Ready** | Each load-menu card shows the city name, simulated day, population, a local save stamp, and the thumbnail when present; a missing day or population reads `—` (never a fake zero), occupied and empty slots differ by text, and the card's screen-reader name is `city, day N, population N, saved <date>` (`SLOT_CARDS status=ok checks=41 name=1 day=1 population=1 date=1 thumb=1 empty=1 pad=1`) | — |
+| Pause controls reference | **Ready** | The pause menu's **Controls** row opens a read-only Camera/Build/Time/UI list generated from the live `input_bindings.gd` model and the engine `InputMap`; a rebind changes the next open, the Gamepad column appears only with a connected pad, the wheel/arrows clamp, Esc/B returns focus to the Controls row, and the tree stays paused (`CONTROLS_OVERLAY status=ok checks=84 actions=16 rebind=1 groups=4 pad=1 scroll=1 focus=1`, `scripts/smoke_controls_overlay.sh`; docs/102 §2.2) | Recorded physical-controller scroll pass; rebinding time controls remains future work |
 | Screen-reader contracts | **Partial** | Headless a11y smokes; manual procedure [[105 - Screen Reader Pass]] | Recorded platform screen-reader pass |
 | Gamepad coverage | **Ready** | Editor palette/dialogs, menus, chat, settlement screens, and a pad-only build loop (`GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`) | Recorded physical-controller pass; non-movement rebinding for build actions |
 | Road drag-run placement | **Ready** | Press-drag-release and two-click road runs preview per-cell validity and live cost with one fixed 512-cell MultiMesh (no mesh rebuild), commit one straight segment atomically through the charged bridge path, and cancel with Esc/right-click/pad B. `Ctrl+Z` removes the run and refunds exactly the charged amount; invalid water/duplicate/overlap/unaffordable runs keep the run armed and change nothing. Keyboard `Enter` and pad `A` reuse the existing primary action (`ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1 pad=1`; `scripts/smoke_road_drag.sh`); the preview pulse is skipped under Reduced motion; [[46 - Road Network]], [[102 - Settings and Accessibility]] | Recorded pointer/pad pass on target hardware; elbow/L-shaped runs remain out of scope |
@@ -102,7 +102,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 ### Localization
 
-| Item | Status | Evidence | Missing |
 |---|---|---|---|
 | Text expansion / clipping | **Partial** | `LAYOUT_SMOKE checks=24`; `LAYOUT_150 ... pseudo=ok` runs a long-text pass at 150% | Visual pass on target hardware |
 | Content pack validation | **Ready** | `townsmith-content validate` runs the shared `core_city` loader/registry path; `parity_matches_the_runtime_registry` pins packs, per-kind documents, id set, order, and checksum; `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` (`scripts/smoke_content_parity.sh`) | Live-pack adoption: placement costs and simulation still do not consume pack definitions (Phase 7 remainder) |
@@ -112,7 +111,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 ### Content, mods, and multiplayer
 
-| Item | Status | Evidence | Missing |
 |---|---|---|---|
 | Data-first content IDs | **Ready** | Namespaced IDs, schema gate | — |
 | Resource-pack voxel tiles | **Ready** | Data-only `voxel/tiles` document loaded through `resource_packs.gd` and applied by `voxel_materials.gd`; `RP_TILES status=ok tiles=5 override=1 fallback=1 reject=1 stable=1`; [[17 - Materials and Structure]] §10.1 | Painted/binary tiles, shader and per-material roughness overrides remain out of scope |
@@ -129,7 +127,6 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 ### Release operations
 
-| Item | Status | Evidence | Missing |
 |---|---|---|---|
 | CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes from one canonical list (CI matrix plus `M0_LIST` drift guard), save goldens, deterministic soak smoke | — |
 | Reproducible benchmark scenes | **Ready** | docs/15 fixed routes/settings | Minimum-spec hardware run |
