@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::thread;
 
@@ -738,6 +738,11 @@ struct SessionState {
     closed: bool,
     resume_window: Option<ResumeWindow>,
     session_id: String,
+    /// Peer address supplied by the listener, used for IP-ban checks.
+    ///
+    /// `None` on the legacy single-slot path and in harnesses that never set
+    /// one; an absent address never matches an IP ban.
+    peer_ip: Option<IpAddr>,
     interest_center: [f32; 2],
     interest_radius_m: f32,
     rate: RateBucket,
@@ -759,6 +764,7 @@ impl SessionState {
             closed: false,
             resume_window: None,
             session_id,
+            peer_ip: None,
             interest_center: [0.0, 0.0],
             interest_radius_m: DEFAULT_INTEREST_RADIUS_M as f32,
             rate: RateBucket::full(),
@@ -961,6 +967,8 @@ pub struct ServerWorld {
     resume_window: Option<ResumeWindow>,
     last_seen_tick: u64,
     session_id: String,
+    /// Peer address of the active session, supplied by the listener.
+    peer_ip: Option<IpAddr>,
     /// Parked per-connection state, keyed by connection id.
     ///
     /// The active connection's state lives in the fields above; it is parked
@@ -1062,6 +1070,7 @@ impl ServerWorld {
             resume_window: None,
             last_seen_tick: 0,
             session_id: session_id_for_seed(seed),
+            peer_ip: None,
             sessions: BTreeMap::new(),
             active_connection: None,
             rollback_epoch: 0,
@@ -1292,6 +1301,24 @@ impl ServerWorld {
         self.hello
     }
 
+    /// Record the peer address of a connection for IP-ban checks.
+    ///
+    /// The listener calls this immediately after [`Self::open_connection`].
+    /// It is session/process state: never saved, never part of the checksum.
+    pub fn set_session_ip(&mut self, connection_id: u64, ip: IpAddr) {
+        self.activate_session(connection_id);
+        self.peer_ip = Some(ip);
+    }
+
+    /// True when the active session's peer address is IP-banned at the
+    /// injected auth clock.
+    fn peer_ip_banned(&self) -> bool {
+        let (Some(ip), Some(auth)) = (self.peer_ip, self.auth.as_ref()) else {
+            return false;
+        };
+        auth.is_ip_banned(ip, auth.now_secs())
+    }
+
     /// Live (hello-complete) connection ids carrying `player_id`, ascending.
     #[must_use]
     pub fn connections_for_player(&self, player_id: PlayerId) -> Vec<u64> {
@@ -1431,6 +1458,7 @@ impl ServerWorld {
             resume_window: None,
             last_seen_tick: save.tick,
             session_id: session_id_for_seed(save.seed),
+            peer_ip: None,
             sessions: BTreeMap::new(),
             active_connection: None,
             rollback_epoch: 0,
@@ -1613,6 +1641,7 @@ impl ServerWorld {
             closed: self.closed,
             resume_window: self.resume_window.take(),
             session_id: std::mem::take(&mut self.session_id),
+            peer_ip: self.peer_ip,
             interest_center: self.interest_center,
             interest_radius_m: self.interest_radius_m,
             rate: std::mem::replace(&mut self.rate, RateBucket::full()),
@@ -1634,6 +1663,7 @@ impl ServerWorld {
         self.closed = state.closed;
         self.resume_window = state.resume_window;
         self.session_id = state.session_id;
+        self.peer_ip = state.peer_ip;
         self.interest_center = state.interest_center;
         self.interest_radius_m = state.interest_radius_m;
         self.rate = state.rate;
@@ -2391,12 +2421,13 @@ impl ServerWorld {
         let auth_now = self.auth.as_ref().map_or(0, |auth| auth.now_secs());
         let banned = self.hello
             && !matches!(command, ClientCommand::Disconnect | ClientCommand::Logout)
-            && self.account.as_ref().is_some_and(|account| {
-                self.auth
-                    .as_ref()
-                    .and_then(AuthState::bans)
-                    .is_some_and(|bans| bans.is_banned(account, auth_now))
-            });
+            && (self.peer_ip_banned()
+                || self.account.as_ref().is_some_and(|account| {
+                    self.auth
+                        .as_ref()
+                        .and_then(AuthState::bans)
+                        .is_some_and(|bans| bans.is_banned(account, auth_now))
+                }));
         if banned {
             self.closed = true;
             if let Some(auth) = self.auth.as_mut() {
@@ -2490,6 +2521,17 @@ impl ServerWorld {
                     return reject_with(
                         crate::protocol::codes::HELLO_DUPLICATE,
                         "this session is already authenticated",
+                    );
+                }
+                // IP bans are checked before any credential work: the peer
+                // address is not a secret, so this cannot enumerate accounts.
+                if self.peer_ip_banned() {
+                    if let Some(auth) = self.auth.as_mut() {
+                        auth.note_banned_attempt();
+                    }
+                    return reject_with(
+                        crate::auth::codes::AUTH_BANNED,
+                        "this address is banned by the operator",
                     );
                 }
                 let Some(auth) = self.auth.as_mut() else {
@@ -2964,6 +3006,18 @@ impl ServerWorld {
             Ok(parsed) => parsed,
             Err(error) => return reject_with(error.code(), error.to_string()),
         };
+        // A banned address cannot resume either, even with a token minted
+        // before the ban. The family is not revoked, so lifting the ban lets
+        // the same token resume again.
+        if self.peer_ip_banned() {
+            if let Some(auth) = self.auth.as_mut() {
+                auth.note_banned_attempt();
+            }
+            return reject_with(
+                crate::auth::codes::AUTH_BANNED,
+                "this address is banned by the operator",
+            );
+        }
         if last_tick > self.tick {
             return reject_with(
                 codes::RESUME_STALE,
@@ -6308,6 +6362,85 @@ mod tests {
             1,
             "the live eviction is counted as a banned attempt"
         );
+    }
+
+    fn ip_ban(ip: &str, now: u64, expires_at_unix: Option<u64>) -> crate::auth::bans::BanList {
+        let mut bans = crate::auth::bans::BanList::default();
+        bans.insert_ip_at(
+            ip,
+            crate::auth::bans::IpBanRecord {
+                reason: "test".to_string(),
+                created_at_unix: now.saturating_sub(1),
+                expires_at_unix,
+            },
+            now.saturating_sub(1),
+        )
+        .expect("insert IP ban");
+        bans
+    }
+
+    #[test]
+    fn unexpired_ip_ban_blocks_auth_join() {
+        let now = 1_700_000_000;
+        let mut world = auth_world(now);
+        world.set_session_ip(1, "203.0.113.7".parse().expect("ip"));
+        let bans = ip_ban("203.0.113.7", now, Some(now + 60));
+        world.auth_mut().expect("auth").set_bans(bans);
+
+        match world.apply(&ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_BANNED);
+            }
+            other => panic!("expected auth.banned, got {other:?}"),
+        }
+        assert_eq!(
+            world.auth.as_ref().expect("auth").counters().banned_attempt,
+            1,
+            "an IP rejection is counted as a banned attempt"
+        );
+        assert!(!world.hello_accepted(), "no session was created");
+    }
+
+    #[test]
+    fn expired_ip_ban_does_not_block_auth_join() {
+        let now = 1_700_000_000;
+        let mut world = auth_world(now);
+        world.set_session_ip(1, "203.0.113.7".parse().expect("ip"));
+        // Inserted one second before its expiry, so the load-time rule accepts
+        // it; at `now` it is already dead.
+        let bans = ip_ban("203.0.113.7", now, Some(now));
+        world.auth_mut().expect("auth").set_bans(bans);
+
+        match world.apply(&ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        }) {
+            ServerMessage::AuthJoined { .. } => {}
+            other => panic!("expected auth_joined, got {other:?}"),
+        }
+        assert!(world.hello_accepted());
+    }
+
+    #[test]
+    fn ip_ban_matches_an_ipv4_mapped_peer() {
+        let now = 1_700_000_000;
+        let mut world = auth_world(now);
+        world.set_session_ip(1, "::ffff:203.0.113.7".parse().expect("mapped ip"));
+        let bans = ip_ban("203.0.113.7", now, None);
+        world.auth_mut().expect("auth").set_bans(bans);
+
+        match world.apply(&ClientCommand::AuthJoin {
+            account: "alice".to_string(),
+            credential: "password123".to_string(),
+        }) {
+            ServerMessage::Reject { code, .. } => {
+                assert_eq!(code, crate::auth::codes::AUTH_BANNED);
+            }
+            other => panic!("expected auth.banned, got {other:?}"),
+        }
     }
 
     #[test]

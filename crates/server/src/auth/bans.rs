@@ -12,9 +12,22 @@
 //!       "created_at": 1796000000,
 //!       "expires_at": 1796003600
 //!     }
-//!   ]
+//!   ],
+//!   "ip_bans": {
+//!     "203.0.113.7": {
+//!       "reason": "connection flood",
+//!       "created_at_unix": 1796000000,
+//!       "expires_at_unix": 1796003600
+//!     }
+//!   }
 //! }
 //! ```
+//!
+//! `ip_bans` is additive in format v1: a file without it is an identity-only
+//! list, and a rewrite with no IP bans omits the key, so legacy files stay
+//! byte-identical. IPv4-mapped IPv6 addresses (`::ffff:203.0.113.7`) are
+//! normalized to IPv4 on insert and on load, and surrounding whitespace is
+//! trimmed.
 //!
 //! # Rules
 //!
@@ -28,11 +41,17 @@
 //!   [`MAX_REASON_CHARS`] characters. It is never sent to a client.
 //! - Duplicate account ids are rejected rather than silently merged, so an
 //!   operator editing the file sees the mistake.
-//! - A ban is checked only after a password or token verifies, so an
+//! - An identity ban is checked only after a password or token verifies, so an
 //!   unauthenticated caller cannot use `auth.banned` to enumerate accounts.
-//! - `expires_at` is optional. A record without it is permanent. An entry whose
-//!   `expires_at` has passed no longer rejects a join even before
-//!   [`BanList::prune_expired`] removes it from the file.
+//! - `expires_at` / `expires_at_unix` are optional. A record without one is
+//!   permanent. An entry whose expiry has passed no longer rejects a join even
+//!   before [`BanList::prune_expired`] removes it from the file.
+//! - Identity and IP bans are independent. An IP ban blocks a connection from
+//!   that address before any credential is checked; an identity ban is checked
+//!   only after a password or token verifies.
+//! - Expired entries are dropped when a list is loaded with an injected clock
+//!   ([`BanList::load_at`]) and pruned again before a write
+//!   ([`BanList::save_at`]). Lookups never mutate the list.
 //!
 //! # Persistence
 //!
@@ -49,12 +68,13 @@
 //!
 //! # Not implemented here
 //!
-//! `created_by` and per-IP/network entries. This module is the file half only;
-//! it has no sockets and no protocol shapes.
+//! `created_by`, network/CIDR entries, and the served IP-ban command. This
+//! module is the file half only; it has no sockets and no protocol shapes.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -85,11 +105,27 @@ pub struct BanEntry {
     pub expires_at: Option<u64>,
 }
 
+/// One IP ban record as stored on disk, keyed by normalized address text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IpBanRecord {
+    /// Operator-facing reason. Never sent to a client.
+    pub reason: String,
+    /// Ban time, seconds since the Unix epoch (server clock).
+    pub created_at_unix: u64,
+    /// Optional expiry, seconds since the Unix epoch. `None` is permanent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_unix: Option<u64>,
+}
+
 /// The ban file document, ready to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct BanFile {
     format_version: u16,
     bans: Vec<BanEntry>,
+    /// Additive in format v1. Omitted when empty, so an identity-only list keeps
+    /// the exact bytes it had before IP bans existed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ip_bans: BTreeMap<String, IpBanRecord>,
 }
 
 /// Decoded ban file: unknown fields are rejected at both levels.
@@ -98,6 +134,8 @@ struct BanFile {
 struct RawBanFile {
     format_version: u16,
     bans: Vec<RawBanEntry>,
+    #[serde(default)]
+    ip_bans: BTreeMap<String, RawIpBanRecord>,
 }
 
 /// One decoded ban record. `account_id` deserializes through
@@ -114,6 +152,33 @@ struct RawBanEntry {
     expires_at: Option<u64>,
 }
 
+/// One decoded IP ban record.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIpBanRecord {
+    reason: String,
+    created_at_unix: u64,
+    #[serde(default)]
+    expires_at_unix: Option<u64>,
+}
+
+/// Account ids and IP keys removed by one prune.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrunedBans {
+    /// Expired identity bans in account-id order.
+    pub accounts: Vec<AccountId>,
+    /// Expired IP bans in normalized address order.
+    pub ips: Vec<String>,
+}
+
+impl PrunedBans {
+    /// True when nothing was removed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.accounts.is_empty() && self.ips.is_empty()
+    }
+}
+
 /// A validated ban list loaded from one file.
 ///
 /// The list owns its records. A failed lookup, insert, or save cannot corrupt an
@@ -122,6 +187,7 @@ struct RawBanEntry {
 pub struct BanList {
     path: Option<PathBuf>,
     entries: BTreeMap<AccountId, BanEntry>,
+    ip_bans: BTreeMap<String, IpBanRecord>,
 }
 
 impl BanList {
@@ -145,6 +211,7 @@ impl BanList {
         let mut list = Self {
             path: None,
             entries: BTreeMap::new(),
+            ip_bans: BTreeMap::new(),
         };
         for raw_entry in raw.bans {
             list.insert(BanEntry {
@@ -153,6 +220,21 @@ impl BanList {
                 created_at: raw_entry.created_at,
                 expires_at: raw_entry.expires_at,
             })?;
+        }
+        for (raw_ip, raw_record) in raw.ip_bans {
+            let ip = normalize_ip(&raw_ip)?;
+            validate_reason(&raw_record.reason)?;
+            let record = IpBanRecord {
+                reason: raw_record.reason,
+                created_at_unix: raw_record.created_at_unix,
+                expires_at_unix: raw_record.expires_at_unix,
+            };
+            if list.ip_bans.insert(ip.clone(), record).is_some() {
+                return Err(AuthError::new(
+                    codes::ACCOUNT_FILE_INVALID,
+                    format!("duplicate ban for IP {ip}"),
+                ));
+            }
         }
         Ok(list)
     }
@@ -164,7 +246,15 @@ impl BanList {
     /// with any group/other permission bit is rejected with
     /// [`codes::BAN_FILE_INSECURE`]. A missing or unreadable file is
     /// [`codes::ACCOUNT_FILE_UNREADABLE`].
+    ///
+    /// This variant does not prune; production callers use [`Self::load_at`]
+    /// with the injected server clock.
     pub fn load(path: &Path) -> Result<Self, AuthError> {
+        Self::load_at(path, 0)
+    }
+
+    /// Load, validate, and drop entries expired at or before `now`.
+    pub fn load_at(path: &Path, now: u64) -> Result<Self, AuthError> {
         let metadata = fs::metadata(path).map_err(|error| {
             AuthError::new(
                 codes::ACCOUNT_FILE_UNREADABLE,
@@ -180,6 +270,7 @@ impl BanList {
         })?;
         let mut list = Self::parse(&text)?;
         list.path = Some(path.to_path_buf());
+        list.prune_expired(now);
         Ok(list)
     }
 
@@ -189,7 +280,15 @@ impl BanList {
     /// PATH` before any ban exists, and the first Admin `ban` creates the
     /// file. An existing file is validated exactly like [`Self::load`], so a
     /// corrupt or insecure file still fails closed instead of being replaced.
+    ///
+    /// This variant does not prune; production callers use
+    /// [`Self::load_or_default_at`] with the injected server clock.
     pub fn load_or_default(path: &Path) -> Result<Self, AuthError> {
+        Self::load_or_default_at(path, 0)
+    }
+
+    /// Load a ban file with an injected clock, pruning expired entries.
+    pub fn load_or_default_at(path: &Path, now: u64) -> Result<Self, AuthError> {
         match fs::metadata(path) {
             Ok(metadata) => {
                 ensure_private_mode(path, &metadata, codes::BAN_FILE_INSECURE, "ban file")?;
@@ -201,11 +300,13 @@ impl BanList {
                 })?;
                 let mut list = Self::parse(&text)?;
                 list.path = Some(path.to_path_buf());
+                list.prune_expired(now);
                 Ok(list)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self {
                 path: Some(path.to_path_buf()),
                 entries: BTreeMap::new(),
+                ip_bans: BTreeMap::new(),
             }),
             Err(error) => Err(AuthError::new(
                 codes::ACCOUNT_FILE_UNREADABLE,
@@ -261,38 +362,132 @@ impl BanList {
             .is_some_and(|entry| entry.expires_at.is_none_or(|expires_at| expires_at > now))
     }
 
-    /// Remove every entry that expired at or before `now`.
+    /// Insert one IP ban, normalizing the address and rejecting duplicates,
+    /// invalid reasons, and an expiry that is not strictly after `now`.
     ///
-    /// Returns the removed ids in account-id order. The caller persists the
-    /// list when the result is non-empty; pruning never touches live entries.
-    pub fn prune_expired(&mut self, now: u64) -> Vec<AccountId> {
-        let expired: Vec<AccountId> = self
+    /// Returns the normalized address used as the map key.
+    pub fn insert_ip_at(
+        &mut self,
+        ip: &str,
+        record: IpBanRecord,
+        now: u64,
+    ) -> Result<String, AuthError> {
+        let ip = normalize_ip(ip)?;
+        validate_reason(&record.reason)?;
+        if record
+            .expires_at_unix
+            .is_some_and(|expires_at| expires_at <= now)
+        {
+            return Err(AuthError::new(
+                codes::ACCOUNT_FILE_INVALID,
+                "IP ban expiry must be in the future",
+            ));
+        }
+        if self.ip_bans.contains_key(&ip) {
+            return Err(AuthError::new(
+                codes::ACCOUNT_FILE_INVALID,
+                format!("duplicate ban for IP {ip}"),
+            ));
+        }
+        self.ip_bans.insert(ip.clone(), record);
+        Ok(ip)
+    }
+
+    /// Remove one IP ban, normalizing the address first.
+    ///
+    /// A malformed address is not a ban: it returns `false` without touching
+    /// the list, so an operator typo cannot rewrite the file.
+    pub fn remove_ip(&mut self, ip: &str) -> bool {
+        normalize_ip(ip)
+            .ok()
+            .is_some_and(|ip| self.ip_bans.remove(&ip).is_some())
+    }
+
+    /// True when `ip` has an IP ban record, expired or not.
+    #[must_use]
+    pub fn contains_ip(&self, ip: &str) -> bool {
+        normalize_ip(ip)
+            .ok()
+            .is_some_and(|ip| self.ip_bans.contains_key(&ip))
+    }
+
+    /// True when `ip` is banned at `now`.
+    ///
+    /// The address is canonicalized the same way as on insert, so an
+    /// IPv4-mapped IPv6 peer matches its IPv4 ban. An entry whose
+    /// `expires_at_unix` is at or before `now` no longer blocks.
+    #[must_use]
+    pub fn is_ip_banned(&self, ip: IpAddr, now: u64) -> bool {
+        let key = canonical_ip_text(ip);
+        self.ip_bans.get(&key).is_some_and(|record| {
+            record
+                .expires_at_unix
+                .is_none_or(|expires_at| expires_at > now)
+        })
+    }
+
+    /// Remove every identity and IP entry that expired at or before `now`.
+    ///
+    /// Returns the removed keys in stable order. The caller persists the list
+    /// when the result is non-empty; pruning never touches live entries.
+    pub fn prune_expired(&mut self, now: u64) -> PrunedBans {
+        let accounts: Vec<AccountId> = self
             .entries
             .iter()
             .filter(|(_, entry)| entry.expires_at.is_some_and(|expires_at| expires_at <= now))
             .map(|(account_id, _)| account_id.clone())
             .collect();
-        for account_id in &expired {
+        for account_id in &accounts {
             self.entries.remove(account_id);
         }
-        expired
+        let ips: Vec<String> = self
+            .ip_bans
+            .iter()
+            .filter(|(_, record)| {
+                record
+                    .expires_at_unix
+                    .is_some_and(|expires_at| expires_at <= now)
+            })
+            .map(|(ip, _)| ip.clone())
+            .collect();
+        for ip in &ips {
+            self.ip_bans.remove(ip);
+        }
+        PrunedBans { accounts, ips }
     }
 
-    /// Number of bans.
+    /// Number of identity bans.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// True when no account is banned.
+    /// Number of IP bans.
+    #[must_use]
+    pub fn ip_len(&self) -> usize {
+        self.ip_bans.len()
+    }
+
+    /// True when no identity ban exists.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Bans in stable account-id order.
+    /// True when neither an identity nor an IP ban exists.
+    #[must_use]
+    pub fn is_empty_all(&self) -> bool {
+        self.entries.is_empty() && self.ip_bans.is_empty()
+    }
+
+    /// Identity bans in stable account-id order.
     pub fn iter(&self) -> impl Iterator<Item = &BanEntry> {
         self.entries.values()
+    }
+
+    /// IP bans in stable normalized-address order.
+    pub fn ip_iter(&self) -> impl Iterator<Item = (&String, &IpBanRecord)> {
+        self.ip_bans.iter()
     }
 
     /// The path this list was loaded from or last saved to, if any.
@@ -306,6 +501,7 @@ impl BanList {
         let file = BanFile {
             format_version: BAN_FILE_FORMAT_VERSION,
             bans: self.entries.values().cloned().collect(),
+            ip_bans: self.ip_bans.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|error| {
             AuthError::new(
@@ -333,6 +529,43 @@ impl BanList {
         self.path = Some(path.to_path_buf());
         Ok(())
     }
+
+    /// Prune entries expired at `now`, then write the list atomically.
+    ///
+    /// Production callers use this instead of [`Self::save`] so a write also
+    /// removes dead records. A no-op rewrite of a live list is unchanged.
+    pub fn save_at(&mut self, path: &Path, now: u64) -> Result<(), AuthError> {
+        self.prune_expired(now);
+        self.save(path)
+    }
+}
+
+/// Fold an IPv4-mapped IPv6 address back to IPv4.
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        other => other,
+    }
+}
+
+/// Normalized text used as the IP-ban map key.
+fn canonical_ip_text(ip: IpAddr) -> String {
+    canonical_ip(ip).to_string()
+}
+
+/// Trim and canonicalize an operator-supplied IP address.
+///
+/// `::ffff:1.2.3.4` and ` 1.2.3.4 ` both normalize to `1.2.3.4`; a malformed
+/// address is [`codes::BAN_IP_INVALID`].
+pub fn normalize_ip(raw: &str) -> Result<String, AuthError> {
+    let trimmed = raw.trim();
+    let ip: IpAddr = trimmed.parse().map_err(|_| {
+        AuthError::new(
+            codes::BAN_IP_INVALID,
+            format!("invalid IP address {trimmed:?}"),
+        )
+    })?;
+    Ok(canonical_ip_text(ip))
 }
 
 /// Validate an operator reason before it is stored.
@@ -482,10 +715,174 @@ mod tests {
         assert!(list.contains(&id("local:def")));
 
         let removed = list.prune_expired(now);
-        assert_eq!(removed, vec![id("local:def")]);
+        assert_eq!(removed.accounts, vec![id("local:def")]);
+        assert!(removed.ips.is_empty());
         assert_eq!(list.len(), 2);
         assert!(!list.contains(&id("local:def")));
         assert!(list.prune_expired(now).is_empty());
+    }
+
+    #[test]
+    fn ip_bans_round_trip_and_normalize_mapped_addresses() {
+        let now = 1_000;
+        let mut list = BanList::default();
+        let ip = list
+            .insert_ip_at(
+                "  ::ffff:203.0.113.7 ",
+                IpBanRecord {
+                    reason: "connection flood".to_string(),
+                    created_at_unix: 10,
+                    expires_at_unix: Some(now + 60),
+                },
+                now,
+            )
+            .expect("insert normalized IP ban");
+        assert_eq!(ip, "203.0.113.7");
+        assert!(list.is_ip_banned("203.0.113.7".parse().expect("v4"), now));
+        assert!(list.is_ip_banned("::ffff:203.0.113.7".parse().expect("mapped v6"), now));
+        assert!(!list.is_ip_banned("203.0.113.8".parse().expect("other"), now));
+        assert!(list.contains_ip("::ffff:203.0.113.7"));
+        assert_eq!(list.ip_len(), 1);
+        assert!(list.is_empty(), "IP bans do not inflate the identity count");
+
+        let json = list.to_json().expect("encode");
+        assert!(json.contains("\"ip_bans\""), "{json}");
+        assert!(json.contains("\"203.0.113.7\""), "{json}");
+        let parsed = BanList::parse(&json).expect("parse");
+        assert_eq!(parsed.ip_len(), 1);
+        assert_eq!(parsed.to_json().expect("re-encode"), json);
+
+        assert_eq!(
+            list.insert_ip_at(
+                "::ffff:203.0.113.7",
+                IpBanRecord {
+                    reason: "again".to_string(),
+                    created_at_unix: 10,
+                    expires_at_unix: None,
+                },
+                now,
+            )
+            .expect_err("duplicate")
+            .code(),
+            codes::ACCOUNT_FILE_INVALID
+        );
+        let invalid = BanList::default()
+            .insert_ip_at(
+                "not an ip",
+                IpBanRecord {
+                    reason: "x".to_string(),
+                    created_at_unix: 1,
+                    expires_at_unix: None,
+                },
+                now,
+            )
+            .expect_err("invalid address");
+        assert_eq!(invalid.code(), codes::BAN_IP_INVALID);
+
+        assert!(list.remove_ip("::ffff:203.0.113.7"));
+        assert!(!list.remove_ip("203.0.113.7"));
+        assert_eq!(list.ip_len(), 0);
+    }
+
+    #[test]
+    fn ip_ban_expiry_blocks_until_expired_then_prune_removes_it() {
+        let now = 1_000;
+        let mut list = BanList::default();
+        list.insert_ip_at(
+            "198.51.100.9",
+            IpBanRecord {
+                reason: "expiring".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: Some(now),
+            },
+            now - 1,
+        )
+        .expect("insert past expiry at an earlier clock");
+        let ip = "198.51.100.9".parse().expect("ip");
+        assert!(
+            !list.is_ip_banned(ip, now),
+            "at the expiry instant the ban no longer blocks"
+        );
+        assert!(list.contains_ip("198.51.100.9"), "read never mutates");
+        assert_eq!(list.ip_len(), 1);
+
+        let removed = list.prune_expired(now);
+        assert_eq!(removed.ips, vec!["198.51.100.9".to_string()]);
+        assert!(removed.accounts.is_empty());
+        assert!(!list.contains_ip("198.51.100.9"));
+    }
+
+    #[test]
+    fn permanent_ip_ban_never_expires() {
+        let mut list = BanList::default();
+        list.insert_ip_at(
+            "2001:db8::1",
+            IpBanRecord {
+                reason: "permanent".to_string(),
+                created_at_unix: 10,
+                expires_at_unix: None,
+            },
+            10,
+        )
+        .expect("insert");
+        let ip = "2001:db8::1".parse().expect("v6");
+        assert!(list.is_ip_banned(ip, u64::MAX));
+        assert!(list.prune_expired(u64::MAX).is_empty());
+        assert!(list.contains_ip("2001:db8::1"));
+    }
+
+    #[test]
+    fn legacy_file_without_ip_bans_saves_byte_identically() {
+        let dir = temp_dir("legacy-ip");
+        let path = dir.join("bans.json");
+        // Canonical pretty output of the pre-IP format, including the optional
+        // expiry absent.
+        let legacy = "{\n  \"format_version\": 1,\n  \"bans\": [\n    {\n      \"account_id\": \"local:abc\",\n      \"reason\": \"r\",\n      \"created_at\": 10\n    }\n  ]\n}";
+        fs::write(&path, legacy).expect("write legacy file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        let mut list = BanList::load(&path).expect("load legacy file");
+        assert_eq!(list.ip_len(), 0);
+        list.save(&path).expect("no-op rewrite");
+        assert_eq!(
+            fs::read_to_string(&path).expect("read"),
+            legacy,
+            "a file with no IP bans keeps its exact bytes"
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn load_at_prunes_expired_identity_and_ip_entries() {
+        let dir = temp_dir("prune-load");
+        let path = dir.join("bans.json");
+        let text = r#"{
+          "format_version": 1,
+          "bans": [
+            {"account_id":"local:dead","reason":"old","created_at":1,"expires_at":50}
+          ],
+          "ip_bans": {
+            "198.51.100.1": {"reason":"old","created_at_unix":1,"expires_at_unix":50}
+          }
+        }"#;
+        fs::write(&path, text).expect("write fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+        let list = BanList::load_at(&path, 50).expect("load and prune");
+        assert_eq!(list.len(), 0);
+        assert_eq!(list.ip_len(), 0);
+        assert!(list.is_empty_all());
+
+        let live = BanList::load_at(&path, 49).expect("load before expiry");
+        assert_eq!(live.len(), 1);
+        assert_eq!(live.ip_len(), 1);
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

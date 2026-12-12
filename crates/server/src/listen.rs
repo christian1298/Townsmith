@@ -312,6 +312,7 @@ fn accept_sessions(
         let (connection_id, queue) = {
             let mut world = shared.lock_world()?;
             let connection_id = world.open_connection();
+            world.set_session_ip(connection_id, peer.ip());
             let queue = Arc::new(
                 OutboundQueue::new(outbound::DEFAULT_CAPACITY)
                     .expect("default capacity is non-zero"),
@@ -902,6 +903,7 @@ impl SharedServer {
         };
 
         let mut list = auth.bans().cloned().unwrap_or_default();
+        let now = clock_secs();
         let changed = if banning {
             let reason_text = reason
                 .unwrap_or_else(|| "banned by an operator".to_string())
@@ -918,7 +920,6 @@ impl SharedServer {
             if list.contains(&account_id) {
                 false
             } else {
-                let now = clock_secs();
                 let entry = crate::auth::bans::BanEntry {
                     account_id: account_id.clone(),
                     reason: reason_text,
@@ -935,7 +936,7 @@ impl SharedServer {
         };
 
         if changed {
-            if let Err(error) = list.save(&path) {
+            if let Err(error) = list.save_at(&path, now) {
                 return Ok(reject_step(error.code(), error.message()));
             }
             let banned = list.len() as u32;
@@ -1011,7 +1012,7 @@ impl SharedServer {
         let removed = list.prune_expired(now);
         if !removed.is_empty() {
             if let Some(path) = list.path().map(std::path::Path::to_path_buf) {
-                if let Err(error) = list.save(&path) {
+                if let Err(error) = list.save_at(&path, now) {
                     return Ok(reject_step(error.code(), error.message()));
                 }
             }

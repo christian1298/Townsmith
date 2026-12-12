@@ -108,13 +108,13 @@ fn add_list_remove_round_trip_is_idempotent() {
         lines[0]
     );
     assert!(
-        lines[0].ends_with("expires_at=never"),
+        lines[0].ends_with("expires=never"),
         "a permanent ban says so: {}",
         lines[0]
     );
     assert_eq!(
         lines[1],
-        format!("SERVER_BANS status=ok bans=1 {file_line}")
+        format!("SERVER_BANS status=ok bans=1 ip_bans=0 {file_line}")
     );
 
     // Removing the ban rewrites the file with zero entries.
@@ -129,7 +129,7 @@ fn add_list_remove_round_trip_is_idempotent() {
     assert!(listed.status.success(), "{}", stderr(&listed));
     assert_eq!(
         stdout(&listed).trim_end(),
-        format!("SERVER_BANS status=ok bans=0 {file_line}"),
+        format!("SERVER_BANS status=ok bans=0 ip_bans=0 {file_line}"),
         "a bare --ban-list reuses --bans"
     );
 
@@ -158,6 +158,141 @@ fn invalid_account_id_is_rejected_before_any_write() {
         );
     }
     assert!(!path.exists(), "a rejected id never creates the file");
+}
+
+#[test]
+fn ip_bans_add_list_and_remove_with_normalization() {
+    let dir = TempDir::new("ip");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+    let file_line = format!("file={path_arg}");
+
+    let added = run(&[
+        "--ban-ip",
+        "::ffff:203.0.113.7",
+        "--bans",
+        path_arg,
+        "--reason",
+        "connection flood",
+        "--for",
+        "24h",
+    ]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let add_line = stdout(&added);
+    assert!(
+        add_line.starts_with("SERVER_BAN_IP status=ok ip=203.0.113.7 expires="),
+        "{add_line}"
+    );
+    assert!(add_line.contains("ip_bans=1"), "{add_line}");
+
+    let listed = run(&["--ban-list", path_arg]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let text = stdout(&listed);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "one BAN_IP line plus one summary: {text}");
+    assert!(
+        lines[0].starts_with("BAN_IP ip=203.0.113.7 created_at="),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains(r#"reason="connection flood""#),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        !lines[0].ends_with("expires=never"),
+        "an expiring IP ban prints its timestamp: {}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1],
+        format!("SERVER_BANS status=ok bans=0 ip_bans=1 {file_line}")
+    );
+
+    let removed = run(&["--ban-remove-ip", "::ffff:203.0.113.7", "--bans", path_arg]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert_eq!(
+        stdout(&removed).trim_end(),
+        "SERVER_BAN_IP_REMOVE status=ok removed=1 ip_bans=0"
+    );
+
+    let again = run(&["--ban-remove-ip", "203.0.113.7", "--bans", path_arg]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(
+        stdout(&again).trim_end(),
+        "SERVER_BAN_IP_REMOVE status=ok removed=0 ip_bans=0"
+    );
+}
+
+#[test]
+fn new_duration_and_reason_flags_parse_and_reject_conflicts() {
+    let dir = TempDir::new("duration");
+    let path = dir.join("bans.json");
+    let path_arg = path.to_str().expect("utf-8 temp path");
+
+    let added = run(&[
+        "--ban-add",
+        "local:aaaa1111",
+        "--bans",
+        path_arg,
+        "--reason",
+        "short ban",
+        "--for",
+        "30m",
+    ]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let listed = run(&["--ban-list", path_arg]);
+    let text = stdout(&listed);
+    assert!(text.contains(r#"reason="short ban""#), "{text}");
+    let ban_line = text.lines().next().expect("ban line");
+    assert!(!ban_line.ends_with("expires=never"), "{ban_line}");
+
+    for args in [
+        vec![
+            "--ban-add",
+            "local:bbbb2222",
+            "--bans",
+            path_arg,
+            "--for",
+            "30m",
+            "--ban-minutes",
+            "2",
+        ],
+        vec![
+            "--ban-add",
+            "local:bbbb2222",
+            "--bans",
+            path_arg,
+            "--reason",
+            "a",
+            "--ban-reason",
+            "b",
+        ],
+        vec!["--ban-ip", "not-an-ip", "--bans", path_arg],
+        vec!["--ban-remove-ip", "not-an-ip", "--bans", path_arg],
+        vec![
+            "--ban-add",
+            "local:bbbb2222",
+            "--bans",
+            path_arg,
+            "--for",
+            "30s",
+        ],
+    ] {
+        let output = run(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("status=error code="),
+            "args {args:?}: {}",
+            stderr(&output)
+        );
+    }
 }
 
 #[test]

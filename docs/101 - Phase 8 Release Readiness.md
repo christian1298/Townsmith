@@ -98,7 +98,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | WASM mod sandbox | **Partial** | Deny-by-default validator (`MOD_SANDBOX checks=19 imports=0`); host ABI v0 specified with **D-046 (Proposed)**; the content-kind allowlist (**D-047**, six kinds + schema version + pinned view) and event bounds (**D-048**, 256/4096, drop-newest) are accepted and enforced as types in `crates/core_city/src/mod_abi.rs` (15 tests) | D-046 acceptance, execution runtime, import activation |
 | 2-player and 4-player co-op | **Partial** | Loopback/interest/vote smokes; `RECONNECT_STRESS clients=4 rounds=3`; `SOAK_24H_SMOKE` wrapper | 24-hour run on target hardware with four real clients |
 | Authoritative placement and time | **Ready** | `SERVER_PLACEMENT`, time-vote smokes | — |
-| Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban, `--ban-list`/`--ban-remove` CLI (`auth_ban_command_listen`, `ban_cli`) | Expiring bans, IP bans, production cert flow |
+| Remote transport / TLS / auth | **Partial** | TLS listener, accounts, logout, admin kick, persisted admin ban/unban with expiry, single-address IP bans, `--ban-list`/`--ban-add`/`--ban-remove`/`--ban-ip`/`--ban-remove-ip` CLI (`auth_ban_command_listen`, `ban_cli`, `BAN_EXPIRY`) | CIDR/network bans, `created_by`, served IP-ban command, production cert flow |
 
 ### Release operations
 

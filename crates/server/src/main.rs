@@ -24,7 +24,7 @@ use core_sim::{Cohort, CohortSimulation};
 use townsmith_server::auth::accounts::{
     hash_password, validate_display_name, AccountId, AccountRecord, AccountRole, AccountStore,
 };
-use townsmith_server::auth::bans::{BanEntry, BanList};
+use townsmith_server::auth::bans::{normalize_ip, BanEntry, BanList, IpBanRecord};
 use townsmith_server::auth::AuthError;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
@@ -891,39 +891,53 @@ fn ban_list_path(args: &[String]) -> PathBuf {
     ban_file_path(args, "SERVER_BANS", "--ban-list")
 }
 
+/// One `expires=<unix|never>` console value.
+fn ban_expiry_text(expires_at: Option<u64>) -> String {
+    expires_at.map_or_else(|| "never".to_string(), |value| value.to_string())
+}
+
 /// `--ban-list [PATH]`: validate the ban file like startup, print one
-/// `BAN account=<id> created_at=<u64> reason="<text>"` line per ban in account
-/// id order, then a `SERVER_BANS status=ok bans=N file=<path>` summary and exit.
+/// `BAN ...` or `BAN_IP ...` line per record in stable key order, then a
+/// `SERVER_BANS status=ok bans=N ip_bans=M file=<path>` summary and exit.
 ///
-/// This is a read-only list, not a mutation: a missing file reports
-/// `bans=0 file=missing` and exits 0, while a corrupt or insecure file fails
-/// closed with exit 2.
+/// Expired entries are pruned from the in-memory view with the current clock,
+/// so an old file lists only live bans. This is a read-only list, not a
+/// mutation: a missing file reports `bans=0 file=missing` and exits 0, while a
+/// corrupt or insecure file fails closed with exit 2.
 fn run_ban_list(args: &[String]) -> ! {
     let path = ban_list_path(args);
     if !path.exists() {
         println!("SERVER_BANS status=ok bans=0 file=missing");
         std::process::exit(0);
     }
-    let list = match BanList::load(&path) {
+    let list = match BanList::load_at(&path, clock_secs()) {
         Ok(list) => list,
         Err(error) => ban_cli_error("SERVER_BANS", error.code(), error.message()),
     };
-    // `BanList` keeps a `BTreeMap` keyed by account id, so iteration is already
-    // in the deterministic order the console line promises.
+    // `BanList` keeps `BTreeMap`s keyed by account id and normalized IP, so
+    // iteration is already in the deterministic order the console promises.
     for entry in list.iter() {
         println!(
-            "BAN account={} created_at={} reason={} expires_at={}",
+            "BAN account={} created_at={} reason={} expires={}",
             entry.account_id,
             entry.created_at,
             quote_ban_reason(&entry.reason),
-            entry
-                .expires_at
-                .map_or_else(|| "never".to_string(), |value| value.to_string())
+            ban_expiry_text(entry.expires_at)
+        );
+    }
+    for (ip, record) in list.ip_iter() {
+        println!(
+            "BAN_IP ip={} created_at={} reason={} expires={}",
+            ip,
+            record.created_at_unix,
+            quote_ban_reason(&record.reason),
+            ban_expiry_text(record.expires_at_unix)
         );
     }
     println!(
-        "SERVER_BANS status=ok bans={} file={}",
+        "SERVER_BANS status=ok bans={} ip_bans={} file={}",
         list.len(),
+        list.ip_len(),
         path.display()
     );
     std::process::exit(0);
@@ -943,13 +957,14 @@ fn run_ban_remove(args: &[String], account: &str) -> ! {
             "invalid account id",
         );
     };
-    let mut list = match BanList::load_or_default(&path) {
+    let now = clock_secs();
+    let mut list = match BanList::load_or_default_at(&path, now) {
         Ok(list) => list,
         Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
     };
     let removed = list.remove(&account_id);
     if removed {
-        if let Err(error) = list.save(&path) {
+        if let Err(error) = list.save_at(&path, now) {
             ban_cli_error(MARKER, error.code(), error.message());
         }
     }
@@ -984,15 +999,101 @@ fn quote_ban_reason(reason: &str) -> String {
     quoted
 }
 
-/// `--ban-add ACCOUNT_ID --bans PATH [--ban-reason TEXT]`: add one ban,
-/// print a marker, and exit. A missing file starts empty; a corrupt or
-/// insecure existing file is rejected, never overwritten.
+/// Parse a `--for` duration (`30m`, `24h`, `7d`, `never`) into an absolute
+/// Unix expiry at `now`. `None` means permanent.
+fn parse_ban_duration(raw: &str, now: u64) -> Result<Option<u64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("never") {
+        return Ok(None);
+    }
+    let (number, seconds_per_unit) = if let Some(number) = trimmed.strip_suffix('m') {
+        (number, 60_u64)
+    } else if let Some(number) = trimmed.strip_suffix('h') {
+        (number, 60_u64 * 60)
+    } else if let Some(number) = trimmed.strip_suffix('d') {
+        (number, 60_u64 * 60 * 24)
+    } else {
+        return Err(format!(
+            "--for must be 30m, 24h, 7d, or never; got {trimmed:?}"
+        ));
+    };
+    let amount: u64 = number
+        .parse()
+        .map_err(|_| format!("--for has no numeric amount: {trimmed:?}"))?;
+    if amount == 0 {
+        return Err("--for duration must be greater than zero".to_string());
+    }
+    let delta = amount
+        .checked_mul(seconds_per_unit)
+        .ok_or_else(|| "--for duration is too large".to_string())?;
+    let expires_at = now
+        .checked_add(delta)
+        .ok_or_else(|| "--for expiry overflows the clock".to_string())?;
+    Ok(Some(expires_at))
+}
+
+/// Read the optional operator reason from `--reason` or its legacy
+/// `--ban-reason` spelling. Supplying both is an error, not a silent winner.
+fn ban_reason_arg(args: &[String]) -> Result<String, String> {
+    let reason = key_value_arg(args, "--reason")?;
+    let legacy = key_value_arg(args, "--ban-reason")?;
+    match (reason, legacy) {
+        (Some(_), Some(_)) => Err("--reason and --ban-reason are mutually exclusive".to_string()),
+        (Some(reason), None) | (None, Some(reason)) => Ok(reason),
+        (None, None) => Ok("operator ban".to_string()),
+    }
+}
+
+/// Resolve an optional expiry from either spelling, without exiting.
+///
+/// Kept separate from [`ban_expiry_arg`] so the conflict and range rules are
+/// unit-testable in-process.
+fn resolve_ban_expiry(
+    duration: Option<&str>,
+    legacy_minutes: Option<&str>,
+    now: u64,
+) -> Result<Option<u64>, String> {
+    if duration.is_some() && legacy_minutes.is_some() {
+        return Err("--for and --ban-minutes are mutually exclusive".to_string());
+    }
+    if let Some(raw) = duration {
+        return parse_ban_duration(raw, now);
+    }
+    match legacy_minutes {
+        None => Ok(None),
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(value) if (1..=525_600).contains(&value) => Ok(Some(now + value * 60)),
+            _ => Err("--ban-minutes must be 1..=525600".to_string()),
+        },
+    }
+}
+
+/// Resolve the optional expiry for a CLI ban from `--for` or the legacy
+/// `--ban-minutes`.
+fn ban_expiry_arg(args: &[String], marker: &str, now: u64) -> Option<u64> {
+    let duration = match key_value_arg(args, "--for") {
+        Ok(value) => value,
+        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    let legacy = match key_value_arg(args, "--ban-minutes") {
+        Ok(value) => value,
+        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    match resolve_ban_expiry(duration.as_deref(), legacy.as_deref(), now) {
+        Ok(expires_at) => expires_at,
+        Err(message) => ban_cli_error(marker, ACCOUNT_ARGUMENT_INVALID, &message),
+    }
+}
+
+/// `--ban-add ACCOUNT_ID --bans PATH [--reason TEXT|--ban-reason TEXT]
+/// [--for 30m|24h|7d|never|--ban-minutes N]`: add one ban, print a marker, and
+/// exit. A missing file starts empty; a corrupt or insecure existing file is
+/// rejected, never overwritten.
 fn run_ban_add(args: &[String], account: &str) -> ! {
     const MARKER: &str = "SERVER_BAN_ADD";
     let path = ban_file_path(args, MARKER, "--ban-add");
-    let reason = match key_value_arg(args, "--ban-reason") {
-        Ok(Some(reason)) => reason,
-        Ok(None) => "operator ban".to_string(),
+    let reason = match ban_reason_arg(args) {
+        Ok(reason) => reason,
         Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
     };
     let Ok(account_id) = AccountId::parse(account) else {
@@ -1002,20 +1103,9 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
             "invalid account id",
         );
     };
-    let minutes = match key_value_arg(args, "--ban-minutes") {
-        Ok(None) => None,
-        Ok(Some(raw)) => match raw.parse::<u64>() {
-            Ok(value) if (1..=525_600).contains(&value) => Some(value),
-            _ => ban_cli_error(
-                MARKER,
-                ACCOUNT_ARGUMENT_INVALID,
-                "--ban-minutes must be 1..=525600",
-            ),
-        },
-        Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
-    };
     let now = clock_secs();
-    let mut list = match BanList::load_or_default(&path) {
+    let expires_at = ban_expiry_arg(args, MARKER, now);
+    let mut list = match BanList::load_or_default_at(&path, now) {
         Ok(list) => list,
         Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
     };
@@ -1024,19 +1114,88 @@ fn run_ban_add(args: &[String], account: &str) -> ! {
             account_id: account_id.clone(),
             reason,
             created_at: now,
-            expires_at: minutes.map(|value| now + value * 60),
+            expires_at,
         },
         now,
     ) {
         ban_cli_error(MARKER, error.code(), error.message());
     }
-    if let Err(error) = list.save(&path) {
+    if let Err(error) = list.save_at(&path, now) {
         ban_cli_error(MARKER, error.code(), error.message());
     }
     println!(
         "{MARKER} status=ok account={account_id} bans={} path={}",
         list.len(),
         path.display()
+    );
+    std::process::exit(0);
+}
+
+/// `--ban-ip ADDR --bans PATH [--reason TEXT] [--for …]`: add one normalized
+/// IP ban, print a marker, and exit.
+fn run_ban_ip(args: &[String], raw_ip: &str) -> ! {
+    const MARKER: &str = "SERVER_BAN_IP";
+    let path = ban_file_path(args, MARKER, "--ban-ip");
+    let reason = match ban_reason_arg(args) {
+        Ok(reason) => reason,
+        Err(message) => ban_cli_error(MARKER, ACCOUNT_ARGUMENT_INVALID, &message),
+    };
+    let now = clock_secs();
+    let expires_at = ban_expiry_arg(args, MARKER, now);
+    let mut list = match BanList::load_or_default_at(&path, now) {
+        Ok(list) => list,
+        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+    };
+    let ip = match list.insert_ip_at(
+        raw_ip,
+        IpBanRecord {
+            reason,
+            created_at_unix: now,
+            expires_at_unix: expires_at,
+        },
+        now,
+    ) {
+        Ok(ip) => ip,
+        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+    };
+    if let Err(error) = list.save_at(&path, now) {
+        ban_cli_error(MARKER, error.code(), error.message());
+    }
+    println!(
+        "{MARKER} status=ok ip={ip} expires={} ip_bans={} path={}",
+        ban_expiry_text(expires_at),
+        list.ip_len(),
+        path.display()
+    );
+    std::process::exit(0);
+}
+
+/// `--ban-remove-ip ADDR --bans PATH`: remove one normalized IP ban and exit.
+///
+/// An invalid address is an argument error (exit 2); removing an address that
+/// is not banned is a `removed=0` no-op that never rewrites the file.
+fn run_ban_remove_ip(args: &[String], raw_ip: &str) -> ! {
+    const MARKER: &str = "SERVER_BAN_IP_REMOVE";
+    let path = ban_file_path(args, MARKER, "--ban-remove-ip");
+    let ip = match normalize_ip(raw_ip) {
+        Ok(ip) => ip,
+        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+    };
+    let now = clock_secs();
+    let mut list = match BanList::load_or_default_at(&path, now) {
+        Ok(list) => list,
+        Err(error) => ban_cli_error(MARKER, error.code(), error.message()),
+    };
+    let removed = list.remove_ip(&ip);
+    if removed {
+        if let Err(error) = list.save_at(&path, now) {
+            ban_cli_error(MARKER, error.code(), error.message());
+        }
+    }
+    println!(
+        "{MARKER} status=ok removed={} ip_bans={}",
+        u8::from(removed),
+        list.ip_len()
     );
     std::process::exit(0);
 }
@@ -1299,19 +1458,27 @@ fn print_usage() {
             "  --bans PATH                Operator ban JSON, 0600 on Unix; requires --accounts\n",
             "                             Prints SERVER_BANS status=ok bans=N\n",
             "  --ban-list [PATH]          Validate the ban file and print one\n",
-            "                             BAN account=… created_at=… reason=\"…\" line\n",
-            "                             per ban, then SERVER_BANS status=ok bans=N\n",
-            "                             file=PATH (file=missing when absent), exit 0.\n",
+            "                             BAN account=… or BAN_IP ip=… line per record\n",
+            "                             with expires=<unix|never>, then SERVER_BANS\n",
+            "                             status=ok bans=N ip_bans=M file=PATH\n",
+            "                             (file=missing when absent), exit 0.\n",
             "                             PATH may be omitted: then --bans PATH is used.\n",
             "                             Corrupt/insecure exits 2; never needs --accounts\n",
-            "  --ban-add ACCOUNT_ID       Add one ban to --bans and exit; optional\n",
-            "                             --ban-reason TEXT (default \"operator ban\")\n",
-            "                             and --ban-minutes N (1..=525600, default\n",
-            "                             permanent); never serves or prints a hash\n",
-            "  --ban-remove ACCOUNT_ID    Remove one ban from --bans and exit; prints\n",
-            "                             SERVER_BAN_REMOVE status=ok removed=0|1 bans=N\n",
-            "                             Removing an absent ban is a no-op with exit 0\n",
-            "                             and never rewrites the file\n",
+            "  --ban-add ACCOUNT_ID       Add one identity ban to --bans and exit;\n",
+            "                             optional --reason TEXT (or --ban-reason, the\n",
+            "                             legacy spelling) and --for 30m|24h|7d|never\n",
+            "                             (or --ban-minutes N; both are exclusive).\n",
+            "                             Default: permanent, reason \"operator ban\".\n",
+            "  --ban-remove ACCOUNT_ID    Remove one identity ban from --bans and exit;\n",
+            "                             prints SERVER_BAN_REMOVE status=ok\n",
+            "                             removed=0|1 bans=N. Removing an absent ban is\n",
+            "                             a no-op with exit 0 and never rewrites the file\n",
+            "  --ban-ip ADDR              Add one IP ban to --bans and exit; same\n",
+            "                             --reason/--for options. IPv4-mapped IPv6 is\n",
+            "                             normalized to IPv4. Prints SERVER_BAN_IP\n",
+            "                             status=ok ip=… expires=… ip_bans=N path=…\n",
+            "  --ban-remove-ip ADDR       Remove one IP ban and exit; prints\n",
+            "                             SERVER_BAN_IP_REMOVE status=ok removed=0|1\n",
             "  --account-password-env VAR Password variable (default\n",
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
             "                             An id is derived from the normalized name\n",
@@ -1346,6 +1513,24 @@ fn main() {
     // is a served command, and none requires --accounts.
     if args.iter().any(|argument| argument == "--ban-list") {
         run_ban_list(&args);
+    }
+    match key_value_arg(&args, "--ban-remove-ip") {
+        Ok(Some(ip)) => run_ban_remove_ip(&args, &ip),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!(
+                "SERVER_BAN_IP_REMOVE status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}"
+            );
+            std::process::exit(2);
+        }
+    }
+    match key_value_arg(&args, "--ban-ip") {
+        Ok(Some(ip)) => run_ban_ip(&args, &ip),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("SERVER_BAN_IP status=error code={ACCOUNT_ARGUMENT_INVALID} error={message}");
+            std::process::exit(2);
+        }
     }
     match key_value_arg(&args, "--ban-remove") {
         Ok(Some(account)) => run_ban_remove(&args, &account),
@@ -1814,7 +1999,7 @@ fn run_listen_mode(port: &str, args: &[String]) {
         Ok(None) => None,
         // A missing file is an empty list at that path: the first served
         // Admin `ban` creates it. An existing file is still validated strictly.
-        Ok(Some(path)) => match BanList::load_or_default(Path::new(&path)) {
+        Ok(Some(path)) => match BanList::load_or_default_at(Path::new(&path), clock_secs()) {
             Ok(list) => Some(list),
             Err(error) => {
                 eprintln!(
@@ -2340,6 +2525,67 @@ mod tests {
             !quote_ban_reason("two\nlines").contains('\n'),
             "one ban is always one console line"
         );
+    }
+
+    #[test]
+    fn ban_duration_parses_minutes_hours_days_and_never() {
+        let now = 1_796_000_000;
+        assert_eq!(parse_ban_duration("30m", now), Ok(Some(now + 1_800)));
+        assert_eq!(parse_ban_duration("24h", now), Ok(Some(now + 86_400)));
+        assert_eq!(parse_ban_duration("7d", now), Ok(Some(now + 604_800)));
+        assert_eq!(parse_ban_duration("never", now), Ok(None));
+        assert_eq!(parse_ban_duration(" NEVER ", now), Ok(None));
+        for raw in ["", "0m", "30", "30s", "abc", "-1h", "1.5h"] {
+            assert!(
+                parse_ban_duration(raw, now).is_err(),
+                "{raw:?} must be rejected"
+            );
+        }
+        assert!(
+            parse_ban_duration("18446744073709551615d", now).is_err(),
+            "overflow must be rejected, not wrapped"
+        );
+    }
+
+    #[test]
+    fn ban_reason_accepts_the_new_and_legacy_spelling_but_not_both() {
+        assert_eq!(ban_reason_arg(&args(&[])), Ok("operator ban".to_string()));
+        assert_eq!(
+            ban_reason_arg(&args(&["--reason", "flood"])),
+            Ok("flood".to_string())
+        );
+        assert_eq!(
+            ban_reason_arg(&args(&["--ban-reason", "legacy"])),
+            Ok("legacy".to_string())
+        );
+        assert!(
+            ban_reason_arg(&args(&["--reason", "a", "--ban-reason", "b"])).is_err(),
+            "two reasons must not silently pick one"
+        );
+    }
+
+    #[test]
+    fn ban_expiry_accepts_for_or_legacy_minutes_but_not_both() {
+        let now = 1_796_000_000;
+        assert_eq!(ban_expiry_arg(&args(&[]), "TEST", now), None);
+        assert_eq!(
+            ban_expiry_arg(&args(&["--for", "30m"]), "TEST", now),
+            Some(now + 1_800)
+        );
+        assert_eq!(
+            ban_expiry_arg(&args(&["--ban-minutes", "2"]), "TEST", now),
+            Some(now + 120)
+        );
+        assert!(
+            resolve_ban_expiry(Some("30m"), Some("2"), now).is_err(),
+            "both spells must be rejected, not silently merged"
+        );
+        for raw in ["0", "525601", "abc"] {
+            assert!(
+                resolve_ban_expiry(None, Some(raw), now).is_err(),
+                "--ban-minutes {raw:?} must be rejected"
+            );
+        }
     }
 
     #[test]
