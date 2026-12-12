@@ -22,7 +22,8 @@ extends Control
 ##   Blueprint Editor-> editor.tscn
 ##   Terrain Preview -> main.tscn (Phase 0 terrain demo)
 ##   Multiplayer     -> mp_world_client.tscn (needs a running server)
-##   Settings        -> master-volume and mute overlay
+##   Settings        -> in-menu settings overlay (display, audio, language,
+##                      accessibility, movement/rebind); no world needed
 ##   Quit            -> closes the game
 ##
 ## Continue is permanent and always first; `ITEMS` is the base list and
@@ -139,6 +140,29 @@ extends Control
 ## unnamed single slot, several slots, and no readable slot. Neither flag moves
 ## the pinned `MAIN_MENU` checksum; `--menu-smoke` is unchanged.
 ##
+## The Settings overlay is the same panel the pause menu points at: display,
+## audio, language, accessibility, crash consent, and movement/rebind rows, all
+## previewed live and persisted to the active profile (`--profile <id>` scopes
+## `user://profiles/<id>/settings.cfg`). Cancel restores the snapshot taken when
+## the overlay opened. Two rules keep it honest with no city loaded:
+##
+## - The **Autosave** row is shown disabled with an inline explanation instead
+##   of being hidden. Its preview is a running city's write timer, which the
+##   main menu does not have; the pause menu exposes the same row enabled once a
+##   city is open. The disabled row is skipped by keyboard/pad focus and by
+##   Reset, so the menu never changes a value it cannot show.
+## - Movement/rebind rows stay editable because they only write preferences.
+##   The world-only explanation is localized and part of the row's
+##   screen-reader description.
+##
+## Opening the overlay fades in through `ui_motion.gd` (120 ms; instant when
+## Reduced motion is On, with focus already on the first row). Esc/B cancels,
+## restores the pre-open values, and returns focus to the Settings button.
+##
+## `--menu-settings-smoke` (with `--profile menu_settings_smoke`) is the
+## independent proof of that surface and prints
+##   MENU_SETTINGS status=ok checks=N open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1
+##
 ## The settings line is printed against an isolated
 ## `user://settings_smoke.cfg`, so a developer's real settings never move the
 ## marker and the file is removed again before quitting. The accessibility
@@ -157,6 +181,8 @@ const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
 const UiDirection = preload("res://ui_direction.gd")
+const UiMotion = preload("res://ui_motion.gd")
+const ControlsHelpScene = preload("res://controls_help.tscn")
 
 const MAIN_SCENE := "res://main.tscn"
 const RESUME_SCENE := "res://world_placement.tscn"
@@ -178,6 +204,10 @@ const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 const SMOKE_SLOTS_COPY_DIR := "menu_slots_copy_smoke"
 const SMOKE_RECOVERY_DIR := "menu_save_recovery_smoke"
+## Dedicated profile for `--menu-settings-smoke`; the script passes
+## `--profile menu_settings_smoke` so the proof writes only
+## `user://profiles/menu_settings_smoke/` and never the real settings file.
+const SMOKE_SETTINGS_PROFILE := "menu_settings_smoke"
 ## Suffixes written by the atomic world save (`world_save`) and by this menu.
 ## `<path>.bak` is the previous valid primary; `<path>.corrupt` holds the
 ## unreadable bytes a restore replaced.
@@ -273,9 +303,13 @@ const LAYOUT_150_ROWS := [
 	"PrivacyRow",
 	"MovementRow",
 	"RebindActionsRow",
+	"ControlsReferenceRow",
 ]
 ## Documented pseudo-localization string bound (scripts/check_pseudo_locale.py).
 const LAYOUT_LONG_TEXT_BOUND := 120
+## Settings overlay fade-in (docs/102). `UiMotion.duration()` returns 0.0 under
+## Reduced motion, so the overlay lands fully visible in the same frame.
+const SETTINGS_OPEN_SECONDS := 0.12
 
 var _i18n
 var _smoke_mode := false
@@ -299,6 +333,7 @@ var _buttons: Array[Button] = []
 var _ids := PackedStringArray()
 
 var _settings_overlay: Control
+var _settings_panel: PanelContainer
 var _settings_title: Label
 var _settings_body: Label
 var _settings_volume_label: Label
@@ -344,6 +379,8 @@ var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _open_autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
 var _settings_autosave_label: Label
 var _settings_autosave: OptionButton
+## Inline explanation under the disabled Autosave row (world-only setting).
+var _settings_autosave_note: Label
 var _reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
 var _open_reduced_motion := MenuSettings.DEFAULT_REDUCED_MOTION
 var _settings_motion_label: Label
@@ -367,6 +404,10 @@ var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_bindings := {}
 var _settings_rebind: Button
 var _settings_actions: Button
+## Read-only controls reference (same scene the world opens on `?`/F12).
+var _settings_reference: Button
+var _controls_help
+var _controls_help_root: Control
 var _actions_panel: VBoxContainer
 var _actions_reset: Button
 ## action id -> row label / key button, in InputBindings.ACTION_SET order.
@@ -480,6 +521,10 @@ func _ready() -> void:
 		_settings_path = "user://settings_reduced_motion_smoke.cfg"
 	if args.has("--reset-defaults-smoke"):
 		_settings_path = "user://settings_reset_smoke.cfg"
+	if args.has("--menu-settings-smoke"):
+		# Start from a clean profile; `_load_settings()` below then reads
+		# built-in defaults. Never touches the default profile.
+		_remove_menu_settings_fixture()
 
 	_i18n = WorldI18n.new()
 	_load_settings()
@@ -547,6 +592,10 @@ func _ready() -> void:
 	if args.has("--reset-defaults-smoke"):
 		_smoke_mode = true
 		call_deferred("_run_reset_smoke")
+		return
+	if args.has("--menu-settings-smoke"):
+		_smoke_mode = true
+		_run_menu_settings_smoke()
 		return
 	if args.has("--menu-smoke"):
 		_smoke_mode = true
@@ -1238,6 +1287,17 @@ func _remove_slots_fixture(dir_name := SMOKE_SLOTS_DIR) -> void:
 	DirAccess.remove_absolute(dir)
 
 
+## Remove `user://profiles/menu_settings_smoke/` (settings, bindings, prefs).
+## The id is fixed, so this can never touch the default profile or a real
+## player's named profile.
+func _remove_menu_settings_fixture() -> void:
+	var paths := MenuSettings.profile_paths(SMOKE_SETTINGS_PROFILE)
+	var dir := str(paths["settings"]).get_base_dir()
+	var absolute := ProjectSettings.globalize_path(dir)
+	if DirAccess.dir_exists_absolute(absolute):
+		_remove_dir_tree(absolute)
+
+
 func _build_ui() -> void:
 	var background := ColorRect.new()
 	background.name = "Background"
@@ -1449,6 +1509,7 @@ func _build_settings_overlay() -> void:
 	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	panel.add_theme_stylebox_override("panel", _panel_style())
 	scroll.add_child(panel)
+	_settings_panel = panel
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 28)
@@ -1703,7 +1764,11 @@ func _build_settings_overlay() -> void:
 	autosave_row.add_child(_settings_autosave_label)
 	_settings_autosave = OptionButton.new()
 	_settings_autosave.name = "Autosave"
-	_settings_autosave.focus_mode = Control.FOCUS_ALL
+	# World-only row: the cadence drives a running city's write timer, and the
+	# main menu has no timer to preview. Shown disabled (never hidden) with the
+	# explanation below, matching the pause menu's disabled Settings row.
+	_settings_autosave.focus_mode = Control.FOCUS_NONE
+	_settings_autosave.disabled = true
 	_settings_autosave.add_theme_font_size_override("font_size", 16)
 	for choice in MenuSettings.AUTOSAVE_CHOICES:
 		_settings_autosave.add_item(
@@ -1712,6 +1777,14 @@ func _build_settings_overlay() -> void:
 	_settings_autosave.item_selected.connect(_on_autosave_selected)
 	_settings_autosave.focus_entered.connect(_on_overlay_focus.bind(_settings_autosave))
 	autosave_row.add_child(_settings_autosave)
+
+	_settings_autosave_note = Label.new()
+	_settings_autosave_note.name = "AutosaveNote"
+	_settings_autosave_note.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_settings_autosave_note.add_theme_font_size_override("font_size", 13)
+	_settings_autosave_note.add_theme_color_override("font_color", MUTED_COLOR)
+	_settings_autosave_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_settings_autosave_note)
 
 	var motion_row := HBoxContainer.new()
 	motion_row.name = "ReducedMotionRow"
@@ -1822,6 +1895,23 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
 	actions_row.add_child(_settings_actions)
 
+	# Controls reference: a read-only key list that works before a city exists.
+	var reference_row := HBoxContainer.new()
+	reference_row.name = "ControlsReferenceRow"
+	reference_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(reference_row)
+	_settings_reference = Button.new()
+	_settings_reference.name = "ControlsReference"
+	_settings_reference.custom_minimum_size = Vector2(SETTINGS_WIDTH, 40)
+	_settings_reference.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_reference.focus_mode = Control.FOCUS_ALL
+	_settings_reference.add_theme_font_size_override("font_size", 16)
+	_settings_reference.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_reference.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_reference.pressed.connect(_on_controls_reference_pressed)
+	_settings_reference.focus_entered.connect(_on_overlay_focus.bind(_settings_reference))
+	reference_row.add_child(_settings_reference)
+
 	_actions_panel = VBoxContainer.new()
 	_actions_panel.name = "ActionsPanel"
 	_actions_panel.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -1920,10 +2010,9 @@ func _build_settings_overlay() -> void:
 	_settings_invert.focus_neighbor_top = _settings_sensitivity.get_path()
 	_settings_invert.focus_neighbor_bottom = _settings_color_mode.get_path()
 	_settings_color_mode.focus_neighbor_top = _settings_invert.get_path()
-	_settings_color_mode.focus_neighbor_bottom = _settings_autosave.get_path()
-	_settings_autosave.focus_neighbor_top = _settings_color_mode.get_path()
-	_settings_autosave.focus_neighbor_bottom = _settings_motion.get_path()
-	_settings_motion.focus_neighbor_top = _settings_autosave.get_path()
+	_settings_color_mode.focus_neighbor_bottom = _settings_motion.get_path()
+	# The disabled Autosave row is not a focus stop, so the ring skips it.
+	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
 	_settings_motion.focus_neighbor_bottom = _settings_privacy.get_path()
 	_settings_privacy.focus_neighbor_top = _settings_motion.get_path()
 	_settings_privacy.focus_neighbor_bottom = _settings_movement.get_path()
@@ -1932,9 +2021,11 @@ func _build_settings_overlay() -> void:
 	_settings_rebind.focus_neighbor_top = _settings_movement.get_path()
 	_settings_rebind.focus_neighbor_bottom = _settings_actions.get_path()
 	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
-	_settings_actions.focus_neighbor_bottom = _settings_cancel.get_path()
+	_settings_actions.focus_neighbor_bottom = _settings_reference.get_path()
+	_settings_reference.focus_neighbor_top = _settings_actions.get_path()
+	_settings_reference.focus_neighbor_bottom = _settings_cancel.get_path()
 	_settings_fps.focus_neighbor_bottom = _settings_cancel.get_path()
-	_settings_cancel.focus_neighbor_top = _settings_actions.get_path()
+	_settings_cancel.focus_neighbor_top = _settings_reference.get_path()
 	_settings_cancel.focus_neighbor_bottom = _settings_save.get_path()
 	_settings_reset.focus_neighbor_top = _settings_invert.get_path()
 	_settings_reset.focus_neighbor_bottom = _settings_save.get_path()
@@ -1960,8 +2051,18 @@ func _build_settings_overlay() -> void:
 	_actions_reset.focus_neighbor_top = (
 		_action_buttons[InputBindings.ACTION_SET[InputBindings.ACTION_SET.size() - 1]] as Button
 	).get_path()
-	_actions_reset.focus_neighbor_bottom = _settings_cancel.get_path()
+	_actions_reset.focus_neighbor_bottom = _settings_reference.get_path()
 	_action_buttons[InputBindings.ACTION_SET[0]].focus_neighbor_top = _settings_actions.get_path()
+
+	# Reuse the world's read-only controls reference. Opening it from the menu
+	# works with no city loaded; closing it hands focus back to its button.
+	_controls_help = ControlsHelpScene.instantiate()
+	_controls_help.name = "ControlsHelp"
+	add_child(_controls_help)
+	_controls_help.configure(_i18n)
+	_controls_help_root = _controls_help.get_node_or_null("ControlsRoot")
+	if _controls_help_root != null:
+		_controls_help_root.visibility_changed.connect(_on_controls_help_visibility)
 
 	# Option text is a real audited pair (`main_menu.settings.option`). Explicit
 	# overrides keep the colour identical to the dark-theme default while making
@@ -2104,6 +2205,9 @@ func _apply_locale(locale: String) -> String:
 			_settings_autosave.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.autosave."
 				+ str(MenuSettings.AUTOSAVE_CHOICES[index])))
+	if _settings_autosave_note != null:
+		_settings_autosave_note.text = _i18n.t(
+			"base.ui.menu.settings.autosave.world_only")
 	if _settings_movement_label != null:
 		_settings_movement_label.text = _i18n.t("base.ui.menu.settings.movement")
 	if _settings_movement != null:
@@ -2114,6 +2218,8 @@ func _apply_locale(locale: String) -> String:
 		_settings_rebind.text = _i18n.t("base.ui.menu.settings.rebind")
 	if _settings_actions != null:
 		_settings_actions.text = _i18n.t("base.ui.menu.settings.actions")
+	if _settings_reference != null:
+		_settings_reference.text = _i18n.t("base.ui.menu.settings.controls_reference")
 	if _actions_reset != null:
 		_actions_reset.text = _i18n.t("base.ui.menu.settings.actions.reset")
 	for action in InputBindings.ACTION_SET:
@@ -2252,8 +2358,14 @@ func _refresh_accessibility() -> void:
 	_a11y_set(
 		_settings_autosave,
 		_settings_autosave_label.text,
-		_i18n.t("base.ui.menu.a11y.autosave_hint")
+		_i18n.t("base.ui.menu.a11y.autosave_disabled")
 	)
+	if _settings_autosave_note != null:
+		_a11y_set(
+			_settings_autosave_note,
+			_i18n.t("base.ui.menu.a11y.autosave_note"),
+			_i18n.t("base.ui.menu.a11y.autosave_disabled")
+		)
 	_a11y_set(
 		_settings_privacy,
 		_settings_privacy_label.text,
@@ -2279,6 +2391,12 @@ func _refresh_accessibility() -> void:
 		_settings_rebind.text,
 		_i18n.t("base.ui.menu.a11y.rebind_hint")
 	)
+	if _settings_reference != null:
+		_a11y_set(
+			_settings_reference,
+			_settings_reference.text,
+			_i18n.t("base.ui.menu.a11y.controls_reference")
+		)
 	_a11y_set(
 		_settings_actions,
 		_settings_actions.text,
@@ -4168,6 +4286,9 @@ func _open_settings() -> void:
 	_set_menu_focusable(false)
 	_ring_target = _settings_slider
 	_settings_slider.grab_focus()
+	# Focus is claimed before the transition, so keyboard/pad users act at once.
+	# Reduced motion makes this a same-frame settle (alpha 1.0, no tween).
+	UiMotion.fade_in(_settings_overlay, SETTINGS_OPEN_SECONDS)
 	_update_focus_ring()
 	call_deferred("_update_focus_ring")
 
@@ -4177,12 +4298,35 @@ func _close_settings() -> void:
 		return
 	_set_actions_open(false)
 	_settings_overlay.visible = false
+	# Cancel/hide is immediate; never leave the next open starting mid-fade.
+	UiMotion.cancel(null, _settings_overlay, 1.0)
 	_set_menu_focusable(true)
 	_set_focus(_index_of("settings"))
 
 
+## Open the read-only controls reference from the Settings panel. It is the
+## same scene the world opens on `?`/F12, so the two surfaces cannot drift.
+func _on_controls_reference_pressed() -> void:
+	if _controls_help == null:
+		return
+	_controls_help.open()
+
+
+## Closing the reference returns focus to its row, so the settings ring stays
+## closed instead of falling through to the menu behind the dim layer.
+func _on_controls_help_visibility() -> void:
+	if _controls_help == null or _settings_overlay == null:
+		return
+	if not _settings_overlay.visible or _controls_help.is_open():
+		return
+	if _settings_reference != null:
+		_settings_reference.grab_focus()
+
+
 ## Reset every setting to its default in the preview. Nothing is persisted
 ## until Save; Cancel still restores the values snapshot when the overlay opened.
+## The disabled Autosave row is world-only, so Reset leaves the live cadence
+## untouched: this panel must not change a value it cannot show or revert.
 func _on_settings_reset() -> void:
 	var defaults := MenuSettings.defaults()
 	_volume = int(defaults["volume"])
@@ -4194,7 +4338,6 @@ func _on_settings_reset() -> void:
 	_sensitivity = float(defaults["sensitivity"])
 	_invert_y = bool(defaults["invert_y"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
-	_autosave_seconds = MenuSettings.apply_autosave(defaults["autosave_seconds"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_crash_reports = MenuSettings.apply_crash_reports(defaults["crash_reports"])
 	InputBindings.cancel_capture()
@@ -4272,6 +4415,9 @@ func _on_settings_cancel() -> void:
 	MenuSettings.apply_ui_scale(_ui_scale)
 	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
 	_apply_menu_colors()
+	# A language preview changed the labels through `_apply_locale`; restore the
+	# pre-open locale's strings too, not only the persisted code.
+	_apply_locale(_language)
 	_close_settings()
 
 
@@ -5698,6 +5844,272 @@ func _run_save_recovery_smoke() -> void:
 		1,
 	])
 	get_tree().quit(0 if failures.is_empty() else 1)
+
+
+## Independent proof that Settings is reachable from the main menu before any
+## city exists. The script passes `--profile menu_settings_smoke`, so every
+## write lands in `user://profiles/menu_settings_smoke/`; the fixture is removed
+## before and after, and a run without that profile refuses to write anything.
+func _run_menu_settings_smoke() -> void:
+	var checks := 0
+	var failures := PackedStringArray()
+	var profile := MenuSettings.active_profile()
+	checks += _smoke_check(profile == SMOKE_SETTINGS_PROFILE, "profile", failures)
+	checks += _smoke_check(
+		_settings_path == MenuSettings.active_settings_path()
+		and _settings_path == str(
+			MenuSettings.profile_paths(SMOKE_SETTINGS_PROFILE)["settings"]
+		),
+		"profile_path",
+		failures
+	)
+	if not failures.is_empty():
+		print("MENU_SETTINGS status=error checks=%d problem=%s" % [
+			checks, str(failures[0]),
+		])
+		push_error(
+			"Menu settings smoke needs --profile " + SMOKE_SETTINGS_PROFILE
+		)
+		get_tree().quit(1)
+		return
+
+	# The menu owns a real, focusable Settings button that opens this overlay
+	# without changing scenes: no world is loaded by this proof.
+	var settings_index := _index_of("settings")
+	checks += _smoke_check(
+		settings_index >= 0
+		and _buttons[settings_index].text == _i18n.t("base.ui.menu.settings")
+		and _buttons[settings_index].focus_mode == Control.FOCUS_ALL,
+		"button",
+		failures
+	)
+	var smoke_was := _smoke_mode
+	_smoke_mode = false
+	_on_button_pressed("settings")
+	_smoke_mode = smoke_was
+	checks += _smoke_check(
+		_settings_overlay.visible
+		and _settings_panel != null
+		and get_tree().current_scene == self,
+		"open",
+		failures
+	)
+	checks += _smoke_check(
+		_ring_target == _settings_slider
+		and _buttons[0].focus_mode == Control.FOCUS_NONE,
+		"focus_open",
+		failures
+	)
+	checks += _smoke_check(
+		_settings_overlay.modulate.a > 0.0 or UiMotion.is_active(_settings_overlay),
+		"open_motion",
+		failures
+	)
+
+	# Live preview, then Cancel (the same path Esc uses) restores every
+	# pre-open value and returns focus to the button that opened the panel.
+	var before_volume := _volume
+	var before_muted := _muted
+	var before_window := _window_mode
+	var before_language := _language
+	var fullscreen := MenuSettings.WINDOW_MODES.find("fullscreen")
+	_settings_slider.value = 33.0
+	_settings_mute.button_pressed = not before_muted
+	_settings_window.select(fullscreen)
+	_on_window_mode_selected(fullscreen)
+	var de := _language_codes.find("de")
+	_on_language_selected(de)
+	checks += _smoke_check(
+		_volume == 33
+		and _muted != before_muted
+		and _window_mode == "fullscreen"
+		and _language == "de"
+		and _buttons[_index_of("new_city")].text
+			== WorldI18n.new("de").t("base.ui.menu.new_city"),
+		"preview",
+		failures
+	)
+	var cancel_event := InputEventAction.new()
+	cancel_event.action = "ui_cancel"
+	cancel_event.pressed = true
+	_unhandled_input(cancel_event)
+	checks += _smoke_check(
+		not _settings_overlay.visible
+		and _volume == before_volume
+		and _muted == before_muted
+		and _window_mode == before_window
+		and _language == before_language
+		and _buttons[_index_of("new_city")].text == _i18n.t("base.ui.menu.new_city")
+		and _focus_index == _index_of("settings"),
+		"cancel",
+		failures
+	)
+
+	# Save persists to the active profile's file, not a menu-local copy.
+	_open_settings()
+	_settings_slider.value = 42.0
+	_settings_window.select(fullscreen)
+	_on_window_mode_selected(fullscreen)
+	_on_language_selected(_language_codes.find("de"))
+	_on_settings_save()
+	var saved := MenuSettings.load_from(_settings_path)
+	checks += _smoke_check(
+		not _settings_overlay.visible
+		and FileAccess.file_exists(_settings_path)
+		and int(saved["volume"]) == 42
+		and str(saved["window_mode"]) == "fullscreen"
+		and str(saved["language"]) == "de"
+		and _settings_path.contains("/profiles/" + SMOKE_SETTINGS_PROFILE + "/"),
+		"persist",
+		failures
+	)
+
+	# Language switching updates the menu live (behind the overlay) and the
+	# saved choice survives a settings reload without restarting the process.
+	_load_settings()
+	_apply_locale(_language)
+	checks += _smoke_check(
+		_language == "de" and _i18n.locale() == "de",
+		"language_reload",
+		failures
+	)
+	_open_settings()
+	_on_language_selected(_language_codes.find("en"))
+	checks += _smoke_check(
+		_language == "en"
+		and _i18n.locale() == "en"
+		and _buttons[_index_of("new_city")].text == _i18n.t("base.ui.menu.new_city"),
+		"language_live",
+		failures
+	)
+	_on_settings_cancel()
+	checks += _smoke_check(
+		_language == "de"
+		and _i18n.locale() == "de"
+		and _buttons[_index_of("new_city")].text
+			== WorldI18n.new("de").t("base.ui.menu.new_city"),
+		"language_cancel",
+		failures
+	)
+	_language = _i18n.set_locale("en")
+	_apply_locale(_language)
+
+	# World-only rows are shown disabled with an explanation (never hidden),
+	# skipped by the focus ring, and untouched by Reset.
+	var cadence := _autosave_seconds
+	_open_settings()
+	checks += _smoke_check(
+		_settings_autosave.disabled
+		and _settings_autosave.focus_mode == Control.FOCUS_NONE
+		and _settings_autosave_note.visible
+		and _settings_autosave_note.text
+			== _i18n.t("base.ui.menu.settings.autosave.world_only")
+		and str(_settings_autosave.accessibility_description)
+			== _i18n.t("base.ui.menu.a11y.autosave_disabled"),
+		"disabled",
+		failures
+	)
+	checks += _smoke_check(
+		_settings_color_mode.focus_neighbor_bottom == _settings_motion.get_path()
+		and _settings_motion.focus_neighbor_top == _settings_color_mode.get_path(),
+		"disabled_focus_skip",
+		failures
+	)
+	_on_settings_reset()
+	checks += _smoke_check(_autosave_seconds == cadence, "disabled_reset", failures)
+	_on_settings_cancel()
+
+	# The read-only controls reference opens from the panel and hands focus
+	# back to its row when closed, so the settings ring stays closed.
+	_open_settings()
+	_on_controls_reference_pressed()
+	checks += _smoke_check(
+		_controls_help != null and _controls_help.is_open(),
+		"controls_open",
+		failures
+	)
+	_controls_help.handle_key(KEY_ESCAPE)
+	checks += _smoke_check(
+		_controls_help != null
+		and not _controls_help.is_open()
+		and _ring_target == _settings_reference,
+		"controls_close",
+		failures
+	)
+	_on_settings_cancel()
+
+	# The focus ring is a closed loop inside the overlay, and Esc/B returns to
+	# the Settings button.
+	_open_settings()
+	var inside := true
+	var control: Control = _settings_slider
+	var steps := 0
+	while steps < 64:
+		steps += 1
+		var next := control.get_node_or_null(control.focus_neighbor_bottom)
+		if not (next is Control):
+			inside = false
+			break
+		control = next
+		if not _settings_overlay.is_ancestor_of(control):
+			inside = false
+			break
+		if control == _settings_slider:
+			break
+	checks += _smoke_check(
+		inside and control == _settings_slider and steps < 64,
+		"focus_trap",
+		failures
+	)
+	cancel_event = InputEventAction.new()
+	cancel_event.action = "ui_cancel"
+	cancel_event.pressed = true
+	_unhandled_input(cancel_event)
+	checks += _smoke_check(
+		not _settings_overlay.visible
+		and _focus_index == _index_of("settings")
+		and _buttons[_index_of("settings")].focus_mode == Control.FOCUS_ALL,
+		"focus_return",
+		failures
+	)
+
+	# Reduced motion opens the panel instantly with focus already claimed; off
+	# uses the short UiMotion fade.
+	MenuSettings.apply_reduced_motion(true)
+	_reduced_motion = true
+	_open_settings()
+	checks += _smoke_check(
+		_settings_overlay.visible
+		and is_equal_approx(_settings_overlay.modulate.a, 1.0)
+		and not UiMotion.is_active(_settings_overlay)
+		and _ring_target == _settings_slider,
+		"instant",
+		failures
+	)
+	_on_settings_cancel()
+	MenuSettings.apply_reduced_motion(false)
+	_reduced_motion = false
+	_open_settings()
+	checks += _smoke_check(
+		UiMotion.is_active(_settings_overlay),
+		"fade",
+		failures
+	)
+	_on_settings_cancel()
+
+	_remove_menu_settings_fixture()
+	checks += _smoke_check(not FileAccess.file_exists(_settings_path), "cleanup", failures)
+
+	var ok := failures.is_empty()
+	print(
+		(
+			"MENU_SETTINGS status=%s checks=%d open=1 cancel=1 persist=1 "
+			+ "disabled=1 focus=1 language=1 instant=1"
+		) % ["ok" if ok else "error", checks]
+	)
+	for failure in failures:
+		print("MENU_SETTINGS_FAIL ", failure)
+	get_tree().quit(0 if ok else 1)
 
 
 func _run_smoke() -> void:
