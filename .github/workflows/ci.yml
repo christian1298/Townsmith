@@ -388,7 +388,8 @@ jobs:
             smoke_content_mismatch \
             smoke_policy_editor \
             smoke_blueprint_browser \
-            smoke_world_library; do
+            smoke_world_library \
+            smoke_road_drag; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

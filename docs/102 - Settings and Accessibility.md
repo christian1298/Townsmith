@@ -170,6 +170,10 @@ Keyboard and gamepad coverage is tested per surface: menus, pause, campaign pane
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged, and the new bindings do not replace or remap them.
 
+### Road runs
+
+Road mode (`G`) uses the same primary action for a run: press-and-drag with the left button (release commits), or click start then end, or press `Enter` / pad `A` twice with the ghost on the start and end cells. The preview shows the run length and live cost before commit; water, a collinear duplicate/overlap, an out-of-bounds cell, or an unaffordable run greys the preview and names the same error code a single placement returns. `Esc`, right-click, or pad `B` cancels an armed run without placing (with no run armed they leave road mode), and `Ctrl+Z` removes the last committed run and refunds the exact charge. The preview uses one fixed MultiMesh, so a cursor move updates instance transforms instead of rebuilding a mesh, and its soft pulse is disabled when **Reduced motion** is On. No new keyboard or pad binding is introduced.
+
 ### Notification history centre
 
 Every toast the world shows is also recorded by `godot/toast_center.gd`, a

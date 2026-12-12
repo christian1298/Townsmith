@@ -236,6 +236,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-10 | Press `F1` and inspect Population, Jobs, Needs, and Construction sections. | Housing/vacancy, jobs/employed, happiness/needs, and construction counts are consistent with the HUD and citizen panel. Numbers format per locale. |
 | B-11 | Use `L` to borrow (optional) or `T` to cycle tax policy, then reopen the dashboard. | The treasury balance and income/upkeep lines change coherently; no NaN, negative overflow, or stale value. |
 | B-12 | Press `F1` and inspect the **Demand & capacity** section; focus it with Tab/arrow keys or the D-pad. | Housing, jobs, and utilities show live demand vs capacity with units, a Short/Balanced/Over capacity text label, and `—` instead of a number when data is unavailable. The section uses the same gold focus ring as the build strip. |
+| B-13 | Press `G`, then press and drag on flat ground from A to B and release (or press `Enter` twice / pad `A` twice). | One straight run previews with a live length and cost; valid cells are green. Release commits it and charges exactly that cost; `Ctrl+Z` removes the run and refunds the same amount. A run over water greys out, names `water`, and commits nothing. Esc, right-click, or pad `B` cancels an armed run. |
 
 **Pass / Fail / Notes:**
 

@@ -40,7 +40,7 @@ use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::{
     advise, compose_tax_multiplier, diff_selection, evaluate_tutorial, first_construction_payment,
-    heatmap_grid, normalize_rotation, policy_placement_denial, resolve_settlement_tax,
+    heatmap_grid, normalize_rotation, policy_placement_denial, resolve_settlement_tax, road_cost,
     settle_first_installment, starter, structure_age_error, summarize, summarize_district,
     summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion,
     CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier, ConstructionSite,
@@ -51,14 +51,15 @@ use core_city::{
     MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
     NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
     PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
-    ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError,
-    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
-    Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, Workplace, Zone, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
-    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M,
-    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
+    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
+    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone,
+    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
+    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
+    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
+    STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -1221,6 +1222,10 @@ struct TownsmithCore {
     resolved_blueprint_paths: Mutex<ResolvedBlueprintPaths>,
     construction: Mutex<ConstructionStore>,
     roads: Mutex<Option<RoadStore>>,
+    /// Charges recorded by [`TownsmithCore::road_add`], keyed by segment id.
+    /// Bridge-only: never serialized and cleared by a load, a road clear, or
+    /// an economy clear so an old segment cannot refund into a new treasury.
+    road_charges: Mutex<BTreeMap<u64, f64>>,
     lots: Mutex<Option<LotStore>>,
     settlements: Mutex<Option<SettlementStore>>,
     /// Bridge-local player address book. Developer/local only: it is never
@@ -1266,6 +1271,7 @@ impl Default for TownsmithCore {
             resolved_blueprint_paths: Mutex::new(ResolvedBlueprintPaths::default()),
             construction: Mutex::new(ConstructionStore::default()),
             roads: Mutex::new(None),
+            road_charges: Mutex::new(BTreeMap::new()),
             lots: Mutex::new(None),
             settlements: Mutex::new(None),
             players: Mutex::new(LocalPlayers::default()),
@@ -2678,19 +2684,151 @@ impl TownsmithCore {
                 self.terrain_height_for_seed(seed, TerrainPos::new(x, z))
             }),
         };
+        let length = road_length(&request);
+        let cost = road_cost(length);
+        let (balance, affordable) = self.road_treasury_preview(seed, cost);
         match result {
             Ok(()) => {
                 let mut result = VarDictionary::new();
                 result.set("ok", true);
-                result.set("length_m", road_length(&request));
+                result.set("length_m", length);
                 result.set("width_m", i64::from(request.width_m));
+                result.set("cost", cost);
+                result.set("balance", balance);
+                result.set("affordable", affordable);
                 result
             }
-            Err(error) => road_error_result(&error),
+            Err(error) => {
+                let mut result = road_error_result(&error);
+                result.set("length_m", length);
+                result.set("cost", cost);
+                result.set("balance", balance);
+                result.set("affordable", affordable);
+                result
+            }
+        }
+    }
+
+    /// Per-cell preview for a dragged straight run. Read-only.
+    ///
+    /// Returns `{ok, valid, length_m, cells, cost, balance, affordable,
+    /// error_code, error, cells_valid, blocked}`. `cells_valid` has one byte
+    /// per centreline cell from start through end, inclusive; `blocked` lists
+    /// the indices of invalid cells. A run that is unaffordable is invalid as
+    /// a whole and reports `unaffordable`, matching the commit's refusal.
+    #[func]
+    fn road_run_preview(
+        &self,
+        seed: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        width: i64,
+    ) -> VarDictionary {
+        let seed = match u64::try_from(seed) {
+            Ok(seed) => seed,
+            Err(_) => {
+                return placement_simple_error("invalid_seed", "road seed must be non-negative")
+            }
+        };
+        let request = match road_request_from_args(x1, z1, x2, z2, width) {
+            Ok(request) => request,
+            Err(error) => return error,
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the world belongs to a different seed",
+                    );
+                }
+            }
+        }
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = roads.as_ref() {
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the road store belongs to a different seed",
+                );
+            }
+        }
+        let preview: RoadRunPreview = match roads.as_ref() {
+            Some(store) => store.preview_run(&request, |x, z| {
+                self.terrain_height_for_seed(seed, TerrainPos::new(x, z))
+            }),
+            None => RoadStore::new(seed).preview_run(&request, |x, z| {
+                self.terrain_height_for_seed(seed, TerrainPos::new(x, z))
+            }),
+        };
+        let length = road_length(&request);
+        let cost = road_cost(length);
+        let (balance, affordable) = self.road_treasury_preview(seed, cost);
+        let cells_valid: Vec<u8> = preview.valid.iter().map(|valid| u8::from(*valid)).collect();
+        let blocked: Vec<i32> = cells_valid
+            .iter()
+            .enumerate()
+            .filter_map(|(index, valid)| (*valid == 0).then_some(index as i32))
+            .collect();
+        let error_code = preview
+            .error
+            .as_ref()
+            .map(RoadError::code)
+            .unwrap_or(if affordable { "" } else { "unaffordable" });
+        let error = preview
+            .error
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                if affordable {
+                    String::new()
+                } else {
+                    format!("road run costs {cost} and the treasury has {balance}")
+                }
+            });
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("valid", preview.is_valid() && affordable);
+        result.set("length_m", length);
+        result.set("cells", length);
+        result.set("cost", cost);
+        result.set("balance", balance);
+        result.set("affordable", affordable);
+        result.set("error_code", &GString::from(error_code));
+        result.set("error", &GString::from(&error));
+        result.set(
+            "cells_valid",
+            &PackedByteArray::from(cells_valid).to_variant(),
+        );
+        result.set("blocked", &PackedInt32Array::from(blocked).to_variant());
+        result
+    }
+
+    /// Treasury balance and affordability a road preview or add would see.
+    fn road_treasury_preview(&self, seed: u64, cost: f64) -> (f64, bool) {
+        let economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match economy.as_ref() {
+            Some(treasury) if treasury.seed == seed => {
+                (treasury.balance, treasury.can_afford(cost))
+            }
+            _ => (STARTING_BALANCE, cost <= STARTING_BALANCE),
         }
     }
 
     /// Add one straight road after terrain validation.
+    ///
+    /// The whole call is atomic: geometry, terrain, duplicate/overlap, and
+    /// affordability are checked before the segment is appended, and a
+    /// rejection leaves the road store and treasury unchanged. A successful
+    /// add charges [`core_city::ROAD_COST_PER_METRE`] times the segment length
+    /// from the same treasury the HUD reads; [`Self::road_remove`] refunds the
+    /// recorded charge.
     #[func]
     fn road_add(&self, seed: i64, x1: i64, z1: i64, x2: i64, z2: i64, width: i64) -> VarDictionary {
         let seed = match u64::try_from(seed) {
@@ -2723,6 +2861,54 @@ impl TownsmithCore {
             }
         }
         let created_roads = roads.is_none();
+        let validation = match roads.as_ref() {
+            Some(store) => store.validate(&request, |x, z| {
+                self.terrain_height_for_seed(seed, TerrainPos::new(x, z))
+            }),
+            None => RoadStore::new(seed).validate(&request, |x, z| {
+                self.terrain_height_for_seed(seed, TerrainPos::new(x, z))
+            }),
+        };
+        if let Err(error) = validation {
+            if created_roads {
+                *roads = None;
+            }
+            if created_world {
+                *world = None;
+            }
+            return road_error_result(&error);
+        }
+        let length = road_length(&request);
+        let cost = road_cost(length);
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (treasury, created_economy) = match economy_for_seed(&mut economy, seed) {
+            Ok(pair) => pair,
+            Err((code, message)) => {
+                if created_roads {
+                    *roads = None;
+                }
+                if created_world {
+                    *world = None;
+                }
+                return placement_simple_error(code, message);
+            }
+        };
+        if !treasury.can_afford(cost) {
+            rollback_created_treasury(&mut economy, created_economy);
+            if created_roads {
+                *roads = None;
+            }
+            if created_world {
+                *world = None;
+            }
+            return placement_simple_error(
+                "unaffordable",
+                format!("road needs {cost} now and the treasury cannot cover it"),
+            );
+        }
         let result = {
             let store = roads.get_or_insert_with(|| RoadStore::new(seed));
             store.add(&request, |x, z| {
@@ -2732,6 +2918,7 @@ impl TownsmithCore {
         let road = match result {
             Ok(road) => road,
             Err(error) => {
+                rollback_created_treasury(&mut economy, created_economy);
                 if created_roads {
                     *roads = None;
                 }
@@ -2741,6 +2928,16 @@ impl TownsmithCore {
                 return road_error_result(&error);
             }
         };
+        let treasury = economy
+            .as_mut()
+            .expect("a successful add keeps the treasury");
+        treasury.charge_road(cost);
+        let balance = treasury.balance;
+        drop(economy);
+        self.road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(road.id, cost);
         if created_world {
             *world = Some(PlacementStore::new(seed));
         }
@@ -2749,6 +2946,8 @@ impl TownsmithCore {
         result.set("ok", true);
         result.set("seed", seed as i64);
         result.set("count", store.roads.len() as i64);
+        result.set("cost", cost);
+        result.set("balance", balance);
         result.set("road", &road_to_dictionary(&road).to_variant());
         result
     }
@@ -2809,31 +3008,70 @@ impl TownsmithCore {
         GString::from(&format!("{checksum:016x}"))
     }
 
-    /// Remove every road segment.
+    /// Remove every road segment and refund every recorded road charge.
     #[func]
     fn road_clear(&self) -> bool {
-        if let Some(store) = self
-            .roads
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_mut()
-        {
+        let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let seed = roads.as_ref().map(|store| store.seed);
+        if let Some(store) = roads.as_mut() {
             store.clear();
+        }
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut charges = self
+            .road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let refunded: f64 = charges.values().sum();
+        charges.clear();
+        if refunded > 0.0 {
+            if let Some(seed) = seed {
+                if let Some(treasury) = economy.as_mut() {
+                    if treasury.seed == seed {
+                        treasury.refund_road(refunded);
+                    }
+                }
+            }
         }
         true
     }
 
-    /// Remove one road by id.
+    /// Remove one road by id and refund the exact amount it charged.
+    ///
+    /// A segment that predates this session (loaded from a save) has no
+    /// recorded charge and removes without a refund, so an undo cannot mint
+    /// money from a legacy save.
     #[func]
     fn road_remove(&self, id: i64) -> bool {
         let Ok(id) = u64::try_from(id) else {
             return false;
         };
-        self.roads
+        let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_mut() else {
+            return false;
+        };
+        let seed = store.seed;
+        if !store.remove(id) {
+            return false;
+        }
+        let mut economy = self
+            .economy
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_mut()
-            .is_some_and(|store| store.remove(id))
+            .unwrap_or_else(|error| error.into_inner());
+        let mut charges = self
+            .road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(amount) = charges.remove(&id) {
+            if let Some(treasury) = economy.as_mut() {
+                if treasury.seed == seed {
+                    treasury.refund_road(amount);
+                }
+            }
+        }
+        true
     }
 
     /// Validate a zoned lot without mutating the store.
@@ -5678,6 +5916,10 @@ impl TownsmithCore {
             .economy
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         true
     }
 
@@ -8482,6 +8724,10 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         *construction_guard = construction;
         *roads_guard = roads;
+        self.road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         *lots_guard = lots;
         *settlements_guard = settlements;
         *guard = Some(store);

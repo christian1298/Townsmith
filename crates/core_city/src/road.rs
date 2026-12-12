@@ -31,6 +31,25 @@ pub const MAX_ROAD_SLOPE_M: u16 = 8;
 /// Hard cap for one save.
 pub const MAX_ROADS: usize = 200_000;
 
+/// Construction cost of one metre of road, in treasury units.
+///
+/// The bridge charges this once per committed road segment and refunds the
+/// recorded amount when the segment is removed. It is deliberately
+/// deterministic and independent of width: the shipped placement path is a
+/// fixed 8 m road, so a per-metre rate keeps the preview cost and the single
+/// placement cost identical.
+pub const ROAD_COST_PER_METRE: f64 = 250.0;
+
+/// Cost of a road of `length_m` metres.
+#[must_use]
+pub fn road_cost(length_m: i64) -> f64 {
+    if length_m <= 0 {
+        0.0
+    } else {
+        length_m as f64 * ROAD_COST_PER_METRE
+    }
+}
+
 /// Largest id representable by the GDScript bridge.
 pub const MAX_ROAD_ID: u64 = i64::MAX as u64;
 
@@ -81,6 +100,30 @@ pub struct RoadRequest {
     pub width_m: u8,
 }
 
+/// Per-cell preview of a straight road run.
+///
+/// `cells` and `valid` are the same length: one entry for every centreline
+/// cell from `start` through `end`, inclusive. `error` is the first blocking
+/// code, so a preview can grey the whole run and still colour the exact cell
+/// that made it invalid. Geometry errors return empty vectors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoadRunPreview {
+    /// Centreline cells from start through end, inclusive.
+    pub cells: Vec<[i32; 2]>,
+    /// Whether each matching cell passes terrain, water, and slope checks.
+    pub valid: Vec<bool>,
+    /// First blocking error, or `None` when every cell is valid.
+    pub error: Option<RoadError>,
+}
+
+impl RoadRunPreview {
+    /// Whether the whole run is clear.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.error.is_none() && self.valid.iter().all(|valid| *valid)
+    }
+}
+
 /// Road validation and persistence errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoadError {
@@ -93,6 +136,10 @@ pub enum RoadError {
         /// Requested length.
         length: i64,
     },
+    /// An identical segment already exists.
+    Duplicate,
+    /// A collinear segment overlaps for more than a shared endpoint.
+    Overlap,
     /// Width is outside the allowed range.
     InvalidWidth {
         /// Requested width.
@@ -152,6 +199,8 @@ impl RoadError {
             Self::ZeroLength => "zero_length",
             Self::NotAxisAligned => "not_axis_aligned",
             Self::TooLong { .. } => "too_long",
+            Self::Duplicate => "duplicate",
+            Self::Overlap => "overlap",
             Self::InvalidWidth { .. } => "invalid_width",
             Self::CoordinateOutOfRange => "coordinate_out_of_range",
             Self::Water { .. } => "water",
@@ -180,6 +229,8 @@ impl fmt::Display for RoadError {
                     "road is {length} m; the limit is {MAX_ROAD_LENGTH_M} m"
                 )
             }
+            Self::Duplicate => write!(formatter, "road duplicates an existing segment"),
+            Self::Overlap => write!(formatter, "road overlaps an existing segment"),
             Self::InvalidWidth { width } => write!(
                 formatter,
                 "road width {width} m is outside {MIN_ROAD_WIDTH_M}..={MAX_ROAD_WIDTH_M} m"
@@ -243,7 +294,133 @@ impl RoadStore {
         if self.roads.len() >= MAX_ROADS {
             return Err(RoadError::TooMany);
         }
+        if let Some(error) = self.conflict(request) {
+            return Err(error);
+        }
         validate_terrain(request, height_at)
+    }
+
+    /// Reject an exact duplicate or a collinear overlap of more than one cell.
+    ///
+    /// Roads that only share one endpoint cell (a T-junction) are allowed, as
+    /// are crossings on different axes or perpendicular lines. This mirrors
+    /// the server's `place_road` conflict rule so a single placement and a
+    /// dragged run return the same code.
+    #[must_use]
+    pub fn conflict(&self, request: &RoadRequest) -> Option<RoadError> {
+        let along_x = request.start[1] == request.end[1];
+        let (perpendicular, min, max) = if along_x {
+            (
+                i64::from(request.start[1]),
+                i64::from(request.start[0].min(request.end[0])),
+                i64::from(request.start[0].max(request.end[0])),
+            )
+        } else {
+            (
+                i64::from(request.start[0]),
+                i64::from(request.start[1].min(request.end[1])),
+                i64::from(request.start[1].max(request.end[1])),
+            )
+        };
+        for road in &self.roads {
+            if road.runs_along_x() != along_x {
+                continue;
+            }
+            let (road_perpendicular, road_min, road_max) = if along_x {
+                (
+                    i64::from(road.start[1]),
+                    i64::from(road.start[0].min(road.end[0])),
+                    i64::from(road.start[0].max(road.end[0])),
+                )
+            } else {
+                (
+                    i64::from(road.start[0]),
+                    i64::from(road.start[1].min(road.end[1])),
+                    i64::from(road.start[1].max(road.end[1])),
+                )
+            };
+            if road_perpendicular != perpendicular {
+                continue;
+            }
+            if road_min == min && road_max == max {
+                return Some(RoadError::Duplicate);
+            }
+            if road_max.min(max) > road_min.max(min) {
+                return Some(RoadError::Overlap);
+            }
+        }
+        None
+    }
+
+    /// Per-cell preview for a drag run, without mutating the store.
+    ///
+    /// This runs the same geometry, capacity, conflict, water, and slope rules
+    /// as [`Self::validate`] but records every centreline cell so a UI can
+    /// colour the run. Geometry, capacity, and conflict errors return an
+    /// overall error and no cells; a terrain error marks the offending cell
+    /// and keeps the remaining cells' own sample results, while `error` still
+    /// reports the first code.
+    #[must_use]
+    pub fn preview_run(
+        &self,
+        request: &RoadRequest,
+        height_at: impl Fn(i64, i64) -> u16,
+    ) -> RoadRunPreview {
+        let mut preview = RoadRunPreview {
+            cells: Vec::new(),
+            valid: Vec::new(),
+            error: None,
+        };
+        if let Err(error) = validate_geometry(request) {
+            preview.error = Some(error);
+            return preview;
+        }
+        if self.roads.len() >= MAX_ROADS {
+            preview.error = Some(RoadError::TooMany);
+            return preview;
+        }
+        if let Some(error) = self.conflict(request) {
+            preview.error = Some(error);
+            return preview;
+        }
+
+        let dx = (request.end[0] - request.start[0]).signum();
+        let dz = (request.end[1] - request.start[1]).signum();
+        let length =
+            (request.end[0] - request.start[0]).abs() + (request.end[1] - request.start[1]).abs();
+        let perpendicular = if dx != 0 { [0, 1] } else { [1, 0] };
+        let half = i32::from(request.width_m) / 2;
+        for step in 0..=length {
+            let x = request.start[0] + dx * step;
+            let z = request.start[1] + dz * step;
+            preview.cells.push([x, z]);
+            let mut cell_valid = true;
+            let mut min_height = u16::MAX;
+            let mut max_height = 0;
+            for offset in [-half, 0, half] {
+                let sx = x + perpendicular[0] * offset;
+                let sz = z + perpendicular[1] * offset;
+                let height = height_at(i64::from(sx), i64::from(sz));
+                if height <= WATER_LEVEL_M {
+                    cell_valid = false;
+                    if preview.error.is_none() {
+                        preview.error = Some(RoadError::Water { x: sx, z: sz });
+                    }
+                }
+                min_height = min_height.min(height);
+                max_height = max_height.max(height);
+            }
+            if max_height - min_height > MAX_ROAD_SLOPE_M {
+                cell_valid = false;
+                if preview.error.is_none() {
+                    preview.error = Some(RoadError::SlopeTooSteep {
+                        rise: max_height - min_height,
+                    });
+                }
+            }
+            preview.valid.push(cell_valid);
+        }
+        preview
     }
 
     /// Validate and append a segment.
@@ -650,6 +827,83 @@ mod tests {
         assert!(store.roads.is_empty());
         assert_eq!(store.next_id, 1);
     }
+    #[test]
+    fn rejects_duplicates_and_collinear_overlap_but_allows_t_junctions() {
+        let mut store = RoadStore::new(1);
+        store.add(&request(true), flat).expect("road");
+        let duplicate = RoadRequest {
+            start: [100, 100],
+            end: [120, 100],
+            width_m: 8,
+        };
+        assert_eq!(
+            store
+                .validate(&duplicate, flat)
+                .expect_err("duplicate")
+                .code(),
+            "duplicate"
+        );
+        let overlap = RoadRequest {
+            start: [110, 100],
+            end: [130, 100],
+            width_m: 8,
+        };
+        assert_eq!(
+            store.validate(&overlap, flat).expect_err("overlap").code(),
+            "overlap"
+        );
+        let tee = RoadRequest {
+            start: [120, 100],
+            end: [120, 120],
+            width_m: 8,
+        };
+        assert!(store.validate(&tee, flat).is_ok());
+        let crossing = RoadRequest {
+            start: [110, 90],
+            end: [110, 110],
+            width_m: 8,
+        };
+        assert!(store.validate(&crossing, flat).is_ok());
+    }
+
+    #[test]
+    fn preview_marks_each_cell_and_keeps_the_first_error() {
+        let store = RoadStore::new(1);
+        let wet = |x: i64, _z: i64| if x == 105 { 20 } else { 40 };
+        let preview = store.preview_run(&request(true), wet);
+        assert_eq!(preview.cells.len(), 21);
+        assert_eq!(preview.valid.len(), preview.cells.len());
+        assert!(!preview.is_valid());
+        assert_eq!(preview.error.as_ref().map(RoadError::code), Some("water"));
+        assert_eq!(preview.cells[5], [105, 100]);
+        assert!(!preview.valid[5]);
+        assert!(preview.valid[0]);
+        let clear = store.preview_run(&request(true), flat);
+        assert!(clear.is_valid());
+        assert_eq!(clear.error, None);
+        assert!(clear.valid.iter().all(|valid| *valid));
+    }
+
+    #[test]
+    fn preview_marks_a_duplicate_run_invalid_without_cells() {
+        let mut store = RoadStore::new(1);
+        store.add(&request(true), flat).expect("road");
+        let preview = store.preview_run(&request(true), flat);
+        assert!(!preview.is_valid());
+        assert_eq!(
+            preview.error.as_ref().map(RoadError::code),
+            Some("duplicate")
+        );
+        assert!(preview.cells.is_empty());
+    }
+
+    #[test]
+    fn road_cost_is_per_metre() {
+        assert_eq!(road_cost(0), 0.0);
+        assert_eq!(road_cost(20), 20.0 * ROAD_COST_PER_METRE);
+        assert_eq!(road_cost(-4), 0.0);
+    }
+
     #[test]
     fn frontage_expands_the_road_corridor_and_gap() {
         let mut store = RoadStore::new(1);

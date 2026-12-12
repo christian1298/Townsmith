@@ -2,7 +2,7 @@
 title: Road Network
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-12
 tags:
   - townsmith
   - phase-2
@@ -13,7 +13,7 @@ tags:
 # 46 — Road Network
 
 > [!info] What this note is
-> The first road slice: straight, axis-aligned 1 m grid segments with terrain validation, a shared store, world save/load, and a headless smoke. Lots, zoning, curves, intersections, and visible road meshes are later slices.
+> The first road slice: straight, axis-aligned 1 m grid segments with terrain validation, a shared store, world save/load, and a headless smoke. It also covers a drag run with a live per-cell preview and cost, atomic commit, cancel, and refunding undo. Lots, zoning, curves, intersections, and visible road meshes are later slices.
 
 ## 1. Scope
 
@@ -25,8 +25,9 @@ In:
 - stable ids, JSON persistence, checksum;
 - inclusion in the world save beside placements, construction, and deltas;
 - bridge validate/add/list/remove/clear APIs;
-- flat road meshes in `world_placement.tscn` and a two-click draw mode;
-- a headless road roundtrip in the world-scene smoke.
+- flat road meshes in `world_placement.tscn`, a two-click draw mode, and a drag run;
+- per-cell preview validity, live cost, atomic commit, cancel, and undo/refund;
+- a headless road roundtrip in the world-scene smoke plus the road-drag smoke.
 
 Out:
 
@@ -34,7 +35,7 @@ Out:
 - lot generation/frontage, zoning, settlement boundaries;
 - lots, zoning, and settlement boundaries;
 - utilities, vehicles, pathfinding, pedestrians;
-- road overlap or junction rules.
+- lane-level overlap or junction capacity rules (a single centerline duplicate/overlap guard exists).
 
 Traffic routing and the derived graph are in [[56 - Traffic]].
 
@@ -115,31 +116,35 @@ Old saves without `roads` load with the road store closed (`roads()` reports `op
 In Mayor Mode:
 
 - `G` toggles road mode.
-- The first left click records the start cell under the cursor.
-- The second left click snaps the end to the dominant X or Z axis.
-- The road is validated and added; a rejected road leaves the start point active so the player can click again.
-- `Esc` cancels the start point, then leaves road mode.
-- `Backspace` clears every road segment.
+- Press and hold the left button at cell A, drag to cell B, then release. The end snaps to the dominant X or Z axis, so the run is one straight segment (no elbow yet).
+- The old two-click path still works: a press and release at the same cell arms the start; the next press commits. A click that moves also previews on every cursor move.
+- The preview is one fixed 512-cell MultiMesh. A cursor move only rewrites transforms and colours; it never rebuilds the mesh. Valid cells are green, blocked cells are red, and a run with any blocked cell is grey as a whole.
+- The status line shows the run length, the live cost before commit, and `valid` or `invalid: <code>`. Cost is `core_city::ROAD_COST_PER_METRE` (250 per metre) times the length.
+- `Ctrl+Z` undoes the last committed run by id and refunds the exact amount charged.
+- `Esc`, right-click, or pad `B` cancels an armed run without placing. With no run armed they leave road mode.
+- `Backspace` clears every road segment and refunds its recorded charges.
+- Keyboard and pad reuse the existing primary action: `Enter` / pad `A` starts a run at the ghost cell and the next press commits it. No new binding is added.
 - Roads render as flat 0.2 m boxes at the sampled centre height, with a 0.1 m lift. The box is `length + 0.2 × width` (or `width × length + 0.2`).
 - The HUD reports the road count.
 
-The tool is deliberately two-click and axis-snapped. There is no drag preview, curve, or junction editor.
+The tool is axis-snapped and straight-only. There is no elbow, curve, or junction editor.
 
 ## 6. Bridge API
 
 | Method | Returns | Purpose |
 |---|---|---|
-| `road_validate(seed, x1, z1, x2, z2, width)` | `Dictionary` | Validate without mutating; `{ok, length_m, width_m}` or `{ok:false, error_code, error}` |
-| `road_add(...)` | `Dictionary` | Validate and append; `{ok, seed, count, road}` |
+| `road_validate(seed, x1, z1, x2, z2, width)` | `Dictionary` | Validate without mutating; `{ok, length_m, width_m, cost, balance, affordable}` or `{ok:false, error_code, error, ...}` |
+| `road_run_preview(seed, x1, z1, x2, z2, width)` | `Dictionary` | Read-only run preview; `{ok, valid, length_m, cells, cost, balance, affordable, error_code, cells_valid, blocked}` |
+| `road_add(...)` | `Dictionary` | Validate, charge, and append atomically; `{ok, seed, count, cost, balance, road}` or `{ok:false, error_code, error}` |
 | `roads()` | `Dictionary` | `open`, `seed`, `next_id`, `count`, `checksum`, `roads[]` |
 | `road_count()` | `int` | Segment count |
 | `road_checksum()` | `String` | Stable checksum |
-| `road_clear()` | `bool` | Remove all segments; keep the seed |
-| `road_remove(id)` | `bool` | Remove one segment |
+| `road_clear()` | `bool` | Remove all segments and refund recorded charges; keep the seed |
+| `road_remove(id)` | `bool` | Remove one segment and refund its recorded charge |
 
 A road dictionary contains `id`, `start`, `end`, `width_m`, `length_m`, `center`, and `runs_along_x`.
 
-The first successful road opens a placement store for the same seed if none exists, so the world save always has a seed owner. A rejected first road does not leave an empty store behind.
+The first successful road opens a placement store for the same seed if none exists, so the world save always has a seed owner, and it opens the seed treasury when none exists. A rejected first road leaves neither store behind. The charge is recorded in bridge-only state keyed by segment id; loading a world clears it, so an undo of a legacy segment cannot mint money.
 
 ## 7. Smoke
 
@@ -157,17 +162,22 @@ Marker:
 WORLD_SCENE rooms=4 preview=ok water=ok rotate=ok edits=ok place=ok roads=ok lots=ok settlements=ok build=ok done=ok select=ok enter=ok return=ok save=ok load=ok guard=ok status=ok
 ```
 
+`scripts/smoke_road_drag.sh` drives the real drag path on the streamed world: a 20 m preview (fixed mesh, 20 visible cells, live 5,000 cost), commit and exact charge, undo and exact refund, cancel with no charge, an atomic water rejection that leaves the run armed and the treasury untouched, plus keyboard and pad start/end. It prints exactly:
+
+```text
+ROAD_DRAG status=ok checks=10 preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1 pad=1
+```
+
 ## 8. Tests
 
-- `core_city::road`: 8 tests — geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, remove/clear.
-- `core_city`: 535 tests.
-- Workspace: **1154 tests** (1149 unit/integration + 5 doctests, all passing). Verified on 2026-11-23 at master `a39a6bd`.
-- Godot: `WORLD_SCENE ... roads=ok ... status=ok`.
+- `core_city::road`: geometry, width-edge water/rise rejection, extreme-coordinate overflow, JSON/checksum, duplicate/next-id rejection, duplicate/overlap/T-junction rules, per-cell preview, cost, remove/clear.
+- `core_city::economy`: road charge/refund leaves `construction_spent` alone and refuses an unaffordable or bankrupt city.
+- Godot: `WORLD_SCENE ... roads=ok ... status=ok`; `ROAD_DRAG ... status=ok`.
 
 ## 9. Limits
 
 - Only axis-aligned segments; no curves or diagonal snapping.
-- No junction/intersection model or overlap rejection.
+- No junction/intersection capacity model. A collinear duplicate or overlap is rejected; a shared endpoint (T-junction) and a perpendicular crossing are allowed.
 - No lot frontage or zoning yet.
 - Roads are flat boxes, not terrain-conforming strips; slopes show gaps/overhangs at the ends.
 - The draw tool is fixed at 8 m wide; width/lane selection is later.

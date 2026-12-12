@@ -52,6 +52,18 @@ const GAMEPAD_ACTIONS := [
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
+## Drag-run preview. One MultiMesh holds every cell of the current run; the
+## cursor move only rewrites transforms and colours. `MAX_ROAD_PREVIEW_CELLS`
+## matches `core_city::road::MAX_ROAD_LENGTH_M`, so the bridge's longest legal
+## segment always fits without a mesh rebuild.
+const MAX_ROAD_PREVIEW_CELLS := 512
+const ROAD_PREVIEW_LIFT_M := 0.15
+const ROAD_PREVIEW_VALID := Color(0.35, 0.85, 0.45, 0.55)
+const ROAD_PREVIEW_INVALID := Color(0.95, 0.30, 0.25, 0.62)
+const ROAD_PREVIEW_GREY := Color(0.55, 0.57, 0.58, 0.45)
+const ROAD_PREVIEW_EMISSION := 0.4
+const ROAD_PREVIEW_PULSE := 0.15
+const ROAD_PREVIEW_PULSE_HZ := 4.0
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
@@ -258,6 +270,28 @@ var road_nodes: Dictionary = {}
 var road_material: StandardMaterial3D
 var road_mode := false
 var road_start := Vector2i(-999999, -999999)
+# Drag-run state. `road_drag_active` is the anchor; the preview is derived on
+# every cursor move and disappears on commit or cancel.
+var road_drag_active := false
+var road_drag_hover := Vector2i(-999999, -999999)
+var road_preview_multimesh: MultiMesh
+var road_preview_bad_multimesh: MultiMesh
+var road_preview_material: StandardMaterial3D
+var road_preview_bad_material: StandardMaterial3D
+var road_preview_mesh: BoxMesh
+var road_preview_ground: Dictionary = {}
+var road_preview_base_ground := 0.0
+var road_preview_length := 0
+var road_preview_cost := 0.0
+var road_preview_valid := false
+var road_preview_error := ""
+var road_preview_cells_valid: PackedByteArray = PackedByteArray()
+var road_preview_pulse_time := 0.0
+# The last committed run, for Ctrl+Z. Bridge-local ids only; the authoritative
+# road store remains the single source of truth.
+var road_last_run_ids: Array[int] = []
+var road_last_run_cost := 0.0
+var road_last_add_cost := 0.0
 var traffic_root: Node3D
 var traffic_cars: Dictionary = {}
 var traffic_materials: Array[StandardMaterial3D] = []
@@ -749,6 +783,9 @@ func _ready() -> void:
 	if user_args.has("--campaign-smoke"):
 		_run_campaign_smoke()
 		return
+	if user_args.has("--road-drag-smoke"):
+		_run_road_drag_smoke()
+		return
 	if user_args.has("--scene-smoke"):
 		_run_scene_smoke()
 		return
@@ -866,6 +903,7 @@ func _process(delta: float) -> void:
 			var base_y := float(node.get_meta("base_y", 0.0))
 			node.position.y = base_y + sin(service_time * 1.4) * 0.06
 	_update_traffic(delta)
+	_update_road_preview_pulse(delta)
 	if mode == "mayor" and mayor_camera != null:
 		_update_follow(delta)
 		var ground: float = core.world_height_at(
@@ -967,10 +1005,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					_set_modal("", false)
 				_update_hud()
 			elif road_mode:
-				road_mode = false
-				road_start = Vector2i(-999999, -999999)
-				_set_modal("", false)
-				_update_hud()
+				if road_drag_active:
+					_cancel_road_run()
+				else:
+					_exit_road_mode()
 			else:
 				# Nothing else consumed Esc: a visible modal still closes
 				# first; with no modal, Esc opens the pause overlay.
@@ -984,6 +1022,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# Ctrl+Z undoes the last committed road run. The ids are bridge
+			# state; a loaded world clears the run, so undo never removes a
+			# segment the player did not place in this session.
+			if event.ctrl_pressed and event.physical_keycode == KEY_Z:
+				if _undo_road_run():
+					return
 			# Rebindable build/rotate/delete keys. Defaults match the shipped
 			# Enter/R/Delete shortcuts, so existing players see no change.
 			var build_key := bound_key("build")
@@ -1005,6 +1049,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if event.physical_keycode == build_key \
 					or (build_key == KEY_ENTER and event.physical_keycode == KEY_KP_ENTER):
+				# Road mode reuses the same primary action: the first press
+				# starts a run at the ghost cell, the second commits it. No new
+				# keyboard binding is introduced.
+				if road_mode:
+					_road_pad_accept()
+					return
 				_enter_architect()
 				return
 			match event.physical_keycode:
@@ -1131,6 +1181,9 @@ func _unhandled_input(event: InputEvent) -> void:
 						_rebuild_lots()
 					else:
 						core.road_clear()
+						road_last_run_ids.clear()
+						road_last_run_cost = 0.0
+						_cancel_road_drag_state()
 						_rebuild_roads()
 					_update_hud()
 				KEY_F5:
@@ -1149,7 +1202,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					_load_world()
 	elif event is InputEventMouseButton and event.pressed:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_RIGHT:
-			_select_at_screen(event.position)
+			if road_mode:
+				_road_pad_cancel()
+			else:
+				_select_at_screen(event.position)
 		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT:
 			if first_click_guard:
 				first_click_guard = false
@@ -1157,18 +1213,24 @@ func _unhandled_input(event: InputEvent) -> void:
 			if lot_mode:
 				_lot_click(event.position)
 			elif road_mode:
-				_road_click(event.position)
+				_road_pointer_down(event.position)
 			else:
 				_place_at_target()
 		elif mode == "architect" and event.button_index == MOUSE_BUTTON_LEFT:
 			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif event is InputEventMouseButton and not event.pressed:
+		if mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
+				and road_mode and road_drag_active:
+			_road_pointer_up(event.position)
 
 func _resolve_paths() -> void:
 	var args := OS.get_cmdline_user_args()
 	var user_dir := OS.get_user_data_dir().path_join("world_placement")
 	if args.has("--scene-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_scene_smoke")
+	elif args.has("--road-drag-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_road_drag_smoke")
 	elif args.has("--resume-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_resume_smoke")
 	elif args.has("--controls-help-smoke"):
@@ -1196,6 +1258,7 @@ func _resolve_paths() -> void:
 		if FileAccess.file_exists(settings):
 			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
+			or args.has("--road-drag-smoke") \
 			or args.has("--slot-smoke") or args.has("--save-as-smoke"):
 		# Keep the smokes deterministic across local reruns. Save As also owns
 		# the name/info sidecars and previews, so clear every slot artefact.
@@ -1830,6 +1893,11 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and road_mode and road_drag_active \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_road_pointer_move(event.position)
+		return
 	if not (event is InputEventJoypadButton or event is InputEventJoypadMotion):
 		return
 	if pause_menu != null and pause_menu.is_open():
@@ -1925,9 +1993,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			"ui_right":
 				handled = _move_ghost(1.0, 0.0)
 			"ui_accept":
-				handled = _place_at_target()
+				handled = _road_pad_accept() if road_mode else _place_at_target()
 			"ui_cancel":
-				handled = _open_pause_menu()
+				handled = _road_pad_cancel() if road_mode else _open_pause_menu()
 			"rotate":
 				handled = _rotate_placement()
 			"library":
@@ -2167,6 +2235,43 @@ func _setup_roads() -> void:
 	road_material.albedo_color = Color(0.22, 0.23, 0.24)
 	road_material.roughness = 1.0
 	road_material.metallic = 0.0
+	_setup_road_preview()
+
+## The drag preview is two fixed MultiMeshes (clear and blocked). Per-cell
+## transforms change on a cursor move; the meshes, materials, and buffers do
+## not. The clear pool switches from green to grey when the run as a whole is
+## invalid, while the blocked pool stays red.
+func _setup_road_preview() -> void:
+	road_preview_mesh = BoxMesh.new()
+	road_preview_mesh.size = Vector3(0.92, 0.16, 0.92)
+	road_preview_material = _road_preview_material(ROAD_PREVIEW_VALID, true)
+	road_preview_bad_material = _road_preview_material(ROAD_PREVIEW_INVALID, false)
+	road_preview_multimesh = _road_preview_pool(road_preview_material, "RoadRunPreview")
+	road_preview_bad_multimesh = _road_preview_pool(road_preview_bad_material, "RoadRunBlocked")
+
+func _road_preview_material(color: Color, pulse: bool) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = color
+	material.emission_enabled = pulse
+	material.emission = Color(0.15, 0.50, 0.20)
+	material.emission_energy_multiplier = ROAD_PREVIEW_EMISSION if pulse else 0.0
+	return material
+
+func _road_preview_pool(material: StandardMaterial3D, instance_name: String) -> MultiMesh:
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = road_preview_mesh
+	multimesh.instance_count = MAX_ROAD_PREVIEW_CELLS
+	multimesh.visible_instance_count = 0
+	var instance := MultiMeshInstance3D.new()
+	instance.name = instance_name
+	instance.multimesh = multimesh
+	instance.material_override = material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	road_root.add_child(instance)
+	return multimesh
 
 func _setup_traffic() -> void:
 	traffic_root = Node3D.new()
@@ -7114,7 +7219,7 @@ func _touched_chunks(chunk: Vector2i, local_x: int, local_z: int) -> Array[Vecto
 
 func _toggle_road_mode() -> void:
 	road_mode = not road_mode
-	road_start = Vector2i(-999999, -999999)
+	_cancel_road_drag_state()
 	if road_mode:
 		lot_mode = false
 		lot_start = Vector2i(-999999, -999999)
@@ -7123,43 +7228,275 @@ func _toggle_road_mode() -> void:
 		_set_modal("", false)
 	_update_hud()
 
-func _road_click(screen: Vector2) -> bool:
+func _road_cell_at(screen: Vector2) -> Vector2i:
 	var point := _road_ground_point(screen)
-	var cell := Vector2i(roundi(point.x), roundi(point.y))
-	if road_start.x == -999999:
-		road_start = cell
-		_set_modal(i18n.t("base.ui.modal.road_start", {"x": cell.x, "z": cell.y}), false)
-		return true
+	return Vector2i(roundi(point.x), roundi(point.y))
+
+## Snap a free cursor cell onto the run's dominant axis, exactly like the old
+## two-click path. The anchor is never moved, so the preview always starts at
+## the cell the player pressed.
+func _road_snap_end(anchor: Vector2i, cell: Vector2i) -> Vector2i:
 	var end := cell
-	if absi(end.x - road_start.x) >= absi(end.y - road_start.y):
-		end.y = road_start.y
+	if absi(end.x - anchor.x) >= absi(end.y - anchor.y):
+		end.y = anchor.y
 	else:
-		end.x = road_start.x
+		end.x = anchor.x
+	return end
+
+func _road_pointer_down(screen: Vector2) -> bool:
+	return _road_pointer_down_cell(_road_cell_at(screen))
+
+func _road_pointer_move(screen: Vector2) -> bool:
+	return _road_pointer_move_cell(_road_cell_at(screen))
+
+func _road_pointer_up(screen: Vector2) -> bool:
+	return _road_pointer_up_cell(_road_cell_at(screen))
+
+func _road_pointer_down_cell(cell: Vector2i) -> bool:
+	if road_drag_active:
+		# A second press is the keyboard/two-click commit path. A drag release
+		# already committed, so this only runs when the first release stayed
+		# at the anchor.
+		return _road_pointer_up_cell(cell)
+	return _road_start_run(cell)
+
+func _road_pointer_move_cell(cell: Vector2i) -> bool:
+	if not road_drag_active:
+		return false
+	if cell == road_drag_hover:
+		return false
+	road_drag_hover = cell
+	_refresh_road_preview()
+	return true
+
+func _road_pointer_up_cell(cell: Vector2i) -> bool:
+	if not road_drag_active:
+		return false
+	road_drag_hover = cell
+	_refresh_road_preview()
+	if _road_snap_end(road_start, road_drag_hover) == road_start:
+		# A click without movement keeps the old two-click arm: the next press
+		# or Enter commits.
+		_set_modal(_road_run_status_text(), false)
+		return true
+	return _commit_road_run()
+
+func _road_start_run(cell: Vector2i) -> bool:
+	road_drag_active = true
+	road_start = cell
+	road_drag_hover = cell
+	road_preview_ground.clear()
+	road_preview_base_ground = _road_ground_height(cell)
+	_refresh_road_preview()
+	return true
+
+func _road_pad_accept() -> bool:
+	var cell := Vector2i(roundi(target_x), roundi(target_z))
+	if road_drag_active:
+		road_drag_hover = cell
+		_refresh_road_preview()
+		return _commit_road_run()
+	return _road_start_run(cell)
+
+func _road_pad_cancel() -> bool:
+	if road_drag_active:
+		return _cancel_road_run()
+	return _exit_road_mode()
+
+func _exit_road_mode() -> bool:
+	road_mode = false
+	_cancel_road_drag_state()
+	_set_modal("", false)
+	_update_hud()
+	return true
+
+func _cancel_road_run() -> bool:
+	if not road_drag_active:
+		return false
+	_cancel_road_drag_state()
+	_set_modal(i18n.t("base.ui.modal.road_run_cancelled"), false)
+	_update_hud()
+	return true
+
+func _cancel_road_drag_state() -> void:
+	road_drag_active = false
+	road_start = Vector2i(-999999, -999999)
+	road_drag_hover = Vector2i(-999999, -999999)
+	road_preview_ground.clear()
+	_hide_road_preview()
+
+## Reduced-motion gate for the preview's soft pulse. `Reduced motion` On keeps
+## the preview at a steady emission and resets the phase, so no animation runs.
+func _update_road_preview_pulse(delta: float) -> void:
+	if not road_drag_active or not road_preview_valid:
+		road_preview_pulse_time = 0.0
+		road_preview_material.emission_energy_multiplier = 0.0
+		return
+	if MenuSettings.ensure_reduced_motion_loaded():
+		road_preview_pulse_time = 0.0
+		road_preview_material.emission_energy_multiplier = ROAD_PREVIEW_EMISSION
+		return
+	road_preview_pulse_time += delta
+	road_preview_material.emission_energy_multiplier = ROAD_PREVIEW_EMISSION \
+		+ ROAD_PREVIEW_PULSE * sin(road_preview_pulse_time * TAU * ROAD_PREVIEW_PULSE_HZ)
+
+func _hide_road_preview() -> void:
+	if road_preview_multimesh != null:
+		road_preview_multimesh.visible_instance_count = 0
+	if road_preview_bad_multimesh != null:
+		road_preview_bad_multimesh.visible_instance_count = 0
+	road_preview_length = 0
+	road_preview_cost = 0.0
+	road_preview_valid = false
+	road_preview_error = ""
+	road_preview_cells_valid = PackedByteArray()
+	road_preview_pulse_time = 0.0
+
+func _road_ground_height(cell: Vector2i) -> float:
+	if road_preview_ground.has(cell):
+		return float(road_preview_ground[cell])
+	var ground: float = core.world_height_at(SEED, cell.x, cell.y)
+	if ground < 0.0:
+		ground = road_preview_base_ground if road_preview_base_ground > 0.0 else 0.0
+	road_preview_ground[cell] = ground
+	return ground
+
+## Update the fixed preview pool and the live status line. Called on cursor
+## moves, never per frame; the pulse in `_process` only touches the material.
+func _refresh_road_preview() -> void:
+	if not road_mode or not road_drag_active:
+		_hide_road_preview()
+		return
+	var end := _road_snap_end(road_start, road_drag_hover)
+	var preview: Dictionary = core.road_run_preview(
+		SEED, road_start.x, road_start.y, end.x, end.y, 8
+	)
+	if not bool(preview.get("ok", false)):
+		_hide_road_preview()
+		road_preview_error = str(preview.get("error_code", "preview_failed"))
+		_set_modal(_road_run_status_text(), true)
+		return
+	var length := int(preview.get("length_m", 0))
+	road_preview_length = length
+	road_preview_cost = float(preview.get("cost", 0.0))
+	road_preview_valid = bool(preview.get("valid", false))
+	road_preview_error = str(preview.get("error_code", ""))
+	var flags: PackedByteArray = preview.get("cells_valid", PackedByteArray())
+	road_preview_cells_valid = flags
+	var direction := Vector2i(
+		signi(end.x - road_start.x), signi(end.y - road_start.y)
+	)
+	var cells := mini(length, MAX_ROAD_PREVIEW_CELLS)
+	var has_flags := flags.size() > 0
+	var good_index := 0
+	var bad_index := 0
+	for index in cells:
+		var cell := road_start + direction * index
+		var ground := _road_ground_height(cell)
+		var transform := Transform3D(
+			Basis(),
+			Vector3(
+				cell.x + 0.5 * direction.x,
+				ground + ROAD_PREVIEW_LIFT_M,
+				cell.y + 0.5 * direction.y
+			)
+		)
+		var cell_valid := not has_flags or (index < flags.size() and flags[index] != 0)
+		if not road_preview_valid and has_flags and not cell_valid:
+			road_preview_bad_multimesh.set_instance_transform(bad_index, transform)
+			bad_index += 1
+		else:
+			road_preview_multimesh.set_instance_transform(good_index, transform)
+			good_index += 1
+	road_preview_multimesh.visible_instance_count = good_index
+	road_preview_bad_multimesh.visible_instance_count = bad_index
+	road_preview_material.albedo_color = (
+		ROAD_PREVIEW_VALID if road_preview_valid else ROAD_PREVIEW_GREY
+	)
+	_set_modal(_road_run_status_text(), not road_preview_valid)
+
+func _road_run_status_text() -> String:
+	if not road_drag_active:
+		return i18n.t("base.ui.modal.road_mode_help")
+	if road_preview_length <= 0:
+		return i18n.t("base.ui.modal.road_run_start", {
+			"x": road_start.x,
+			"z": road_start.y,
+		})
+	var state: String
+	if road_preview_valid:
+		state = i18n.t("base.ui.modal.road_run_valid")
+	else:
+		state = i18n.t("base.ui.modal.road_run_invalid", {
+			"code": road_preview_error if road_preview_error != "" else "invalid",
+		})
+	return i18n.t("base.ui.modal.road_run_preview", {
+		"length": i18n.format_int(road_preview_length),
+		"cost": i18n.format_float(road_preview_cost, 0),
+		"state": state,
+	})
+
+func _commit_road_run() -> bool:
+	if not road_drag_active:
+		return false
+	var end := _road_snap_end(road_start, road_drag_hover)
 	if end == road_start:
 		_set_modal(i18n.t("base.ui.modal.road_zero_length"), true)
 		return false
-	var ok := _add_road(road_start.x, road_start.y, end.x, end.y)
-	if ok:
-		_set_modal(i18n.t("base.ui.modal.road_added", {
-			"length": absi(end.x - road_start.x) + absi(end.y - road_start.y),
-			"x1": road_start.x,
-			"z1": road_start.y,
-			"x2": end.x,
-			"z2": end.y,
-		}), false)
-		road_start = Vector2i(-999999, -999999)
-	return ok
-
-func _add_road(x1: int, z1: int, x2: int, z2: int) -> bool:
-	var result: Dictionary = core.road_add(SEED, x1, z1, x2, z2, 8)
+	var result := _add_road(road_start.x, road_start.y, end.x, end.y)
 	if not bool(result.get("ok", false)):
-		_set_modal(i18n.t("base.ui.modal.road_rejected", {
-			"code": str(result.get("error_code", "unknown")),
-		}), true)
+		# Keep the run armed so the player can adjust it. The bridge refused
+		# the whole run and charged nothing.
 		return false
-	_rebuild_roads()
+	var road: Dictionary = result.get("road", {})
+	var id := int(road.get("id", -1))
+	road_last_run_ids.clear()
+	if id >= 0:
+		road_last_run_ids.append(id)
+	road_last_run_cost = float(result.get("cost", road_last_add_cost))
+	var length := absi(end.x - road_start.x) + absi(end.y - road_start.y)
+	_cancel_road_drag_state()
+	_set_modal(i18n.t("base.ui.modal.road_run_added", {
+		"length": i18n.format_int(length),
+		"cost": i18n.format_float(road_last_run_cost, 0),
+	}), false)
 	_update_hud()
 	return true
+
+## Undo the last committed run. Bridge `road_remove` refunds the exact recorded
+## charge, so the marker's refund check compares the treasury before and after.
+func _undo_road_run() -> bool:
+	if road_last_run_ids.is_empty():
+		return false
+	var before := float(core.economy_state().get("balance", 0.0))
+	var removed := 0
+	for id in road_last_run_ids:
+		if core.road_remove(id):
+			removed += 1
+	var after := float(core.economy_state().get("balance", 0.0))
+	var refunded := maxf(after - before, 0.0)
+	var expected := road_last_run_cost
+	road_last_run_ids.clear()
+	road_last_run_cost = 0.0
+	_rebuild_roads()
+	_set_modal(i18n.t("base.ui.modal.road_run_undone", {
+		"amount": i18n.format_float(refunded, 0),
+	}), false)
+	_update_hud()
+	return removed > 0 and absf(refunded - expected) < 0.01
+
+func _add_road(x1: int, z1: int, x2: int, z2: int) -> Dictionary:
+	var result: Dictionary = core.road_add(SEED, x1, z1, x2, z2, 8)
+	if not bool(result.get("ok", false)):
+		road_last_add_cost = 0.0
+		_set_modal(i18n.t("base.ui.modal.road_run_rejected", {
+			"code": str(result.get("error_code", "unknown")),
+		}), true)
+		return result
+	road_last_add_cost = float(result.get("cost", 0.0))
+	_rebuild_roads()
+	_update_hud()
+	return result
 
 func _rebuild_roads() -> void:
 	for node in road_nodes.values():
@@ -8240,6 +8577,9 @@ func _load_world(from_menu := false) -> bool:
 	_clear_placed_nodes()
 	_last_save_signature = ""
 	reset_notification_history()
+	road_last_run_ids.clear()
+	road_last_run_cost = 0.0
+	_cancel_road_drag_state()
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
@@ -8934,6 +9274,168 @@ func _run_resume_smoke() -> void:
 	print("RESUME status=%s placements=%d" % ["ok" if ok else "failed", core.world_placement_count()])
 	get_tree().quit(0 if ok else 1)
 
+## Drag-run smoke: drives the real anchor, preview, commit, cancel, undo, and
+## pad/keyboard start-end paths through the same handlers the player uses.
+func _run_road_drag_smoke() -> void:
+	var status := "ok"
+	var checks := 0
+	core.road_clear()
+	core.economy_clear()
+	road_last_run_ids.clear()
+	road_last_run_cost = 0.0
+	road_mode = false
+	_toggle_road_mode()
+	if not road_mode:
+		status = "road_mode"
+
+	# 1. Preview: one fixed MultiMesh, 20 m run, live cost.
+	checks += 1
+	var mesh_before: Mesh = road_preview_multimesh.mesh
+	_road_pointer_down_cell(Vector2i(180, 125))
+	_road_pointer_move_cell(Vector2i(200, 125))
+	var preview_ok: bool = road_drag_active and road_preview_length == 20
+	preview_ok = preview_ok and absf(road_preview_cost - 20.0 * 250.0) < 0.01
+	preview_ok = preview_ok and road_preview_valid
+	preview_ok = preview_ok and road_preview_multimesh.visible_instance_count == 20
+	preview_ok = preview_ok and road_preview_bad_multimesh.visible_instance_count == 0
+	preview_ok = preview_ok and road_preview_multimesh.mesh == mesh_before
+	preview_ok = preview_ok and road_preview_multimesh.instance_count == MAX_ROAD_PREVIEW_CELLS
+	if not preview_ok:
+		status = "preview"
+	if status == "ok":
+		checks += 1
+		var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+		MenuSettings.apply_reduced_motion(true)
+		road_preview_pulse_time = 1.0
+		_update_road_preview_pulse(0.5)
+		if road_preview_pulse_time != 0.0 or not is_equal_approx(
+				road_preview_material.emission_energy_multiplier, ROAD_PREVIEW_EMISSION):
+			status = "reduced_motion"
+		MenuSettings.apply_reduced_motion(motion_before)
+	if status == "ok":
+		checks += 1
+		if MenuSettings.ensure_reduced_motion_loaded():
+			status = "reduced_motion_restore"
+
+	# 2. Commit and undo: exact charge and exact refund.
+	var balance_before := STARTING_TREASURY
+	if status == "ok":
+		checks += 1
+		if not _road_pointer_up_cell(Vector2i(200, 125)):
+			status = "commit"
+		if core.road_count() != 1 or road_last_run_ids.size() != 1:
+			status = "commit_count"
+		balance_before = float(core.economy_state().get("balance", 0.0))
+		if absf(balance_before - (STARTING_TREASURY - road_last_run_cost)) > 0.01:
+			status = "commit_charge"
+		if road_preview_multimesh.visible_instance_count != 0:
+			status = "commit_preview"
+	if status == "ok":
+		checks += 1
+		var charged := road_last_run_cost
+		if not _undo_road_run():
+			status = "undo"
+		var restored := float(core.economy_state().get("balance", 0.0))
+		if core.road_count() != 0 or not road_last_run_ids.is_empty():
+			status = "undo_count"
+		if absf(restored - (balance_before + charged)) > 0.01:
+			status = "refund"
+		if road_preview_multimesh.visible_instance_count != 0:
+			status = "undo_preview"
+
+	# 3. Cancel: no road and no charge.
+	if status == "ok":
+		checks += 1
+		var before_cancel := float(core.economy_state().get("balance", 0.0))
+		_road_pointer_down_cell(Vector2i(180, 125))
+		_road_pointer_move_cell(Vector2i(200, 125))
+		_cancel_road_run()
+		var after_cancel := float(core.economy_state().get("balance", 0.0))
+		if core.road_count() != 0 or road_drag_active:
+			status = "cancel_state"
+		if absf(after_cancel - before_cancel) > 0.01:
+			status = "cancel_charge"
+		if road_preview_multimesh.visible_instance_count != 0:
+			status = "cancel_preview"
+
+	# 4. Atomic invalid run: water marks the preview invalid and the commit is
+	# refused with the single-placement code, leaving the run and treasury alone.
+	if status == "ok":
+		checks += 1
+		var before_invalid := float(core.economy_state().get("balance", 0.0))
+		_road_pointer_down_cell(Vector2i(120, 128))
+		_road_pointer_move_cell(Vector2i(136, 128))
+		if road_preview_valid or road_preview_error != "water":
+			status = "invalid_preview"
+		if road_preview_multimesh.visible_instance_count + road_preview_bad_multimesh.visible_instance_count != 16:
+			status = "invalid_cells"
+		if road_preview_bad_multimesh.visible_instance_count == 0:
+			status = "invalid_blocked_pool"
+		var has_blocked := false
+		for flag in road_preview_cells_valid:
+			if flag == 0:
+				has_blocked = true
+		if not has_blocked:
+			status = "invalid_flags"
+		if _road_pointer_up_cell(Vector2i(136, 128)):
+			status = "invalid_commit"
+		if core.road_count() != 0:
+			status = "invalid_count"
+		if absf(float(core.economy_state().get("balance", 0.0)) - before_invalid) > 0.01:
+			status = "invalid_charge"
+		if not road_drag_active:
+			status = "invalid_anchor"
+		_cancel_road_run()
+
+	# 5. Keyboard-only: the existing primary (Enter/build) starts and ends the run.
+	if status == "ok":
+		checks += 1
+		target_x = 180.0
+		target_z = 125.0
+		_smoke_press_key(bound_key("build"))
+		target_x = 190.0
+		_smoke_press_key(bound_key("build"))
+		if core.road_count() != 1 or road_last_run_ids.size() != 1:
+			status = "keyboard"
+		if not _undo_road_run():
+			status = "keyboard_undo"
+
+	# 6. Pad-only: A starts and ends the same run; B cancels an armed run.
+	if status == "ok":
+		checks += 1
+		target_x = 180.0
+		target_z = 125.0
+		if not _dispatch_gamepad("ui_accept"):
+			status = "pad_start"
+		target_x = 195.0
+		if not _dispatch_gamepad("ui_accept"):
+			status = "pad_commit"
+		if core.road_count() != 1 or road_last_run_ids.size() != 1:
+			status = "pad_count"
+		if not _undo_road_run():
+			status = "pad_undo"
+	if status == "ok":
+		checks += 1
+		target_x = 180.0
+		target_z = 125.0
+		_dispatch_gamepad("ui_accept")
+		if not road_drag_active:
+			status = "pad_arm"
+		if not _dispatch_gamepad("ui_cancel"):
+			status = "pad_cancel"
+		if road_drag_active or core.road_count() != 0:
+			status = "pad_cancel_state"
+		if not road_mode:
+			status = "pad_mode"
+
+	if status == "ok":
+		print("ROAD_DRAG status=ok checks=%d preview=1 cost=1 atomic=1 cancel=1 undo=1 refund=1 pad=1" % checks)
+		get_tree().quit(0)
+	else:
+		push_error("Road drag smoke failed: " + status)
+		print("ROAD_DRAG status=error checks=%d problem=%s" % [checks, status])
+		get_tree().quit(1)
+
 func _run_scene_smoke() -> void:
 	var status := "ok"
 	var preview_ok := false
@@ -9069,11 +9571,11 @@ func _run_scene_smoke() -> void:
 	if status == "ok":
 		var bad_road: Dictionary = core.road_add(SEED, 120, 128, 136, 128, 8)
 		var empty_after_reject := not bool(core.world_placements().get("open", true))
-		var road_added := _add_road(180, 125, 200, 125)
+		var road_added: Dictionary = _add_road(180, 125, 200, 125)
 		var roads_state: Dictionary = core.roads()
 		var road_list: Array = roads_state.get("roads", [])
 		road_ok = not bool(bad_road.get("ok", true)) and empty_after_reject
-		road_ok = road_ok and road_added and core.road_count() == 1
+		road_ok = road_ok and bool(road_added.get("ok", false)) and core.road_count() == 1
 		road_ok = road_ok and road_nodes.size() == 1
 		road_ok = road_ok and road_list.size() == 1 and _road_node_matches(road_list[0])
 		road_ok = road_ok and bool(core.world_placements().get("open", false))
@@ -9160,7 +9662,7 @@ func _run_scene_smoke() -> void:
 		place_ok = place_ok and bool(economy_after_place.get("open", false))
 		place_ok = place_ok and material_cost > 0.0
 		place_ok = place_ok and absf(construction_spent - expected_cost) < 0.01
-		place_ok = place_ok and absf(float(economy_after_place.get("balance", 0.0)) - (STARTING_TREASURY - expected_cost)) < 0.01
+		place_ok = place_ok and absf(float(economy_after_place.get("balance", 0.0)) - (STARTING_TREASURY - expected_cost - road_last_add_cost)) < 0.01
 	if not place_ok and status == "ok":
 		status = "place_failed:" + preview_error
 

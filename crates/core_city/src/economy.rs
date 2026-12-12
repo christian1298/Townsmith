@@ -590,6 +590,44 @@ impl Economy {
         self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
     }
 
+    /// Record road spending against the treasury balance.
+    ///
+    /// Road construction is infrastructure spending, not a blueprint
+    /// installment, so it moves the balance and bankruptcy flag without
+    /// changing `construction_spent`. The bridge records the charged amount
+    /// per segment and calls [`Self::refund_road`] when that segment is undone.
+    pub fn charge_road(&mut self, amount: f64) {
+        if amount.is_finite() && amount > 0.0 {
+            self.balance -= amount;
+            self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
+        }
+    }
+
+    /// Reverse a road charge exactly. Non-finite or non-positive values are
+    /// ignored, so a corrupt caller cannot mint money.
+    pub fn refund_road(&mut self, amount: f64) {
+        if !amount.is_finite() || amount <= 0.0 {
+            return;
+        }
+        self.balance += amount;
+        self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
+    }
+
+    /// Charge a road only when the city can currently afford it.
+    pub fn try_charge_road(&mut self, amount: f64) -> bool {
+        if !amount.is_finite() || amount < 0.0 {
+            return false;
+        }
+        if amount == 0.0 {
+            return true;
+        }
+        if self.bankrupt || self.balance < amount {
+            return false;
+        }
+        self.charge_road(amount);
+        true
+    }
+
     /// Charge construction only when the city can currently afford it.
     ///
     /// A bankrupt city cannot start anything new. This keeps placement from
@@ -1504,6 +1542,30 @@ mod tests {
         assert_eq!(decoded.bankrupt, economy.bankrupt);
         assert_eq!(decoded.loans.len(), economy.loans.len());
         assert!((decoded.debt() - economy.debt()).abs() < 0.001);
+    }
+
+    #[test]
+    fn road_charges_only_when_affordable_and_leave_construction_spent_alone() {
+        let mut economy = Economy::new(2026);
+        assert!(economy.try_charge_road(5_000.0));
+        assert!((economy.balance - 95_000.0).abs() < 0.001);
+        assert_eq!(economy.construction_spent, 0.0);
+        assert!(!economy.try_charge_road(95_001.0));
+        assert!((economy.balance - 95_000.0).abs() < 0.001);
+        economy.refund_road(5_000.0);
+        assert!((economy.balance - 100_000.0).abs() < 0.001);
+        assert_eq!(economy.construction_spent, 0.0);
+        assert!(!economy.try_charge_road(f64::NAN));
+        assert!((economy.balance - 100_000.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn road_charge_refuses_a_bankrupt_city() {
+        let mut economy = Economy::new(2026);
+        economy.balance = BANKRUPTCY_THRESHOLD;
+        economy.bankrupt = true;
+        assert!(!economy.try_charge_road(1.0));
+        assert_eq!(economy.balance, BANKRUPTCY_THRESHOLD);
     }
 
     #[test]

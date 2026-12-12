@@ -205,8 +205,9 @@ pub use research::{
     TECH_TREE_FORMAT_VERSION,
 };
 pub use road::{
-    RoadError, RoadRequest, RoadSegment, RoadStore, MAX_ROADS, MAX_ROAD_LENGTH_M, MAX_ROAD_SLOPE_M,
-    MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M, ROAD_FORMAT_VERSION,
+    road_cost, RoadError, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, MAX_ROADS,
+    MAX_ROAD_LENGTH_M, MAX_ROAD_SLOPE_M, MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M, ROAD_COST_PER_METRE,
+    ROAD_FORMAT_VERSION,
 };
 pub use route_cache::{
     CachedRoute, RouteCache, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_ROUTE_CACHE_CAPACITY,
