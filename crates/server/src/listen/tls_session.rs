@@ -43,6 +43,9 @@ pub(super) fn serve(
     shared: &Arc<SharedServer>,
     mut permit: PreAuthPermit,
 ) -> io::Result<u64> {
+    // Capture the peer before the TLS wrapper consumes the TCP stream so the
+    // auth path can enforce IP bans on encrypted sessions too.
+    let peer_ip = stream.peer_addr().map(|address| address.ip()).ok();
     let mut stream = match tls.accept(stream) {
         Ok(stream) => stream,
         Err(error) => {
@@ -67,6 +70,9 @@ pub(super) fn serve(
     let (connection_id, queue) = {
         let mut world = shared.lock_world()?;
         let connection_id = world.open_connection();
+        if let Some(ip) = peer_ip {
+            world.set_session_ip(connection_id, ip);
+        }
         let queue = Arc::new(
             OutboundQueue::new(outbound::DEFAULT_CAPACITY).expect("default capacity is non-zero"),
         );

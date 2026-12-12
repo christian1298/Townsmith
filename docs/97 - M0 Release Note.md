@@ -221,3 +221,8 @@ The editor shows a dismissible first-run objective card (place a blueprint, buil
 ### Wave 76 voxel texture array (2026-12-12)
 
 The editor voxel faces now sample a procedural five-layer texture array instead of a single vertex-colour material: `godot/voxel_materials.gd` builds deterministic 16×16 tiles from the `ColorMode` palette (no binary art), `godot/editor.gd` writes the layer into `UV2`, and `godot/voxel_surface.gdshader` uses a nearest-filtered `sampler2DArray`. The default look stays within 0.02 of the old flat colour, and a CVD mode recolours the tiles (`VOXEL_TEXTURE_ARRAY status=ok tiles=5 layers=5 nearest=1 mode=off cvd=1`). Authored tiles and per-material roughness/emissive remain deferred.
+
+### Wave 76 expiring and IP bans (2026-12-12)
+
+- **Server.** Identity bans take an optional expiry (`--for 30m|24h|7d|never`, plus the legacy `--ban-minutes`); single-address IP bans live in the same `0600` sidecar and are normalized (`::ffff:1.2.3.4` → `1.2.3.4`). Expired records stop blocking immediately, are dropped on load with the injected clock, and are pruned again on write. `--ban-list` prints both kinds with `expires=<unix|never>`; `--ban-ip`/`--ban-remove-ip` manage IP records offline; `auth_join` and `resume` consult the IP list before credentials. Legacy files without expiry or `ip_bans` re-save byte-identically (`BAN_EXPIRY status=ok identity=1 ip=1 expired=1 permanent=1`).
+- **Deferred.** CIDR/network bans, `created_by`, and a served IP-ban command.

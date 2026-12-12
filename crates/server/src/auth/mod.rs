@@ -49,6 +49,7 @@ pub mod token;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::net::IpAddr;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -180,6 +181,18 @@ impl AuthState {
     #[must_use]
     pub fn bans(&self) -> Option<&BanList> {
         self.bans.as_ref()
+    }
+
+    /// True when `ip` is banned at `now`.
+    ///
+    /// IP bans are checked before a credential is verified, so this is the
+    /// pre-auth half of the ban check. An unexpired record for the canonical
+    /// address (IPv4-mapped IPv6 folded to IPv4) blocks the connection.
+    #[must_use]
+    pub fn is_ip_banned(&self, ip: IpAddr, now: u64) -> bool {
+        self.bans
+            .as_ref()
+            .is_some_and(|bans| bans.is_ip_banned(ip, now))
     }
 
     /// Install the operator ban list.
@@ -522,6 +535,8 @@ pub mod codes {
     pub const BAN_FILE_REQUIRED: &str = "ban.file_required";
     /// A `ban` reason is empty or longer than the documented limit.
     pub const BAN_REASON_INVALID: &str = "ban.reason_invalid";
+    /// A `--ban-ip`/`--ban-remove-ip` address is not a valid IPv4/IPv6 literal.
+    pub const BAN_IP_INVALID: &str = "ban.ip_invalid";
     /// The account file is not valid JSON or has the wrong shape.
     pub const ACCOUNT_FILE_INVALID: &str = "account.file_invalid";
     /// The account file uses a format version this server does not read.
@@ -658,6 +673,8 @@ mod tests {
             codes::ACCOUNT_FILE_INSECURE,
             codes::BAN_FILE_INSECURE,
             codes::BAN_FILE_REQUIRED,
+            codes::BAN_REASON_INVALID,
+            codes::BAN_IP_INVALID,
             codes::ACCOUNT_FILE_INVALID,
             codes::ACCOUNT_FILE_VERSION,
             codes::ACCOUNT_DUPLICATE,

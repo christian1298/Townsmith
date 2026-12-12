@@ -33,7 +33,7 @@ tags:
 - The 1M-population / RTX 3060 render gate ([[68 - Metropolis Gate]]). Do not use this checklist as 1M evidence.
 - Phase 7 live-content behavior, mod-manager workflows, and the WASM sandbox.
 - Benchmark scenes and runner matrices ([[15 - Benchmarks]], [[58 - Runner Matrix]]).
-- Auth accounts, remote/WAN servers, TLS, and the production settlement shell.
+- Auth accounts, remote/WAN servers, TLS, and the production settlement shell. The offline ban CLI smoke (E-9) is an operator tool, not a play route.
 - Visual polish beyond "readable and not broken".
 
 > [!warning] M0 is not the metropolis gate
@@ -324,6 +324,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | E-6 | Launch the client: main menu → **Multiplayer**, or `GODOT=/path/to/godot` then `"$GODOT" --path godot res://mp_world_client.tscn -- --port 47015`. | The HUD connects, shows tick/population/balance, road/building counts, the world checksum, and the authoritative time state (`RUNNING`/`PAUSED`). |
 | E-7 | Inspect the time state; if the server is paused, confirm the HUD says `PAUSED` and the status panel agrees. | HUD and server agree; the client adds no optimistic pause lie. |
 | E-8 | Run `cargo run --release -p townsmith-server -- --vote-smoke`. | Terminal prints `SERVER_TIME_VOTE sessions=7 votes=3 passed=1 failed=1 cancelled=1 paused=false checksum=<hex> status=ok`; the vote path works without the UI. |
+| E-9 | Run `./scripts/smoke_ban_expiry.sh`. | The offline ban CLI adds an expiring identity ban, a permanent identity ban, and a normalized IP ban; `--ban-list` prints both kinds with `expires=<unix\|never>`, and the script ends with `BAN_EXPIRY status=ok identity=1 ip=1 expired=1 permanent=1`. No listener or accounts file is needed. |
 
 > [!warning] The vote UI is not wired into the shipped client
 > The 3D client displays authoritative pause state and can host a developer time-vote panel in a smoke, but it sends no vote command. A missing vote button in the client is a known scope gap, not an E-route blocker. The UI route for votes is the automated seven-connection harness and the server protocol.
