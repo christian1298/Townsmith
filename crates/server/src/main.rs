@@ -1144,6 +1144,59 @@ fn percentile(samples: &[f64], fraction: f64) -> f64 {
     samples[index]
 }
 
+/// The exact one-line `--version` marker for resolved build identity values.
+fn version_marker(version: &str, commit: &str, dirty: bool) -> String {
+    format!(
+        "SERVER_VERSION version={version} commit={commit} dirty={} status=ok",
+        if dirty { 1 } else { 0 }
+    )
+}
+
+/// A non-empty override from the environment, with surrounding space trimmed.
+fn build_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Run `git -C <workspace> ARGS` and return trimmed stdout, or `None` when git
+/// is absent, the checkout is not a repository, or the command fails.
+fn git_stdout(args: &[&str]) -> Option<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Resolve the version, commit, and dirty flag this binary should report.
+///
+/// `TOWNSMITH_VERSION`, `TOWNSMITH_COMMIT`, and `TOWNSMITH_DIRTY` override the
+/// detected values. Without an override the version is the compile-time crate
+/// version and the commit/dirty flag come from the surrounding checkout; a
+/// packaged binary with no git checkout reports `commit=unknown dirty=0`.
+fn build_identity() -> (String, String, bool) {
+    let version =
+        build_env("TOWNSMITH_VERSION").unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let commit = build_env("TOWNSMITH_COMMIT")
+        .or_else(|| git_stdout(&["rev-parse", "--short", "HEAD"]))
+        .unwrap_or_else(|| "unknown".to_string());
+    let dirty = match build_env("TOWNSMITH_DIRTY") {
+        Some(value) => value != "0",
+        None => git_stdout(&["status", "--porcelain"])
+            .map(|status| !status.is_empty())
+            .unwrap_or(false),
+    };
+    (version, commit, dirty)
+}
+
 /// Print the server's command-line surface. `--help` is a presence flag.
 fn print_usage() {
     print!(
@@ -1153,11 +1206,18 @@ fn print_usage() {
             "\n",
             "Usage:\n",
             "  townsmith-server --listen PORT [options]\n",
+            "  townsmith-server --version\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
             "  townsmith-server --loopback-smoke | --placement-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
+            "\n",
+            "Build identity:\n",
+            "  --version                  Print one line with the crate version, short\n",
+            "                             commit, and dirty flag, then exit 0. Never\n",
+            "                             loads a save, binds a listener, or reads env\n",
+            "                             files; TOWNSMITH_VERSION/COMMIT/DIRTY override\n",
             "\n",
             "Rollback smoke (D-040):\n",
             "  --rollback-smoke           Serve one Admin session on an ephemeral port\n",
@@ -1269,6 +1329,11 @@ fn print_usage() {
 fn main() {
     if has_flag("--help") {
         print_usage();
+        return;
+    }
+    if has_flag("--version") {
+        let (version, commit, dirty) = build_identity();
+        println!("{}", version_marker(&version, &commit, dirty));
         return;
     }
 
@@ -2229,6 +2294,20 @@ fn run_harness() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn version_marker_is_stable_and_bounded() {
+        assert_eq!(
+            version_marker("0.1.0", "abc1234", false),
+            "SERVER_VERSION version=0.1.0 commit=abc1234 dirty=0 status=ok"
+        );
+        assert_eq!(
+            version_marker("0.2.0", "deadbee", true),
+            "SERVER_VERSION version=0.2.0 commit=deadbee dirty=1 status=ok"
+        );
+    }
+
     use super::*;
     use townsmith_server::world::DEFAULT_BLUEPRINT_LOCK_LEASE_TICKS;
 

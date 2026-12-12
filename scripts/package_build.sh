@@ -6,6 +6,7 @@
 #   ./scripts/package_build.sh --check
 #   ./scripts/package_build.sh --export all    # linux, windows, or all
 #   ./scripts/package_build.sh --export linux
+#   ./scripts/package_build.sh --dry-run       # version stamp only, no Godot
 #
 # Export templates are read from GODOT_EXPORT_TEMPLATES when set, otherwise
 # from the Godot user data directory. A missing template set fails --export
@@ -16,10 +17,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
 MODE="check"
 TARGET="all"
+DRY_DIR=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--check) MODE="check"; shift ;;
+		--dry-run)
+			MODE="dryrun"
+			shift
+			if [[ $# -gt 0 && "$1" != -* ]]; then DRY_DIR="$1"; shift; fi
+			;;
 		--export)
 			MODE="export"
 			shift
@@ -27,16 +34,31 @@ while [[ $# -gt 0 ]]; do
 			;;
 		linux|windows|all) TARGET="$1"; shift ;;
 		--help|-h)
-			sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+			sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 			exit 0 ;;
 		*) echo "Unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
 
-if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
+if [[ "$MODE" != "dryrun" ]] && ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 	echo "Godot not found: $GODOT_BIN (set GODOT=/path/to/godot)" >&2
 	exit 2
 fi
+
+# Resolve the build identity once: version, commit, dirty flag.
+BUILD_VERSION="$(./scripts/version.sh | sed -n 's/.*version=\([^ ]*\).*/\1/p')"
+BUILD_COMMIT="$(./scripts/version.sh | sed -n 's/.*commit=\([^ ]*\).*/\1/p')"
+BUILD_DIRTY="$(./scripts/version.sh | sed -n 's/.*dirty=\([^ ]*\).*/\1/p')"
+
+write_version_json() {
+	local dir="$1"
+	mkdir -p "$dir"
+	printf '{\n  "version": "%s",\n  "commit": "%s",\n  "dirty": %s,\n  "built_unix": %s\n}\n' \
+		"$BUILD_VERSION" "$BUILD_COMMIT" \
+		"$([[ "$BUILD_DIRTY" == "1" ]] && echo true || echo false)" \
+		"$(date -u +%s)" > "$dir/version.json"
+	echo "PACKAGE_VERSION version=$BUILD_VERSION commit=$BUILD_COMMIT dirty=$BUILD_DIRTY path=$dir/version.json"
+}
 
 # A real export needs the GDExtension next to the project. Build the release
 # library on demand; `--check` stays fast and never builds.
@@ -47,7 +69,7 @@ fi
 PRESETS="$ROOT/godot/export_presets.cfg"
 [[ -f "$PRESETS" ]] || { echo "Missing $PRESETS" >&2; exit 1; }
 
-GODOT_VERSION="$("$GODOT_BIN" --version 2>/dev/null | head -1)"
+GODOT_VERSION="$("$GODOT_BIN" --version 2>/dev/null | head -1 || true)"
 TEMPLATE_VERSION="$(cut -d. -f1-4 <<<"$GODOT_VERSION")"
 TEMPLATE_ROOT="${GODOT_EXPORT_TEMPLATES:-${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/$TEMPLATE_VERSION}"
 TEMPLATES=no
@@ -95,6 +117,14 @@ if errors:
 print("PACKAGE_BUILD_PRESETS status=ok presets=2 platforms=Linux,Windows")
 PY
 
+if [[ "$MODE" == "dryrun" ]]; then
+	DRY_DIR="${DRY_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/townsmith-package.XXXXXX")}"
+	write_version_json "$DRY_DIR/linux"
+	write_version_json "$DRY_DIR/windows"
+	echo "PACKAGE_BUILD status=ok presets=2 templates=$TEMPLATES mode=dryrun dir=$DRY_DIR"
+	exit 0
+fi
+
 if [[ "$MODE" == "check" ]]; then
 	echo "PACKAGE_BUILD status=ok presets=2 templates=$TEMPLATES mode=check"
 	exit 0
@@ -118,6 +148,7 @@ build_target() {
 		exit 1
 	fi
 	stat -c 'PACKAGE_BUILD_ARTIFACT preset=%n bytes=%s' "$abs" 2>/dev/null || true
+	write_version_json "$ROOT/build/$subdir"
 }
 
 case "$TARGET" in
