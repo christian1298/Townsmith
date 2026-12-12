@@ -40,11 +40,12 @@ func run(world) -> void:
 
 	# Fresh profile, real guide start.
 	FirstHourGuide.clear_dismissal()
+	FirstHourGuide.clear_stored(0)
 	checks += 1
 	if not world._start_first_hour_guide() or not guide.is_open():
 		status = "start"
 	checks += 1
-	if guide.step_count() != 5 or guide.step_id(0) != "road" or guide.step_done(0):
+	if guide.step_count() != 8 or guide.step_id(0) != "road" or guide.step_done(0):
 		status = "steps"
 
 	# 1. Road: the real bridge road count.
@@ -116,17 +117,17 @@ func run(world) -> void:
 	if population < FirstHourGuide.RESIDENT_TARGET:
 		status = "population"
 	checks += 1
-	if not guide.is_complete() or not guide.progress_text().contains("complete"):
+	if guide.is_complete() or not guide.progress_text().contains("5 of 8"):
 		status = "complete"
 	checks += 1
 	if world._first_hour_toast_calls < 5:
 		status = "toasts"
 
-	# Screen-reader labels: five rows, names present, every description bounded.
+	# Screen-reader labels: eight rows, names present, every description bounded.
 	checks += 1
 	var snapshot: Dictionary = guide.accessibility_snapshot()
 	var a11y_ok: bool = str((snapshot.get("title", {}) as Dictionary).get("name", "")) != ""
-	a11y_ok = a11y_ok and (snapshot.get("rows", []) as Array).size() == 5
+	a11y_ok = a11y_ok and (snapshot.get("rows", []) as Array).size() == 8
 	for row in snapshot.get("rows", []):
 		var entry: Dictionary = row
 		if str(entry.get("name", "")).is_empty():
