@@ -157,6 +157,10 @@ var _notifications_tween: Tween = null
 var _notifications_panel_tween: Tween = null
 var _toast_center = null
 var _notification_clock := Callable()
+## World hook invoked after an actionable row closes the panel and resumes the
+## game. It receives the stored anchor dictionary; an absent world or a stub
+## menu simply closes without moving anything.
+var _notification_focus_callback := Callable()
 
 ## Restart confirmation. `_confirm_open` is the modal flag the input path and
 ## the smoke read; `_confirm_focus` indexes `CONFIRM_IDS`.
@@ -294,7 +298,8 @@ func configure(
 	p_dirty_callback := Callable(),
 	p_toast_center = null,
 	p_notification_clock := Callable(),
-	p_report_callback := Callable()
+	p_report_callback := Callable(),
+	p_notification_focus := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
@@ -313,6 +318,8 @@ func configure(
 		_toast_center = p_toast_center
 	if p_notification_clock.is_valid():
 		_notification_clock = p_notification_clock
+	if p_notification_focus.is_valid():
+		_notification_focus_callback = p_notification_focus
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
@@ -1134,6 +1141,7 @@ func _refresh_notifications() -> void:
 	var now := _notification_now()
 	for index in history.size():
 		var formatted: Dictionary = _toast_center.format_entry(history[index], now)
+		var actionable := bool(formatted.get("actionable", false))
 		var row := Button.new()
 		row.name = "Notification%d" % index
 		row.custom_minimum_size = Vector2(460.0, 38.0)
@@ -1143,9 +1151,25 @@ func _refresh_notifications() -> void:
 		row.add_theme_font_size_override("font_size", 15)
 		row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		row.text = str(formatted.get("text", ""))
+		if actionable:
+			# A row with a world anchor advertises its action; a read-only row
+			# looks exactly as it did before.
+			row.text = _t(
+				"base.ui.notifications.row_action",
+				"{row} · Look",
+				{"row": row.text}
+			)
 		row.accessibility_name = _bounded(str(formatted.get("a11y", "")))
-		row.accessibility_description = _bounded(str(formatted.get("a11y", "")))
+		row.accessibility_description = _bounded(
+			_t(
+				"base.ui.notifications.a11y.row_action",
+				"Activate to look at this notification's location"
+			)
+			if actionable
+			else str(formatted.get("a11y", ""))
+		)
 		row.focus_entered.connect(_on_notification_focus_entered.bind(row))
+		row.pressed.connect(activate_notification.bind(index))
 		_notifications_list.add_child(row)
 		_notifications_rows.append(row)
 	if history.is_empty():
@@ -2851,7 +2875,8 @@ func _on_notification_focus_entered(control: Control) -> void:
 	_notifications_focus = maxi(0, _notifications_focusables.find(control))
 
 
-## Enter/A on a row is read-only; the two actions do what their labels say.
+## Enter/A on a row activates its world anchor, when it has one; Clear all and
+## Close do what their labels say. A read-only row is a strict no-op.
 func _activate_notifications() -> void:
 	if not _notifications_open or _notifications_focusables.is_empty():
 		return
@@ -2862,6 +2887,31 @@ func _activate_notifications() -> void:
 		_clear_notifications()
 	elif control == _notifications_close:
 		close_notifications()
+	else:
+		var index := _notifications_rows.find(control)
+		if index >= 0:
+			activate_notification(index)
+
+
+## Activate one history row. Only a row carrying a world anchor acts: the
+## panel closes, the overlay resumes the game, and the injected world hook
+## eases the camera to the recorded point. Returns false without side effects
+## for a row with no anchor.
+func activate_notification(index: int) -> bool:
+	if not _notifications_open or _toast_center == null:
+		return false
+	var history: Array = _toast_center.entries()
+	if index < 0 or index >= history.size():
+		return false
+	var entry: Dictionary = history[index]
+	if not _toast_center.has_focus(entry):
+		return false
+	var focus: Dictionary = _toast_center.focus_target(entry)
+	close_notifications()
+	resume()
+	if _notification_focus_callback.is_valid():
+		_notification_focus_callback.call(focus)
+	return true
 
 
 func _notification_focus_id() -> String:
@@ -3527,6 +3577,17 @@ func notification_row_a11y(index: int) -> String:
 	if index < 0 or index >= _notifications_rows.size():
 		return ""
 	return _notifications_rows[index].accessibility_name
+
+
+## Whether a row carries a world anchor and can fly the camera. Read-only rows
+## answer false and hide no action.
+func notification_row_actionable(index: int) -> bool:
+	if _toast_center == null:
+		return false
+	var history: Array = _toast_center.entries()
+	if index < 0 or index >= history.size():
+		return false
+	return _toast_center.has_focus(history[index])
 
 
 ## Stable focus ids for the panel: `notification_<row>`,

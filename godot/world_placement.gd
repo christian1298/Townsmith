@@ -671,6 +671,14 @@ var campaign_toast: Label
 ## pointer input, and the rendered frame; see `_make_a11y_proxy`.
 var campaign_toast_a11y: Label
 var campaign_toast_remaining := 0.0
+## Last world anchor a notification flew the camera to. Serialized data (cell,
+## position, radius, and whether Reduced motion made it instant) so the headless
+## contract can pin the result without reading private camera state.
+var _last_toast_focus: Dictionary = {}
+## A site notification frames a little wider than its own footprint; a radius
+## of zero (a cell or a saved view target) keeps the current camera distance.
+const TOAST_FOCUS_RADIUS_SCALE := 3.0
+const TOAST_FOCUS_MIN_DISTANCE := 35.0
 var _campaign_prev_completed := -1
 ## Tutorial skip is a small local preference, not campaign state. The derived
 ## objectives keep running underneath; the panel and toasts are just hidden.
@@ -1501,9 +1509,15 @@ func _store_camera_preset(index: int) -> bool:
 	if not CameraPresets.store(world_root, selected_slot, index, view):
 		return false
 	_reload_camera_presets()
+	var target: Vector3 = view.get("target", Vector3.ZERO)
 	_show_campaign_toast(i18n.t("base.ui.camera.view_saved", {
 		"view": i18n.format_int(index + 1),
-	}), CAMERA_PRESET_TOAST_SECONDS, "info", "system")
+	}), CAMERA_PRESET_TOAST_SECONDS, "info", "system", {
+		"x": target.x,
+		"y": target.y,
+		"z": target.z,
+		"radius": 0.0,
+	})
 	return true
 
 
@@ -1904,7 +1918,8 @@ func _setup_ui() -> void:
 		Callable(self, "_pause_world_dirty"),
 		toast_center,
 		Callable(self, "_simulated_now"),
-		Callable(self, "_pause_report_context")
+		Callable(self, "_pause_report_context"),
+		Callable(self, "focus_notification")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -3840,7 +3855,11 @@ func _run_campaign_smoke() -> void:
 
 
 func _show_campaign_toast(
-	text: String, seconds := CAMPAIGN_TOAST_SECONDS, severity := "info", category := "system"
+	text: String,
+	seconds := CAMPAIGN_TOAST_SECONDS,
+	severity := "info",
+	category := "system",
+	focus := {}
 ) -> bool:
 	# An error is a system event even if the caller labelled its flavour as
 	# construction/economy: the System/errors category must never lose it.
@@ -3848,9 +3867,11 @@ func _show_campaign_toast(
 	var show_banner := MenuSettings.notification_banner_enabled(safe_category)
 	var record_history := MenuSettings.notification_history_enabled(safe_category, severity)
 	# Every toast that is allowed to keep history lands in the pause overlay's
-	# history, even when the banner for its category is off (docs/102).
+	# history, even when the banner for its category is off (docs/102). A world
+	# anchor (when the emitting site has one) travels with the stored row, so a
+	# later activation can fly to the exact same point.
 	if record_history:
-		toast_center.record(text, severity, _game_seconds)
+		toast_center.record(text, severity, _game_seconds, focus)
 	if not show_banner or campaign_toast == null:
 		return false
 	campaign_toast.text = text
@@ -3860,6 +3881,74 @@ func _show_campaign_toast(
 	# display-disabled toast never reaches the live region either.
 	toast_a11y.announce(text, severity, _game_seconds)
 	return true
+
+
+## Optional anchor for a placement-driven notification: the emitting site's own
+## centre and half its footprint diagonal. A missing or malformed centre yields
+## `{}`, which leaves the notification non-actionable instead of guessing.
+func _placement_toast_focus(placement: Dictionary) -> Dictionary:
+	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+	if center.size() != 3:
+		return {}
+	var radius := 0.0
+	var bounds: PackedFloat32Array = placement.get("bounds", PackedFloat32Array())
+	if bounds.size() == 3:
+		radius = 0.5 * Vector2(bounds[0], bounds[2]).length()
+	return {
+		"x": center[0],
+		"y": center[1],
+		"z": center[2],
+		"radius": radius,
+	}
+
+
+## Fly the gameplay camera to a notification's recorded world anchor. Called by
+## the pause overlay after it closes and unpauses, so the player lands back in
+## the game. Uses the same `ease_to_view` path as a camera-preset recall, which
+## snaps in the calling frame when Reduced motion is on.
+func focus_notification(focus) -> bool:
+	var target := ToastCenter.sanitize_focus(focus)
+	if target.is_empty() or mayor_camera == null:
+		return false
+	if mode != "mayor":
+		_return_to_mayor()
+	if campaign_intro_active:
+		_cancel_campaign_intro()
+	if follow_active:
+		_stop_follow()
+	var point := Vector3(float(target["x"]), float(target["y"]), float(target["z"]))
+	var radius := float(target.get("radius", 0.0))
+	var view: Dictionary = mayor_camera.capture_view()
+	view["target"] = point
+	if radius > 0.0:
+		view["distance"] = clampf(
+			radius * TOAST_FOCUS_RADIUS_SCALE,
+			TOAST_FOCUS_MIN_DISTANCE,
+			mayor_camera.max_distance_m
+		)
+	var span := UiMotion.camera_duration(CameraPresets.EASE_SECONDS)
+	mayor_camera.ease_to_view(view, span)
+	_last_toast_focus = {
+		"cell_x": int(target["cell_x"]),
+		"cell_z": int(target["cell_z"]),
+		"x": point.x,
+		"y": point.y,
+		"z": point.z,
+		"radius": radius,
+		"instant": span <= 0.0,
+	}
+	# Gameplay focus: the overlay is fading out but its rows must not keep the
+	# keyboard/pad focus, so the build strip takes input again explicitly.
+	if _build_pad != null and is_instance_valid(_build_pad) \
+			and _build_pad.is_inside_tree() and _build_pad.is_visible_in_tree():
+		_build_pad.grab_focus()
+	else:
+		_ensure_focus_owner()
+	return true
+
+
+func last_toast_focus() -> Dictionary:
+	return _last_toast_focus.duplicate(true)
 
 
 ## Live announcement settings change (Accessibility). The world reads the
@@ -4091,6 +4180,7 @@ func _simulated_now() -> float:
 ## bootstrap clear it; a fresh scene starts empty by construction.
 func reset_notification_history() -> void:
 	toast_center.clear()
+	_last_toast_focus = {}
 	_clear_toast_a11y()
 
 
@@ -4249,7 +4339,7 @@ func _maybe_show_campaign_trade_toast(placement: Dictionary) -> void:
 	_show_campaign_toast(i18n.t("base.ui.campaign.toast.press", {
 		"key": keys[_campaign_guided_step],
 		"title": _tutorial_display(_campaign_guided_step, _campaign_guided_step),
-	}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+	}), CAMPAIGN_TOAST_SECONDS, "info", "construction", _placement_toast_focus(placement))
 
 
 func _start_campaign_intro() -> void:

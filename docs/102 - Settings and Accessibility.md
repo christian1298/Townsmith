@@ -193,6 +193,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
+| Notification camera focus | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` | Anchored row eases the camera onto its recorded cell, read-only row is a no-op, D-pad/A activation, gameplay focus restored, serialized/restored payload focuses the same cell with bounded size, Reduced-motion snap |
 | Toast announcements | `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Bulldoze | `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` | Red target outline, exact name/refund in the HUD and screen-reader name, confirmation-only rules, resident displacement, cancel-without-change, authoritative treasury deltas, and no pulse under Reduced motion |
@@ -253,7 +254,9 @@ works while the tree is paused and never changes the pause state itself.
 | Persistence | None. The history is not in the save file; it survives open/close and resets on city load and New City |
 | Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Esc/B closes back to the Notifications row |
 | Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators, bounded at 160 characters); the panel, hint, status line, and both actions are labelled. The status line is a polite live region |
-| Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately |
+| World focus | An optional anchor (position or cell + radius) travels with the stored row. An anchored row renders `· Look` and its description says it moves the camera. Enter/A or a click closes the panel, calls `resume()`, restores the build strip's focus, and eases the Mayor camera to the anchor through `MayorCamera.ease_to_view` (the camera-preset path). A row without an anchor has no action and activating it is a strict no-op. The anchor is normalized to `x, y, z, radius, cell_x, cell_z`; malformed or non-finite input is dropped instead of guessed |
+| Payload | `to_payload()` / `restore()` round-trip the bounded history (50 entries, 240-character messages, fixed six-field anchors). The world still never writes the history into the save file; the serializer exists so a restored or captured history focuses the same cell |
+| Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately. A notification fly-to uses `UiMotion.camera_duration`, so it applies the final pose in the callback frame with no Tween |
 
 The visible toast line is still one-at-a-time, but every toast also reaches a
 dedicated accessibility live region (`godot/toast_a11y.gd`). Announcements are
@@ -276,6 +279,16 @@ outstanding.
 (`scripts/smoke_toast_center.sh`) boots the real world and pause overlay and
 asserts every rule above, including that a toast does not move the save
 signature. A manual platform screen-reader read remains outstanding.
+
+`TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1
+persist=1 instant=1` (`scripts/smoke_toast_focus.sh`) boots the same world and
+drives a real anchored toast through the panel: the camera eases onto the
+recorded cell, a row without an anchor does nothing, the D-pad plus A activate
+the row, focus returns to the build strip, a serialized/restored history
+focuses the same cell, and Reduced motion snaps with no Tween. Anchored
+emitters are the guided construction-complete/add-trade toast and the
+camera-view-saved toast; every site-less call site stays non-actionable rather
+than guessing a coordinate.
 
 ### 4.1 Widget contrast audit
 
@@ -320,6 +333,7 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 | Save As dialog | `fade_in` + `slide_in` | 100 ms | Instant; the selected slot row is focused before the tween starts |
 | Editor objective card | `fade_in`/`fade_out` | 120 ms open, 100 ms close | Instant; Dismiss is focused before the fade starts |
 | Notification history | `fade_in` + `slide_in` | 100 ms | Instant; the newest entry is focused before the tween starts |
+| Notification fly-to | `MayorCamera.ease_to_view` via `UiMotion.camera_duration` | 250 ms cap | Instant; the target pose is applied in the callback frame with no Tween |
 | Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
 
 The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
@@ -452,6 +466,7 @@ GODOT=/path/to/godot ./scripts/smoke_keybinds.sh
 GODOT=/path/to/godot ./scripts/smoke_menu_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_prefs.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
@@ -472,6 +487,7 @@ GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_time_controls.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
+GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
