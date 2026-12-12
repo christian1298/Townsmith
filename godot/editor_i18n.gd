@@ -230,6 +230,24 @@ const TABLES := {
 		"base.editor.onboarding.a11y.primary": "Close this card and start building",
 		"base.editor.onboarding.a11y.controls": "Close this card and open the full controls list",
 
+		# First-run objective card (docs/98).
+		"base.editor.objectives.title": "First steps",
+		"base.editor.objectives.intro": "Three steps to a living town.",
+		"base.editor.objectives.row.place": "Place a blueprint",
+		"base.editor.objectives.row.build": "Build it",
+		"base.editor.objectives.row.move_in": "Move a resident in",
+		"base.editor.objectives.progress": "{done} of {total} done",
+		"base.editor.objectives.done": "Done",
+		"base.editor.objectives.pending": "Not done",
+		"base.editor.objectives.dismiss": "Dismiss",
+		"base.editor.objectives.show": "Show objectives",
+		"base.editor.objectives.a11y.title": "First steps objectives",
+		"base.editor.objectives.a11y.intro": "A three-step checklist: place a blueprint, build it, and move a resident in.",
+		"base.editor.objectives.a11y.list": "Objectives checklist",
+		"base.editor.objectives.a11y.row": "Step {index} of {total}: {title}. {state}.",
+		"base.editor.objectives.a11y.dismiss": "Close the objectives card",
+		"base.editor.objectives.a11y.show": "Close the controls and show the first steps objectives",
+
 		# Blueprint bar and dialogs.
 		"base.editor.blueprint.name_placeholder": "Blueprint name",
 		"base.editor.blueprint.name_tooltip": "Name used for the saved .tsbp package",
@@ -569,6 +587,24 @@ const TABLES := {
 		"base.editor.onboarding.a11y.row": "Tasten: {keys}",
 		"base.editor.onboarding.a11y.primary": "Diese Karte schließen und mit dem Bauen beginnen",
 		"base.editor.onboarding.a11y.controls": "Diese Karte schließen und die vollständige Steuerung öffnen",
+
+		# Erste-Schritte-Zielkarte (docs/98).
+		"base.editor.objectives.title": "Erste Schritte",
+		"base.editor.objectives.intro": "Drei Schritte zu einer lebendigen Stadt.",
+		"base.editor.objectives.row.place": "Eine Blaupause platzieren",
+		"base.editor.objectives.row.build": "Sie bauen",
+		"base.editor.objectives.row.move_in": "Einen Bewohner einziehen lassen",
+		"base.editor.objectives.progress": "{done} von {total} erledigt",
+		"base.editor.objectives.done": "Erledigt",
+		"base.editor.objectives.pending": "Offen",
+		"base.editor.objectives.dismiss": "Schließen",
+		"base.editor.objectives.show": "Ziele anzeigen",
+		"base.editor.objectives.a11y.title": "Erste-Schritte-Ziele",
+		"base.editor.objectives.a11y.intro": "Eine Checkliste mit drei Schritten: Blaupause platzieren, bauen und einen Bewohner einziehen lassen.",
+		"base.editor.objectives.a11y.list": "Zielliste",
+		"base.editor.objectives.a11y.row": "Schritt {index} von {total}: {title}. {state}.",
+		"base.editor.objectives.a11y.dismiss": "Die Zielkarte schließen",
+		"base.editor.objectives.a11y.show": "Die Steuerung schließen und die Erste-Schritte-Ziele anzeigen",
 
 		# Blaupausenleiste und Dialoge.
 		"base.editor.blueprint.name_placeholder": "Blaupausenname",

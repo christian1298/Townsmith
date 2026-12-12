@@ -204,3 +204,17 @@ four keys in `user://input_bindings.cfg`; Settings Cancel restores the
 pre-capture snapshot and Reset defaults returns to WASD.
 `MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`
 (`scripts/smoke_keybinds.sh`). Only the four movement actions are rebindable.
+
+## First-run objective card (2026-12-12)
+
+After the controls onboarding, a fresh editor profile shows a dismissible card
+with three checklist rows: **Place a blueprint**, **Build it**, and **Move a
+resident in**. Rows read the editor's own counters; a counter the editor does
+not track stays unchecked rather than being guessed. **Dismiss** writes
+`objective_card_dismissed=true` under `[onboarding]` in
+`user://onboarding.cfg`, so the card does not return on reload; a future
+**Show objectives** action reopens it. The card is a passive overlay: it never
+pauses the tree, edits the volume, or adds undo history. Keyboard/gamepad:
+Tab reaches Dismiss, Enter/Space or `ui_accept` activates it, Esc and
+`ui_cancel` dismiss. `OBJECTIVE_CARD status=ok checks=26 rows=3 dismiss=1
+reopen=1` (`scripts/smoke_objective_card.sh`).
