@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-11
+updated: 2026-12-12
 tags:
   - townsmith
   - performance
@@ -702,6 +702,21 @@ Local Ryzen 9 7950X, release build, 2026-12-08:
 ```
 
 A single-run smoke reported `full_ms_median=76.2103`, `chunk_ms_median=0.8944`, `speedup=85.20` with the same quad counts. This is a developer-machine reference, not a CI threshold; times vary with host load, while the quad counts are deterministic.
+
+### Atlas remesh cost (2026-12-12)
+
+`./scripts/bench_editor_remesh.sh --runs 5 --atlas-uv2` adds a second measured phase that mirrors `_apply_voxel_layers` in `godot/editor.gd`: one palette colour per vertex, a persistent colour-keyed layer cache, the nearest-tile search on a cache miss, and the `UV2` attribute buffer. `--atlas` measures the layer lookup alone; `--atlas-uv2` includes the attribute write. The existing JSON line and its fields are unchanged; two new lines report the atlas cost:
+
+```text
+EDITOR_REMESH_ATLAS mode=full baseline_ms=76.9696 atlas_ms=76.9889 delta_pct=0.03 combined_ms=78.0583 assign_us=19.288 vertices=1220 uv2=1 layer_misses=4 layers_checksum=e74c3bd6473e0951
+EDITOR_REMESH_ATLAS mode=chunk baseline_ms=0.9718 atlas_ms=0.9733 delta_pct=0.16 combined_ms=0.9829 assign_us=1.546 vertices=96 uv2=1 layer_misses=4 layers_checksum=1445f7bc2cb59415
+```
+
+`atlas_ms` is the sum of the mesh and assignment medians so the delta stays above the timer noise floor; `combined_ms` is the directly timed one-shot mesh-plus-assignment call. The full volume is 1,220 vertices (+0.03%, 19.3 µs), the edited chunk is 96 vertices (+0.16%, 1.55 µs). `uv2=0` runs report the same cost within noise: at these vertex counts the attribute write is dwarfed by the layer lookup.
+
+**Interpretation.** The per-vertex layer rebuild is not a material share of the chunk remesh. At 96 vertices the Rust-equivalent assignment is 1.55 µs against a 0.97 ms chunk mesh, so the GDScript loop would have to be more than ~31× slower per operation before the loop alone reached 5%. Two caveats: this Rust equivalent measures the data work, not the GDScript interpreter, and it does not include Godot's `surface_get_arrays` copy plus `clear_surfaces`/`add_surface_from_arrays` rebuild, which is engine-side and cannot be represented by the dummy renderer. If that rebuild ever shows up in a real frame capture, moving UV2 emission into the Rust mesh builder would remove both the GDScript pass and the surface rebuild; today the measurement does not justify that change.
+
+Advisory record: `benchmarks/baselines/editor_remesh_atlas.json` (Ryzen 9 7950X, release build, not a gate; `benchmarks/results/` stays local and gitignored by convention). `scripts/smoke_editor_remesh_atlas.sh` asserts the marker shape and prints `EDITOR_REMESH_ATLAS_SMOKE status=ok mode=1 uv2=1 delta=<pct>`.
 
 ## Deterministic long-session soak (2026-12-09)
 
