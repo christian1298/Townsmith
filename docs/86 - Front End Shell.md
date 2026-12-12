@@ -193,3 +193,14 @@ final pose instead of interpolating. It persists as
 Cancel, and resets to Off. The menu has no tweens to shorten, so nothing is
 gated there. `MENU_REDUCED_MOTION status=ok checks=16 motion=1 cancel=1`
 (`scripts/smoke_reduced_motion.sh`).
+
+## Movement key capture (2026-12-12)
+
+**Rebind movement keys** in Settings captures Forward → Back → Left → Right in
+order. Reserved menu keys (Escape/Enter/Tab) and keys already used by another
+movement action are refused with an inline message; Escape cancels the whole
+sequence. A completed capture selects the **Custom** scheme and persists all
+four keys in `user://input_bindings.cfg`; Settings Cancel restores the
+pre-capture snapshot and Reset defaults returns to WASD.
+`MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`
+(`scripts/smoke_keybinds.sh`). Only the four movement actions are rebindable.

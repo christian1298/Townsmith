@@ -27,4 +27,18 @@ if [[ ! "$LINE" =~ ^MENU_KEYBINDS\ status=ok\ checks=[0-9]+\ scheme=1\ cancel=1$
 	echo "Keybinds contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi
+set +e
+CAPTURE_OUTPUT="$(timeout 60s "$GODOT_BIN" --headless --path "$ROOT/godot" res://main_menu.tscn -- --key-capture-smoke 2>&1)"
+CAPTURE_STATUS=$?
+set -e
+printf '%s\n' "$CAPTURE_OUTPUT"
+if [[ $CAPTURE_STATUS -ne 0 ]]; then
+	echo "Key capture smoke failed: Godot exited with status $CAPTURE_STATUS" >&2
+	exit 1
+fi
+CAPTURE_LINE="$(grep "MENU_KEYCAPTURE " <<<"$CAPTURE_OUTPUT" | tail -1 || true)"
+if [[ ! "$CAPTURE_LINE" =~ ^MENU_KEYCAPTURE\ status=ok\ checks=[0-9]+\ captured=1\ conflict=1\ cancel=1$ ]]; then
+	echo "Key capture contract mismatch: ${CAPTURE_LINE:-no marker}" >&2
+	exit 1
+fi
 echo "MENU_KEYBINDS_SMOKE status=ok"
