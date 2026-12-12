@@ -27,6 +27,7 @@ extends RefCounted
 ##
 ##     [gameplay]
 ##     autosave_seconds = 30
+##     slot_sort = "name"
 ##
 ## `version` lets a later shell migrate the file instead of guessing. A
 ## missing, unreadable, or future-version file falls back to the defaults
@@ -87,6 +88,14 @@ extends RefCounted
 ## `ensure_autosave_loaded`; `0` disables the periodic write. Changing it takes
 ## effect on the next world load, not in a running session.
 ##
+## `slot_sort` is the save-picker display order: `name` (slot order, default),
+## `population` (highest population first), or `age` (highest simulated day
+## first). It lives in `[gameplay]` and is display-only: the picker never
+## rewrites a save or a sidecar because of it. A hand-edited unknown token or
+## the wrong type falls back to `name`, so a bad file cannot break the picker.
+## `save_slot_sort` writes only this key so choosing a sort does not disturb
+## unsaved Settings previews.
+##
 ## The apply steps are the only AudioServer/DisplayServer/Engine dependencies;
 ## the rest is pure and is exercised directly by `--menu-smoke`,
 ## `--display-settings-smoke`, `--vsync-smoke`, `--ui-scale-smoke`, and
@@ -142,6 +151,11 @@ const AUTOSAVE_CHOICES := [0, 30, 300, 900]
 const DEFAULT_AUTOSAVE_SECONDS := 30
 static var autosave_seconds := DEFAULT_AUTOSAVE_SECONDS
 static var _autosave_loaded := false
+## Save-picker sort order. `name` keeps slot order; the other two read the
+## display-only `slot-N.info.json` sidecars and never touch the save JSON.
+## Missing values sort last, and ties fall back to slot order.
+const SLOT_SORTS := ["name", "population", "age"]
+const DEFAULT_SLOT_SORT := "name"
 ## linear_to_db(0) is -inf; keep the floor at -80 dB so the bus value stays a
 ## finite number and the smokes can compare it.
 const MIN_LINEAR := 0.0001
@@ -330,6 +344,34 @@ static func sanitize_autosave(raw) -> int:
 	return DEFAULT_AUTOSAVE_SECONDS
 
 
+## One of `SLOT_SORTS`; unknown tokens (including a hand-edited value), other
+## types, and null are `name`, so a bad settings file can never break the
+## picker. The token is trimmed and lowercased before matching.
+static func sanitize_slot_sort(raw) -> String:
+	if typeof(raw) != TYPE_STRING and typeof(raw) != TYPE_STRING_NAME:
+		return DEFAULT_SLOT_SORT
+	var value := str(raw).strip_edges().to_lower()
+	return value if SLOT_SORTS.has(value) else DEFAULT_SLOT_SORT
+
+
+## Persist only `[gameplay] slot_sort`, preserving every other key in `path`
+## (including a developer's real volume/display choices). A missing or
+## unreadable file starts from an empty ConfigFile; the value is sanitized so a
+## bad token can never reach the file.
+static func save_slot_sort(raw, path: String = SETTINGS_PATH) -> Error:
+	if path.is_empty():
+		return ERR_INVALID_PARAMETER
+	var dir := path.get_base_dir()
+	if not dir.is_empty() and not DirAccess.dir_exists_absolute(dir):
+		var dir_error := DirAccess.make_dir_recursive_absolute(dir)
+		if dir_error != OK:
+			return dir_error
+	var config := ConfigFile.new()
+	config.load(path)
+	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(raw))
+	return config.save(path)
+
+
 ## Set the live cadence and mark it loaded. Returns the applied seconds.
 static func apply_autosave(raw) -> int:
 	autosave_seconds = sanitize_autosave(raw)
@@ -478,6 +520,7 @@ static func defaults() -> Dictionary:
 		"language": DEFAULT_LANGUAGE,
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
+		"slot_sort": DEFAULT_SLOT_SORT,
 		"loaded": false,
 	}
 
@@ -531,6 +574,9 @@ static func load_from(path: String = SETTINGS_PATH) -> Dictionary:
 	result["autosave_seconds"] = sanitize_autosave(
 		config.get_value("gameplay", "autosave_seconds", DEFAULT_AUTOSAVE_SECONDS)
 	)
+	result["slot_sort"] = sanitize_slot_sort(
+		config.get_value("gameplay", "slot_sort", DEFAULT_SLOT_SORT)
+	)
 	result["loaded"] = true
 	return result
 
@@ -555,7 +601,8 @@ static func save_to(
 	color_mode = null,
 	autosave_seconds = null,
 	reduced_motion = null,
-	language = null
+	language = null,
+	slot_sort = null
 ) -> Error:
 	if path.is_empty():
 		return ERR_INVALID_PARAMETER
@@ -581,6 +628,7 @@ static func save_to(
 	var reduced_motion_value = (
 		existing["reduced_motion"] if reduced_motion == null else reduced_motion
 	)
+	var slot_sort_value = existing["slot_sort"] if slot_sort == null else slot_sort
 	var config := ConfigFile.new()
 	config.set_value("settings", "version", VERSION)
 	config.set_value("audio", "master_volume", sanitize_volume(volume))
@@ -597,6 +645,7 @@ static func save_to(
 		"accessibility", "reduced_motion", sanitize_reduced_motion(reduced_motion_value)
 	)
 	config.set_value("gameplay", "autosave_seconds", sanitize_autosave(autosave_value))
+	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))
 	return config.save(path)
 
 

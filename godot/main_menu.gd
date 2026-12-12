@@ -45,6 +45,14 @@ extends Control
 ## `SAVE_PARSE_LIMIT` as present without parsing. With no readable slot and a
 ## corrupt one, `base.ui.menu.save_corrupt` stays in the footer.
 ##
+## Sort: a focusable `Sort` row above the slots orders the display by `Name`
+## (slot order, default), `Population`, or `Age` (simulated days), both
+## descending. Missing or invalid `slot-N.info.json` values sort last and ties
+## fall back to slot number, so the order is deterministic. The choice lives in
+## `[gameplay] slot_sort` (`user://settings.cfg`) and a hand-edited bad value
+## falls back to `Name`. Sorting is display-only: every row action carries its
+## slot number, so rename/delete/duplicate still target the same file.
+##
 ## Corrupt save recovery: the atomic world save rotates the previous valid
 ## primary to `<path>.bak`. When the primary is unreadable but that sibling is
 ## a readable JSON object, the menu adds a conditional `Restore Backup` entry
@@ -106,6 +114,8 @@ extends Control
 ## `user://menu_slots_smoke/` and prints
 ##   MAIN_MENU_SUMMARY status=ok checks=N named=1 multi=1
 ##   MAIN_MENU_SLOTS status=ok checks=N slots=3 readable=M
+##   SLOT_META status=ok checks=N pop=1 age=1 legacy=1
+##   SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1
 ## It covers zero/one/many readable slots, the newest-first focus, disabled
 ## Empty/corrupt rows, Esc close, slot selection hand-off, EN/DE
 ## accessibility, and the Resume summary for a named single slot, an unnamed
@@ -338,6 +348,8 @@ const UI_FONT_BASE_META := "ui_scale_base_font"
 var _slots_overlay: Control
 var _slots_title: Label
 var _slots_hint_label: Label
+var _slots_sort_label: Label
+var _slots_sort: OptionButton
 var _slots_status_label: Label
 var _slots_duplicate: Button
 var _slots_cancel: Button
@@ -349,8 +361,11 @@ var _slot_rename_buttons: Dictionary = {}
 var _slot_delete_buttons: Dictionary = {}
 ## slot number -> {main, rename, delete} controls used for focus wiring.
 var _slot_row_actions: Dictionary = {}
-## Latest `_slot_states()` model, in slot order.
+## Latest `_slot_states()` model, in display order (the picker's sort).
 var _slot_entries: Array = []
+## Display-only picker sort, persisted in `[gameplay] slot_sort`. It never
+## changes which file a row action targets: actions carry the slot number.
+var _slot_sort := MenuSettings.DEFAULT_SLOT_SORT
 var _slot_focus_slot := 0
 ## Inline rename: 0 = inactive, otherwise the slot being renamed.
 var _rename_slot := 0
@@ -398,6 +413,10 @@ func _ready() -> void:
 	_save_file_path = _compute_save_path(args)
 	_cli_args = args
 	_items = _menu_items()
+	if args.has("--menu-slots-smoke"):
+		_settings_path = "user://settings_slots_smoke.cfg"
+		if FileAccess.file_exists(_settings_path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
 	if args.has("--display-smoke"):
 		_settings_path = "user://settings_display_smoke.cfg"
 	if args.has("--vsync-smoke"):
@@ -927,6 +946,66 @@ func _has_corrupt_slot() -> bool:
 		if bool(state["present"]) and bool(state["corrupt"]):
 			return true
 	return false
+
+
+## Display order for the picker. `name` keeps slot order (the default and the
+## pre-sort behaviour); the metadata modes sort descending and put a missing or
+## invalid value (the `-1` the probe stores) last. Every mode breaks ties on the
+## slot number, so the order is deterministic when two saves share a population
+## or day, or when both are missing.
+func _slot_sort_entries(states: Array, mode := "") -> Array:
+	var sort_mode := MenuSettings.sanitize_slot_sort(
+		mode if not mode.is_empty() else _slot_sort
+	)
+	var sorted := states.duplicate()
+	if sort_mode != "population" and sort_mode != "age":
+		sorted.sort_custom(func(a, b): return int(a["slot"]) < int(b["slot"]))
+		return sorted
+	var key := "population" if sort_mode == "population" else "age_days"
+	sorted.sort_custom(func(a, b):
+		var a_value := int(a.get(key, -1))
+		var b_value := int(b.get(key, -1))
+		var a_missing := a_value < 0
+		var b_missing := b_value < 0
+		if a_missing != b_missing:
+			return not a_missing
+		if a_value != b_value:
+			return a_value > b_value
+		return int(a["slot"]) < int(b["slot"])
+	)
+	return sorted
+
+
+## Option index for the persisted sort, always valid after sanitizing.
+func _slot_sort_index() -> int:
+	var index := MenuSettings.SLOT_SORTS.find(
+		MenuSettings.sanitize_slot_sort(_slot_sort)
+	)
+	return index if index >= 0 else 0
+
+
+## Slot numbers in display order. Shared by the picker and its smoke.
+func _slot_order(entries: Array) -> Array:
+	var order: Array = []
+	for state in entries:
+		order.append(int(state["slot"]))
+	return order
+
+
+## Persist the choice and rebuild the rows in the new order. Display-only: the
+## row model still carries each slot number, so rename/delete/duplicate keep
+## targeting the same file. Focus stays on the sort control.
+func _on_slot_sort_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.SLOT_SORTS.size():
+		return
+	var chosen := MenuSettings.sanitize_slot_sort(MenuSettings.SLOT_SORTS[index])
+	if chosen == _slot_sort:
+		return
+	_slot_sort = chosen
+	MenuSettings.save_slot_sort(_slot_sort, _settings_path)
+	_refresh_slot_rows()
+	_ring_target = _slots_sort
+	_update_focus_ring()
 
 
 ## Local `YYYY-MM-DD HH:MM` stamp for the save hint.
@@ -2326,6 +2405,27 @@ func _build_slots_overlay() -> void:
 	_slots_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_slots_hint_label)
 
+	var sort_row := HBoxContainer.new()
+	sort_row.name = "SlotsSortRow"
+	sort_row.add_theme_constant_override("separation", 8)
+	column.add_child(sort_row)
+
+	_slots_sort_label = Label.new()
+	_slots_sort_label.name = "SlotsSortLabel"
+	_slots_sort_label.add_theme_font_size_override("font_size", 14)
+	_slots_sort_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_sort_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sort_row.add_child(_slots_sort_label)
+
+	_slots_sort = OptionButton.new()
+	_slots_sort.name = "SlotsSort"
+	_slots_sort.custom_minimum_size = Vector2(190, 34)
+	_slots_sort.focus_mode = Control.FOCUS_ALL
+	_slots_sort.add_theme_font_size_override("font_size", 15)
+	_slots_sort.item_selected.connect(_on_slot_sort_selected)
+	_slots_sort.focus_entered.connect(_on_overlay_focus.bind(_slots_sort))
+	sort_row.add_child(_slots_sort)
+
 	_slot_rows_box = VBoxContainer.new()
 	_slot_rows_box.name = "SlotRows"
 	_slot_rows_box.add_theme_constant_override("separation", 8)
@@ -2374,6 +2474,16 @@ func _refresh_slots_locale() -> void:
 		_slots_duplicate.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.duplicate")
 		_slots_duplicate.accessibility_description = _i18n.t(
 			"base.ui.menu.slots.a11y.duplicate_hint")
+	if _slots_sort != null:
+		_slots_sort_label.text = _i18n.t("base.ui.menu.slots.sort")
+		var selected := _slot_sort_index()
+		_slots_sort.clear()
+		for mode in MenuSettings.SLOT_SORTS:
+			_slots_sort.add_item(_i18n.t("base.ui.menu.slots.sort." + mode))
+		_slots_sort.select(selected)
+		_slots_sort.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.sort")
+		_slots_sort.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.sort_hint")
 	_refresh_slot_rows()
 
 
@@ -2390,7 +2500,7 @@ func _refresh_slot_rows() -> void:
 	_rename_edit = null
 	_confirm_delete_button = null
 	_confirm_cancel_button = null
-	_slot_entries = _slot_states()
+	_slot_entries = _slot_sort_entries(_slot_states())
 	for state in _slot_entries:
 		var entry: Dictionary = state
 		var slot := int(entry["slot"])
@@ -2625,6 +2735,19 @@ func _wire_slot_row_focus() -> void:
 		_slots_cancel.focus_neighbor_bottom = first[0].get_path()
 		last[last.size() - 1].focus_neighbor_bottom = _slots_cancel.get_path()
 		first[0].focus_neighbor_top = last[0].get_path()
+	if _slots_sort != null:
+		# The sort row sits above the slots: Down enters the first row, Up wraps
+		# to Cancel, and Cancel's Up/Down includes the sort control so D-pad
+		# cannot skip it.
+		_slots_sort.focus_neighbor_top = _slots_cancel.get_path()
+		if row_count > 0:
+			var first_controls: Array = row_controls[0]
+			first_controls[0].focus_neighbor_top = _slots_sort.get_path()
+			_slots_sort.focus_neighbor_bottom = first_controls[0].get_path()
+			_slots_cancel.focus_neighbor_bottom = _slots_sort.get_path()
+		else:
+			_slots_sort.focus_neighbor_bottom = _slots_cancel.get_path()
+			_slots_cancel.focus_neighbor_bottom = _slots_sort.get_path()
 
 
 func _slot_state(slot: int) -> Dictionary:
@@ -3048,6 +3171,12 @@ func _run_slots_smoke() -> void:
 		"base.ui.menu.slots.a11y.delete_hint",
 		"base.ui.menu.slots.a11y.confirm_hint",
 		"base.ui.menu.slots.a11y.cancel",
+		"base.ui.menu.slots.sort",
+		"base.ui.menu.slots.sort.name",
+		"base.ui.menu.slots.sort.population",
+		"base.ui.menu.slots.sort.age",
+		"base.ui.menu.slots.a11y.sort",
+		"base.ui.menu.slots.a11y.sort_hint",
 	]:
 		if not _i18n.has_key(key, "en") or not _i18n.has_key(key, "de"):
 			keys_ok = false
@@ -3105,9 +3234,154 @@ func _run_slots_smoke() -> void:
 		failures.append("summary_empty")
 	print("MAIN_MENU_SUMMARY status=ok checks=4 named=1 multi=1")
 
+	# Save-list sort (docs/101): display-only order, persisted choice, missing
+	# metadata last, slot tie-break, and rename-after-sort still targeting the
+	# same slot file.
+	_remove_slots_fixture()
+	var save1 := "{\"format_version\":1,\"fixture\":\"sort1\"}"
+	var save2 := "{\"format_version\":1,\"fixture\":\"sort2\"}"
+	var save3 := "{\"format_version\":1,\"fixture\":\"sort3\"}"
+	var saves := {1: save1, 2: save2, 3: save3}
+	for slot in [1, 2, 3]:
+		_write_slot_fixture(_slot_save_path(slot), str(saves[slot]))
+	_slot_sort = MenuSettings.DEFAULT_SLOT_SORT
+	_refresh_slot_rows()
+	checks += 1
+	if _slot_order(_slot_entries) != [1, 2, 3] or _slot_sort != "name":
+		failures.append("sort_name")
+	# Slot 1 has no info sidecar: missing metadata sorts last in both modes.
+	_write_slot_fixture(
+		_slot_info_path(2), JSON.stringify({"population": 500, "age_days": 40})
+	)
+	_write_slot_fixture(
+		_slot_info_path(3), JSON.stringify({"population": 2000, "age_days": 10})
+	)
+	checks += 1
+	if _slot_order(_slot_sort_entries(_slot_states(), "population")) != [3, 2, 1]:
+		failures.append("sort_population")
+	checks += 1
+	if _slot_order(_slot_sort_entries(_slot_states(), "age")) != [2, 3, 1]:
+		failures.append("sort_age")
+	checks += 1
+	if _slot_order(_slot_sort_entries(_slot_states(), "population"))[2] != 1:
+		failures.append("sort_missing_last")
+	# Equal populations fall back to slot order while age still sorts.
+	_write_slot_fixture(
+		_slot_info_path(1), JSON.stringify({"population": 500, "age_days": 40})
+	)
+	_write_slot_fixture(
+		_slot_info_path(2), JSON.stringify({"population": 500, "age_days": 10})
+	)
+	_write_slot_fixture(
+		_slot_info_path(3), JSON.stringify({"population": 500, "age_days": 20})
+	)
+	checks += 1
+	if _slot_order(_slot_sort_entries(_slot_states(), "population")) != [1, 2, 3]:
+		failures.append("sort_tie")
+	checks += 1
+	if _slot_order(_slot_sort_entries(_slot_states(), "age")) != [1, 3, 2]:
+		failures.append("sort_age_tie")
+	# The control is a focus stop; opening the picker leaves focus on a row.
+	_open_slot_picker()
+	checks += 1
+	if (
+		_slots_sort == null
+		or _slots_sort.focus_mode != Control.FOCUS_ALL
+		or _slots_sort.item_count != MenuSettings.SLOT_SORTS.size()
+		or _slots_sort.selected != _slot_sort_index()
+	):
+		failures.append("sort_control")
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	checks += 1
+	if (
+		_slots_sort.has_focus()
+		or focus_owner == null
+		or not _slot_buttons.values().has(focus_owner)
+	):
+		failures.append("sort_open_focus")
+	# Persist a change, then reload it from the isolated settings file.
+	_slot_sort = "name"
+	_on_slot_sort_selected(1)
+	checks += 1
+	if str(MenuSettings.load_from(_settings_path).get("slot_sort", "")) != "population":
+		failures.append("sort_persist")
+	# A full Settings save that omits the sort preserves the last choice.
+	checks += 1
+	if (
+		MenuSettings.save_to(_settings_path, 55, false) != OK
+		or str(MenuSettings.load_from(_settings_path).get("slot_sort", "")) != "population"
+	):
+		failures.append("sort_settings_preserve")
+	_slot_sort = "name"
+	_load_settings()
+	checks += 1
+	if _slot_sort != "population":
+		failures.append("sort_reload")
+	# A hand-edited bad value and a missing key both fall back to Name.
+	var bad_settings := ConfigFile.new()
+	bad_settings.set_value("gameplay", "slot_sort", "sideways")
+	bad_settings.save(_settings_path)
+	_slot_sort = "population"
+	_load_settings()
+	checks += 1
+	if (
+		_slot_sort != "name"
+		or MenuSettings.sanitize_slot_sort(5) != "name"
+		or MenuSettings.sanitize_slot_sort("POPULATION") != "population"
+	):
+		failures.append("sort_invalid")
+	if FileAccess.file_exists(_settings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
+	_slot_sort = "population"
+	_load_settings()
+	checks += 1
+	if _slot_sort != "name":
+		failures.append("sort_absent")
+	# Rename after sorting: rows display population order, but the action still
+	# writes slot 2's sidecar and never touches its save JSON.
+	_write_slot_fixture(
+		_slot_info_path(1), JSON.stringify({"population": 100, "age_days": 1})
+	)
+	_write_slot_fixture(
+		_slot_info_path(2), JSON.stringify({"population": 900, "age_days": 50})
+	)
+	_write_slot_fixture(
+		_slot_info_path(3), JSON.stringify({"population": 500, "age_days": 20})
+	)
+	_slot_sort = "population"
+	_refresh_slot_rows()
+	checks += 1
+	if _slot_order(_slot_entries) != [2, 3, 1]:
+		failures.append("sort_rename_order")
+	(_slot_rename_buttons[2] as Button).pressed.emit()
+	checks += 1
+	if _rename_slot != 2 or _rename_edit == null:
+		failures.append("sort_rename_open")
+	_rename_edit.text_submitted.emit("Sorted")
+	checks += 1
+	if str(_read_slot_meta(2).get("name", "")) != "Sorted":
+		failures.append("sort_rename_target")
+	checks += 1
+	if FileAccess.get_file_as_string(_slot_save_path(2)) != save2:
+		failures.append("sort_rename_bytes")
+	checks += 1
+	if (
+		FileAccess.file_exists(_slot_meta_path(1))
+		or FileAccess.file_exists(_slot_meta_path(3))
+	):
+		failures.append("sort_rename_other")
+	checks += 1
+	if _slot_order(_slot_entries) != [2, 3, 1]:
+		failures.append("sort_rename_kept_order")
+	_close_slot_picker()
+	_remove_slots_fixture()
+	if FileAccess.file_exists(_settings_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_settings_path))
+
 	if failures.is_empty():
 		print("MAIN_MENU_SLOTS status=ok checks=%d slots=3 readable=1" % checks)
 		print("SLOT_META status=ok checks=%d pop=1 age=1 legacy=1" % meta_checks)
+		print("SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1")
 		get_tree().quit(0)
 	else:
 		for failure in failures:
@@ -3151,6 +3425,9 @@ func _load_settings() -> void:
 	)
 	_reduced_motion = MenuSettings.apply_reduced_motion(
 		state.get("reduced_motion", MenuSettings.DEFAULT_REDUCED_MOTION)
+	)
+	_slot_sort = MenuSettings.sanitize_slot_sort(
+		state.get("slot_sort", MenuSettings.DEFAULT_SLOT_SORT)
 	)
 	_movement_scheme = InputBindings.load_bindings()
 	MenuSettings.apply(_volume, _muted)
@@ -3484,7 +3761,7 @@ func _on_settings_save() -> void:
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
-		_language
+		_language, _slot_sort
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()

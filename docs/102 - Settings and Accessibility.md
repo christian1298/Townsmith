@@ -61,6 +61,7 @@ ui_scale=1.0
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. Read once per world load, so a change applies on the next load, not mid-session. |
+| Save slot sort | Name / Population / Age | Picker display order; stored as `[gameplay] slot_sort`. Population and Age sort descending, missing or invalid stats go last, ties fall back to slot number, and a hand-edited unknown value falls back to Name. Display-only: it never rewrites a save or sidecar. |
 | Reset defaults | Button | Restores every setting in the preview; Save persists, Cancel still restores the opening snapshot. |
 
 The Settings overlay previews every change immediately. **Cancel** restores the snapshot taken when the overlay opened; **Save** persists and leaves the preview in place. Audio-only saves do not overwrite display values.

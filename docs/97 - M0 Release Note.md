@@ -74,7 +74,7 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 
 - Rust gate on `2bffc73` (after the Wave 66 editor work): exit 0, **2,422 tests** (2,406 unit/integration + 16 doctests), 92 binaries. The last Rust addition was the footprint helper in #763; the metrics slice is GDScript only.
 - `scripts/smoke_m0.sh`: sixteen headless smokes, `M0_SMOKE status=ok smokes=16`.
-- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=39 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
+- Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=29`, `PAUSE_MENU_SETTINGS checks=12`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=63 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
 - CI runs all sixteen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, pause menu, controls help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign toast, campaign trade, campaign balance, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` remains the one-command local gate over the same list.
 
@@ -230,3 +230,9 @@ The editor voxel faces now sample a procedural five-layer texture array instead 
 
 - **Server.** Identity bans take an optional expiry (`--for 30m|24h|7d|never`, plus the legacy `--ban-minutes`); single-address IP bans live in the same `0600` sidecar and are normalized (`::ffff:1.2.3.4` → `1.2.3.4`). Expired records stop blocking immediately, are dropped on load with the injected clock, and are pruned again on write. `--ban-list` prints both kinds with `expires=<unix|never>`; `--ban-ip`/`--ban-remove-ip` manage IP records offline; `auth_join` and `resume` consult the IP list before credentials. Legacy files without expiry or `ip_bans` re-save byte-identically (`BAN_EXPIRY status=ok identity=1 ip=1 expired=1 permanent=1`).
 - **Deferred.** CIDR/network bans, `created_by`, and a served IP-ban command.
+
+### Wave 76 sortable save list (2026-12-12)
+
+The save picker gained a focusable **Sort** row: **Name** (slot order, the previous behaviour), **Population**, and **Age** (simulated days), both descending. Missing or invalid `slot-N.info.json` values sort last, ties fall back to slot number, and the choice persists as `[gameplay] slot_sort` with a safe Name fallback for a hand-edited bad value. Sorting is display-only, so rename/delete/duplicate still target the row's own slot file. Marker: `SLOT_SORT status=ok name=1 population=1 age=1 missing=1 persist=1` (`MAIN_MENU_SLOTS checks=63`).
+
+- **Deferred.** A sort-direction toggle, sorting the pause-menu Save-to-slot cycle, and per-profile sort preferences.
