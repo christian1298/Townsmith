@@ -232,6 +232,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | B-28 | Open `F2`, use Up/Down (or the D-pad) to move the gold `>` marker to a resident, press Enter/A, then close with Esc/B. Repeat for a resident with no assigned workplace and for a city with no movement payload. | The card names the citizen, age, home building number, workplace, current activity/route progress, food/water/rest, happiness, and commute. A field the state cannot supply reads `—` with a short reason rather than a fabricated value, and the card never changes a citizen, household, economy, or save checksum. Esc/B closes the card and returns focus to the panel, then closes the panel; pad `RB` focuses the card directly. EN/DE and the headless contract are covered by `scripts/smoke_citizen_detail.sh` (`CITIZEN_DETAIL status=ok checks=<n> hidden=1 select=1 fields=1 missing=1 close=1 pad=1 readonly=1 i18n=1`). |
 
+| B-32 | Complete a building, open its details card, then load a save where the building is about 20 years old. | The Condition row reads `100%` for a new building with the Repair button disabled at full condition, and about `60%` for the aged one with a cost preview on the button. Repairing charges exactly the previewed amount, sets the condition back to 100%, and the button disables again; with an empty treasury the preview disables and the action refuses without charging. The row shows `—` with a reason when the record has no condition, and no citizen, household, or save checksum changes when the card is only read. EN/DE and the headless contract are covered by `scripts/smoke_repair_tool.sh` (`REPAIR_TOOL status=ok checks=<n> preview=1 charge=1 restore=1 funds=1 full=1 i18n=1`). |
+
 **Pass / Fail / Notes:**
 
 | Pass | Fail | Notes |

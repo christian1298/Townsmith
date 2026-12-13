@@ -2211,6 +2211,7 @@ func _setup_ui() -> void:
 	building_detail = BuildingDetail.new()
 	building_detail.name = "BuildingDetail"
 	building_detail.configure(i18n)
+	building_detail.repair_requested.connect(_on_building_repair_requested)
 	layer.add_child(building_detail)
 	citizen_detail = CitizenDetail.new()
 	citizen_detail.name = "CitizenDetail"
@@ -6978,6 +6979,23 @@ func _update_building_detail() -> void:
 
 ## Esc/B path. The building stays selected; focus returns to the world's build
 ## strip, which is the stable keyboard/pad owner for the 3D selection.
+func _on_building_repair_requested(placement_id: int) -> void:
+	if placement_id < 0:
+		return
+	var result: Dictionary = core.world_repair(SEED, placement_id)
+	if bool(result.get("ok", false)) and bool(result.get("applied", false)):
+		_show_campaign_toast(i18n.t("base.ui.repair.done", {
+			"name": str(result.get("name", "")),
+			"cost": i18n.format_float(float(result.get("charged", 0.0)), 2),
+		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+	else:
+		var code := str(result.get("code", result.get("error_code", "unknown")))
+		_show_campaign_toast(i18n.t("base.ui.repair.failed", {"code": code}),
+			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_update_building_detail()
+	_update_hud()
+
+
 func _close_building_detail() -> bool:
 	if building_detail == null or not building_detail.is_open():
 		return false
@@ -7017,6 +7035,15 @@ func _building_detail_state() -> Dictionary:
 		missing["name"] = "base.ui.building_detail.missing.name_unknown"
 	if str(state["blueprint_id"]).strip_edges() == "":
 		missing["blueprint"] = "base.ui.building_detail.missing.no_blueprint"
+
+	var repair: Dictionary = core.repair_preview(SEED, placement_id)
+	if bool(repair.get("ok", false)):
+		state["condition"] = float(repair.get("condition", -1.0))
+		state["can_repair"] = bool(repair.get("can_repair", false))
+		state["repair_cost"] = float(repair.get("cost", 0.0))
+		state["repair_code"] = str(repair.get("code", ""))
+	else:
+		missing["condition"] = "base.ui.building_detail.missing.condition_unknown"
 
 	var category := _starter_category(str(state["blueprint_id"]))
 	if category != "":
