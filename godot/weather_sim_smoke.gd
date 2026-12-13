@@ -60,6 +60,7 @@ func _ready() -> void:
 		]
 	)
 	print("WEATHER_SIM_SMOKE status=%s" % status)
+	get_tree().quit(0 if status == "ok" else 1)
 	for failure in failures:
 		printerr("FAIL ", failure)
 
@@ -103,7 +104,8 @@ func _determinism() -> bool:
 	for day in range(0, PARITY_DAYS):
 		var state: Dictionary = core.weather_sim_for_day(day, SEED, true)
 		first.append(str(state.get("condition", "")))
-		second.append(core.weather_sim_for_day(day, SEED, true))
+		var repeat_state: Dictionary = core.weather_sim_for_day(day, SEED, true)
+		second.append(str(repeat_state.get("condition", "")))
 		var forecast: Dictionary = Weather.forecast_for(day, SEED)
 		if str(state.get("condition", "")) != Weather.sanitize_type(forecast["type"]):
 			parity_ok = false

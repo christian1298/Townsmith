@@ -425,7 +425,8 @@ jobs:
             smoke_repair_tool \
             smoke_stalled_sites \
             smoke_building_move \
-            smoke_one_way_roads; do
+            smoke_one_way_roads \
+            smoke_weather_sim; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
