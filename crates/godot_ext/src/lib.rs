@@ -46,26 +46,27 @@ use core_city::zone::zone_tax_multipliers;
 use core_city::{
     advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
     first_construction_payment, heatmap_grid, normalize_rotation, policy_placement_denial,
-    resolve_settlement_tax, road_cost, settle_first_installment, starter, structure_age_error,
-    summarize, summarize_district, summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState,
-    CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier,
-    CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale,
-    ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
-    EditBatchError, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts,
-    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError,
-    RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
-    ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError,
-    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
-    Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, DAY_SECONDS,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
-    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    projected_monthly_income, resolve_settlement_tax, road_cost, settle_first_installment, starter,
+    structure_age_error, summarize, summarize_district, summarize_heatmap, AdvisorInput,
+    AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityLayout,
+    CityRuntime, CitySummary, CityTier, CongestionEdge, CongestionReport, ConstructionSite,
+    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, Home, Household, IndustryKind,
+    IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore,
+    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
+    NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
+    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
+    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
+    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
+    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix,
+    ZoneStore, ZoneTaxRates, DAY_SECONDS, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
+    MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
+    MAX_WORLD_COORD_M, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -5067,6 +5068,135 @@ impl TownsmithCore {
             Ok(policy) => district_policy_result(seed, &policy),
             Err(error) => district_policy_error_result(&error),
         }
+    }
+
+    /// Replace the per-zone tax rates of one district policy.
+    ///
+    /// Data only: see [`Self::district_policy_create`]. Each rate is a whole
+    /// percentage of the policy base rate, clamped to
+    /// `50..=150` before it reaches the core. The id and every other field
+    /// stay unchanged. The repository is persisted in the world save.
+    #[func]
+    fn district_policy_set_zone_tax_rates(
+        &self,
+        seed: i64,
+        id: i64,
+        residential: i64,
+        commercial: i64,
+        industrial: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("not_found", "district policy id must be non-negative");
+        };
+        let rates = ZoneTaxRates {
+            residential: clamp_zone_tax_rate(residential),
+            commercial: clamp_zone_tax_rate(commercial),
+            industrial: clamp_zone_tax_rate(industrial),
+        };
+        let mut guard = self
+            .policies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_mut() else {
+            return district_policy_error_result(&DistrictPolicyError::NotFound { id });
+        };
+        if store.seed != seed {
+            return district_policy_error_result(&DistrictPolicyError::SeedMismatch {
+                expected: seed,
+                found: store.seed,
+            });
+        }
+        match store.set_zone_tax_rates(id, rates) {
+            Ok(policy) => district_policy_result(seed, &policy),
+            Err(error) => district_policy_error_result(&error),
+        }
+    }
+
+    /// Read-only monthly income projection for one policy and tax base.
+    ///
+    /// Reuses [`projected_monthly_income`] and the economy's default resident
+    /// and business rates, so the projection is the same arithmetic the
+    /// treasury tick uses. `residents` and `employed` are caller-supplied
+    /// counts; the policy editor uses a fixed reference base and never charges
+    /// the treasury. Rates are clamped before use and reported in the result.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn district_policy_zone_projection(
+        &self,
+        seed: i64,
+        id: i64,
+        residential: i64,
+        commercial: i64,
+        industrial: i64,
+        residents: i64,
+        employed: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("not_found", "district policy id must be non-negative");
+        };
+        let (Ok(residents), Ok(employed)) = (u64::try_from(residents), u64::try_from(employed))
+        else {
+            return placement_simple_error(
+                "invalid_projection_base",
+                "projection residents and employed counts must be non-negative",
+            );
+        };
+        let requested = [residential, commercial, industrial];
+        let rates = ZoneTaxRates {
+            residential: clamp_zone_tax_rate(residential),
+            commercial: clamp_zone_tax_rate(commercial),
+            industrial: clamp_zone_tax_rate(industrial),
+        };
+        let guard = self
+            .policies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return district_policy_error_result(&DistrictPolicyError::NotFound { id });
+        };
+        if store.seed != seed {
+            return district_policy_error_result(&DistrictPolicyError::SeedMismatch {
+                expected: seed,
+                found: store.seed,
+            });
+        }
+        let Some(original) = store.get(id) else {
+            return district_policy_error_result(&DistrictPolicyError::NotFound { id });
+        };
+        let mut policy = original.clone();
+        policy.zone_rates = rates;
+        let income = projected_monthly_income(&policy, residents, employed);
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("id", id as i64);
+        result.set("monthly_income", income);
+        result.set("residents", residents as i64);
+        result.set("employed", employed as i64);
+        result.set(
+            "resident_multiplier",
+            f64::from(policy.resident_tax_multiplier()),
+        );
+        result.set(
+            "business_multiplier",
+            f64::from(policy.business_tax_multiplier()),
+        );
+        result.set(
+            "zone_rates",
+            &zone_tax_rates_to_dictionary(rates).to_variant(),
+        );
+        let clamped = [rates.residential, rates.commercial, rates.industrial]
+            .iter()
+            .zip(requested)
+            .any(|(stored, requested)| i64::from(*stored) != requested);
+        result.set("clamped", clamped);
+        result
     }
 
     /// Remove one district policy by id.
@@ -13711,6 +13841,7 @@ fn policy_tax_weights(
     }
     let resident = weighted_tax_multiplier(
         policies,
+        TaxSide::Resident,
         homes.iter().filter_map(|(&id, center)| {
             let residents = population
                 .households
@@ -13722,6 +13853,7 @@ fn policy_tax_weights(
     .unwrap_or(1.0);
     let business = weighted_tax_multiplier(
         policies,
+        TaxSide::Business,
         workplaces.iter().map(|workplace| {
             let staffed = staffing.get(&workplace.id).copied().unwrap_or(0);
             (workplace.center, f64::from(staffed))
@@ -13731,12 +13863,24 @@ fn policy_tax_weights(
     PolicyTaxWeights::new(resident, business).unwrap_or(PolicyTaxWeights::ONE)
 }
 
+/// Which side of the aggregate ledger a contribution belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaxSide {
+    Resident,
+    Business,
+}
+
 /// Weighted average of the district tax multiplier across `contributions`.
+///
+/// The side selects the effective multiplier: the residential rate scales
+/// residents and the commercial/industrial average scales jobs. With neutral
+/// zone rates both are exactly the stored policy `tax_multiplier`.
 ///
 /// `None` means the contribution weights are empty or produced a non-finite
 /// average, so the caller keeps that tax side neutral.
 fn weighted_tax_multiplier(
     policies: &DistrictPolicyStore,
+    side: TaxSide,
     contributions: impl Iterator<Item = ([f32; 2], f64)>,
 ) -> Option<f64> {
     let mut weighted = 0.0;
@@ -13747,7 +13891,10 @@ fn weighted_tax_multiplier(
         }
         let multiplier = policies
             .effect_at(center, 1.0, 1.0)
-            .map_or(1.0, |effect| f64::from(effect.tax_multiplier));
+            .map_or(1.0, |effect| match side {
+                TaxSide::Resident => f64::from(effect.resident_tax_multiplier()),
+                TaxSide::Business => f64::from(effect.business_tax_multiplier()),
+            });
         weighted += multiplier * contribution;
         weight += contribution;
     }
@@ -14768,6 +14915,10 @@ fn district_policy_to_dictionary(policy: &DistrictPolicy) -> VarDictionary {
     result.set("radius_m", f64::from(policy.radius_m));
     result.set("tax_multiplier", f64::from(policy.tax_multiplier));
     result.set("service_funding", f64::from(policy.service_funding));
+    result.set(
+        "zone_rates",
+        &zone_tax_rates_to_dictionary(policy.zone_rates).to_variant(),
+    );
     result.set("construction_allowed", policy.construction_allowed);
     let allowlist: Vec<GString> = policy
         .blueprint_allowlist
@@ -14783,6 +14934,23 @@ fn district_policy_to_dictionary(policy: &DistrictPolicy) -> VarDictionary {
 
 fn district_policy_error_result(error: &DistrictPolicyError) -> VarDictionary {
     placement_simple_error(error.code(), error.to_string())
+}
+
+fn zone_tax_rates_to_dictionary(rates: ZoneTaxRates) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("residential", i64::from(rates.residential));
+    result.set("commercial", i64::from(rates.commercial));
+    result.set("industrial", i64::from(rates.industrial));
+    result.set("min", i64::from(MIN_DISTRICT_ZONE_TAX_RATE));
+    result.set("max", i64::from(MAX_DISTRICT_ZONE_TAX_RATE));
+    result
+}
+
+/// Clamp a bridge-provided zone rate, including negative and oversized input.
+fn clamp_zone_tax_rate(value: i64) -> u16 {
+    u16::try_from(value)
+        .unwrap_or(MIN_DISTRICT_ZONE_TAX_RATE)
+        .clamp(MIN_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE)
 }
 
 /// One copy of the full district policy registry.
@@ -16758,6 +16926,62 @@ mod tests {
         assert_eq!(state.count, 1);
         assert_eq!(state.policies, vec![policy]);
         assert_eq!(state.checksum, store.checksum());
+    }
+
+    #[test]
+    fn district_policy_zone_rates_are_projection_ready() {
+        let mut store = DistrictPolicyStore::new(2026);
+        let policy = store
+            .create(&district_policy_request("Riverside"))
+            .expect("create");
+        let rates = ZoneTaxRates {
+            residential: 150,
+            commercial: 120,
+            industrial: 80,
+        };
+        let policy = store.set_zone_tax_rates(policy.id, rates).expect("rates");
+
+        let derived = core_city::DistrictPolicyEffect::from_policy(&policy, 8.0, 4.0);
+        assert_eq!(derived.resident_tax_multiplier(), 1.5);
+        assert_eq!(derived.business_tax_multiplier(), 1.0);
+        assert_eq!(
+            projected_monthly_income(&policy, 1_000, 500),
+            (1_000.0 * 8.0 * 1.5 + 500.0 * 4.0) * 30.0
+        );
+
+        assert_eq!(clamp_zone_tax_rate(999), MAX_DISTRICT_ZONE_TAX_RATE);
+        assert_eq!(clamp_zone_tax_rate(-4), MIN_DISTRICT_ZONE_TAX_RATE);
+    }
+
+    #[test]
+    fn district_policy_world_save_round_trips_zone_rates_and_omits_neutral() {
+        let mut store = DistrictPolicyStore::new(2026);
+        let policy = store
+            .create(&district_policy_request("Riverside"))
+            .expect("create");
+        let base = "{\n  \"format_version\": 1,\n  \"seed\": 2026,\n  \"next_id\": 1,\n  \"placements\": []\n}\n";
+        let neutral =
+            attach_optional_policies(base.to_string(), Some(&store), 2026).expect("neutral save");
+        assert!(!neutral.contains("zone_rates"), "{neutral}");
+        let loaded = policies_from_world_json(&neutral, 2026)
+            .expect("load")
+            .expect("registry");
+        assert_eq!(loaded, store);
+
+        let rates = ZoneTaxRates {
+            residential: 150,
+            commercial: 125,
+            industrial: 75,
+        };
+        store.set_zone_tax_rates(policy.id, rates).expect("rates");
+        let rated =
+            attach_optional_policies(base.to_string(), Some(&store), 2026).expect("rated save");
+        assert!(rated.contains("\"zone_rates\""));
+        let loaded = policies_from_world_json(&rated, 2026)
+            .expect("load")
+            .expect("registry");
+        assert_eq!(loaded.get(policy.id).expect("policy").zone_rates, rates);
+        assert_eq!(loaded.checksum(), store.checksum());
     }
 
     #[test]
@@ -19650,6 +19874,65 @@ mod tests {
             ),
             PolicyTaxWeights::ONE
         );
+    }
+
+    #[test]
+    fn zone_rates_scale_the_resident_and_business_sides_separately() {
+        let mut store = test_policy(7, "Zoned", [0.0, 0.0], 100.0, 1.0);
+        store
+            .set_zone_tax_rates(
+                1,
+                ZoneTaxRates {
+                    residential: 150,
+                    commercial: 120,
+                    industrial: 80,
+                },
+            )
+            .expect("rates");
+        let runtime = test_runtime(7, &[(1, 4, 3)], &[(10, 3)]);
+        let homes = home_centers(&[(1, [10.0, 0.0])]);
+        let workplaces = [Workplace {
+            id: 10,
+            slots: 4,
+            center: [-10.0, 0.0],
+        }];
+        let weights = policy_tax_weights(
+            Some(&store),
+            7,
+            Some(7),
+            Some(&runtime),
+            &homes,
+            &workplaces,
+            &runtime.staffing,
+            None,
+        );
+        assert!((weights.resident() - 1.5).abs() < 1e-6);
+        assert!((weights.business() - 1.0).abs() < 1e-6);
+
+        // A resident-only rate change must not move the business side, and
+        // vice versa.
+        store
+            .set_zone_tax_rates(
+                1,
+                ZoneTaxRates {
+                    residential: 50,
+                    commercial: 150,
+                    industrial: 150,
+                },
+            )
+            .expect("rates");
+        let weights = policy_tax_weights(
+            Some(&store),
+            7,
+            Some(7),
+            Some(&runtime),
+            &homes,
+            &workplaces,
+            &runtime.staffing,
+            None,
+        );
+        assert!((weights.resident() - 0.5).abs() < 1e-6);
+        assert!((weights.business() - 1.5).abs() < 1e-6);
     }
 
     #[test]

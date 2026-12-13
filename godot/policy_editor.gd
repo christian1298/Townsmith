@@ -49,6 +49,18 @@ const MAX_TAX := 4.0
 const MAX_FUNDING := 2.0
 const MAX_WORLD_COORD_M := 1000000.0
 
+# Per-zone rates are whole percentages of the policy base rate. The bridge
+# clamps hand-edited values; the SpinBoxes clamp their own display.
+const MIN_ZONE_RATE := 50
+const MAX_ZONE_RATE := 150
+const ZONE_RATE_STEP := 5
+const ZONE_RATE_KEYS := ["residential", "commercial", "industrial"]
+## Reference tax base for the read-only monthly projection. The policy editor
+## is standalone, so it deliberately projects a fixed sample rather than an
+## empty local city; the arithmetic is the treasury's own tax formula.
+const PROJECTION_RESIDENTS := 1000
+const PROJECTION_JOBS := 500
+
 # Deterministic, overlap-free defaults around the origin. Index 0 is the
 # origin; the rest sit on a 160 m square ring, so radius-64 defaults never
 # overlap and repeated creates are reproducible.
@@ -115,6 +127,11 @@ const GAMEPAD_FOCUS_RING := [
 	"create_default",
 	"create",
 	"save",
+	"rate_residential",
+	"rate_commercial",
+	"rate_industrial",
+	"rate_confirm",
+	"rate_cancel",
 	"remove",
 ]
 
@@ -161,6 +178,19 @@ var _funding: SpinBox
 var _construction: CheckBox
 var _allowlist_edit: LineEdit
 var _remove_id: SpinBox
+
+## Per-zone rate rows. `_rate_rows[zone]` is `{spin, status, name}`.
+var _rate_rows := {}
+var _rate_original := {}
+var _rate_pending := {}
+var _rate_projection_label: Label
+var _rate_message_label: Label
+var _rate_confirm_button: Button
+var _rate_cancel_button: Button
+## True while `_load_form` writes the widgets, so value_changed is ignored.
+var _rates_loading := false
+## Pad edit mode: one `ZONE_RATE_KEYS` entry, or empty when not editing a row.
+var _rate_editing := ""
 
 
 func _ready() -> void:
@@ -428,6 +458,7 @@ func _select_policy(id: int) -> void:
 	if policy.is_empty():
 		_selected_id = 0
 		_form_title.text = "No policy selected"
+		_set_rate_state(_default_zone_rates(), _default_zone_rates())
 		_refresh_accessibility()
 		return
 	_selected_id = id
@@ -454,6 +485,8 @@ func _load_form(policy: Dictionary) -> void:
 	for entry in allowlist:
 		entries.append(str(entry))
 	_allowlist_edit.text = ", ".join(entries)
+	var rates := _zone_rates_from_policy(policy)
+	_set_rate_state(rates, rates)
 
 
 func _set_form(
@@ -474,6 +507,216 @@ func _set_form(
 	_funding.set_value_no_signal(funding)
 	_construction.button_pressed = construction
 	_allowlist_edit.text = allowlist
+
+
+func _default_zone_rates() -> Dictionary:
+	return {
+		"residential": 100,
+		"commercial": 100,
+		"industrial": 100,
+	}
+
+
+## Read the bridge payload's `zone_rates` object, defaulting every missing or
+## non-numeric field to the neutral 100%. The core clamps stored values, so a
+## loaded record is already inside 50..150.
+func _zone_rates_from_policy(policy: Dictionary) -> Dictionary:
+	var rates := _default_zone_rates()
+	var raw = policy.get("zone_rates", null)
+	if raw is Dictionary:
+		for zone in ZONE_RATE_KEYS:
+			var value = raw.get(zone, 100)
+			if value is int or value is float:
+				rates[zone] = clampi(int(value), MIN_ZONE_RATE, MAX_ZONE_RATE)
+	return rates
+
+
+## Replace the original and pending rate state, update the widgets, and refresh
+## the row status and projection. This is the only writer of `_rate_original`.
+func _set_rate_state(original: Dictionary, pending: Dictionary) -> void:
+	_rate_original = original.duplicate()
+	_rate_pending = pending.duplicate()
+	_rates_loading = true
+	for zone in ZONE_RATE_KEYS:
+		var row: Dictionary = _rate_rows.get(zone, {})
+		var spin: SpinBox = row.get("spin", null)
+		if spin != null:
+			spin.set_value_no_signal(float(_rate_pending.get(zone, 100)))
+	_rates_loading = false
+	_rate_editing = ""
+	_refresh_rate_rows()
+
+
+## Row status, confirm/cancel enablement, and the live projection.
+func _refresh_rate_rows() -> void:
+	if _rate_rows.is_empty():
+		return
+	var projection := _rate_projection()
+	var has_policy := _find_policy(_selected_id).size() > 0
+	for zone in ZONE_RATE_KEYS:
+		var row: Dictionary = _rate_rows.get(zone, {})
+		var status: Label = row.get("status", null)
+		if status == null:
+			continue
+		var old_rate := int(_rate_original.get(zone, 100))
+		var new_rate := int(_rate_pending.get(zone, 100))
+		var text: String = _i18n.t("base.ui.tax_rates.value", {
+			"rate": _i18n.format_int(new_rate),
+		})
+		if new_rate != old_rate:
+			text = _i18n.t("base.ui.tax_rates.pending", {
+				"old": _i18n.format_int(old_rate),
+				"new": _i18n.format_int(new_rate),
+			})
+		status.text = text
+	_refresh_rate_projection_label(projection, has_policy)
+	var changed := _rates_changed()
+	if _rate_confirm_button != null:
+		_rate_confirm_button.disabled = not has_policy or not changed
+	if _rate_cancel_button != null:
+		_rate_cancel_button.disabled = not has_policy or not changed
+	if has_policy:
+		_refresh_accessibility()
+
+
+func _rates_changed() -> bool:
+	for zone in ZONE_RATE_KEYS:
+		if int(_rate_pending.get(zone, 100)) != int(_rate_original.get(zone, 100)):
+			return true
+	return false
+
+
+## Clamp and step one pending rate, then refresh the row and projection.
+func _step_rate(zone: String, delta: int) -> void:
+	var next := clampi(
+		int(_rate_pending.get(zone, 100)) + delta, MIN_ZONE_RATE, MAX_ZONE_RATE
+	)
+	_rate_pending[zone] = next
+	var row: Dictionary = _rate_rows.get(zone, {})
+	var spin: SpinBox = row.get("spin", null)
+	if spin != null:
+		_rates_loading = true
+		spin.set_value_no_signal(float(next))
+		_rates_loading = false
+	_refresh_rate_rows()
+
+
+## Bridge projection for the pending rates. Returns the payload or an empty
+## dictionary when no policy is selected.
+func _rate_projection() -> Dictionary:
+	if _core == null or _find_policy(_selected_id).is_empty():
+		return {}
+	return _core.district_policy_zone_projection(
+		_seed,
+		_selected_id,
+		int(_rate_pending.get("residential", 100)),
+		int(_rate_pending.get("commercial", 100)),
+		int(_rate_pending.get("industrial", 100)),
+		PROJECTION_RESIDENTS,
+		PROJECTION_JOBS
+	)
+
+
+func _refresh_rate_projection_label(projection: Dictionary, has_policy: bool) -> void:
+	if _rate_projection_label == null:
+		return
+	if not has_policy or projection.is_empty():
+		_rate_projection_label.text = _i18n.t("base.ui.tax_rates.projection_empty")
+		return
+	if not bool(projection.get("ok", false)):
+		_rate_projection_label.text = _i18n.t("base.ui.tax_rates.projection_unavailable")
+		return
+	_rate_projection_label.text = _i18n.t("base.ui.tax_rates.projection", {
+		"income": _i18n.format_float(float(projection.get("monthly_income", 0.0)), 0),
+		"residents": _i18n.format_int(PROJECTION_RESIDENTS),
+		"jobs": _i18n.format_int(PROJECTION_JOBS),
+	})
+
+
+func _on_rate_changed(value: float, zone: String) -> void:
+	if _rates_loading:
+		return
+	var row: Dictionary = _rate_rows.get(zone, {})
+	var spin: SpinBox = row.get("spin", null)
+	if spin != null and not is_equal_approx(spin.value, value):
+		_rates_loading = true
+		spin.set_value_no_signal(value)
+		_rates_loading = false
+	_rate_pending[zone] = int(round(value))
+	_refresh_rate_rows()
+
+
+func _zone_name_key(zone: String) -> String:
+	return "base.ui.tax_rates.%s" % zone
+
+
+func _zone_label(zone: String) -> String:
+	return _i18n.t(_zone_name_key(zone))
+
+
+## Commit all three pending rates through the bridge. The core clamps each
+## value; when the stored value differs, the row-level message names the clamp.
+func _confirm_rates() -> Dictionary:
+	if _core == null:
+		_set_rate_message(_i18n.t("base.ui.tax_rates.no_core"), true)
+		return {"ok": false, "error_code": "no_core"}
+	if _find_policy(_selected_id).is_empty():
+		_set_rate_message(_i18n.t("base.ui.tax_rates.no_policy"), true)
+		return {"ok": false, "error_code": "no_policy"}
+	var requested := _rate_pending.duplicate()
+	var result: Dictionary = _core.district_policy_set_zone_tax_rates(
+		_seed,
+		_selected_id,
+		int(requested.get("residential", 100)),
+		int(requested.get("commercial", 100)),
+		int(requested.get("industrial", 100))
+	)
+	if not bool(result.get("ok", false)):
+		_set_rate_message(
+			_i18n.t("base.ui.tax_rates.failed", {
+				"code": str(result.get("error_code", "error")),
+			}),
+			true
+		)
+		return result
+	var policy: Dictionary = result.get("policy", {})
+	var stored := _zone_rates_from_policy(policy)
+	var reasons: Array[String] = []
+	for zone in ZONE_RATE_KEYS:
+		if int(stored.get(zone, 100)) != int(requested.get(zone, 100)):
+			reasons.append(_i18n.t("base.ui.tax_rates.clamped", {
+				"zone": _zone_label(zone),
+				"value": _i18n.format_int(int(requested.get(zone, 100))),
+				"min": _i18n.format_int(MIN_ZONE_RATE),
+				"max": _i18n.format_int(MAX_ZONE_RATE),
+			}))
+	_set_rate_state(stored, stored)
+	if reasons.is_empty():
+		_set_rate_message(_i18n.t("base.ui.tax_rates.confirmed"), false)
+	else:
+		_set_rate_message(" · ".join(reasons), true)
+	_set_message(_i18n.t("base.ui.tax_rates.confirmed"), reasons.is_empty())
+	_refresh()
+	_select_policy(_selected_id)
+	return result
+
+
+## Restore every pending rate from the last committed record.
+func _cancel_rates() -> void:
+	if _find_policy(_selected_id).is_empty():
+		_set_rate_message(_i18n.t("base.ui.tax_rates.no_policy"), true)
+		return
+	_set_rate_state(_rate_original, _rate_original)
+	_set_rate_message(_i18n.t("base.ui.tax_rates.cancelled"), false)
+
+
+func _set_rate_message(text: String, is_error: bool) -> void:
+	if _rate_message_label == null:
+		return
+	_rate_message_label.text = text
+	_rate_message_label.add_theme_color_override(
+		"font_color", ERROR_COLOR if is_error else OK_COLOR
+	)
 
 
 func _default_center(index: int) -> Vector2:
@@ -560,6 +803,22 @@ func gamepad_snapshot() -> Dictionary:
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
+	# While a rate row is in edit mode, Left/Right step the pending value and
+	# Accept/Cancel leave the mode. Nothing is committed here: Confirm still
+	# owns the bridge call.
+	if not _rate_editing.is_empty():
+		match action:
+			"ui_left":
+				_step_rate(_rate_editing, -ZONE_RATE_STEP)
+			"ui_right":
+				_step_rate(_rate_editing, ZONE_RATE_STEP)
+			"ui_accept", "ui_cancel":
+				_rate_editing = ""
+			_:
+				return false
+		_gamepad_active = action != "ui_cancel"
+		_last_action = action
+		return true
 	var handled := false
 	match action:
 		"ui_up":
@@ -621,6 +880,19 @@ func _gamepad_focus_move(direction: int) -> bool:
 ## buttons call their existing handlers; fields take keyboard focus. Every
 ## branch already exists in the mouse/keyboard UI.
 func _gamepad_accept() -> bool:
+	if _gamepad_focus == "rate_confirm":
+		_confirm_rates()
+		return true
+	if _gamepad_focus == "rate_cancel":
+		_cancel_rates()
+		return true
+	if _gamepad_focus.begins_with("rate_"):
+		var zone := _gamepad_focus.trim_prefix("rate_")
+		if ZONE_RATE_KEYS.has(zone):
+			if _find_policy(_selected_id).is_empty():
+				return false
+			_rate_editing = zone
+			return true
 	match _gamepad_focus:
 		"list":
 			if _find_policy(_selected_id).is_empty():
@@ -676,12 +948,23 @@ func _gamepad_field(focus: String) -> Control:
 			return _allowlist_edit
 		"remove_id":
 			return _remove_id
+		"rate_residential":
+			return _rate_rows.get("residential", {}).get("spin", null)
+		"rate_commercial":
+			return _rate_rows.get("commercial", {}).get("spin", null)
+		"rate_industrial":
+			return _rate_rows.get("industrial", {}).get("spin", null)
+		"rate_confirm":
+			return _rate_confirm_button
+		"rate_cancel":
+			return _rate_cancel_button
 	return null
 
 
 ## Cancel releases the gamepad focus; selection, bridge state, and the checksum
 ## stay exactly as they were.
 func _gamepad_cancel() -> bool:
+	_rate_editing = ""
 	_gamepad_focus = "list"
 	return true
 
@@ -933,6 +1216,8 @@ func _build_form_panel() -> Control:
 	_tax = _add_spin(grid, "Tax multiplier", MIN_TAX, MAX_TAX, 0.05, DEFAULT_TAX)
 	_funding = _add_spin(grid, "Service funding", 0.0, MAX_FUNDING, 0.05, DEFAULT_FUNDING)
 
+	_add_zone_rate_rows(box)
+
 	var construction_label := Label.new()
 	construction_label.text = "Construction"
 	grid.add_child(construction_label)
@@ -1018,6 +1303,82 @@ func _add_spin(
 	return spin
 
 
+## Zone-rate block: three bounded rows, a live projection, and explicit
+## Confirm/Cancel. Editing only touches `_rate_pending`; the bridge sees a value
+## only when Confirm runs.
+func _add_zone_rate_rows(box: VBoxContainer) -> void:
+	var section := VBoxContainer.new()
+	section.add_theme_constant_override("separation", 4)
+	box.add_child(section)
+
+	var title := Label.new()
+	title.text = _i18n.t("base.ui.tax_rates.title")
+	title.add_theme_font_size_override("font_size", 15)
+	section.add_child(title)
+
+	var hint := Label.new()
+	hint.text = _i18n.t("base.ui.tax_rates.hint")
+	hint.add_theme_color_override("font_color", MUTED_COLOR)
+	hint.add_theme_font_size_override("font_size", 12)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(hint)
+
+	for zone in ZONE_RATE_KEYS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		section.add_child(row)
+
+		var name_label := Label.new()
+		name_label.text = _zone_label(zone)
+		name_label.custom_minimum_size = Vector2(110.0, 0.0)
+		row.add_child(name_label)
+
+		var spin := SpinBox.new()
+		spin.min_value = MIN_ZONE_RATE
+		spin.max_value = MAX_ZONE_RATE
+		spin.step = ZONE_RATE_STEP
+		spin.value = 100.0
+		spin.allow_lesser = true
+		spin.allow_greater = true
+		spin.custom_minimum_size = Vector2(110.0, 0.0)
+		spin.value_changed.connect(_on_rate_changed.bind(zone))
+		row.add_child(spin)
+
+		var status := Label.new()
+		status.add_theme_color_override("font_color", TEXT_COLOR)
+		status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(status)
+
+		_rate_rows[zone] = {"spin": spin, "status": status, "name": name_label}
+
+	_rate_projection_label = Label.new()
+	_rate_projection_label.add_theme_color_override("font_color", OK_COLOR)
+	_rate_projection_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_rate_projection_label)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	section.add_child(actions)
+
+	_rate_confirm_button = Button.new()
+	_rate_confirm_button.text = _i18n.t("base.ui.tax_rates.confirm")
+	_rate_confirm_button.pressed.connect(_confirm_rates)
+	_rate_confirm_button.disabled = true
+	actions.add_child(_rate_confirm_button)
+
+	_rate_cancel_button = Button.new()
+	_rate_cancel_button.text = _i18n.t("base.ui.tax_rates.cancel")
+	_rate_cancel_button.pressed.connect(_cancel_rates)
+	_rate_cancel_button.disabled = true
+	actions.add_child(_rate_cancel_button)
+
+	_rate_message_label = Label.new()
+	_rate_message_label.add_theme_font_size_override("font_size", 12)
+	_rate_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_rate_message_label)
+	_set_rate_state(_default_zone_rates(), _default_zone_rates())
+
+
 func _panel_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.09, 0.105, 0.125)
@@ -1087,6 +1448,18 @@ func accessibility_snapshot() -> Dictionary:
 		"radius": _a11y_entry(_radius, "number_field"),
 		"tax": _a11y_entry(_tax, "number_field"),
 		"funding": _a11y_entry(_funding, "number_field"),
+		"rate_residential": _a11y_entry(
+			_rate_rows.get("residential", {}).get("spin", null), "number_field"
+		),
+		"rate_commercial": _a11y_entry(
+			_rate_rows.get("commercial", {}).get("spin", null), "number_field"
+		),
+		"rate_industrial": _a11y_entry(
+			_rate_rows.get("industrial", {}).get("spin", null), "number_field"
+		),
+		"rate_projection": _a11y_entry(_rate_projection_label, "status"),
+		"rate_confirm": _a11y_entry(_rate_confirm_button, "button"),
+		"rate_cancel": _a11y_entry(_rate_cancel_button, "button"),
 		"construction": _a11y_entry(_construction, "check_box"),
 		"allowlist": _a11y_entry(_allowlist_edit, "text_field"),
 		"remove_id": _a11y_entry(_remove_id, "number_field"),
@@ -1205,6 +1578,47 @@ func _refresh_accessibility() -> void:
 		_funding.accessibility_description = _field_description(
 			_spin_text(_funding), "Service funding, 0 to 2.0."
 		)
+	for zone in ZONE_RATE_KEYS:
+		var row: Dictionary = _rate_rows.get(zone, {})
+		var spin: SpinBox = row.get("spin", null)
+		if spin == null:
+			continue
+		spin.accessibility_name = _i18n.t("base.ui.tax_rates.a11y_%s" % zone)
+		spin.accessibility_description = _bounded(
+			_i18n.t("base.ui.tax_rates.a11y_detail", {
+				"zone": _zone_label(zone),
+				"rate": _i18n.format_int(int(_rate_pending.get(zone, 100))),
+				"old": _i18n.format_int(int(_rate_original.get(zone, 100))),
+				"projection": (
+					_rate_projection_label.text
+					if _rate_projection_label != null
+					else _i18n.t("base.ui.tax_rates.projection_empty")
+				),
+			})
+		)
+	if _rate_projection_label != null:
+		_rate_projection_label.accessibility_name = _i18n.t(
+			"base.ui.tax_rates.a11y_projection"
+		)
+		_set_a11y_text(
+			_rate_projection_label,
+			_i18n.t("base.ui.tax_rates.a11y_projection"),
+			_rate_projection_label.text
+		)
+	if _rate_confirm_button != null:
+		_rate_confirm_button.accessibility_name = _i18n.t(
+			"base.ui.tax_rates.confirm"
+		)
+		_rate_confirm_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.tax_rates.a11y_confirm")
+		)
+	if _rate_cancel_button != null:
+		_rate_cancel_button.accessibility_name = _i18n.t(
+			"base.ui.tax_rates.cancel"
+		)
+		_rate_cancel_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.tax_rates.a11y_cancel")
+		)
 	if _construction != null:
 		_construction.accessibility_name = "Construction allowed"
 		_construction.accessibility_description = _bounded(
@@ -1319,6 +1733,248 @@ func _a11y_no_leak(snapshot: Dictionary) -> bool:
 
 
 # --- Headless smoke --------------------------------------------------------
+
+## Per-zone rate contract used by `godot/tax_sliders_smoke.gd`.
+##
+## Exercises the real form path: create a policy, edit the three rows, prove
+## that nothing persists before Confirm, that Cancel restores, that a hand-edited
+## rate clamps with a visible reason, that the projection follows the pending
+## rates, that the pad can step a row, and that the world save round-trips the
+## values while a neutral policy omits them. Returns the flags for the marker.
+func run_tax_sliders_smoke() -> Dictionary:
+	var checks := 0
+	var status := "ok"
+	var flags := {
+		"res": false,
+		"com": false,
+		"ind": false,
+		"clamp": false,
+		"cancel": false,
+		"persist": false,
+		"projection": false,
+		"pad": false,
+	}
+	_i18n.set_locale("en")
+	_seed = DEFAULT_SEED
+	_reset_session(false)
+	_set_form("Rates Smoke", 0.0, 0.0, 64.0, 1.0, 1.0, true, "")
+	var created := _create_from_form()
+	var id := int((created.get("policy", {}) as Dictionary).get("id", 0))
+	checks += 1
+	if not bool(created.get("ok", false)) or id <= 0:
+		status = status if status != "ok" else "create"
+		return {"status": status, "checks": checks, "flags": flags}
+	_select_policy(id)
+
+	var rates := _zone_rates_from_policy(_find_policy(id))
+	checks += 1
+	if (
+		int(rates.get("residential", 0)) != 100
+		or int(rates.get("commercial", 0)) != 100
+		or int(rates.get("industrial", 0)) != 100
+	):
+		status = status if status != "ok" else "default_rates"
+
+	var baseline: Dictionary = _core.district_policy_zone_projection(
+		_seed, id, 100, 100, 100, PROJECTION_RESIDENTS, PROJECTION_JOBS
+	)
+	checks += 1
+	if not bool(baseline.get("ok", false)) \
+		or absf(float(baseline.get("monthly_income", 0.0)) - 300000.0) > 1.0:
+		status = status if status != "ok" else "projection_base"
+
+	# Residential edit is pending only: the stored record is unchanged until
+	# Confirm, and the row shows old → new.
+	_on_rate_changed(130.0, "residential")
+	checks += 1
+	if str(_rate_rows["residential"]["status"].text) != "100% → 130%":
+		status = status if status != "ok" else "pending_row"
+	checks += 1
+	if int(_zone_rates_from_policy(_find_policy(id)).get("residential", 0)) != 100:
+		status = status if status != "ok" else "pending_stored"
+	var pending_projection := _rate_projection()
+	checks += 1
+	if (
+		not bool(pending_projection.get("ok", false))
+		or absf(float(pending_projection.get("monthly_income", 0.0)) - 372000.0) > 1.0
+	):
+		status = status if status != "ok" else "projection_pending"
+	flags["projection"] = status == "ok"
+
+	var saved_res := _confirm_rates()
+	checks += 1
+	if (
+		not bool(saved_res.get("ok", false))
+		or int(_zone_rates_from_policy(_find_policy(id)).get("residential", 0)) != 130
+	):
+		status = status if status != "ok" else "res_commit"
+	flags["res"] = status == "ok"
+
+	_on_rate_changed(120.0, "commercial")
+	_confirm_rates()
+	checks += 1
+	if int(_zone_rates_from_policy(_find_policy(id)).get("commercial", 0)) != 120:
+		status = status if status != "ok" else "com_commit"
+	flags["com"] = status == "ok"
+	_on_rate_changed(100.0, "industrial")
+	_confirm_rates()
+	checks += 1
+	if int(_zone_rates_from_policy(_find_policy(id)).get("industrial", 0)) != 100:
+		status = status if status != "ok" else "ind_commit"
+	flags["ind"] = status == "ok"
+
+	# Hand-edited 999% clamps to 150% and the row-level reason names the bound.
+	_on_rate_changed(999.0, "residential")
+	_confirm_rates()
+	checks += 1
+	if int(_zone_rates_from_policy(_find_policy(id)).get("residential", 0)) != MAX_ZONE_RATE:
+		status = status if status != "ok" else "clamp_value"
+	checks += 1
+	if not _rate_message_label.text.contains("150"):
+		status = status if status != "ok" else "clamp_reason"
+	flags["clamp"] = status == "ok"
+
+	# Cancel restores the committed value and the row text.
+	_on_rate_changed(60.0, "residential")
+	checks += 1
+	if int(_rate_rows["residential"]["spin"].value) != 60:
+		status = status if status != "ok" else "cancel_pending"
+	_cancel_rates()
+	checks += 1
+	if (
+		int(_rate_rows["residential"]["spin"].value) != MAX_ZONE_RATE
+		or int(_zone_rates_from_policy(_find_policy(id)).get("residential", 0)) != MAX_ZONE_RATE
+		or str(_rate_rows["residential"]["status"].text) != "150%"
+	):
+		status = status if status != "ok" else "cancel_restore"
+	flags["cancel"] = status == "ok"
+
+	# Pad: focus the commercial row, Accept enters edit, Right steps +5, Accept
+	# leaves edit, Confirm commits. The bridge sees only the final value.
+	_gamepad_focus = "rate_commercial"
+	_gamepad_accept()
+	checks += 1
+	if _rate_editing != "commercial":
+		status = status if status != "ok" else "pad_enter"
+	gamepad_action("ui_right")
+	checks += 1
+	if int(_rate_pending.get("commercial", 0)) != 125:
+		status = status if status != "ok" else "pad_step"
+	gamepad_action("ui_accept")
+	checks += 1
+	if not _rate_editing.is_empty():
+		status = status if status != "ok" else "pad_exit"
+	_confirm_rates()
+	if int(_zone_rates_from_policy(_find_policy(id)).get("commercial", 0)) != 125:
+		status = status if status != "ok" else "pad_commit"
+	flags["pad"] = status == "ok"
+
+	# The a11y labels name the zone, rate, and projection and stay bounded in
+	# both supported locales.
+	for locale in ["en", "de"]:
+		_i18n.set_locale(locale)
+		_refresh_rate_rows()
+		var snap := accessibility_snapshot()
+		var entries: Dictionary = snap["entries"]
+		checks += 1
+		if not (snap["counts"] as Dictionary)["unlabelled"].is_empty():
+			status = status if status != "ok" else "a11y_unlabelled_%s" % locale
+		for zone in ZONE_RATE_KEYS:
+			var entry: Dictionary = entries.get("rate_%s" % zone, {})
+			var description := str(entry.get("description", ""))
+			var label := _zone_label(zone)
+			checks += 1
+			if (
+				not description.contains(label)
+				or not description.contains(str(_rate_pending.get(zone, 100)))
+				or not description.contains(
+					str(entries.get("rate_projection", {}).get("description", ""))
+				)
+			):
+				status = status if status != "ok" else "a11y_detail_%s_%s" % [locale, zone]
+			checks += 1
+			if description.length() > MAX_A11Y_DESCRIPTION:
+				status = status if status != "ok" else "a11y_bound_%s_%s" % [locale, zone]
+	_i18n.set_locale("en")
+	_refresh_rate_rows()
+
+	# Persistence: write a neutral policy and a rated policy through the real
+	# world save, then load into a fresh core. The neutral record omits the
+	# optional `zone_rates` object; the rated record round-trips exactly.
+	var base_path := "user://tax_sliders_smoke_base.json"
+	var default_path := "user://tax_sliders_smoke_default.json"
+	var rated_path := "user://tax_sliders_smoke_rated.json"
+	var base_abs := ProjectSettings.globalize_path(base_path)
+	var default_abs := ProjectSettings.globalize_path(default_path)
+	var rated_abs := ProjectSettings.globalize_path(rated_path)
+	var base_json := '{"format_version":1,"seed":2026,"next_id":1,"placements":[]}'
+	_write_text(base_path, base_json)
+	var saver := TownsmithCore.new()
+	var opened: Dictionary = saver.world_load(base_abs, DEFAULT_SEED)
+	checks += 1
+	if not bool(opened.get("ok", false)):
+		status = status if status != "ok" else "persist_open"
+	var mk: Dictionary = saver.district_policy_create(
+		DEFAULT_SEED, "Neutral", 0.0, 0.0, 64.0, 1.0, 1.0, true, PackedStringArray()
+	)
+	var neutral_id := int((mk.get("policy", {}) as Dictionary).get("id", 0))
+	checks += 1
+	if not bool(mk.get("ok", false)) or neutral_id != 1:
+		status = status if status != "ok" else "persist_create"
+	var neutral_save: Dictionary = saver.world_save(default_abs)
+	checks += 1
+	if not bool(neutral_save.get("ok", false)):
+		status = status if status != "ok" else "persist_default_save"
+	var neutral_text := FileAccess.get_file_as_string(
+		ProjectSettings.globalize_path(default_path)
+	)
+	checks += 1
+	if neutral_text.contains("zone_rates"):
+		status = status if status != "ok" else "persist_neutral_omitted"
+	var rated: Dictionary = saver.district_policy_set_zone_tax_rates(
+		DEFAULT_SEED, neutral_id,
+		int(_zone_rates_from_policy(_find_policy(id)).get("residential", 100)),
+		int(_zone_rates_from_policy(_find_policy(id)).get("commercial", 100)),
+		int(_zone_rates_from_policy(_find_policy(id)).get("industrial", 100))
+	)
+	checks += 1
+	if not bool(rated.get("ok", false)):
+		status = status if status != "ok" else "persist_set"
+	var rated_save: Dictionary = saver.world_save(rated_abs)
+	checks += 1
+	if not bool(rated_save.get("ok", false)):
+		status = status if status != "ok" else "persist_rated_save"
+	var reader := TownsmithCore.new()
+	var read: Dictionary = reader.world_load(rated_abs, DEFAULT_SEED)
+	checks += 1
+	if not bool(read.get("ok", false)):
+		status = status if status != "ok" else "persist_reload"
+	var loaded_state: Dictionary = reader.district_policies_state(DEFAULT_SEED)
+	var loaded_policies: Array = loaded_state.get("policies", [])
+	var loaded_rates := _zone_rates_from_policy(
+		loaded_policies[0] if not loaded_policies.is_empty() else {}
+	)
+	checks += 1
+	if (
+		int(loaded_rates.get("residential", 0)) != MAX_ZONE_RATE
+		or int(loaded_rates.get("commercial", 0)) != 125
+		or int(loaded_rates.get("industrial", 0)) != 100
+	):
+		status = status if status != "ok" else "persist_values"
+	flags["persist"] = status == "ok"
+	for path in [base_path, default_path, rated_path]:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+	return {"status": status, "checks": checks, "flags": flags}
+
+
+func _write_text(path: String, text: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return
+	file.store_string(text)
+	file.close()
+
 
 func _run_smoke() -> void:
 	var seed := DEFAULT_SEED

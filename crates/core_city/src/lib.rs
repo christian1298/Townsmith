@@ -185,14 +185,16 @@ pub use player::{
 };
 pub use policy::{
     policy_allows_placement, policy_placement_denial, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, PolicyPlacementDenial,
-    DISTRICT_POLICY_FORMAT_VERSION, MAX_DISTRICT_POLICIES, MAX_DISTRICT_POLICY_ALLOWLIST,
-    MAX_DISTRICT_POLICY_ID, MAX_DISTRICT_POLICY_NAME_CHARS, MAX_DISTRICT_POLICY_RADIUS_M,
-    MAX_DISTRICT_SERVICE_FUNDING, MAX_DISTRICT_TAX_MULTIPLIER, MIN_DISTRICT_POLICY_RADIUS_M,
-    MIN_DISTRICT_TAX_MULTIPLIER,
+    DistrictPolicyRequest, DistrictPolicyStore, PolicyPlacementDenial, ZoneTaxRates,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DISTRICT_POLICY_FORMAT_VERSION, MAX_DISTRICT_POLICIES,
+    MAX_DISTRICT_POLICY_ALLOWLIST, MAX_DISTRICT_POLICY_ID, MAX_DISTRICT_POLICY_NAME_CHARS,
+    MAX_DISTRICT_POLICY_RADIUS_M, MAX_DISTRICT_SERVICE_FUNDING, MAX_DISTRICT_TAX_MULTIPLIER,
+    MAX_DISTRICT_ZONE_TAX_RATE, MIN_DISTRICT_POLICY_RADIUS_M, MIN_DISTRICT_TAX_MULTIPLIER,
+    MIN_DISTRICT_ZONE_TAX_RATE,
 };
 pub use policy_effect::{
-    apply_multiplier, clamp_base_rate, DistrictPolicyEffect, MAX_POLICY_EFFECT_BASE_RATE,
+    apply_multiplier, clamp_base_rate, projected_monthly_income, DistrictPolicyEffect,
+    DAYS_PER_MONTH, MAX_POLICY_EFFECT_BASE_RATE,
 };
 pub use population::{
     CityRuntime, Home, Household, PopulationError, PopulationReport, Workplace,
