@@ -21,6 +21,7 @@ extends Node3D
 ##   godot --headless --path godot res://weather_smoke.tscn
 
 const Weather = preload("res://weather.gd")
+const WeatherForecast = preload("res://weather_forecast.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 
@@ -309,6 +310,153 @@ func _ready() -> void:
 		section_en == "Weather" and section_de == "Wetter"
 	) and i18n_ok
 
+	# 12. Compact HUD forecast line: the next days match the schedule, the
+	#     visuals-off path hides and clears it, EN/DE and a11y read cleanly,
+	#     the per-frame cache is stable, and two builds agree.
+	var forecast_checks := 0
+	var forecast_start := checks
+	var forecast_ok := true
+	var forecast_day := 40
+	var rows := WeatherForecast.entries(forecast_day, SEED)
+	forecast_ok = _check(
+		"forecast_count", rows.size() == WeatherForecast.DAYS
+	) and forecast_ok
+	var schedule_ok := rows.size() == WeatherForecast.DAYS
+	for index in rows.size():
+		var expected_row := Weather.forecast_for(forecast_day + index + 1, SEED)
+		schedule_ok = schedule_ok \
+			and int(rows[index]["day"]) == forecast_day + index + 1 \
+			and str(rows[index]["type"]) == str(expected_row["type"]) \
+			and is_equal_approx(
+				float(rows[index]["intensity"]), float(expected_row["intensity"])
+			) \
+			and int(rows[index]["season"]) == int(expected_row["season"])
+	forecast_ok = _check(
+		"forecast_matches_schedule", schedule_ok
+	) and forecast_ok
+	# The list is a copy: mutating it never reaches the pure model.
+	rows[0]["type"] = "mutated"
+	forecast_ok = _check(
+		"forecast_is_a_copy",
+		str(WeatherForecast.entries(forecast_day, SEED)[0]["type"]) \
+			== str(Weather.forecast_for(forecast_day + 1, SEED)["type"])
+	) and forecast_ok
+
+	var en_table = locales[0]
+	var de_table = locales[1]
+	var line_en := WeatherForecast.line_for(forecast_day, SEED, en_table)
+	var line_de := WeatherForecast.line_for(forecast_day, SEED, de_table)
+	var a11y_en := WeatherForecast.a11y_for(forecast_day, SEED, en_table)
+	var a11y_de := WeatherForecast.a11y_for(forecast_day, SEED, de_table)
+	var names_ok := true
+	var marks_ok := true
+	for row in WeatherForecast.entries(forecast_day, SEED):
+		var type := str(row["type"])
+		var name_en: String = en_table.t(Weather.label_key(type))
+		var name_de: String = de_table.t(Weather.label_key(type))
+		var mark := str(WeatherForecast.MARKS.get(type, "*"))
+		names_ok = names_ok and line_en.contains(name_en) and line_de.contains(name_de) \
+			and a11y_en.contains(name_en) and a11y_de.contains(name_de)
+		marks_ok = marks_ok \
+			and line_en.contains("%s %s" % [mark, name_en]) \
+			and line_de.contains("%s %s" % [mark, name_de])
+	var label_en: String = en_table.t(
+		"base.ui.weather.forecast.label", {"days": en_table.format_int(3)}
+	)
+	var label_de: String = de_table.t(
+		"base.ui.weather.forecast.label", {"days": de_table.format_int(3)}
+	)
+	var i18n_forecast_ok := (
+		line_en != line_de
+		and a11y_en != a11y_de
+		and line_en.begins_with(label_en)
+		and line_de.begins_with(label_de)
+		and not line_en.contains("!base.ui.")
+		and not line_de.contains("!")
+		and not a11y_de.contains("!")
+	)
+	forecast_ok = _check(
+		"forecast_i18n", i18n_forecast_ok and names_ok and marks_ok
+	) and forecast_ok
+	var a11y_ok := (
+		not a11y_en.is_empty()
+		and not a11y_de.is_empty()
+		and not a11y_en.contains("°")
+		and not a11y_en.contains("~")
+		and not a11y_en.contains("*")
+		and a11y_en.contains(en_table.format_int(3))
+	)
+	forecast_ok = _check("forecast_a11y_names_states", a11y_ok and names_ok) and forecast_ok
+
+	# The label itself: visible with the visuals on, hidden and cleared with
+	# them off, rebuilt when the locale changes, and byte-identical twice.
+	var forecast_label := WeatherForecast.new()
+	add_child(forecast_label)
+	forecast_label.configure(en_table)
+	forecast_label.refresh(forecast_day, SEED, true)
+	var shown := forecast_label.snapshot()
+	var first_text := str(shown["text"])
+	var first_a11y := str(shown["a11y"])
+	forecast_ok = _check(
+		"forecast_shows",
+		bool(shown["visible"])
+		and first_text == line_en
+		and first_a11y == a11y_en
+	) and forecast_ok
+	var repeat_label := WeatherForecast.new()
+	add_child(repeat_label)
+	repeat_label.configure(en_table)
+	repeat_label.refresh(forecast_day, SEED, true)
+	var repeat_snapshot := repeat_label.snapshot()
+	var stable_ok := (
+		str(repeat_snapshot["text"]) == first_text
+		and str(repeat_snapshot["a11y"]) == first_a11y
+		and bool(repeat_snapshot["visible"]) == bool(shown["visible"])
+	)
+	forecast_ok = _check(
+		"forecast_stable_twice",
+		stable_ok
+		and WeatherForecast.line_for(forecast_day, SEED, en_table) == line_en
+		and WeatherForecast.a11y_for(forecast_day, SEED, en_table) == a11y_en
+	) and forecast_ok
+	# A per-frame refresh with the same inputs writes nothing.
+	var same_refresh := forecast_label.refresh(forecast_day, SEED, true)
+	var cached := forecast_label.snapshot()
+	forecast_ok = _check(
+		"forecast_cache_idle",
+		not same_refresh
+		and str(cached["text"]) == first_text
+		and str(cached["a11y"]) == first_a11y
+	) and forecast_ok
+	# Weather visuals off hides the line and clears both surfaces.
+	forecast_label.refresh(forecast_day, SEED, false)
+	var disabled := forecast_label.snapshot()
+	var disabled_ok := (
+		not bool(disabled["visible"])
+		and str(disabled["text"]).is_empty()
+		and str(disabled["a11y"]).is_empty()
+	)
+	forecast_ok = _check("forecast_disabled_hides", disabled_ok) and forecast_ok
+	# Re-enabling restores the same line, and a locale switch rebuilds it.
+	forecast_label.refresh(forecast_day, SEED, true)
+	forecast_ok = _check(
+		"forecast_reenable_restores",
+		bool(forecast_label.snapshot()["visible"])
+		and str(forecast_label.snapshot()["text"]) == first_text
+	) and forecast_ok
+	forecast_label.configure(de_table)
+	forecast_label.refresh(forecast_day, SEED, true)
+	var german := forecast_label.snapshot()
+	forecast_ok = _check(
+		"forecast_locale_rebuilds",
+		str(german["text"]) == line_de
+		and str(german["a11y"]) == a11y_de
+		and str(german["locale"]) == "de"
+	) and forecast_ok
+	forecast_label.queue_free()
+	repeat_label.queue_free()
+	forecast_checks = checks - forecast_start
+
 	# 11. `[gameplay] weather_visuals`: sanitize, persist, reload.
 	var persist_ok := (
 		bool(MenuSettings.defaults()["weather_visuals"])
@@ -360,7 +508,8 @@ func _ready() -> void:
 
 	var status := "ok"
 	if not (clear_ok and rain_ok and snow_ok and clamp_ok and toggle_ok
-			and frozen_ok and deterministic_ok and readonly_ok and i18n_ok):
+			and frozen_ok and deterministic_ok and readonly_ok and i18n_ok
+			and forecast_ok):
 		status = "fail"
 	print(
 		(
@@ -377,6 +526,20 @@ func _ready() -> void:
 			1 if deterministic_ok else 0,
 			1 if readonly_ok else 0,
 			1 if i18n_ok else 0,
+		]
+	)
+	print(
+		(
+			"WEATHER_FORECAST status=%s checks=%d next=%d disabled=%d "
+			+ "i18n=%d a11y=%d stable=%d"
+		) % [
+			"ok" if forecast_ok else "fail",
+			forecast_checks,
+			WeatherForecast.DAYS,
+			1 if disabled_ok else 0,
+			1 if i18n_forecast_ok and names_ok and marks_ok else 0,
+			1 if a11y_ok and names_ok else 0,
+			1 if stable_ok else 0,
 		]
 	)
 	if not failures.is_empty():

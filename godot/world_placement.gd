@@ -50,6 +50,7 @@ const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
+const WeatherForecast = preload("res://weather_forecast.gd")
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
@@ -344,6 +345,9 @@ var day_night_environment: Environment
 ## Visual-only rain/snow particles. Deterministic from the simulated day and
 ## `SEED`, and toggled by `[gameplay] weather_visuals`; never simulation state.
 var weather
+## Compact read-only "next 3 days" line in the HUD panel. Reads the same
+## deterministic forecast as `weather`; adds no randomness and no save field.
+var weather_forecast
 var mode := "mayor"
 var placed_root: Node3D
 var road_root: Node3D
@@ -2049,17 +2053,23 @@ func _weather_camera_distance() -> float:
 ## One cheap visual update: follow the camera, pick the deterministic forecast
 ## for the current simulated day, and honour the persisted toggle. `frozen`
 ## is the D-021 design freeze, which stops the live particles without changing
-## the chosen weather.
+## the chosen weather. The HUD forecast line reads the same day and toggle, so
+## the two can never disagree.
 func _update_weather(frozen: bool) -> void:
 	if weather == null:
 		return
+	var visuals_enabled := MenuSettings.ensure_weather_visuals_loaded()
 	weather.update(
 		_game_seconds,
 		camera,
 		_weather_camera_distance(),
-		MenuSettings.ensure_weather_visuals_loaded(),
+		visuals_enabled,
 		frozen
 	)
+	if weather_forecast != null:
+		weather_forecast.refresh(
+			Weather.day_for(_game_seconds), SEED, visuals_enabled
+		)
 
 
 func _setup_world() -> void:
@@ -2159,6 +2169,17 @@ func _setup_ui() -> void:
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
 	box.add_child(status_label)
+	# Compact "next 3 days" forecast, directly under the status lines. It reads
+	# the same deterministic schedule as the rain/snow layer and hides itself
+	# when `[gameplay] weather_visuals` is off.
+	weather_forecast = WeatherForecast.new()
+	box.add_child(weather_forecast)
+	weather_forecast.configure(i18n)
+	weather_forecast.refresh(
+		Weather.day_for(_game_seconds),
+		SEED,
+		MenuSettings.ensure_weather_visuals_loaded()
+	)
 	_save_status_label = Label.new()
 	_save_status_label.name = "SaveStatus"
 	_save_status_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
