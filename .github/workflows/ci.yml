@@ -308,6 +308,7 @@ jobs:
             smoke_editor_help \
             smoke_editor_surface \
             smoke_voxel_texture_array \
+            smoke_day_night \
             smoke_rp_tiles \
             smoke_editor_chunk_mesh \
             smoke_quit_confirm \
