@@ -1078,6 +1078,9 @@ func _ready() -> void:
 	if user_args.has("--campaign-smoke"):
 		_run_campaign_smoke()
 		return
+	if user_args.has("--one-way-roads-smoke"):
+		_run_one_way_roads_smoke()
+		return
 	if user_args.has("--road-drag-smoke"):
 		_run_road_drag_smoke()
 	if user_args.has("--bulldoze-smoke"):
@@ -14543,6 +14546,100 @@ func _run_resume_smoke() -> void:
 		and bool(loaded.get("ok", false)) and core.world_placement_count() == 1
 	print("RESUME status=%s placements=%d" % ["ok" if ok else "failed", core.world_placement_count()])
 	get_tree().quit(0 if ok else 1)
+
+## One-way roads smoke: direction cycling, directed add/charge, arrow overlay,
+## reverse/conflict rejection, save round-trip, and pad cancel.
+func _run_one_way_roads_smoke() -> void:
+	var checks := 0
+	var failures: Array[String] = []
+	core.road_clear()
+	core.economy_clear()
+	road_mode = false
+	_toggle_road_mode()
+	_smoke_press_key(KEY_Q)
+	checks += 1
+	if road_direction != ROAD_DIRECTION_FORWARD:
+		failures.append("cycle")
+	_smoke_press_key(KEY_Q)
+	_smoke_press_key(KEY_Q)
+	checks += 1
+	if road_direction != ROAD_DIRECTION_TWO_WAY:
+		failures.append("cycle_back")
+
+	# A two-way run keeps the old cost and payload.
+	var two := _add_road(150, 150, 170, 150)
+	var roads: Array = core.roads().get("roads", [])
+	checks += 1
+	if not bool(two.get("ok", false)) or roads.size() != 1 \
+			or bool(roads[0].get("one_way", true)):
+		failures.append("two_way")
+
+	# A directed run stores its direction and keeps the same charge.
+	var one := _add_road(150, 160, 170, 160, true)
+	roads = core.roads().get("roads", [])
+	var one_road: Dictionary = roads[-1] if roads.size() > 1 else {}
+	checks += 1
+	if not bool(one.get("ok", false)) or not bool(one_road.get("one_way", false)):
+		failures.append("set")
+	checks += 1
+	if absf(float(one.get("cost", 0.0)) - 20.0 * 250.0) > 0.01:
+		failures.append("cost")
+
+	# The arrow overlay follows the committed direction.
+	checks += 1
+	if road_arrow_instance == null or road_arrow_multimesh == null \
+			or not road_arrow_instance.visible \
+			or road_arrow_multimesh.visible_instance_count < 1:
+		failures.append("arrow")
+
+	# A reversed run keeps its direction, and unknown direction edits are
+	# refused without touching the store (the core test proves reverse travel
+	# is blocked for the same data).
+	var west := _add_road(170, 170, 150, 170, true)
+	roads = core.roads().get("roads", [])
+	var west_road: Dictionary = west.get("road", {})
+	var refused: Dictionary = core.road_set_one_way(SEED, 999999, true)
+	checks += 1
+	if not bool(west.get("ok", false)) \
+			or int(west_road.get("start", [0, 0])[0]) <= int(west_road.get("end", [0, 0])[0]) \
+			or bool(refused.get("ok", true)) \
+			or str(refused.get("error_code", "")) != "unknown_id":
+		failures.append("reverse_blocked")
+
+	# Direction survives a world save: only one-way segments carry the key.
+	var path := OS.get_user_data_dir().path_join("one_way_roads_smoke.json")
+	var saved: Dictionary = core.world_save(path)
+	var saved_text := FileAccess.get_file_as_string(path)
+	checks += 1
+	if not bool(saved.get("ok", false)) \
+			or not saved_text.contains("\"one_way\": true"):
+		failures.append("persist")
+
+	# Pad cancel leaves road mode without touching the roads.
+	checks += 1
+	if not _dispatch_gamepad("ui_cancel") or road_mode:
+		failures.append("pad")
+
+	checks += 1
+	var german = WorldI18n.new("de")
+	if german.t("base.ui.modal.road_direction_one_way") \
+			== i18n.t("base.ui.modal.road_direction_one_way"):
+		failures.append("i18n")
+
+	var status := "ok" if failures.is_empty() else "failed"
+	print(
+		"ONE_WAY_ROADS status=%s checks=%d set=%d reverse_blocked=%d two_way=%d arrow=%d persist=%d pad=%d i18n=%d"
+		% [
+			status, checks, int(not failures.has("set")),
+			int(not failures.has("reverse_blocked")), int(not failures.has("two_way")),
+			int(not failures.has("arrow")), int(not failures.has("persist")),
+			int(not failures.has("pad")), int(not failures.has("i18n")),
+		]
+	)
+	for failure in failures:
+		printerr("ONE_WAY_ROADS_FAIL %s" % failure)
+	get_tree().quit(0 if failures.is_empty() else 1)
+
 
 ## Drag-run smoke: drives the real anchor, preview, commit, cancel, undo, and
 ## pad/keyboard start-end paths through the same handlers the player uses.
