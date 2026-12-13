@@ -177,6 +177,8 @@ mod tests {
             job_slots: jobs,
             solid_voxels: 100,
             structure: None,
+            condition: 1.0,
+            condition_at_s: None,
         }
     }
 

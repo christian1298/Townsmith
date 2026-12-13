@@ -108,6 +108,22 @@ pub struct Placement {
     /// Declared structural system and limits; older saves have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structure: Option<StructureSpec>,
+    /// Structural condition, `0.0..=1.0`, as of [`condition_at_s`].
+    ///
+    /// A completed building starts pristine. The value is omitted while it is
+    /// `1.0`, so a save written before this field existed keeps its exact
+    /// bytes. See [`crate::repair`] for the decay and repair rules.
+    ///
+    /// [`condition_at_s`]: Self::condition_at_s
+    #[serde(
+        default = "crate::repair::full_condition",
+        skip_serializing_if = "crate::repair::condition_is_pristine"
+    )]
+    pub condition: f32,
+    /// Simulated second the stored condition was stamped: the last repair, or
+    /// `None` before the first one. Omitted from the save while absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_at_s: Option<f64>,
 }
 
 impl Placement {
@@ -131,6 +147,65 @@ impl Placement {
             job_slots: request.job_slots,
             solid_voxels: request.solid_voxels,
             structure: request.structure,
+            condition: crate::repair::FULL_CONDITION,
+            condition_at_s: None,
+        }
+    }
+
+    /// Effective condition at `now_s`.
+    ///
+    /// Wear starts at the later of the stored repair anchor and
+    /// `completed_at_s`. A placement with neither (a legacy record) keeps its
+    /// stored condition, which defaults to pristine.
+    #[must_use]
+    pub fn condition_at(&self, completed_at_s: Option<f64>, now_s: f64) -> f32 {
+        let anchor = match (self.condition_at_s, completed_at_s) {
+            (Some(repaired), Some(completed)) => Some(repaired.max(completed)),
+            (Some(repaired), None) => Some(repaired),
+            (None, Some(completed)) => Some(completed),
+            (None, None) => None,
+        };
+        match anchor {
+            Some(anchor) if anchor.is_finite() => {
+                crate::repair::decay_condition(self.condition, now_s - anchor)
+            }
+            _ => crate::repair::clamp_condition(self.condition),
+        }
+    }
+
+    /// Authoritative repair price at `now_s`.
+    #[must_use]
+    pub fn repair_cost(&self, completed_at_s: Option<f64>, now_s: f64) -> f64 {
+        crate::repair::repair_cost(self.material_cost, self.condition_at(completed_at_s, now_s))
+    }
+
+    /// Repair the structure at `now_s`.
+    ///
+    /// Restores full condition and stamps the new anchor. A pristine structure
+    /// (or a non-finite clock) is a free no-op that leaves every field
+    /// untouched, so the call is idempotent and a repeat cannot bill twice.
+    pub fn repair(
+        &mut self,
+        completed_at_s: Option<f64>,
+        now_s: f64,
+    ) -> crate::repair::RepairOutcome {
+        let before = self.condition_at(completed_at_s, now_s);
+        if before >= crate::repair::FULL_CONDITION || !now_s.is_finite() {
+            return crate::repair::RepairOutcome {
+                cost: 0.0,
+                condition_before: before,
+                condition_after: before,
+                applied: false,
+            };
+        }
+        let cost = crate::repair::repair_cost(self.material_cost, before);
+        self.condition = crate::repair::FULL_CONDITION;
+        self.condition_at_s = Some(now_s);
+        crate::repair::RepairOutcome {
+            cost,
+            condition_before: before,
+            condition_after: crate::repair::FULL_CONDITION,
+            applied: true,
         }
     }
 }
@@ -832,6 +907,24 @@ impl PlacementStore {
         self.placements.len() != before
     }
 
+    /// Repair one placement's structure at `now_s`.
+    ///
+    /// `completed_at_s` is the simulated second the building finished, which
+    /// the caller reads from the construction store. Returns `None` when the
+    /// id is unknown; an unknown target is never a repair.
+    pub fn repair(
+        &mut self,
+        id: u64,
+        completed_at_s: Option<f64>,
+        now_s: f64,
+    ) -> Option<crate::repair::RepairOutcome> {
+        let placement = self
+            .placements
+            .iter_mut()
+            .find(|placement| placement.id == id)?;
+        Some(placement.repair(completed_at_s, now_s))
+    }
+
     /// Remove one placement and its index entry.
     pub fn remove_indexed(&mut self, index: &mut PlacementIndex, id: u64) -> bool {
         let removed = self.remove(id);
@@ -951,6 +1044,21 @@ fn validate_record(placement: &Placement, next_id: u64) -> Result<(), PlacementE
                 reason: "blueprint reference does not match the content hash",
             });
         }
+    }
+    if !placement.condition.is_finite() || !(0.0..=1.0).contains(&placement.condition) {
+        return Err(PlacementError::InvalidRecord {
+            id: placement.id,
+            reason: "invalid condition",
+        });
+    }
+    if placement
+        .condition_at_s
+        .is_some_and(|stamp| !stamp.is_finite() || stamp < 0.0)
+    {
+        return Err(PlacementError::InvalidRecord {
+            id: placement.id,
+            reason: "invalid condition timestamp",
+        });
     }
 
     for value in placement.bounds_m {
@@ -1652,6 +1760,73 @@ mod tests {
         assert_eq!(left, right);
         assert_eq!(linear.placements, indexed.placements);
         assert_eq!(linear.checksum(), indexed.checksum());
+    }
+
+    #[test]
+    fn pristine_repair_is_free_and_leaves_bytes_and_checksum_unchanged() {
+        let mut store = PlacementStore::new(2026);
+        store
+            .place(&request(100.0, 100.0), flat)
+            .expect("placement");
+        let id = store.placements[0].id;
+        let before = store.to_json_pretty().expect("json");
+        let checksum = store.checksum();
+
+        let outcome = store.repair(id, None, 0.0).expect("repair");
+        assert!(!outcome.applied);
+        assert_eq!(outcome.cost, 0.0);
+        assert_eq!(store.to_json_pretty().expect("json"), before);
+        assert_eq!(store.checksum(), checksum);
+    }
+
+    #[test]
+    fn old_saves_without_condition_load_pristine() {
+        let mut store = PlacementStore::new(2026);
+        store
+            .place(&request(100.0, 100.0), flat)
+            .expect("placement");
+        let json = store.to_json_pretty().expect("json");
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        if let Some(placements) = value
+            .get_mut("placements")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for placement in placements {
+                if let Some(object) = placement.as_object_mut() {
+                    object.remove("condition");
+                    object.remove("condition_at_s");
+                }
+            }
+        }
+        let loaded =
+            PlacementStore::from_json(&serde_json::to_string(&value).expect("json")).expect("load");
+        assert!(loaded
+            .placements
+            .iter()
+            .all(|placement| (placement.condition - 1.0).abs() < f32::EPSILON));
+        assert_eq!(loaded.to_json_pretty().expect("json"), json);
+    }
+
+    #[test]
+    fn repair_charges_aged_condition_and_resets_the_anchor() {
+        let mut store = PlacementStore::new(2026);
+        store
+            .place(&request(100.0, 100.0), flat)
+            .expect("placement");
+        let id = store.placements[0].id;
+        let material_cost = store.placements[0].material_cost;
+        let now = crate::repair::SECONDS_PER_YEAR * 10.0;
+
+        let outcome = store.repair(id, Some(0.0), now).expect("repair");
+        assert!(outcome.applied);
+        assert!((outcome.condition_before - 0.8).abs() < 0.01);
+        assert!((outcome.cost - material_cost as f64 * 0.05).abs() < 0.01);
+        assert!((store.placements[0].condition - 1.0).abs() < f32::EPSILON);
+        assert_eq!(store.placements[0].condition_at_s, Some(now));
+
+        let second = store.repair(id, Some(0.0), now).expect("repair again");
+        assert!(!second.applied);
+        assert_eq!(second.cost, 0.0);
     }
 
     #[test]
