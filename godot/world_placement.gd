@@ -25,6 +25,7 @@ const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
+const Minimap = preload("res://minimap.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const TimeControlsScene = preload("res://time_controls.tscn")
@@ -565,6 +566,9 @@ var demand_panel: VBoxContainer
 ## Read-only spatial demand hints (KEY_F). The overlay only draws markers for
 ## the gaps `city_summary()` already reports; it never mutates the world.
 var demand_hints
+## Read-only corner minimap (M). It samples `roads()` and `world_placements()`
+## on its own 0.5 s clock and never mutates the world or the save.
+var minimap
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -869,6 +873,7 @@ func _ready() -> void:
 	_setup_materialization()
 	_setup_heatmap()
 	_setup_demand_hints()
+	_setup_minimap()
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -1461,6 +1466,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_cycle_selected_member_role()
+					elif not event.ctrl_pressed:
+						# Read-only view toggle. M is otherwise the Architect-mode
+						# "back to Mayor" key, which is handled before this match.
+						_toggle_minimap()
 				KEY_Y:
 					if event.shift_pressed and dashboard_visible:
 						if selected_settlement_id >= 0:
@@ -3498,6 +3507,51 @@ func _demand_hint_ground(x: float, z: float) -> float:
 	if core == null:
 		return 0.0
 	return core.world_height_at(SEED, x, z)
+
+
+## Read-only minimap panel in the bottom-left corner. Built once so the toggle
+## never allocates a scene; it owns its own 0.5 s refresh clock.
+func _setup_minimap() -> void:
+	if ui_layer == null or core == null:
+		return
+	minimap = Minimap.new()
+	minimap.name = "Minimap"
+	minimap.anchor_left = 0.0
+	minimap.anchor_right = 0.0
+	minimap.anchor_top = 1.0
+	minimap.anchor_bottom = 1.0
+	minimap.offset_left = 16.0
+	minimap.offset_right = 216.0
+	minimap.offset_top = -216.0
+	minimap.offset_bottom = -16.0
+	ui_layer.add_child(minimap)
+	minimap.configure(
+		i18n,
+		Callable(core, "roads"),
+		Callable(core, "world_placements"),
+		Callable(self, "_minimap_camera_state")
+	)
+	minimap.set_open(false)
+
+
+## Mayor camera target and yaw for the minimap marker and cone. Empty while
+## the camera is not built yet; the panel then shows no marker.
+func _minimap_camera_state() -> Dictionary:
+	if mayor_camera == null:
+		return {}
+	return {
+		"x": mayor_camera.target.x,
+		"z": mayor_camera.target.z,
+		"yaw_deg": mayor_camera.yaw_deg,
+	}
+
+
+## Plain M in Mayor mode. A view toggle only: no bridge write, no simulation
+## step, no save change. It stays available with the dashboard open or closed.
+func _toggle_minimap() -> bool:
+	if minimap == null:
+		return false
+	return minimap.toggle()
 
 
 ## View toggle only: no bridge write, no simulation step, no save change. The

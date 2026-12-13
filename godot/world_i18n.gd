@@ -501,6 +501,12 @@ const TABLES := {
 		"base.ui.heatmap.empty": "No data in range",
 		"base.ui.heatmap.unavailable": "District heatmap unavailable: {code}",
 
+		# Corner minimap (M).
+		"base.ui.minimap.title": "Minimap · M",
+		"base.ui.minimap.a11y": "Read-only top-down map of roads and buildings. M shows or hides it.",
+		"base.ui.minimap.counts": "{roads} roads · {placements} buildings",
+		"base.ui.minimap.empty": "No roads or buildings yet",
+
 		# District overview (developer panel) settlement member block.
 		"base.ui.district.members.unowned": "Unowned",
 		"base.ui.district.members.owner": "Owner #{id} · {role}",
@@ -2121,6 +2127,12 @@ const TABLES := {
 		"base.ui.heatmap.legend": "{metric} · Niedrig → Hoch · dunkles Violett bis helles Gelb · 512 m Radius · 32 m Zellen",
 		"base.ui.heatmap.empty": "Keine Daten im Umkreis",
 		"base.ui.heatmap.unavailable": "Stadtteil-Heatmap nicht verfügbar: {code}",
+
+		# Corner minimap (M).
+		"base.ui.minimap.title": "Minikarte · M",
+		"base.ui.minimap.a11y": "Schreibgeschützte Draufsicht auf Straßen und Gebäude. M blendet sie ein oder aus.",
+		"base.ui.minimap.counts": "{roads} Straßen · {placements} Gebäude",
+		"base.ui.minimap.empty": "Noch keine Straßen oder Gebäude",
 
 		# District overview (developer panel) settlement member block.
 		"base.ui.district.members.unowned": "Ohne Eigentümer",
