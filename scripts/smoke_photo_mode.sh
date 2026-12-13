@@ -61,6 +61,8 @@ LENS_LINE="$(grep '^PHOTO_LENS ' <<<"$OUTPUT" | tail -1 || true)"
 LENS_CONTRACT='^PHOTO_LENS status=ok checks=[0-9]+ fov=1 tilt=1 clamp=1 restore=1 i18n=1$'
 if [[ ! "$LENS_LINE" =~ $LENS_CONTRACT ]]; then
 	echo "Photo lens contract mismatch: ${LENS_LINE:-no marker}" >&2
+	exit 1
+fi
 GALLERY_LINE="$(grep '^PHOTO_GALLERY ' <<<"$OUTPUT" | tail -1 || true)"
 GALLERY_CONTRACT='^PHOTO_GALLERY status=ok checks=[0-9]+ capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1$'
 if [[ ! "$GALLERY_LINE" =~ $GALLERY_CONTRACT ]]; then
