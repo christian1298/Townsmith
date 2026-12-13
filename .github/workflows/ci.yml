@@ -279,6 +279,7 @@ jobs:
           for smoke in \
             smoke_editor_palette \
             smoke_zoning \
+            smoke_zone_brush \
             smoke_editor_stats \
             smoke_editor_metadata \
             smoke_editor_history \
