@@ -49,6 +49,7 @@ pub mod library;
 pub mod lot;
 pub mod manifest;
 pub mod metrics;
+pub mod milestone;
 pub mod mod_abi;
 pub mod mod_sandbox;
 pub mod movement;
@@ -159,6 +160,10 @@ pub use manifest::{
     MAX_DEPENDENCY_DEPTH, MAX_MANIFESTS, MOD_FORMAT_VERSION,
 };
 pub use metrics::{summarize, CitySummary};
+pub use milestone::{
+    mark_claimed, milestone, newly_eligible, EligibleMilestone, Milestone, MilestoneError,
+    MilestoneState, MILESTONES,
+};
 pub use movement::{
     phase_offset_s, CitizenMotion, CitizenPosition, MotionCacheStats, MotionLeg,
     MIN_MOVEMENT_CYCLE_S,

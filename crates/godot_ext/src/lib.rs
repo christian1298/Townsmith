@@ -69,6 +69,7 @@ use core_city::{
     MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
     STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
+use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
     RoomMaterials, RoomStats, FLOOR_BAND_M,
@@ -4695,6 +4696,21 @@ impl TownsmithCore {
         {
             return placement_simple_error("invalid_delta", "population delta is outside 0..=3600");
         }
+        {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if economy
+                .as_ref()
+                .is_some_and(|treasury| treasury.seed != seed)
+            {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the treasury belongs to a different seed",
+                );
+            }
+        }
         let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(placements) = placements.as_ref() {
             if placements.seed != seed {
@@ -4775,10 +4791,39 @@ impl TownsmithCore {
             traffic.as_ref(),
             population_flows.for_seed(seed),
         );
+        let completed = claim_new_milestones(&mut runtime.milestones, report.population);
+        let milestone_reward: f64 = completed.iter().map(|milestone| milestone.funds).sum();
+        let checksum = runtime.checksum();
+        let milestones_checksum = runtime.milestones.checksum();
+        drop(population_flows);
+        if !completed.is_empty() {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Ok((treasury, _created)) = economy_for_seed(&mut economy, seed) {
+                treasury.grant_funds(milestone_reward);
+            }
+        }
+        let mut completed_entries: Array<VarDictionary> = Array::new();
+        for milestone in &completed {
+            let mut item = VarDictionary::new();
+            item.set("id", &GString::from(milestone.id));
+            item.set("threshold", milestone.threshold as i64);
+            item.set("funds", milestone.funds);
+            item.set("name_key", &GString::from(milestone.name_key));
+            completed_entries.push(&item);
+        }
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("moved_in", i64::from(report.moved_in));
         result.set("population", report.population as i64);
+        result.set("completed_milestones", &completed_entries.to_variant());
+        result.set("milestone_reward", milestone_reward);
+        result.set(
+            "milestones_checksum",
+            &GString::from(&format!("{milestones_checksum:016x}")),
+        );
         result.set("vacancies", report.vacancies as i64);
         result.set("workers", report.workers as i64);
         result.set("happiness", f64::from(runtime.happiness()));
@@ -4790,9 +4835,67 @@ impl TownsmithCore {
         result.set("daily_wages", runtime.daily_wages());
         result.set("water_supply", water_supply);
         result.set("power_supply", power_supply);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result
+    }
+
+    /// Read the population milestone table for one seed.
+    ///
+    /// Read-only: the entries report which rewards are already claimed and
+    /// which are currently available. Empty state reports every entry as
+    /// unclaimed and unavailable at population zero.
+    #[func]
+    fn milestones_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if placements.as_ref().is_some_and(|store| store.seed != seed) {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        drop(placements);
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if population
+            .as_ref()
+            .is_some_and(|runtime| runtime.seed != seed)
+        {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the household runtime belongs to a different seed",
+            );
+        }
+        let (count, state) = population
+            .as_ref()
+            .map_or((0, MilestoneState::new()), |runtime| {
+                (runtime.population(), runtime.milestones.clone())
+            });
+        let mut entries: Array<VarDictionary> = Array::new();
+        for milestone in MILESTONES.iter() {
+            let claimed = state.is_claimed(milestone.id);
+            let mut item = VarDictionary::new();
+            item.set("id", &GString::from(milestone.id));
+            item.set("threshold", milestone.threshold as i64);
+            item.set("claimed", claimed);
+            item.set("available", !claimed && count >= milestone.threshold);
+            item.set("reward", milestone.funds);
+            item.set("name_key", &GString::from(milestone.name_key));
+            entries.push(&item);
+        }
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("open", population.is_some());
+        result.set("seed", seed as i64);
+        result.set("population", count as i64);
+        result.set("milestones", &entries.to_variant());
         result.set(
             "checksum",
-            &GString::from(&format!("{:016x}", runtime.checksum())),
+            &GString::from(&format!("{:016x}", state.checksum())),
         );
         result
     }
@@ -14364,6 +14467,23 @@ fn construction_from_world_json(
     Ok(Some(store))
 }
 
+/// Claim every newly eligible milestone, returning the ones this call paid.
+///
+/// Pure save-state bookkeeping: the caller grants the funds through the
+/// treasury. Ascending threshold order comes from [`newly_eligible`].
+fn claim_new_milestones(
+    state: &mut MilestoneState,
+    population: u64,
+) -> Vec<&'static core_city::Milestone> {
+    let mut completed = Vec::new();
+    for milestone in newly_eligible(state, population) {
+        if mark_claimed(state, milestone.id) {
+            completed.push(milestone);
+        }
+    }
+    completed
+}
+
 fn attach_population(json: &str, runtime: &CityRuntime) -> Result<String, String> {
     let mut value: serde_json::Value =
         serde_json::from_str(json).map_err(|error| error.to_string())?;
@@ -23254,6 +23374,52 @@ mod tests {
             .expect("message")
             .contains("malformed JSON"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn milestone_runtime(seed: u64, population: u32) -> CityRuntime {
+        let mut runtime = CityRuntime::new(seed);
+        runtime.set_move_in_per_second(100.0);
+        runtime.sync(&[(1, population)]);
+        while runtime.population() < u64::from(population) {
+            runtime.tick(1.0, 0, &[(1, population)]);
+        }
+        assert_eq!(runtime.population(), u64::from(population));
+        runtime
+    }
+
+    #[test]
+    fn milestone_claims_are_one_time_and_ordered() {
+        let mut state = MilestoneState::new();
+        let first = claim_new_milestones(&mut state, 200);
+        let ids: Vec<_> = first.iter().map(|milestone| milestone.id).collect();
+        assert_eq!(ids, vec!["pop_100"]);
+        assert!(claim_new_milestones(&mut state, 200).is_empty());
+        let rest = claim_new_milestones(&mut state, 250_000);
+        let ids: Vec<_> = rest.iter().map(|milestone| milestone.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "pop_500",
+                "pop_2000",
+                "pop_10000",
+                "pop_50000",
+                "pop_250000"
+            ]
+        );
+        assert!(claim_new_milestones(&mut state, 250_000).is_empty());
+        assert!(state.validate().is_ok());
+    }
+
+    #[test]
+    fn claimed_milestones_round_trip_in_world_json() {
+        let mut runtime = milestone_runtime(2026, 200);
+        assert!(core_city::mark_claimed(&mut runtime.milestones, "pop_100"));
+        let json = attach_population("{}", &runtime).expect("attach");
+        let decoded = population_from_world_json(&json)
+            .expect("decode")
+            .expect("runtime");
+        assert!(decoded.milestones.is_claimed("pop_100"));
+        assert_eq!(decoded.milestones, runtime.milestones);
     }
 
     #[test]

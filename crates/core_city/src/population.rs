@@ -12,6 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::milestone::{MilestoneError, MilestoneState};
 use crate::traffic::{
     fnv1a_feed, travel_time_seconds, CommuteFlow, FlowField, FlowFieldCache, RoadGraph,
     DEFAULT_TRAVEL_SPEED_MPS, FNV_OFFSET_BASIS,
@@ -228,6 +229,12 @@ pub struct CityRuntime {
     /// immediately after loading.
     #[serde(default)]
     pub staffing: BTreeMap<u64, u32>,
+    /// One-time population milestone rewards already paid.
+    ///
+    /// Omitted while empty, so a save that never earned a milestone writes
+    /// the same JSON as a pre-milestone save.
+    #[serde(default, skip_serializing_if = "MilestoneState::is_empty")]
+    pub milestones: MilestoneState,
 }
 
 impl CityRuntime {
@@ -241,6 +248,7 @@ impl CityRuntime {
             move_in_carry: 0.0,
             households: BTreeMap::new(),
             staffing: BTreeMap::new(),
+            milestones: MilestoneState::new(),
         }
     }
 
@@ -263,6 +271,7 @@ impl CityRuntime {
     pub fn clear(&mut self) {
         self.households.clear();
         self.staffing.clear();
+        self.milestones = MilestoneState::new();
         self.move_in_carry = 0.0;
     }
 
@@ -861,6 +870,9 @@ impl CityRuntime {
                 ));
             }
         }
+        self.milestones
+            .validate()
+            .map_err(PopulationError::Milestone)?;
         Ok(())
     }
 
@@ -1641,6 +1653,8 @@ pub enum PopulationError {
     InvalidRuntime(&'static str),
     /// Too many households for one save.
     TooManyHouseholds(usize),
+    /// Milestone bookkeeping failed validation.
+    Milestone(MilestoneError),
 }
 
 impl fmt::Display for PopulationError {
@@ -1657,6 +1671,7 @@ impl fmt::Display for PopulationError {
                     "population has {count} households; limit is {MAX_HOUSEHOLDS}"
                 )
             }
+            Self::Milestone(error) => write!(formatter, "invalid milestones: {error}"),
         }
     }
 }
@@ -2275,6 +2290,78 @@ mod tests {
         value.as_object_mut().expect("object").remove("staffing");
         let decoded = CityRuntime::from_json(&value.to_string()).expect("decode");
         assert!(decoded.staffing.is_empty());
+    }
+
+    #[test]
+    fn old_saves_without_milestones_load_empty() {
+        let mut runtime = CityRuntime::new(2026);
+        runtime.set_move_in_per_second(2.0);
+        runtime.tick(1.0, 1, &[(1, 1)]);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&runtime.to_json_pretty().expect("json")).expect("value");
+        value.as_object_mut().expect("object").remove("milestones");
+        let decoded = CityRuntime::from_json(&value.to_string()).expect("decode");
+        assert!(decoded.milestones.is_empty());
+        assert!(decoded.milestones.validate().is_ok());
+    }
+
+    #[test]
+    fn empty_milestones_are_omitted_for_byte_identical_saves() {
+        let mut runtime = CityRuntime::new(2026);
+        runtime.set_move_in_per_second(2.0);
+        runtime.tick(1.0, 1, &[(1, 1)]);
+        let json = runtime.to_json_pretty().expect("json");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        assert!(value.get("milestones").is_none());
+        let decoded = CityRuntime::from_json(&json).expect("decode");
+        assert_eq!(decoded.milestones, MilestoneState::new());
+        assert_eq!(decoded.to_json_pretty().expect("json"), json);
+    }
+
+    #[test]
+    fn claimed_milestones_round_trip() {
+        let mut runtime = CityRuntime::new(2026);
+        runtime.set_move_in_per_second(2.0);
+        runtime.tick(1.0, 1, &[(1, 1)]);
+        assert!(crate::milestone::mark_claimed(
+            &mut runtime.milestones,
+            "pop_100"
+        ));
+        assert!(crate::milestone::mark_claimed(
+            &mut runtime.milestones,
+            "pop_500"
+        ));
+        let json = runtime.to_json_pretty().expect("json");
+        assert!(json.contains("pop_100"));
+        let decoded = CityRuntime::from_json(&json).expect("decode");
+        assert_eq!(decoded.milestones, runtime.milestones);
+        assert!(decoded.milestones.is_claimed("pop_100"));
+        assert!(decoded.milestones.is_claimed("pop_500"));
+    }
+
+    #[test]
+    fn unknown_claimed_milestone_fails_load() {
+        let mut runtime = CityRuntime::new(2026);
+        runtime.set_move_in_per_second(2.0);
+        runtime.tick(1.0, 1, &[(1, 1)]);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&runtime.to_json_pretty().expect("json")).expect("value");
+        value["milestones"] = serde_json::json!({"claimed": ["gone"]});
+        assert!(matches!(
+            CityRuntime::from_json(&value.to_string()),
+            Err(PopulationError::Milestone(_))
+        ));
+    }
+
+    #[test]
+    fn clear_resets_claimed_milestones() {
+        let mut runtime = CityRuntime::new(2026);
+        assert!(crate::milestone::mark_claimed(
+            &mut runtime.milestones,
+            "pop_100"
+        ));
+        runtime.clear();
+        assert!(runtime.milestones.is_empty());
     }
 
     #[test]

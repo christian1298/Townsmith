@@ -613,6 +613,19 @@ impl Economy {
         self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
     }
 
+    /// Credit a one-time grant, such as a population milestone reward.
+    ///
+    /// Non-finite and non-positive amounts are ignored so a corrupt caller
+    /// cannot mint money. The bankruptcy flag is recomputed from the new
+    /// balance, exactly like a refund.
+    pub fn grant_funds(&mut self, amount: f64) {
+        if !amount.is_finite() || amount <= 0.0 {
+            return;
+        }
+        self.balance += amount;
+        self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
+    }
+
     /// Charge a road only when the city can currently afford it.
     pub fn try_charge_road(&mut self, amount: f64) -> bool {
         if !amount.is_finite() || amount < 0.0 {
@@ -1899,5 +1912,25 @@ mod tests {
             Economy::from_json(&value.to_string()),
             Err(EconomyError::Invalid("settlement tax per day"))
         ));
+    }
+
+    #[test]
+    fn grant_funds_credits_once_and_rejects_invalid_amounts() {
+        let mut economy = Economy::new(2026);
+        economy.grant_funds(500.0);
+        assert_eq!(economy.balance, STARTING_BALANCE + 500.0);
+        assert!(!economy.bankrupt);
+
+        economy.balance = 0.0;
+        economy.bankrupt = true;
+        economy.grant_funds(10.0);
+        assert_eq!(economy.balance, 10.0);
+        assert!(!economy.bankrupt);
+
+        economy.grant_funds(0.0);
+        economy.grant_funds(-5.0);
+        economy.grant_funds(f64::NAN);
+        economy.grant_funds(f64::INFINITY);
+        assert_eq!(economy.balance, 10.0);
     }
 }
