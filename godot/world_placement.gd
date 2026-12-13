@@ -106,6 +106,9 @@ const BULLDOZE_OUTLINE_EMISSION := 0.55
 const BULLDOZE_OUTLINE_PULSE := 0.22
 const BULLDOZE_OUTLINE_PULSE_HZ := 1.2
 const BULLDOZE_OUTLINE_LIFT_M := 0.3
+## Largest rectangle batch. Mirrors BULLDOZE_BATCH_CAP in the bridge so the
+## preview and the batch agree.
+const BULLDOZE_DRAG_MAX := 64
 ## Pad actions the dashboard's Demand & capacity rows own while focused. Other
 ## actions fall through to the normal build/pause dispatcher.
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
@@ -515,6 +518,17 @@ var bulldoze_outline_material: StandardMaterial3D
 var bulldoze_button: Button
 var bulldoze_label: Label
 var bulldoze_pulse_time := 0.0
+## Rectangle drag. `bulldoze_drag_active` is an in-progress selection;
+## `bulldoze_drag_armed` holds the one confirmation prompt; items/refund are
+## the current preview, recomputed from the bridge quotes on every hover.
+var bulldoze_drag_active := false
+var bulldoze_drag_armed := false
+var bulldoze_drag_start := Vector2i(-999999, -999999)
+var bulldoze_drag_hover := Vector2i(-999999, -999999)
+var bulldoze_drag_items: Array[Dictionary] = []
+var bulldoze_drag_refund := 0.0
+var bulldoze_drag_capped := 0
+var bulldoze_drag_outline: MeshInstance3D
 # District focus follows the selected building when true (F6); the default is
 # the Mayor camera target. Clearing the selection resets this to camera focus.
 var district_focus_selection := false
@@ -1428,6 +1442,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				if _undo_road_run():
 					return
+				if _undo_bulldoze_drag():
+					return
 			# Rebindable build/rotate/delete keys. Defaults match the shipped
 			# Enter/R/Delete shortcuts, so existing players see no change.
 			var build_key := bound_key("build")
@@ -1665,7 +1681,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if zone_mode:
 				_zone_pointer_down(event.position)
 			elif bulldoze_mode:
-				_bulldoze_confirm_or_remove()
+				_bulldoze_drag_press(event.position)
 			elif lot_mode:
 				_lot_click(event.position)
 			elif road_mode:
@@ -1682,6 +1698,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
 				and road_mode and road_drag_active:
 			_road_pointer_up(event.position)
+		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
+				and bulldoze_mode and bulldoze_drag_active:
+			_bulldoze_drag_release()
 
 func _resolve_paths() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -2612,6 +2631,11 @@ func _input(event: InputEvent) -> void:
 			and not (controls_help != null and controls_help.is_open()):
 		_zone_pointer_move(event.position)
 		return
+	if event is InputEventMouseMotion and bulldoze_mode and bulldoze_drag_active \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_bulldoze_drag_hover_at(_bulldoze_drag_cell_at(event.position))
+		return
 	if not (event is InputEventJoypadButton or event is InputEventJoypadMotion):
 		return
 	if pause_menu != null and pause_menu.is_open():
@@ -2781,23 +2805,33 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = _move_ghost(0.0, -1.0)
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
+				if handled and bulldoze_mode and bulldoze_drag_active:
+					handled = _bulldoze_drag_pad_stroke()
 			"ui_down":
 				handled = _move_ghost(0.0, 1.0)
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
+				if handled and bulldoze_mode and bulldoze_drag_active:
+					handled = _bulldoze_drag_pad_stroke()
 			"ui_left":
 				handled = _move_ghost(-1.0, 0.0)
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
+				if handled and bulldoze_mode and bulldoze_drag_active:
+					handled = _bulldoze_drag_pad_stroke()
 			"ui_right":
 				handled = _move_ghost(1.0, 0.0)
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
+				if handled and bulldoze_mode and bulldoze_drag_active:
+					handled = _bulldoze_drag_pad_stroke()
 			"ui_accept":
 				if zone_mode:
 					handled = _zone_pad_accept()
 				elif road_mode:
 					handled = _road_pad_accept()
+				elif bulldoze_mode:
+					handled = _bulldoze_pad_accept()
 				else:
 					handled = _place_at_target()
 			"ui_cancel":
@@ -3065,6 +3099,12 @@ func _setup_bulldoze() -> void:
 	bulldoze_outline_material.emission_energy_multiplier = BULLDOZE_OUTLINE_EMISSION
 	bulldoze_outline.material_override = bulldoze_outline_material
 	add_child(bulldoze_outline)
+	bulldoze_drag_outline = MeshInstance3D.new()
+	bulldoze_drag_outline.name = "BulldozeRect"
+	bulldoze_drag_outline.visible = false
+	bulldoze_drag_outline.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bulldoze_drag_outline.material_override = bulldoze_outline_material
+	add_child(bulldoze_drag_outline)
 
 func _setup_roads() -> void:
 	road_root = Node3D.new()
@@ -9484,6 +9524,8 @@ func _refresh_bulldoze_target(force := false) -> void:
 		return
 	if mode != "mayor":
 		return
+	if bulldoze_drag_active or bulldoze_drag_armed:
+		return
 	var cell := Vector2i(floori(target_x), floori(target_z))
 	if not force and cell == bulldoze_last_cell:
 		return
@@ -9646,6 +9688,9 @@ func _refresh_bulldoze_readout() -> void:
 		bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
 		return
 	bulldoze_button.text = i18n.t("base.ui.world.bulldoze_active")
+	if bulldoze_drag_active or bulldoze_drag_armed:
+		_refresh_bulldoze_drag_readout()
+		return
 	var name: String = _bulldoze_display_name(bulldoze_target)
 	var refund: String = str(i18n.format_float(float(bulldoze_target.get("refund", 0.0)), 2))
 	var line := ""
@@ -9766,6 +9811,10 @@ func _bulldoze_confirm_or_remove() -> bool:
 func _cancel_bulldoze() -> bool:
 	if not bulldoze_mode:
 		return false
+	if bulldoze_drag_active or bulldoze_drag_armed:
+		_clear_bulldoze_drag_state()
+		_set_modal(i18n.t("base.ui.bulldoze.cancelled"), false)
+		return true
 	if bulldoze_armed_key != "":
 		bulldoze_armed_key = ""
 		_set_modal(i18n.t("base.ui.bulldoze.cancelled"), false)
@@ -9774,12 +9823,342 @@ func _cancel_bulldoze() -> bool:
 	_toggle_bulldoze_mode()
 	return true
 
+## Rectangle drag (docs/100 B-29). The bridge stays authoritative: the shell
+## collects the rectangle's placements/roads, quotes each one, and applies the
+## whole selection through `world_bulldoze_batch`. A single click never enters
+## this path: it releases with start == hover and falls back to the existing
+## single-target confirmation.
+
+func _bulldoze_drag_cell_at(screen: Vector2) -> Vector2i:
+	var point := _road_ground_point(screen)
+	return Vector2i(floori(point.x), floori(point.y))
+
+func _bulldoze_drag_begin(cell: Vector2i) -> bool:
+	if not bulldoze_mode:
+		return false
+	bulldoze_drag_active = true
+	bulldoze_drag_armed = false
+	bulldoze_drag_start = cell
+	bulldoze_drag_hover = cell
+	bulldoze_drag_items.clear()
+	bulldoze_drag_refund = 0.0
+	bulldoze_drag_capped = 0
+	if bulldoze_outline != null:
+		bulldoze_outline.visible = false
+	_update_bulldoze_drag_preview()
+	return true
+
+func _bulldoze_drag_press(screen: Vector2) -> bool:
+	if not bulldoze_mode:
+		return false
+	if bulldoze_drag_armed:
+		return _bulldoze_drag_apply()
+	if bulldoze_drag_active:
+		return _bulldoze_drag_finish()
+	return _bulldoze_drag_begin(_bulldoze_drag_cell_at(screen))
+
+func _bulldoze_drag_hover_at(cell: Vector2i) -> void:
+	if not bulldoze_drag_active:
+		return
+	if cell == bulldoze_drag_hover:
+		return
+	bulldoze_drag_hover = cell
+	_update_bulldoze_drag_preview()
+
+func _bulldoze_drag_release() -> bool:
+	if not bulldoze_drag_active:
+		return false
+	if bulldoze_drag_hover == bulldoze_drag_start:
+		# A click is still a click: keep the existing single-target flow.
+		bulldoze_drag_active = false
+		if bulldoze_drag_outline != null:
+			bulldoze_drag_outline.visible = false
+		_refresh_bulldoze_target(true)
+		_refresh_bulldoze_readout()
+		return _bulldoze_confirm_or_remove()
+	return _bulldoze_drag_finish()
+
+func _bulldoze_drag_finish() -> bool:
+	if not bulldoze_drag_active:
+		return false
+	_update_bulldoze_drag_preview()
+	bulldoze_drag_active = false
+	if bulldoze_drag_items.is_empty():
+		_clear_bulldoze_drag_state()
+		_set_modal(i18n.t("base.ui.bulldoze.none"), true)
+		return false
+	bulldoze_drag_armed = true
+	var text: String = i18n.t("base.ui.bulldoze.drag_confirm", {
+		"count": i18n.format_int(bulldoze_drag_items.size()),
+		"refund": str(i18n.format_float(bulldoze_drag_refund, 2)),
+	})
+	if bulldoze_drag_capped > 0:
+		text += " · " + i18n.t("base.ui.bulldoze.drag_capped", {
+			"cap": i18n.format_int(BULLDOZE_DRAG_MAX),
+			"extra": i18n.format_int(bulldoze_drag_capped),
+		})
+	_set_modal(text, false)
+	_position_bulldoze_drag_outline()
+	_refresh_bulldoze_readout()
+	return true
+
+## Collect the rectangle's targets and quote each one. Returns
+## `{items, refund, capped}` where `items` is capped at BULLDOZE_DRAG_MAX and
+## `capped` counts valid candidates left out.
+func _bulldoze_drag_collect(start: Vector2i, finish: Vector2i) -> Dictionary:
+	var min_x := float(mini(start.x, finish.x))
+	var max_x := float(maxi(start.x, finish.x) + 1)
+	var min_z := float(mini(start.y, finish.y))
+	var max_z := float(maxi(start.y, finish.y) + 1)
+	var candidates: Array[Dictionary] = []
+	var seen: Dictionary = {}
+	var placements: Dictionary = core.world_placements()
+	for placement in placements.get("placements", []):
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		var footprint: PackedFloat32Array = placement.get("footprint", PackedFloat32Array())
+		if center.size() != 3 or footprint.size() != 2:
+			continue
+		var half_x := footprint[0] * 0.5
+		var half_z := footprint[1] * 0.5
+		if center[0] + half_x <= min_x or center[0] - half_x >= max_x:
+			continue
+		if center[2] + half_z <= min_z or center[2] - half_z >= max_z:
+			continue
+		var id := int(placement.get("id", -1))
+		var key := "building:%d" % id
+		if id >= 0 and not seen.has(key):
+			seen[key] = true
+			candidates.append({"kind": "building", "id": id})
+	var roads: Dictionary = core.roads()
+	for road in roads.get("roads", []):
+		var start_cell: PackedInt32Array = road.get("start", PackedInt32Array())
+		var end_cell: PackedInt32Array = road.get("end", PackedInt32Array())
+		if start_cell.size() != 2 or end_cell.size() != 2:
+			continue
+		var half := float(road.get("width_m", 8)) * 0.5 + 0.5
+		var x1 := float(mini(start_cell[0], end_cell[0])) - 0.5
+		var x2 := float(maxi(start_cell[0], end_cell[0])) + 0.5
+		var z1 := float(mini(start_cell[1], end_cell[1])) - 0.5
+		var z2 := float(maxi(start_cell[1], end_cell[1])) + 0.5
+		if bool(road.get("runs_along_x", false)):
+			z1 = float(start_cell[1]) - half
+			z2 = float(start_cell[1]) + half
+		else:
+			x1 = float(start_cell[0]) - half
+			x2 = float(start_cell[0]) + half
+		if x2 <= min_x or x1 >= max_x or z2 <= min_z or z1 >= max_z:
+			continue
+		var id := int(road.get("id", -1))
+		var key := "road:%d" % id
+		if id >= 0 and not seen.has(key):
+			seen[key] = true
+			candidates.append({"kind": "road", "id": id})
+	var items: Array[Dictionary] = []
+	var refund := 0.0
+	for candidate in candidates:
+		if items.size() >= BULLDOZE_DRAG_MAX:
+			break
+		var quote: Dictionary
+		if str(candidate.get("kind", "")) == "road":
+			quote = core.road_bulldoze_preview(SEED, int(candidate.get("id", -1)))
+		else:
+			quote = core.world_bulldoze_preview(SEED, int(candidate.get("id", -1)))
+		if not bool(quote.get("ok", false)):
+			continue
+		var amount := float(quote.get("refund", 0.0))
+		items.append({
+			"kind": str(candidate.get("kind", "building")),
+			"id": int(candidate.get("id", -1)),
+			"refund": amount,
+		})
+		refund += amount
+	var capped := 0
+	if candidates.size() > BULLDOZE_DRAG_MAX:
+		capped = candidates.size() - BULLDOZE_DRAG_MAX
+	return {"items": items, "refund": refund, "capped": capped}
+
+func _update_bulldoze_drag_preview() -> void:
+	var rect: Dictionary = _bulldoze_drag_collect(bulldoze_drag_start, bulldoze_drag_hover)
+	bulldoze_drag_items = rect.get("items", [])
+	bulldoze_drag_refund = float(rect.get("refund", 0.0))
+	bulldoze_drag_capped = int(rect.get("capped", 0))
+	_position_bulldoze_drag_outline()
+	_refresh_bulldoze_readout()
+
+func _position_bulldoze_drag_outline() -> void:
+	if bulldoze_drag_outline == null:
+		return
+	if not bulldoze_drag_active and not bulldoze_drag_armed:
+		bulldoze_drag_outline.visible = false
+		return
+	if bulldoze_drag_items.is_empty():
+		bulldoze_drag_outline.visible = false
+		return
+	var min_x := float(mini(bulldoze_drag_start.x, bulldoze_drag_hover.x))
+	var max_x := float(maxi(bulldoze_drag_start.x, bulldoze_drag_hover.x) + 1)
+	var min_z := float(mini(bulldoze_drag_start.y, bulldoze_drag_hover.y))
+	var max_z := float(maxi(bulldoze_drag_start.y, bulldoze_drag_hover.y) + 1)
+	var center_x := (min_x + max_x) * 0.5
+	var center_z := (min_z + max_z) * 0.5
+	var ground: float = core.world_height_at(SEED, center_x, center_z)
+	if ground < 0.0:
+		ground = 0.0
+	var box := BoxMesh.new()
+	box.size = Vector3(max_x - min_x, 0.4, max_z - min_z)
+	bulldoze_drag_outline.mesh = box
+	bulldoze_drag_outline.position = Vector3(
+		center_x, ground + BULLDOZE_OUTLINE_LIFT_M, center_z
+	)
+	bulldoze_drag_outline.visible = true
+
+func _refresh_bulldoze_drag_readout() -> void:
+	if bulldoze_label == null:
+		return
+	var key := "base.ui.bulldoze.drag_confirm" if bulldoze_drag_armed 		else "base.ui.bulldoze.drag_target"
+	var line: String = i18n.t(key, {
+		"count": i18n.format_int(bulldoze_drag_items.size()),
+		"refund": str(i18n.format_float(bulldoze_drag_refund, 2)),
+	})
+	if bulldoze_drag_capped > 0:
+		line += " · " + i18n.t("base.ui.bulldoze.drag_capped", {
+			"cap": i18n.format_int(BULLDOZE_DRAG_MAX),
+			"extra": i18n.format_int(bulldoze_drag_capped),
+		})
+	bulldoze_label.text = line
+	bulldoze_label.visible = true
+	bulldoze_label.accessibility_name = line
+	bulldoze_label.accessibility_description = line
+	if bulldoze_button != null:
+		bulldoze_button.accessibility_name = line
+
+func _clear_bulldoze_drag_state() -> void:
+	bulldoze_drag_active = false
+	bulldoze_drag_armed = false
+	bulldoze_drag_start = Vector2i(-999999, -999999)
+	bulldoze_drag_hover = Vector2i(-999999, -999999)
+	bulldoze_drag_items.clear()
+	bulldoze_drag_refund = 0.0
+	bulldoze_drag_capped = 0
+	if bulldoze_drag_outline != null:
+		bulldoze_drag_outline.visible = false
+	_refresh_bulldoze_readout()
+
+func _bulldoze_pad_accept() -> bool:
+	if not bulldoze_mode:
+		return false
+	if bulldoze_drag_armed:
+		return _bulldoze_drag_apply()
+	if not bulldoze_drag_active:
+		return _bulldoze_drag_begin(
+			Vector2i(floori(target_x), floori(target_z))
+		)
+	return _bulldoze_drag_finish()
+
+func _bulldoze_drag_pad_stroke() -> bool:
+	if not bulldoze_mode or not bulldoze_drag_active:
+		return false
+	bulldoze_drag_hover = Vector2i(floori(target_x), floori(target_z))
+	_update_bulldoze_drag_preview()
+	return true
+
+func _bulldoze_drag_apply() -> bool:
+	if not bulldoze_drag_armed:
+		return false
+	if bulldoze_drag_items.is_empty():
+		_clear_bulldoze_drag_state()
+		return false
+	var placement_ids := PackedInt64Array()
+	var road_ids := PackedInt64Array()
+	for item in bulldoze_drag_items:
+		if str(item.get("kind", "")) == "road":
+			road_ids.append(int(item.get("id", -1)))
+		else:
+			placement_ids.append(int(item.get("id", -1)))
+	var result: Dictionary = core.world_bulldoze_batch(SEED, placement_ids, road_ids)
+	if not bool(result.get("ok", false)):
+		_set_modal(i18n.t("base.ui.bulldoze.failed", {
+			"error": str(result.get("error_code", "unknown")),
+		}), true)
+		_refresh_bulldoze_readout()
+		return false
+	var removed := int(result.get("removed", 0))
+	var refund := float(result.get("refund", 0.0))
+	for id in placement_ids:
+		_remove_placement_visual(int(id))
+		if selected_id == int(id):
+			selected_id = -1
+			if selection_box != null:
+				selection_box.visible = false
+	if road_ids.size() > 0:
+		_rebuild_roads()
+	_refresh_construction_visuals()
+	_refresh_industry_visuals()
+	_refresh_utility_visuals()
+	_refresh_service_visuals()
+	_clear_bulldoze_drag_state()
+	_clear_bulldoze_target()
+	_refresh_bulldoze_target(true)
+	_set_modal(i18n.t("base.ui.bulldoze.drag_done", {
+		"count": i18n.format_int(removed),
+		"refund": str(i18n.format_float(refund, 2)),
+	}), false)
+	_update_hud()
+	if citizen_visible:
+		_update_citizen_panel()
+	if materialization_visible:
+		_step_materialization()
+	return true
+
+## Ctrl+Z restores the last drag batch exactly: placements and roads return at
+## their original ids/order, construction sites and road charges return, and
+## the credited refund is debited again. A single-target bulldoze has no
+## snapshot, so this returns false and older undo paths keep priority.
+func _undo_bulldoze_drag() -> bool:
+	var result: Dictionary = core.world_bulldoze_undo(SEED)
+	if not bool(result.get("ok", false)):
+		return false
+	var restored := int(result.get("restored", 0))
+	if restored <= 0:
+		return false
+	_clear_placed_nodes()
+	var state: Dictionary = core.world_placements()
+	var construction_index := _construction_index()
+	for placement in state.get("placements", []):
+		_add_placement_visual(
+			placement, construction_index.get(int(placement.get("id", -1)), {})
+		)
+	_refresh_construction_overlay()
+	_rebuild_roads()
+	_refresh_construction_visuals()
+	_refresh_industry_visuals()
+	_refresh_utility_visuals()
+	_refresh_service_visuals()
+	_clear_bulldoze_drag_state()
+	_clear_bulldoze_target()
+	_refresh_bulldoze_target(true)
+	_refresh_preview(true)
+	_set_modal(i18n.t("base.ui.bulldoze.drag_undone", {
+		"count": i18n.format_int(restored),
+		"refund": str(i18n.format_float(float(result.get("refund", 0.0)), 2)),
+	}), false)
+	_update_hud()
+	if citizen_visible:
+		_update_citizen_panel()
+	return true
+
 func _clear_bulldoze_target() -> void:
 	bulldoze_target = {}
 	bulldoze_armed_key = ""
 	bulldoze_last_cell = Vector2i(-999999, -999999)
+	bulldoze_drag_active = false
+	bulldoze_drag_armed = false
+	bulldoze_drag_items.clear()
+	bulldoze_drag_refund = 0.0
+	bulldoze_drag_capped = 0
 	if bulldoze_outline != null:
 		bulldoze_outline.visible = false
+	if bulldoze_drag_outline != null:
+		bulldoze_drag_outline.visible = false
 	_refresh_bulldoze_readout()
 
 func _remove_placement_visual(id: int) -> void:
@@ -13849,6 +14228,107 @@ func _run_bulldoze_smoke() -> void:
 	checks += 1
 	ledger_ok = ledger_ok and not (core.world_placements() as Dictionary).has("undo")
 
+	# 9) Rectangle drag: two placements plus a road, one prompt, one batch
+	# refund, one undo, the 64-item cap, and the pad A/D-pad/A/B path.
+	var drag_rect_ok := false
+	var drag_refund_ok := false
+	var drag_undo_ok := false
+	var drag_cap_ok := false
+	var drag_pad_ok := false
+	var drag_checks := 0
+	var drag_placement_checksum := ""
+	var drag_road_checksum := ""
+	var drag_balance_before := 0.0
+	var drag_expected := 0.0
+	if failure == "":
+		drag_checks += 1
+		var first := _smoke_bulldoze_place()
+		var second: Dictionary = {"ok": false}
+		for offset in [
+			Vector2(24.0, 0.0), Vector2(0.0, 24.0), Vector2(-24.0, 0.0),
+			Vector2(0.0, -24.0), Vector2(32.0, 32.0), Vector2(-32.0, 32.0),
+		]:
+			second = core.world_place_blueprint(
+				SEED, blueprint_path, FIXTURE_X + offset.x, FIXTURE_Z + offset.y, 0.0
+			)
+			if bool(second.get("ok", false)):
+				break
+		if not bool(first.get("ok", false)) or not bool(second.get("ok", false)):
+			failure = "drag_place"
+		elif not bool(_add_road(180, 125, 200, 125).get("ok", false)):
+			failure = "drag_road"
+		else:
+			var first_id := int((first.get("placement", {}) as Dictionary).get("id", -1))
+			var second_id := int((second.get("placement", {}) as Dictionary).get("id", -1))
+			drag_expected = float(core.world_bulldoze_preview(SEED, first_id).get("refund", 0.0))
+			drag_expected += float(core.world_bulldoze_preview(SEED, second_id).get("refund", 0.0))
+			for road in core.roads().get("roads", []):
+				drag_expected += float(core.road_bulldoze_preview(SEED, int(road.get("id", -1))).get("refund", 0.0))
+			drag_placement_checksum = str(core.world_placement_checksum())
+			drag_road_checksum = str(core.road_checksum())
+			drag_balance_before = float(core.economy_state().get("balance", 0.0))
+			if bulldoze_mode:
+				_cancel_bulldoze()
+			_toggle_bulldoze_mode()
+			_bulldoze_drag_begin(Vector2i(158, 98))
+			_bulldoze_drag_hover_at(Vector2i(300, 260))
+			var armed := _bulldoze_drag_finish()
+			drag_checks += 1
+			drag_rect_ok = armed and bulldoze_drag_armed 				and bulldoze_drag_items.size() == 3 				and bulldoze_drag_outline.visible 				and modal_label.text.contains("3")
+			drag_refund_ok = absf(bulldoze_drag_refund - drag_expected) <= 0.01 				and modal_label.text.contains(i18n.format_float(drag_expected, 2))
+			if not (drag_rect_ok and drag_refund_ok):
+				failure = "drag_rect"
+			var applied := _bulldoze_drag_apply()
+			drag_checks += 1
+			drag_rect_ok = drag_rect_ok and applied 				and core.world_placement_count() == 0 and core.road_count() == 0
+			var credited := float(core.economy_state().get("balance", 0.0)) - drag_balance_before
+			drag_refund_ok = drag_refund_ok and absf(credited - drag_expected) <= 0.01
+			if not (drag_rect_ok and drag_refund_ok):
+				failure = "drag_apply"
+		if failure == "":
+			drag_checks += 1
+			drag_undo_ok = _undo_bulldoze_drag() 				and core.world_placement_count() == 2 				and core.road_count() == 1 				and str(core.world_placement_checksum()) == drag_placement_checksum 				and str(core.road_checksum()) == drag_road_checksum 				and absf(float(core.economy_state().get("balance", 0.0)) - drag_balance_before) <= 0.01
+			if not drag_undo_ok:
+				failure = "drag_undo"
+		# Pad: A starts, D-pad expands, A confirms, A applies.
+		if failure == "":
+			drag_checks += 1
+			if bulldoze_mode:
+				_cancel_bulldoze()
+			core.world_clear_placements()
+			core.road_clear()
+			_clear_placed_nodes()
+			_rebuild_roads()
+			var pad_place := _smoke_bulldoze_place()
+			_toggle_bulldoze_mode()
+			target_x = FIXTURE_X
+			target_z = FIXTURE_Z
+			var pad_start := _bulldoze_pad_accept()
+			target_x = FIXTURE_X + 20.0
+			var pad_stroke := _bulldoze_drag_pad_stroke()
+			var pad_arm := _bulldoze_pad_accept()
+			var pad_apply := _bulldoze_pad_accept()
+			drag_pad_ok = bool(pad_place.get("ok", false)) 				and pad_start and pad_stroke and pad_arm and pad_apply 				and core.world_placement_count() == 0
+			if not drag_pad_ok:
+				failure = "drag_pad"
+		# Cap: the UI names the 64-target cap and the overflow count.
+		if failure == "":
+			drag_checks += 1
+			if bulldoze_mode:
+				_cancel_bulldoze()
+			bulldoze_drag_items.clear()
+			for index in range(BULLDOZE_DRAG_MAX):
+				bulldoze_drag_items.append({"kind": "building", "id": index})
+			bulldoze_drag_capped = 3
+			bulldoze_drag_refund = 1234.0
+			_refresh_bulldoze_drag_readout()
+			drag_cap_ok = BULLDOZE_DRAG_MAX == 64 \
+				and bulldoze_label.text.contains("64") \
+				and bulldoze_label.text.contains("3")
+			_clear_bulldoze_drag_state()
+			if not drag_cap_ok:
+				failure = "drag_cap"
+
 	if failure != "":
 		print("BULLDOZE status=error checks=%d reason=%s early=%d late=%d escrow=%d road=%d occupied=%d cancel=%d ledger=%d" % [
 			checks,
@@ -13864,6 +14344,7 @@ func _run_bulldoze_smoke() -> void:
 		get_tree().quit(1)
 		return
 	print("BULLDOZE status=ok checks=%d early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1" % checks)
+	print("BULLDOZE_DRAG status=ok checks=%d rect=1 refund=1 undo=1 cap=1 pad=1" % drag_checks)
 	get_tree().quit(0)
 
 func _smoke_bulldoze_place() -> Dictionary:
