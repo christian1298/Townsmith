@@ -27,6 +27,7 @@ const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
 const Minimap = preload("res://minimap.gd")
+const UtilityLines = preload("res://utility_lines.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const TimeControlsScene = preload("res://time_controls.tscn")
@@ -589,6 +590,10 @@ var demand_hints
 ## Read-only corner minimap (M). It samples `roads()` and `world_placements()`
 ## on its own 0.5 s clock and never mutates the world or the save.
 var minimap
+## Read-only utility line overlay (Shift+U). Connects operational water/power
+## sites to the placements they cover; view only, never a bridge write.
+var utility_lines
+var utility_lines_refresh_accum := 0.0
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -903,6 +908,7 @@ func _ready() -> void:
 	_setup_heatmap()
 	_setup_demand_hints()
 	_setup_minimap()
+	_setup_utility_lines()
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -1114,6 +1120,16 @@ func _process(delta: float) -> void:
 			_refresh_demand_hints()
 	else:
 		demand_hints_refresh_accum = 0.0
+	# Utility lines share the dashboard cadence and only read while visible. A
+	# paused world still lets them refresh (their input is unchanged then, so the
+	# drawn set is identical), exactly like the other presentation layers.
+	if utility_lines != null and utility_lines.is_enabled():
+		utility_lines_refresh_accum += delta
+		if utility_lines_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
+			utility_lines_refresh_accum = 0.0
+			_refresh_utility_lines()
+	else:
+		utility_lines_refresh_accum = 0.0
 	if service_coverage_visible:
 		service_coverage_refresh_accum += delta
 		if service_coverage_refresh_accum >= SERVICE_COVERAGE_REFRESH_SECONDS:
@@ -1445,7 +1461,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					else:
 						_cycle_industry()
 				KEY_U:
-					_cycle_utility()
+					# Shift+U is the read-only utility line overlay; plain U keeps
+					# cycling the selected building's utility kind.
+					if event.shift_pressed:
+						_toggle_utility_lines()
+					else:
+						_cycle_utility()
 				KEY_K:
 					_cycle_service()
 				KEY_F1:
@@ -3684,6 +3705,47 @@ func _refresh_demand_hints() -> Dictionary:
 		demand_panel.set_hints_state(state)
 	return state
 
+
+## Shift+U utility lines. Built once in `_ready`; the node owns no instance
+## until the first refresh with lines to draw.
+func _setup_utility_lines() -> void:
+	utility_lines = UtilityLines.new()
+	utility_lines.name = "UtilityLines"
+	utility_lines.configure(i18n)
+	add_child(utility_lines)
+
+
+## View toggle only: no bridge write, no simulation step, no save change. The
+## legend count rides the existing campaign toast line, so the toggle states
+## what it just drew without a new panel.
+func _toggle_utility_lines() -> bool:
+	if utility_lines == null:
+		return false
+	var enabled: bool = utility_lines.toggle()
+	var state := _refresh_utility_lines()
+	_show_campaign_toast(utility_lines.legend_text(), CAMPAIGN_TOAST_SECONDS, "info", "system")
+	_update_hud()
+	return enabled
+
+
+## One bounded read per call. The overlay is a pure function of these payloads,
+## so the smoke can feed fixtures without a bridge or a world.
+func _refresh_utility_lines() -> Dictionary:
+	if utility_lines == null or core == null:
+		return {}
+	var utilities: Dictionary = core.utilities_state()
+	var state: Dictionary
+	if utility_lines.is_enabled():
+		state = utility_lines.refresh(
+			utilities, core.world_placements(), core.construction_sites()
+		)
+	else:
+		# Off: the legend still reads a state code, so no placement scan happens.
+		state = utility_lines.refresh(utilities, {})
+	utility_lines_refresh_accum = 0.0
+	return state
+
+
 func _materialization_center() -> Vector3:
 	if selected_id >= 0:
 		var selected := _selected_placement()
@@ -5893,6 +5955,10 @@ func _refresh_utility_visuals() -> void:
 		pivot.add_child(label)
 		utility_root.add_child(pivot)
 		utility_nodes["%s:%d" % [kind, id]] = pivot
+	# A site added or removed changes the served set, so the line overlay is
+	# rebuilt here when it is visible. When it is off the cadence owns it.
+	if utility_lines != null and utility_lines.is_enabled():
+		_refresh_utility_lines()
 
 func _cycle_utility() -> void:
 	if selected_id < 0:
