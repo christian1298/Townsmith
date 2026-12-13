@@ -418,6 +418,7 @@ jobs:
             smoke_construction_visuals \
             smoke_minimap \
             smoke_construction_a11y; do
+            smoke_milestones; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

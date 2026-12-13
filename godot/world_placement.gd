@@ -23,6 +23,7 @@ const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
+const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
 const Minimap = preload("res://minimap.gd")
@@ -776,6 +777,11 @@ var campaign_toast: Label
 ## pointer input, and the rendered frame; see `_make_a11y_proxy`.
 var campaign_toast_a11y: Label
 var campaign_toast_remaining := 0.0
+## Milestone ids already toasted this session. Seeded quietly on the first
+## bridge poll so loading a save never replays old rewards.
+var _milestones_announced := {}
+var _milestones_refresh_accum := 0.0
+var _milestones_seeded := false
 ## Last world anchor a notification flew the camera to. Serialized data (cell,
 ## position, radius, and whether Reduced motion made it instant) so the headless
 ## contract can pin the result without reading private camera state.
@@ -963,6 +969,9 @@ func _ready() -> void:
 	if user_args.has("--building-detail-smoke"):
 		BuildingDetailSmoke.new().run(self)
 		return
+	if user_args.has("--milestones-smoke"):
+		MilestonesSmoke.new().run(self)
+		return
 	# A fresh New City launch gets the first-hour guide and the one-shot
 	# fly-in. Resume never reopens either: loading a save is not a new city.
 	if new_city and not AppState.resume_requested:
@@ -1031,6 +1040,7 @@ func _process(delta: float) -> void:
 	_tick_campaign_intro(delta)
 	_tick_async_save()
 	_tick_save_indicator(delta)
+	_tick_milestones(delta)
 	_refresh_free_play_hint()
 	if settlement_screen_visible:
 		return
@@ -4346,6 +4356,64 @@ func _run_campaign_smoke() -> void:
 		return
 	print("CAMPAIGN_STARTER status=ok curated=3 first=base:workshop marker=1")
 	get_tree().quit(0)
+
+
+## Poll the milestone table on the dashboard cadence.
+##
+## The first successful poll only seeds the announced set: a loaded save that
+## already claimed rewards does not replay every banner. Later polls toast each
+## newly claimed id once.
+func _tick_milestones(delta: float) -> void:
+	if core == null:
+		return
+	_milestones_refresh_accum += delta
+	if _milestones_refresh_accum < DASHBOARD_REFRESH_SECONDS:
+		return
+	_milestones_refresh_accum = 0.0
+	var state: Dictionary = core.milestones_state(SEED)
+	if not bool(state.get("ok", false)):
+		return
+	if not _milestones_seeded:
+		_milestones_seeded = true
+		for entry in _milestone_entries(state):
+			if bool(entry.get("claimed", false)):
+				_milestones_announced[str(entry.get("id", ""))] = true
+		return
+	apply_milestones_state(state)
+
+
+func _milestone_entries(state: Dictionary) -> Array:
+	var entries = state.get("milestones", [])
+	return entries if entries is Array else []
+
+
+## Toast every newly claimed milestone once. Returns the number shown.
+##
+## Synthetic states from `milestones_smoke.gd` use the same path, so the smoke
+## asserts the real toast text, history record, and once-only guard. Empty or
+## unclaimed-below-threshold states show nothing.
+func apply_milestones_state(state: Dictionary) -> int:
+	var shown := 0
+	for entry in _milestone_entries(state):
+		if not (entry is Dictionary):
+			continue
+		if not bool(entry.get("claimed", false)):
+			continue
+		var id := str(entry.get("id", ""))
+		if id.is_empty() or _milestones_announced.has(id):
+			continue
+		_milestones_announced[id] = true
+		var name_key := str(entry.get("name_key", "base.ui.milestone.unknown"))
+		var name_text: String = i18n.t(name_key)
+		var funds := int(round(float(entry.get("reward", 0.0))))
+		_show_campaign_toast(
+			i18n.t("base.ui.milestone.toast", {"name": name_text, "funds": str(funds)}),
+			CAMPAIGN_TOAST_SECONDS,
+			"info",
+			"construction"
+		)
+		shown += 1
+	return shown
 
 
 func _show_campaign_toast(
