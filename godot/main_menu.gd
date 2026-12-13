@@ -212,6 +212,7 @@ const MISSING_FIELD := "—"
 const SMOKE_SAVE_DIR := "menu_smoke"
 const SMOKE_SLOTS_DIR := "menu_slots_smoke"
 const SMOKE_SLOTS_COPY_DIR := "menu_slots_copy_smoke"
+const SMOKE_RENAME_DIR := "menu_slot_rename_smoke"
 const SMOKE_RECOVERY_DIR := "menu_save_recovery_smoke"
 ## Dedicated profile for `--menu-settings-smoke`; the script passes
 ## `--profile menu_settings_smoke` so the proof writes only
@@ -544,6 +545,9 @@ func _ready() -> void:
 	elif args.has("--slot-copy-smoke"):
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_SLOTS_COPY_DIR)
 		_remove_slots_fixture(SMOKE_SLOTS_COPY_DIR)
+	elif args.has("--slot-rename-smoke"):
+		_slot_root = OS.get_user_data_dir().path_join(SMOKE_RENAME_DIR)
+		_remove_slots_fixture(SMOKE_RENAME_DIR)
 	elif args.has("--save-recovery-smoke"):
 		_slot_root = OS.get_user_data_dir().path_join(SMOKE_RECOVERY_DIR)
 		_remove_slots_fixture(SMOKE_RECOVERY_DIR)
@@ -681,6 +685,10 @@ func _ready() -> void:
 	if args.has("--slot-copy-smoke"):
 		_smoke_mode = true
 		_run_slot_copy_smoke()
+		return
+	if args.has("--slot-rename-smoke"):
+		_smoke_mode = true
+		_run_slot_rename_smoke()
 		return
 	if args.has("--save-recovery-smoke"):
 		_smoke_mode = true
@@ -3661,7 +3669,7 @@ func _build_rename_row(row: HBoxContainer, slot: int, current_name: String) -> v
 	edit.text = current_name
 	edit.max_length = SLOT_NAME_MAX
 	edit.placeholder_text = _i18n.t("base.ui.menu.slots.rename_hint")
-	edit.custom_minimum_size = Vector2(SETTINGS_WIDTH - 112.0, BUTTON_HEIGHT)
+	edit.custom_minimum_size = Vector2(SETTINGS_WIDTH - 236.0, BUTTON_HEIGHT)
 	edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	edit.focus_mode = Control.FOCUS_ALL
 	edit.accessibility_name = _i18n.t(
@@ -3674,6 +3682,15 @@ func _build_rename_row(row: HBoxContainer, slot: int, current_name: String) -> v
 	row.add_child(edit)
 	_rename_edit = edit
 	var actions := {"main": null, "rename": null, "delete": null, "edit": edit}
+	var save := _slot_action_button(
+		"Slot%dRenameSave" % slot,
+		_i18n.t("base.ui.menu.slots.rename_save"),
+		_i18n.t("base.ui.menu.slots.a11y.rename_save", {"slot": slot}),
+		_i18n.t("base.ui.menu.slots.a11y.rename_save_hint"),
+	)
+	save.pressed.connect(_commit_rename_field.bind(slot))
+	row.add_child(save)
+	actions["save"] = save
 	var cancel := _slot_action_button(
 		"Slot%dRenameCancel" % slot,
 		_i18n.t("base.ui.menu.slots.confirm_cancel"),
@@ -3731,7 +3748,7 @@ func _wire_slot_row_focus() -> void:
 	for slot in ordered:
 		var actions: Dictionary = _slot_row_actions.get(slot, {})
 		var controls: Array = []
-		for key in ["main", "edit", "rename", "delete", "confirm_delete", "cancel"]:
+		for key in ["main", "edit", "save", "rename", "delete", "confirm_delete", "cancel"]:
 			if actions.has(key) and actions[key] != null:
 				controls.append(actions[key])
 		row_controls.append(controls)
@@ -3819,10 +3836,13 @@ func _slot_state(slot: int) -> Dictionary:
 
 
 func _begin_rename(slot: int) -> void:
+	# A delete confirmation owns the row. Renaming must never race it, so the
+	# action refuses instead of silently clearing the pending confirmation.
+	if _confirm_delete_slot != 0:
+		return
 	var state := _slot_state(slot)
 	if not bool(state.get("present", false)):
 		return
-	_confirm_delete_slot = 0
 	_rename_slot = slot
 	_refresh_slot_rows()
 	if _rename_edit != null:
@@ -3832,14 +3852,45 @@ func _begin_rename(slot: int) -> void:
 		_update_focus_ring()
 
 
-## Enter submits. Empty (or whitespace-only) clears the name but keeps the save.
+## Save button path: read the live field text so the button and Enter cannot
+## diverge, and never bind a stale copy of the text.
+func _commit_rename_field(slot: int) -> void:
+	if _rename_edit == null:
+		return
+	_commit_rename(_rename_edit.text, slot)
+
+
+## Enter/Save commits a name. A blank name is refused: the field stays open with
+## focus and the picker explains why, so an accidental Enter never wipes a name.
+## A name past `SLOT_NAME_MAX` is clamped and the status line says so. Every
+## write goes through `SaveSlots.write_meta`, so the save JSON is never opened
+## or rewritten and duplicate names stay allowed.
 func _commit_rename(text: String, slot: int) -> void:
-	var name := _normalize_slot_name(text)
+	if _rename_slot != slot:
+		return
+	var trimmed := text.strip_edges()
+	if trimmed.is_empty():
+		var empty_hint: String = _i18n.t("base.ui.menu.slots.rename_empty")
+		_set_slot_status(empty_hint)
+		if _rename_edit != null:
+			_rename_edit.accessibility_description = _i18n.t(
+				"base.ui.menu.slots.a11y.rename_empty")
+			_rename_edit.grab_focus()
+			_ring_target = _rename_edit
+			_update_focus_ring()
+		return
+	var clamped := trimmed.length() > SLOT_NAME_MAX
+	var name := _normalize_slot_name(trimmed)
 	_write_slot_meta(slot, name)
 	_rename_slot = 0
 	_rename_edit = null
 	_refresh_slot_rows()
 	_focus_slot_row(slot)
+	if clamped:
+		_set_slot_status(_i18n.t(
+			"base.ui.menu.slots.rename_clamped", {"max": SLOT_NAME_MAX}))
+	else:
+		_set_slot_status("")
 
 
 func _cancel_rename(slot: int) -> void:
@@ -3849,7 +3900,7 @@ func _cancel_rename(slot: int) -> void:
 	_focus_slot_row(slot)
 
 
-## Esc inside the inline editor cancels the rename, not the whole picker.
+## Esc/B inside the inline editor cancels the rename, not the whole picker.
 func _on_rename_input(event: InputEvent, slot: int) -> void:
 	if event.is_action_pressed("ui_cancel"):
 		_rename_edit.accept_event()
@@ -3947,6 +3998,115 @@ func _resume_slot(slot: int) -> void:
 	if resume_error != OK:
 		AppState.resume_requested = false
 		push_error("main_menu: could not open %s (error %d)" % [RESUME_SCENE, resume_error])
+
+
+func _run_slot_rename_smoke() -> void:
+	var checks := 0
+	var failures: PackedStringArray = []
+	var slot_dir := _slot_root_dir().path_join(SLOT_DIR)
+	DirAccess.make_dir_recursive_absolute(slot_dir)
+	for slot in [1, 2, 3]:
+		for path in [_slot_save_path(slot), _slot_meta_path(slot)]:
+			if FileAccess.file_exists(path):
+				DirAccess.remove_absolute(path)
+	var compact := "{\"format_version\":1,\"fixture\":\"rename\"}"
+	checks += 1
+	if not _write_slot_fixture(_slot_save_path(1), compact):
+		failures.append("write")
+	checks += 1
+	if not _write_slot_meta(1, "Old"):
+		failures.append("meta")
+	var bytes_before := FileAccess.get_file_as_bytes(
+		ProjectSettings.globalize_path(_slot_save_path(1)))
+
+	_open_slot_picker()
+	# Save button commits the live field text.
+	_begin_rename(1)
+	checks += 1
+	if _rename_slot != 1 or _rename_edit == null:
+		failures.append("begin")
+	_rename_edit.text = "  New Name  "
+	_commit_rename_field(1)
+	checks += 1
+	if _rename_slot != 0 or str(_read_slot_meta(1).get("name", "")) != "New Name":
+		failures.append("commit")
+
+	# Cancel discards the draft.
+	_begin_rename(1)
+	if _rename_edit != null:
+		_rename_edit.text = "Discarded"
+	_cancel_rename(1)
+	checks += 1
+	if str(_read_slot_meta(1).get("name", "")) != "New Name" or _rename_slot != 0:
+		failures.append("cancel")
+
+	# Blank names are refused with a localized hint and the editor stays open.
+	_begin_rename(1)
+	if _rename_edit != null:
+		_rename_edit.text = "   "
+	_commit_rename_field(1)
+	checks += 1
+	if _rename_slot != 1 \
+			or _slots_status_label.text != _i18n.t("base.ui.menu.slots.rename_empty") \
+			or str(_read_slot_meta(1).get("name", "")) != "New Name":
+		failures.append("empty")
+	_cancel_rename(1)
+
+	# Long names clamp to 24 and keep the world bytes untouched.
+	_begin_rename(1)
+	if _rename_edit != null:
+		_rename_edit.text = "0123456789012345678901234567890"
+	_commit_rename_field(1)
+	checks += 1
+	if str(_read_slot_meta(1).get("name", "")).length() != 24:
+		failures.append("clamp")
+	checks += 1
+	if bytes_before != FileAccess.get_file_as_bytes(
+			ProjectSettings.globalize_path(_slot_save_path(1))):
+		failures.append("bytes")
+
+	# A delete confirmation owns the row.
+	_confirm_delete_slot = 1
+	_begin_rename(1)
+	checks += 1
+	if _rename_slot != 0:
+		failures.append("delete_guard")
+	_confirm_delete_slot = 0
+
+	# Save joins the per-row pad ring and both locales label it.
+	_begin_rename(1)
+	var actions: Dictionary = _slot_row_actions.get(1, {})
+	checks += 1
+	if not actions.has("save") \
+			or (actions["save"] as Button).focus_mode != Control.FOCUS_ALL:
+		failures.append("pad")
+	var german = WorldI18n.new("de")
+	checks += 1
+	if german.t("base.ui.menu.slots.rename_save") \
+			== _i18n.t("base.ui.menu.slots.rename_save") \
+			or _i18n.t("base.ui.menu.slots.rename_save").contains("!"):
+		failures.append("i18n")
+	_cancel_rename(1)
+
+	print(
+		"SLOT_RENAME status=%s checks=%d commit=%d cancel=%d empty=%d clamp=%d bytes=%d pad=%d i18n=%d"
+		% [
+			"ok" if failures.is_empty() else "failed", checks,
+			int(not failures.has("commit")), int(not failures.has("cancel")),
+			int(not failures.has("empty")), int(not failures.has("clamp")),
+			int(not failures.has("bytes")), int(not failures.has("pad")),
+			int(not failures.has("i18n")),
+		]
+	)
+	if not failures.is_empty():
+		for failure in failures:
+			printerr("SLOT_RENAME_FAIL %s" % failure)
+		_remove_slots_fixture(SMOKE_RENAME_DIR)
+		get_tree().quit(1)
+		return
+	_close_slot_picker()
+	_remove_slots_fixture(SMOKE_RENAME_DIR)
+	get_tree().quit(0)
 
 
 func _run_slot_copy_smoke() -> void:
@@ -5453,6 +5613,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		(_settings_overlay != null and _settings_overlay.visible)
 		or (_slots_overlay != null and _slots_overlay.visible)
 	):
+		# An open rename field owns Esc/B: cancel the edit, never the picker.
+		# The field's own gui_input handles this first; this guard keeps a pad
+		# B that bypasses the field from closing the picker instead.
+		if _rename_slot != 0:
+			_cancel_rename(_rename_slot)
+			get_viewport().set_input_as_handled()
+			return
 		_back()
 		get_viewport().set_input_as_handled()
 

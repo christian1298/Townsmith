@@ -24,4 +24,17 @@ if ! grep -qE '^SAVE_ACTIONS status=ok checks=[0-9]+ dup=1 dup_guard=1 del=1 del
 	echo "Save actions smoke failed: marker mismatch" >&2
 	exit 1
 fi
+RENAME_FIRST="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://main_menu.tscn -- --slot-rename-smoke 2>&1)"
+printf '%s\n' "$RENAME_FIRST"
+if ! grep -qE '^SLOT_RENAME status=ok checks=[0-9]+ commit=1 cancel=1 empty=1 clamp=1 bytes=1 pad=1 i18n=1$' <<<"$RENAME_FIRST"; then
+	echo "Slot rename smoke failed: marker mismatch" >&2
+	exit 1
+fi
+RENAME_SECOND="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://main_menu.tscn -- --slot-rename-smoke 2>&1)"
+RENAME_A="$(grep '^SLOT_RENAME ' <<<"$RENAME_FIRST" | tail -1)"
+RENAME_B="$(grep '^SLOT_RENAME ' <<<"$RENAME_SECOND" | tail -1)"
+if [[ "$RENAME_A" != "$RENAME_B" ]]; then
+	echo "Slot rename smoke failed: runs differ" >&2
+	exit 1
+fi
 echo "SAVE_SLOTS_SMOKE status=ok"
