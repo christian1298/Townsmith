@@ -13,10 +13,19 @@ extends VBoxContainer
 ## bridge does not have (no world, no utility store, no consumers) renders as
 ## the explicit `—` state instead of a fabricated zero.
 ##
+## The appended "Demand hints" section is a toggle row plus the overlay legend
+## and one "why" line. It owns no hint data itself: the world hands it the small
+## state dictionary `demand_hints.gd` returns, and the section only formats it.
+## `hints_toggle_requested` is the only way it can change the world, and the
+## world treats that as a view toggle, never a simulation or save change.
+##
 ## Layout is built once in `_init()`. `refresh()` only rewrites text and
 ## accessibility properties, so the dashboard's 0.5 s cadence allocates no
-## nodes. The three row headers are focusable buttons that reuse the build
-## strip's gold focus ring and are wired into a vertical focus ring.
+## nodes. The three density rows plus the hints row are focusable buttons that
+## reuse the build strip's gold focus ring and are wired into a vertical focus
+## ring.
+
+signal hints_toggle_requested
 
 const WorldI18n = preload("res://world_i18n.gd")
 
@@ -52,6 +61,15 @@ var _statuses: Dictionary = {}
 var _texts: Dictionary = {}
 var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
+var _hints_header: Button
+var _hints_legend: Label
+var _hints_reason: Label
+var _hints_state: Dictionary = {}
+var _hints_text := ""
+var _hints_legend_text := ""
+var _hints_reason_text := ""
+var _hints_a11y_name := ""
+var _hints_a11y_description := ""
 
 
 func _init() -> void:
@@ -108,6 +126,54 @@ func _init() -> void:
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
 
+	_build_hints_section()
+
+
+## The hints section is appended after the three density rows so their indices,
+## the existing focus order, and the demand-panel contract stay unchanged.
+func _build_hints_section() -> void:
+	var section := VBoxContainer.new()
+	section.name = "DemandHintsSection"
+	section.add_theme_constant_override("separation", 0)
+	add_child(section)
+
+	_hints_header = Button.new()
+	_hints_header.name = "DemandHintsHeader"
+	_hints_header.focus_mode = Control.FOCUS_ALL
+	_hints_header.flat = true
+	_hints_header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_hints_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hints_header.custom_minimum_size = Vector2(0.0, 22.0)
+	_hints_header.add_theme_font_size_override("font_size", 13)
+	_hints_header.add_theme_color_override("font_color", TEXT_COLOR)
+	_hints_header.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	_hints_header.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	_hints_header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	_hints_header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	_hints_header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	_hints_header.add_theme_stylebox_override("focus", _make_focus_ring())
+	_hints_header.pressed.connect(_press_hints)
+	section.add_child(_hints_header)
+	_rows.append(_hints_header)
+
+	_hints_legend = Label.new()
+	_hints_legend.name = "DemandHintsLegend"
+	_hints_legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hints_legend.add_theme_font_size_override("font_size", 12)
+	_hints_legend.add_theme_color_override("font_color", DETAIL_COLOR)
+	_hints_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hints_legend.focus_mode = Control.FOCUS_NONE
+	section.add_child(_hints_legend)
+
+	_hints_reason = Label.new()
+	_hints_reason.name = "DemandHintsReason"
+	_hints_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hints_reason.add_theme_font_size_override("font_size", 12)
+	_hints_reason.add_theme_color_override("font_color", TEXT_COLOR)
+	_hints_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hints_reason.focus_mode = Control.FOCUS_NONE
+	section.add_child(_hints_reason)
+
 
 func _ready() -> void:
 	# Paths are only absolute once the section is inside the dashboard tree.
@@ -124,6 +190,14 @@ func configure(i18n) -> void:
 			var header: Button = entry["header"]
 			header.accessibility_name = _empty_a11y_name(key)
 	_refresh_titles()
+	_refresh_hints()
+
+
+## Feed the overlay state `demand_hints.gd` returns. The section stores a copy
+## and only formats it, so nothing here can mutate the world.
+func set_hints_state(state: Dictionary) -> void:
+	_hints_state = state.duplicate()
+	_refresh_hints()
 
 
 ## Rewrite the three rows from live bridge dictionaries. Returns the status of
@@ -133,6 +207,7 @@ func refresh(city: Dictionary, utilities: Dictionary) -> Dictionary:
 	_refresh_housing(city)
 	_refresh_jobs(city)
 	_refresh_utilities(utilities)
+	_refresh_hints()
 	return {
 		"ok": true,
 		ROW_HOUSING: _statuses[ROW_HOUSING],
@@ -162,6 +237,26 @@ func row_a11y_name(key: String) -> String:
 
 func row_a11y_description(key: String) -> String:
 	return str(_a11y_descriptions.get(key, ""))
+
+
+func hints_text() -> String:
+	return _hints_text
+
+
+func hints_legend_text() -> String:
+	return _hints_legend_text
+
+
+func hints_reason_text() -> String:
+	return _hints_reason_text
+
+
+func hints_button() -> Button:
+	return _hints_header
+
+
+func hints_a11y_description() -> String:
+	return _hints_a11y_description
 
 
 func rows() -> Array[Button]:
@@ -220,6 +315,10 @@ func handle_pad(action: String) -> bool:
 			move_focus(1)
 			return true
 		"ui_accept":
+			# A is the toggle when the hints row owns focus; on a density row it
+			# only reports focus, as before.
+			if _hints_header != null and _hints_header.has_focus():
+				_press_hints()
 			return has_row_focus()
 	return false
 
@@ -245,6 +344,120 @@ func _on_row_pressed(key: String) -> void:
 	if entry.is_empty():
 		return
 	(entry["header"] as Button).grab_focus()
+
+
+## The only world-facing affordance in this section. The world owns the overlay,
+## so the section asks rather than toggles; the next refresh shows the new state.
+func _press_hints() -> void:
+	_hints_header.grab_focus()
+	hints_toggle_requested.emit()
+
+
+## Format the overlay state. Numbers are the bridge's; a missing or unknown
+## state renders as `—` rather than a zero. Nothing here invents a count.
+func _refresh_hints() -> void:
+	var enabled := bool(_hints_state.get("enabled", false))
+	var available := bool(_hints_state.get("ok", false)) and bool(_hints_state.get("available", false))
+	if not available:
+		_hints_text = _t("base.ui.demand.hints.header", "{title} · {state} · {key}", {
+			"title": _t("base.ui.demand.hints.title", "Demand hints"),
+			"state": "—",
+			"key": _t("base.ui.demand.hints.key", "F"),
+		})
+		_hints_legend_text = "—"
+		_hints_reason_text = "—"
+		_hints_a11y_name = _clip(
+			_t("base.ui.demand.hints.a11y.name", "Demand hints: {state}", {
+				"state": _t("base.ui.demand.hints.unavailable", "not available"),
+			}),
+			A11Y_NAME_LIMIT
+		)
+		_hints_a11y_description = _t(
+			"base.ui.demand.a11y.row_unavailable",
+			"{label}: not available. {unit}",
+			{
+				"label": _t("base.ui.demand.hints.title", "Demand hints"),
+				"unit": _t("base.ui.demand.hints.unit", "Unit: search hints for unmet demand."),
+			}
+		)
+		_apply_hints_text()
+		return
+
+	var housing_gap := int(_hints_state.get("housing_gap", 0))
+	var jobs_gap := int(_hints_state.get("jobs_gap", 0))
+	var housing_cells := int(_hints_state.get("housing_cells", 0))
+	var jobs_cells := int(_hints_state.get("jobs_cells", 0))
+	var largest := str(_hints_state.get("largest", "none"))
+	var state_text: String
+	if not enabled:
+		state_text = _t("base.ui.demand.hints.off", "Off")
+	elif housing_cells + jobs_cells <= 0:
+		state_text = _t("base.ui.demand.hints.no_spots", "no spots")
+	else:
+		state_text = _t("base.ui.demand.hints.on", "On")
+	_hints_text = _t("base.ui.demand.hints.header", "{title} · {state} · {key}", {
+		"title": _t("base.ui.demand.hints.title", "Demand hints"),
+		"state": state_text,
+		"key": _t("base.ui.demand.hints.key", "F"),
+	})
+	_hints_legend_text = _t(
+		"base.ui.demand.hints.legend",
+		"Large cells: housing demand · Small cells: jobs demand · bright = best spot"
+	)
+	if largest == "housing":
+		var key := "base.ui.demand.hints.reason.housing" if housing_cells > 0 \
+			else "base.ui.demand.hints.reason.housing_none"
+		var fallback := "Why: housing {gap} short · {cells} spots with free road frontage" \
+			if housing_cells > 0 else "Why: housing {gap} short · no free road frontage found"
+		_hints_reason_text = _t(key, fallback, {
+			"gap": _fmt_int(housing_gap),
+			"cells": _fmt_int(housing_cells),
+		})
+	elif largest == "jobs":
+		var key := "base.ui.demand.hints.reason.jobs" if jobs_cells > 0 \
+			else "base.ui.demand.hints.reason.jobs_none"
+		var fallback := "Why: jobs {gap} short · {cells} spots beside workplaces" \
+			if jobs_cells > 0 else "Why: jobs {gap} short · no free land beside workplaces"
+		_hints_reason_text = _t(key, fallback, {
+			"gap": _fmt_int(jobs_gap),
+			"cells": _fmt_int(jobs_cells),
+		})
+	else:
+		_hints_reason_text = _t(
+			"base.ui.demand.hints.reason.balanced",
+			"Why: no unmet demand · housing {housing_over} spare · jobs {jobs_over} spare",
+			{
+				"housing_over": _fmt_int(int(_hints_state.get("housing_over", 0))),
+				"jobs_over": _fmt_int(int(_hints_state.get("jobs_over", 0))),
+			}
+		)
+	_hints_a11y_name = _clip(
+		_t("base.ui.demand.hints.a11y.name", "Demand hints: {state}", {"state": state_text}),
+		A11Y_NAME_LIMIT
+	)
+	_hints_a11y_description = _clip(
+		_t("base.ui.demand.hints.a11y.row", "{legend}. {reason}. {unit}", {
+			"legend": _hints_legend_text,
+			"reason": _hints_reason_text,
+			"unit": _t(
+				"base.ui.demand.hints.unit",
+				"Unit: search hints for unmet demand, not a build count."
+			),
+		}),
+		A11Y_DESCRIPTION_LIMIT
+	)
+	_apply_hints_text()
+
+
+func _apply_hints_text() -> void:
+	if _hints_header != null:
+		_hints_header.text = _hints_text
+		_hints_header.accessibility_name = _hints_a11y_name
+		_hints_header.accessibility_description = _hints_a11y_description
+	if _hints_legend != null:
+		_hints_legend.text = _hints_legend_text
+	if _hints_reason != null:
+		_hints_reason.text = _hints_reason_text
 
 
 func _wire_focus_ring() -> void:
