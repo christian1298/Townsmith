@@ -91,6 +91,14 @@ extends RefCounted
 ## untouched. The world reads the live value every frame through
 ## `ensure_weather_visuals_loaded`, so an edited file applies without a scene
 ## reload.
+## `camera_edge_scroll` and `camera_zoom_to_cursor` are bools (both default
+## false, both in `[gameplay]`). Edge scroll pans while the pointer is in the
+## 8 px screen-edge band (interior dead zone, speed capped at the camera's
+## `move_speed_mps`, blocked by modals/captured pointer/drags/text entry); zoom
+## to cursor keeps the ground point under the pointer fixed across a wheel
+## zoom. Both are read by `mayor_camera.gd` at `_ready`; Off/Off is the shipped
+## keyboard-pan and centre-zoom behaviour, and neither touches simulation,
+## saves, or checksums.
 ##
 ## `toast_announcements` is one of `TOAST_ANNOUNCEMENT_MODES` (`off`,
 ## `polite`, `assertive`) and defaults to `polite`, so old files gain
@@ -252,6 +260,14 @@ static var _day_night_loaded := false
 const DEFAULT_WEATHER_VISUALS := true
 static var weather_visuals := DEFAULT_WEATHER_VISUALS
 static var _weather_visuals_loaded := false
+## Pointer camera behaviours. Both default off so an old file keeps the shipped
+## keyboard-only pan and centre zoom. Live values are read by the Mayor camera.
+const DEFAULT_CAMERA_EDGE_SCROLL := false
+const DEFAULT_CAMERA_ZOOM_TO_CURSOR := false
+static var camera_edge_scroll := DEFAULT_CAMERA_EDGE_SCROLL
+static var _camera_edge_scroll_loaded := false
+static var camera_zoom_to_cursor := DEFAULT_CAMERA_ZOOM_TO_CURSOR
+static var _camera_zoom_to_cursor_loaded := false
 
 ## Tiny static notification registry. GDScript 4 has no static signals, so the
 ## live world connects to this shared object's `changed` signal instead of the
@@ -726,6 +742,63 @@ static func ensure_weather_visuals_loaded(path: String = ACTIVE_PATH) -> bool:
 	if _weather_visuals_loaded:
 		return weather_visuals
 	return load_weather_visuals(path)
+## Booleans only; strings such as `"true"` are not coerced. Default off.
+static func sanitize_camera_edge_scroll(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_CAMERA_EDGE_SCROLL
+
+
+## Set the live edge-scroll flag and mark it loaded. Preview only: no file
+## write. Returns the applied value.
+static func apply_camera_edge_scroll(raw) -> bool:
+	camera_edge_scroll = sanitize_camera_edge_scroll(raw)
+	_camera_edge_scroll_loaded = true
+	return camera_edge_scroll
+
+
+## Read `[gameplay] camera_edge_scroll` from `path` into the live value.
+static func load_camera_edge_scroll(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_camera_edge_scroll(
+		state.get("camera_edge_scroll", DEFAULT_CAMERA_EDGE_SCROLL)
+	)
+
+
+## Load the flag once per process; a camera opened without the menu calls this.
+static func ensure_camera_edge_scroll_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _camera_edge_scroll_loaded:
+		return camera_edge_scroll
+	return load_camera_edge_scroll(path)
+
+
+## Booleans only; strings such as `"true"` are not coerced. Default off.
+static func sanitize_camera_zoom_to_cursor(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_CAMERA_ZOOM_TO_CURSOR
+
+
+## Set the live zoom-to-cursor flag and mark it loaded. Preview only.
+static func apply_camera_zoom_to_cursor(raw) -> bool:
+	camera_zoom_to_cursor = sanitize_camera_zoom_to_cursor(raw)
+	_camera_zoom_to_cursor_loaded = true
+	return camera_zoom_to_cursor
+
+
+## Read `[gameplay] camera_zoom_to_cursor` from `path` into the live value.
+static func load_camera_zoom_to_cursor(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_camera_zoom_to_cursor(
+		state.get("camera_zoom_to_cursor", DEFAULT_CAMERA_ZOOM_TO_CURSOR)
+	)
+
+
+## Load the flag once per process; a camera opened without the menu calls this.
+static func ensure_camera_zoom_to_cursor_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _camera_zoom_to_cursor_loaded:
+		return camera_zoom_to_cursor
+	return load_camera_zoom_to_cursor(path)
 
 
 ## The live interval as `float` seconds; `0.0` means Off.
@@ -905,6 +978,8 @@ static func defaults() -> Dictionary:
 		"slot_sort": DEFAULT_SLOT_SORT,
 		"day_night": DEFAULT_DAY_NIGHT,
 		"weather_visuals": DEFAULT_WEATHER_VISUALS,
+		"camera_edge_scroll": DEFAULT_CAMERA_EDGE_SCROLL,
+		"camera_zoom_to_cursor": DEFAULT_CAMERA_ZOOM_TO_CURSOR,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
 		"loaded": false,
 	}
@@ -915,6 +990,8 @@ static func defaults() -> Dictionary:
 ## sensitivity, invert_y, color_mode, language, reduced_motion,
 ## toast_announcements, autosave_seconds, day_night, weather_visuals,
 ## crash_reports, loaded}`. `loaded` is
+## toast_announcements, autosave_seconds, day_night, camera_edge_scroll,
+## camera_zoom_to_cursor, crash_reports, loaded}`. `loaded` is
 ## true only when the
 ## file was read and accepted, so callers can tell a defaults fallback from a
 ## real save.
@@ -983,6 +1060,15 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	)
 	result["weather_visuals"] = sanitize_weather_visuals(
 		config.get_value("gameplay", "weather_visuals", DEFAULT_WEATHER_VISUALS)
+	result["camera_edge_scroll"] = sanitize_camera_edge_scroll(
+		config.get_value(
+			"gameplay", "camera_edge_scroll", DEFAULT_CAMERA_EDGE_SCROLL
+		)
+	)
+	result["camera_zoom_to_cursor"] = sanitize_camera_zoom_to_cursor(
+		config.get_value(
+			"gameplay", "camera_zoom_to_cursor", DEFAULT_CAMERA_ZOOM_TO_CURSOR
+		)
 	)
 	result["crash_reports"] = sanitize_crash_reports(
 		config.get_value("privacy", "crash_reports", DEFAULT_CRASH_REPORTS)
@@ -1018,6 +1104,8 @@ static func save_to(
 	notification_prefs_value = null,
 	day_night_value = null,
 	weather_visuals_value = null
+	camera_edge_scroll_value = null,
+	camera_zoom_to_cursor_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1052,6 +1140,15 @@ static func save_to(
 		existing["weather_visuals"]
 		if weather_visuals_value == null
 		else weather_visuals_value
+	var edge_scroll_enabled = (
+		existing["camera_edge_scroll"]
+		if camera_edge_scroll_value == null
+		else camera_edge_scroll_value
+	)
+	var zoom_to_cursor_enabled = (
+		existing["camera_zoom_to_cursor"]
+		if camera_zoom_to_cursor_value == null
+		else camera_zoom_to_cursor_value
 	)
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
@@ -1104,6 +1201,13 @@ static func save_to(
 		"gameplay",
 		"weather_visuals",
 		sanitize_weather_visuals(weather_visuals_enabled)
+		"camera_edge_scroll",
+		sanitize_camera_edge_scroll(edge_scroll_enabled)
+	)
+	config.set_value(
+		"gameplay",
+		"camera_zoom_to_cursor",
+		sanitize_camera_zoom_to_cursor(zoom_to_cursor_enabled)
 	)
 	config.set_value(
 		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)

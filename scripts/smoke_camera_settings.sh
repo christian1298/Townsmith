@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Camera sensitivity/invert settings smoke (docs/86, docs/102).
+# Camera settings smoke (docs/86, docs/102, docs/100 B-25).
+#
+# Two contracts:
+#   MENU_CAMERA       sensitivity + invert rows (existing)
+#   CAMERA_SETTINGS   edge scroll + zoom to cursor, defaults off, dead zone,
+#                     modal blocking, persistence, menu rows/a11y/focus, EN/DE
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -32,4 +37,37 @@ if [[ ! "$LINE" =~ ^MENU_CAMERA\ status=ok\ checks=[0-9]+\ sensitivity=1\ invert
 	echo "Camera settings contract mismatch: $LINE" >&2
 	exit 1
 fi
+
+# Second contract: edge scroll and zoom to cursor. Runs the camera + settings
+# scene under an isolated profile and pins every documented behaviour.
+set +e
+OUTPUT2="$(timeout 90s "$GODOT_BIN" --headless --path "$ROOT/godot" \
+	res://camera_settings_smoke.tscn -- --profile camera_settings_smoke 2>&1)"
+GODOT_STATUS2=$?
+set -e
+printf '%s\n' "$OUTPUT2"
+if [[ $GODOT_STATUS2 -ne 0 ]]; then
+	echo "Camera settings smoke failed: Godot exited with status $GODOT_STATUS2" >&2
+	exit 1
+fi
+LINE2="$(grep '^CAMERA_SETTINGS ' <<<"$OUTPUT2" | tail -1 || true)"
+if [[ -z "$LINE2" ]]; then
+	echo "Camera settings smoke failed: no CAMERA_SETTINGS marker" >&2
+	exit 1
+fi
+CONTRACT2='^CAMERA_SETTINGS status=ok checks=[0-9]+ edge=1 zoom=1 deadzone=1 persist=1 menu=1 i18n=1$'
+if [[ ! "$LINE2" =~ $CONTRACT2 ]]; then
+	echo "Camera settings contract mismatch: $LINE2" >&2
+	exit 1
+fi
+if grep -q '^CAMERA_SETTINGS_FAIL ' <<<"$OUTPUT2"; then
+	echo "Camera settings smoke failed: a check reported a failure" >&2
+	exit 1
+fi
+if ! grep -q '^CAMERA_SETTINGS_SMOKE status=ok$' <<<"$OUTPUT2"; then
+	echo "Camera settings smoke failed: no CAMERA_SETTINGS_SMOKE marker" >&2
+	exit 1
+fi
+echo "$LINE2"
 echo "MENU_CAMERA_SMOKE status=ok"
+echo "CAMERA_SETTINGS_SMOKE status=ok"
