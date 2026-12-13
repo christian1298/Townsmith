@@ -310,6 +310,19 @@ var toast_center = ToastCenter.new()
 ## Screen-reader queue for the same toasts (docs/102). The live region is a
 ## zero-alpha Label: present in the accessibility tree, absent from the frame.
 var toast_a11y = ToastA11y.new()
+## Completion announcements for construction sites (docs/100 Route B,
+## docs/101). Presentation only: nothing here enters the save. The bridge
+## construction tick reports each completed site exactly once, so this model
+## only remembers what it already announced; a load seeds every site that is
+## already complete, so a reload or a HUD refresh cannot replay a line. A burst
+## inside the window becomes one "N buildings completed" line instead of one
+## line per site.
+const CONSTRUCTION_ANNOUNCE_COALESCE_SECONDS := 0.75
+var _construction_announced: Dictionary = {}
+var _construction_pending: Array = []
+var _construction_pending_since := -1.0
+var _construction_announce_calls := 0
+var _construction_announce_batches := 0
 var streamer
 var camera: Camera3D
 var mayor_camera
@@ -851,6 +864,9 @@ func _ready() -> void:
 	_resolve_paths()
 	_reload_camera_presets()
 	_setup_world()
+	# Establish the completion baseline before the first tick, so a world opened
+	# on saved state announces only genuinely new completions.
+	_reset_construction_announcements()
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
@@ -859,6 +875,7 @@ func _ready() -> void:
 	# instance; a loaded city clears it in `_load_world`.
 	if new_city:
 		reset_notification_history()
+		_reset_construction_announcements()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
@@ -4464,6 +4481,212 @@ func _tick_toast_a11y(delta: float) -> void:
 		str(current.get("severity", "info"))
 	)
 	campaign_toast_a11y.text = next_text
+
+
+# --- construction completion announcements ---------------------------------
+
+## Record the ids one authoritative construction tick reported as completed.
+## Returns how many were newly queued. An id is announced at most once for the
+## lifetime of the scene, so a replayed report, a second observer, or a HUD
+## refresh cannot repeat a line.
+func _note_construction_completions(completed) -> int:
+	if not (completed is Array):
+		return 0
+	var queued := 0
+	for raw_id in completed:
+		var id := int(raw_id)
+		if id < 0 or _construction_announced.has(id):
+			continue
+		_construction_announced[id] = true
+		_construction_pending.append(id)
+		queued += 1
+	if queued > 0 and _construction_pending_since < 0.0:
+		_construction_pending_since = maxf(0.0, _game_seconds)
+	return queued
+
+
+## Emit the coalesced completion line once its window closes, or immediately
+## with `force`. It travels through `_show_campaign_toast`, so the
+## construction notification preference, the toast history, and the
+## screen-reader queue behave exactly like every other toast. Returns the
+## emitted report, or `{}` when nothing was due.
+func flush_construction_announcements(force := false) -> Dictionary:
+	if _construction_pending.is_empty():
+		return {}
+	if not force and _game_seconds - _construction_pending_since \
+			< CONSTRUCTION_ANNOUNCE_COALESCE_SECONDS:
+		return {}
+	var batch: Array = _construction_pending.duplicate()
+	_construction_pending.clear()
+	_construction_pending_since = -1.0
+	var records := _placement_records(batch)
+	var text := _construction_completion_text(batch, records)
+	if text.is_empty():
+		return {}
+	var focus := _construction_completion_focus(batch, records)
+	_construction_announce_calls += 1
+	_construction_announce_batches += 1
+	var shown := _show_campaign_toast(
+		text, CAMPAIGN_TOAST_SECONDS, "info", "construction", focus
+	)
+	return {
+		"ok": true,
+		"text": text,
+		"count": batch.size(),
+		"shown": shown,
+		"focus": focus,
+	}
+
+
+## One line for a completion batch: the site's own name and district, or a
+## count when several sites landed together.
+func _construction_completion_text(batch: Array, records: Dictionary) -> String:
+	var count := batch.size()
+	if count <= 0:
+		return ""
+	var policies := _district_policies()
+	if count > 1:
+		var shared := _construction_shared_district(batch, records, policies)
+		if shared.is_empty():
+			return i18n.t("base.ui.construction.announce.batch", {
+				"count": i18n.format_int(count),
+			})
+		return i18n.t("base.ui.construction.announce.batch_place", {
+			"count": i18n.format_int(count),
+			"district": shared,
+		})
+	var placement := _placement_record(records, int(batch[0]))
+	var name := str(placement.get("name", "")).strip_edges()
+	if name.is_empty():
+		name = i18n.t("base.ui.construction.announce.building")
+	var district := _district_name_for(placement, policies)
+	if district.is_empty():
+		return i18n.t("base.ui.construction.announce.one", {"name": name})
+	return i18n.t("base.ui.construction.announce.one_place", {
+		"name": name,
+		"district": district,
+	})
+
+
+## Only a single completion carries a world anchor. A batch spans several
+## sites, so flying to one of them would pick arbitrarily.
+func _construction_completion_focus(batch: Array, records: Dictionary) -> Dictionary:
+	if batch.size() != 1:
+		return {}
+	return _placement_toast_focus(_placement_record(records, int(batch[0])))
+
+
+## Placement rows for the ids in one flush. One bridge read per coalesced
+## batch, the same cost order the construction overlay already pays per tick.
+func _placement_records(ids: Array) -> Dictionary:
+	var records := {}
+	if core == null:
+		return records
+	var wanted := {}
+	for raw_id in ids:
+		wanted[int(raw_id)] = true
+	var state = core.world_placements()
+	if typeof(state) != TYPE_DICTIONARY:
+		return records
+	for placement in state.get("placements", []):
+		if not (placement is Dictionary):
+			continue
+		var id := int(placement.get("id", -1))
+		if wanted.has(id):
+			records[id] = placement
+	return records
+
+
+func _placement_record(records: Dictionary, id: int) -> Dictionary:
+	var value = records.get(id, {})
+	return value if value is Dictionary else {}
+
+
+## The optional named-district registry the dashboard also reads. Never
+## written: a completion announcement is presentation only.
+func _district_policies() -> Array:
+	if core == null:
+		return []
+	var state = core.district_policies_state(SEED)
+	if typeof(state) != TYPE_DICTIONARY:
+		return []
+	var policies: Array = state.get("policies", [])
+	return policies
+
+
+## Name of the district policy containing a placement centre, or "" when the
+## site is outside every named district.
+func _district_name_for(placement: Dictionary, policies: Array) -> String:
+	if placement.is_empty():
+		return ""
+	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+	if center.size() != 3:
+		return ""
+	var point := Vector2(center[0], center[2])
+	for policy in policies:
+		if not (policy is Dictionary):
+			continue
+		var policy_center: PackedFloat32Array = policy.get("center", PackedFloat32Array())
+		if policy_center.size() != 2:
+			continue
+		var radius := float(policy.get("radius_m", 0.0))
+		if radius <= 0.0:
+			continue
+		if point.distance_to(Vector2(policy_center[0], policy_center[1])) > radius:
+			continue
+		var name := str(policy.get("name", "")).strip_edges()
+		if not name.is_empty():
+			return name
+	return ""
+
+
+## The single district every site in a batch belongs to, or "" when they do not
+## share one (or any site is outside every district).
+func _construction_shared_district(
+	batch: Array, records: Dictionary, policies: Array
+) -> String:
+	var shared := ""
+	for raw_id in batch:
+		var district := _district_name_for(
+			_placement_record(records, int(raw_id)), policies
+		)
+		if district.is_empty():
+			return ""
+		if shared.is_empty():
+			shared = district
+		elif shared != district:
+			return ""
+	return shared
+
+
+## Mark every site that is already complete as announced, so an old completion
+## is never replayed after a load or a refresh.
+func _seed_construction_announcements() -> int:
+	if core == null:
+		return 0
+	var state = core.construction_sites()
+	if typeof(state) != TYPE_DICTIONARY:
+		return 0
+	var seeded := 0
+	for site in state.get("sites", []):
+		if not (site is Dictionary) or not bool(site.get("complete", false)):
+			continue
+		var id := int(site.get("id", -1))
+		if id < 0 or _construction_announced.has(id):
+			continue
+		_construction_announced[id] = true
+		seeded += 1
+	return seeded
+
+
+## Drop pending lines and re-derive the announced baseline from what the
+## bridge says is already complete. Called at setup, on an in-place city load,
+## and on a New City hand-off.
+func _reset_construction_announcements() -> int:
+	_construction_announced.clear()
+	_construction_pending.clear()
+	_construction_pending_since = -1.0
+	return _seed_construction_announcements()
 
 
 # --- first-hour guide ------------------------------------------------------
@@ -10131,6 +10354,11 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	if construction_clock_mode == "campaign_days" and construction_clock_seconds_per_day > 0.0:
 		campaign_clock_days += seconds / construction_clock_seconds_per_day
 	var report: Dictionary = core.construction_tick(seconds)
+	# The tick is the only completion source. Recording it here (before any HUD
+	# work) keeps the announcement tied to the authoritative event, and the
+	# coalescing window rides the same simulated clock the tick advances.
+	_note_construction_completions(report.get("completed", []))
+	flush_construction_announcements()
 	core.utilities_refresh(SEED)
 	core.services_refresh(SEED)
 	core.industry_tick(SEED, seconds)
@@ -11124,6 +11352,10 @@ func _load_world(from_menu := false) -> bool:
 	_clear_placed_nodes()
 	_last_save_signature = ""
 	reset_notification_history()
+	# A loaded city is not a fresh founding: every site that is already
+	# complete becomes the announced baseline, so Continue never replays an
+	# old completion line.
+	_reset_construction_announcements()
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()

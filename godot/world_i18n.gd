@@ -236,6 +236,14 @@ const TABLES := {
 		"base.ui.campaign.toast.first_resident": "The first residents have moved in.",
 		"base.ui.campaign.toast.all_complete": "Settlement founded — free play unlocked.",
 		"base.ui.campaign.toast.press": "Press {key} to add: {title}",
+		# Construction completion announcements (docs/100 Route B, docs/101).
+		# One polite line per completion or per coalesced burst, reusing the
+		# shared toast sink, history, and screen-reader queue.
+		"base.ui.construction.announce.building": "Building",
+		"base.ui.construction.announce.one": "{name} completed.",
+		"base.ui.construction.announce.one_place": "{name} completed in {district}.",
+		"base.ui.construction.announce.batch": "{count} buildings completed.",
+		"base.ui.construction.announce.batch_place": "{count} buildings completed in {district}.",
 		"base.ui.campaign.free_play_hint": "Free play: place roads, homes, and workplaces. Press F1 for the dashboard.",
 		"base.ui.campaign.skip_on": "Tutorial hidden. Press Shift+K to replay it.",
 		"base.ui.campaign.skip_off": "Tutorial restored at the current step.",
@@ -1870,6 +1878,12 @@ const TABLES := {
 		"base.ui.campaign.toast.first_resident": "Die ersten Bewohner sind eingezogen.",
 		"base.ui.campaign.toast.all_complete": "Siedlung gegründet — freies Spiel freigeschaltet.",
 		"base.ui.campaign.toast.press": "Drücke {key} für: {title}",
+		# Fertigstellungsmeldungen für Bauwerke (docs/100 Route B, docs/101).
+		"base.ui.construction.announce.building": "Gebäude",
+		"base.ui.construction.announce.one": "{name} fertiggestellt.",
+		"base.ui.construction.announce.one_place": "{name} fertiggestellt in {district}.",
+		"base.ui.construction.announce.batch": "{count} Gebäude fertiggestellt.",
+		"base.ui.construction.announce.batch_place": "{count} Gebäude fertiggestellt in {district}.",
 		"base.ui.campaign.free_play_hint": "Freies Spiel: Baue Straßen, Wohnungen und Arbeitsplätze. Drücke F1 für das Dashboard.",
 		"base.ui.campaign.skip_on": "Tutorial ausgeblendet. Shift+K zeigt es wieder an.",
 		"base.ui.campaign.skip_off": "Tutorial ab dem aktuellen Schritt wieder eingeblendet.",
