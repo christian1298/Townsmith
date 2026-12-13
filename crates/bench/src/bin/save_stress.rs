@@ -632,6 +632,7 @@ impl City {
                     start: [90, 118],
                     end: [130, 118],
                     width_m: 6,
+                    one_way: false,
                 },
                 |_, _| HEIGHT,
             )

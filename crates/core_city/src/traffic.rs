@@ -579,6 +579,35 @@ fn query_cell(value: f32) -> i32 {
     (f64::from(value) / f64::from(NEAREST_CELL_M)).floor() as i32
 }
 
+/// `+1` or `-1` along a segment's running axis, from `start` to `end`.
+fn segment_direction(road: &RoadSegment) -> i64 {
+    let axis = if road.start[1] == road.end[1] { 0 } else { 1 };
+    i64::from((road.end[axis] - road.start[axis]).signum())
+}
+
+/// Insert `to` into one adjacency list, keeping it sorted and deduplicated.
+///
+/// Returns whether the arc was new. An existing arc keeps the shorter length,
+/// matching the former undirected insert rule.
+fn insert_neighbor(
+    map: &mut BTreeMap<RoadNode, Vec<(RoadNode, u32)>>,
+    from: RoadNode,
+    to: RoadNode,
+    length: u32,
+) -> bool {
+    let neighbors = map.entry(from).or_default();
+    match neighbors.binary_search_by_key(&to, |&(node, _)| node) {
+        Ok(index) => {
+            neighbors[index].1 = neighbors[index].1.min(length);
+            false
+        }
+        Err(index) => {
+            neighbors.insert(index, (to, length));
+            true
+        }
+    }
+}
+
 /// Straight-line distance from `point` to `node`, in the exact `f32`
 /// expression used by the linear reference scan.
 fn node_distance(node: RoadNode, point: [f32; 2]) -> f32 {
@@ -638,7 +667,17 @@ fn ring_proves_nearest(
 /// graph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoadGraph {
+    /// Forward arcs: an entry `a -> (b, length)` allows travel `a -> b`.
+    ///
+    /// Two-way roads insert both directions, exactly as the undirected graph
+    /// did before one-way support, so two-way checksums and routes are
+    /// unchanged. One-way roads insert only their forward arc.
     adjacency: BTreeMap<RoadNode, Vec<(RoadNode, u32)>>,
+    /// Reverse arcs: `b -> (a, length)` for every forward arc `a -> b`.
+    ///
+    /// This is derived state used by flow fields, which travel backwards from
+    /// a goal. It holds the same contents as `adjacency` for a two-way graph.
+    reverse_adjacency: BTreeMap<RoadNode, Vec<(RoadNode, u32)>>,
     nodes: Vec<RoadNode>,
     grid: NodeGrid,
     /// Accepted segments keyed by id, used to detect duplicate appends.
@@ -658,6 +697,7 @@ impl Default for RoadGraph {
     fn default() -> Self {
         Self {
             adjacency: BTreeMap::new(),
+            reverse_adjacency: BTreeMap::new(),
             nodes: Vec::new(),
             grid: NodeGrid::default(),
             roads: BTreeMap::new(),
@@ -1054,7 +1094,8 @@ impl RoadGraph {
                 left[0].cmp(&right[0]).then(left[1].cmp(&right[1]))
             });
             points.dedup();
-            graph.connect_points(&points);
+            let direction = road.one_way.then(|| segment_direction(road));
+            graph.connect_points(&points, direction);
         }
 
         if graph.adjacency.len() > MAX_TRAFFIC_NODES {
@@ -1096,11 +1137,27 @@ impl RoadGraph {
     pub fn add_segment(&mut self, road: &RoadSegment) -> Result<bool, TrafficError> {
         Self::validate_appended_segment(road)?;
         if let Some(existing) = self.roads.get(&road.id) {
-            return if existing == road {
-                Ok(false)
-            } else {
-                Err(TrafficError::DuplicateRoadId(road.id))
-            };
+            if existing == road {
+                return Ok(false);
+            }
+            let direction_only = existing.start == road.start
+                && existing.end == road.end
+                && existing.width_m == road.width_m
+                && existing.one_way != road.one_way;
+            if direction_only {
+                // A direction flip changes existing arcs, which an append
+                // cannot express. Rebuilding from the recorded list keeps the
+                // graph exact and advances `change_version` for caches.
+                let mut roads: Vec<RoadSegment> = self.roads.values().cloned().collect();
+                let entry = roads
+                    .iter_mut()
+                    .find(|candidate| candidate.id == road.id)
+                    .expect("existing road id");
+                *entry = road.clone();
+                *self = Self::build(&roads)?;
+                return Ok(true);
+            }
+            return Err(TrafficError::DuplicateRoadId(road.id));
         }
         if self.road_count >= MAX_TRAFFIC_ROADS {
             return Err(TrafficError::TooManyRoads(self.road_count + 1));
@@ -1119,7 +1176,8 @@ impl RoadGraph {
         for &point in &points {
             self.split_at(point);
         }
-        let changed = self.connect_points(&points);
+        let direction = road.one_way.then(|| segment_direction(road));
+        let changed = self.connect_points(&points, direction);
         self.roads.insert(road.id, road.clone());
         self.road_count += 1;
         if changed {
@@ -1201,7 +1259,7 @@ impl RoadGraph {
                 let Some(&upper) = zs.range((Excluded(z), Unbounded)).next() else {
                     continue;
                 };
-                if self.has_edge([x, lower], [x, upper]) {
+                if self.has_any_edge([x, lower], [x, upper]) {
                     points.push([x, z]);
                 }
             }
@@ -1219,7 +1277,7 @@ impl RoadGraph {
                 let Some(&upper) = xs.range((Excluded(x), Unbounded)).next() else {
                     continue;
                 };
-                if self.has_edge([lower, z], [upper, z]) {
+                if self.has_any_edge([lower, z], [upper, z]) {
                     points.push([x, z]);
                 }
             }
@@ -1229,12 +1287,21 @@ impl RoadGraph {
         points
     }
 
+    /// Whether travel from `a` to `b` is allowed.
     fn has_edge(&self, a: RoadNode, b: RoadNode) -> bool {
         self.adjacency.get(&a).is_some_and(|neighbors| {
             neighbors
                 .binary_search_by_key(&b, |&(node, _)| node)
                 .is_ok()
         })
+    }
+
+    /// Whether an edge exists between `a` and `b` in either direction.
+    ///
+    /// Splitting and crossing detection are structural: a one-way road still
+    /// crosses a perpendicular road even when the arc runs the other way.
+    fn has_any_edge(&self, a: RoadNode, b: RoadNode) -> bool {
+        self.has_edge(a, b) || self.has_edge(b, a)
     }
 
     /// Split every existing horizontal or vertical edge that contains `point`.
@@ -1268,61 +1335,64 @@ impl RoadGraph {
         } else {
             ([line, lower], [line, upper])
         };
-        self.has_edge(a, b).then_some((a, b))
+        self.has_any_edge(a, b).then_some((a, b))
     }
 
+    /// Split one edge at `point`, preserving its direction.
+    ///
+    /// `lower` and `upper` are the graph's canonical endpoints, but either
+    /// direction (or both) may be present. Removing both arcs and re-adding
+    /// them undirected would silently turn a one-way road two-way, so each
+    /// present arc is split along its own orientation.
     fn split_edge(&mut self, lower: RoadNode, upper: RoadNode, point: RoadNode) {
-        self.remove_edge(lower, upper);
-        self.insert_edge(lower, point);
-        self.insert_edge(point, upper);
+        let forward = self.has_edge(lower, upper);
+        let reverse = self.has_edge(upper, lower);
+        if forward {
+            self.remove_arc(lower, upper);
+            self.insert_arc(lower, point);
+            self.insert_arc(point, upper);
+        }
+        if reverse {
+            self.remove_arc(upper, lower);
+            self.insert_arc(upper, point);
+            self.insert_arc(point, lower);
+        }
     }
 
-    fn remove_edge(&mut self, a: RoadNode, b: RoadNode) {
+    /// Remove one directed arc.
+    fn remove_arc(&mut self, a: RoadNode, b: RoadNode) {
         if let Some(neighbors) = self.adjacency.get_mut(&a) {
             if let Ok(index) = neighbors.binary_search_by_key(&b, |&(node, _)| node) {
                 neighbors.remove(index);
             }
         }
-        if let Some(neighbors) = self.adjacency.get_mut(&b) {
+        if let Some(neighbors) = self.reverse_adjacency.get_mut(&b) {
             if let Ok(index) = neighbors.binary_search_by_key(&a, |&(node, _)| node) {
                 neighbors.remove(index);
             }
         }
     }
 
-    /// Add an undirected edge, keeping neighbor lists sorted by node.
+    /// Add both directions of an undirected edge.
     ///
-    /// Returns whether the edge was new. The length is fixed by the endpoint
+    /// Returns whether any arc was new. The length is fixed by the endpoint
     /// geometry, so an existing duplicate keeps its value.
     fn insert_edge(&mut self, a: RoadNode, b: RoadNode) -> bool {
+        let forward = self.insert_arc(a, b);
+        let reverse = self.insert_arc(b, a);
+        forward || reverse
+    }
+
+    /// Add one directed arc, keeping neighbor lists sorted by node.
+    ///
+    /// The arc lives in `adjacency` at its tail and in `reverse_adjacency` at
+    /// its head. Returns whether the arc was new.
+    fn insert_arc(&mut self, a: RoadNode, b: RoadNode) -> bool {
         self.ensure_node(a);
         self.ensure_node(b);
         let length = edge_length(a, b);
-        let inserted = {
-            let neighbors = self
-                .adjacency
-                .get_mut(&a)
-                .expect("insert_edge ensures both endpoints");
-            match neighbors.binary_search_by_key(&b, |&(node, _)| node) {
-                Ok(index) => {
-                    neighbors[index].1 = neighbors[index].1.min(length);
-                    false
-                }
-                Err(index) => {
-                    neighbors.insert(index, (b, length));
-                    true
-                }
-            }
-        };
-        if inserted {
-            let neighbors = self
-                .adjacency
-                .get_mut(&b)
-                .expect("insert_edge ensures both endpoints");
-            if let Err(index) = neighbors.binary_search_by_key(&a, |&(node, _)| node) {
-                neighbors.insert(index, (a, length));
-            }
-        }
+        let inserted = insert_neighbor(&mut self.adjacency, a, b, length);
+        insert_neighbor(&mut self.reverse_adjacency, b, a, length);
         inserted
     }
 
@@ -1349,18 +1419,30 @@ impl RoadGraph {
     /// Returns whether any node or edge was new. `build` and `add_segment`
     /// share this step, which is what keeps an appended graph identical to a
     /// fresh build.
-    fn connect_points(&mut self, points: &[RoadNode]) -> bool {
+    fn connect_points(&mut self, points: &[RoadNode], direction: Option<i64>) -> bool {
         let Some(&first) = points.first() else {
             return false;
         };
         let mut changed = self.ensure_node(first);
         for pair in points.windows(2) {
-            changed |= self.insert_edge(pair[0], pair[1]);
+            changed |= match direction {
+                // `points` is sorted ascending along the running axis, so a
+                // positive direction runs low to high and a negative one runs
+                // high to low.
+                Some(value) if value >= 0 => self.insert_arc(pair[0], pair[1]),
+                Some(_) => self.insert_arc(pair[1], pair[0]),
+                None => self.insert_edge(pair[0], pair[1]),
+            };
         }
         changed
     }
 
     /// Derived graph statistics.
+    ///
+    /// Components and edge counts stay *structural*: a one-way road still
+    /// connects its endpoints for stats, because callers use these numbers to
+    /// describe the built network. Route reachability is directional and is
+    /// answered by [`Self::distance_m`] and [`Self::flow_to`] instead.
     #[must_use]
     pub fn stats(&self) -> TrafficStats {
         let mut components = 0_usize;
@@ -1372,7 +1454,10 @@ impl RoadGraph {
             components += 1;
             let mut stack = vec![start];
             while let Some(node) = stack.pop() {
-                if let Some(neighbors) = self.adjacency.get(&node) {
+                for neighbors in [self.adjacency.get(&node), self.reverse_adjacency.get(&node)]
+                    .into_iter()
+                    .flatten()
+                {
                     for &(next, _) in neighbors {
                         if seen.insert(next) {
                             stack.push(next);
@@ -1381,17 +1466,24 @@ impl RoadGraph {
                 }
             }
         }
-        let total_length = self
-            .adjacency
-            .values()
-            .flatten()
-            .map(|(_, length)| u64::from(*length))
-            .sum::<u64>()
-            / 2;
+        // One canonical entry per undirected pair, with the shorter of any
+        // recorded arc lengths. A one-way arc appears in only one adjacency
+        // list, so a plain division by two would undercount it.
+        let mut edges: BTreeMap<[RoadNode; 2], u32> = BTreeMap::new();
+        for (&from, neighbors) in &self.adjacency {
+            for &(to, length) in neighbors {
+                let key = if from < to { [from, to] } else { [to, from] };
+                edges
+                    .entry(key)
+                    .and_modify(|known| *known = (*known).min(length))
+                    .or_insert(length);
+            }
+        }
+        let total_length: u64 = edges.values().map(|length| u64::from(*length)).sum();
         TrafficStats {
             roads: self.road_count,
             nodes: self.nodes.len(),
-            edges: self.adjacency.values().map(Vec::len).sum::<usize>() / 2,
+            edges: edges.len(),
             components,
             total_length_m: total_length as f32,
         }
@@ -1569,10 +1661,13 @@ impl RoadGraph {
         Ok(())
     }
 
-    /// Build a flow field from the goal to every reachable node.
+    /// Build a flow field from the goal to every node that can reach it.
     ///
     /// This is the shared-destination primitive: one Dijkstra per workplace,
-    /// school, or service instead of one per home/workplace pair.
+    /// school, or service instead of one per home/workplace pair. The search
+    /// runs over incoming arcs, so a node appears only when travel *towards*
+    /// the goal is legal. A one-way road therefore contributes its upstream
+    /// side but not its downstream side.
     #[must_use]
     pub fn flow_to(&self, goal: [f32; 2]) -> Option<FlowField> {
         if !goal.iter().all(|value| value.is_finite()) {
@@ -1587,7 +1682,7 @@ impl RoadGraph {
             if distances.get(&node).is_some_and(|&known| distance > known) {
                 continue;
             }
-            let Some(neighbors) = self.adjacency.get(&node) else {
+            let Some(neighbors) = self.reverse_adjacency.get(&node) else {
                 continue;
             };
             for &(next, weight) in neighbors {
@@ -1852,6 +1947,7 @@ mod tests {
             start,
             end,
             width_m: 8,
+            one_way: false,
         }
     }
 
@@ -3017,7 +3113,7 @@ mod tests {
                 left[0].cmp(&right[0]).then(left[1].cmp(&right[1]))
             });
             points.dedup();
-            graph.connect_points(&points);
+            graph.connect_points(&points, None);
         }
         graph.base_version = graph.checksum();
         graph
@@ -3275,5 +3371,91 @@ mod tests {
                 .expect("build")
                 .checksum()
         );
+    }
+
+    fn one_way_road(id: u64, start: [i32; 2], end: [i32; 2]) -> RoadSegment {
+        let mut segment = road(id, start, end);
+        segment.one_way = true;
+        segment
+    }
+
+    #[test]
+    fn one_way_blocks_reverse_travel_and_reverse_routes() {
+        let graph = RoadGraph::build(&[one_way_road(1, [0, 0], [20, 0])]).expect("build");
+        // Structurally the road still connects both ends for stats.
+        assert_eq!(graph.stats().edges, 1);
+        assert_eq!(graph.stats().components, 1);
+        assert!((graph.distance_m([0.0, 0.0], [20.0, 0.0]).expect("forward") - 20.0).abs() < 0.001);
+        assert_eq!(graph.distance_m([20.0, 0.0], [0.0, 0.0]), None);
+        assert_eq!(graph.route_points([20.0, 0.0], [0.0, 0.0]), None);
+        assert_eq!(
+            graph.route_points([0.0, 0.0], [20.0, 0.0]),
+            Some(vec![[0.0, 0.0], [20.0, 0.0]])
+        );
+    }
+
+    #[test]
+    fn one_way_flow_fields_reach_only_upstream_cells() {
+        let graph = RoadGraph::build(&[one_way_road(1, [0, 0], [20, 0])]).expect("build");
+        // Goal at the downstream end: the upstream node can still reach it.
+        let downstream = graph.flow_to([20.0, 0.0]).expect("field");
+        assert_eq!(downstream.reachable_nodes(), 2);
+        assert!(
+            (graph
+                .flow_distance_m([0.0, 0.0], &downstream)
+                .expect("reach")
+                - 20.0)
+                .abs()
+                < 0.001
+        );
+        // Goal at the upstream end: the downstream node cannot travel back.
+        let upstream = graph.flow_to([0.0, 0.0]).expect("field");
+        assert_eq!(upstream.reachable_nodes(), 1);
+        assert_eq!(graph.flow_distance_m([20.0, 0.0], &upstream), None);
+        assert_eq!(graph.flow_distance_m([0.0, 0.0], &upstream), Some(0.0));
+    }
+
+    #[test]
+    fn two_way_graphs_match_the_undirected_baseline() {
+        let roads = [
+            road(1, [0, 0], [10, 0]),
+            road(2, [10, 0], [10, 10]),
+            road(3, [10, 10], [0, 10]),
+        ];
+        let graph = RoadGraph::build(&roads).expect("build");
+        let subset = RoadGraph::build(&roads[..2]).expect("build");
+        assert_ne!(graph.checksum(), subset.checksum());
+        // Rebuilding the same two-way input is stable and identical to the
+        // pre-direction graph shape: both arc directions exist.
+        assert_eq!(
+            graph.checksum(),
+            RoadGraph::build(&roads).expect("build").checksum()
+        );
+        assert_eq!(graph.stats().edges, 3);
+        assert!((graph.distance_m([0.0, 0.0], [0.0, 10.0]).expect("path") - 30.0).abs() < 0.001);
+        assert!((graph.distance_m([0.0, 10.0], [0.0, 0.0]).expect("path") - 30.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn direction_only_append_updates_without_duplicating() {
+        let plain = road(1, [0, 0], [20, 0]);
+        let mut graph = RoadGraph::build(std::slice::from_ref(&plain)).expect("build");
+        let before = graph.stats();
+        let mut directed = plain.clone();
+        directed.one_way = true;
+        assert!(graph.add_segment(&directed).expect("direction update"));
+        // The graph now matches a fresh build from the directed segment, with
+        // no extra node or edge.
+        assert_eq!(
+            graph.checksum(),
+            RoadGraph::build(std::slice::from_ref(&directed))
+                .expect("build")
+                .checksum()
+        );
+        assert_eq!(graph.stats().edges, before.edges);
+        assert_eq!(graph.stats().nodes, before.nodes);
+        assert_eq!(graph.distance_m([20.0, 0.0], [0.0, 0.0]), None);
+        // Re-appending the same directed segment is a no-op.
+        assert!(!graph.add_segment(&directed).expect("no-op"));
     }
 }

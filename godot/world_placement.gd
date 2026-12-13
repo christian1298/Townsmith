@@ -101,6 +101,15 @@ const ROAD_PREVIEW_GREY := Color(0.55, 0.57, 0.58, 0.45)
 const ROAD_PREVIEW_EMISSION := 0.4
 const ROAD_PREVIEW_PULSE := 0.15
 const ROAD_PREVIEW_PULSE_HZ := 4.0
+## Pending road direction. Q cycles two-way -> forward -> reverse.
+const ROAD_DIRECTION_TWO_WAY := 0
+const ROAD_DIRECTION_FORWARD := 1
+const ROAD_DIRECTION_REVERSE := 2
+## One arrow per committed one-way segment; the pool is fixed like the
+## preview pool, so rebuilding never allocates a new mesh or material.
+const MAX_ROAD_ARROWS := 4096
+const ROAD_ARROW_LIFT_M := 0.35
+const ROAD_ARROW_COLOR := Color(1.0, 0.78, 0.20, 0.9)
 ## Bulldoze outline. The fill is deliberately translucent so the red box reads
 ## as a target, not a replacement mesh. The pulse is skipped entirely under
 ## Reduced motion (docs/102); it never changes the target or the refund.
@@ -373,6 +382,14 @@ var road_preview_valid := false
 var road_preview_error := ""
 var road_preview_cells_valid: PackedByteArray = PackedByteArray()
 var road_preview_pulse_time := 0.0
+## Pending direction for the next committed run (`ROAD_DIRECTION_*`). Q cycles
+## it while the road tool is active; the run's start cell is the upstream end.
+var road_direction := ROAD_DIRECTION_TWO_WAY
+## Committed one-way markers: one fixed MultiMesh pool plus its node.
+var road_arrow_multimesh: MultiMesh
+var road_arrow_instance: MultiMeshInstance3D
+var road_arrow_material: StandardMaterial3D
+var road_arrow_mesh: CylinderMesh
 # The last committed run, for Ctrl+Z. Bridge-local ids only; the authoritative
 # road store remains the single source of truth.
 var road_last_run_ids: Array[int] = []
@@ -1061,6 +1078,9 @@ func _ready() -> void:
 	if user_args.has("--campaign-smoke"):
 		_run_campaign_smoke()
 		return
+	if user_args.has("--one-way-roads-smoke"):
+		_run_one_way_roads_smoke()
+		return
 	if user_args.has("--road-drag-smoke"):
 		_run_road_drag_smoke()
 	if user_args.has("--bulldoze-smoke"):
@@ -1662,6 +1682,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					_update_hud()
 				KEY_G:
 					_toggle_road_mode()
+				KEY_Q:
+					# Road-tool direction cycle. Q is otherwise unused in Mayor
+					# mode (the Architect camera owns it). Outside the road tool
+					# this is deliberately a no-op.
+					if road_mode:
+						_cycle_road_direction()
 				KEY_H:
 					_toggle_lot_mode()
 				KEY_O:
@@ -3454,6 +3480,7 @@ func _setup_roads() -> void:
 	road_material.roughness = 1.0
 	road_material.metallic = 0.0
 	_setup_road_preview()
+	_setup_road_arrows()
 
 ## The drag preview is two fixed MultiMeshes (clear and blocked). Per-cell
 ## transforms change on a cursor move; the meshes, materials, and buffers do
@@ -3466,6 +3493,64 @@ func _setup_road_preview() -> void:
 	road_preview_bad_material = _road_preview_material(ROAD_PREVIEW_INVALID, false)
 	road_preview_multimesh = _road_preview_pool(road_preview_material, "RoadRunPreview")
 	road_preview_bad_multimesh = _road_preview_pool(road_preview_bad_material, "RoadRunBlocked")
+
+## One instanced cone per committed one-way segment, laid flat and yawed along
+## the segment's stored start -> end direction. No asset is loaded: the mesh is
+## a three-sided `CylinderMesh` and the pool is fixed, mirroring the preview.
+func _setup_road_arrows() -> void:
+	road_arrow_mesh = CylinderMesh.new()
+	road_arrow_mesh.top_radius = 0.0
+	road_arrow_mesh.bottom_radius = 0.38
+	road_arrow_mesh.height = 1.5
+	road_arrow_mesh.radial_segments = 3
+	road_arrow_mesh.rings = 0
+	road_arrow_material = StandardMaterial3D.new()
+	road_arrow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	road_arrow_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	road_arrow_material.albedo_color = ROAD_ARROW_COLOR
+	road_arrow_multimesh = MultiMesh.new()
+	road_arrow_multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	road_arrow_multimesh.mesh = road_arrow_mesh
+	road_arrow_multimesh.instance_count = MAX_ROAD_ARROWS
+	road_arrow_multimesh.visible_instance_count = 0
+	road_arrow_instance = MultiMeshInstance3D.new()
+	road_arrow_instance.name = "RoadOneWayArrows"
+	road_arrow_instance.multimesh = road_arrow_multimesh
+	road_arrow_instance.material_override = road_arrow_material
+	road_arrow_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	road_arrow_instance.visible = false
+	road_root.add_child(road_arrow_instance)
+
+## Rebuild the arrow pool from the bridge's road list. Reads only the `one_way`
+## flag and the stored endpoints, so a two-way city draws zero instances.
+func _refresh_road_arrows(roads: Array) -> void:
+	if road_arrow_multimesh == null:
+		return
+	var count := 0
+	for road in roads:
+		if not bool(road.get("one_way", false)):
+			continue
+		if count >= MAX_ROAD_ARROWS:
+			break
+		var center: PackedFloat32Array = road.get("center", PackedFloat32Array())
+		var start: PackedInt32Array = road.get("start", PackedInt32Array())
+		var end: PackedInt32Array = road.get("end", PackedInt32Array())
+		if center.size() != 2 or start.size() != 2 or end.size() != 2:
+			continue
+		var ground: float = core.world_height_at(SEED, center[0], center[1])
+		if ground < 0.0:
+			continue
+		var direction := Vector3(float(end[0] - start[0]), 0.0, float(end[1] - start[1]))
+		# The cone's tip is +Y; X+90° lays it along +Z, then yaw aims it.
+		var basis := Basis(Vector3.UP, atan2(direction.x, direction.z)) \
+			* Basis(Vector3.RIGHT, PI * 0.5)
+		road_arrow_multimesh.set_instance_transform(
+			count,
+			Transform3D(basis, Vector3(center[0], ground + ROAD_ARROW_LIFT_M, center[1]))
+		)
+		count += 1
+	road_arrow_multimesh.visible_instance_count = count
+	road_arrow_instance.visible = road_mode and count > 0
 
 func _road_preview_material(color: Color, pulse: bool) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
@@ -10699,10 +10784,67 @@ func _toggle_road_mode() -> void:
 			_exit_stamp_mode()
 		lot_mode = false
 		lot_start = Vector2i(-999999, -999999)
-		_set_modal(i18n.t("base.ui.modal.road_mode_help"), false)
+		_set_modal(_road_tool_hint(), false)
 	else:
 		_set_modal("", false)
+	_sync_road_arrow_visibility()
 	_update_hud()
+
+## Cycle the pending run direction: two-way -> forward -> reverse -> two-way.
+## Q is free in Mayor mode (the architect fly camera owns it in Architect mode).
+## The next committed run uses this direction; the anchor is the upstream end
+## for forward and the downstream end for reverse.
+func _cycle_road_direction() -> int:
+	road_direction = (road_direction + 1) % 3
+	if road_drag_active:
+		_refresh_road_preview()
+	else:
+		_set_modal(_road_tool_hint(), false)
+	_update_hud()
+	return road_direction
+
+## Localized direction name for the pending run. A reverse run swaps the
+## anchor and hover before naming the compass axis, so the hint matches the
+## segment that would be committed.
+func _road_direction_name() -> String:
+	if road_direction == ROAD_DIRECTION_TWO_WAY:
+		return i18n.t("base.ui.modal.road_direction_two_way")
+	if not road_drag_active:
+		return i18n.t("base.ui.modal.road_direction_one_way")
+	var start := road_start
+	var end := _road_snap_end(road_start, road_drag_hover)
+	if road_direction == ROAD_DIRECTION_REVERSE:
+		var swap := start
+		start = end
+		end = swap
+	var dx := end.x - start.x
+	var dz := end.y - start.y
+	if absi(dx) >= absi(dz):
+		return i18n.t(
+			"base.ui.modal.road_direction_east" if dx >= 0
+			else "base.ui.modal.road_direction_west"
+		)
+	return i18n.t(
+		"base.ui.modal.road_direction_south" if dz >= 0
+		else "base.ui.modal.road_direction_north"
+	)
+
+func _road_direction_hint() -> String:
+	return i18n.t("base.ui.modal.road_direction_hint", {
+		"direction": _road_direction_name(),
+	})
+
+func _road_tool_hint() -> String:
+	return "%s · %s" % [
+		i18n.t("base.ui.modal.road_mode_help"), _road_direction_hint(),
+	]
+
+## Arrows are part of the road tool: hidden while the tool is closed, so a
+## normal city view stays unchanged.
+func _sync_road_arrow_visibility() -> void:
+	if road_arrow_instance != null and road_arrow_multimesh != null:
+		road_arrow_instance.visible = road_mode \
+			and road_arrow_multimesh.visible_instance_count > 0
 
 # --- Zoning paint tool -----------------------------------------------------
 
@@ -11093,6 +11235,7 @@ func _road_pad_cancel() -> bool:
 func _exit_road_mode() -> bool:
 	road_mode = false
 	_cancel_road_drag_state()
+	_sync_road_arrow_visibility()
 	_set_modal("", false)
 	_update_hud()
 	return true
@@ -11204,7 +11347,7 @@ func _refresh_road_preview() -> void:
 
 func _road_run_status_text() -> String:
 	if not road_drag_active:
-		return i18n.t("base.ui.modal.road_mode_help")
+		return _road_tool_hint()
 	if road_preview_length <= 0:
 		return i18n.t("base.ui.modal.road_run_start", {
 			"x": road_start.x,
@@ -11217,11 +11360,14 @@ func _road_run_status_text() -> String:
 		state = i18n.t("base.ui.modal.road_run_invalid", {
 			"code": road_preview_error if road_preview_error != "" else "invalid",
 		})
-	return i18n.t("base.ui.modal.road_run_preview", {
-		"length": i18n.format_int(road_preview_length),
-		"cost": i18n.format_float(road_preview_cost, 0),
-		"state": state,
-	})
+	return "%s · %s" % [
+		i18n.t("base.ui.modal.road_run_preview", {
+			"length": i18n.format_int(road_preview_length),
+			"cost": i18n.format_float(road_preview_cost, 0),
+			"state": state,
+		}),
+		_road_direction_hint(),
+	]
 
 func _commit_road_run() -> bool:
 	if not road_drag_active:
@@ -11230,7 +11376,16 @@ func _commit_road_run() -> bool:
 	if end == road_start:
 		_set_modal(i18n.t("base.ui.modal.road_zero_length"), true)
 		return false
-	var result := _add_road(road_start.x, road_start.y, end.x, end.y)
+	var start_cell := road_start
+	var end_cell := end
+	if road_direction == ROAD_DIRECTION_REVERSE:
+		var swap := start_cell
+		start_cell = end_cell
+		end_cell = swap
+	var result := _add_road(
+		start_cell.x, start_cell.y, end_cell.x, end_cell.y,
+		road_direction != ROAD_DIRECTION_TWO_WAY
+	)
 	if not bool(result.get("ok", false)):
 		# Keep the run armed so the player can adjust it. The bridge refused
 		# the whole run and charged nothing.
@@ -11272,8 +11427,13 @@ func _undo_road_run() -> bool:
 	_update_hud()
 	return removed > 0 and absf(refunded - expected) < 0.01
 
-func _add_road(x1: int, z1: int, x2: int, z2: int) -> Dictionary:
-	var result: Dictionary = core.road_add(SEED, x1, z1, x2, z2, 8)
+func _add_road(x1: int, z1: int, x2: int, z2: int, one_way := false) -> Dictionary:
+	# A one-way run keeps the same validation, cost, and charge path; only the
+	# stored direction differs. `start` is the upstream end.
+	var result: Dictionary = (
+		core.road_add_one_way(SEED, x1, z1, x2, z2, 8) if one_way
+		else core.road_add(SEED, x1, z1, x2, z2, 8)
+	)
 	if not bool(result.get("ok", false)):
 		road_last_add_cost = 0.0
 		_set_modal(i18n.t("base.ui.modal.road_run_rejected", {
@@ -11293,6 +11453,7 @@ func _rebuild_roads() -> void:
 	var state: Dictionary = core.roads()
 	for road in state.get("roads", []):
 		_add_road_node(road)
+	_refresh_road_arrows(state.get("roads", []))
 	_rebuild_traffic()
 
 func _add_road_node(road: Dictionary) -> void:
@@ -14385,6 +14546,100 @@ func _run_resume_smoke() -> void:
 		and bool(loaded.get("ok", false)) and core.world_placement_count() == 1
 	print("RESUME status=%s placements=%d" % ["ok" if ok else "failed", core.world_placement_count()])
 	get_tree().quit(0 if ok else 1)
+
+## One-way roads smoke: direction cycling, directed add/charge, arrow overlay,
+## reverse/conflict rejection, save round-trip, and pad cancel.
+func _run_one_way_roads_smoke() -> void:
+	var checks := 0
+	var failures: Array[String] = []
+	core.road_clear()
+	core.economy_clear()
+	road_mode = false
+	_toggle_road_mode()
+	_smoke_press_key(KEY_Q)
+	checks += 1
+	if road_direction != ROAD_DIRECTION_FORWARD:
+		failures.append("cycle")
+	_smoke_press_key(KEY_Q)
+	_smoke_press_key(KEY_Q)
+	checks += 1
+	if road_direction != ROAD_DIRECTION_TWO_WAY:
+		failures.append("cycle_back")
+
+	# A two-way run keeps the old cost and payload.
+	var two := _add_road(150, 150, 170, 150)
+	var roads: Array = core.roads().get("roads", [])
+	checks += 1
+	if not bool(two.get("ok", false)) or roads.size() != 1 \
+			or bool(roads[0].get("one_way", true)):
+		failures.append("two_way")
+
+	# A directed run stores its direction and keeps the same charge.
+	var one := _add_road(150, 160, 170, 160, true)
+	roads = core.roads().get("roads", [])
+	var one_road: Dictionary = roads[-1] if roads.size() > 1 else {}
+	checks += 1
+	if not bool(one.get("ok", false)) or not bool(one_road.get("one_way", false)):
+		failures.append("set")
+	checks += 1
+	if absf(float(one.get("cost", 0.0)) - 20.0 * 250.0) > 0.01:
+		failures.append("cost")
+
+	# The arrow overlay follows the committed direction.
+	checks += 1
+	if road_arrow_instance == null or road_arrow_multimesh == null \
+			or not road_arrow_instance.visible \
+			or road_arrow_multimesh.visible_instance_count < 1:
+		failures.append("arrow")
+
+	# A reversed run keeps its direction, and unknown direction edits are
+	# refused without touching the store (the core test proves reverse travel
+	# is blocked for the same data).
+	var west := _add_road(170, 170, 150, 170, true)
+	roads = core.roads().get("roads", [])
+	var west_road: Dictionary = west.get("road", {})
+	var refused: Dictionary = core.road_set_one_way(SEED, 999999, true)
+	checks += 1
+	if not bool(west.get("ok", false)) \
+			or int(west_road.get("start", [0, 0])[0]) <= int(west_road.get("end", [0, 0])[0]) \
+			or bool(refused.get("ok", true)) \
+			or str(refused.get("error_code", "")) != "unknown_id":
+		failures.append("reverse_blocked")
+
+	# Direction survives a world save: only one-way segments carry the key.
+	var path := OS.get_user_data_dir().path_join("one_way_roads_smoke.json")
+	var saved: Dictionary = core.world_save(path)
+	var saved_text := FileAccess.get_file_as_string(path)
+	checks += 1
+	if not bool(saved.get("ok", false)) \
+			or not saved_text.contains("\"one_way\": true"):
+		failures.append("persist")
+
+	# Pad cancel leaves road mode without touching the roads.
+	checks += 1
+	if not _dispatch_gamepad("ui_cancel") or road_mode:
+		failures.append("pad")
+
+	checks += 1
+	var german = WorldI18n.new("de")
+	if german.t("base.ui.modal.road_direction_one_way") \
+			== i18n.t("base.ui.modal.road_direction_one_way"):
+		failures.append("i18n")
+
+	var status := "ok" if failures.is_empty() else "failed"
+	print(
+		"ONE_WAY_ROADS status=%s checks=%d set=%d reverse_blocked=%d two_way=%d arrow=%d persist=%d pad=%d i18n=%d"
+		% [
+			status, checks, int(not failures.has("set")),
+			int(not failures.has("reverse_blocked")), int(not failures.has("two_way")),
+			int(not failures.has("arrow")), int(not failures.has("persist")),
+			int(not failures.has("pad")), int(not failures.has("i18n")),
+		]
+	)
+	for failure in failures:
+		printerr("ONE_WAY_ROADS_FAIL %s" % failure)
+	get_tree().quit(0 if failures.is_empty() else 1)
+
 
 ## Drag-run smoke: drives the real anchor, preview, commit, cancel, undo, and
 ## pad/keyboard start-end paths through the same handlers the player uses.
