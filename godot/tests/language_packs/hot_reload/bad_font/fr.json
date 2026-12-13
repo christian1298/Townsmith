@@ -1,0 +1,9 @@
+{
+  "code": "fr",
+  "name": "Français",
+  "version": 3,
+  "font": "res://fonts/hot-reload-missing.ttf",
+  "keys": {
+    "base.ui.menu.title": "Villeforge avec police"
+  }
+}

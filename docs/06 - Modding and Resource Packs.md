@@ -570,6 +570,53 @@ A resource pack can override an editor palette tile with the logical presentatio
 
 `tiles.json` is a data-only document (`format_version: 1`, `tiles` array) keyed by palette material id `1..5`. Each entry uses one of the closed `pattern` set (`solid`, `checker`, `noise`, `bricks`, `planks`) or a deterministic `rows`/`cells` hex spec, always with an RGB base colour. The loader validates the document and every entry, keeps the procedural tile for a rejected entry, and exposes `tile_overrides()` / `tile_status()`; the editor applies it at startup and through `refresh_resource_packs()`. No binary assets, shaders, or gameplay content are involved. Shape, limits, stable codes, and the marker are in [[17 - Materials and Structure]] §10.1.
 
+### 6.4 In-game hot reload (2026-12-12)
+
+`godot/content_hot_reload.gd` reloads the configured resource-pack stack, its
+`voxel/tiles` document, and the language packs without restarting the game.
+The pause menu exposes **Reload content packs**; `--hot-reload` polls the same
+files once a second for developers. The pack root comes from
+`--resource-packs <dir>` or `user://packs.cfg` `[packs] dir=...`; with no pack
+root the action still reloads `user://languages`, so a string-only edit works
+on its own. Run `godot --path godot res://world_placement.tscn --
+--resource-packs <dir> --hot-reload` for the developer watcher.
+
+**Staged, atomic apply.** A reload builds a new `ResourcePacks` instance and a
+`LanguagePacks.load_all` scan, then validates the stack, the tile document
+(document-level errors such as `resource.tile_io`/`resource.tile_invalid`, and
+per-entry `voxel.tile_*` rejections), the language packs (a skipped file or a
+`font_valid: false` pack), and the pack-id identity. Nothing live changes until
+every check passes. A failure returns `ok=false`, one stable `code`, and a
+bounded `reasons` list; the pause panel shows one toast plus those reasons and
+the previous stack, atlas, strings, and HUD stay active. The reload never
+writes a save and never advances the simulated clock.
+
+**Identity safety (D-034).** The reloader binds the pack-id set the world was
+opened with. A reload that removes a bound pack reports `content_pack_missing`,
+adds a pack to a base-only world `content_identity_unexpected`, and swaps the
+set `content_pack_mismatch`; all three are the existing identity codes and the
+attempt changes nothing. A version/tile/string edit **inside** the same pack-id
+set is presentation-only and applies normally. This local binding mirrors the
+D-034 save rule for presentation packs; the bridge continues to own content
+pack checksums.
+
+**Live surfaces.** `WorldI18n` re-reads the language directory and the HUD is
+re-rendered, so a changed string is visible without a scene reload. World nodes
+opt into tile updates by joining the `voxel_chunk` group with a `ShaderMaterial`
+whose `atlas` parameter is the shared `Texture2DArray`; one pass updates every
+visible chunk material and no geometry is rebuilt. The editor keeps its
+existing `refresh_resource_packs()` path for its real voxel chunks.
+
+**Contract.** `PACK_HOT_RELOAD status=ok checks=<n> tiles=1 strings=1 atomic=1
+identity=1 remesh=1 noclockskip=1` (`scripts/smoke_pack_hot_reload.sh`) proves a
+tile-only apply to a visible chunk with exactly one remesh, a string change
+reaching the HUD, a malformed manifest / missing tile document / bad font /
+malformed language pack leaving everything unchanged, an identity refusal, and
+an unchanged simulated tick. The dirty-world confirmation states that the
+reload does not save; the action is two presses when the world has unsaved
+changes.
+
+
 ## 7. Scripting and security
 
 ### Tiers

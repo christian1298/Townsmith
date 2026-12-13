@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "tiles": [
+    {
+      "material": 1,
+      "pattern": "planks",
+      "color": [0.62, 0.44, 0.26]
+    },
+    {
+      "material": 3,
+      "pattern": "solid",
+      "color": [0.40, 0.50, 0.60]
+    }
+  ]
+}
