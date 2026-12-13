@@ -900,6 +900,78 @@ impl PlacementStore {
         Ok(placement)
     }
 
+    /// Validate relocating one placement to a new anchor and rotation.
+    ///
+    /// The request is built from the *same* blueprint as the stored record, so
+    /// only the anchor and rotation matter. Overlap is checked against every
+    /// other placement, never against the record being moved. Nothing mutates.
+    pub fn plan_relocation(
+        &self,
+        id: u64,
+        request: &PlacementRequest,
+        height_at: impl Fn(i64, i64) -> u16,
+    ) -> Result<PlacementPlan, PlacementError> {
+        let index = self
+            .placements
+            .iter()
+            .position(|placement| placement.id == id)
+            .ok_or(PlacementError::InvalidRecord {
+                id,
+                reason: "unknown placement",
+            })?;
+        let placement = &self.placements[index];
+        if placement.blueprint_hash != request.blueprint_hash
+            || placement.blueprint_id != request.blueprint_id
+            || placement.bounds_m != request.bounds_m
+        {
+            return Err(PlacementError::InvalidRecord {
+                id,
+                reason: "relocation blueprint does not match the placed record",
+            });
+        }
+        let plan = validate_geometry(request, height_at)?;
+        for other in &self.placements {
+            if other.id == id {
+                continue;
+            }
+            if footprints_overlap(request.center_x, request.center_z, plan.footprint_m, other) {
+                return Err(PlacementError::Overlap { other_id: other.id });
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Relocate one placement in place.
+    ///
+    /// Only `center`, `rotation_deg`, `footprint_m`, and `foundation_m` change.
+    /// The id, insertion order, `next_id`, blueprint fields, condition, its
+    /// repair stamp, and the declared structure stay byte-identical, so a
+    /// move-back is a bit-for-bit undo. The caller owns id uniqueness and any
+    /// cost: this method never touches an economy, a construction site, or a
+    /// policy store. Returns the record as it was before the move.
+    pub fn relocate(
+        &mut self,
+        id: u64,
+        request: &PlacementRequest,
+        height_at: impl Fn(i64, i64) -> u16,
+    ) -> Result<Placement, PlacementError> {
+        let plan = self.plan_relocation(id, request, height_at)?;
+        let placement = self
+            .placements
+            .iter_mut()
+            .find(|placement| placement.id == id)
+            .ok_or(PlacementError::InvalidRecord {
+                id,
+                reason: "unknown placement",
+            })?;
+        let previous = placement.clone();
+        placement.center = plan.center;
+        placement.rotation_deg = plan.rotation_deg;
+        placement.footprint_m = plan.footprint_m;
+        placement.foundation_m = plan.foundation_m;
+        Ok(previous)
+    }
+
     /// Remove one placement by id.
     pub fn remove(&mut self, id: u64) -> bool {
         let before = self.placements.len();
@@ -1300,6 +1372,109 @@ mod tests {
         let second = store.place(&request(136.5, 128.0), flat).expect("second");
         assert_eq!(second.id, 2);
         assert_eq!(store.placements.len(), 2);
+    }
+
+    #[test]
+    fn relocate_keeps_id_order_condition_and_checksum_round_trip() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+        store.place(&request(136.5, 128.0), flat).expect("second");
+        store.placements[0].condition = 0.5;
+        store.placements[0].condition_at_s = Some(120.0);
+        let before = store.checksum();
+        let before_json = store.to_json_pretty().expect("json");
+
+        let previous = store
+            .relocate(1, &request(160.0, 128.0), flat)
+            .expect("relocate");
+        assert_eq!(previous.id, 1);
+        assert_eq!(store.placements[0].id, 1);
+        assert_eq!(store.placements[0].center[0], 160.0);
+        assert_eq!(store.placements[1].id, 2);
+        assert_eq!(store.placements[0].condition, 0.5);
+        assert_eq!(store.placements[0].condition_at_s, Some(120.0));
+        assert_eq!(store.next_id, 3);
+        assert_ne!(store.checksum(), before);
+
+        // A move back restores the exact record bytes, hence the checksum.
+        store
+            .relocate(1, &request(128.0, 128.0), flat)
+            .expect("move back");
+        assert_eq!(store.checksum(), before);
+        assert_eq!(store.to_json_pretty().expect("json"), before_json);
+    }
+
+    #[test]
+    fn relocate_refuses_overlap_but_ignores_its_own_footprint() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+        store.place(&request(136.5, 128.0), flat).expect("second");
+
+        let overlap = store
+            .relocate(1, &request(136.0, 128.0), flat)
+            .expect_err("overlap");
+        assert!(matches!(overlap, PlacementError::Overlap { other_id: 2 }));
+        assert_eq!(store.placements[0].center[0], 128.0);
+
+        // Rotating in place must not collide with the record's own footprint.
+        let mut rotated = request(128.0, 128.0);
+        rotated.rotation_deg = 90;
+        store.relocate(1, &rotated, flat).expect("rotate in place");
+        assert_eq!(store.placements[0].rotation_deg, 90);
+        assert_eq!(store.placements[0].footprint_m, [6.0, 8.0]);
+    }
+
+    #[test]
+    fn relocate_refuses_unknown_ids_and_a_different_blueprint() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+
+        assert_eq!(
+            store
+                .relocate(9, &request(128.0, 128.0), flat)
+                .expect_err("unknown")
+                .code(),
+            "invalid_record"
+        );
+
+        let mut other = request(160.0, 128.0);
+        other.bounds_m = [6.0, 6.0, 8.0];
+        assert_eq!(
+            store
+                .relocate(1, &other, flat)
+                .expect_err("blueprint")
+                .code(),
+            "invalid_record"
+        );
+        assert_eq!(store.placements[0].center[0], 128.0);
+    }
+
+    #[test]
+    fn relocate_keeps_terrain_and_structure_rules() {
+        let mut store = PlacementStore::new(2026);
+        store.place(&request(128.0, 128.0), flat).expect("first");
+
+        assert_eq!(
+            store
+                .relocate(1, &request(128.0, 128.0), |_, _| WATER_LEVEL_M)
+                .expect_err("water")
+                .code(),
+            "water"
+        );
+        assert_eq!(
+            store
+                .relocate(1, &request(128.0, 128.0), |x, _| {
+                    if x >= 128 {
+                        35
+                    } else {
+                        32
+                    }
+                })
+                .expect_err("slope")
+                .code(),
+            "slope_too_steep"
+        );
+        assert_eq!(store.placements[0].center[1], 32.0);
     }
 
     #[test]
