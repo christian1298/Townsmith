@@ -20,8 +20,12 @@ extends RefCounted
 ##   through `UiMotion` (instant under Reduced motion). The hint lives on its own
 ##   CanvasLayer below the pause overlay and is hidden again for every capture,
 ##   so it can never appear in a screenshot.
-## - `F12` in this mode writes a viewport PNG under `user://screenshots/`. The
-##   normal `F12` controls help is untouched outside the mode.
+## - `F12` in this mode writes a viewport PNG under `user://screenshots/` with
+##   a timestamped, never-overwriting name. The normal `F12` controls help is
+##   untouched outside the mode.
+## - A `Photos · N` counter shows the session capture count while the mode is
+##   active; it is hidden for every capture, like the hint, so it can never
+##   appear in a screenshot.
 ## - `G` cycles the colour filter (None, Warm, Cool, Sepia, Monochrome). The
 ##   look is one full-screen `ColorRect` with an inline shader over the rendered
 ##   frame: no external asset, no texture, no `Environment` mutation, and no
@@ -32,10 +36,10 @@ extends RefCounted
 ##   restored exactly on exit, so no look change can leak past photo mode.
 ## - Entry and exit each announce once through a zero-alpha polite live region.
 ##
-## This module owns no input, no file naming policy beyond the slug, and no
-## scene knowledge. The world scene supplies the controls and takes the
-## screenshot; a headless run gets a small solid fallback image because the
-## framebuffer is not readable there.
+## This module owns no input, no file naming policy beyond the slug and the
+## timestamp, and no scene knowledge. The world scene supplies the controls and
+## takes the screenshot; a headless run gets a small solid fallback image
+## because the framebuffer is not readable there.
 
 const UiMotion = preload("res://ui_motion.gd")
 
@@ -61,6 +65,9 @@ const FOV_DEFAULT := 75.0
 const TILT_MIN := -15.0
 const TILT_MAX := 15.0
 const TILT_STEP := 1.0
+## A never-overwrite name gets `-2`, `-3`, ... up to this many attempts, then
+## the write fails instead of replacing anything.
+const MAX_NAME_ATTEMPTS := 1000
 
 ## Colour filters. `G` cycles this order and every entry resets to `none`, so
 ## the list order *is* the contract the smoke pins. The look lives in one
@@ -153,6 +160,7 @@ var _tilt := 0.0
 var _lens_base_fov := FOV_DEFAULT
 var _lens_base_pitch := 0.0
 var _lens_caption: Label
+var _count_label: Label
 var _last_screenshot_path := ""
 var _screenshot_count := 0
 
@@ -285,6 +293,30 @@ func setup(
 	)
 	_lens_caption.visible = false
 	_root.add_child(_lens_caption)
+	# Session capture counter. Its own label, hidden for every capture, so it
+	# can never appear in a screenshot.
+	_count_label = Label.new()
+	_count_label.name = "PhotoModeCount"
+	_count_label.anchor_left = 0.5
+	_count_label.anchor_right = 0.5
+	_count_label.anchor_top = 1.0
+	_count_label.anchor_bottom = 1.0
+	_count_label.offset_left = -220.0
+	_count_label.offset_right = 220.0
+	_count_label.offset_top = -176.0
+	_count_label.offset_bottom = -144.0
+	_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_count_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_count_label.focus_mode = Control.FOCUS_NONE
+	_count_label.add_theme_font_size_override("font_size", 14)
+	_count_label.add_theme_color_override("font_color", Color(0.82, 0.88, 0.96))
+	_count_label.add_theme_constant_override("outline_size", 5)
+	_count_label.add_theme_color_override(
+		"font_outline_color", Color(0.04, 0.06, 0.09, 0.9)
+	)
+	_count_label.visible = false
+	_root.add_child(_count_label)
 
 	# Zero-alpha polite live region: present in the accessibility tree, absent
 	# from the rendered frame, pointer input, focus order, and screenshots.
@@ -638,9 +670,13 @@ func enter() -> bool:
 	_capture_lens()
 	_apply_lens()
 	_hint.text = _t("base.ui.photo.hint", "Photo mode · P to exit")
+	_hint.text = _t("base.ui.photo.hint", "Photo mode · P to exit · L gallery")
 	_hint.modulate.a = 1.0
 	_hint.visible = true
 	_hint_elapsed = 0.0
+	_apply_count()
+	if _count_label != null:
+		_count_label.visible = true
 	_announce("base.ui.photo.enter", "Photo mode on")
 	return true
 
@@ -678,6 +714,8 @@ func exit() -> bool:
 	_hint_elapsed = 0.0
 	_hint.modulate.a = 0.0
 	_hint.visible = false
+	if _count_label != null:
+		_count_label.visible = false
 	_active = false
 	_announce("base.ui.photo.exit", "Photo mode off")
 	return true
@@ -725,6 +763,24 @@ func hint_hidden_for_capture() -> bool:
 	return _capture_hint_hidden
 
 
+## `Photos · 3` (EN) / `Fotos · 3` (DE) for the session capture count.
+func count_text() -> String:
+	return _count_label.text if _count_label != null else ""
+
+
+func count_visible() -> bool:
+	return _count_label != null and _count_label.visible
+
+
+func _apply_count() -> void:
+	if _count_label == null:
+		return
+	_count_label.text = _t(
+		"base.ui.photo.count", "Photos · {count}", {"count": _screenshot_count}
+	)
+	_count_label.accessibility_name = _count_label.text
+
+
 ## Hide the hint and every capture-transient control, remembering their flags.
 ## The caller captures the viewport on a later frame, then calls `end_capture`.
 func begin_capture() -> void:
@@ -733,6 +789,12 @@ func begin_capture() -> void:
 		(entry["item"] as Node).visible = false
 	_capture_entries.append({"item": _hint, "visible": _hint.visible})
 	_hint.visible = false
+	# The counter is HUD, not photo: hide and restore it with the hint.
+	if _count_label != null:
+		_capture_entries.append(
+			{"item": _count_label, "visible": _count_label.visible}
+		)
+		_count_label.visible = false
 	# The caption names the filter but is not part of the picture; the filter
 	# pass itself stays on, so the captured frame keeps the look.
 	if _filter_caption != null:
@@ -757,12 +819,40 @@ func end_capture() -> void:
 	_capture_entries.clear()
 
 
-## `<city>-<day>-<tick>.png` under `user://screenshots/`. The slug is bounded,
-## lowercased, and contains no path separator, so a save name can never escape
-## the screenshot directory.
+## `<city>-<day>-<tick>-<YYYYMMDD>-<HHMMSS>.png` under `user://screenshots/`.
+## The slug is bounded, lowercased, and contains no path separator, so a save
+## name can never escape the screenshot directory. The timestamp keeps two
+## shots of one tick apart; `free_path` is the last word on collisions.
 func screenshot_path(city_name: String, day: int, tick: int) -> String:
 	var slug := city_slug(city_name)
-	return SCREENSHOT_DIR.path_join("%s-%d-%d.png" % [slug, maxi(day, 0), maxi(tick, 0)])
+	return SCREENSHOT_DIR.path_join(
+		"%s-%d-%d-%s.png" % [slug, maxi(day, 0), maxi(tick, 0), _stamp()]
+	)
+
+
+static func _stamp() -> String:
+	var now := Time.get_datetime_dict_from_system()
+	return "%04d%02d%02d-%02d%02d%02d" % [
+		int(now.get("year", 0)), int(now.get("month", 0)), int(now.get("day", 0)),
+		int(now.get("hour", 0)), int(now.get("minute", 0)),
+		int(now.get("second", 0)),
+	]
+
+
+## First free name for `path`: the path itself when nothing is there, else
+## `-2`, `-3`, ... up to `MAX_NAME_ATTEMPTS`. An empty string means every
+## candidate was taken, and the caller must not write.
+static func free_path(path: String) -> String:
+	if path.is_empty():
+		return ""
+	if not FileAccess.file_exists(path):
+		return path
+	var base := path.get_basename()
+	for index in range(2, MAX_NAME_ATTEMPTS + 1):
+		var candidate := "%s-%d.png" % [base, index]
+		if not FileAccess.file_exists(candidate):
+			return candidate
+	return ""
 
 
 static func city_slug(city_name: String) -> String:
@@ -785,24 +875,29 @@ static func city_slug(city_name: String) -> String:
 	return out if not out.is_empty() else "city"
 
 
-## Create the directory, write a temp PNG, then rename atomically. A failed
+## Create the directory, write a temp PNG, then rename atomically. The target
+## is always a free name, so an existing photo is never replaced. A failed
 ## write leaves no partial `.png` behind and returns false.
 func write_screenshot(path: String, image: Image) -> bool:
 	if image == null or image.is_empty() or path.is_empty():
 		return false
-	var directory := path.get_base_dir()
+	var target := free_path(path)
+	if target.is_empty():
+		return false
+	var directory := target.get_base_dir()
 	if not directory.is_empty():
 		DirAccess.make_dir_recursive_absolute(directory)
-	var temp := path + ".tmp"
-	var uri := ProjectSettings.globalize_path(path)
+	var temp := target + ".tmp"
+	var uri := ProjectSettings.globalize_path(target)
 	var temp_uri := ProjectSettings.globalize_path(temp)
 	if image.save_png(temp_uri) != OK:
 		return false
 	if DirAccess.rename_absolute(temp_uri, uri) != OK:
 		DirAccess.remove_absolute(temp_uri)
 		return false
-	_last_screenshot_path = path
+	_last_screenshot_path = target
 	_screenshot_count += 1
+	_apply_count()
 	return true
 
 
@@ -844,6 +939,8 @@ func snapshot() -> Dictionary:
 		"announce_count": _announce_count,
 		"screenshot_path": _last_screenshot_path,
 		"screenshot_count": _screenshot_count,
+		"count_text": count_text(),
+		"count_visible": count_visible(),
 		"perf_shown": _perf_shown,
 		"capture_hint_hidden": _capture_hint_hidden,
 		"filter": filter_id(),

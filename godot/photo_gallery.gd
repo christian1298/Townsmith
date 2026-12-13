@@ -1,0 +1,790 @@
+extends RefCounted
+
+## Photo-mode gallery: a read-only browser over the local screenshot folder.
+##
+## Contract (docs/102 §4, docs/101, docs/100 B-32):
+## - Lists the newest `MAX_ENTRIES` (24) PNGs in `user://screenshots/`, newest
+##   first (modified time, then name), each as a focusable thumbnail button.
+## - Owns no input: the world scene routes keys and pads here, so the module
+##   stays testable headless. Arrows move the selection, Enter previews, Delete
+##   asks for a confirmation whose default is Cancel, Back closes the preview
+##   first and the gallery second.
+## - Everything is local files and presentation. It never writes, renames, or
+##   opens a world/save/simulation store, and deleting a photo touches only the
+##   PNG the player picked.
+## - A missing folder, an empty folder, and a corrupt PNG are normal states:
+##   the folder reads as zero photos, a corrupt file is counted and skipped,
+##   and neither raises, crashes, or shows a broken thumbnail.
+## - The overlay lives on its own CanvasLayer above photo mode (88) and below
+##   the pause overlay (90), and it is hidden unless opened.
+
+const MAX_ENTRIES := 24
+const GRID_COLUMNS := 6
+## Above photo mode (88), below the pause overlay (90).
+const LAYER := 89
+const THUMB_SIZE := Vector2(112, 63)
+const EXT := ".png"
+const A11Y_LIVE_POLITE := 1
+
+var _host: Node
+var _i18n
+var _directory := "user://screenshots"
+var _layer: CanvasLayer
+var _root: Control
+var _title: Label
+var _count_label: Label
+var _empty_label: Label
+var _grid: GridContainer
+var _hint: Label
+var _a11y: Label
+var _preview_root: Control
+var _preview_rect: TextureRect
+var _preview_caption: Label
+var _preview_close: Button
+var _confirm_root: Control
+var _confirm_label: Label
+var _cancel_button: Button
+var _delete_button: Button
+var _buttons: Array = []
+var _entries: Array = []
+var _index := 0
+var _preview_index := -1
+var _confirm := false
+var _confirm_focus := "cancel"
+var _corrupt := 0
+var _last_deleted := ""
+var _announce_count := 0
+var _open := false
+
+
+## Build the overlay on the host scene. `directory` is a Godot path
+## (`user://screenshots`) so every file operation stays inside the user data
+## directory; the module never accepts an absolute override.
+func setup(host: Node, i18n, directory: String = "user://screenshots") -> void:
+	_host = host
+	_i18n = i18n
+	_directory = directory if directory.begins_with("user://") else "user://screenshots"
+	_build_ui()
+
+
+func is_open() -> bool:
+	return _open
+
+
+func visible_count() -> int:
+	return _entries.size()
+
+
+func corrupt_count() -> int:
+	return _corrupt
+
+
+func focused_index() -> int:
+	return _index if not _entries.is_empty() else -1
+
+
+func focused_button() -> Button:
+	if _index < 0 or _index >= _buttons.size():
+		return null
+	return _buttons[_index]
+
+
+func selected_path() -> String:
+	if _entries.is_empty():
+		return ""
+	return str(_entries[_index]["path"])
+
+
+func selected_name() -> String:
+	if _entries.is_empty():
+		return ""
+	return str(_entries[_index]["name"])
+
+
+func preview_visible() -> bool:
+	return _preview_index >= 0
+
+
+func confirm_visible() -> bool:
+	return _confirm
+
+
+## `cancel` is the default: the confirmation always opens on Cancel.
+func confirm_focus() -> String:
+	return _confirm_focus
+
+
+func cancel_button() -> Button:
+	return _cancel_button
+
+
+func delete_button() -> Button:
+	return _delete_button
+
+
+func last_deleted() -> String:
+	return _last_deleted
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func live_region() -> Label:
+	return _a11y
+
+
+## Scan the folder and rebuild the grid. Returns the number of listed photos.
+## A missing folder, an unreadable folder, and a corrupt PNG are all quiet:
+## the first two list zero photos and the corrupt file is counted, skipped.
+func refresh() -> int:
+	_free_buttons()
+	_entries.clear()
+	_corrupt = 0
+	var absolute := ProjectSettings.globalize_path(_directory)
+	if DirAccess.dir_exists_absolute(absolute):
+		var dir := DirAccess.open(absolute)
+		if dir != null:
+			var names: Array = []
+			for file in dir.get_files():
+				var name := str(file)
+				if name.to_lower().ends_with(EXT):
+					names.append(name)
+			for name in names:
+				var path := _directory.path_join(name)
+				var image := _load_image(path)
+				if image == null:
+					_corrupt += 1
+					continue
+				_entries.append({
+					"path": path,
+					"name": name,
+					"modified": int(FileAccess.get_modified_time(path)),
+					"texture": ImageTexture.create_from_image(image),
+				})
+	_entries.sort_custom(_newest_first)
+	if _entries.size() > MAX_ENTRIES:
+		_entries.resize(MAX_ENTRIES)
+	_build_buttons()
+	_index = clampi(_index, 0, maxi(_entries.size() - 1, 0))
+	_apply_labels()
+	_sync_empty_state()
+	return _entries.size()
+
+
+## Open the overlay on the current folder, selecting the newest photo.
+func open() -> bool:
+	if _open or _root == null:
+		return false
+	_index = 0
+	refresh()
+	_open = true
+	_root.visible = true
+	_sync_focus()
+	_announce(_t("base.ui.photo.gallery.a11y", "Photo gallery"))
+	return true
+
+
+## Close the overlay, its preview, and any pending confirmation.
+func close() -> bool:
+	if not _open:
+		return false
+	_close_preview_state()
+	_close_confirm_state()
+	_root.visible = false
+	_open = false
+	var owner := _host.get_viewport().gui_get_focus_owner() if _host != null else null
+	if owner != null and _root.is_ancestor_of(owner):
+		owner.release_focus()
+	return true
+
+
+## Release the overlay's nodes. The world scene calls this only for a
+## throwaway instance; the main gallery lives as long as the world.
+func dispose() -> void:
+	if _layer != null and is_instance_valid(_layer):
+		_layer.queue_free()
+	_layer = null
+	_root = null
+	_buttons.clear()
+	_entries.clear()
+	_open = false
+
+
+## Move the selection by `step`, wrapping. Left/Right pass 1, Up/Down pass
+## `GRID_COLUMNS`. While the confirmation is open the same arrows move its
+## focus instead, so one handler covers both states.
+func move_selection(step: int) -> int:
+	if _confirm:
+		focus_confirm(step)
+		return focused_index()
+	if _preview_index >= 0 or _entries.is_empty() or step == 0:
+		return focused_index()
+	_index = posmod(_index + step, _entries.size())
+	_sync_focus()
+	return _index
+
+
+## Enter/A: confirm the delete when the confirmation is up, close the preview
+## when one is showing, otherwise preview the selected photo.
+func activate() -> bool:
+	if _confirm:
+		return activate_confirm()
+	if _preview_index >= 0:
+		close_preview()
+		return true
+	return preview()
+
+
+## Show the selected photo full-frame. A file that vanished or turned corrupt
+## after the list was built is dropped from the list instead of previewed.
+func preview() -> bool:
+	if _entries.is_empty() or _preview_index >= 0:
+		return false
+	var entry: Dictionary = _entries[_index]
+	var image := _load_image(str(entry["path"]))
+	if image == null:
+		_corrupt += 1
+		refresh()
+		_sync_focus()
+		return false
+	_preview_index = _index
+	_preview_rect.texture = ImageTexture.create_from_image(image)
+	_preview_caption.text = str(entry["name"])
+	_preview_root.visible = true
+	_preview_close.grab_focus()
+	_announce(_t(
+		"base.ui.photo.gallery.preview_a11y", "Preview: {name}",
+		{"name": str(entry["name"])}
+	))
+	return true
+
+
+func close_preview() -> bool:
+	if _preview_index < 0:
+		return false
+	_close_preview_state()
+	_sync_focus()
+	return true
+
+
+## Ask before deleting. The confirmation always opens on Cancel, so a stray
+## Enter/A removes nothing.
+func request_delete() -> bool:
+	if _entries.is_empty() or _confirm or _preview_index >= 0:
+		return false
+	_confirm = true
+	_confirm_focus = "cancel"
+	_confirm_label.text = _t(
+		"base.ui.photo.gallery.confirm",
+		"Delete {name}? This cannot be undone.",
+		{"name": selected_name()}
+	)
+	_confirm_root.visible = true
+	_cancel_button.grab_focus()
+	_announce(_confirm_label.text)
+	return true
+
+
+## Move the confirmation focus (any non-zero step toggles Cancel/Delete).
+func focus_confirm(step: int) -> String:
+	if not _confirm or step == 0:
+		return _confirm_focus
+	_confirm_focus = "delete" if _confirm_focus == "cancel" else "cancel"
+	var target := _delete_button if _confirm_focus == "delete" else _cancel_button
+	target.grab_focus()
+	return _confirm_focus
+
+
+## Activate whichever confirmation button has focus.
+func activate_confirm() -> bool:
+	if not _confirm:
+		return false
+	if _confirm_focus == "cancel":
+		cancel_delete()
+		return true
+	return confirm_delete()
+
+
+## Delete the selected PNG, then re-list. Only the picked file is removed; a
+## failed removal reports it and leaves the row in place.
+func confirm_delete() -> bool:
+	if not _confirm or _entries.is_empty():
+		return false
+	var name := selected_name()
+	var absolute := ProjectSettings.globalize_path(selected_path())
+	var removed := DirAccess.remove_absolute(absolute) == OK
+	_close_confirm_state()
+	if removed:
+		_last_deleted = name
+		_announce(_t(
+			"base.ui.photo.gallery.deleted", "Deleted {name}", {"name": name}
+		))
+	else:
+		_announce(_t(
+			"base.ui.photo.gallery.delete_failed", "Could not delete {name}",
+			{"name": name}
+		))
+	refresh()
+	_sync_focus()
+	return removed
+
+
+func cancel_delete() -> bool:
+	if not _confirm:
+		return false
+	_close_confirm_state()
+	_sync_focus()
+	_announce(_t("base.ui.photo.gallery.cancelled", "Delete cancelled"))
+	return true
+
+
+## Back/Esc/B. Closes the topmost layer and reports which one it was:
+## `confirm`, `preview`, `gallery`, or an empty string when nothing was open.
+func back() -> String:
+	if _confirm:
+		cancel_delete()
+		return "confirm"
+	if _preview_index >= 0:
+		close_preview()
+		return "preview"
+	if _open:
+		close()
+		return "gallery"
+	return ""
+
+
+## Everything the smoke needs in one place.
+func snapshot() -> Dictionary:
+	return {
+		"open": _open,
+		"count": _entries.size(),
+		"corrupt": _corrupt,
+		"index": focused_index(),
+		"selected_name": selected_name(),
+		"selected_path": selected_path(),
+		"preview": preview_visible(),
+		"confirm": _confirm,
+		"confirm_focus": _confirm_focus,
+		"empty_visible": _empty_label != null and _empty_label.visible,
+		"last_deleted": _last_deleted,
+		"columns": GRID_COLUMNS,
+		"announce_count": _announce_count,
+		"directory": _directory,
+	}
+
+
+# --- ui --------------------------------------------------------------------
+
+func _build_ui() -> void:
+	_layer = CanvasLayer.new()
+	_layer.name = "PhotoGallery"
+	_layer.layer = LAYER
+	_host.add_child(_layer)
+
+	_root = Control.new()
+	_root.name = "GalleryRoot"
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# The modal swallows pointer input instead of letting it reach the terrain.
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.focus_mode = Control.FOCUS_ALL
+	_root.visible = false
+	_layer.add_child(_root)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.62)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.name = "Panel"
+	panel.custom_minimum_size = Vector2(860.0, 0.0)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.09, 0.12, 0.96)
+	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(24)
+	panel.add_theme_stylebox_override("panel", style)
+	center.add_child(panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	panel.add_child(column)
+
+	_title = Label.new()
+	_title.name = "Title"
+	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title.add_theme_font_size_override("font_size", 26)
+	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	column.add_child(_title)
+
+	_count_label = Label.new()
+	_count_label.name = "Count"
+	_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_count_label.add_theme_font_size_override("font_size", 13)
+	_count_label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	column.add_child(_count_label)
+
+	_empty_label = Label.new()
+	_empty_label.name = "Empty"
+	_empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_label.add_theme_font_size_override("font_size", 16)
+	_empty_label.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_empty_label.custom_minimum_size = Vector2(0.0, 72.0)
+	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	column.add_child(_empty_label)
+
+	_grid = GridContainer.new()
+	_grid.name = "Grid"
+	_grid.columns = GRID_COLUMNS
+	_grid.add_theme_constant_override("h_separation", 8)
+	_grid.add_theme_constant_override("v_separation", 8)
+	column.add_child(_grid)
+
+	_hint = Label.new()
+	_hint.name = "Hint"
+	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint.add_theme_font_size_override("font_size", 13)
+	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	column.add_child(_hint)
+
+	# Preview: the picked photo full-frame with a Back button as the focus stop.
+	_preview_root = Control.new()
+	_preview_root.name = "Preview"
+	_preview_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_preview_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_preview_root.focus_mode = Control.FOCUS_ALL
+	_preview_root.visible = false
+	_root.add_child(_preview_root)
+	var preview_dim := ColorRect.new()
+	preview_dim.name = "Dim"
+	preview_dim.color = Color(0.0, 0.0, 0.0, 0.86)
+	preview_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	preview_dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_preview_root.add_child(preview_dim)
+	_preview_rect = TextureRect.new()
+	_preview_rect.name = "Image"
+	_preview_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_preview_rect.offset_left = 48.0
+	_preview_rect.offset_top = 36.0
+	_preview_rect.offset_right = -48.0
+	_preview_rect.offset_bottom = -96.0
+	_preview_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_preview_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_preview_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_root.add_child(_preview_rect)
+	_preview_caption = Label.new()
+	_preview_caption.name = "Caption"
+	_preview_caption.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	_preview_caption.offset_top = -88.0
+	_preview_caption.offset_bottom = -56.0
+	_preview_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_preview_caption.add_theme_font_size_override("font_size", 14)
+	_preview_caption.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98))
+	_preview_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_preview_root.add_child(_preview_caption)
+	_preview_close = Button.new()
+	_preview_close.name = "PreviewClose"
+	_preview_close.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_preview_close.offset_left = -70.0
+	_preview_close.offset_right = 70.0
+	_preview_close.offset_top = -52.0
+	_preview_close.offset_bottom = -12.0
+	_preview_close.focus_mode = Control.FOCUS_ALL
+	_preview_close.pressed.connect(close_preview)
+	_preview_root.add_child(_preview_close)
+
+	# Delete confirmation. Cancel is the default focus and the first button.
+	_confirm_root = Control.new()
+	_confirm_root.name = "Confirm"
+	_confirm_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_confirm_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_confirm_root.focus_mode = Control.FOCUS_ALL
+	_confirm_root.visible = false
+	_root.add_child(_confirm_root)
+	var confirm_dim := ColorRect.new()
+	confirm_dim.name = "Dim"
+	confirm_dim.color = Color(0.0, 0.0, 0.0, 0.7)
+	confirm_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	confirm_dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_confirm_root.add_child(confirm_dim)
+	var confirm_center := CenterContainer.new()
+	confirm_center.name = "Center"
+	confirm_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	confirm_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_confirm_root.add_child(confirm_center)
+	var confirm_panel := PanelContainer.new()
+	confirm_panel.name = "Panel"
+	confirm_panel.custom_minimum_size = Vector2(520.0, 0.0)
+	var confirm_style := StyleBoxFlat.new()
+	confirm_style.bg_color = Color(0.09, 0.11, 0.14, 0.98)
+	confirm_style.border_color = Color(0.98, 0.45, 0.35, 0.7)
+	confirm_style.set_border_width_all(1)
+	confirm_style.set_corner_radius_all(8)
+	confirm_style.set_content_margin_all(22)
+	confirm_panel.add_theme_stylebox_override("panel", confirm_style)
+	confirm_center.add_child(confirm_panel)
+	var confirm_column := VBoxContainer.new()
+	confirm_column.name = "Column"
+	confirm_column.add_theme_constant_override("separation", 16)
+	confirm_panel.add_child(confirm_column)
+	_confirm_label = Label.new()
+	_confirm_label.name = "Question"
+	_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_confirm_label.add_theme_font_size_override("font_size", 16)
+	_confirm_label.add_theme_color_override("font_color", Color(0.94, 0.95, 0.98))
+	confirm_column.add_child(_confirm_label)
+	var confirm_row := HBoxContainer.new()
+	confirm_row.name = "Buttons"
+	confirm_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	confirm_row.add_theme_constant_override("separation", 12)
+	confirm_column.add_child(confirm_row)
+	_cancel_button = Button.new()
+	_cancel_button.name = "Cancel"
+	_cancel_button.custom_minimum_size = Vector2(150.0, 40.0)
+	_cancel_button.focus_mode = Control.FOCUS_ALL
+	_cancel_button.pressed.connect(cancel_delete)
+	confirm_row.add_child(_cancel_button)
+	_delete_button = Button.new()
+	_delete_button.name = "Delete"
+	_delete_button.custom_minimum_size = Vector2(150.0, 40.0)
+	_delete_button.focus_mode = Control.FOCUS_ALL
+	_delete_button.pressed.connect(confirm_delete)
+	confirm_row.add_child(_delete_button)
+
+	# Zero-alpha polite live region: in the accessibility tree, never drawn.
+	_a11y = Label.new()
+	_a11y.name = "GalleryA11y"
+	_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_a11y.focus_mode = Control.FOCUS_NONE
+	_root.add_child(_a11y)
+
+	_apply_labels()
+
+
+func _apply_labels() -> void:
+	if _root == null:
+		return
+	var title := _t("base.ui.photo.gallery.title", "Photo gallery")
+	_title.text = title
+	_root.accessibility_name = title
+	_title.accessibility_name = title
+	_count_label.text = "" if _entries.is_empty() else _t(
+		"base.ui.photo.gallery.count", "{count} photos · newest first",
+		{"count": _entries.size()}
+	)
+	_empty_label.text = _t("base.ui.photo.gallery.empty", "No photos yet")
+	_empty_label.accessibility_name = _empty_label.text
+	_hint.text = _t(
+		"base.ui.photo.gallery.hint",
+		"Arrows: select · Enter: preview · Delete: remove · Esc: close"
+	)
+	_hint.accessibility_name = _hint.text
+	_a11y.accessibility_name = _t(
+		"base.ui.photo.gallery.a11y", "Photo gallery"
+	)
+	_a11y.accessibility_description = _t(
+		"base.ui.photo.gallery.a11y_desc",
+		"Photo thumbnails. Arrows select, Enter previews, Delete, Escape closes."
+	)
+	_preview_close.text = _t("base.ui.photo.gallery.close", "Close")
+	_preview_close.accessibility_name = _preview_close.text
+	_cancel_button.text = _t("base.ui.photo.gallery.cancel", "Cancel")
+	_cancel_button.accessibility_name = _cancel_button.text
+	_delete_button.text = _t("base.ui.photo.gallery.delete", "Delete")
+	_delete_button.accessibility_name = _delete_button.text
+	# Localized names travel with the thumbnail buttons, so a locale switch
+	# keeps the list readable without a rebuild.
+	for index in _buttons.size():
+		var button: Button = _buttons[index]
+		if index >= _entries.size():
+			continue
+		var name := str(_entries[index]["name"])
+		button.tooltip_text = name
+		button.accessibility_name = _t(
+			"base.ui.photo.gallery.thumb_a11y", "{name}, photo {index}",
+			{"name": name, "index": index + 1}
+		)
+
+
+func _build_buttons() -> void:
+	for entry in _entries:
+		var button := Button.new()
+		button.name = "Thumb%d" % (_buttons.size() + 1)
+		button.custom_minimum_size = THUMB_SIZE
+		button.expand_icon = true
+		button.icon = entry["texture"]
+		button.focus_mode = Control.FOCUS_ALL
+		# Keyboard and pad own this overlay; a pointer click would fight the
+		# camera behind it, so thumbnails never take mouse input.
+		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		button.pressed.connect(_on_thumb_pressed.bind(_buttons.size()))
+		_grid.add_child(button)
+		_buttons.append(button)
+	var count := _buttons.size()
+	for index in count:
+		var button: Button = _buttons[index]
+		button.focus_neighbor_left = _buttons[posmod(index - 1, count)].get_path()
+		button.focus_neighbor_right = _buttons[(index + 1) % count].get_path()
+		if index - GRID_COLUMNS >= 0:
+			button.focus_neighbor_top = _buttons[index - GRID_COLUMNS].get_path()
+		if index + GRID_COLUMNS < count:
+			button.focus_neighbor_bottom = _buttons[index + GRID_COLUMNS].get_path()
+
+
+func _free_buttons() -> void:
+	for button in _buttons:
+		if button != null and is_instance_valid(button):
+			button.queue_free()
+	_buttons.clear()
+
+
+func _on_thumb_pressed(index: int) -> void:
+	if index < 0 or index >= _entries.size():
+		return
+	_index = index
+	preview()
+
+
+func _sync_focus() -> void:
+	if _confirm:
+		(_cancel_button if _confirm_focus == "cancel" else _delete_button).grab_focus()
+		return
+	if _preview_index >= 0:
+		_preview_close.grab_focus()
+		return
+	var button := focused_button()
+	if button != null:
+		button.grab_focus()
+	elif _root != null:
+		_root.grab_focus()
+
+
+func _sync_empty_state() -> void:
+	if _empty_label == null:
+		return
+	_empty_label.visible = _entries.is_empty()
+	_grid.visible = not _entries.is_empty()
+
+
+func _close_preview_state() -> void:
+	_preview_index = -1
+	if _preview_root != null:
+		_preview_root.visible = false
+	if _preview_rect != null:
+		_preview_rect.texture = null
+
+
+func _close_confirm_state() -> void:
+	_confirm = false
+	_confirm_focus = "cancel"
+	if _confirm_root != null:
+		_confirm_root.visible = false
+
+
+func _newest_first(a: Dictionary, b: Dictionary) -> bool:
+	var left_name := str(a["name"])
+	var right_name := str(b["name"])
+	# The 15-character filename stamp is the capture order the player sees; a
+	# one-second mtime is too coarse for two shots of the same tick, and a
+	# name-descending fallback would put `x.png` before `x-2.png`.
+	var left_stamp := _effective_stamp(left_name)
+	var right_stamp := _effective_stamp(right_name)
+	if left_stamp != right_stamp:
+		return left_stamp > right_stamp
+	var left_modified := int(a["modified"])
+	var right_modified := int(b["modified"])
+	if left_modified != right_modified:
+		return left_modified > right_modified
+	var left_sequence := _sequence_of(left_name)
+	var right_sequence := _sequence_of(right_name)
+	if left_sequence != right_sequence:
+		return left_sequence > right_sequence
+	return left_name > right_name
+
+
+## `YYYYMMDD-HHMMSS` at the end of a file stem, or an empty string.
+static func _stamp_of(file_name: String) -> String:
+	var stem := file_name.get_basename()
+	if stem.length() <= 15:
+		return ""
+	var stamp := stem.substr(stem.length() - 15, 15)
+	return stamp if _is_stamp(stamp) else ""
+
+
+## The stamp a `-N` sibling still carries before its collision suffix, so the
+## plain file and its `-2` sibling compare on the same capture second.
+static func _effective_stamp(file_name: String) -> String:
+	var stamp := _stamp_of(file_name)
+	if stamp != "":
+		return stamp
+	var stem := file_name.get_basename()
+	var dash := stem.rfind("-")
+	if dash <= 15:
+		return ""
+	var prefix := stem.substr(0, dash)
+	var candidate := prefix.substr(prefix.length() - 15, 15)
+	return candidate if _is_stamp(candidate) else ""
+
+
+## Trailing `-N` never-overwrite counter, but only when it follows a stamp.
+static func _sequence_of(file_name: String) -> int:
+	if _stamp_of(file_name) != "" or _effective_stamp(file_name) == "":
+		return 0
+	var stem := file_name.get_basename()
+	var tail := stem.substr(stem.rfind("-") + 1)
+	if tail.is_empty() or not tail.is_valid_int():
+		return 0
+	return int(tail)
+
+
+static func _is_stamp(stamp: String) -> bool:
+	if stamp.length() != 15 or stamp[8] != "-":
+		return false
+	for index in stamp.length():
+		if index == 8:
+			continue
+		var code := stamp.unicode_at(index)
+		if code < 48 or code > 57:
+			return false
+	return true
+
+
+func _load_image(path: String) -> Image:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return null
+	var image := Image.new()
+	if image.load(ProjectSettings.globalize_path(path)) != OK or image.is_empty():
+		return null
+	return image
+
+
+func _announce(text: String) -> void:
+	if _a11y == null:
+		return
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	_a11y.text = text
+	_announce_count += 1
+
+
+func _t(key: String, fallback: String, params := {}) -> String:
+	if _i18n == null:
+		return fallback if params.is_empty() else fallback.format(params)
+	var value := str(_i18n.t(key, params))
+	if value.is_empty() or value == "!%s!" % key:
+		return fallback if params.is_empty() else fallback.format(params)
+	return value

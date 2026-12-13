@@ -36,6 +36,7 @@ const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
+const PhotoGallery = preload("res://photo_gallery.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -684,6 +685,7 @@ var focus_auto_pause_enabled := false
 ## P / L3 view-only mode (docs/102). It hides the HUD and freezes the sim; the
 ## shell keeps the camera live and refuses editing through `_editing_blocked`.
 var photo_mode
+var photo_gallery
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -1347,6 +1349,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				photo_mode.adjust_tilt(-1)
 			elif event.physical_keycode == KEY_PERIOD:
 				photo_mode.adjust_tilt(1)
+			elif event.physical_keycode == KEY_L:
+				# Local photo gallery (docs/102 §4); browse only, no world write.
+				_open_photo_gallery()
 			elif event.physical_keycode == KEY_P and not event.shift_pressed:
 				_exit_photo_mode()
 			elif event.physical_keycode == KEY_ESCAPE:
@@ -2532,6 +2537,10 @@ func _setup_photo_mode() -> void:
 		day_night_environment
 	)
 	photo_mode.set_lens_camera(mayor_camera)
+	# Gallery: local thumbnails only, on its own layer above photo mode. It is
+	# created here so the world owns its lifetime and closes it on exit.
+	photo_gallery = PhotoGallery.new()
+	photo_gallery.setup(self, i18n, PhotoMode.SCREENSHOT_DIR)
 
 
 ## The HUD surfaces photo mode hides and restores. The smoke reads the same
@@ -2954,6 +2963,20 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	# The photo gallery is modal inside photo mode: it takes its keys and pads
+	# here, before GUI focus navigation, so arrows drive the thumbnail grid and
+	# never fall through to the camera or the build dispatcher.
+	if photo_mode != null and photo_mode.is_active() and photo_gallery != null:
+		if photo_gallery.is_open():
+			if _handle_photo_gallery_event(event):
+				get_viewport().set_input_as_handled()
+				return
+		elif event is InputEventJoypadButton \
+				and (event as InputEventJoypadButton).pressed \
+				and (event as InputEventJoypadButton).button_index == JOY_BUTTON_Y:
+			_open_photo_gallery()
+			get_viewport().set_input_as_handled()
+			return
 	if event is InputEventMouseMotion and road_mode and road_drag_active \
 			and not (pause_menu != null and pause_menu.is_open()) \
 			and not (controls_help != null and controls_help.is_open()):
@@ -7864,11 +7887,92 @@ func _exit_photo_mode() -> bool:
 		return false
 	if not photo_mode.exit():
 		return false
+	if photo_gallery != null:
+		photo_gallery.close()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
 	if restored != time_rate:
 		_apply_time_rate(restored)
+	return true
+
+
+## Toggle the local photo gallery. Browsing and deleting touch only PNGs under
+## `user://screenshots/`; no world, save, or simulation store is read or
+## written by the overlay.
+func _open_photo_gallery() -> bool:
+	if photo_gallery == null:
+		return false
+	if photo_gallery.is_open():
+		return photo_gallery.close()
+	return photo_gallery.open()
+
+
+func _handle_photo_gallery_event(event: InputEvent) -> bool:
+	if photo_gallery == null or not photo_gallery.is_open():
+		return false
+	if event is InputEventJoypadButton:
+		return _handle_photo_gallery_pad(event as InputEventJoypadButton)
+	if event is InputEventKey and (event as InputEventKey).pressed \
+			and not (event as InputEventKey).echo:
+		return _handle_photo_gallery_key(event as InputEventKey)
+	return false
+
+
+## Arrows select, Enter previews, Delete asks (Cancel is the default), Esc/B
+## backs out, L closes the overlay. F12 and G are consumed so a capture can
+## never photograph the gallery itself.
+func _handle_photo_gallery_key(event: InputEventKey) -> bool:
+	match event.physical_keycode:
+		KEY_LEFT:
+			photo_gallery.move_selection(-1)
+		KEY_RIGHT:
+			photo_gallery.move_selection(1)
+		KEY_UP:
+			photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+		KEY_DOWN:
+			photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			photo_gallery.activate()
+		KEY_DELETE, KEY_BACKSPACE:
+			photo_gallery.request_delete()
+		KEY_TAB:
+			photo_gallery.focus_confirm(-1 if event.shift_pressed else 1)
+		KEY_ESCAPE:
+			photo_gallery.back()
+		KEY_L:
+			photo_gallery.close()
+		KEY_F12, KEY_G:
+			pass
+		_:
+			return false
+	return true
+
+
+## Pad: D-pad selects, A previews/confirms, B backs out, X asks to delete, Y
+## closes the overlay. L3 still leaves photo mode through `_input`.
+func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
+	if not event.pressed:
+		return false
+	match event.button_index:
+		JOY_BUTTON_DPAD_LEFT:
+			photo_gallery.move_selection(-1)
+		JOY_BUTTON_DPAD_RIGHT:
+			photo_gallery.move_selection(1)
+		JOY_BUTTON_DPAD_UP:
+			photo_gallery.move_selection(-PhotoGallery.GRID_COLUMNS)
+		JOY_BUTTON_DPAD_DOWN:
+			photo_gallery.move_selection(PhotoGallery.GRID_COLUMNS)
+		JOY_BUTTON_A:
+			photo_gallery.activate()
+		JOY_BUTTON_B:
+			photo_gallery.back()
+		JOY_BUTTON_X:
+			photo_gallery.request_delete()
+		JOY_BUTTON_Y:
+			photo_gallery.close()
+		_:
+			return false
 	return true
 
 
@@ -13641,6 +13745,17 @@ func _run_photo_smoke() -> void:
 	var caption_ok := true
 	var filter_i18n_ok := true
 	var instant_ok := false
+	# Gallery contract (own marker, so the two older lines stay byte-stable).
+	var gallery_checks := 0
+	var gallery_status := "ok"
+	var gallery_capture_ok := false
+	var gallery_list_ok := false
+	var gallery_nav_ok := false
+	var gallery_delete_ok := false
+	var gallery_cancel_ok := false
+	var gallery_corrupt_ok := false
+	var gallery_pad_ok := false
+	var gallery_i18n_ok := true
 
 	_clear_photo_screenshots()
 	# Make the perf HUD observable and leave one HUD surface deliberately hidden
@@ -13806,27 +13921,217 @@ func _run_photo_smoke() -> void:
 	if not edit_ok and status == "ok":
 		status = "edit"
 
+	# --- gallery: no photos and a folder that does not exist ----------------
+	# Both are normal states: zero rows, the empty line, no error, and every
+	# action is a quiet no-op instead of a crash.
+	gallery_checks += 1
+	var zero_ok: bool = _open_photo_gallery()
+	var zero_snapshot: Dictionary = photo_gallery.snapshot()
+	zero_ok = zero_ok and int(zero_snapshot.get("count", -1)) == 0 \
+		and bool(zero_snapshot.get("empty_visible", false)) \
+		and photo_gallery.focused_index() == -1 \
+		and photo_gallery.move_selection(1) == -1 \
+		and not photo_gallery.preview() \
+		and not photo_gallery.request_delete() \
+		and photo_gallery.back() == "gallery" \
+		and not photo_gallery.is_open()
+	if not zero_ok and gallery_status == "ok":
+		gallery_status = "zero"
+	gallery_checks += 1
+	var missing_gallery := PhotoGallery.new()
+	missing_gallery.setup(self, i18n, "user://photo_gallery_missing")
+	var missing_ok: bool = missing_gallery.open() \
+		and int(missing_gallery.snapshot().get("count", -1)) == 0 \
+		and bool(missing_gallery.snapshot().get("empty_visible", false)) \
+		and missing_gallery.back() == "gallery"
+	missing_gallery.dispose()
+	if not missing_ok and gallery_status == "ok":
+		gallery_status = "missing"
+
 	# --- F12 writes a named screenshot ------------------------------------
 	var values := perf_hud_values()
 	var city := save_path.get_file().get_basename() if not save_path.is_empty() else "city"
-	var expected: String = photo_mode.screenshot_path(
+	var attempted: String = photo_mode.screenshot_path(
 		city, int(values.get("day", 0)), int(values.get("tick", 0))
 	)
 	await _capture_photo_screenshot()
+	# The written name is the module's: a same-second collision appends `-2`.
+	var expected: String = photo_mode.last_screenshot_path()
 	var absolute := ProjectSettings.globalize_path(expected)
 	checks += 1
-	shot_ok = FileAccess.file_exists(absolute) and _photo_file_size(absolute) > 0 \
-		and photo_mode.last_screenshot_path() == expected \
-		and photo_mode.hint_hidden_for_capture() \
+	shot_ok = not expected.is_empty() \
+		and FileAccess.file_exists(absolute) and _photo_file_size(absolute) > 0 \
 		and expected.begins_with(PhotoMode.SCREENSHOT_DIR) \
 		and expected.get_file().begins_with(PhotoMode.city_slug(city) + "-") \
-		and expected.get_file().ends_with(".png")
+		and expected.get_file().ends_with(".png") \
+		and _photo_name_has_stamp(expected.get_file()) \
+		and (expected == attempted \
+			or expected.begins_with(attempted.get_basename() + "-")) \
+		and photo_mode.hint_hidden_for_capture() \
+		and photo_mode.count_visible()
 	if not shot_ok and status == "ok":
 		status = "shot"
 	checks += 1
 	if not (campaign_toast.visible and campaign_toast.text.contains(expected.get_file())):
 		if status == "ok":
 			status = "toast"
+
+	# --- gallery: capture, list, nav, preview, delete, corrupt, pad --------
+	# A second capture of the same tick must land in a new file: the name is
+	# timestamped and `write_screenshot` resolves a free name, never replaces.
+	var first_absolute := absolute
+	await _capture_photo_screenshot()
+	var second_path: String = photo_mode.last_screenshot_path()
+	var second_absolute := ProjectSettings.globalize_path(second_path)
+	gallery_checks += 1
+	gallery_capture_ok = second_path != expected \
+		and FileAccess.file_exists(first_absolute) \
+		and FileAccess.file_exists(second_absolute) \
+		and _photo_name_has_stamp(second_path.get_file()) \
+		and photo_mode.count_visible() \
+		and photo_mode.count_text() == i18n.t(
+			"base.ui.photo.count", {"count": photo_mode.screenshot_count()}
+		)
+	# The counter is HUD, not photo: a capture hides it, end_capture restores it.
+	photo_mode.begin_capture()
+	var count_hidden: bool = not photo_mode.count_visible()
+	photo_mode.end_capture()
+	gallery_capture_ok = gallery_capture_ok and count_hidden \
+		and photo_mode.count_visible()
+	if not gallery_capture_ok and gallery_status == "ok":
+		gallery_status = "capture"
+
+	# A corrupt PNG is counted and skipped, never listed or previewed.
+	var corrupt_absolute := ProjectSettings.globalize_path(
+		PhotoMode.SCREENSHOT_DIR.path_join("corrupt.png")
+	)
+	var corrupt_file := FileAccess.open(corrupt_absolute, FileAccess.WRITE)
+	if corrupt_file != null:
+		corrupt_file.store_string("not a png")
+		corrupt_file.close()
+	gallery_checks += 1
+	var opened: bool = _open_photo_gallery()
+	var listed: Dictionary = photo_gallery.snapshot()
+	var focused_thumb: Button = photo_gallery.focused_button()
+	gallery_list_ok = opened and int(listed.get("count", -1)) == 2 \
+		and int(listed.get("corrupt", -1)) == 1 \
+		and str(listed.get("selected_name", "")) == second_path.get_file() \
+		and focused_thumb != null and focused_thumb.has_focus() \
+		and not bool(listed.get("empty_visible", true))
+	if not gallery_list_ok and gallery_status == "ok":
+		gallery_status = "list"
+	gallery_checks += 1
+	gallery_corrupt_ok = int(listed.get("corrupt", -1)) == 1 \
+		and str(photo_gallery.selected_name()) != "corrupt.png"
+	if not gallery_corrupt_ok and gallery_status == "ok":
+		gallery_status = "corrupt"
+
+	gallery_checks += 1
+	var start_index: int = photo_gallery.focused_index()
+	var moved_index: int = photo_gallery.move_selection(1)
+	var moved_button: Button = photo_gallery.focused_button()
+	var preview_opened: bool = photo_gallery.preview()
+	var preview_closed: bool = photo_gallery.back() == "preview" \
+		and photo_gallery.is_open() and not photo_gallery.preview_visible()
+	var back_button: Button = photo_gallery.focused_button()
+	gallery_nav_ok = preview_opened and preview_closed \
+		and moved_index != start_index \
+		and moved_button != null and moved_button.has_focus() \
+		and back_button != null and back_button.has_focus()
+	if not gallery_nav_ok and gallery_status == "ok":
+		gallery_status = "nav"
+
+	gallery_checks += 1
+	var pad_right := InputEventJoypadButton.new()
+	pad_right.button_index = JOY_BUTTON_DPAD_RIGHT
+	pad_right.pressed = true
+	var pad_index_before: int = photo_gallery.focused_index()
+	_input(pad_right)
+	var pad_moved: bool = photo_gallery.focused_index() != pad_index_before
+	var pad_accept := InputEventJoypadButton.new()
+	pad_accept.button_index = JOY_BUTTON_A
+	pad_accept.pressed = true
+	_input(pad_accept)
+	var pad_preview: bool = photo_gallery.preview_visible()
+	var pad_back := InputEventJoypadButton.new()
+	pad_back.button_index = JOY_BUTTON_B
+	pad_back.pressed = true
+	_input(pad_back)
+	gallery_pad_ok = pad_moved and pad_preview \
+		and not photo_gallery.preview_visible() \
+		and photo_gallery.is_open() and photo_mode.is_active()
+	if not gallery_pad_ok and gallery_status == "ok":
+		gallery_status = "pad"
+
+	# Cancel is the default: asking and cancelling removes nothing.
+	gallery_checks += 1
+	var delete_target: String = photo_gallery.selected_path()
+	var target_absolute := ProjectSettings.globalize_path(delete_target)
+	var asked: bool = photo_gallery.request_delete()
+	var cancel_focused: bool = photo_gallery.confirm_focus() == "cancel" \
+		and photo_gallery.cancel_button().has_focus()
+	var cancelled: bool = photo_gallery.cancel_delete() \
+		and not photo_gallery.confirm_visible()
+	gallery_cancel_ok = asked and cancel_focused and cancelled \
+		and FileAccess.file_exists(target_absolute) \
+		and photo_gallery.visible_count() == 2
+	if not gallery_cancel_ok and gallery_status == "ok":
+		gallery_status = "cancel"
+
+	# Confirming removes exactly that one PNG and leaves the world untouched.
+	gallery_checks += 1
+	var files_before := _photo_file_count()
+	asked = photo_gallery.request_delete()
+	photo_gallery.focus_confirm(1)
+	var deleted: bool = photo_gallery.activate()
+	gallery_delete_ok = asked and deleted \
+		and not FileAccess.file_exists(target_absolute) \
+		and _photo_file_count() == files_before - 1 \
+		and photo_gallery.is_open() \
+		and photo_gallery.visible_count() == 1 \
+		and photo_gallery.last_deleted() == delete_target.get_file() \
+		and _photo_sim_checksum() == sim_before
+	if not gallery_delete_ok and gallery_status == "ok":
+		gallery_status = "delete"
+
+	gallery_checks += 1
+	var closed_gallery: bool = photo_gallery.back() == "gallery" \
+		and not photo_gallery.is_open()
+	var gallery_live: Label = photo_gallery.live_region()
+	if not closed_gallery or gallery_live == null \
+			or gallery_live.focus_mode != Control.FOCUS_NONE \
+			or gallery_live.mouse_filter != Control.MOUSE_FILTER_IGNORE \
+			or photo_gallery.announce_count() < 3:
+		if gallery_status == "ok":
+			gallery_status = "close"
+
+	gallery_checks += 1
+	var german_gallery = WorldI18n.new("de")
+	for gallery_key in [
+		"base.ui.photo.count",
+		"base.ui.photo.gallery.title",
+		"base.ui.photo.gallery.hint",
+		"base.ui.photo.gallery.empty",
+		"base.ui.photo.gallery.count",
+		"base.ui.photo.gallery.confirm",
+		"base.ui.photo.gallery.cancel",
+		"base.ui.photo.gallery.delete",
+		"base.ui.photo.gallery.deleted",
+		"base.ui.photo.gallery.delete_failed",
+	]:
+		var gallery_en: String = i18n.t(gallery_key)
+		var gallery_de: String = german_gallery.t(gallery_key)
+		if gallery_en.is_empty() or gallery_de.is_empty() \
+				or gallery_en.contains("!") or gallery_de.contains("!"):
+			gallery_i18n_ok = false
+	if i18n.t("base.ui.photo.gallery.title") \
+			== german_gallery.t("base.ui.photo.gallery.title"):
+		gallery_i18n_ok = false
+	if not german_gallery.t("base.ui.photo.gallery.confirm").contains("{name}") \
+			or not german_gallery.t("base.ui.photo.gallery.count").contains("{count}"):
+		gallery_i18n_ok = false
+	if not gallery_i18n_ok and gallery_status == "ok":
+		gallery_status = "i18n"
 
 	# --- P exit restores the mixed visibility state and the rate -----------
 	_unhandled_input(key)
@@ -13974,12 +14279,25 @@ func _run_photo_smoke() -> void:
 	)
 	if lens_status != "ok" and status == "ok":
 		status = "lens_" + lens_status
+	print(
+		"PHOTO_GALLERY status=%s checks=%d capture=%d list=%d nav=%d delete=%d cancel=%d corrupt=%d pad=%d i18n=%d"
+		% [
+			gallery_status, gallery_checks, int(gallery_capture_ok),
+			int(gallery_list_ok), int(gallery_nav_ok), int(gallery_delete_ok),
+			int(gallery_cancel_ok), int(gallery_corrupt_ok),
+			int(gallery_pad_ok), int(gallery_i18n_ok),
+		]
+	)
 	if status != "ok":
 		push_error("Photo mode smoke failed: " + status)
 		get_tree().quit(1)
 		return
 	if filter_status != "ok":
 		push_error("Photo filter smoke failed: " + filter_status)
+		get_tree().quit(1)
+		return
+	if gallery_status != "ok":
+		push_error("Photo gallery smoke failed: " + gallery_status)
 		get_tree().quit(1)
 		return
 	get_tree().quit(0)
@@ -14018,6 +14336,25 @@ func _photo_file_size(path: String) -> int:
 	if file == null:
 		return 0
 	return file.get_length()
+
+
+## Count the PNGs currently in the photo folder, so "one capture, one file"
+## and "delete removes exactly one" are measured against the folder itself.
+func _photo_file_count() -> int:
+	var dir := DirAccess.open(ProjectSettings.globalize_path(PhotoMode.SCREENSHOT_DIR))
+	if dir == null:
+		return 0
+	var count := 0
+	for file in dir.get_files():
+		if str(file).to_lower().ends_with(".png"):
+			count += 1
+	return count
+
+
+## True when the name carries a stamp, with or without a `-N` collision suffix.
+func _photo_name_has_stamp(file_name: String) -> bool:
+	return PhotoGallery._stamp_of(file_name) != "" \
+		or PhotoGallery._sequence_of(file_name) > 0
 
 
 func _clear_photo_screenshots() -> void:
