@@ -1816,7 +1816,7 @@ const TABLES := {
 		"base.ui.menu.a11y.camera_zoom_to_cursor_hint": "Zooming keeps the ground point under the pointer fixed; Off zooms toward the screen centre",
 		"base.ui.menu.a11y.privacy_hint": "Chooses whether crash reports are written locally; nothing is uploaded",
 		"base.ui.menu.a11y.announcements_hint": "Announces toasts to a screen reader: Off, Polite, or Assertive",
-		"base.ui.menu.a11y.verbosity_hint": "How much is announced: Minimal keeps errors, Normal keeps today's lines, Verbose adds routine confirmations",
+		"base.ui.menu.a11y.verbosity_hint": "Minimal keeps errors, Normal the usual lines, Verbose adds routine confirmations",
 		"base.ui.menu.a11y.notifications_hint": "Shows this category as Off, Banner, or Banner plus history",
 		"base.ui.menu.a11y.notifications_system_hint": "System and error toasts; errors always stay in history even when banners are off",
 		"base.ui.menu.a11y.privacy_notice": "Crash report consent",
