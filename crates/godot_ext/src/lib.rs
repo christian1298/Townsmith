@@ -18,8 +18,8 @@ use std::time::Instant;
 use core_city::player::{Player, PlayerError, PlayerId, PlayerRegistry};
 use core_city::traffic::FlowFieldCache;
 use godot::builtin::{
-    PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedVector2Array,
-    PackedVector3Array, VarArray, Variant,
+    PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedInt64Array,
+    PackedVector2Array, PackedVector3Array, VarArray, Variant,
 };
 use godot::classes::mesh::{ArrayType, PrimitiveType};
 use godot::classes::{ArrayMesh, SurfaceTool};
@@ -1198,6 +1198,50 @@ impl PopulationFlowFields {
     }
 }
 
+/// Bounded snapshot of the last drag-bulldoze batch.
+///
+/// Records keep their original vector index so an undo restores the exact
+/// store order and therefore the exact checksum. Only the last batch is kept;
+/// a new batch replaces it, and a world load or clear drops it.
+const BULLDOZE_BATCH_CAP: usize = 64;
+
+/// One snapshot record: original index, road segment, recorded charge.
+type BulldozeRoadSnapshot = (usize, RoadSegment, Option<(f64, f64)>);
+
+struct BulldozeSnapshot {
+    seed: u64,
+    placements: Vec<(usize, Placement)>,
+    construction: Vec<ConstructionSite>,
+    roads: Vec<BulldozeRoadSnapshot>,
+    placement_refund: f64,
+    road_refund: f64,
+}
+
+/// Engine-free result of one drag-bulldoze batch.
+#[derive(Debug)]
+struct BulldozeBatchReport {
+    placements: usize,
+    roads: usize,
+    placement_refund: f64,
+    road_refund: f64,
+    balance_before: f64,
+    balance_after: f64,
+    population_before: i64,
+    population_after: i64,
+}
+
+/// Engine-free result of one bulldoze undo.
+#[derive(Debug)]
+struct BulldozeUndoReport {
+    placements: usize,
+    roads: usize,
+    refund: f64,
+    balance_before: f64,
+    balance_after: f64,
+    population_before: i64,
+    population_after: i64,
+}
+
 /// One serialized save waiting for the background durable write.
 struct PreparedSave {
     path: std::path::PathBuf,
@@ -1235,6 +1279,9 @@ struct TownsmithCore {
     /// Bridge-only: never serialized and cleared by a load, a road clear, or
     /// an economy clear so an old segment cannot refund into a new treasury.
     road_charges: Mutex<BTreeMap<u64, (f64, f64)>>,
+    /// One bounded snapshot of the last drag-bulldoze batch, kept for exactly
+    /// one undo. Bridge-only process state: never serialized.
+    bulldoze_snapshot: Mutex<Option<BulldozeSnapshot>>,
     lots: Mutex<Option<LotStore>>,
     settlements: Mutex<Option<SettlementStore>>,
     /// Bridge-local player address book. Developer/local only: it is never
@@ -1284,6 +1331,7 @@ impl Default for TownsmithCore {
             construction: Mutex::new(ConstructionStore::default()),
             roads: Mutex::new(None),
             road_charges: Mutex::new(BTreeMap::new()),
+            bulldoze_snapshot: Mutex::new(None),
             lots: Mutex::new(None),
             settlements: Mutex::new(None),
             players: Mutex::new(LocalPlayers::default()),
@@ -4036,6 +4084,10 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+        *self
+            .bulldoze_snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         self.population
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -4331,6 +4383,484 @@ impl TownsmithCore {
         result.set("balance_before", balance_before);
         result.set("balance_after", balance_after);
         result
+    }
+
+    /// Remove every target in a drag rectangle as one bounded batch.
+    ///
+    /// `placement_ids` and `road_ids` are the rectangle's targets. The total is
+    /// capped at [`BULLDOZE_BATCH_CAP`]; a larger request is refused before
+    /// anything mutates. Each target is quoted first, then removed through the
+    /// normal bulldoze cleanup, and the summed refund is credited once per
+    /// budget so the ledger matches repeated single bulldozes.
+    ///
+    /// The removed placement records, construction sites, road records, and
+    /// road charges are kept in a bridge-only snapshot for exactly one
+    /// [`Self::world_bulldoze_undo`]. A world load or clear drops it.
+    #[func]
+    fn world_bulldoze_batch(
+        &self,
+        seed: i64,
+        placement_ids: PackedInt64Array,
+        road_ids: PackedInt64Array,
+    ) -> VarDictionary {
+        match self.bulldoze_batch_impl(seed, placement_ids.as_slice(), road_ids.as_slice()) {
+            Ok(report) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("removed", (report.placements + report.roads) as i64);
+                result.set("placements", report.placements as i64);
+                result.set("roads", report.roads as i64);
+                result.set("placement_refund", report.placement_refund);
+                result.set("road_refund", report.road_refund);
+                result.set("refund", report.placement_refund + report.road_refund);
+                result.set("cap", BULLDOZE_BATCH_CAP as i64);
+                result.set("balance_before", report.balance_before);
+                result.set("balance_after", report.balance_after);
+                result.set("population_before", report.population_before);
+                result.set("population_after", report.population_after);
+                result
+            }
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    /// Refund the treasury would credit for one placement, or the error the
+    /// single-target quote would report. Engine-free so the batch path can be
+    /// unit-tested without a running Godot engine.
+    fn placement_bulldoze_refund(
+        &self,
+        seed: u64,
+        placement_id: u64,
+    ) -> Result<f64, (String, String)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return Err((
+                "no_world".to_string(),
+                "no world placement store is open".to_string(),
+            ));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the placement store belongs to a different seed".to_string(),
+            ));
+        }
+        let Some(placement) = store
+            .placements
+            .iter()
+            .find(|placement| placement.id == placement_id)
+        else {
+            return Err((
+                "unknown_placement".to_string(),
+                format!("placement {placement_id} is not in this world"),
+            ));
+        };
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let site = construction.site(placement_id);
+        let complete = site.is_none_or(ConstructionSite::is_complete);
+        let cost_paid = site.map_or(0.0, |site| site.cost_paid);
+        let completed_at_s = site.and_then(|site| site.completed_at_s);
+        drop(construction);
+        let (now_s, treasury_open) = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match economy.as_ref() {
+                Some(economy) if economy.seed == seed => (economy.days_elapsed * DAY_SECONDS, true),
+                _ => (0.0, false),
+            }
+        };
+        let refund = if treasury_open {
+            bulldoze_refund(
+                placement.material_cost,
+                cost_paid,
+                complete,
+                completed_at_s,
+                now_s,
+            )
+        } else {
+            0.0
+        };
+        Ok(refund.max(0.0))
+    }
+
+    /// Refund the treasury would credit for one road segment. Engine-free for
+    /// the same reason as [`Self::placement_bulldoze_refund`].
+    fn road_bulldoze_refund(&self, seed: u64, id: u64) -> Result<f64, (String, String)> {
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_ref() else {
+            return Err(("no_roads".to_string(), "no road store is open".to_string()));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the road store belongs to a different seed".to_string(),
+            ));
+        }
+        let Some(road) = store.roads.iter().find(|road| road.id == id) else {
+            return Err((
+                "unknown_road".to_string(),
+                format!("road {id} is not in this world"),
+            ));
+        };
+        let (now_s, treasury_open) = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match economy.as_ref() {
+                Some(economy) if economy.seed == seed => (economy.days_elapsed * DAY_SECONDS, true),
+                _ => (0.0, false),
+            }
+        };
+        let charge = self
+            .road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&id)
+            .copied();
+        let (charged, placed_at_s) = charge.unwrap_or((0.0, now_s));
+        let material_cost = road_cost(road.length_m());
+        let refund = if treasury_open {
+            bulldoze_refund(material_cost, charged, true, Some(placed_at_s), now_s)
+        } else {
+            0.0
+        };
+        Ok(refund.max(0.0))
+    }
+
+    fn bulldoze_batch_impl(
+        &self,
+        seed: i64,
+        placement_ids: &[i64],
+        road_ids: &[i64],
+    ) -> Result<BulldozeBatchReport, (String, String)> {
+        let seed = u64::try_from(seed).map_err(|_| {
+            (
+                "invalid_seed".to_string(),
+                "world seed must be non-negative".to_string(),
+            )
+        })?;
+        let mut placements: Vec<u64> = Vec::new();
+        for raw in placement_ids {
+            let id = u64::try_from(*raw).map_err(|_| {
+                (
+                    "invalid_id".to_string(),
+                    "placement id must be non-negative".to_string(),
+                )
+            })?;
+            if !placements.contains(&id) {
+                placements.push(id);
+            }
+        }
+        let mut roads: Vec<u64> = Vec::new();
+        for raw in road_ids {
+            let id = u64::try_from(*raw).map_err(|_| {
+                (
+                    "invalid_id".to_string(),
+                    "road id must be non-negative".to_string(),
+                )
+            })?;
+            if !roads.contains(&id) {
+                roads.push(id);
+            }
+        }
+        let total = placements.len() + roads.len();
+        if total > BULLDOZE_BATCH_CAP {
+            return Err((
+                "too_many_targets".to_string(),
+                format!("a drag can remove at most {BULLDOZE_BATCH_CAP} items"),
+            ));
+        }
+        if total == 0 {
+            return Err((
+                "empty_selection".to_string(),
+                "the rectangle has no bulldoze targets".to_string(),
+            ));
+        }
+
+        // Quote every target before touching a store so one bad id aborts the
+        // whole batch and the rectangle stays intact.
+        let mut placement_quotes: Vec<(u64, f64)> = Vec::with_capacity(placements.len());
+        for id in &placements {
+            let refund = self.placement_bulldoze_refund(seed, *id)?;
+            placement_quotes.push((*id, refund));
+        }
+        let mut road_quotes: Vec<(u64, f64)> = Vec::with_capacity(roads.len());
+        for id in &roads {
+            let refund = self.road_bulldoze_refund(seed, *id)?;
+            road_quotes.push((*id, refund));
+        }
+
+        let (population_before, balance_before) = self.bulldoze_counts(seed);
+
+        let mut snapshot = BulldozeSnapshot {
+            seed,
+            placements: Vec::with_capacity(placements.len()),
+            construction: Vec::new(),
+            roads: Vec::with_capacity(roads.len()),
+            placement_refund: 0.0,
+            road_refund: 0.0,
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let store = world.as_ref().filter(|store| store.seed == seed).ok_or((
+                "no_world".to_string(),
+                "no world placement store is open".to_string(),
+            ))?;
+            for (id, refund) in &placement_quotes {
+                let index = store
+                    .placements
+                    .iter()
+                    .position(|placement| placement.id == *id)
+                    .ok_or((
+                        "unknown_placement".to_string(),
+                        format!("placement {id} is not in this world"),
+                    ))?;
+                snapshot
+                    .placements
+                    .push((index, store.placements[index].clone()));
+                snapshot.placement_refund += refund;
+            }
+        }
+        {
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for (id, _) in &placement_quotes {
+                if let Some(site) = construction.site(*id) {
+                    snapshot.construction.push(site.clone());
+                }
+            }
+        }
+        {
+            let roads_guard = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            let store = roads_guard
+                .as_ref()
+                .filter(|store| store.seed == seed)
+                .ok_or(("no_roads".to_string(), "no road store is open".to_string()))?;
+            let charges = self
+                .road_charges
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for (id, refund) in &road_quotes {
+                let index = store.roads.iter().position(|road| road.id == *id).ok_or((
+                    "unknown_road".to_string(),
+                    format!("road {id} is not in this world"),
+                ))?;
+                snapshot
+                    .roads
+                    .push((index, store.roads[index].clone(), charges.get(id).copied()));
+                snapshot.road_refund += refund;
+            }
+        }
+
+        for (id, _) in &placement_quotes {
+            if !self.world_remove_placement(*id as i64) {
+                return Err((
+                    "unknown_placement".to_string(),
+                    format!("placement {id} disappeared before the bulldoze"),
+                ));
+            }
+        }
+        {
+            let mut roads_guard = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = roads_guard.as_mut() {
+                for (id, _) in &road_quotes {
+                    if !store.remove(*id) {
+                        return Err((
+                            "unknown_road".to_string(),
+                            format!("road {id} disappeared before the bulldoze"),
+                        ));
+                    }
+                }
+            }
+            let mut charges = self
+                .road_charges
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for (id, _) in &road_quotes {
+                charges.remove(id);
+            }
+        }
+        {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(treasury) = economy.as_mut().filter(|treasury| treasury.seed == seed) {
+                if snapshot.placement_refund > 0.0 {
+                    treasury.refund_construction(snapshot.placement_refund);
+                }
+                if snapshot.road_refund > 0.0 {
+                    treasury.refund_road(snapshot.road_refund);
+                }
+            }
+        }
+        let placement_refund = snapshot.placement_refund;
+        let road_refund = snapshot.road_refund;
+        *self
+            .bulldoze_snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(snapshot);
+        let (population_after, balance_after) = self.bulldoze_counts(seed);
+        Ok(BulldozeBatchReport {
+            placements: placements.len(),
+            roads: roads.len(),
+            placement_refund,
+            road_refund,
+            balance_before,
+            balance_after,
+            population_before,
+            population_after,
+        })
+    }
+
+    /// Restore the last drag-bulldoze batch and debit its refunds.
+    ///
+    /// Restores placement and road records at their recorded vector index, so
+    /// both checksums return to their pre-batch values, reinstates construction
+    /// sites, and reverses the credited refund through
+    /// [`Economy::charge_construction`] / [`Economy::charge_road`]. The
+    /// snapshot is consumed, so a second call is a no-op that reports zero
+    /// restored items.
+    #[func]
+    fn world_bulldoze_undo(&self, seed: i64) -> VarDictionary {
+        match self.bulldoze_undo_impl(seed) {
+            Ok(report) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("restored", (report.placements + report.roads) as i64);
+                result.set("placements", report.placements as i64);
+                result.set("roads", report.roads as i64);
+                result.set("refund", report.refund);
+                result.set("balance_before", report.balance_before);
+                result.set("balance_after", report.balance_after);
+                result.set("population_before", report.population_before);
+                result.set("population_after", report.population_after);
+                result
+            }
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    fn bulldoze_undo_impl(&self, seed: i64) -> Result<BulldozeUndoReport, (String, String)> {
+        let seed = u64::try_from(seed).map_err(|_| {
+            (
+                "invalid_seed".to_string(),
+                "world seed must be non-negative".to_string(),
+            )
+        })?;
+        let snapshot = self
+            .bulldoze_snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        let Some(snapshot) = snapshot else {
+            return Ok(BulldozeUndoReport {
+                placements: 0,
+                roads: 0,
+                refund: 0.0,
+                balance_before: 0.0,
+                balance_after: 0.0,
+                population_before: 0,
+                population_after: 0,
+            });
+        };
+        if snapshot.seed != seed {
+            *self
+                .bulldoze_snapshot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(snapshot);
+            return Err((
+                "seed_mismatch".to_string(),
+                "the bulldoze snapshot belongs to a different seed".to_string(),
+            ));
+        }
+        let (population_before, balance_before) = self.bulldoze_counts(seed);
+        let placement_count = snapshot.placements.len() as i64;
+        let road_count = snapshot.roads.len() as i64;
+        {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let store = world.as_mut().filter(|store| store.seed == seed).ok_or((
+                "no_world".to_string(),
+                "no world placement store is open".to_string(),
+            ))?;
+            for (index, placement) in &snapshot.placements {
+                if !store.placements.iter().any(|item| item.id == placement.id) {
+                    let at = (*index).min(store.placements.len());
+                    store.placements.insert(at, placement.clone());
+                }
+            }
+        }
+        {
+            let mut construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for site in snapshot.construction {
+                construction.sites.insert(site.placement_id, site);
+            }
+        }
+        {
+            let mut roads_guard = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = roads_guard.as_mut().filter(|store| store.seed == seed) {
+                for (index, road, charge) in &snapshot.roads {
+                    if !store.roads.iter().any(|item| item.id == road.id) {
+                        let at = (*index).min(store.roads.len());
+                        store.roads.insert(at, road.clone());
+                    }
+                    if let Some(charge) = charge {
+                        self.road_charges
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .insert(road.id, *charge);
+                    }
+                }
+            }
+        }
+        {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(treasury) = economy.as_mut().filter(|treasury| treasury.seed == seed) {
+                treasury.charge_construction(snapshot.placement_refund);
+                treasury.charge_road(snapshot.road_refund);
+            }
+        }
+        let (population_after, balance_after) = self.bulldoze_counts(seed);
+        Ok(BulldozeUndoReport {
+            placements: placement_count as usize,
+            roads: road_count as usize,
+            refund: snapshot.placement_refund + snapshot.road_refund,
+            balance_before,
+            balance_after,
+            population_before,
+            population_after,
+        })
+    }
+
+    fn bulldoze_counts(&self, seed: u64) -> (i64, f64) {
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map_or(0, |runtime| runtime.population() as i64);
+        let balance = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|treasury| treasury.seed == seed)
+            .map_or(0.0, |treasury| treasury.balance);
+        (population, balance)
     }
 
     /// Authoritative preview for bulldozing one road segment.
@@ -9944,6 +10474,10 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+        *self
+            .bulldoze_snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         *lots_guard = lots;
         *settlements_guard = settlements;
         *guard = Some(store);
@@ -23433,6 +23967,215 @@ mod tests {
         assert_eq!(
             first,
             TownsmithCore::default().content_packs_json(dir.to_string_lossy().into_owned())
+        );
+    }
+
+    fn bulldoze_batch_harness() -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut store = PlacementStore::new(7);
+        let first = place_world_house(
+            &mut store,
+            Path::new("/tmp/first.tsbp"),
+            "blake3:first",
+            "local:first",
+            "First",
+            10.0,
+        );
+        let second = place_world_house(
+            &mut store,
+            Path::new("/tmp/second.tsbp"),
+            "blake3:second",
+            "local:second",
+            "Second",
+            30.0,
+        );
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        for id in [first.id, second.id] {
+            let mut site = ConstructionSite::new(id, 16);
+            site.cost_total = 100.0;
+            site.cost_paid = 50.0;
+            construction.sites.insert(id, site);
+        }
+        let mut roads = RoadStore::new(7);
+        roads.roads.push(RoadSegment {
+            id: 1,
+            start: [0, 0],
+            end: [10, 0],
+            width_m: 8,
+        });
+        roads.next_id = 2;
+        let economy = Economy::new(7);
+        let balance = economy.balance;
+        *core.world.lock().expect("world") = Some(store);
+        *core.construction.lock().expect("construction") = construction;
+        *core.roads.lock().expect("roads") = Some(roads);
+        core.road_charges
+            .lock()
+            .expect("charges")
+            .insert(1, (30.0, 0.0));
+        let mut treasury = economy;
+        treasury.balance = balance;
+        *core.economy.lock().expect("economy") = Some(treasury);
+        core
+    }
+
+    #[test]
+    fn bulldoze_batch_removes_and_refunds_every_target() {
+        let core = bulldoze_batch_harness();
+        let before = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map_or(0.0, |e| e.balance);
+        let report = core.bulldoze_batch_impl(7, &[1, 2], &[1]).expect("batch");
+        assert_eq!(report.placements, 2);
+        assert_eq!(report.roads, 1);
+        assert!((report.placement_refund - 100.0).abs() < 1e-9);
+        assert!((report.road_refund - 30.0).abs() < 1e-9);
+        assert!((report.placement_refund + report.road_refund - 130.0).abs() < 1e-9);
+        assert_eq!(
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(1, |store| store.placements.len()),
+            0
+        );
+        assert_eq!(
+            core.roads
+                .lock()
+                .expect("roads")
+                .as_ref()
+                .map_or(1, |store| store.roads.len()),
+            0
+        );
+        let after = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map_or(0.0, |e| e.balance);
+        assert!(
+            (after - before - 130.0).abs() < 1e-6,
+            "balance {before} -> {after}"
+        );
+        assert!(core.bulldoze_snapshot.lock().expect("snapshot").is_some());
+    }
+
+    #[test]
+    fn bulldoze_batch_refuses_more_than_the_cap() {
+        let core = bulldoze_batch_harness();
+        let ids: Vec<i64> = (1..=65).collect();
+        let error = core.bulldoze_batch_impl(7, &ids, &[]).expect_err("cap");
+        assert_eq!(error.0, "too_many_targets");
+        assert!(error.1.contains("64"));
+        assert_eq!(
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(0, |store| store.placements.len()),
+            2
+        );
+    }
+
+    #[test]
+    fn bulldoze_undo_restores_checksums_and_debits_the_refund() {
+        let core = bulldoze_batch_harness();
+        let placement_checksum = {
+            let world = core.world.lock().expect("world");
+            world.as_ref().map_or(0, PlacementStore::checksum)
+        };
+        let road_checksum = core
+            .roads
+            .lock()
+            .expect("roads")
+            .as_ref()
+            .map_or(0, RoadStore::checksum);
+        let construction_checksum = core.construction.lock().expect("construction").checksum();
+        let balance_before = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map_or(0.0, |e| e.balance);
+        core.bulldoze_batch_impl(7, &[1, 2], &[1]).expect("batch");
+        let report = core.bulldoze_undo_impl(7).expect("undo");
+        assert_eq!(report.placements, 2);
+        assert_eq!(report.roads, 1);
+        assert!((report.refund - 130.0).abs() < 1e-9);
+        assert_eq!(
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(0, PlacementStore::checksum),
+            placement_checksum
+        );
+        assert_eq!(
+            core.roads
+                .lock()
+                .expect("roads")
+                .as_ref()
+                .map_or(0, RoadStore::checksum),
+            road_checksum
+        );
+        assert_eq!(
+            core.construction.lock().expect("construction").checksum(),
+            construction_checksum
+        );
+        assert_eq!(
+            core.road_charges.lock().expect("charges").get(&1).copied(),
+            Some((30.0, 0.0))
+        );
+        let balance_after = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map_or(0.0, |e| e.balance);
+        assert!(
+            (balance_after - balance_before).abs() < 1e-6,
+            "balance {balance_before} -> {balance_after}"
+        );
+        assert!(core.bulldoze_snapshot.lock().expect("snapshot").is_none());
+    }
+
+    #[test]
+    fn bulldoze_second_undo_is_a_no_op() {
+        let core = bulldoze_batch_harness();
+        core.bulldoze_batch_impl(7, &[1, 2], &[1]).expect("batch");
+        core.bulldoze_undo_impl(7).expect("undo");
+        let checksum = core
+            .world
+            .lock()
+            .expect("world")
+            .as_ref()
+            .map_or(0, PlacementStore::checksum);
+        let balance = core
+            .economy
+            .lock()
+            .expect("economy")
+            .as_ref()
+            .map_or(0.0, |e| e.balance);
+        let second = core.bulldoze_undo_impl(7).expect("second undo");
+        assert_eq!(second.placements + second.roads, 0);
+        assert_eq!(
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(0, PlacementStore::checksum),
+            checksum
+        );
+        assert_eq!(
+            core.economy
+                .lock()
+                .expect("economy")
+                .as_ref()
+                .map_or(0.0, |e| e.balance),
+            balance
         );
     }
 }

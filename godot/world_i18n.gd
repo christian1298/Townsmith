@@ -870,6 +870,11 @@ const TABLES := {
 		"base.ui.bulldoze.done": "{name} removed · refund {refund}",
 		"base.ui.bulldoze.failed": "Bulldoze failed: {error}",
 		"base.ui.bulldoze.road_name": "Road #{id}",
+		"base.ui.bulldoze.drag_target": "Bulldoze {count} items · refund {refund}",
+		"base.ui.bulldoze.drag_confirm": "Bulldoze {count} items for {refund}? Activate again to confirm.",
+		"base.ui.bulldoze.drag_capped": "Capped at {cap} per drag · {extra} left out",
+		"base.ui.bulldoze.drag_done": "{count} items removed · refund {refund}",
+		"base.ui.bulldoze.drag_undone": "{count} items restored · refund {refund} reversed",
 		# Photo mode (P / L3): view-only HUD hide and F12 screenshot.
 		"base.ui.photo.hint": "Photo mode · P to exit",
 		"base.ui.photo.enter": "Photo mode on",
@@ -2579,6 +2584,11 @@ const TABLES := {
 		"base.ui.bulldoze.done": "{name} entfernt · Erstattung {refund}",
 		"base.ui.bulldoze.failed": "Abriss fehlgeschlagen: {error}",
 		"base.ui.bulldoze.road_name": "Straße #{id}",
+		"base.ui.bulldoze.drag_target": "{count} Objekte abreißen · Erstattung {refund}",
+		"base.ui.bulldoze.drag_confirm": "{count} Objekte für {refund} abreißen? Erneut aktivieren zum Bestätigen.",
+		"base.ui.bulldoze.drag_capped": "Begrenzt auf {cap} pro Ziehen · {extra} ausgelassen",
+		"base.ui.bulldoze.drag_done": "{count} Objekte entfernt · Erstattung {refund}",
+		"base.ui.bulldoze.drag_undone": "{count} Objekte wiederhergestellt · Erstattung {refund} zurückgebucht",
 		# Fotomodus (P / L3): reine Ansicht, HUD aus, F12-Screenshot.
 		"base.ui.photo.hint": "Fotomodus · P zum Beenden",
 		"base.ui.photo.enter": "Fotomodus an",
