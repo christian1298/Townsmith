@@ -43,6 +43,29 @@ const CATEGORY_KEYS := [
 	"loan_service",
 	"construction",
 ]
+## Optional split of the resident and business totals by painted zone kind.
+## These rows are a breakdown, never additional income, so they do not enter
+## the signed total.
+const ZONE_KEYS := [
+	"zone_residential",
+	"zone_commercial",
+	"zone_industrial",
+]
+const ALL_ROW_KEYS := [
+	"resident_tax",
+	"business_tax",
+	"settlement_tax",
+	"refunds",
+	"wages",
+	"building_upkeep",
+	"utility_upkeep",
+	"service_funding",
+	"loan_service",
+	"construction",
+	"zone_residential",
+	"zone_commercial",
+	"zone_industrial",
+]
 const MAX_CONTRIBUTORS := 3
 const A11Y_NAME_LIMIT := 120
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -71,6 +94,7 @@ var _a11y_names: Dictionary = {}
 var _a11y_descriptions: Dictionary = {}
 var _period_values: Dictionary = {}
 var _open := false
+var _zones_available := false
 var _total_amount: Variant = null
 
 
@@ -100,9 +124,11 @@ func _init() -> void:
 
 	# Blocks are built once for every category; only their parent order differs
 	# between the income and expense groups.
-	_add_rows(CATEGORY_KEYS)
+	_add_rows(ALL_ROW_KEYS)
 	add_child(_income_header)
 	for key in CATEGORY_INCOME:
+		add_child(_row_blocks[key]["block"])
+	for key in ZONE_KEYS:
 		add_child(_row_blocks[key]["block"])
 	add_child(_expense_header)
 	for key in CATEGORY_EXPENSE:
@@ -125,7 +151,7 @@ func _init() -> void:
 	_hint.focus_mode = Control.FOCUS_NONE
 	add_child(_hint)
 
-	for key in CATEGORY_KEYS:
+	for key in ALL_ROW_KEYS:
 		_amounts[key] = null
 		_contributors[key] = []
 		_expanded[key] = false
@@ -151,7 +177,8 @@ func refresh(data: Dictionary) -> Dictionary:
 	_period_values = {}
 	_total_amount = null
 	if not _open:
-		for key in CATEGORY_KEYS:
+		_zones_available = false
+		for key in ALL_ROW_KEYS:
 			_amounts[key] = null
 			_contributors[key] = []
 		_refresh_period()
@@ -160,6 +187,7 @@ func refresh(data: Dictionary) -> Dictionary:
 	var period = data.get("period", {})
 	if period is Dictionary:
 		_period_values = period
+	_zones_available = bool(data.get("zones_available", false))
 	var parsed: Dictionary = {}
 	for line in data.get("lines", []):
 		if not (line is Dictionary):
@@ -173,14 +201,19 @@ func refresh(data: Dictionary) -> Dictionary:
 			"amount": _number_or_null(amount) if available else null,
 			"contributors": _parse_contributors(line.get("contributors", [])),
 		}
+	for key in ZONE_KEYS:
+		parsed[key] = {
+			"amount": _number_or_null(data.get(key, null)) if _zones_available else null,
+			"contributors": [],
+		}
 	var total := 0.0
 	var has_total := false
-	for key in CATEGORY_KEYS:
+	for key in ALL_ROW_KEYS:
 		var entry: Dictionary = parsed.get(key, {})
 		var amount = entry.get("amount", null)
 		_amounts[key] = amount
 		_contributors[key] = entry.get("contributors", [])
-		if amount != null:
+		if amount != null and CATEGORY_KEYS.has(key):
 			has_total = true
 			total += float(amount) if CATEGORY_INCOME.has(key) else -float(amount)
 	_total_amount = total if has_total else null
@@ -215,7 +248,7 @@ func toggle(key: String) -> bool:
 	if expanding:
 		# Accordion: keep at most one expanded row, so the dashboard panel
 		# stays inside its fixed height when contributors appear.
-		for other in CATEGORY_KEYS:
+		for other in ALL_ROW_KEYS:
 			if other != key and bool(_expanded[other]):
 				_expanded[other] = false
 				_refresh_row(other)
@@ -423,7 +456,7 @@ func _refresh_titles() -> void:
 	_title.accessibility_name = _t("base.ui.budget.a11y.title", "Budget breakdown")
 	_income_header.text = _t("base.ui.budget.section.income", "Income")
 	_expense_header.text = _t("base.ui.budget.section.expenses", "Expenses")
-	for key in CATEGORY_KEYS:
+	for key in ALL_ROW_KEYS:
 		if _a11y_names.get(key, "") == "":
 			_a11y_names[key] = _empty_a11y_name(key)
 			_a11y_descriptions[key] = ""
@@ -446,7 +479,7 @@ func _refresh_period() -> void:
 
 
 func _refresh_all_rows() -> void:
-	for key in CATEGORY_KEYS:
+	for key in ALL_ROW_KEYS:
 		_refresh_row(key)
 	_refresh_total()
 	_refresh_hint()
@@ -454,7 +487,7 @@ func _refresh_all_rows() -> void:
 
 func _refresh_hint() -> void:
 	var any_expanded := false
-	for key in CATEGORY_KEYS:
+	for key in ALL_ROW_KEYS:
 		if bool(_expanded[key]):
 			any_expanded = true
 	_hint.text = _t(
@@ -575,7 +608,7 @@ func _refresh_total() -> void:
 
 func _state() -> Dictionary:
 	var amounts: Dictionary = {}
-	for key in CATEGORY_KEYS:
+	for key in ALL_ROW_KEYS:
 		amounts[key] = _amounts.get(key, null)
 	return {
 		"ok": true,

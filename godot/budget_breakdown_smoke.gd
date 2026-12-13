@@ -8,7 +8,7 @@ extends Control
 ## from a real zero. No bridge or world scene is loaded.
 ##
 ## Marker (printed once):
-##   BUDGET_BREAKDOWN status=ok checks=<n> income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1
+##   BUDGET_BREAKDOWN status=ok checks=<n> income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1 zones=1
 
 const WorldI18n = preload("res://world_i18n.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
@@ -32,6 +32,7 @@ func _ready() -> void:
 	var empty_ok := true
 	var pad_ok := true
 	var period_ok := true
+	var zones_ok := true
 	var locale_ok := true
 
 	# 1. Fixture ledger: four income categories and six expense categories at
@@ -63,6 +64,11 @@ func _ready() -> void:
 	total_ok = _expect(is_equal_approx(sum, -930.0), "total.fixture_sum") and total_ok
 	total_ok = _expect(panel.total_text().contains("-930"), "total.rendered") and total_ok
 	total_ok = _expect(panel.total_text().contains("Total"), "total.label") and total_ok
+
+	# 2b. Without a painted-zone mix the three zone rows stay unavailable.
+	zones_ok = _expect(_row(panel, "zone_residential").contains("—"), "zones.absent_residential_dash") and zones_ok
+	zones_ok = _expect(_row(panel, "zone_commercial").contains("—"), "zones.absent_commercial_dash") and zones_ok
+	zones_ok = _expect(_row(panel, "zone_industrial").contains("—"), "zones.absent_industrial_dash") and zones_ok
 
 	# 3. Expanding a row reveals its top contributors, and a second press hides
 	# them. Contributors come from the payload; the panel does not invent data.
@@ -114,8 +120,36 @@ func _ready() -> void:
 	period_ok = _expect(panel.row_a11y_name("resident_tax").contains("+4,800"), "period.a11y_amount") and period_ok
 	period_ok = _expect(panel.row_a11y_name("wages").contains("-6,000"), "period.a11y_expense") and period_ok
 
+	# 5b. A painted-zone mix splits the resident and business totals without
+	# changing them: the three rows are a breakdown, not extra income.
+	var zone_fixture := _zone_fixture()
+	panel.refresh(zone_fixture)
+	zones_ok = _expect(_row(panel, "zone_residential").contains("Residential zone"), "zones.residential_name") and zones_ok
+	zones_ok = _expect(_row(panel, "zone_residential").contains("+4,800"), "zones.residential_amount") and zones_ok
+	zones_ok = _expect(
+		_row(panel, "zone_commercial").contains("Commercial zone") and _row(panel, "zone_commercial").contains("+800"),
+		"zones.commercial_amount"
+	) and zones_ok
+	zones_ok = _expect(
+		_row(panel, "zone_industrial").contains("Industrial zone") and _row(panel, "zone_industrial").contains("+400"),
+		"zones.industrial_amount"
+	) and zones_ok
+	var zone_amounts: Dictionary = panel.refresh(zone_fixture).get("amounts", {})
+	var zone_residential := float(zone_amounts.get("zone_residential", 0.0))
+	var zone_commercial := float(zone_amounts.get("zone_commercial", 0.0))
+	var zone_industrial := float(zone_amounts.get("zone_industrial", 0.0))
+	zones_ok = _expect(is_equal_approx(zone_residential, 4800.0), "zones.residential_total") and zones_ok
+	zones_ok = _expect(is_equal_approx(zone_commercial + zone_industrial, 1200.0), "zones.business_sum") and zones_ok
+	zones_ok = _expect(
+		is_equal_approx(zone_commercial, 800.0) and is_equal_approx(zone_industrial, 400.0),
+		"zones.business_split"
+	) and zones_ok
+	zones_ok = _expect(panel.total_text().contains("-930"), "zones.total_unchanged") and zones_ok
+	zones_ok = _expect(panel.income_count() == 4 and panel.expense_count() == 6, "zones.aggregate_counts") and zones_ok
+	zones_ok = _expect(panel.row_a11y_name("zone_residential").contains("+4,800"), "zones.a11y_amount") and zones_ok
+
 	# 6. Accessibility bounds: every row has a bounded name and description.
-	for key in ["resident_tax", "wages", "utility_upkeep", "construction"]:
+	for key in ["resident_tax", "wages", "utility_upkeep", "construction", "zone_commercial"]:
 		period_ok = _expect(panel.row_a11y_name(key).length() <= 120, "a11y.%s_name_bound" % key) and period_ok
 		period_ok = _expect(panel.row_a11y_description(key).length() <= 240, "a11y.%s_desc_bound" % key) and period_ok
 		period_ok = _expect(not panel.row_a11y_name(key).is_empty(), "a11y.%s_name" % key) and period_ok
@@ -139,9 +173,9 @@ func _ready() -> void:
 		panel.refresh(_fixture())
 	pad_ok = _expect(panel.get_child_count() == rows_before, "pad.no_new_nodes") and pad_ok
 
-	# 8. DE parity for the title, period, categories, and total.
+	# 8. DE parity for the title, period, categories, zone rows, and total.
 	i18n.set_locale("de")
-	panel.refresh(_fixture())
+	panel.refresh(_zone_fixture())
 	var de_resident := _row(panel, "resident_tax")
 	var de_wages := _row(panel, "wages")
 	var de_missing := _row(panel, "construction")
@@ -150,6 +184,11 @@ func _ready() -> void:
 	locale_ok = _expect(panel.period_text().contains("Dieser Monat") and panel.period_text().contains("30"), "locale.de_period") and locale_ok
 	locale_ok = _expect(panel.total_text().contains("Gesamt") and panel.total_text().contains("-930"), "locale.de_total") and locale_ok
 	locale_ok = _expect(de_missing.contains("Bauausgaben") and de_missing.contains("—"), "locale.de_missing") and locale_ok
+	locale_ok = _expect(
+		_row(panel, "zone_commercial").contains("Gewerbezone") and _row(panel, "zone_commercial").contains("+800"),
+		"locale.de_zone_commercial"
+	) and locale_ok
+	locale_ok = _expect(_row(panel, "zone_industrial").contains("Industriezone"), "locale.de_zone_industrial") and locale_ok
 	locale_ok = _expect(panel.row_a11y_name("resident_tax").contains("dieser Monat"), "locale.de_a11y_period") and locale_ok
 	locale_ok = _expect(not de_resident.contains("!base.ui.") and not de_wages.contains("!base.ui."), "locale.de_no_missing_key") and locale_ok
 
@@ -164,10 +203,11 @@ func _ready() -> void:
 		"empty": 1 if empty_ok else 0,
 		"pad": 1 if pad_ok else 0,
 		"period": 1 if period_ok else 0,
+		"zones": 1 if zones_ok else 0,
 	}
 	if _failures.is_empty() and locale_ok:
 		print(
-			"BUDGET_BREAKDOWN status=ok checks=%d income=%d expense=%d total=%d expand=%d empty=%d pad=%d period=%d"
+			"BUDGET_BREAKDOWN status=ok checks=%d income=%d expense=%d total=%d expand=%d empty=%d pad=%d period=%d zones=%d"
 			% [
 				_checks,
 				flags["income"],
@@ -177,6 +217,7 @@ func _ready() -> void:
 				flags["empty"],
 				flags["pad"],
 				flags["period"],
+				flags["zones"],
 			]
 		)
 		get_tree().quit(0)
@@ -186,7 +227,7 @@ func _ready() -> void:
 		if not locale_ok:
 			printerr("BUDGET_BREAKDOWN_FAIL locale")
 		print(
-			"BUDGET_BREAKDOWN status=failed checks=%d income=%d expense=%d total=%d expand=%d empty=%d pad=%d period=%d"
+			"BUDGET_BREAKDOWN status=failed checks=%d income=%d expense=%d total=%d expand=%d empty=%d pad=%d period=%d zones=%d"
 			% [
 				_checks,
 				flags["income"],
@@ -196,6 +237,7 @@ func _ready() -> void:
 				flags["empty"],
 				flags["pad"],
 				flags["period"],
+				flags["zones"],
 			]
 		)
 		get_tree().quit(1)
@@ -210,6 +252,17 @@ func _expect(condition: bool, label: String) -> bool:
 
 func _row(panel, key: String) -> String:
 	return panel.row_text(key)
+
+
+func _zone_fixture() -> Dictionary:
+	var data := _fixture()
+	# The business split is 800 commercial + 400 industrial = the 1,200
+	# business total; the residential row is the whole 4,800 resident total.
+	data["zones_available"] = true
+	data["zone_residential"] = 4800.0
+	data["zone_commercial"] = 800.0
+	data["zone_industrial"] = 400.0
+	return data
 
 
 func _fixture() -> Dictionary:

@@ -2,7 +2,7 @@
 title: Treasury, Loans, and Construction
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-13
 tags:
   - townsmith
   - phase-3
@@ -175,11 +175,11 @@ The infrastructure cost smoke (`infra_cost --smoke`, checksum `a920cf0c4eb9a4f1`
 | `economy_borrow(seed, amount)` | Borrow with the default rate and term |
 | `economy_checksum()` | Stable FNV checksum |
 | `economy_clear()` | Close and clear the ledger |
-| `budget_breakdown(seed)` | Derived monthly breakdown: ten ledger categories, per-category contributors, period, signed totals; no save field or checksum |
+| `budget_breakdown(seed)` | Derived monthly breakdown: ten ledger categories, per-category contributors, optional painted-zone split of resident/business tax, period, signed totals; no save field or checksum |
 
 `economy_tick` reads the city summary first (population, employed, completed buildings), then locks the treasury. It holds no city locks while charging the treasury.
 
-`budget_breakdown` is a read-only projection, not a second ledger. `core_city::budget` takes one snapshot of the treasury's rates, `days_elapsed`, settlement surcharge, loan service, and the derived counts, then returns one 30-day game month at those rates. District weights are neutral, matching `economy_state().daily_net`. Construction and refunds are `None` (the bridge sends `available=false`) because the ledger stores construction as a cumulative spend and has no refund counter or monthly bucket; the dashboard shows `—` rather than a zero. Contributors are ranked from the utility, service, and loan records the bridge already reads. Adding windowed month buckets later is an additive ledger change, not a change to this payload's shape.
+`budget_breakdown` is a read-only projection, not a second ledger. `core_city::budget` takes one snapshot of the treasury's rates, `days_elapsed`, settlement surcharge, loan service, and the derived counts, then returns one 30-day game month at those rates. District weights are neutral, matching `economy_state().daily_net`. Construction and refunds are `None` (the bridge sends `available=false`) because the ledger stores construction as a cumulative spend and has no refund counter or monthly bucket; the dashboard shows `—` rather than a zero. Contributors are ranked from the utility, service, and loan records the bridge already reads. When painted zone cells exist, the payload also carries `zones_available` plus `zone_residential`, `zone_commercial`, and `zone_industrial`: an additive split that redistributes the same resident and business totals by painted cells and the per-zone `ZoneTaxRates` (neutral rates split by cell mix). It never changes the aggregate rows or the total, and a store with no home or work cells keeps `zones_available=false` rather than fabricating a split. Adding windowed month buckets later is an additive ledger change, not a change to this payload's shape.
 
 ## 9. Save/load
 

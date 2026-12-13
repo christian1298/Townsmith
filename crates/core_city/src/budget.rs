@@ -13,6 +13,10 @@
 
 use std::cmp::Ordering;
 
+use crate::policy::{
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE, MIN_DISTRICT_ZONE_TAX_RATE,
+};
+
 /// Length of one budget month in game days.
 pub const MONTH_DAYS: u32 = 30;
 
@@ -165,6 +169,44 @@ impl BudgetLine {
     }
 }
 
+/// One painted-zone tax base and rate input.
+///
+/// Counts come from [`ZoneStore::mix`](crate::zone::ZoneStore::mix) and each
+/// rate is the mean district `ZoneTaxRates` percentage for that kind (`100` is
+/// neutral). The split only needs the relative business weights, so neutral
+/// rates divide the business tax by painted cell count. A park-only store
+/// reports zero counts and no breakdown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoneTaxSplit {
+    /// Residential cells.
+    pub residential_cells: u64,
+    /// Commercial cells.
+    pub commercial_cells: u64,
+    /// Industrial cells.
+    pub industrial_cells: u64,
+    /// Mean residential rate in percent of the base rate.
+    pub residential_rate: f64,
+    /// Mean commercial rate in percent of the base rate.
+    pub commercial_rate: f64,
+    /// Mean industrial rate in percent of the base rate.
+    pub industrial_rate: f64,
+}
+
+/// Optional per-zone split of the resident and business tax totals.
+///
+/// The resident row is the whole resident tax (all resident income is
+/// residential). The two business rows sum to the business tax. An unavailable
+/// side stays [`None`] rather than a fabricated zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoneBreakdown {
+    /// Monthly residential tax.
+    pub residential: Option<f64>,
+    /// Monthly commercial tax.
+    pub commercial: Option<f64>,
+    /// Monthly industrial tax.
+    pub industrial: Option<f64>,
+}
+
 /// One monthly budget, signed and ranked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonthlyBudget {
@@ -184,6 +226,9 @@ pub struct MonthlyBudget {
     pub total: f64,
     /// Whether every category has a monthly amount.
     pub complete: bool,
+    /// Painted-zone split of the resident and business totals, when the mix
+    /// has at least one home or work cell.
+    pub zone_breakdown: Option<ZoneBreakdown>,
 }
 
 /// One ledger snapshot for [`monthly_budget`].
@@ -230,6 +275,8 @@ pub struct BudgetInput {
     pub construction: Option<f64>,
     /// Monthly reversed construction charges when the caller can window them.
     pub refunds: Option<f64>,
+    /// Painted-zone mix and rates for the optional resident/business split.
+    pub zone_tax: Option<ZoneTaxSplit>,
 }
 
 impl Default for BudgetInput {
@@ -253,6 +300,7 @@ impl Default for BudgetInput {
             loan_payment_per_day: 0.0,
             construction: None,
             refunds: None,
+            zone_tax: None,
         }
     }
 }
@@ -284,6 +332,10 @@ pub fn monthly_budget(input: &BudgetInput) -> MonthlyBudget {
     let loan_service = (non_negative(input.loan_interest_per_day)
         + non_negative(input.loan_payment_per_day))
         * month;
+
+    // The zone split only redistributes the two existing aggregates; it never
+    // changes their totals, so a city with no zone paint keeps the same rows.
+    let zone_breakdown = zone_breakdown(input.zone_tax, resident_tax, business_tax);
 
     let lines = vec![
         BudgetLine::new(BudgetCategory::ResidentTax, Some(resident_tax)),
@@ -319,6 +371,7 @@ pub fn monthly_budget(input: &BudgetInput) -> MonthlyBudget {
         expense_total,
         total: income_total - expense_total,
         complete,
+        zone_breakdown,
     }
 }
 
@@ -341,6 +394,56 @@ pub fn rank_contributors(
     });
     contributors.truncate(limit.min(MAX_CONTRIBUTORS));
     contributors
+}
+
+/// Split the resident and business totals across painted zone kinds.
+///
+/// The helper is total-preserving: `residential` equals `resident_tax` and the
+/// two available business rows sum to `business_tax` (the last row takes the
+/// remainder, so floating-point rounding cannot drift the total). Business
+/// weights are `cells * rate`, so neutral rates fall back to the painted cell
+/// mix. A mix with no home or work cells returns `None`; a mix without work
+/// cells leaves both business rows unavailable.
+fn zone_breakdown(
+    split: Option<ZoneTaxSplit>,
+    resident_tax: f64,
+    business_tax: f64,
+) -> Option<ZoneBreakdown> {
+    let split = split?;
+    if split.residential_cells + split.commercial_cells + split.industrial_cells == 0 {
+        return None;
+    }
+    let commercial_weight = split.commercial_cells as f64 * clamp_zone_rate(split.commercial_rate);
+    let industrial_weight = split.industrial_cells as f64 * clamp_zone_rate(split.industrial_rate);
+    let weight_total = commercial_weight + industrial_weight;
+    let (commercial, industrial) = if weight_total > 0.0 {
+        let commercial_amount = business_tax * commercial_weight / weight_total;
+        (
+            Some(commercial_amount),
+            Some(business_tax - commercial_amount),
+        )
+    } else {
+        (None, None)
+    };
+    Some(ZoneBreakdown {
+        residential: Some(resident_tax),
+        commercial,
+        industrial,
+    })
+}
+
+/// Clamp one zone rate percentage into the accepted policy range.
+///
+/// A non-finite hand-edited rate falls back to neutral (`100`), matching the
+/// policy store's load clamp rather than poisoning the split.
+fn clamp_zone_rate(value: f64) -> f64 {
+    if !value.is_finite() {
+        return f64::from(DEFAULT_DISTRICT_ZONE_TAX_RATE);
+    }
+    value.clamp(
+        f64::from(MIN_DISTRICT_ZONE_TAX_RATE),
+        f64::from(MAX_DISTRICT_ZONE_TAX_RATE),
+    )
 }
 
 fn optional_amount(value: Option<f64>) -> Option<f64> {
@@ -383,6 +486,7 @@ mod tests {
             loan_payment_per_day: 1.5,
             construction: None,
             refunds: None,
+            zone_tax: None,
         }
     }
 
@@ -554,5 +658,102 @@ mod tests {
             .collect();
         assert_eq!(rank_contributors(contributors, 99).len(), MAX_CONTRIBUTORS);
         assert!(rank_contributors(Vec::new(), 3).is_empty());
+    }
+
+    fn zone_split(
+        residential_cells: u64,
+        commercial_cells: u64,
+        industrial_cells: u64,
+        commercial_rate: f64,
+        industrial_rate: f64,
+    ) -> ZoneTaxSplit {
+        ZoneTaxSplit {
+            residential_cells,
+            commercial_cells,
+            industrial_cells,
+            residential_rate: 100.0,
+            commercial_rate,
+            industrial_rate,
+        }
+    }
+
+    #[test]
+    fn zone_rows_sum_to_the_existing_aggregate_totals() {
+        let plain = monthly_budget(&base());
+        let mut input = base();
+        input.zone_tax = Some(zone_split(4, 2, 1, 120.0, 80.0));
+        let budget = monthly_budget(&input);
+
+        // The split is additive: the aggregate rows are unchanged.
+        assert_eq!(
+            amount(&budget, BudgetCategory::ResidentTax),
+            amount(&plain, BudgetCategory::ResidentTax)
+        );
+        assert_eq!(
+            amount(&budget, BudgetCategory::BusinessTax),
+            amount(&plain, BudgetCategory::BusinessTax)
+        );
+
+        let zone = budget.zone_breakdown.expect("breakdown");
+        let residential = zone.residential.expect("residential");
+        let commercial = zone.commercial.expect("commercial");
+        let industrial = zone.industrial.expect("industrial");
+        assert!((residential - 24_000.0).abs() < 1.0e-9);
+        assert!((commercial + industrial - 4_800.0).abs() < 1.0e-6);
+        assert!((commercial - 4_800.0 * 240.0 / 320.0).abs() < 1.0e-6);
+        assert!((industrial - 4_800.0 * 80.0 / 320.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn neutral_rates_split_the_business_tax_by_painted_mix() {
+        let mut input = base();
+        input.zone_tax = Some(zone_split(5, 2, 1, 100.0, 100.0));
+        let zone = monthly_budget(&input).zone_breakdown.expect("breakdown");
+        let commercial = zone.commercial.expect("commercial");
+        let industrial = zone.industrial.expect("industrial");
+        // 2 commercial cells to 1 industrial cell.
+        assert!((commercial - 3_200.0).abs() < 1.0e-9);
+        assert!((industrial - 1_600.0).abs() < 1.0e-9);
+        assert!((commercial + industrial - 4_800.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn absent_or_park_only_mix_marks_the_breakdown_unavailable() {
+        assert!(monthly_budget(&base()).zone_breakdown.is_none());
+
+        let mut parks = base();
+        parks.zone_tax = Some(zone_split(0, 0, 0, 100.0, 100.0));
+        assert!(monthly_budget(&parks).zone_breakdown.is_none());
+    }
+
+    #[test]
+    fn a_mix_without_work_cells_only_reports_residential() {
+        let mut input = base();
+        input.zone_tax = Some(zone_split(3, 0, 0, 100.0, 100.0));
+        let zone = monthly_budget(&input).zone_breakdown.expect("breakdown");
+        assert_eq!(zone.residential, Some(24_000.0));
+        assert_eq!(zone.commercial, None);
+        assert_eq!(zone.industrial, None);
+    }
+
+    #[test]
+    fn zone_rates_are_clamped_and_remain_total_preserving() {
+        let mut input = base();
+        // Below the minimum and above the maximum clamp to 50 and 150, and a
+        // non-finite rate falls back to neutral.
+        input.zone_tax = Some(zone_split(1, 1, 1, 0.0, 10_000.0));
+        let zone = monthly_budget(&input).zone_breakdown.expect("breakdown");
+        let commercial = zone.commercial.expect("commercial");
+        let industrial = zone.industrial.expect("industrial");
+        assert!((commercial - 4_800.0 * 50.0 / 200.0).abs() < 1.0e-9);
+        assert!((industrial - 4_800.0 * 150.0 / 200.0).abs() < 1.0e-9);
+        assert!((commercial + industrial - 4_800.0).abs() < 1.0e-9);
+
+        input.zone_tax = Some(zone_split(1, 1, 1, f64::NAN, f64::NAN));
+        let zone = monthly_budget(&input).zone_breakdown.expect("breakdown");
+        let commercial = zone.commercial.expect("commercial");
+        let industrial = zone.industrial.expect("industrial");
+        assert!((commercial - 2_400.0).abs() < 1.0e-9);
+        assert!((industrial - 2_400.0).abs() < 1.0e-9);
     }
 }

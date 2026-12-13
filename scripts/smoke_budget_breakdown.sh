@@ -7,7 +7,7 @@
 # the new keys cannot land in only one locale.
 #
 # Success:
-#   BUDGET_BREAKDOWN status=ok checks=<n> income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1
+#   BUDGET_BREAKDOWN status=ok checks=<n> income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1 zones=1
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,7 +28,7 @@ fi
 SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
-CONTRACT='^BUDGET_BREAKDOWN status=ok checks=[0-9]+ income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1$'
+CONTRACT='^BUDGET_BREAKDOWN status=ok checks=[0-9]+ income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1 zones=1$'
 
 run_panel() {
 	local log="$1"
