@@ -422,6 +422,12 @@ var _toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _open_toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _settings_announcements_label: Label
 var _settings_announcements: OptionButton
+## Announcement verbosity: Minimal / Normal / Verbose. Orthogonal to the
+## Off/Polite/Assertive mode above; Normal is the shipped chatter.
+var _toast_verbosity := MenuSettings.DEFAULT_TOAST_VERBOSITY
+var _open_toast_verbosity := MenuSettings.DEFAULT_TOAST_VERBOSITY
+var _settings_verbosity_label: Label
+var _settings_verbosity: OptionButton
 ## Per-category toast preferences (docs/102). The snapshot mirrors every other
 ## setting: preview applies live, Cancel restores the opening dictionary, Save
 ## persists it under [notifications].
@@ -1973,6 +1979,30 @@ func _build_settings_overlay() -> void:
 	)
 	announcements_row.add_child(_settings_announcements)
 
+	var verbosity_row := HBoxContainer.new()
+	verbosity_row.name = "ToastVerbosityRow"
+	verbosity_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(verbosity_row)
+	_settings_verbosity_label = Label.new()
+	_settings_verbosity_label.name = "ToastVerbosityLabel"
+	_settings_verbosity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_verbosity_label.add_theme_font_size_override("font_size", 16)
+	_settings_verbosity_label.add_theme_color_override("font_color", TEXT_COLOR)
+	verbosity_row.add_child(_settings_verbosity_label)
+	_settings_verbosity = OptionButton.new()
+	_settings_verbosity.name = "ToastVerbosity"
+	_settings_verbosity.focus_mode = Control.FOCUS_ALL
+	_settings_verbosity.add_theme_font_size_override("font_size", 16)
+	for level in MenuSettings.TOAST_VERBOSITY_LEVELS:
+		_settings_verbosity.add_item(
+			_i18n.t("base.ui.menu.settings.verbosity." + str(level))
+		)
+	_settings_verbosity.item_selected.connect(_on_toast_verbosity_selected)
+	_settings_verbosity.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_verbosity)
+	)
+	verbosity_row.add_child(_settings_verbosity)
+
 	# Notification categories (docs/102). Five fixed rows share one Off /
 	# Banner / Banner+history mode list; the world reads the live dictionary on
 	# the next toast, so a preview needs no restart. The System/errors row
@@ -2298,16 +2328,18 @@ func _build_settings_overlay() -> void:
 	_settings_day_night.focus_neighbor_top = _settings_motion.get_path()
 	_settings_day_night.focus_neighbor_bottom = _settings_announcements.get_path()
 	_settings_announcements.focus_neighbor_top = _settings_day_night.get_path()
+	_settings_announcements.focus_neighbor_bottom = _settings_verbosity.get_path()
+	_settings_verbosity.focus_neighbor_top = _settings_announcements.get_path()
 	var notification_controls: Array[Control] = []
 	for category in MenuSettings.NOTIFICATION_CATEGORIES:
 		if _settings_notification_rows.has(category):
 			notification_controls.append(_settings_notification_rows[category])
 	if not notification_controls.is_empty():
-		_settings_announcements.focus_neighbor_bottom = notification_controls[0].get_path()
+		_settings_verbosity.focus_neighbor_bottom = notification_controls[0].get_path()
 		for index in notification_controls.size():
 			var control: Control = notification_controls[index]
 			control.focus_neighbor_top = (
-				_settings_announcements.get_path()
+				_settings_verbosity.get_path()
 				if index == 0
 				else notification_controls[index - 1].get_path()
 			)
@@ -2318,8 +2350,8 @@ func _build_settings_overlay() -> void:
 			)
 		_settings_privacy.focus_neighbor_top = notification_controls[-1].get_path()
 	else:
-		_settings_announcements.focus_neighbor_bottom = _settings_privacy.get_path()
-		_settings_privacy.focus_neighbor_top = _settings_announcements.get_path()
+		_settings_verbosity.focus_neighbor_bottom = _settings_privacy.get_path()
+		_settings_privacy.focus_neighbor_top = _settings_verbosity.get_path()
 	_settings_privacy.focus_neighbor_bottom = _settings_movement.get_path()
 	_settings_movement.focus_neighbor_top = _settings_privacy.get_path()
 	_settings_movement.focus_neighbor_bottom = _settings_rebind.get_path()
@@ -2551,6 +2583,16 @@ func _apply_locale(locale: String) -> String:
 			_settings_announcements.set_item_text(index, _i18n.t(
 				"base.ui.menu.settings.announcements."
 				+ str(MenuSettings.TOAST_ANNOUNCEMENT_MODES[index])
+			))
+	if _settings_verbosity_label != null:
+		_settings_verbosity_label.text = _i18n.t(
+			"base.ui.menu.settings.verbosity"
+		)
+	if _settings_verbosity != null:
+		for index in MenuSettings.TOAST_VERBOSITY_LEVELS.size():
+			_settings_verbosity.set_item_text(index, _i18n.t(
+				"base.ui.menu.settings.verbosity."
+				+ str(MenuSettings.TOAST_VERBOSITY_LEVELS[index])
 			))
 	if _settings_notifications_section != null:
 		_settings_notifications_section.text = _i18n.t(
@@ -2784,6 +2826,12 @@ func _refresh_accessibility() -> void:
 		_settings_announcements_label.text,
 		_i18n.t("base.ui.menu.a11y.announcements_hint")
 	)
+	if _settings_verbosity != null:
+		_a11y_set(
+			_settings_verbosity,
+			_settings_verbosity_label.text,
+			_i18n.t("base.ui.menu.a11y.verbosity_hint")
+		)
 	if _settings_day_night != null:
 		_a11y_set(
 			_settings_day_night,
@@ -2949,6 +2997,7 @@ func accessibility_snapshot() -> Dictionary:
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
 			"day_night": _a11y_entry(_settings_day_night, "option"),
 			"announcements": _a11y_entry(_settings_announcements, "option"),
+			"verbosity": _a11y_entry(_settings_verbosity, "option"),
 			"notifications": _notification_a11y_entries(),
 			"privacy": _a11y_entry(_settings_privacy, "option"),
 			"privacy_notice": _a11y_entry(_settings_privacy_notice, "label"),
@@ -4673,6 +4722,9 @@ func _load_settings() -> void:
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		state.get("toast_announcements", MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS)
 	)
+	_toast_verbosity = MenuSettings.apply_toast_verbosity(
+		state.get("toast_verbosity", MenuSettings.DEFAULT_TOAST_VERBOSITY)
+	)
 	_notification_prefs = MenuSettings.apply_notification_prefs(
 		state.get("notification_prefs", MenuSettings.DEFAULT_NOTIFICATION_PREFS)
 	)
@@ -4848,6 +4900,19 @@ func _on_toast_announcements_selected(index: int) -> void:
 		return
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		MenuSettings.TOAST_ANNOUNCEMENT_MODES[index]
+	)
+	if _applying_settings:
+		return
+	_refresh_accessibility()
+
+
+## Preview the verbosity instantly: the live static is what the world's sink
+## reads, so the next toast follows without a scene reload. Only Save persists.
+func _on_toast_verbosity_selected(index: int) -> void:
+	if index < 0 or index >= MenuSettings.TOAST_VERBOSITY_LEVELS.size():
+		return
+	_toast_verbosity = MenuSettings.apply_toast_verbosity(
+		MenuSettings.TOAST_VERBOSITY_LEVELS[index]
 	)
 	if _applying_settings:
 		return
@@ -5303,6 +5368,7 @@ func _open_settings() -> void:
 	_open_reduced_motion = _reduced_motion
 	_open_day_night = _day_night
 	_open_toast_announcements = _toast_announcements
+	_open_toast_verbosity = _toast_verbosity
 	_open_notification_prefs = _notification_prefs.duplicate()
 	_open_crash_reports = _crash_reports
 	_open_movement_scheme = _movement_scheme
@@ -5329,6 +5395,9 @@ func _open_settings() -> void:
 	_settings_day_night.select(_day_night_index(_day_night))
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
+	)
+	_settings_verbosity.select(
+		MenuSettings.toast_verbosity_index(_toast_verbosity)
 	)
 	_select_notification_prefs()
 	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
@@ -5405,6 +5474,9 @@ func _on_settings_reset() -> void:
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		defaults["toast_announcements"]
 	)
+	_toast_verbosity = MenuSettings.apply_toast_verbosity(
+		defaults["toast_verbosity"]
+	)
 	_notification_prefs = MenuSettings.apply_notification_prefs(
 		defaults["notification_prefs"]
 	)
@@ -5437,6 +5509,9 @@ func _on_settings_reset() -> void:
 	_settings_day_night.select(_day_night_index(_day_night))
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
+	)
+	_settings_verbosity.select(
+		MenuSettings.toast_verbosity_index(_toast_verbosity)
 	)
 	_select_notification_prefs()
 	_settings_privacy.select(MenuSettings.crash_reports_index(_crash_reports))
@@ -5489,7 +5564,7 @@ func _on_settings_save() -> void:
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
 		_language, _slot_sort, _crash_reports, _toast_announcements,
 		_notification_prefs, _day_night, _camera_edge_scroll,
-		_camera_zoom_to_cursor
+		_camera_zoom_to_cursor, _toast_verbosity
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -5521,6 +5596,9 @@ func _on_settings_cancel() -> void:
 	_day_night = MenuSettings.apply_day_night(_open_day_night)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		_open_toast_announcements
+	)
+	_toast_verbosity = MenuSettings.apply_toast_verbosity(
+		_open_toast_verbosity
 	)
 	_notification_prefs = MenuSettings.apply_notification_prefs(
 		_open_notification_prefs

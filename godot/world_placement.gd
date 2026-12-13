@@ -942,7 +942,10 @@ func _ready() -> void:
 		and not headless
 	i18n = WorldI18n.new()
 	toast_center.configure(i18n)
-	toast_a11y.configure(MenuSettings.ensure_toast_announcements_loaded())
+	toast_a11y.configure(
+		MenuSettings.ensure_toast_announcements_loaded(),
+		MenuSettings.ensure_toast_verbosity_loaded()
+	)
 	MenuSettings.ensure_notification_prefs_loaded()
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
@@ -1341,6 +1344,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_G:
 				# Colour filter cycle; presentation only, nothing saved.
 				photo_mode.cycle_filter()
+				# Routine confirmation for screen readers, Verbose only. The
+				# on-screen caption is the normal feedback, so Normal and
+				# Minimal stay silent (the filter itself never changes).
+				if photo_mode.filter_caption_visible():
+					toast_a11y.announce(
+						photo_mode.filter_caption_text(),
+						"info",
+						_game_seconds,
+						"routine"
+					)
 			elif event.physical_keycode == KEY_BRACKETLEFT:
 				photo_mode.adjust_fov(-1)
 			elif event.physical_keycode == KEY_BRACKETRIGHT:
@@ -1967,6 +1980,16 @@ func _recall_camera_preset(index: int) -> bool:
 		_stop_follow()
 	var span := UiMotion.camera_duration(CameraPresets.EASE_SECONDS)
 	mayor_camera.ease_to_view(view, span)
+	# Routine confirmation: only the Verbose level hears a recall, because the
+	# camera move is its own feedback. `announce` drops it at Normal/Minimal.
+	toast_a11y.announce(
+		i18n.t("base.ui.camera.view_recalled", {
+			"view": i18n.format_int(index + 1),
+		}),
+		"info",
+		_game_seconds,
+		"routine"
+	)
 	return true
 
 
@@ -5113,8 +5136,11 @@ func _show_campaign_toast(
 	campaign_toast.visible = true
 	campaign_toast_remaining = maxf(0.0, seconds)
 	# Only a toast that is actually shown is announced: a suppressed or
-	# display-disabled toast never reaches the live region either.
-	toast_a11y.announce(text, severity, _game_seconds)
+	# display-disabled toast never reaches the live region either. A toast with
+	# a camera anchor is focus-critical, so the verbosity filter keeps it even
+	# at Minimal; everything else is a standard line.
+	var kind := "critical" if not focus.is_empty() else "standard"
+	toast_a11y.announce(text, severity, _game_seconds, kind)
 	return true
 
 
@@ -5202,6 +5228,16 @@ func set_toast_announcements(mode) -> String:
 
 func toast_announcements() -> String:
 	return toast_a11y.mode()
+
+
+## Live announcement verbosity change (Accessibility: Minimal / Normal /
+## Verbose). Only classifies future lines; a queued error is never dropped.
+func set_toast_verbosity(level) -> String:
+	return toast_a11y.set_verbosity(level)
+
+
+func toast_verbosity() -> String:
+	return toast_a11y.verbosity()
 
 
 ## One queued announcement at a time, held for `ToastA11y.HOLD_SECONDS` so a
