@@ -25,4 +25,8 @@ if ! grep -qE '^PAUSE_MENU_SETTINGS status=ok checks=[0-9]+$' <<<"$OUTPUT"; then
 	echo "Pause menu smoke failed: PAUSE_MENU_SETTINGS marker mismatch" >&2
 	exit 1
 fi
+if ! grep -qE '^PAUSE_NEW_CITY status=ok checks=[0-9]+ button=1 cancel=1 confirm=1 focus=1 i18n=1$' <<<"$OUTPUT"; then
+	echo "Pause menu smoke failed: PAUSE_NEW_CITY marker mismatch" >&2
+	exit 1
+fi
 echo "PAUSE_MENU_SMOKE status=ok"

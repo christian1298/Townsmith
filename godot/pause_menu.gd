@@ -36,6 +36,13 @@ extends CanvasLayer
 ## closes the overlay and lets the world replace the scene, so a loaded slot
 ## file is left intact until the next autosave or manual save.
 ##
+## New City is its own confirmation with the same safe default. It exists so a
+## player can start a fresh city from inside a world without quitting the app:
+## confirm arms the one-shot `AppState.new_city_requested` hand-off on the
+## default slot and reloads `world_placement.tscn` through the world callback,
+## so the fresh city runs the same first-hour guide and intro as Main Menu ->
+## New City. Nothing is saved, and a cancel leaves every file untouched.
+##
 ## **Notifications** is a read-only modal inside the same overlay (docs/102).
 ## It lists the bounded in-memory toast history the world records, newest
 ## first, with severity, message, and age. The list is a `ScrollContainer`
@@ -72,6 +79,8 @@ const CLOSE_SECONDS := 0.10
 const DIALOG_SECONDS := 0.10
 
 const MAIN_MENU_SCENE := "res://main_menu.tscn"
+## Fallback target for New City when the world supplied no reload callback.
+const WORLD_SCENE := "res://world_placement.tscn"
 const BUTTON_WIDTH := 320.0
 const BUTTON_HEIGHT := 44.0
 const A11Y_DESCRIPTION_MAX := 160
@@ -80,15 +89,18 @@ const A11Y_DESCRIPTION_MAX := 160
 const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
-const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "main_menu", "quit"]
+const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit"]
 ## Focus ring order: the action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
 ## Quit-to-main-menu confirmation ring. Cancel is first for the same
 ## safe-default reason as Restart City.
 const QUIT_CONFIRM_IDS := ["quit_cancel", "quit_confirm"]
+## New City confirmation ring. Cancel owns the default focus for the same
+## safe-default reason as Restart City.
+const NEW_CITY_CONFIRM_IDS := ["new_city_cancel", "new_city_confirm"]
 ## Save As dialog ring: three slot rows, the name field, Save, then Cancel.
 const SAVE_AS_IDS := ["slot_1", "slot_2", "slot_3", "name", "save", "cancel"]
 ## Overwrite confirmation ring. Cancel is first for the same safe-default
@@ -106,6 +118,11 @@ var _save_slot_callback := Callable()
 var _save_as_callback := Callable()
 var _slot_states_callback := Callable()
 var _restart_callback := Callable()
+## New City hand-off. The menu owns the one-shot `AppState` flag and the default
+## slot reset; the world callback performs the scene reload (and re-arms its
+## first-run onboarding) exactly like Main Menu -> New City.
+var _new_city_callback := Callable()
+var _new_city_calls := 0
 var _quit_callback := Callable()
 var _main_menu_callback := Callable()
 var _dirty_callback := Callable()
@@ -195,6 +212,16 @@ var _quit_title: Label
 var _quit_body: Label
 var _quit_buttons: Array[Button] = []
 
+## New City confirmation. Its own modal surface so the copy, the safe default,
+## and the return row (`new_city`) stay independent of Restart City.
+var _new_city_confirm_open := false
+var _new_city_confirm_focus := 0
+var _new_city_root: Control
+var _new_city_panel: PanelContainer
+var _new_city_title: Label
+var _new_city_body: Label
+var _new_city_buttons: Array[Button] = []
+
 ## Save As dialog. `_save_as_open` is the modal flag the input path and the
 ## smoke read; `_save_as_confirm` is the overwrite step inside it.
 var _save_as_open := false
@@ -278,6 +305,8 @@ var _dialog_tween: Tween = null
 var _dialog_panel_tween: Tween = null
 var _quit_tween: Tween = null
 var _quit_panel_tween: Tween = null
+var _new_city_tween: Tween = null
+var _new_city_panel_tween: Tween = null
 var _save_as_tween: Tween = null
 var _save_as_panel_tween: Tween = null
 
@@ -312,13 +341,15 @@ func configure(
 	p_notification_clock := Callable(),
 	p_report_callback := Callable(),
 	p_notification_focus := Callable(),
-	p_reload_callback := Callable()
+	p_reload_callback := Callable(),
+	p_new_city_callback := Callable()
 ) -> void:
 	if p_i18n != null:
 		_i18n = p_i18n
 	_save_callback = p_save_callback
 	_save_slot_callback = p_save_slot_callback
 	_restart_callback = p_restart_callback
+	_new_city_callback = p_new_city_callback
 	_quit_callback = p_quit_callback
 	_save_as_callback = p_save_as_callback
 	_slot_states_callback = p_slot_states_callback
@@ -474,6 +505,7 @@ func _build_ui() -> void:
 
 	_build_confirm_overlay()
 	_build_quit_confirm_overlay()
+	_build_new_city_confirm_overlay()
 	_build_save_as_overlay()
 	_build_notifications_overlay()
 	_build_report_overlay()
@@ -747,6 +779,83 @@ func _build_quit_confirm_overlay() -> void:
 
 	_wire_closed_ring(_quit_buttons)
 	_quit_root.visible = false
+
+## Modal layer for "New City". It mirrors the Main Menu confirmation: it starts
+## on Cancel, never touches the tree pause state until the player confirms, and
+## returns focus to the `new_city` row on cancel. Kept inside the same overlay
+## so a headless run creates no extra `Window`.
+func _build_new_city_confirm_overlay() -> void:
+	_new_city_root = Control.new()
+	_new_city_root.name = "NewCityConfirmRoot"
+	_new_city_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_new_city_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	# Attach before wiring focus neighbours: `get_path()` needs a tree parent.
+	_root.add_child(_new_city_root)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_new_city_root.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_new_city_root.add_child(center)
+
+	_new_city_panel = PanelContainer.new()
+	_new_city_panel.name = "NewCityConfirm"
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = ContrastAudit.PAUSE_CONFIRM_BG
+	panel_style.border_color = ContrastAudit.PAUSE_CONFIRM_BORDER
+	panel_style.set_border_width_all(1)
+	panel_style.set_corner_radius_all(8)
+	panel_style.set_content_margin_all(22)
+	_new_city_panel.add_theme_stylebox_override("panel", panel_style)
+	center.add_child(_new_city_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 10)
+	_new_city_panel.add_child(column)
+
+	_new_city_title = Label.new()
+	_new_city_title.name = "Title"
+	_new_city_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_new_city_title.add_theme_font_size_override("font_size", 24)
+	_new_city_title.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_TITLE_COLOR)
+	column.add_child(_new_city_title)
+
+	_new_city_body = Label.new()
+	_new_city_body.name = "Body"
+	_new_city_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_new_city_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_new_city_body.custom_minimum_size = Vector2(420.0, 0.0)
+	_new_city_body.add_theme_font_size_override("font_size", 14)
+	_new_city_body.add_theme_color_override("font_color", ContrastAudit.PAUSE_CONFIRM_BODY_COLOR)
+	column.add_child(_new_city_body)
+
+	var row := HBoxContainer.new()
+	row.name = "Buttons"
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	column.add_child(row)
+
+	for index in NEW_CITY_CONFIRM_IDS.size():
+		var button := Button.new()
+		button.name = "Item_" + str(NEW_CITY_CONFIRM_IDS[index])
+		button.custom_minimum_size = Vector2(160.0, 40.0)
+		button.focus_mode = Control.FOCUS_ALL
+		button.add_theme_font_size_override("font_size", 17)
+		button.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
+		button.pressed.connect(_on_new_city_confirm_pressed.bind(str(NEW_CITY_CONFIRM_IDS[index])))
+		button.focus_entered.connect(_on_new_city_confirm_focus_entered.bind(index))
+		row.add_child(button)
+		_new_city_buttons.append(button)
+
+	_wire_closed_ring(_new_city_buttons)
+	_new_city_root.visible = false
 
 ## Third modal layer for "Save As…". Kept inside the same overlay so the tree
 ## stays paused and no extra `Window` is created in a headless run. The root is
@@ -1276,6 +1385,7 @@ func _apply_labels() -> void:
 		"reload_packs": _t("base.ui.pause.reload", "Reload content packs"),
 		"restart": _t("base.ui.pause.restart", "Restart City"),
 		"save_slot": _t("base.ui.pause.save_slot", "Save to slot {slot}", {"slot": str(_save_slot)}),
+		"new_city": _t("base.ui.pause.new_city", "New City"),
 		"main_menu": _t("base.ui.pause.main_menu", "Main Menu"),
 		"quit": _t("base.ui.pause.quit", "Quit"),
 	}
@@ -1289,6 +1399,7 @@ func _apply_labels() -> void:
 		"reload_packs": _t("base.ui.pause.a11y.reload", "Reloads resource and language packs without restarting the game or saving the settlement"),
 		"restart": _t("base.ui.pause.a11y.restart", "Starts a fresh city from the founding site; unsaved changes are lost"),
 		"save_slot": _t("base.ui.pause.a11y.save_slot", "Saves the settlement to slot {slot}", {"slot": str(_save_slot)}),
+		"new_city": _t("base.ui.pause.a11y.new_city", "Starts a fresh city without restarting the game; unsaved progress is lost"),
 		"main_menu": _t("base.ui.pause.a11y.main_menu", "Unpauses and opens the main menu"),
 		"quit": _t("base.ui.pause.a11y.quit", "Closes the game"),
 	}
@@ -1328,6 +1439,8 @@ func _apply_labels() -> void:
 		_confirm_buttons[index].accessibility_description = _bounded(str(confirm_descriptions[confirm_id]))
 
 	_apply_quit_confirm_labels()
+
+	_apply_new_city_labels()
 
 	_apply_save_as_labels()
 
@@ -1508,6 +1621,50 @@ func _update_quit_confirm_text() -> void:
 	)
 	_quit_body.accessibility_description = _bounded(_quit_body.text)
 	_quit_panel.accessibility_description = _bounded(_quit_body.text)
+
+
+## Dialog chrome and button copy for the New City confirmation. The body is a
+## fixed warning: the dialog never saves, so confirming always costs unsaved
+## progress.
+func _apply_new_city_labels() -> void:
+	if _new_city_root == null:
+		return
+	var title := _t("base.ui.pause.new_city.title", "Start a new city?")
+	_new_city_title.text = title
+	_new_city_title.accessibility_name = title
+	_new_city_title.accessibility_description = _bounded(title)
+	_new_city_root.accessibility_name = title
+	_new_city_root.accessibility_description = _bounded(
+		_t("base.ui.pause.a11y.new_city_body", "New City warning")
+	)
+	_new_city_body.text = _t(
+		"base.ui.pause.new_city.body", "Unsaved progress is lost."
+	)
+	_new_city_body.accessibility_name = _t(
+		"base.ui.pause.a11y.new_city_body", "New City warning"
+	)
+	_new_city_body.accessibility_description = _bounded(_new_city_body.text)
+	_new_city_panel.accessibility_name = title
+	_new_city_panel.accessibility_description = _bounded(_new_city_body.text)
+	var new_city_labels := {
+		"new_city_cancel": _t("base.ui.pause.new_city.cancel", "Cancel"),
+		"new_city_confirm": _t("base.ui.pause.new_city.confirm", "New City"),
+	}
+	var new_city_descriptions := {
+		"new_city_cancel": _t("base.ui.pause.a11y.new_city_cancel", "Keeps the current city open"),
+		"new_city_confirm": _t(
+			"base.ui.pause.a11y.new_city_confirm",
+			"Discards unsaved progress and starts a fresh city"
+		),
+	}
+	for index in _new_city_buttons.size():
+		var id := str(NEW_CITY_CONFIRM_IDS[index])
+		var label := str(new_city_labels[id])
+		_new_city_buttons[index].text = label
+		_new_city_buttons[index].accessibility_name = label
+		_new_city_buttons[index].accessibility_description = _bounded(
+			str(new_city_descriptions[id])
+		)
 
 
 ## Dialog chrome and the overwrite question. Row text is refreshed separately
@@ -2237,6 +2394,10 @@ func open() -> bool:
 	_quit_confirm_open = false
 	_cancel_quit_motion()
 	_quit_root.visible = false
+	_new_city_confirm_open = false
+	_cancel_new_city_motion()
+	_new_city_root.visible = false
+	_new_city_root.modulate.a = 1.0
 	_save_as_open = false
 	_save_as_confirm = false
 	_cancel_save_as_motion()
@@ -2286,6 +2447,10 @@ func resume() -> bool:
 	_cancel_quit_motion()
 	_quit_root.visible = false
 	_quit_root.modulate.a = 1.0
+	_new_city_confirm_open = false
+	_cancel_new_city_motion()
+	_new_city_root.visible = false
+	_new_city_root.modulate.a = 1.0
 	_save_as_open = false
 	_save_as_confirm = false
 	_cancel_save_as_motion()
@@ -2352,6 +2517,9 @@ func _activate() -> void:
 	if _quit_confirm_open:
 		_activate_quit_confirm()
 		return
+	if _new_city_confirm_open:
+		_activate_new_city_confirm()
+		return
 	if _save_as_open:
 		_activate_save_as()
 		return
@@ -2392,6 +2560,8 @@ func _on_button_pressed(id: String) -> void:
 			open_restart_confirm()
 		"save_slot":
 			_save_to_slot()
+		"new_city":
+			open_new_city_confirm()
 		"main_menu":
 			open_quit_confirm()
 		"quit":
@@ -2810,7 +2980,8 @@ func _handle_save_as_joy(button: int) -> bool:
 ## is closed or the confirmation is already up. Focus is claimed before the
 ## fade/slide starts.
 func open_restart_confirm() -> bool:
-	if not _open or _confirm_open or _save_as_open:
+	if not _open or _confirm_open or _save_as_open or _quit_confirm_open \
+		or _new_city_confirm_open:
 		return false
 	_confirm_open = true
 	_confirm_root.visible = true
@@ -2835,13 +3006,122 @@ func close_restart_confirm() -> bool:
 	return true
 
 
+# --- new-city confirmation -------------------------------------------------
+
+## Show the confirmation and move focus to Cancel. Returns false when the menu
+## is closed or another modal is already up. Nothing is saved, so the copy is
+## the fixed "unsaved progress is lost" warning.
+func open_new_city_confirm() -> bool:
+	if not _open or _new_city_confirm_open or _confirm_open or _save_as_open \
+		or _quit_confirm_open:
+		return false
+	_new_city_confirm_open = true
+	_new_city_root.visible = true
+	_new_city_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_set_new_city_focus(0)
+	_cancel_new_city_motion()
+	_new_city_tween = UiMotion.fade_in(_new_city_root, DIALOG_SECONDS)
+	_new_city_panel_tween = UiMotion.slide_in(
+		_new_city_panel, Vector2(0.0, 10.0), DIALOG_SECONDS
+	)
+	return true
+
+
+## Dismiss the confirmation without starting a city and return to the New City
+## row. The city, placements, save files, and AppState are untouched.
+func close_new_city_confirm() -> bool:
+	if not _new_city_confirm_open:
+		return false
+	_new_city_confirm_open = false
+	_cancel_new_city_motion()
+	_new_city_root.visible = false
+	_new_city_root.modulate.a = 1.0
+	_set_focus(maxi(BUTTON_IDS.find("new_city"), 0))
+	return true
+
+
+func _on_new_city_confirm_pressed(id: String) -> void:
+	if id == "new_city_confirm":
+		_start_new_city()
+	else:
+		close_new_city_confirm()
+
+
+func _set_new_city_focus(index: int) -> void:
+	if _new_city_buttons.is_empty():
+		return
+	_new_city_confirm_focus = wrapi(index, 0, _new_city_buttons.size())
+	_new_city_buttons[_new_city_confirm_focus].grab_focus()
+
+
+func _move_new_city_focus(step: int) -> void:
+	_set_new_city_focus(_new_city_confirm_focus + step)
+
+
+func _on_new_city_confirm_focus_entered(index: int) -> void:
+	_new_city_confirm_focus = index
+
+
+func _activate_new_city_confirm() -> void:
+	if _new_city_focus_id() == "new_city_confirm":
+		_start_new_city()
+	else:
+		close_new_city_confirm()
+
+
+## Confirm arms the one-shot hand-off on the default slot and hands the scene
+## reload to the world callback (the same path Main Menu -> New City uses).
+## The overlay closes and unpauses first because the world replaces the scene;
+## a failed reload clears the flag and brings the overlay back paused.
+func _start_new_city() -> void:
+	_new_city_confirm_open = false
+	_cancel_new_city_motion()
+	_new_city_root.visible = false
+	_new_city_root.modulate.a = 1.0
+	_open = false
+	_cancel_open_motion()
+	_root.visible = false
+	get_tree().paused = false
+	_new_city_calls += 1
+	# One-shot cross-scene hand-off: a fresh city starts in the default slot
+	# with no resume, exactly like the front-end New City action.
+	AppState.resume_requested = false
+	AppState.new_city_requested = true
+	AppState.set_slot(1)
+	var result = null
+	if _new_city_callback.is_valid():
+		result = _new_city_callback.call()
+	else:
+		result = get_tree().change_scene_to_file(WORLD_SCENE) == OK
+	var ok := true if result == null else bool(result)
+	if ok:
+		return
+	AppState.new_city_requested = false
+	_open = true
+	_root.visible = true
+	get_tree().paused = true
+	_set_focus(maxi(BUTTON_IDS.find("new_city"), 0))
+	_show_status(_t("base.ui.pause.new_city_failed", "Could not start a new city."))
+
+
+## Cancel both New City transitions and restore the modal's resting pose.
+func _cancel_new_city_motion() -> void:
+	if _new_city_tween != null:
+		UiMotion.cancel(_new_city_tween, _new_city_root, 1.0)
+		_new_city_tween = null
+	if _new_city_panel_tween != null:
+		UiMotion.cancel(_new_city_panel_tween, _new_city_panel, 1.0)
+		_new_city_panel_tween = null
+
+
 # --- quit-to-main-menu confirmation ---------------------------------------
 
 ## Show the confirmation and move focus to Cancel. Returns false when the menu
 ## is closed or another modal is already up. The dirty flag is snapshotted so
 ## the body copy matches the world state at the moment the player asked.
 func open_quit_confirm() -> bool:
-	if not _open or _confirm_open or _save_as_open or _quit_confirm_open:
+	if not _open or _confirm_open or _save_as_open or _quit_confirm_open \
+		or _new_city_confirm_open:
 		return false
 	_quit_confirm_open = true
 	_quit_dirty = _world_dirty()
@@ -3210,6 +3490,7 @@ func _cancel_open_motion() -> void:
 		_close_tween = null
 	_cancel_save_as_motion()
 	_cancel_quit_motion()
+	_cancel_new_city_motion()
 	_cancel_notifications_motion()
 	if _controls != null and _controls.is_open():
 		_controls.close()
@@ -3289,6 +3570,24 @@ func handle_key(code: int, shift: bool = false) -> bool:
 				return true
 			KEY_ESCAPE:
 				close_restart_confirm()
+				return true
+		return false
+	if _new_city_confirm_open:
+		match code:
+			KEY_UP:
+				_move_new_city_focus(-1)
+				return true
+			KEY_DOWN:
+				_move_new_city_focus(1)
+				return true
+			KEY_TAB:
+				_move_new_city_focus(-1 if shift else 1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+				_activate_new_city_confirm()
+				return true
+			KEY_ESCAPE:
+				close_new_city_confirm()
 				return true
 		return false
 	match code:
@@ -3379,6 +3678,21 @@ func handle_joy_button(button: int) -> bool:
 				close_restart_confirm()
 				return true
 		return false
+	if _new_city_confirm_open:
+		match button:
+			JOY_BUTTON_DPAD_UP:
+				_move_new_city_focus(-1)
+				return true
+			JOY_BUTTON_DPAD_DOWN:
+				_move_new_city_focus(1)
+				return true
+			JOY_BUTTON_A:
+				_activate_new_city_confirm()
+				return true
+			JOY_BUTTON_B:
+				close_new_city_confirm()
+				return true
+		return false
 	match button:
 		JOY_BUTTON_DPAD_UP:
 			_move_focus(-1)
@@ -3451,6 +3765,8 @@ func _input(event: InputEvent) -> void:
 				_move_save_as_focus(-1)
 		elif _quit_confirm_open:
 			_move_quit_focus(-1)
+		elif _new_city_confirm_open:
+			_move_new_city_focus(-1)
 		elif _confirm_open:
 			_move_confirm_focus(-1)
 		else:
@@ -3468,6 +3784,8 @@ func _input(event: InputEvent) -> void:
 				_move_save_as_focus(1)
 		elif _quit_confirm_open:
 			_move_quit_focus(1)
+		elif _new_city_confirm_open:
+			_move_new_city_focus(1)
 		elif _confirm_open:
 			_move_confirm_focus(1)
 		else:
@@ -3519,6 +3837,8 @@ func _input(event: InputEvent) -> void:
 				close_save_as()
 		elif _quit_confirm_open:
 			close_quit_confirm()
+		elif _new_city_confirm_open:
+			close_new_city_confirm()
 		elif _confirm_open:
 			close_restart_confirm()
 		else:
@@ -3537,6 +3857,8 @@ func focused_id() -> String:
 		return _save_as_focus_id()
 	if _quit_confirm_open:
 		return _quit_confirm_focus_id()
+	if _new_city_confirm_open:
+		return _new_city_focus_id()
 	if _confirm_open:
 		return _confirm_focus_id()
 	if _focusables.is_empty():
@@ -3558,6 +3880,14 @@ func _quit_confirm_focus_id() -> String:
 	])
 
 
+func _new_city_focus_id() -> String:
+	if _new_city_buttons.is_empty():
+		return ""
+	return str(NEW_CITY_CONFIRM_IDS[
+		clampi(_new_city_confirm_focus, 0, NEW_CITY_CONFIRM_IDS.size() - 1)
+	])
+
+
 func quit_confirm_open() -> bool:
 	return _quit_confirm_open
 
@@ -3576,6 +3906,49 @@ func main_menu_call_count() -> int:
 
 func confirm_open() -> bool:
 	return _confirm_open
+
+
+# --- new-city smoke interface ----------------------------------------------
+
+func new_city_confirm_open() -> bool:
+	return _new_city_confirm_open
+
+
+func new_city_confirm_focus_id() -> String:
+	return _new_city_focus_id()
+
+
+## The New City row's localized label.
+func new_city_text() -> String:
+	var index := BUTTON_IDS.find("new_city")
+	if index < 0 or index >= _buttons.size():
+		return ""
+	return _buttons[index].text
+
+
+## The confirmation body currently shown, for the copy check.
+func new_city_confirm_text() -> String:
+	return _new_city_body.text if _new_city_body != null else ""
+
+
+func new_city_call_count() -> int:
+	return _new_city_calls
+
+
+## Bounded screen-reader snapshot of the confirmation surface.
+func new_city_a11y() -> Dictionary:
+	return {
+		"title": _a11y_entry(_new_city_title),
+		"body": _a11y_entry(_new_city_body),
+		"panel": _a11y_entry(_new_city_panel),
+		"cancel": _a11y_entry(
+			_new_city_buttons[0] if _new_city_buttons.size() > 0 else null
+		),
+		"confirm": _a11y_entry(
+			_new_city_buttons[1] if _new_city_buttons.size() > 1 else null
+		),
+		"focus": _new_city_focus_id(),
+	}
 
 
 func restart_call_count() -> int:
@@ -3888,6 +4261,7 @@ func accessibility_snapshot() -> Dictionary:
 		"hint": _a11y_entry(_hint),
 		"status": _a11y_entry(_status),
 		"notifications": notifications_snapshot(),
+		"new_city": new_city_a11y(),
 		"report": report_a11y(),
 		"controls": (
 			_controls.accessibility_snapshot() if _controls != null else {}

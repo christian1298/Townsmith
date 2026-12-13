@@ -50,6 +50,7 @@ const ConstructionVisuals = preload("res://construction_visuals.gd")
 const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
 const BUTTON_COUNT_GUARD := 11
+const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
 const FIXTURE_X := 169.0
@@ -697,6 +698,7 @@ const CONTROLS_HELP_KEYS := [
 var _pause_smoke_save_calls := 0
 var _pause_smoke_save_slot_target := 0
 var _pause_smoke_quit_calls := 0
+var _pause_smoke_new_city_calls := 0
 var dashboard_refresh_accum := 0.0
 ## Upper bound on a proxy description; the visible dashboard keeps the full
 ## text and the semantic copy only announces the start of the block.
@@ -2346,7 +2348,8 @@ func _setup_ui() -> void:
 		Callable(self, "_simulated_now"),
 		Callable(self, "_pause_report_context"),
 		Callable(self, "focus_notification"),
-		Callable(self, "_pause_reload_content")
+		Callable(self, "_pause_reload_content"),
+		Callable(self, "_pause_new_city")
 	)
 
 	# Above the HUD (85) and below the pause overlay (90): a read-only
@@ -11166,6 +11169,25 @@ func _pause_restart_city() -> bool:
 		return false
 	return true
 
+
+## Pause-menu New City. The overlay has already closed, unpaused the tree, and
+## armed the one-shot `AppState.new_city_requested` hand-off on the default
+## slot. This re-arms the same first-run state the front-end New City action
+## does (the editor objective card and this slot's first-hour store), then
+## reloads the world so the fresh city boots through `_ready`'s new-city path:
+## campaign mode, the welcome modal, the first-hour guide, and the intro.
+func _pause_new_city() -> bool:
+	Profile.clear_onboarding()
+	FirstHourGuide.clear_stored(AppState.selected_slot)
+	AppState.resume_requested = false
+	AppState.new_city_requested = true
+	var error := get_tree().change_scene_to_file("res://world_placement.tscn")
+	if error != OK:
+		AppState.new_city_requested = false
+		push_error("world: new city failed with error %d" % error)
+		return false
+	return true
+
 func _save_world(show_success_modal := true, allow_thumbnail_fallback := false) -> bool:
 	# A manual save waits for a running autosave write instead of refusing.
 	if _async_save_token != 0:
@@ -11981,6 +12003,13 @@ func _pause_smoke_save_slot(slot: int) -> int:
 
 func _pause_smoke_quit() -> void:
 	_pause_smoke_quit_calls += 1
+
+
+## Stub for the New City hand-off: records the call and reports success so the
+## smoke never swaps the scene. The menu itself owns the AppState flag.
+func _pause_smoke_new_city() -> bool:
+	_pause_smoke_new_city_calls += 1
+	return true
 
 
 func _run_controls_help_smoke() -> void:
@@ -13135,6 +13164,146 @@ func _run_pause_smoke() -> void:
 		pause_menu.resume()
 	print("PAUSE_SAVE_SLOT status=ok checks=%d slot=2" % 4)
 
+	# --- New City (pause overlay, docs/100) -------------------------------
+	# A fresh city without restarting the app: the row is present, the
+	# confirmation starts on Cancel, cancel changes nothing, and only confirm
+	# arms the one-shot AppState hand-off on the default slot and calls the
+	# world reload. The stub never swaps the scene.
+	if pause_menu.is_open():
+		pause_menu.resume()
+	var new_city_slot_before := AppState.selected_slot
+	var new_city_save_before: int = pause_menu.save_call_count()
+	AppState.new_city_requested = false
+	_pause_smoke_new_city_calls = 0
+	var new_city_checks := 0
+	var new_city_status := "ok"
+	pause_menu.configure(
+		i18n,
+		Callable(self, "_pause_smoke_save"),
+		"res://main_menu.tscn",
+		Callable(self, "_pause_smoke_quit"),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		null,
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(self, "_pause_smoke_new_city")
+	)
+	if not pause_menu.open():
+		new_city_status = "new_city_open"
+	new_city_checks += 1
+	if pause_menu.new_city_text().is_empty():
+		new_city_status = "new_city_button"
+	new_city_checks += 1
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 3 \
+		or not pause_menu.focus_order().has("new_city"):
+		new_city_status = "new_city_guard"
+	new_city_checks += 1
+	for _step in range(BUTTON_COUNT_GUARD):
+		if pause_menu.focused_id() == "new_city":
+			break
+		pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "new_city":
+		new_city_status = "new_city_focus"
+	new_city_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	if not pause_menu.new_city_confirm_open() \
+		or pause_menu.new_city_confirm_focus_id() != "new_city_cancel":
+		new_city_status = "new_city_cancel_default"
+	new_city_checks += 1
+	if pause_menu.new_city_confirm_text().is_empty():
+		new_city_status = "new_city_body"
+	new_city_checks += 1
+	pause_menu.handle_key(KEY_ESCAPE)
+	if pause_menu.new_city_confirm_open() \
+		or pause_menu.focused_id() != "new_city":
+		new_city_status = "new_city_cancel_close"
+	if _pause_smoke_new_city_calls != 0 \
+		or AppState.new_city_requested \
+		or AppState.selected_slot != new_city_slot_before \
+		or pause_menu.save_call_count() != new_city_save_before:
+		new_city_status = "new_city_cancel_effect"
+	new_city_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	if not pause_menu.new_city_confirm_open():
+		new_city_status = "new_city_reopen"
+	pause_menu.handle_joy_button(JOY_BUTTON_B)
+	if pause_menu.new_city_confirm_open() \
+		or pause_menu.focused_id() != "new_city":
+		new_city_status = "new_city_pad_cancel"
+	new_city_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.new_city_confirm_focus_id() != "new_city_confirm":
+		new_city_status = "new_city_confirm_focus"
+	new_city_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	if _pause_smoke_new_city_calls != 1 \
+		or not AppState.new_city_requested \
+		or AppState.resume_requested \
+		or AppState.selected_slot != 1 \
+		or pause_menu.is_open() or get_tree().paused \
+		or pause_menu.save_call_count() != new_city_save_before:
+		new_city_status = "new_city_confirm_effect"
+	new_city_checks += 1
+	var new_city_en: String = pause_menu.new_city_text()
+	i18n.set_locale("de")
+	pause_menu.configure(
+		i18n,
+		Callable(self, "_pause_smoke_save"),
+		"res://main_menu.tscn",
+		Callable(self, "_pause_smoke_quit"),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		null,
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(self, "_pause_smoke_new_city")
+	)
+	if pause_menu.new_city_text().is_empty() or pause_menu.new_city_text() == new_city_en:
+		new_city_status = "new_city_i18n"
+	new_city_checks += 1
+	i18n.set_locale("en")
+	pause_menu.configure(
+		i18n,
+		Callable(self, "_pause_smoke_save"),
+		"res://main_menu.tscn",
+		Callable(self, "_pause_smoke_quit"),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		null,
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(),
+		Callable(self, "_pause_smoke_new_city")
+	)
+	AppState.new_city_requested = false
+	AppState.set_slot(AppState.clamp_slot(new_city_slot_before))
+	checks += new_city_checks
+	if new_city_status == "ok":
+		print("PAUSE_NEW_CITY status=ok checks=%d button=1 cancel=1 confirm=1 focus=1 i18n=1" % new_city_checks)
+	elif status == "ok":
+		status = new_city_status
+		push_error("Pause menu New City smoke failed: " + new_city_status)
+		print("PAUSE_NEW_CITY status=error checks=%d problem=%s" % [new_city_checks, new_city_status])
+
 	# --- audio settings (docs/94 §12) -------------------------------------
 	# The focus ring reaches the volume slider and mute toggle, Left/Right and
 	# Enter drive them, the Master bus follows, and the isolated settings file
@@ -13149,7 +13318,7 @@ func _run_pause_smoke() -> void:
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
