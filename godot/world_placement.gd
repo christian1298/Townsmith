@@ -40,6 +40,7 @@ const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
+const ConstructionVisuals = preload("res://construction_visuals.gd")
 const BUTTON_COUNT_GUARD := 11
 
 const SEED := 2026
@@ -701,6 +702,7 @@ var blueprint_info_cache: Dictionary = {}
 var mesh_cache: Dictionary = {}
 var placed_nodes: Dictionary = {}
 var construction_nodes: Dictionary = {}
+var construction_visual_root
 var construction_tick_accum := 0.0
 var hud_refresh_accum := 0.0
 var _campaign_founded_shown := false
@@ -1782,6 +1784,12 @@ func _setup_world() -> void:
 	placed_root = Node3D.new()
 	placed_root.name = "Placed"
 	add_child(placed_root)
+
+	# Procedural phase overlay for sites under construction. It is a sibling of
+	# `Placed`, reads only bridge state, and never touches the placement meshes.
+	construction_visual_root = ConstructionVisuals.new()
+	construction_visual_root.name = "ConstructionVisuals"
+	add_child(construction_visual_root)
 
 func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
@@ -9442,6 +9450,7 @@ func _place_at_target() -> bool:
 	var placement: Dictionary = result.get("placement", {})
 	_add_placement_visual(placement)
 	_note_first_hour_placement(placement)
+	_refresh_construction_overlay()
 	if campaign_active:
 		_hide_campaign_marker()
 	_set_modal(i18n.t("base.ui.modal.construction_site"), false)
@@ -9557,6 +9566,7 @@ func _construction_label(site: Dictionary) -> String:
 	return "%s%s %d%%" % [phase, trade_text, percent]
 
 func _refresh_construction_visuals() -> void:
+	_refresh_construction_overlay()
 	if construction_nodes.is_empty():
 		return
 	var state: Dictionary = core.construction_sites()
@@ -9730,12 +9740,20 @@ func _toggle_crew() -> void:
 		_set_modal(i18n.t("base.ui.modal.crew", {"count": next}), false)
 	_update_hud()
 
+func _refresh_construction_overlay() -> Dictionary:
+	if construction_visual_root == null or core == null:
+		return {}
+	construction_visual_root.bind(core)
+	return construction_visual_root.refresh()
+
 func _clear_placed_nodes() -> void:
 	for node in placed_nodes.values():
 		if is_instance_valid(node):
 			node.free()
 	placed_nodes.clear()
 	construction_nodes.clear()
+	if construction_visual_root != null:
+		construction_visual_root.clear()
 
 func _clear_placements() -> void:
 	if _editing_blocked():
@@ -10669,6 +10687,8 @@ func _load_world(from_menu := false) -> bool:
 		_add_placement_visual(
 			placement, construction_index.get(int(placement.get("id", -1)), {})
 		)
+	# Recompute the phase overlay from the restored sites; nothing is stored.
+	_refresh_construction_overlay()
 	if placed_nodes.size() != int(state.get("count", -1)):
 		_set_modal(
 			i18n.t("base.ui.modal.loaded_mismatch", {

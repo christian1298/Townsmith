@@ -1,0 +1,384 @@
+extends Node3D
+
+## Procedural in-world construction phase visuals (D-023).
+##
+## Presentation only. Every `refresh()` recomputes the scene from the
+## authoritative bridge state (`construction_sites` + `world_placements`), so a
+## pause, a reload, or a save/load round trip cannot desync the overlay from the
+## simulation: there is no stored ghost geometry to restore. The module never
+## writes to the bridge, so it cannot change a site, placement, treasury,
+## population, world checksum, or save.
+##
+## Phase coverage: `survey` draws nothing; `foundation` through `inspection` add
+## a foundation slab, a rising shell, material piles, a scaffold frame, and a
+## crane mast; `complete` draws nothing so the finished building is left to the
+## existing placement mesh.
+##
+## A site node is rebuilt only when its derived key (phase, quantized progress,
+## delivered-material ratio, footprint) changes. A refresh while the simulation
+## is paused is therefore a no-op, and a construction tick only pays for sites
+## that actually moved. Geometry is offset slightly inside the existing
+## progress-scaled blueprint mesh to avoid z-fighting with it.
+
+const PHASE_RANK := {
+	"survey": 0,
+	"foundation": 1,
+	"structure": 2,
+	"envelope": 3,
+	"utilities": 4,
+	"finish": 5,
+	"inspection": 6,
+	"complete": 7,
+}
+
+const SLAB_HEIGHT := 0.12
+const WALL_THICKNESS := 0.12
+const WALL_INSET := 0.08
+const SCAFFOLD_OFFSET := 0.12
+const PILE_MIN_SCALE := 0.15
+const PILE_CLEAR_RATIO := 0.05
+
+var core
+var _sites: Dictionary = {}
+var _keys: Dictionary = {}
+var _signature := ""
+var _materials: Dictionary = {}
+
+## Attach the bridge object. Does not read or draw until `refresh()`.
+func bind(source) -> void:
+	core = source
+
+## Drop every visual. Safe to call with no core.
+func clear() -> void:
+	for node in _sites.values():
+		if is_instance_valid(node):
+			node.free()
+	_sites.clear()
+	_keys.clear()
+	_signature = ""
+
+## Recompute every site from bridge state.
+##
+## Returns `{ ok, sites, meshes, signature }`. A missing bridge or a failed read
+## clears the overlay and reports `ok=false`; it never throws.
+func refresh() -> Dictionary:
+	if core == null:
+		clear()
+		return {"ok": false, "sites": 0, "meshes": 0, "signature": "0"}
+
+	var placements := {}
+	var placement_state = core.world_placements()
+	if typeof(placement_state) == TYPE_DICTIONARY:
+		for placement in placement_state.get("placements", []):
+			placements[int(placement.get("id", -1))] = placement
+
+	var site_state = core.construction_sites()
+	var seen := {}
+	var keys: Array[String] = []
+	var meshes := 0
+	var record_list: Array = []
+	if typeof(site_state) == TYPE_DICTIONARY:
+		record_list = site_state.get("sites", [])
+
+	for site in record_list:
+		var id := int(site.get("id", -1))
+		var phase := str(site.get("phase", "survey"))
+		var rank := int(PHASE_RANK.get(phase, 0))
+		# Survey has no visible work yet; complete removes the overlay.
+		if id < 0 or rank < 1 or rank > 6:
+			continue
+		var placement: Dictionary = placements.get(id, {})
+		if placement.is_empty():
+			continue
+		var key := _site_key(id, placement, site, phase)
+		seen[id] = true
+		keys.append(key)
+		if _sites.has(id) and str(_keys.get(id, "")) == key and is_instance_valid(_sites[id]):
+			meshes += _mesh_count(_sites[id])
+			continue
+		if _sites.has(id) and is_instance_valid(_sites[id]):
+			(_sites[id] as Node).free()
+		var node := _build_site(id, placement, site, phase)
+		_sites[id] = node
+		_keys[id] = key
+		meshes += _mesh_count(node)
+
+	for id in _sites.keys().duplicate():
+		if seen.has(id):
+			continue
+		if is_instance_valid(_sites[id]):
+			(_sites[id] as Node).free()
+		_sites.erase(id)
+		_keys.erase(id)
+
+	_signature = ";".join(keys)
+	return {
+		"ok": true,
+		"sites": _sites.size(),
+		"meshes": meshes,
+		"signature": signature(),
+	}
+
+## The site pivot for one placement id, or null.
+func node_for(id: int) -> Node3D:
+	var node = _sites.get(id)
+	if node == null or not is_instance_valid(node):
+		return null
+	return node
+
+## Number of drawn construction sites.
+func visual_count() -> int:
+	return _sites.size()
+
+## Total `MeshInstance3D` parts across every site.
+func mesh_count() -> int:
+	var total := 0
+	for node in _sites.values():
+		if is_instance_valid(node):
+			total += _mesh_count(node)
+	return total
+
+## Stable digest of the drawn state (phase + quantized progress per site).
+func signature() -> String:
+	if _signature == "":
+		return "0"
+	return _signature.sha256_text().substr(0, 16)
+
+func _site_key(id: int, placement: Dictionary, site: Dictionary, phase: String) -> String:
+	var bounds: PackedFloat32Array = placement.get("bounds", PackedFloat32Array())
+	var width := float(bounds[0]) if bounds.size() == 3 else 0.0
+	var height := float(bounds[1]) if bounds.size() == 3 else 0.0
+	var depth := float(bounds[2]) if bounds.size() == 3 else 0.0
+	var progress := clampf(float(site.get("progress", 0.0)), 0.0, 1.0)
+	var required := maxf(float(site.get("materials_required", 0)), 1.0)
+	var ratio := clampf(float(site.get("materials_delivered", 0)) / required, 0.0, 1.0)
+	return "%d:%s:%d:%d:%d:%d:%d" % [
+		id,
+		phase,
+		roundi(progress * 1000.0),
+		roundi(ratio * 100.0),
+		roundi(width * 10.0),
+		roundi(height * 10.0),
+		roundi(depth * 10.0),
+	]
+
+func _build_site(id: int, placement: Dictionary, site: Dictionary, phase: String) -> Node3D:
+	var bounds: PackedFloat32Array = placement.get("bounds", PackedFloat32Array())
+	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+	var width := maxf(float(bounds[0]) if bounds.size() == 3 else 6.0, 0.5)
+	var height := maxf(float(bounds[1]) if bounds.size() == 3 else 6.0, 0.5)
+	var depth := maxf(float(bounds[2]) if bounds.size() == 3 else 6.0, 0.5)
+	var progress := clampf(float(site.get("progress", 0.0)), 0.0, 1.0)
+	var rank := int(PHASE_RANK.get(phase, 0))
+
+	var root := Node3D.new()
+	root.name = "ConstructionSite%d" % id
+	if center.size() == 3:
+		root.position = Vector3(center[0], center[1], center[2])
+	root.rotation_degrees = Vector3(0.0, float(placement.get("rotation_deg", 0)), 0.0)
+	root.set_meta("placement_id", id)
+	root.set_meta("phase", phase)
+
+	var shell_fraction := _shell_fraction(rank, progress)
+	var shell_height := clampf(height * shell_fraction, 0.25, height)
+
+	# Foundation slab, sitting on the placement foundation.
+	_add_box(
+		root,
+		"FoundationSlab",
+		Vector3(width * 0.98, SLAB_HEIGHT, depth * 0.98),
+		Vector3(0.0, SLAB_HEIGHT * 0.5, 0.0),
+		_material("shell")
+	)
+
+	# Rising shell walls, held just inside the progress-scaled placement mesh.
+	var shell := Node3D.new()
+	shell.name = "Shell"
+	root.add_child(shell)
+	var inner_width := maxf(width - WALL_INSET * 2.0, 0.2)
+	var inner_depth := maxf(depth - WALL_INSET * 2.0, 0.2)
+	var wall_z := maxf(depth * 0.5 - WALL_INSET, 0.1)
+	var wall_x := maxf(width * 0.5 - WALL_INSET, 0.1)
+	_add_box(
+		shell, "WallNorth",
+		Vector3(inner_width, shell_height, WALL_THICKNESS),
+		Vector3(0.0, shell_height * 0.5, -wall_z), _material("shell")
+	)
+	_add_box(
+		shell, "WallSouth",
+		Vector3(inner_width, shell_height, WALL_THICKNESS),
+		Vector3(0.0, shell_height * 0.5, wall_z), _material("shell")
+	)
+	_add_box(
+		shell, "WallWest",
+		Vector3(WALL_THICKNESS, shell_height, inner_depth),
+		Vector3(-wall_x, shell_height * 0.5, 0.0), _material("shell")
+	)
+	_add_box(
+		shell, "WallEast",
+		Vector3(WALL_THICKNESS, shell_height, inner_depth),
+		Vector3(wall_x, shell_height * 0.5, 0.0), _material("shell")
+	)
+
+	# Delivered material pile: shrinks as the site consumes its stockpile.
+	var required := maxf(float(site.get("materials_required", 0)), 1.0)
+	var outstanding := clampf(
+		1.0 - float(site.get("materials_delivered", 0)) / required, 0.0, 1.0
+	)
+	if rank <= 3 and outstanding > PILE_CLEAR_RATIO:
+		var piles := Node3D.new()
+		piles.name = "MaterialPiles"
+		root.add_child(piles)
+		var pile_x := width * 0.5 + 0.75
+		var pile_z := maxf(depth * 0.5 - 0.6, 0.3)
+		var sand := lerpf(PILE_MIN_SCALE, 0.9, outstanding)
+		var brick := lerpf(PILE_MIN_SCALE, 0.7, outstanding)
+		_add_box(
+			piles, "SandPile", Vector3(sand, sand * 0.55, sand),
+			Vector3(pile_x, sand * 0.275, pile_z), _material("pile_sand")
+		)
+		_add_box(
+			piles, "BrickPile", Vector3(brick, brick * 0.45, brick * 0.8),
+			Vector3(pile_x + sand + 0.35, brick * 0.225, pile_z), _material("pile_brick")
+		)
+		_add_box(
+			piles, "TimberPile", Vector3(brick * 0.5, brick * 0.3, brick * 1.4),
+			Vector3(pile_x + 0.2, brick * 0.15, pile_z - sand - 0.55), _material("scaffold")
+		)
+
+	# Scaffold frame, one bay taller than the shell.
+	if rank >= 2:
+		var scaffold := Node3D.new()
+		scaffold.name = "Scaffold"
+		root.add_child(scaffold)
+		var post_height := minf(height + 0.8, maxf(shell_height + 0.6, 1.2))
+		var post_x := width * 0.5 + SCAFFOLD_OFFSET
+		var post_z := depth * 0.5 + SCAFFOLD_OFFSET
+		for side_x in [-1.0, 1.0]:
+			for side_z in [-1.0, 1.0]:
+				_add_box(
+					scaffold, "Post", Vector3(0.12, post_height, 0.12),
+					Vector3(side_x * post_x, post_height * 0.5, side_z * post_z),
+					_material("scaffold")
+				)
+		for level in [0.45, 0.9]:
+			var rail_y := post_height * float(level)
+			_add_box(
+				scaffold, "Rail", Vector3(post_x * 2.0 + 0.12, 0.09, 0.09),
+				Vector3(0.0, rail_y, post_z), _material("scaffold")
+			)
+			_add_box(
+				scaffold, "Rail", Vector3(post_x * 2.0 + 0.12, 0.09, 0.09),
+				Vector3(0.0, rail_y, -post_z), _material("scaffold")
+			)
+			_add_box(
+				scaffold, "Rail", Vector3(0.09, 0.09, post_z * 2.0 + 0.12),
+				Vector3(post_x, rail_y, 0.0), _material("scaffold")
+			)
+			_add_box(
+				scaffold, "Rail", Vector3(0.09, 0.09, post_z * 2.0 + 0.12),
+				Vector3(-post_x, rail_y, 0.0), _material("scaffold")
+			)
+
+	# Crane mast and jib while the frame and envelope are erected.
+	if rank >= 2 and rank <= 4:
+		var crane := Node3D.new()
+		crane.name = "Crane"
+		root.add_child(crane)
+		var mast_height := minf(height + 3.0, 14.0)
+		var mast_x := -(width * 0.5 + 1.5)
+		var mast_z := -(depth * 0.5 + 1.0)
+		var jib_length := clampf(width * 0.75, 2.5, 8.0)
+		_add_box(
+			crane, "Mast", Vector3(0.26, mast_height, 0.26),
+			Vector3(mast_x, mast_height * 0.5, mast_z), _material("crane")
+		)
+		_add_box(
+			crane, "Jib", Vector3(jib_length, 0.16, 0.16),
+			Vector3(mast_x + jib_length * 0.5, mast_height, mast_z),
+			_material("crane")
+		)
+		_add_box(
+			crane, "CounterJib", Vector3(1.4, 0.14, 0.14),
+			Vector3(mast_x - 0.7, mast_height, mast_z), _material("crane")
+		)
+		var hook_y := mast_height - minf(mast_height * 0.35, 4.0)
+		var hook_x := mast_x + jib_length * 0.6
+		_add_box(
+			crane, "HookLine", Vector3(0.05, mast_height - hook_y, 0.05),
+			Vector3(hook_x, (mast_height + hook_y) * 0.5, mast_z), _material("crane")
+		)
+		_add_box(
+			crane, "HookBlock", Vector3(0.28, 0.3, 0.28),
+			Vector3(hook_x, hook_y, mast_z), _material("crane")
+		)
+
+	add_child(root)
+	return root
+
+## Share of the building height the shell has reached at a phase.
+func _shell_fraction(rank: int, progress: float) -> float:
+	match rank:
+		1:
+			return 0.08 + 0.06 * progress
+		2:
+			return 0.16 + 0.40 * progress
+		3:
+			return 0.58 + 0.22 * progress
+		4:
+			return 0.80 + 0.12 * progress
+		5:
+			return 0.92 + 0.06 * progress
+		6:
+			return 0.99
+	return 0.0
+
+func _add_box(
+	parent: Node3D,
+	node_name: String,
+	size: Vector3,
+	position: Vector3,
+	material: StandardMaterial3D
+) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var instance := MeshInstance3D.new()
+	instance.name = node_name
+	instance.mesh = mesh
+	instance.position = position
+	instance.material_override = material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(instance)
+	return instance
+
+func _mesh_count(node: Node) -> int:
+	var total := 1 if node is MeshInstance3D else 0
+	for child in node.get_children():
+		total += _mesh_count(child)
+	return total
+
+func _material(kind: String) -> StandardMaterial3D:
+	if _materials.has(kind):
+		return _materials[kind]
+	var material := StandardMaterial3D.new()
+	material.roughness = 1.0
+	material.metallic = 0.0
+	match kind:
+		"shell":
+			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			material.albedo_color = Color(0.78, 0.72, 0.60, 0.82)
+			material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		"scaffold":
+			material.albedo_color = Color(0.52, 0.38, 0.22)
+		"crane":
+			material.albedo_color = Color(0.92, 0.66, 0.12)
+			material.emission_enabled = true
+			material.emission = Color(0.35, 0.22, 0.02)
+		"pile_sand":
+			material.albedo_color = Color(0.80, 0.72, 0.46)
+		"pile_brick":
+			material.albedo_color = Color(0.62, 0.30, 0.22)
+		_:
+			material.albedo_color = Color(0.7, 0.7, 0.7)
+	_materials[kind] = material
+	return material
