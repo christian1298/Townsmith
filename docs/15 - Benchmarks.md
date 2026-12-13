@@ -2,7 +2,7 @@
 title: Benchmarks
 project: Townsmith
 status: proposed
-updated: 2026-12-12
+updated: 2026-12-17
 tags:
   - townsmith
   - performance
@@ -177,6 +177,9 @@ Each scene has one or more **fixed camera routes**. A route is a sequence of way
 - **Deterministic:** no user input, no random camera shake, no dynamic events unless pre-scripted.
 - **Route hash** is recorded in the result; changing the route invalidates comparisons.
 - **Degenerate and vertical waypoints (audit F-037):** all four route consumers (`benchmark.gd`, `slice_benchmark.gd`, `metropolis_gate.gd`, `metropolis_voxel_gate.gd`) place the camera through the shared `godot/bench_route.gd::apply_pose(camera, pos, look)`. A sample whose position equals its look-at target is skipped after a one-time warning (the camera keeps its previous pose), and a near-vertical forward axis swaps the up vector to `Vector3.FORWARD` at the same 89° cut as `mayor_camera.gd`. Without this the default `phase0_flyover.json` waypoint `[128, 60, 128] → [128, 30, 128]` is exactly vertical and floods `look_at` errors. Verified headless: `res://benchmark.tscn -- --duration 2 --warmup 0` completes with 263 frames, exit 0, and no `look_at`, up-vector, or degenerate-pose diagnostic.
+
+> [!tip] Route playback in the benchmark screen
+> The player-facing benchmark screen (`res://bench_screen.tscn`) can play any route in a small SubViewport preview without running a measurement: focus a route row and press **Play**, then **Pause/Stop/Reset** (Space/Esc/R, pad A/B/X). Playback validates the route first (missing file, malformed JSON, bad schema, non-increasing `t`) and refuses it by name; it never writes a result, changes a report, or touches the gate. Marker: `BENCH_PLAYBACK status=ok checks=<n> play=1 stop=1 reset=1 corrupt=1 noresult=1 pad=1 i18n=1` from `scripts/smoke_bench_screen.sh`.
 
 Example route format:
 

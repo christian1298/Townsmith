@@ -21,6 +21,13 @@ extends Control
 ## curve derived from p50/p95/p99/max and label it `aggregated` — never raw
 ## samples. Fixtures are labelled `fixture`; raw arrays are labelled `summary`.
 ##
+## A **Camera route playback** panel plays one of the three benchmark routes in
+## a small preview world. Selecting a route row reveals its Play button; the
+## toolbar adds Pause, Stop, and Reset. The route JSON is validated first
+## (`godot/bench_playback.gd`), and a rejected route names its reason instead of
+## starting. Playback is report-only: it measures nothing, writes no result, and
+## adds nothing to the exported report.
+##
 ## A separate read-only **Reference gate** card looks for the recorded gate JSON
 ## under `benchmarks/results/gate/` (`--gate-dir PATH` overrides the directory).
 ## When a file exists, the screen runs
@@ -36,6 +43,8 @@ extends Control
 ##   godot --path godot res://bench_screen.tscn -- --output /tmp/report.json
 ##   godot --path godot res://bench_screen.tscn -- --gate-dir /tmp/gate
 ##   godot --path godot res://bench_screen.tscn -- --run --duration 30 --warmup 3
+##   godot --path godot res://bench_screen.tscn -- --locale de
+##   godot --path godot res://bench_screen.tscn -- --playback-route PATH
 ##
 ## Headless structural smoke (no display, no scene runs):
 ##   godot --headless --path godot res://bench_screen.tscn -- --smoke
@@ -45,6 +54,17 @@ extends Control
 const RESULT_DIR := "benchmarks/results"
 const GATE_DIR := "benchmarks/results/gate"
 const GATE_CHECK_SCRIPT := "scripts/check_metropolis_gate.py"
+const BenchPlayback = preload("res://bench_playback.gd")
+const BenchRoute = preload("res://bench_route.gd")
+## Route-level UI tick. The camera follows every frame; only the labels and the
+## progress line wait for this interval, so playback adds no per-frame churn.
+const PLAYBACK_UI_INTERVAL_S := 0.1
+const PLAYBACK_PREVIEW_WIDTH := 384.0
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but no
+## named enum constants on Control).
+const A11Y_LIVE_OFF := 0
+const A11Y_LIVE_POLITE := 1
+const A11Y_LIVE_ASSERTIVE := 2
 const GATE_MARKER := "METROPOLIS_GATE status="
 const GATE_PYTHON := ["python3", "python"]
 # OS.execute returns -1 when the child cannot start and 127 when execvp cannot
@@ -139,6 +159,73 @@ const GRAPH_SOURCE_FIXTURE := "fixture"
 const GRAPH_SOURCE_AGGREGATED := "aggregated"
 const GRAPH_SOURCE_SUMMARY := "summary"
 const FRAME_SAMPLE_KEYS := ["frametimes_ms", "frame_times_ms", "frames_ms", "samples_ms"]
+
+## Deterministic 3D stand-in for the benchmark scene. It exists only to make a
+## route readable: a ground plane, fixed boxes, one sun, and the route camera.
+## No save, city, or core state is loaded or modified.
+class PlaybackPreview extends Node3D:
+	const RouteHelper = preload("res://bench_route.gd")
+	const GROUND_SIZE := 900.0
+	const BOX_COUNT := 48
+	## Fixed LCG seed so every run builds the same skyline.
+	const SEED := 20261213
+
+	var camera: Camera3D
+
+	func _init() -> void:
+		var environment := Environment.new()
+		environment.background_mode = Environment.BG_COLOR
+		environment.background_color = Color(0.055, 0.07, 0.09)
+		environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		environment.ambient_light_color = Color(0.62, 0.68, 0.78)
+		environment.ambient_light_energy = 0.55
+		var world_environment := WorldEnvironment.new()
+		world_environment.environment = environment
+		add_child(world_environment)
+
+		var sun := DirectionalLight3D.new()
+		sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
+		sun.light_energy = 0.9
+		add_child(sun)
+
+		var ground := MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(GROUND_SIZE, GROUND_SIZE)
+		ground.mesh = plane
+		ground.material_override = _material(Color(0.11, 0.15, 0.13))
+		add_child(ground)
+
+		var state := SEED
+		for index in range(BOX_COUNT):
+			state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+			var x := float((state >> 8) % 760) - 380.0
+			state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+			var z := float((state >> 8) % 760) - 380.0
+			state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+			var width := 8.0 + float((state >> 4) % 26)
+			var height := 6.0 + float((state >> 9) % 60)
+			var box := MeshInstance3D.new()
+			var mesh := BoxMesh.new()
+			mesh.size = Vector3(width, height, width * 0.8)
+			box.mesh = mesh
+			box.position = Vector3(x, height * 0.5, z)
+			var tint := 0.18 + float((state >> 14) % 18) * 0.01
+			box.material_override = _material(Color(tint, tint * 1.08, tint * 1.2))
+			add_child(box)
+
+		camera = Camera3D.new()
+		camera.fov = 70.0
+		camera.near = 0.5
+		camera.far = 2000.0
+		add_child(camera)
+		camera.current = true
+		RouteHelper.apply_pose(camera, Vector3(0.0, 90.0, 420.0), Vector3(0.0, 20.0, 0.0))
+
+	func _material(color: Color) -> StandardMaterial3D:
+		var material := StandardMaterial3D.new()
+		material.albedo_color = color
+		material.roughness = 0.9
+		return material
 
 ## Compact frame-time plot. One instance per scene card; redrawn on resize.
 class FrameGraph extends Control:
@@ -258,6 +345,10 @@ var output_path := DEFAULT_OUTPUT
 var gate_dir := ""
 var live_duration_s := LIVE_DURATION_S
 var live_warmup_s := LIVE_WARMUP_S
+var locale := "en"
+var playback_route := ""
+var playback_corrupt_route := ""
+var playback_bad_schema := ""
 var _export_status: Label
 var _run_status: Label
 var _run_button: Button
@@ -268,6 +359,23 @@ var _gate_eval_cache: Dictionary = {}
 var _report: Dictionary = {}
 var _running := false
 var _completed_tiers: Array[String] = []
+var _playback
+var _playback_preview: SubViewport
+var _playback_preview_container: SubViewportContainer
+var _playback_camera: Camera3D
+var _playback_rows: Array = []
+var _playback_row_index := 0
+var _playback_title: Label
+var _playback_subtitle: Label
+var _playback_status: Label
+var _playback_progress: Label
+var _playback_pause: Button
+var _playback_stop: Button
+var _playback_reset: Button
+var _playback_ui_clock := 0.0
+var _playback_checks := 0
+var _playback_failures: PackedStringArray = []
+var _playback_flags := {}
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -277,6 +385,13 @@ func _ready() -> void:
 	gate_dir = _arg(args, "--gate-dir", "")
 	live_duration_s = _positive_float(_arg(args, "--duration", str(LIVE_DURATION_S)), LIVE_DURATION_S)
 	live_warmup_s = _positive_float(_arg(args, "--warmup", str(LIVE_WARMUP_S)), LIVE_WARMUP_S)
+	locale = _arg(args, "--locale", "en")
+	playback_route = _arg(args, "--playback-route", "")
+	playback_corrupt_route = _arg(args, "--playback-corrupt", "")
+	playback_bad_schema = _arg(args, "--playback-bad-schema", "")
+	_playback = BenchPlayback.new()
+	_playback.set_locale(locale)
+	_reset_playback_flags()
 
 	_report = _build_report(smoke_mode)
 	_build_ui(_report)
@@ -303,6 +418,19 @@ func _ready() -> void:
 		str((_report.get("overall", {}) as Dictionary).get("rating", "unknown")),
 		(_report.get("scenes", []) as Array).size(),
 	])
+
+func _process(delta: float) -> void:
+	if _playback == null or not _playback.is_playing():
+		return
+	_playback.advance(delta)
+	_apply_playback_pose()
+	if not _playback.is_playing():
+		_refresh_playback_labels()
+		return
+	_playback_ui_clock += delta
+	if _playback_ui_clock >= PLAYBACK_UI_INTERVAL_S:
+		_playback_ui_clock = 0.0
+		_refresh_playback_labels()
 
 func _arg(args: PackedStringArray, name: String, fallback: String) -> String:
 	var index := args.find(name)
@@ -516,6 +644,17 @@ func _refresh_ui(report: Dictionary, run_status: String) -> void:
 	_export_status = null
 	_run_status = null
 	_run_button = null
+	_playback_preview = null
+	_playback_preview_container = null
+	_playback_camera = null
+	_playback_rows = []
+	_playback_title = null
+	_playback_subtitle = null
+	_playback_status = null
+	_playback_progress = null
+	_playback_pause = null
+	_playback_stop = null
+	_playback_reset = null
 	_build_ui(report)
 	_set_run_status(run_status)
 
@@ -1139,13 +1278,20 @@ func _build_ui(report: Dictionary) -> void:
 	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(background)
 
+	var scroll := ScrollContainer.new()
+	scroll.name = "BenchScroll"
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(scroll)
+
 	var margin := MarginContainer.new()
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	margin.add_theme_constant_override("margin_left", 48)
 	margin.add_theme_constant_override("margin_top", 36)
 	margin.add_theme_constant_override("margin_right", 48)
 	margin.add_theme_constant_override("margin_bottom", 32)
-	add_child(margin)
+	scroll.add_child(margin)
 
 	var root := VBoxContainer.new()
 	root.add_theme_constant_override("separation", 14)
@@ -1179,6 +1325,7 @@ func _build_ui(report: Dictionary) -> void:
 			cards.add_child(_build_scene_card(scene))
 			_card_count += 1
 
+	root.add_child(_build_playback_panel())
 	root.add_child(_build_reference_gate_panel(report))
 
 	var footer := HBoxContainer.new()
@@ -1212,6 +1359,717 @@ func _build_ui(report: Dictionary) -> void:
 	_run_status.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
 	_run_status.add_theme_font_size_override("font_size", 14)
 	footer.add_child(_run_status)
+
+func _build_playback_panel() -> PanelContainer:
+	_playback_rows = []
+
+	var panel := PanelContainer.new()
+	panel.name = "PlaybackPanel"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.075, 0.085, 0.10)
+	style.border_color = Color(0.28, 0.32, 0.38)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(16.0)
+	panel.add_theme_stylebox_override("panel", style)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 12)
+	box.add_child(header)
+
+	_playback_title = Label.new()
+	_playback_title.text = _playback.t("title")
+	_playback_title.add_theme_font_size_override("font_size", 20)
+	header.add_child(_playback_title)
+
+	_playback_subtitle = Label.new()
+	_playback_subtitle.text = _playback.t("subtitle")
+	_playback_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_playback_subtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_playback_subtitle.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
+	_playback_subtitle.add_theme_font_size_override("font_size", 12)
+	header.add_child(_playback_subtitle)
+
+	var body := HBoxContainer.new()
+	body.add_theme_constant_override("separation", 16)
+	box.add_child(body)
+	body.add_child(_build_playback_preview())
+
+	var column := VBoxContainer.new()
+	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	column.add_theme_constant_override("separation", 6)
+	body.add_child(column)
+
+	for index in range(SCENE_SPECS.size()):
+		column.add_child(_build_playback_row(index))
+
+	var controls := HBoxContainer.new()
+	controls.add_theme_constant_override("separation", 8)
+	column.add_child(controls)
+
+	_playback_pause = _playback_button("pause", _on_playback_pause)
+	_playback_stop = _playback_button("stop", _on_playback_stop)
+	_playback_reset = _playback_button("reset", _on_playback_reset)
+	controls.add_child(_playback_pause)
+	controls.add_child(_playback_stop)
+	controls.add_child(_playback_reset)
+
+	_playback_status = Label.new()
+	_playback_status.name = "PlaybackStatus"
+	_playback_status.text = _playback.t("status_idle")
+	_playback_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_playback_status.add_theme_color_override("font_color", Color(0.70, 0.75, 0.82))
+	_playback_status.add_theme_font_size_override("font_size", 13)
+	column.add_child(_playback_status)
+
+	_playback_progress = Label.new()
+	_playback_progress.name = "PlaybackProgress"
+	_playback_progress.text = _playback.t("progress_empty")
+	_playback_progress.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68))
+	_playback_progress.add_theme_font_size_override("font_size", 12)
+	column.add_child(_playback_progress)
+
+	_sync_playback_rows()
+	_sync_playback_a11y()
+	_refresh_playback_labels()
+	return panel
+
+func _build_playback_preview() -> SubViewportContainer:
+	var preview_world := PlaybackPreview.new()
+	_playback_camera = preview_world.camera
+
+	var viewport := SubViewport.new()
+	viewport.name = "PlaybackViewport"
+	viewport.own_world_3d = true
+	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	viewport.size = Vector2i(int(PLAYBACK_PREVIEW_WIDTH), int(PLAYBACK_PREVIEW_WIDTH * 9.0 / 16.0))
+	viewport.add_child(preview_world)
+	_playback_preview = viewport
+
+	var container := SubViewportContainer.new()
+	container.name = "PlaybackPreview"
+	container.stretch = true
+	container.custom_minimum_size = Vector2(PLAYBACK_PREVIEW_WIDTH, PLAYBACK_PREVIEW_WIDTH * 9.0 / 16.0)
+	container.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	container.add_child(viewport)
+	_playback_preview_container = container
+	return container
+
+func _build_playback_row(index: int) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+
+	var spec: Dictionary = SCENE_SPECS[index]
+	var tier := str(spec.get("id", ""))
+	var route_path := _playback_route_path(index)
+	var duration := _playback_route_duration(index)
+
+	var row_button := Button.new()
+	row_button.name = "PlaybackRow_%s" % tier
+	row_button.text = _playback.t("row_label", [
+		_playback_tier_name(tier),
+		route_path.get_file(),
+		duration,
+	])
+	row_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	row_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row_button.focus_mode = Control.FOCUS_ALL
+	row_button.add_theme_stylebox_override("focus", _focus_style())
+	row_button.pressed.connect(_on_playback_row_pressed.bind(index))
+	row_button.focus_entered.connect(_on_playback_row_focus.bind(index))
+	row.add_child(row_button)
+
+	var play := Button.new()
+	play.name = "PlaybackRowPlay_%s" % tier
+	play.text = _playback.t("play")
+	play.focus_mode = Control.FOCUS_ALL
+	play.add_theme_stylebox_override("focus", _focus_style())
+	play.pressed.connect(_on_playback_row_play.bind(index))
+	play.visible = index == _playback_row_index
+	row.add_child(play)
+
+	_playback_rows.append({
+		"tier": tier,
+		"button": row_button,
+		"play": play,
+		"path": route_path,
+		"duration": duration,
+	})
+	return row
+
+func _playback_button(key: String, callback: Callable) -> Button:
+	var button := Button.new()
+	button.name = "Playback_%s" % key.capitalize()
+	button.text = _playback.t(key)
+	button.focus_mode = Control.FOCUS_ALL
+	button.add_theme_stylebox_override("focus", _focus_style())
+	button.pressed.connect(callback)
+	return button
+
+func _focus_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.0, 0.0, 0.0, 0.0)
+	style.border_color = Color(0.96, 0.75, 0.30)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(4)
+	style.set_content_margin_all(2.0)
+	return style
+
+func _playback_route_path(index: int) -> String:
+	if index == 0 and not playback_route.is_empty():
+		return playback_route
+	var spec: Dictionary = SCENE_SPECS[clampi(index, 0, SCENE_SPECS.size() - 1)]
+	return _project_root().path_join(str(spec.get("route", "")))
+
+## Row duration hint. A missing or unreadable route shows `0 s`; the route is
+## still validated (and rejected with a named reason) when it is played.
+func _playback_route_duration(index: int) -> float:
+	var text := FileAccess.get_file_as_string(_playback_route_path(index))
+	if text.is_empty():
+		return 0.0
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return 0.0
+	var value: Variant = (parsed as Dictionary).get("duration_seconds")
+	if _is_finite_number(value):
+		return float(value)
+	return 0.0
+
+func _playback_tier_name(tier: String) -> String:
+	match tier:
+		"early":
+			return _playback.t("tier_early")
+		"mid":
+			return _playback.t("tier_mid")
+		"late":
+			return _playback.t("tier_late")
+	return tier
+
+func _sync_playback_rows() -> void:
+	var count := _playback_rows.size()
+	if count == 0:
+		return
+	_playback_row_index = clampi(_playback_row_index, 0, count - 1)
+	for index in range(count):
+		var entry: Dictionary = _playback_rows[index]
+		var button: Button = entry["button"]
+		var play: Button = entry["play"]
+		play.visible = index == _playback_row_index
+		var previous: Dictionary = _playback_rows[(index - 1 + count) % count]
+		var next: Dictionary = _playback_rows[(index + 1) % count]
+		button.focus_neighbor_right = button.get_path_to(play)
+		button.focus_neighbor_top = button.get_path_to(previous["button"])
+		button.focus_neighbor_bottom = button.get_path_to(next["button"])
+		play.focus_neighbor_left = play.get_path_to(button)
+		play.focus_neighbor_top = play.get_path_to(previous["play"])
+		play.focus_neighbor_bottom = play.get_path_to(next["play"])
+	if _playback_pause != null and _playback_stop != null and _playback_reset != null:
+		_playback_pause.focus_neighbor_right = _playback_pause.get_path_to(_playback_stop)
+		_playback_stop.focus_neighbor_left = _playback_stop.get_path_to(_playback_pause)
+		_playback_stop.focus_neighbor_right = _playback_stop.get_path_to(_playback_reset)
+		_playback_reset.focus_neighbor_left = _playback_reset.get_path_to(_playback_stop)
+		_playback_pause.focus_neighbor_top = _playback_pause.get_path_to(_playback_rows[0]["button"])
+
+func _sync_playback_a11y() -> void:
+	if _playback == null:
+		return
+	if _playback_title != null:
+		_playback_title.accessibility_name = _playback.t("title")
+		_playback_title.accessibility_description = _playback.t("a11y_title_desc")
+	if _playback_subtitle != null:
+		_playback_subtitle.accessibility_name = _playback.t("title")
+		_playback_subtitle.accessibility_description = _playback.t("subtitle")
+	if _playback_preview_container != null:
+		_playback_preview_container.accessibility_name = _playback.t("a11y_preview_name")
+		_playback_preview_container.accessibility_description = _playback.t("a11y_preview_desc")
+	for index in range(_playback_rows.size()):
+		var entry: Dictionary = _playback_rows[index]
+		var display := _playback_tier_name(str(entry.get("tier", "")))
+		var button: Button = entry["button"]
+		button.accessibility_name = _playback.t("a11y_row_name", [display])
+		button.accessibility_description = _playback.t("a11y_row_desc", [display])
+		var play: Button = entry["play"]
+		play.accessibility_name = _playback.t("a11y_play_name", [display])
+		play.accessibility_description = _playback.t("a11y_play_desc")
+	if _playback_pause != null:
+		_playback_pause.accessibility_name = _playback.t("pause")
+		_playback_pause.accessibility_description = _playback.t("a11y_pause_desc")
+	if _playback_stop != null:
+		_playback_stop.accessibility_name = _playback.t("stop")
+		_playback_stop.accessibility_description = _playback.t("a11y_stop_desc")
+	if _playback_reset != null:
+		_playback_reset.accessibility_name = _playback.t("reset")
+		_playback_reset.accessibility_description = _playback.t("a11y_reset_desc")
+
+func _apply_playback_locale() -> void:
+	if _playback == null:
+		return
+	if _playback_title != null:
+		_playback_title.text = _playback.t("title")
+	if _playback_subtitle != null:
+		_playback_subtitle.text = _playback.t("subtitle")
+	for index in range(_playback_rows.size()):
+		var entry: Dictionary = _playback_rows[index]
+		var display := _playback_tier_name(str(entry.get("tier", "")))
+		var button: Button = entry["button"]
+		button.text = _playback.t("row_label", [
+			display,
+			str(entry.get("path", "")).get_file(),
+			float(entry.get("duration", 0.0)),
+		])
+		var play_button: Button = entry["play"]
+		play_button.text = _playback.t("play")
+	if _playback_pause != null:
+		_playback_pause.text = _playback.t("pause")
+	if _playback_stop != null:
+		_playback_stop.text = _playback.t("stop")
+	if _playback_reset != null:
+		_playback_reset.text = _playback.t("reset")
+	_sync_playback_a11y()
+	_refresh_playback_labels()
+
+func _apply_playback_pose() -> void:
+	if _playback == null or _playback_camera == null:
+		return
+	var current: Dictionary = _playback.pose()
+	if current.is_empty():
+		return
+	BenchRoute.apply_pose(
+		_playback_camera,
+		current.get("position", Vector3.ZERO),
+		current.get("look_at", Vector3.FORWARD)
+	)
+	_playback_camera.fov = float(current.get("fov", 70.0))
+
+func _playback_status_color() -> Color:
+	match _playback.state:
+		BenchPlayback.STATE_REJECTED:
+			return RATING_COLORS["low"]
+		BenchPlayback.STATE_PLAYING:
+			return RATING_COLORS["good"]
+		BenchPlayback.STATE_PAUSED:
+			return RATING_COLORS["playable"]
+		BenchPlayback.STATE_FINISHED:
+			return RATING_COLORS["excellent"]
+	return Color(0.70, 0.75, 0.82)
+
+## Refresh every label and button state from the model. Called on every state
+## change and at most ten times a second while playing.
+func _refresh_playback_labels() -> void:
+	if _playback == null:
+		return
+	var status_text: String = _playback.status_text()
+	var progress_text: String = _playback.progress_text()
+	if _playback_status != null:
+		_playback_status.text = status_text
+		_playback_status.accessibility_description = status_text
+		_playback_status.accessibility_name = _playback.t("a11y_status_name")
+		_playback_status.accessibility_live = (
+			A11Y_LIVE_ASSERTIVE if _playback.state == BenchPlayback.STATE_REJECTED
+			else A11Y_LIVE_POLITE
+		)
+		_playback_status.add_theme_color_override("font_color", _playback_status_color())
+	if _playback_progress != null:
+		_playback_progress.text = progress_text
+		_playback_progress.accessibility_name = _playback.t("a11y_progress_name")
+		_playback_progress.accessibility_description = progress_text
+		_playback_progress.accessibility_live = A11Y_LIVE_POLITE
+	if _playback_pause != null:
+		_playback_pause.disabled = _playback.state != BenchPlayback.STATE_PLAYING and not (
+			_playback.loaded and _playback.state == BenchPlayback.STATE_PAUSED
+		)
+	if _playback_stop != null:
+		_playback_stop.disabled = not _playback.loaded
+	if _playback_reset != null:
+		_playback_reset.disabled = not _playback.loaded
+
+func _start_playback_path(route_path: String, index: int) -> bool:
+	if _playback == null:
+		return false
+	_playback_row_index = clampi(index, 0, maxi(_playback_rows.size() - 1, 0))
+	var result: Dictionary = _playback.load(route_path)
+	if not bool(result.get("ok", false)):
+		_sync_playback_rows()
+		_refresh_playback_labels()
+		return false
+	_playback.play()
+	_playback_ui_clock = 0.0
+	_apply_playback_pose()
+	_sync_playback_rows()
+	_refresh_playback_labels()
+	return true
+
+func _on_playback_row_pressed(index: int) -> void:
+	_playback_row_index = index
+	_start_playback_path(_playback_route_path(index), index)
+
+func _on_playback_row_focus(index: int) -> void:
+	_playback_row_index = index
+	_sync_playback_rows()
+
+func _on_playback_row_play(index: int) -> bool:
+	return _start_playback_path(_playback_route_path(index), index)
+
+func _toggle_playback() -> void:
+	if _playback == null or not _playback.loaded:
+		return
+	if _playback.state == BenchPlayback.STATE_PLAYING:
+		_playback.pause()
+	else:
+		_playback.play()
+		_playback_ui_clock = 0.0
+	_refresh_playback_labels()
+
+func _stop_playback() -> void:
+	if _playback == null:
+		return
+	_playback.stop()
+	_apply_playback_pose()
+	_refresh_playback_labels()
+
+func _reset_playback() -> void:
+	if _playback == null:
+		return
+	_playback.reset()
+	_apply_playback_pose()
+	_refresh_playback_labels()
+
+func _on_playback_pause() -> void:
+	_toggle_playback()
+
+func _on_playback_stop() -> void:
+	_stop_playback()
+
+func _on_playback_reset() -> void:
+	_reset_playback()
+
+## Keyboard and D-pad contract. `ui_accept` starts the focused row (or toggles
+## pause), `ui_cancel` stops, and up/down move the route rows. Returns whether
+## the action was handled, so a host can chain another handler.
+func _playback_handle_pad(action: String) -> bool:
+	if _playback == null or _playback_rows.is_empty():
+		return false
+	var count := _playback_rows.size()
+	match action:
+		"ui_up":
+			_playback_focus_row((_playback_row_index - 1 + count) % count)
+			return true
+		"ui_down":
+			_playback_focus_row((_playback_row_index + 1) % count)
+			return true
+		"ui_accept":
+			if _playback.state == BenchPlayback.STATE_PLAYING:
+				_playback.pause()
+				_refresh_playback_labels()
+				return true
+			if _playback.state == BenchPlayback.STATE_PAUSED and _playback.loaded:
+				_playback.play()
+				_refresh_playback_labels()
+				return true
+			return _on_playback_row_play(_playback_row_index)
+		"ui_cancel":
+			if _playback.state == BenchPlayback.STATE_PLAYING or _playback.state == BenchPlayback.STATE_PAUSED:
+				_stop_playback()
+				return true
+	return false
+
+func _playback_focus_row(index: int) -> void:
+	if _playback_rows.is_empty():
+		return
+	_playback_row_index = clampi(index, 0, _playback_rows.size() - 1)
+	_sync_playback_rows()
+	var button: Button = _playback_rows[_playback_row_index]["button"]
+	if button.is_inside_tree():
+		button.grab_focus()
+
+func _focus_neighbors_ok() -> bool:
+	if _playback_rows.size() != SCENE_SPECS.size():
+		return false
+	for entry_value in _playback_rows:
+		var entry: Dictionary = entry_value
+		var button: Button = entry.get("button")
+		var play: Button = entry.get("play")
+		if button == null or play == null:
+			return false
+		if button.focus_mode != Control.FOCUS_ALL or play.focus_mode != Control.FOCUS_ALL:
+			return false
+		if button.focus_neighbor_right.is_empty() or play.focus_neighbor_left.is_empty():
+			return false
+		if button.get_node_or_null(button.focus_neighbor_right) == null:
+			return false
+		if play.get_node_or_null(play.focus_neighbor_left) == null:
+			return false
+	return true
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if _playback == null or not (event is InputEventKey):
+		return
+	var key_event := event as InputEventKey
+	if not key_event.pressed or key_event.echo:
+		return
+	match key_event.keycode:
+		KEY_SPACE:
+			_toggle_playback()
+		KEY_ESCAPE:
+			_stop_playback()
+		KEY_R:
+			_reset_playback()
+		_:
+			return
+	get_viewport().set_input_as_handled()
+
+func _reset_playback_flags() -> void:
+	_playback_checks = 0
+	_playback_failures = PackedStringArray()
+	_playback_flags = {
+		"play": true,
+		"stop": true,
+		"reset": true,
+		"corrupt": true,
+		"noresult": true,
+		"pad": true,
+		"i18n": true,
+	}
+
+func _check_playback(condition: bool, label: String, group: String = "") -> bool:
+	_playback_checks += 1
+	if condition:
+		return true
+	_playback_failures.append(label)
+	if _playback_flags.has(group):
+		_playback_flags[group] = false
+	return false
+
+func _playback_flag_text() -> String:
+	return "play=%d stop=%d reset=%d corrupt=%d noresult=%d pad=%d i18n=%d" % [
+		int(_playback_flags.get("play", false)),
+		int(_playback_flags.get("stop", false)),
+		int(_playback_flags.get("reset", false)),
+		int(_playback_flags.get("corrupt", false)),
+		int(_playback_flags.get("noresult", false)),
+		int(_playback_flags.get("pad", false)),
+		int(_playback_flags.get("i18n", false)),
+	]
+
+func _playback_keys(code: String) -> PackedStringArray:
+	var table_value: Variant = BenchPlayback.TEXT.get(code, {})
+	if typeof(table_value) != TYPE_DICTIONARY:
+		return PackedStringArray()
+	var keys: Array = (table_value as Dictionary).keys()
+	keys.sort()
+	var out := PackedStringArray()
+	for key in keys:
+		out.append(str(key))
+	return out
+
+func _playback_has_unresolved_keys() -> bool:
+	for code in BenchPlayback.TEXT.keys():
+		var table: Dictionary = BenchPlayback.TEXT[code]
+		for key in table.keys():
+			if str(table[key]).contains("!" + str(key) + "!"):
+				return true
+	return false
+
+func _write_playback_text(path: String, text: String) -> String:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		push_error("Could not write playback fixture: " + path)
+		return path
+	file.store_string(text)
+	file.close()
+	return path
+
+## Headless contract for the playback panel. Returns the first failed check, or
+## `""` when every playback, rejection, report, pad, and locale check passed.
+## The camera path is advanced by explicit deltas, never by wall time.
+func _run_playback_smoke(report_path: String) -> String:
+	_reset_playback_flags()
+	if _playback == null:
+		return "model"
+	if not _check_playback(_playback_rows.size() == SCENE_SPECS.size(), "rows", "pad"):
+		return _playback_failures[0]
+	if not _check_playback(_playback_status != null and _playback_progress != null, "labels", "play"):
+		return _playback_failures[0]
+
+	# Report-only: hash the exported report before playback touches anything.
+	var report_before := FileAccess.get_md5(report_path)
+	if not _check_playback(not report_before.is_empty(), "report_readable", "noresult"):
+		return _playback_failures[0]
+
+	# Valid route: a shell fixture when supplied, otherwise the committed Early
+	# route. Both go through the same validation and clock.
+	var valid := playback_route
+	if valid.is_empty():
+		valid = _project_root().path_join(str(SCENE_SPECS[0]["route"]))
+	if not _check_playback(_start_playback_path(valid, 0), "play_start", "play"):
+		return _playback_failures[0]
+	if not _check_playback(_playback.state == BenchPlayback.STATE_PLAYING, "play_state", "play"):
+		return _playback_failures[0]
+	var first: Dictionary = _playback.pose()
+	if not _check_playback(int(first.get("index", -1)) == 0, "pose_first", "play"):
+		return _playback_failures[0]
+	if _playback_camera == null:
+		_check_playback(false, "camera_node", "play")
+		return _playback_failures[0]
+	var first_position: Vector3 = first.get("position", Vector3.ZERO)
+	_check_playback(_playback_camera.position.distance_to(first_position) < 0.01, "camera_first", "play")
+	var duration: float = _playback.duration_s
+	_check_playback(duration > 0.0, "duration", "play")
+
+	# Play advances the clock through a later keyframe and moves the camera.
+	_playback.advance(duration * 0.55)
+	_apply_playback_pose()
+	var mid: Dictionary = _playback.pose()
+	_check_playback(int(mid.get("index", 0)) >= 1, "pose_advance", "play")
+	_check_playback(_playback_camera.position.distance_to(first_position) > 0.01, "camera_moved", "play")
+	_check_playback(_playback.progress() > 0.5 and _playback.progress() < 0.6, "progress", "play")
+	_refresh_playback_labels()
+	_check_playback(_playback_status.text == _playback.status_text(), "status_label", "play")
+	_check_playback(_playback_progress.text == _playback.progress_text(), "progress_label", "play")
+
+	# Pause freezes the clock.
+	var paused_elapsed: float = _playback.elapsed_s
+	_check_playback(_playback.pause(), "pause", "stop")
+	_check_playback(_playback.state == BenchPlayback.STATE_PAUSED, "pause_state", "stop")
+	_playback.advance(duration)
+	_check_playback(is_equal_approx(_playback.elapsed_s, paused_elapsed), "pause_ignores_time", "stop")
+
+	# Stop returns to the first keyframe and keeps the route loaded.
+	_check_playback(_playback.stop(), "stop", "stop")
+	_check_playback(_playback.state == BenchPlayback.STATE_IDLE and _playback.elapsed_s == 0.0, "stop_state", "stop")
+	_apply_playback_pose()
+	_check_playback(_playback_camera.position.distance_to(first_position) < 0.01, "stop_camera", "stop")
+	_check_playback(_playback.loaded, "stop_keeps_route", "stop")
+
+	# Reset parks the camera on the first keyframe without unloading the route.
+	_check_playback(_playback.play(), "replay", "reset")
+	_playback.advance(duration * 0.8)
+	_apply_playback_pose()
+	_check_playback(_playback_camera.position.distance_to(first_position) > 0.01, "reset_moved", "reset")
+	_check_playback(_playback.reset(), "reset", "reset")
+	_check_playback(_playback.state == BenchPlayback.STATE_PAUSED, "reset_state", "reset")
+	_apply_playback_pose()
+	_check_playback(
+		_playback.elapsed_s == 0.0 and _playback_camera.position.distance_to(first_position) < 0.01,
+		"reset_camera",
+		"reset"
+	)
+
+	# A finished route clamps at its last keyframe.
+	_playback.play()
+	_playback.advance(duration * 1.2)
+	_apply_playback_pose()
+	var last: Dictionary = _playback.pose()
+	_check_playback(_playback.state == BenchPlayback.STATE_FINISHED, "finish_state", "play")
+	_check_playback(is_equal_approx(_playback.progress(), 1.0), "finish_progress", "play")
+	_check_playback(
+		int(last.get("index", -1)) == _playback.waypoints.size() - 2,
+		"finish_keyframe",
+		"play"
+	)
+	_check_playback(
+		_playback_camera.position.distance_to(last.get("position", Vector3.ZERO)) < 0.01,
+		"finish_camera",
+		"play"
+	)
+
+	# Rejections: malformed JSON, invalid schema, and a missing file. None may
+	# start playback or move the camera.
+	var camera_guard := _playback_camera.position
+	var corrupt := playback_corrupt_route
+	if corrupt.is_empty():
+		corrupt = _write_playback_text("user://bench_playback_corrupt.json", "{\"id\": ")
+	if not _check_playback(not _start_playback_path(corrupt, 0), "corrupt_rejected", "corrupt"):
+		return _playback_failures[0]
+	_check_playback(_playback.state == BenchPlayback.STATE_REJECTED, "corrupt_state", "corrupt")
+	_check_playback(_playback.problem == "route_json", "corrupt_code", "corrupt")
+	_check_playback(_playback_status.text.contains("(" + _playback.problem + ")"), "corrupt_named", "corrupt")
+	_check_playback(_playback_camera.position.distance_to(camera_guard) < 0.01, "corrupt_camera", "corrupt")
+
+	var bad_schema := playback_bad_schema
+	if bad_schema.is_empty():
+		bad_schema = _write_playback_text("user://bench_playback_bad_schema.json", JSON.stringify({
+			"id": "bench_playback_bad_schema_v1",
+			"duration_seconds": 0,
+			"waypoints": [{"t": 0.0, "position": [0, 1, 0], "look_at": [0, 0, 0]}],
+		}))
+	_check_playback(not _start_playback_path(bad_schema, 0), "schema_rejected", "corrupt")
+	_check_playback(_playback.problem == "route_duration", "schema_code", "corrupt")
+	_check_playback(_playback_camera.position.distance_to(camera_guard) < 0.01, "schema_camera", "corrupt")
+
+	var missing := _project_root().path_join("benchmarks/routes/__missing_playback_route__.json")
+	_check_playback(not _start_playback_path(missing, 0), "missing_rejected", "corrupt")
+	_check_playback(_playback.problem == "route_read", "missing_code", "corrupt")
+	_apply_playback_pose()
+	_check_playback(_playback_camera.position.distance_to(camera_guard) < 0.01, "missing_camera", "corrupt")
+
+	# No result file: playback never rewrites the exported report.
+	var report_after := FileAccess.get_md5(report_path)
+	_check_playback(report_after == report_before, "report_unchanged", "noresult")
+
+	# Pad: move between rows, accept to play, cancel to stop.
+	_playback_focus_row(0)
+	_check_playback(bool(_playback_rows[0]["play"].visible), "pad_inline_visible", "pad")
+	_check_playback(_playback_handle_pad("ui_down") and _playback_row_index == 1, "pad_down", "pad")
+	_check_playback(
+		bool(_playback_rows[1]["play"].visible) and not bool(_playback_rows[0]["play"].visible),
+		"pad_inline_follow",
+		"pad"
+	)
+	_check_playback(_playback_handle_pad("ui_up") and _playback_row_index == 0, "pad_up", "pad")
+	_check_playback(_focus_neighbors_ok(), "pad_neighbors", "pad")
+	_check_playback(_playback_handle_pad("ui_accept"), "pad_accept", "pad")
+	_check_playback(_playback.state == BenchPlayback.STATE_PLAYING, "pad_playing", "pad")
+	_check_playback(_playback_handle_pad("ui_cancel"), "pad_cancel", "pad")
+	_check_playback(_playback.state == BenchPlayback.STATE_IDLE, "pad_stopped", "pad")
+
+	# EN/DE: same key set, different visible text, no unresolved key markers.
+	var en_keys := _playback_keys("en")
+	var de_keys := _playback_keys("de")
+	_check_playback(en_keys.size() >= 40, "i18n_key_floor", "i18n")
+	_check_playback(en_keys == de_keys, "i18n_keys", "i18n")
+	_playback.set_locale("en")
+	_apply_playback_locale()
+	var en_title := _playback_title.text
+	var en_status := _playback_status.text
+	var en_reset := _playback_reset.text
+	_playback.set_locale("de")
+	_apply_playback_locale()
+	var de_title := _playback_title.text
+	var de_status := _playback_status.text
+	var de_reset := _playback_reset.text
+	_check_playback(
+		en_title != de_title and not de_title.is_empty() and not de_title.contains("!"),
+		"i18n_title",
+		"i18n"
+	)
+	_check_playback(en_status != de_status, "i18n_status", "i18n")
+	_check_playback(en_reset != de_reset, "i18n_buttons", "i18n")
+	_check_playback(not _playback_has_unresolved_keys(), "i18n_missing_keys", "i18n")
+	_check_playback(
+		not _playback_rows[0]["button"].accessibility_name.is_empty()
+		and not _playback_pause.accessibility_name.is_empty(),
+		"i18n_a11y",
+		"i18n"
+	)
+	_playback.set_locale("en")
+	_apply_playback_locale()
+
+	# Leave the panel idle for the rest of the screen checks.
+	_playback.stop()
+	_apply_playback_pose()
+	_refresh_playback_labels()
+	_playback_row_index = 0
+	_sync_playback_rows()
+
+	if _playback_failures.is_empty():
+		return ""
+	return _playback_failures[0]
 
 func _build_overall_panel(report: Dictionary) -> PanelContainer:
 	var overall_value: Variant = report.get("overall", {})
@@ -1952,6 +2810,14 @@ func _run_smoke(report: Dictionary, exported: bool) -> void:
 			_number((scenes[2] as Dictionary).get("median_fps")),
 			str((scenes[2] as Dictionary).get("rating", "")),
 		])
+	var playback_problem := _run_playback_smoke(output_path)
+	print("BENCH_PLAYBACK status=%s checks=%d %s" % [
+		"ok" if playback_problem.is_empty() else "error",
+		_playback_checks,
+		_playback_flag_text(),
+	])
+	if playback_problem != "" and status == "ok":
+		status = "playback_%s" % playback_problem
 	print("BENCH_SCREEN_GATE render=%s cohort=%s" % [
 		_gate_marker_state(report, "render"),
 		_gate_marker_state(report, "cohort"),

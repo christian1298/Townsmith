@@ -25,11 +25,48 @@ GATE_PRESENT="$SMOKE_DIR/gate-present"
 GATE_FAIL="$SMOKE_DIR/gate-fail"
 mkdir -p "$GATE_MISSING" "$GATE_PRESENT" "$GATE_FAIL"
 
+# Camera-route playback fixtures. The valid route is deliberately short and
+# its waypoints are far apart so the smoke can prove a keyframe advance and a
+# real camera move; the other two exercise the named rejection paths.
+PLAYBACK_ROUTE="$SMOKE_DIR/playback_route.json"
+PLAYBACK_CORRUPT="$SMOKE_DIR/playback_corrupt.json"
+PLAYBACK_BAD_SCHEMA="$SMOKE_DIR/playback_bad_schema.json"
+cat >"$PLAYBACK_ROUTE" <<'JSON'
+{
+  "id": "bench_playback_fixture_v1",
+  "description": "Temp playback fixture; not a benchmark scene.",
+  "duration_seconds": 2,
+  "warmup_seconds": 0,
+  "waypoints": [
+    { "t": 0.0, "position": [0, 40, 120], "look_at": [0, 10, 0], "fov": 70 },
+    { "t": 0.5, "position": [80, 60, 0], "look_at": [0, 10, 0], "fov": 65 },
+    { "t": 1.0, "position": [-40, 50, -120], "look_at": [0, 10, 0], "fov": 75 }
+  ]
+}
+JSON
+# Truncated JSON: parse fails, so the validator names `route_json`.
+cat >"$PLAYBACK_CORRUPT" <<'JSON'
+{ "id": "bench_playback_corrupt_v1", "duration_seconds": 2,
+JSON
+# Valid JSON, invalid schema: zero duration and one waypoint.
+cat >"$PLAYBACK_BAD_SCHEMA" <<'JSON'
+{
+  "id": "bench_playback_bad_schema_v1",
+  "duration_seconds": 0,
+  "waypoints": [
+    { "t": 0.0, "position": [0, 1, 0], "look_at": [0, 0, 0] }
+  ]
+}
+JSON
+
 # Deterministic missing state: an empty gate directory, whatever the checkout
 # happens to hold locally under benchmarks/results/gate/.
 set +e
 OUTPUT="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://bench_screen.tscn -- \
-	--smoke --gate-dir "$GATE_MISSING" --output "$REPORT" 2>&1)"
+	--smoke --gate-dir "$GATE_MISSING" --output "$REPORT" \
+	--playback-route "$PLAYBACK_ROUTE" \
+	--playback-corrupt "$PLAYBACK_CORRUPT" \
+	--playback-bad-schema "$PLAYBACK_BAD_SCHEMA" 2>&1)"
 GODOT_STATUS=$?
 set -e
 printf '%s\n' "$OUTPUT"
@@ -52,6 +89,16 @@ if ! grep -q '^BENCH_SCREEN_GRAPHS OK scenes=3$' <<<"$OUTPUT"; then
 	echo "Benchmark screen smoke failed: graph marker missing" >&2
 	exit 1
 fi
+if ! grep -q '^BENCH_PLAYBACK status=ok checks=[0-9][0-9]* play=1 stop=1 reset=1 corrupt=1 noresult=1 pad=1 i18n=1$' <<<"$OUTPUT"; then
+	echo "Benchmark screen smoke failed: playback marker mismatch" >&2
+	exit 1
+fi
+PLAYBACK_CHECKS="$(sed -n 's/^BENCH_PLAYBACK .*checks=\([0-9][0-9]*\).*/\1/p' <<<"$OUTPUT" | tail -1)"
+if [[ -z "$PLAYBACK_CHECKS" || "$PLAYBACK_CHECKS" -lt 40 ]]; then
+	echo "Benchmark screen smoke failed: playback check count '$PLAYBACK_CHECKS' is below 40" >&2
+	exit 1
+fi
+printf 'BENCH_PLAYBACK_OK checks=%s play=1 stop=1 reset=1 corrupt=1 noresult=1 pad=1 i18n=1\n' "$PLAYBACK_CHECKS"
 if ! grep -q '^BENCH_SCREEN_GATE render=missing cohort=missing$' <<<"$OUTPUT"; then
 	echo "Benchmark screen smoke failed: reference-gate missing marker mismatch" >&2
 	exit 1
@@ -449,5 +496,33 @@ for gate_id in ("render", "cohort"):
     assert evaluation["exit_code"] == -1, evaluation
 print("BENCH_SCREEN_GATE_NO_PYTHON OK render=insufficient cohort=insufficient reason=python_missing")
 PY
+
+# German startup path: the same fixtures, with the panel built in DE before the
+# smoke swings EN/DE internally. Proves the `--locale` argument reaches the
+# playback table and no rendered label keeps an unresolved key marker.
+REPORT_DE="$SMOKE_DIR/benchmark_report_de.json"
+set +e
+OUTPUT_DE="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://bench_screen.tscn -- \
+	--smoke --locale de --gate-dir "$GATE_MISSING" --output "$REPORT_DE" \
+	--playback-route "$PLAYBACK_ROUTE" \
+	--playback-corrupt "$PLAYBACK_CORRUPT" \
+	--playback-bad-schema "$PLAYBACK_BAD_SCHEMA" 2>&1)"
+GODOT_STATUS=$?
+set -e
+printf '%s\n' "$OUTPUT_DE"
+
+if [[ $GODOT_STATUS -ne 0 ]]; then
+	echo "Benchmark screen DE smoke failed: Godot exited with status $GODOT_STATUS" >&2
+	exit 1
+fi
+if ! grep -q '^BENCH_PLAYBACK status=ok checks=[0-9][0-9]* play=1 stop=1 reset=1 corrupt=1 noresult=1 pad=1 i18n=1$' <<<"$OUTPUT_DE"; then
+	echo "Benchmark screen DE smoke failed: playback marker mismatch" >&2
+	exit 1
+fi
+if ! grep -q '^BENCH_SCREEN status=ok scenes=3 rating=' <<<"$OUTPUT_DE"; then
+	echo "Benchmark screen DE smoke failed: BENCH_SCREEN marker mismatch" >&2
+	exit 1
+fi
+echo "BENCH_PLAYBACK_LOCALE OK locale=de"
 
 echo "BENCH_SCREEN_SMOKE OK rating=${RATING}"
