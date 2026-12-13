@@ -326,7 +326,8 @@ jobs:
             smoke_save_thumb \
             smoke_photo_mode \
             smoke_pack_hot_reload \
-            smoke_demand_hints; do
+            smoke_demand_hints \
+            smoke_service_overlay; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

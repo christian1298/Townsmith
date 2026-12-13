@@ -176,6 +176,10 @@ const HEATMAP_RADIUS_M := 512.0
 const HEATMAP_CELL_M := 32.0
 const HEATMAP_MAX_CELLS := 1024
 const HEATMAP_LIFT_M := 0.15
+# F service/utility coverage overlay refresh cadence. The layer is a pure
+# projection of the placement/utility/service stores, so it only needs to follow
+# a completion or a new site, not the frame rate.
+const SERVICE_COVERAGE_REFRESH_SECONDS := 0.5
 # Colorblind-safe, perceptually ordered ramp for the F7 overlay. The six stops
 # run dark purple -> blue -> teal -> green -> yellow, and sRGB luminance
 # (0.2126 R + 0.7152 G + 0.0722 B) rises monotonically from the first stop to
@@ -360,6 +364,11 @@ var zone_cursor := Vector2i(-999999, -999999)
 var zone_overlay
 var zone_overlay_visible := true
 var zone_last_painted := 0
+# F read-only service/utility coverage overlay. Off by default; a toggle
+# projects the live stores onto two ground layers and never writes them.
+var service_coverage_overlay
+var service_coverage_visible := false
+var service_coverage_refresh_accum := 0.0
 var traffic_root: Node3D
 var traffic_cars: Dictionary = {}
 var traffic_materials: Array[StandardMaterial3D] = []
@@ -850,6 +859,7 @@ func _ready() -> void:
 	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
 	_setup_zoning()
+	_setup_service_coverage()
 	_setup_traffic()
 	_setup_lots()
 	_setup_settlements()
@@ -1062,6 +1072,13 @@ func _process(delta: float) -> void:
 			_refresh_demand_hints()
 	else:
 		demand_hints_refresh_accum = 0.0
+	if service_coverage_visible:
+		service_coverage_refresh_accum += delta
+		if service_coverage_refresh_accum >= SERVICE_COVERAGE_REFRESH_SECONDS:
+			service_coverage_refresh_accum = 0.0
+			_refresh_service_coverage()
+	else:
+		service_coverage_refresh_accum = 0.0
 	# Photo mode is a design freeze like D-021 pause: the sim does not tick.
 	# Outside both, the HUD rate multiplies the frame delta.
 	var sim_delta := 0.0
@@ -1244,6 +1261,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if building_detail != null and building_detail.is_open():
 				_close_building_detail()
 				return
+			if _dismiss_service_coverage():
+				return
 			if follow_active:
 				_stop_follow(i18n.t("base.ui.citizen.follow_stopped"))
 			elif citizen_visible:
@@ -1360,10 +1379,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					else:
 						_toggle_crew()
 				KEY_F:
-					# View-only spatial demand hints. No build, policy, or
-					# settlement chord uses F, so it is free in both dashboard
-					# states and never touches the simulation or the save.
-					if not event.shift_pressed and not event.ctrl_pressed:
+					# Plain F is the spatial demand-hints overlay (#938); Shift+F
+					# is the read-only service/utility coverage overlay, which Esc
+					# dismisses before any other Esc target runs. Neither chord
+					# touches the simulation or the save.
+					if event.shift_pressed:
+						_toggle_service_coverage()
+					elif not event.ctrl_pressed:
 						_toggle_demand_hints()
 				KEY_I:
 					if event.shift_pressed:
@@ -1575,6 +1597,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("first_hour_smoke")
 	elif args.has("--first-hour-service-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("first_hour_service_smoke")
+	elif args.has("--service-coverage-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("world_service_coverage_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	elif args.has("--traffic-overlay-smoke"):
@@ -2528,6 +2552,9 @@ func _dispatch_gamepad(action: String) -> bool:
 	# before the normal cancel path can open the pause overlay.
 	if building_detail != null and building_detail.is_open() and action == "ui_cancel":
 		return _close_building_detail()
+	# B dismisses the coverage overlay first, mirroring the Esc chain.
+	if service_coverage_visible and action == "ui_cancel":
+		return _dismiss_service_coverage()
 	var handled := false
 	# While the time cluster owns focus, the normal pad navigation and A
 	# belong to the GUI: let the event fall through instead of moving the
@@ -9170,6 +9197,57 @@ func _refresh_zone_overlay() -> void:
 	if zone_overlay == null or core == null:
 		return
 	zone_overlay.refresh(core, SEED)
+
+# --- Service/utility coverage overlay -------------------------------------
+
+## Build the coverage layers and legend once. The overlay reads the placement,
+## utility, and service stores and never writes them; it starts hidden and the
+## player opens it with F (or closes it with F/Esc/B).
+func _setup_service_coverage() -> void:
+	service_coverage_overlay = ServiceOverlay.new()
+	service_coverage_overlay.name = "ServiceCoverageOverlay"
+	service_coverage_overlay.configure(i18n)
+	add_child(service_coverage_overlay)
+	service_coverage_overlay.set_overlay_visible(service_coverage_visible)
+
+func _refresh_service_coverage() -> void:
+	if service_coverage_overlay == null or core == null:
+		return
+	service_coverage_overlay.refresh(core, SEED, _construction_index())
+
+func _toggle_service_coverage() -> bool:
+	service_coverage_visible = not service_coverage_visible
+	service_coverage_refresh_accum = 0.0
+	if service_coverage_overlay != null:
+		service_coverage_overlay.set_overlay_visible(service_coverage_visible)
+	if service_coverage_visible:
+		_refresh_service_coverage()
+	_announce_service_coverage()
+	return service_coverage_visible
+
+func _dismiss_service_coverage() -> bool:
+	if not service_coverage_visible:
+		return false
+	service_coverage_visible = false
+	service_coverage_refresh_accum = 0.0
+	if service_coverage_overlay != null:
+		service_coverage_overlay.set_overlay_visible(false)
+	_announce_service_coverage()
+	return true
+
+## One HUD toast on open: the served/unserved/no-coverage counts, or the OFF
+## line on close. The overlay repeats the counts in its own legend.
+func _announce_service_coverage() -> void:
+	var text := str(i18n.t("base.ui.world.service_coverage_off"))
+	if service_coverage_visible and service_coverage_overlay != null:
+		var counts: Dictionary = service_coverage_overlay.counts()
+		text = str(i18n.t("base.ui.world.service_coverage_counts", {
+			"served": int(counts.get("served", 0)),
+			"unserved": int(counts.get("unserved", 0)),
+			"none": int(counts.get("none", 0)),
+		}))
+	_show_campaign_toast(text, CAMPAIGN_TOAST_SECONDS, "info", "system")
+	_update_hud()
 
 func _toggle_zone_mode() -> void:
 	zone_mode = not zone_mode
