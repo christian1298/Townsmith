@@ -20,6 +20,12 @@ pub const CONSTRUCTION_FORMAT_VERSION: u16 = 1;
 /// Maximum simulated step accepted by [`ConstructionStore::tick`].
 pub const MAX_TICK_SECONDS: f64 = 3600.0;
 
+/// Highest accepted weather build-speed multiplier.
+///
+/// Weather only slows work down, so a caller cannot use the modifier to
+/// fast-forward a site. [`ConstructionStore::tick`] is exactly full speed.
+pub const MAX_CONSTRUCTION_SPEED: f64 = 1.0;
+
 /// Maximum construction sites in one save, a guard against malformed input.
 ///
 /// The Phase 5 1M-city shape has 250,000 buildings and one site per building;
@@ -862,18 +868,33 @@ impl ConstructionStore {
         self.materials_stock = self.materials_stock.saturating_add(litres);
     }
 
-    /// Advance all sites by `delta_seconds`.
+    /// Advance all sites by `delta_seconds` at full speed.
     ///
-    /// Crew is assigned per phase. A large step still needs the next phase's
-    /// crew before it can cross that boundary; it cannot fast-forward through
-    /// phases with a smaller pool.
+    /// This is exactly [`Self::tick_scaled`] with a `1.0` multiplier, so a
+    /// caller without weather keeps the legacy arithmetic and checksums.
     pub fn tick(&mut self, delta_seconds: f64) -> ConstructionTick {
+        self.tick_scaled(delta_seconds, 1.0)
+    }
+
+    /// Advance all sites by `delta_seconds`, scaled by `speed`.
+    ///
+    /// `speed` is the weather construction multiplier (`1.0` clear, `0.75`
+    /// rain, `0.6` snow). It scales the work step — material delivery and
+    /// phase progress — while `elapsed_s` keeps counting simulated seconds,
+    /// so a slowed site still ages with the clock. Values above `1.0` clamp
+    /// and a non-finite value means full speed; weather never speeds work up.
+    pub fn tick_scaled(&mut self, delta_seconds: f64, speed: f64) -> ConstructionTick {
         // NaN survives `clamp` and would poison every site it reaches, so a
         // non-finite step decays to a no-op instead of being clamped.
         let dt = if delta_seconds.is_finite() {
             delta_seconds.clamp(0.0, MAX_TICK_SECONDS) as f32
         } else {
             0.0
+        };
+        let speed = if speed.is_finite() {
+            speed.clamp(0.0, MAX_CONSTRUCTION_SPEED)
+        } else {
+            1.0
         };
         let mut report = ConstructionTick::default();
         if dt <= 0.0 {
@@ -885,6 +906,8 @@ impl ConstructionStore {
             return report;
         }
 
+        // Weather scales the work step, never the elapsed clock.
+        let work_dt = dt * speed as f32;
         let mut remaining_crew = self.effective_crew_capacity();
         let mut remaining_materials = self.materials_stock;
         let time_scale = self.time_scale;
@@ -927,7 +950,7 @@ impl ConstructionStore {
             };
             let rate =
                 (site.materials_required as f64 / f64::from(material_seconds.max(1.0))).max(1.0);
-            let wanted = (rate * f64::from(dt)).ceil() as u64;
+            let wanted = (rate * f64::from(work_dt)).ceil() as u64;
             let delivered = wanted.min(remaining_materials).min(
                 site.materials_required
                     .saturating_sub(site.materials_delivered),
@@ -943,7 +966,7 @@ impl ConstructionStore {
                 continue;
             }
 
-            let mut left = dt;
+            let mut left = work_dt;
             while left > 0.0 && !site.is_complete() {
                 let duration = if developer_clock {
                     site.total_s * site.phase.weight()
@@ -1281,6 +1304,57 @@ mod tests {
         assert!(previous > 0.0);
         store.tick(1_000.0);
         assert!(site(&store, 1).is_complete());
+    }
+
+    #[test]
+    fn tick_at_full_speed_is_identical_to_tick_scaled() {
+        let mut plain = ConstructionStore::new(8, 1_000_000);
+        let mut scaled = plain.clone();
+        plain.add_site(1, 10_000).expect("site");
+        scaled.add_site(1, 10_000).expect("site");
+        for _ in 0..20 {
+            assert_eq!(plain.tick(7.5), scaled.tick_scaled(7.5, 1.0));
+        }
+        assert_eq!(plain, scaled);
+        assert_eq!(plain.checksum(), scaled.checksum());
+    }
+
+    #[test]
+    fn weather_speed_scales_phase_progress() {
+        let mut full = ConstructionStore::new(8, 1_000_000);
+        let mut rain = full.clone();
+        full.add_site(1, 10_000).expect("site");
+        rain.add_site(1, 10_000).expect("site");
+        // Pre-deliver the stockpile so the phase progress is the only moving
+        // part: the material gate is exercised by its own tests.
+        for store in [&mut full, &mut rain] {
+            let site = store.site_mut(1).expect("site");
+            site.materials_delivered = site.materials_required;
+        }
+        // One 10 s step stays inside the build, so both sites report pure
+        // phase progress and the only difference is the speed factor.
+        let full_tick = full.tick(10.0);
+        let rain_tick = rain.tick_scaled(10.0, 0.75);
+        assert_eq!(full_tick.active, 1);
+        assert_eq!(rain_tick.active, 1);
+        let full_site = site(&full, 1);
+        let rain_site = site(&rain, 1);
+        assert!(full_site.progress() > 0.0);
+        assert!((rain_site.progress() - full_site.progress() * 0.75).abs() < 0.01);
+        // The clock is not slowed: a rainy site still ages 10 simulated s.
+        assert!((rain_site.elapsed_s - 10.0).abs() < 0.001);
+        // A value above 1.0 clamps instead of fast-forwarding the site.
+        let mut fast = ConstructionStore::new(8, 1_000_000);
+        fast.add_site(1, 10_000).expect("site");
+        {
+            let site = fast.site_mut(1).expect("site");
+            site.materials_delivered = site.materials_required;
+        }
+        let fast_progress = {
+            fast.tick_scaled(10.0, 2.0);
+            site(&fast, 1).progress()
+        };
+        assert!((fast_progress - full_site.progress()).abs() < 0.0001);
     }
 
     #[test]
