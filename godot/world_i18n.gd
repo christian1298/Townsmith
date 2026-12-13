@@ -899,6 +899,9 @@ const TABLES := {
 		"base.ui.photo.a11y_desc": "Announcements for entering and leaving photo mode",
 		# Photo-mode colour filters (G). Presentation only; nothing persists.
 		"base.ui.photo.filter.caption": "Filter · {name}",
+		"base.ui.photo.lens.caption": "Lens · FOV {fov}° · Tilt {tilt}°",
+		"base.ui.photo.lens.a11y": "Photo lens",
+		"base.ui.photo.lens.a11y_desc": "Brackets set the field of view; comma and period tilt the camera.",
 		"base.ui.photo.filter.none": "None",
 		"base.ui.photo.filter.warm": "Warm",
 		"base.ui.photo.filter.cool": "Cool",
@@ -2651,6 +2654,9 @@ const TABLES := {
 		"base.ui.photo.a11y_desc": "Ansagen beim Betreten und Verlassen des Fotomodus",
 		# Farbfilter im Fotomodus (G). Reine Darstellung, nichts wird gespeichert.
 		"base.ui.photo.filter.caption": "Filter · {name}",
+		"base.ui.photo.lens.caption": "Objektiv · FOV {fov}° · Neigung {tilt}°",
+		"base.ui.photo.lens.a11y": "Fotoobjektiv",
+		"base.ui.photo.lens.a11y_desc": "Klammern ändern den Bildwinkel; Komma und Punkt neigen die Kamera.",
 		"base.ui.photo.filter.none": "Keiner",
 		"base.ui.photo.filter.warm": "Warm",
 		"base.ui.photo.filter.cool": "Kühl",

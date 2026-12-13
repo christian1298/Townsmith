@@ -7,8 +7,15 @@ extends RefCounted
 ##   them, hides the developer performance HUD without changing its saved
 ##   preference, and freezes the simulation exactly like a pause (no auto
 ##   resume; the shell simply stops advancing its simulated delta).
-## - The camera stays live; this module never pauses the tree, touches a camera,
-##   or consumes camera input. The shell refuses editing paths separately.
+## - The camera stays live; this module never pauses the tree, consumes camera
+##   input, or moves the orbit. The shell refuses editing paths separately.
+## - `[` / `]` adjust the field of view in 5° steps inside 20°..90° and `,` / `.`
+##   adjust a ±15° integer pitch offset (tilt); the pad mirrors them on the
+##   D-pad. The lens is a presentation write to the live camera's `fov` and
+##   orbit pitch only: no simulation, save, or checksum effect, nothing
+##   persisted, and both values are captured on entry and restored exactly on
+##   exit. A small caption above the filter caption names the active lens
+##   (EN/DE, own a11y label + polite live region) and is hidden at defaults.
 ## - A bottom-centre hint (`Photo mode · P to exit`) shows for 3 s, then fades
 ##   through `UiMotion` (instant under Reduced motion). The hint lives on its own
 ##   CanvasLayer below the pause overlay and is hidden again for every capture,
@@ -44,6 +51,16 @@ const LAYER := 88
 const A11Y_LIVE_POLITE := 1
 const SPEEDS := [1.0, 2.0, 4.0]
 const CITY_SLUG_MAX := 32
+## Photo lens bounds. FOV is absolute and always on the 5° grid starting at
+## FOV_MIN; tilt is a signed integer pitch offset added to the entry pitch.
+## Both reset on entry and are restored on exit, so nothing is persisted.
+const FOV_MIN := 20.0
+const FOV_MAX := 90.0
+const FOV_STEP := 5.0
+const FOV_DEFAULT := 75.0
+const TILT_MIN := -15.0
+const TILT_MAX := 15.0
+const TILT_STEP := 1.0
 
 ## Colour filters. `G` cycles this order and every entry resets to `none`, so
 ## the list order *is* the contract the smoke pins. The look lives in one
@@ -130,6 +147,12 @@ var _filter_caption: Label
 var _filter_index := 0
 var _environment: Environment
 var _env_entries: Array = []
+var _camera: Camera3D
+var _fov := FOV_DEFAULT
+var _tilt := 0.0
+var _lens_base_fov := FOV_DEFAULT
+var _lens_base_pitch := 0.0
+var _lens_caption: Label
 var _last_screenshot_path := ""
 var _screenshot_count := 0
 
@@ -230,6 +253,38 @@ func setup(
 	)
 	_filter_caption.visible = false
 	_root.add_child(_filter_caption)
+
+	# Lens caption: field of view and tilt, just above the filter caption. Only
+	# visible while the lens is off its entry defaults, and its own polite live
+	# region so an adjustment is spoken without moving the filter caption.
+	_lens_caption = Label.new()
+	_lens_caption.name = "PhotoModeLensCaption"
+	_lens_caption.anchor_left = 0.5
+	_lens_caption.anchor_right = 0.5
+	_lens_caption.anchor_top = 1.0
+	_lens_caption.anchor_bottom = 1.0
+	_lens_caption.offset_left = -240.0
+	_lens_caption.offset_right = 240.0
+	_lens_caption.offset_top = -176.0
+	_lens_caption.offset_bottom = -144.0
+	_lens_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_lens_caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_lens_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_lens_caption.focus_mode = Control.FOCUS_NONE
+	_lens_caption.add_theme_font_size_override("font_size", 14)
+	_lens_caption.add_theme_color_override("font_color", Color(0.94, 0.96, 0.9))
+	_lens_caption.add_theme_constant_override("outline_size", 5)
+	_lens_caption.add_theme_color_override(
+		"font_outline_color", Color(0.04, 0.06, 0.09, 0.9)
+	)
+	_lens_caption.accessibility_live = A11Y_LIVE_POLITE
+	_lens_caption.accessibility_name = _t("base.ui.photo.lens.a11y", "Photo lens")
+	_lens_caption.accessibility_description = _t(
+		"base.ui.photo.lens.a11y_desc",
+		"Names the photo-mode field of view and tilt. Bracket keys change FOV; comma and period tilt."
+	)
+	_lens_caption.visible = false
+	_root.add_child(_lens_caption)
 
 	# Zero-alpha polite live region: present in the accessibility tree, absent
 	# from the rendered frame, pointer input, focus order, and screenshots.
@@ -397,6 +452,172 @@ func _restore_environment() -> void:
 	_env_entries.clear()
 
 
+## --- Lens (field of view + tilt) ------------------------------------------
+## Presentation only: two writes to the live camera, `fov` and the orbit pitch,
+## captured on entry and put back on exit. Nothing here reads or writes
+## simulation state, saves, or a checksum.
+
+## The camera whose lens the mode borrows. Null is legal: the values still
+## track and the caption still works, only the camera write is skipped.
+func set_lens_camera(camera: Camera3D) -> void:
+	_camera = camera
+
+
+func fov() -> float:
+	return _fov
+
+
+func tilt() -> float:
+	return _tilt
+
+
+## Nearest point on the 20..90 step-5 grid. Non-finite input lands on FOV_MAX
+## instead of poisoning the camera; out-of-range values clamp to the ends.
+static func clamp_fov(degrees: float) -> float:
+	if not is_finite(degrees):
+		return FOV_MAX
+	var steps := roundf((degrees - FOV_MIN) / FOV_STEP)
+	return clampf(FOV_MIN + steps * FOV_STEP, FOV_MIN, FOV_MAX)
+
+
+## Whole degrees inside -15..+15. Tilt is an offset, so non-finite input lands
+## on the neutral 0 rather than a bound.
+static func clamp_tilt(degrees: float) -> float:
+	if not is_finite(degrees):
+		return 0.0
+	return clampf(roundf(degrees), TILT_MIN, TILT_MAX)
+
+
+## `+5`, `-5`, `0` for the caption. ASCII sign so the value round-trips through
+## `str`/`int` without a locale-specific glyph.
+static func tilt_label(degrees: float) -> String:
+	var whole := int(round(degrees))
+	return ("+%d" % whole) if whole > 0 else ("%d" % whole)
+
+
+## Absolute field of view. Always lands on the grid, so the smoke can pin one
+## step per key press. Returns true when the applied value changed.
+func set_fov(degrees: float) -> bool:
+	var next := clamp_fov(degrees)
+	var changed := not is_equal_approx(next, _fov)
+	_fov = next
+	_apply_lens()
+	return changed
+
+
+## Absolute tilt offset in whole degrees. Returns true when it changed.
+func set_tilt(degrees: float) -> bool:
+	var next := clamp_tilt(degrees)
+	var changed := not is_equal_approx(next, _tilt)
+	_tilt = next
+	_apply_lens()
+	return changed
+
+
+## Move the field of view by `steps` 5° increments and return the new value.
+## A zero step is a no-op, so a released key or a stale pad event is silent.
+func adjust_fov(steps: int) -> float:
+	if steps == 0:
+		return _fov
+	set_fov(_fov + float(steps) * FOV_STEP)
+	return _fov
+
+
+## Move the tilt by `steps` whole degrees and return the new value.
+func adjust_tilt(steps: int) -> float:
+	if steps == 0:
+		return _tilt
+	set_tilt(_tilt + float(steps) * TILT_STEP)
+	return _tilt
+
+
+## `Lens · FOV 45° · Tilt +5°` while the lens is off its entry defaults, empty
+## at defaults (the caption is hidden there, mirroring the filter caption).
+func lens_caption_text() -> String:
+	if _lens_caption == null or not lens_caption_visible():
+		return ""
+	return _lens_caption.text
+
+
+func lens_caption_visible() -> bool:
+	return _lens_caption != null and _lens_caption.visible
+
+
+## True while the lens differs from the values captured on entry. The caption
+## uses this, and so does the smoke: a fresh entry is always clean.
+func lens_dirty() -> bool:
+	return not is_equal_approx(_fov, clamp_fov(_lens_base_fov)) \
+		or not is_equal_approx(_tilt, 0.0)
+
+
+## Snapshot the camera lens before the first write. A camera that never
+## supplied a pitch (plain `Camera3D`) bottoms out at 0 and restores to 0.
+func _capture_lens() -> void:
+	_lens_base_fov = FOV_DEFAULT
+	_lens_base_pitch = 0.0
+	if _camera != null and is_instance_valid(_camera):
+		_lens_base_fov = _camera.fov
+		_lens_base_pitch = _read_camera_pitch()
+	_fov = clamp_fov(_lens_base_fov)
+	_tilt = 0.0
+
+
+## Put the exact pre-entry lens back, including a value the grid would clamp
+## (a hand-set 100° FOV enters at 90 and still exits at 100).
+func _restore_lens() -> void:
+	if _camera == null or not is_instance_valid(_camera):
+		return
+	_camera.fov = _lens_base_fov
+	_write_camera_pitch(_lens_base_pitch)
+
+
+func _apply_lens() -> void:
+	if not _active:
+		return
+	if _camera != null and is_instance_valid(_camera):
+		_camera.fov = _fov
+		_write_camera_pitch(_lens_base_pitch + _tilt)
+	_update_lens_caption()
+
+
+func _update_lens_caption() -> void:
+	if _lens_caption == null:
+		return
+	var shown := _active and lens_dirty()
+	_lens_caption.text = _t(
+		"base.ui.photo.lens.caption",
+		"Lens · FOV {fov}° · Tilt {tilt}°",
+		{"fov": "%d" % int(round(_fov)), "tilt": tilt_label(_tilt)}
+	)
+	_lens_caption.visible = shown
+	# Changing the caption text is the announcement; the entry/exit live region
+	# count is untouched, exactly like the filter caption.
+	if shown:
+		_lens_caption.accessibility_description = _lens_caption.text
+
+
+## Orbit pitch in degrees. `mayor_camera.gd` owns a `pitch_deg` pair with
+## `refresh()`; any other camera is read and written through `rotation.x`.
+func _read_camera_pitch() -> float:
+	if _camera == null or not is_instance_valid(_camera):
+		return 0.0
+	var value = _camera.get("pitch_deg")
+	if value != null:
+		return float(value)
+	return -rad_to_deg(_camera.rotation.x)
+
+
+func _write_camera_pitch(degrees: float) -> void:
+	if _camera == null or not is_instance_valid(_camera):
+		return
+	if _camera.get("pitch_deg") != null:
+		_camera.set("pitch_deg", degrees)
+		if _camera.has_method("refresh"):
+			_camera.call("refresh")
+		return
+	_camera.rotation.x = -deg_to_rad(degrees)
+
+
 func enter() -> bool:
 	if _active:
 		return false
@@ -410,9 +631,12 @@ func enter() -> bool:
 	if _perf_hud != null:
 		_perf_hud.hide_hud(false)
 	_active = true
-	# No persistence: every entry starts on None with a clean Environment guard.
+	# No persistence: every entry starts on None with a clean Environment guard
+	# and the lens at the camera's own field of view with zero tilt.
 	_capture_environment()
 	_apply_filter(0, false)
+	_capture_lens()
+	_apply_lens()
 	_hint.text = _t("base.ui.photo.hint", "Photo mode · P to exit")
 	_hint.modulate.a = 1.0
 	_hint.visible = true
@@ -445,6 +669,12 @@ func exit() -> bool:
 	if _filter_caption != null:
 		_filter_caption.visible = false
 	_restore_environment()
+	# The lens is a borrow: hand the camera back exactly as it arrived.
+	_restore_lens()
+	_fov = FOV_DEFAULT
+	_tilt = 0.0
+	if _lens_caption != null:
+		_lens_caption.visible = false
 	_hint_elapsed = 0.0
 	_hint.modulate.a = 0.0
 	_hint.visible = false
@@ -510,6 +740,12 @@ func begin_capture() -> void:
 			{"item": _filter_caption, "visible": _filter_caption.visible}
 		)
 		_filter_caption.visible = false
+	# Same rule for the lens caption: names the lens, never in the frame.
+	if _lens_caption != null:
+		_capture_entries.append(
+			{"item": _lens_caption, "visible": _lens_caption.visible}
+		)
+		_lens_caption.visible = false
 	_capture_hint_hidden = not _hint.visible
 
 
@@ -614,6 +850,11 @@ func snapshot() -> Dictionary:
 		"filter_index": _filter_index,
 		"filter_caption": filter_caption_text(),
 		"filter_fade": filter_fade_seconds(),
+		"fov": _fov,
+		"tilt": _tilt,
+		"lens_caption": lens_caption_text(),
+		"lens_base_fov": _lens_base_fov,
+		"lens_base_pitch": _lens_base_pitch,
 		"environment": environment_snapshot(),
 	}
 

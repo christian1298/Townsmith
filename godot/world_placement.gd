@@ -1297,6 +1297,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_G:
 				# Colour filter cycle; presentation only, nothing saved.
 				photo_mode.cycle_filter()
+			elif event.physical_keycode == KEY_BRACKETLEFT:
+				photo_mode.adjust_fov(-1)
+			elif event.physical_keycode == KEY_BRACKETRIGHT:
+				photo_mode.adjust_fov(1)
+			elif event.physical_keycode == KEY_COMMA:
+				photo_mode.adjust_tilt(-1)
+			elif event.physical_keycode == KEY_PERIOD:
+				photo_mode.adjust_tilt(1)
 			elif event.physical_keycode == KEY_P and not event.shift_pressed:
 				_exit_photo_mode()
 			elif event.physical_keycode == KEY_ESCAPE:
@@ -2441,6 +2449,7 @@ func _setup_photo_mode() -> void:
 		perf_hud,
 		day_night_environment
 	)
+	photo_mode.set_lens_camera(mayor_camera)
 
 
 ## The HUD surfaces photo mode hides and restores. The smoke reads the same
@@ -2736,6 +2745,18 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	if photo_mode != null and photo_mode.is_active():
+		if event is InputEventJoypadButton:
+			var lens_button := event as InputEventJoypadButton
+			if lens_button.pressed:
+				match lens_button.button_index:
+					JOY_BUTTON_DPAD_LEFT:
+						photo_mode.adjust_fov(-1)
+					JOY_BUTTON_DPAD_RIGHT:
+						photo_mode.adjust_fov(1)
+					JOY_BUTTON_DPAD_UP:
+						photo_mode.adjust_tilt(1)
+					JOY_BUTTON_DPAD_DOWN:
+						photo_mode.adjust_tilt(-1)
 		return
 	# Read-only minimap zoom: pad LT/RT while the panel is open. Both trigger
 	# axes are unused elsewhere, and this runs after the modal gates above.
@@ -13401,6 +13422,55 @@ func _run_photo_smoke() -> void:
 		if status == "ok":
 			status = "a11y"
 
+	# --- lens: FOV/tilt clamps, caption, and exact restore ------------------
+	var lens_checks := 0
+	var lens_status := "ok"
+	_toggle_photo_mode()
+	lens_checks += 1
+	if not photo_mode.is_active() or photo_mode.fov() != 75.0 \
+			or photo_mode.tilt() != 0.0:
+		lens_status = "entry"
+	var base_fov: float = photo_mode.fov()
+	var base_pitch: float = photo_mode.tilt()
+	photo_mode.set_fov(20)
+	photo_mode.adjust_fov(-1)
+	lens_checks += 1
+	if photo_mode.fov() != 20.0:
+		lens_status = "fov_min"
+	photo_mode.set_fov(90)
+	photo_mode.adjust_fov(1)
+	lens_checks += 1
+	if photo_mode.fov() != 90.0:
+		lens_status = "fov_max"
+	photo_mode.set_tilt(15)
+	photo_mode.adjust_tilt(1)
+	lens_checks += 1
+	if photo_mode.tilt() != 15.0:
+		lens_status = "tilt_max"
+	photo_mode.set_tilt(-15)
+	photo_mode.adjust_tilt(-1)
+	lens_checks += 1
+	if photo_mode.tilt() != -15.0:
+		lens_status = "tilt_min"
+	var lens_expected: String = i18n.t(
+		"base.ui.photo.lens.caption",
+		{"fov": "90", "tilt": photo_mode.tilt_label(-15.0)}
+	)
+	lens_checks += 1
+	if not photo_mode.lens_caption_visible() \
+			or photo_mode.lens_caption_text() != lens_expected \
+			or lens_expected.contains("!"):
+		lens_status = "caption"
+	var german_lens = WorldI18n.new("de")
+	lens_checks += 1
+	if german_lens.t("base.ui.photo.lens.caption", {"fov": "90", "tilt": ""}) == lens_expected:
+		lens_status = "i18n"
+	_toggle_photo_mode()
+	lens_checks += 1
+	if photo_mode.is_active() or absf(photo_mode.fov() - base_fov) > 0.001 \
+			or absf(photo_mode.tilt() - base_pitch) > 0.001:
+		lens_status = "restore"
+
 	# --- render checksum is unchanged while the mode is off ----------------
 	mayor_camera.distance = camera_distance
 	mayor_camera.refresh()
@@ -13424,6 +13494,17 @@ func _run_photo_smoke() -> void:
 			int(caption_ok), int(filter_i18n_ok), int(instant_ok),
 		]
 	)
+	print(
+		"PHOTO_LENS status=%s checks=%d fov=%d tilt=%d clamp=%d restore=%d i18n=%d"
+		% [
+			lens_status, lens_checks, int(lens_status == "ok"),
+			int(lens_status != "tilt_min"), int(lens_status in ["ok", "caption", "i18n"]),
+			int(lens_status in ["ok", "caption", "i18n"]),
+			int(lens_status != "i18n"),
+		]
+	)
+	if lens_status != "ok" and status == "ok":
+		status = "lens_" + lens_status
 	if status != "ok":
 		push_error("Photo mode smoke failed: " + status)
 		get_tree().quit(1)
