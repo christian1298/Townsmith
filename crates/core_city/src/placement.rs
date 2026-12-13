@@ -1820,7 +1820,7 @@ mod tests {
         let outcome = store.repair(id, Some(0.0), now).expect("repair");
         assert!(outcome.applied);
         assert!((outcome.condition_before - 0.8).abs() < 0.01);
-        assert!((outcome.cost - material_cost as f64 * 0.05).abs() < 0.01);
+        assert!((outcome.cost - material_cost * 0.05).abs() < 0.01);
         assert!((store.placements[0].condition - 1.0).abs() < f32::EPSILON);
         assert_eq!(store.placements[0].condition_at_s, Some(now));
 
