@@ -243,6 +243,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | B-37 | Open the policy editor and press **Residential**, then **Commercial**, **Industrial**, and **Balanced**. Then change one field and press **Cancel**. | Each preset fills tax, service funding percent, construction, and the three zone rates as pending values only; nothing is written until Save/Confirm. A status line names the preset, a manual edit flips it to **Custom values**, and Cancel restores the whole pre-preset form including pending rates. Out-of-range template values clamp to the bridge bounds, and the buttons are reachable with Tab/D-pad with EN/DE labels. Headless contract: `POLICY_PRESETS status=ok checks=55 residential=1 commercial=1 industrial=1 balanced=1 custom=1 cancel=1 pad=1 i18n=1` via `scripts/smoke_policy_editor.sh`. |
 
+| B-39 | Watch the HUD weather line through several simulated days, then disable weather visuals in Settings. | A compact line names the next three days with `°` clear, `~` rain, and `*` snow marks and the localized state names; the screen reader reads a full sentence naming each state. The forecast follows the deterministic schedule (same on reload) and disappears when weather visuals are off. Headless contract: `WEATHER_FORECAST status=ok checks=<n> next=3 disabled=1 i18n=1 a11y=1 stable=1` via `scripts/smoke_weather.sh`. |
+
 **Pass / Fail / Notes:**
 
 | Pass | Fail | Notes |
