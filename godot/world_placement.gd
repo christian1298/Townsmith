@@ -32,6 +32,7 @@ const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
+const StalledSites = preload("res://stalled_sites.gd")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
 const ToastCenter = preload("res://toast_center.gd")
@@ -870,6 +871,13 @@ var stamp_chip: PanelContainer
 var stamp_chip_label: Label
 var stamp_button: Button
 
+## Stalled-site hints (docs/100 B-35). Presentation only: `stalled_sites` turns
+## a long stall into one toast per site and drives the passive count chip.
+var stalled_sites = StalledSites.new()
+var stalled_chip: PanelContainer
+var stalled_chip_label: Label
+var _last_stalled_notice: Dictionary = {}
+
 var rotation_deg := 0
 var target_x := FIXTURE_X
 var target_z := FIXTURE_Z
@@ -915,6 +923,7 @@ func _ready() -> void:
 	# Establish the completion baseline before the first tick, so a world opened
 	# on saved state announces only genuinely new completions.
 	_reset_construction_announcements()
+	_reset_stalled_sites()
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
@@ -924,6 +933,7 @@ func _ready() -> void:
 	if new_city:
 		reset_notification_history()
 		_reset_construction_announcements()
+		_reset_stalled_sites()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
@@ -2375,6 +2385,7 @@ func _setup_ui() -> void:
 
 	_setup_build_pad(layer)
 	_setup_stamp_ui(layer)
+	_setup_stalled_ui(layer)
 	_setup_library_picker(layer)
 
 	pause_menu = PauseMenuScene.instantiate()
@@ -2470,6 +2481,7 @@ func _photo_hud_items() -> Array:
 		_save_status_label,
 		stamp_chip,
 		stamp_button,
+		stalled_chip,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -2569,6 +2581,36 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
 	stamp_button.pressed.connect(_toggle_stamp_mode)
 	layer.add_child(stamp_button)
+
+
+## Passive stalled-site chip: bottom-left, just above the stamp chip, pointer
+## and focus transparent. It names how many sites are stalled and is hidden
+## while none are; each site's reason travels with its toast instead.
+func _setup_stalled_ui(layer: CanvasLayer) -> void:
+	stalled_chip = PanelContainer.new()
+	stalled_chip.name = "StalledChip"
+	stalled_chip.anchor_top = 1.0
+	stalled_chip.anchor_bottom = 1.0
+	stalled_chip.offset_left = 16.0
+	stalled_chip.offset_right = 352.0
+	stalled_chip.offset_top = -160.0
+	stalled_chip.offset_bottom = -118.0
+	stalled_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stalled_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.13, 0.09, 0.05, 0.9)
+	chip_style.border_color = Color(0.98, 0.72, 0.28, 0.9)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	stalled_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(stalled_chip)
+	stalled_chip_label = Label.new()
+	stalled_chip_label.name = "StalledChipLabel"
+	stalled_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stalled_chip_label.add_theme_font_size_override("font_size", 14)
+	stalled_chip_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72))
+	stalled_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stalled_chip.add_child(stalled_chip_label)
 
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
@@ -6633,6 +6675,7 @@ func _update_hud() -> void:
 	hud_dirty = false
 	hud_refresh_accum = 0.0
 	_refresh_stamp_ui()
+	_refresh_stalled_chip()
 	var blueprint_name := _starter_display(str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none")))
 	var rooms := int(blueprint_info.get("rooms", 0))
 	var capacity := int(blueprint_info.get("resident_capacity", 0))
@@ -11417,6 +11460,7 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	core.research_tick(SEED, seconds)
 	core.economy_tick(SEED, seconds)
 	_refresh_construction_visuals()
+	_track_stalled_sites(report)
 	if bulldoze_mode and not bulldoze_target.is_empty() \
 			and not bool(bulldoze_target.get("complete", true)):
 		_refresh_bulldoze_target(true)
@@ -11428,6 +11472,83 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	else:
 		_update_hud()
 	return report
+
+
+## Drive the stall tracker from one authoritative tick. The report already
+## carries the stalled count, so a healthy tick costs one integer check and no
+## site enumeration; a stalled tick reads the site list once, the same order
+## the overlay and the HUD already pay per tick.
+func _track_stalled_sites(report: Dictionary) -> int:
+	if core == null:
+		return 0
+	var sites: Array = []
+	if int(report.get("stalled", 0)) > 0:
+		var state = core.construction_sites()
+		if typeof(state) == TYPE_DICTIONARY:
+			sites = (state as Dictionary).get("sites", [])
+	var notices: Array = stalled_sites.observe(_game_seconds, sites)
+	for notice in notices:
+		if notice is Dictionary:
+			_announce_stalled_site(notice)
+	_refresh_stalled_chip()
+	return notices.size()
+
+
+## One warning toast, anchored to the site's own centre so the notification
+## history can fly the camera there. The construction preference owns whether
+## it is shown or recorded; the tracker still marks the episode as sent, so a
+## suppressed hint never repeats every tick.
+func _announce_stalled_site(notice: Dictionary) -> bool:
+	var id := int(notice.get("id", -1))
+	if id < 0:
+		return false
+	var placement := _placement_record(_placement_records([id]), id)
+	var name := str(placement.get("name", "")).strip_edges()
+	if name.is_empty():
+		name = i18n.t("base.ui.construction.announce.building")
+	var code := str(notice.get("code", "other"))
+	var focus := _placement_toast_focus(placement)
+	var text: String = i18n.t("base.ui.stalled.toast.%s" % code, {"name": name})
+	_last_stalled_notice = {
+		"id": id,
+		"reason": str(notice.get("reason", "")),
+		"code": code,
+		"seconds": float(notice.get("seconds", 0.0)),
+		"text": text,
+		"focus": focus,
+	}
+	var shown := _show_campaign_toast(
+		text, CAMPAIGN_TOAST_SECONDS, "warning", "construction", focus
+	)
+	_last_stalled_notice["shown"] = shown
+	return shown
+
+
+## Passive count chip: visible only while at least one site is stalled. It
+## never takes pointer or pad focus, and each site's reason lives on its toast.
+func _refresh_stalled_chip() -> void:
+	if stalled_chip == null:
+		return
+	var count := stalled_sites.count()
+	stalled_chip.visible = count > 0
+	if count > 0 and stalled_chip_label != null:
+		stalled_chip_label.text = i18n.t("base.ui.stalled.chip", {
+			"count": i18n.format_int(count),
+		})
+
+
+## The last stall line this session emitted, for the smoke and the HUD.
+func last_stalled_notice() -> Dictionary:
+	return _last_stalled_notice.duplicate(true)
+
+
+## Forget every stalled episode and its chip. Called wherever the city identity
+## changes (setup, load, New City): a reloaded still-stalled site earns a fresh
+## threshold instead of replaying an old toast.
+func _reset_stalled_sites() -> void:
+	stalled_sites.reset()
+	_last_stalled_notice = {}
+	_refresh_stalled_chip()
 
 
 func _refresh_construction_clock_state() -> Dictionary:
@@ -12426,6 +12547,7 @@ func _load_world(from_menu := false) -> bool:
 	# complete becomes the announced baseline, so Continue never replays an
 	# old completion line.
 	_reset_construction_announcements()
+	_reset_stalled_sites()
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
