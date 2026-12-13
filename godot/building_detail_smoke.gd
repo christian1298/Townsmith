@@ -113,7 +113,7 @@ func run(world) -> void:
 	var a11y_ok: bool = str((snapshot.get("title", {}) as Dictionary).get("name", "")) != ""
 	a11y_ok = a11y_ok and str((snapshot.get("title", {}) as Dictionary).get("description", "")).length() <= 200
 	a11y_ok = a11y_ok and str((snapshot.get("close", {}) as Dictionary).get("name", "")) != ""
-	a11y_ok = a11y_ok and (snapshot.get("rows", []) as Array).size() == 11
+	a11y_ok = a11y_ok and (snapshot.get("rows", []) as Array).size() == 12
 	for row in snapshot.get("rows", []):
 		var entry: Dictionary = row
 		if str(entry.get("name", "")).is_empty():

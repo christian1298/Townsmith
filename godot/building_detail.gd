@@ -73,10 +73,12 @@ const ROWS := [
 	{"id": "materials", "key": "base.ui.building_detail.row.materials", "fallback": "Materials"},
 	{"id": "inspection", "key": "base.ui.building_detail.row.inspection", "fallback": "Next inspection"},
 	{"id": "occupancy", "key": "base.ui.building_detail.row.occupancy", "fallback": "Occupancy"},
+	{"id": "condition", "key": "base.ui.building_detail.row.condition", "fallback": "Condition"},
 	{"id": "services", "key": "base.ui.building_detail.row.services", "fallback": "Service connections"},
 ]
 
 signal closed
+signal repair_requested(id: int)
 
 var _i18n
 var _open := false
@@ -91,6 +93,7 @@ var _title: Label
 var _heading: Label
 var _phase_strip: Label
 var _rows_box: VBoxContainer
+var _repair_button: Button
 var _close_button: Button
 var _hint: Label
 
@@ -223,6 +226,14 @@ func _build_ui() -> void:
 		_row_values[field] = NOT_AVAILABLE
 		_row_missing[field] = false
 
+	_repair_button = Button.new()
+	_repair_button.name = "Repair"
+	_repair_button.focus_mode = Control.FOCUS_ALL
+	_repair_button.custom_minimum_size = Vector2(0.0, 32.0)
+	_repair_button.visible = false
+	_repair_button.pressed.connect(_on_repair_pressed)
+	column.add_child(_repair_button)
+
 	_close_button = Button.new()
 	_close_button.name = "Close"
 	_close_button.focus_mode = Control.FOCUS_ALL
@@ -333,8 +344,56 @@ func _apply_state() -> void:
 			"base.ui.building_detail.a11y.reason", "Reason")
 		reason_label.accessibility_description = _bounded(reason)
 
+	_apply_repair_button()
+
+
+func _apply_repair_button() -> void:
+	if _repair_button == null:
+		return
+	var has_repair := _state.has("can_repair")
+	_repair_button.visible = has_repair
+	if not has_repair:
+		return
+	var cost := float(_state.get("repair_cost", 0.0))
+	var enabled := bool(_state.get("can_repair", false))
+	_repair_button.disabled = not enabled
+	_repair_button.text = _t(
+		"base.ui.building_detail.repair.button",
+		"Repair · {cost}",
+		{"cost": _i18n.format_float(cost, 2)})
+	_repair_button.accessibility_name = _repair_button.text
+	_repair_button.accessibility_description = _t(
+		"base.ui.building_detail.repair.a11y",
+		"Restores this building's condition to full.",
+		{})
+
+
+func _on_repair_pressed() -> void:
+	if not bool(_state.get("can_repair", false)):
+		return
+	repair_requested.emit(int(_state.get("id", -1)))
+
+
+func repair_button_visible() -> bool:
+	return _repair_button != null and _repair_button.visible
+
+
+func repair_button_enabled() -> bool:
+	return _repair_button != null and not _repair_button.disabled
+
+
+func repair_button_text() -> String:
+	return _repair_button.text if _repair_button != null else ""
+
 
 func _row_text(field: String) -> String:
+	if field == "condition":
+		if not _state.has("condition"):
+			return NOT_AVAILABLE
+		var condition := float(_state.get("condition", -1.0))
+		if condition < 0.0:
+			return NOT_AVAILABLE
+		return "%d%%" % roundi(clampf(condition, 0.0, 1.0) * 100.0)
 	if field == "name":
 		var value := str(_state.get("name", "")).strip_edges()
 		return value if value != "" else NOT_AVAILABLE

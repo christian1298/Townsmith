@@ -6437,6 +6437,8 @@ mod tests {
             job_slots: 0,
             solid_voxels: 1,
             structure: None,
+            condition: 1.0,
+            condition_at_s: None,
         }
     }
 

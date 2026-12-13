@@ -64,6 +64,7 @@ pub mod population;
 pub mod pricing;
 pub mod progression;
 pub mod registry;
+pub mod repair;
 pub mod research;
 pub mod resource_pack;
 pub mod road;
@@ -211,6 +212,11 @@ pub use progression::{Age, AgeState};
 pub use registry::{
     ContentRegistry, MaterialCategory, MaterialDef, PropDef, RegistryError, RoomCategory, RoomDef,
     CONTENT_FORMAT_VERSION,
+};
+pub use repair::{
+    clamp_condition, condition_at, condition_is_pristine, decay_condition, full_condition,
+    repair_cost, RepairOutcome, CONDITION_DECAY_PER_YEAR, FULL_CONDITION, MIN_CONDITION,
+    REPAIR_COST_FRACTION, SECONDS_PER_YEAR,
 };
 pub use research::{
     ResearchError, ResearchStore, ResearchTick, ResearchUnlock, TechNode, TechTree,
