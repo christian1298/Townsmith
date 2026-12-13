@@ -44,6 +44,16 @@ if [[ "$LINE" != *"rooms=4"* || "$LINE" != *"preview=ok"* || "$LINE" != *"water=
 	exit 1
 fi
 
+STAMP_LINE="$(grep "BLUEPRINT_STAMP " <<<"$OUTPUT" | tail -1 || true)"
+if [[ -z "$STAMP_LINE" ]]; then
+	echo "World scene smoke failed: no BLUEPRINT_STAMP marker" >&2
+	exit 1
+fi
+if [[ ! "$STAMP_LINE" =~ BLUEPRINT_STAMP\ status=ok\ checks=[0-9]+\ arm=1\ twice=1\ charge=1\ rotate=1\ exit=1\ invalid=1\ pad=1 ]]; then
+	echo "World scene smoke stamp contract mismatch: $STAMP_LINE" >&2
+	exit 1
+fi
+
 TAX_LINE="$(grep "DASHBOARD_TAX " <<<"$OUTPUT" | tail -1 || true)"
 if [[ -z "$TAX_LINE" ]]; then
 	echo "World scene smoke failed: no DASHBOARD_TAX marker" >&2

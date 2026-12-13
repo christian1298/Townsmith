@@ -694,6 +694,7 @@ const CONTROLS_HELP_KEYS := [
 	"H",
 	"R",
 	"X",
+	"Shift+B",
 	"I / U / K",
 	"1 / 2 / 3",
 	"F1",
@@ -859,6 +860,15 @@ var _campaign_guided_selecting := false
 var _free_play_hint_state := -1
 var hud_dirty := false
 var first_click_guard := true
+## Blueprint stamp (docs/100 B-30). While armed, every successful placement
+## keeps the same blueprint selected, so each click/tap is another charged copy
+## with its own construction site. `stamp_count` is presentation only: it counts
+## successful stamps for this session and never enters the save.
+var stamp_mode := false
+var stamp_count := 0
+var stamp_chip: PanelContainer
+var stamp_chip_label: Label
+var stamp_button: Button
 
 var rotation_deg := 0
 var target_x := FIXTURE_X
@@ -1404,6 +1414,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_cancel_road_run()
 				else:
 					_exit_road_mode()
+			elif stamp_mode:
+				_exit_stamp_mode()
 			else:
 				# Nothing else consumed Esc: a visible modal still closes
 				# first; with no modal, Esc opens the pause overlay.
@@ -1485,7 +1497,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
 						_open_settlement_rename()
 				KEY_B:
-					_cycle_starter()
+					# Shift+B arms/disarms the blueprint stamp; plain B stays
+					# the starter cycle.
+					if event.shift_pressed:
+						_toggle_stamp_mode()
+					else:
+						_cycle_starter()
 				KEY_X:
 					if event.ctrl_pressed:
 						_edit_target(1)
@@ -1665,7 +1682,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					_load_world()
 	elif event is InputEventMouseButton and event.pressed:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_RIGHT:
-			if zone_mode:
+			if stamp_mode:
+				_exit_stamp_mode()
+			elif zone_mode:
 				if zone_drag_active:
 					_cancel_zone_run()
 				else:
@@ -2346,6 +2365,7 @@ func _setup_ui() -> void:
 	citizen_panel.add_child(citizen_text)
 
 	_setup_build_pad(layer)
+	_setup_stamp_ui(layer)
 	_setup_library_picker(layer)
 
 	pause_menu = PauseMenuScene.instantiate()
@@ -2438,6 +2458,8 @@ func _photo_hud_items() -> Array:
 		settlement_rename_panel,
 		_library_picker_root,
 		_save_status_label,
+		stamp_chip,
+		stamp_button,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -2480,6 +2502,63 @@ func _on_build_pad_pressed() -> void:
 	# Keyboard Enter on the focused strip is a harmless focus refresh; the
 	# actual build/rotate/library actions come from the pad dispatcher.
 	_ensure_focus_owner(_build_pad)
+
+
+## Stamp chip and toggle. The chip is passive (bottom-left, pointer/focus
+## transparent) and names the armed blueprint, the Esc hint, and this session's
+## count. The button mirrors the Bulldoze button on the opposite side of the
+## build strip so a pad player can arm stamp without the keyboard.
+func _setup_stamp_ui(layer: CanvasLayer) -> void:
+	stamp_chip = PanelContainer.new()
+	stamp_chip.name = "StampChip"
+	stamp_chip.anchor_top = 1.0
+	stamp_chip.anchor_bottom = 1.0
+	stamp_chip.offset_left = 16.0
+	stamp_chip.offset_right = 420.0
+	stamp_chip.offset_top = -112.0
+	stamp_chip.offset_bottom = -62.0
+	stamp_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stamp_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.06, 0.09, 0.13, 0.9)
+	chip_style.border_color = Color(0.45, 0.82, 0.95, 0.85)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	stamp_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(stamp_chip)
+	stamp_chip_label = Label.new()
+	stamp_chip_label.name = "StampChipLabel"
+	stamp_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stamp_chip_label.add_theme_font_size_override("font_size", 14)
+	stamp_chip_label.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0))
+	stamp_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stamp_chip.add_child(stamp_chip_label)
+
+	stamp_button = Button.new()
+	stamp_button.name = "StampButton"
+	stamp_button.text = i18n.t("base.ui.stamp.button")
+	stamp_button.focus_mode = Control.FOCUS_ALL
+	stamp_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	stamp_button.anchor_left = 0.5
+	stamp_button.anchor_right = 0.5
+	stamp_button.anchor_top = 1.0
+	stamp_button.anchor_bottom = 1.0
+	stamp_button.offset_left = -572.0
+	stamp_button.offset_right = -428.0
+	stamp_button.offset_top = -54.0
+	stamp_button.offset_bottom = -14.0
+	stamp_button.add_theme_font_size_override("font_size", 14)
+	stamp_button.add_theme_color_override("font_color", Color(0.72, 0.9, 0.98))
+	var stamp_ring := StyleBoxFlat.new()
+	stamp_ring.bg_color = Color(0.05, 0.1, 0.13, 0.86)
+	stamp_ring.border_color = Color(0.45, 0.86, 1.0, 0.9)
+	stamp_ring.set_border_width_all(2)
+	stamp_ring.set_corner_radius_all(8)
+	stamp_button.add_theme_stylebox_override("focus", stamp_ring)
+	stamp_button.accessibility_name = i18n.t("base.ui.stamp.a11y")
+	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
+	stamp_button.pressed.connect(_toggle_stamp_mode)
+	layer.add_child(stamp_button)
 
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
@@ -2834,10 +2913,16 @@ func _dispatch_gamepad(action: String) -> bool:
 				else:
 					handled = _place_at_target()
 			"ui_cancel":
-				handled = _road_pad_cancel() if road_mode else _open_pause_menu()
-				handled = _bulldoze_confirm_or_remove() if bulldoze_mode else _place_at_target()
-			"ui_cancel":
-				handled = _cancel_bulldoze() if bulldoze_mode else _open_pause_menu()
+				# B exits stamp first, then cancels an armed tool, then opens
+				# the pause overlay. One arm per intent; no duplicate match.
+				if stamp_mode:
+					handled = _exit_stamp_mode()
+				elif road_mode:
+					handled = _road_pad_cancel()
+				elif bulldoze_mode:
+					handled = _cancel_bulldoze()
+				else:
+					handled = _open_pause_menu()
 			"rotate":
 				handled = _rotate_placement()
 			"library":
@@ -3259,6 +3344,8 @@ func _toggle_lot_mode() -> void:
 	lot_mode = not lot_mode
 	lot_start = Vector2i(-999999, -999999)
 	if lot_mode:
+		if stamp_mode:
+			_exit_stamp_mode()
 		road_mode = false
 		road_start = Vector2i(-999999, -999999)
 		_set_modal(i18n.t("base.ui.modal.lot_mode_help"), false)
@@ -6516,6 +6603,7 @@ func _update_hud() -> void:
 	# its cadence window restart here regardless of the caller.
 	hud_dirty = false
 	hud_refresh_accum = 0.0
+	_refresh_stamp_ui()
 	var blueprint_name := _starter_display(str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none")))
 	var rooms := int(blueprint_info.get("rooms", 0))
 	var capacity := int(blueprint_info.get("resident_capacity", 0))
@@ -7388,6 +7476,8 @@ func _enter_photo_mode() -> bool:
 	# Keep the camera free: a running opening fly-in would fight the player.
 	if campaign_intro_active:
 		_cancel_campaign_intro()
+	if stamp_mode:
+		_exit_stamp_mode()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -9465,6 +9555,8 @@ func _toggle_bulldoze_mode() -> bool:
 	bulldoze_mode = not bulldoze_mode
 	bulldoze_armed_key = ""
 	if bulldoze_mode:
+		if stamp_mode:
+			_exit_stamp_mode()
 		if road_mode:
 			_toggle_road_mode()
 		if lot_mode:
@@ -10213,6 +10305,8 @@ func _door_position(placement: Dictionary) -> Vector3:
 func _enter_architect() -> bool:
 	if mode != "mayor" or _editing_blocked():
 		return false
+	if stamp_mode:
+		_exit_stamp_mode()
 	_stop_follow()
 	if citizen_visible:
 		_close_citizen_panel()
@@ -10317,6 +10411,8 @@ func _toggle_road_mode() -> void:
 	road_mode = not road_mode
 	_cancel_road_drag_state()
 	if road_mode:
+		if stamp_mode:
+			_exit_stamp_mode()
 		lot_mode = false
 		lot_start = Vector2i(-999999, -999999)
 		_set_modal(i18n.t("base.ui.modal.road_mode_help"), false)
@@ -10396,6 +10492,8 @@ func _toggle_zone_mode() -> void:
 	zone_mode = not zone_mode
 	_cancel_zone_drag_state()
 	if zone_mode:
+		if stamp_mode:
+			_exit_stamp_mode()
 		road_mode = false
 		_cancel_road_drag_state()
 		lot_mode = false
@@ -10982,10 +11080,63 @@ func _place_at_target() -> bool:
 	_refresh_construction_overlay()
 	if campaign_active:
 		_hide_campaign_marker()
+	# A stamp keeps the same blueprint armed after a successful copy. The bridge
+	# already charged the normal construction cost and created the site above,
+	# so stamping has no cheaper or faster path.
+	if stamp_mode:
+		stamp_count += 1
+		_refresh_stamp_ui()
 	_set_modal(i18n.t("base.ui.modal.construction_site"), false)
 	_refresh_preview(true)
 	_refresh_first_hour_guide()
 	return true
+
+
+## Blueprint stamp (docs/100 B-30). Arming never places, charges, or saves; it
+## only keeps the currently selected blueprint ready after each successful
+## placement. A failed validation or bridge rejection leaves it armed.
+func _toggle_stamp_mode() -> bool:
+	if stamp_mode:
+		return _exit_stamp_mode()
+	if mode != "mayor" or _editing_blocked():
+		return false
+	if blueprint_path.is_empty() or blueprint_mesh == null:
+		_set_modal(i18n.t("base.ui.stamp.no_blueprint"), true)
+		return false
+	if road_mode or zone_mode or bulldoze_mode or lot_mode:
+		return false
+	stamp_mode = true
+	_update_hud()
+	return true
+
+
+func _exit_stamp_mode() -> bool:
+	if not stamp_mode:
+		return false
+	stamp_mode = false
+	_update_hud()
+	return true
+
+
+## Chip/button sync. Presentation only; safe before the UI exists.
+func _refresh_stamp_ui() -> void:
+	if stamp_chip != null:
+		stamp_chip.visible = stamp_mode
+		if stamp_mode:
+			stamp_chip_label.text = i18n.t("base.ui.stamp.chip", {
+				"name": _stamp_blueprint_name(),
+				"count": i18n.format_int(stamp_count),
+			})
+	if stamp_button != null:
+		stamp_button.text = (
+			i18n.t("base.ui.stamp.active") if stamp_mode else i18n.t("base.ui.stamp.button")
+		)
+
+
+func _stamp_blueprint_name() -> String:
+	return _starter_display(
+		str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none"))
+	)
 
 func _add_placement_visual(placement: Dictionary, site_override: Dictionary = {}) -> void:
 	var site := site_override
@@ -14342,6 +14493,198 @@ func _smoke_bulldoze_delta(before: Dictionary, quote: Dictionary, result: Dictio
 		and refund <= float(quote.get("charged", 0.0)) + 0.001 \
 		and refund >= 0.0
 
+## Deterministic valid targets around the scene fixture. Each candidate goes
+## through the real preview validation, so water, slopes, and the already
+## placed fixture are skipped instead of being hard-coded. Targets stay at least
+## 24 m apart so two copies cannot overlap each other.
+func _stamp_targets(count: int) -> Array:
+	var found: Array = []
+	for radius in [28.0, 36.0, 44.0, 52.0, 60.0]:
+		for step in 32:
+			if found.size() >= count:
+				return found
+			var angle := TAU * float(step) / 32.0
+			var candidate := Vector2(
+				FIXTURE_X + cos(angle) * radius, FIXTURE_Z + sin(angle) * radius
+			)
+			var far_enough := true
+			for other in found:
+				if candidate.distance_to(other) < 20.0:
+					far_enough = false
+					break
+			if not far_enough:
+				continue
+			target_x = candidate.x
+			target_z = candidate.y
+			rotation_deg = 0
+			_refresh_preview(true)
+			if preview_valid:
+				found.append(candidate)
+	return found
+
+
+func _latest_placement() -> Dictionary:
+	var newest: Dictionary = {}
+	var newest_id := -1
+	for placement in core.world_placements().get("placements", []):
+		var id := int(placement.get("id", -1))
+		if id > newest_id:
+			newest_id = id
+			newest = placement
+	return newest
+
+
+## Headless stamp contract (docs/100 B-30). Keyboard first, then the pad. Every
+## copy goes through the real `_place_at_target` -> bridge path, so it is charged
+## and creates a construction site exactly like a single placement.
+func _run_stamp_contract() -> Dictionary:
+	var checks := 0
+	var failure := ""
+	var arm_ok := false
+	var twice_ok := false
+	var charge_ok := false
+	var rotate_ok := false
+	var exit_ok := false
+	var invalid_ok := false
+	var pad_ok := false
+	var targets := _stamp_targets(4)
+	if blueprint_path.is_empty() or blueprint_info.is_empty():
+		failure = "blueprint"
+	elif targets.size() < 4:
+		failure = "targets"
+	var cost := snappedf(float(blueprint_info.get("material_cost", 0.0)) * 0.03, 0.01)
+	if failure == "" and cost <= 0.0:
+		failure = "cost"
+	if failure == "":
+		i18n.set_locale("en")
+		var before_count: int = core.world_placement_count()
+		var before_sites := int(core.construction_summary().get("sites", 0))
+		var before_spent := float(core.economy_state().get("construction_spent", 0.0))
+		var before_balance := float(core.economy_state().get("balance", 0.0))
+
+		# Arm through the real Shift+B handler.
+		_smoke_press_key(KEY_B, true)
+		checks += 1
+		arm_ok = stamp_mode and stamp_chip != null and stamp_chip.visible
+		arm_ok = arm_ok and stamp_chip_label != null
+		arm_ok = arm_ok and stamp_chip_label.text.contains("Stamp · ")
+		arm_ok = arm_ok and stamp_chip_label.text.contains("Esc to finish")
+		arm_ok = arm_ok and stamp_button != null
+		arm_ok = arm_ok and stamp_button.text == i18n.t("base.ui.stamp.active")
+		if not arm_ok and failure == "":
+			failure = "arm"
+
+		# First copy: charged, one new site, stays armed.
+		target_x = targets[0].x
+		target_z = targets[0].y
+		rotation_deg = 0
+		_refresh_preview(true)
+		var first := _place_at_target()
+		checks += 1
+		if not first and failure == "":
+			failure = "first_place"
+		twice_ok = first
+		twice_ok = twice_ok and core.world_placement_count() == before_count + 1
+		twice_ok = twice_ok and int(core.construction_summary().get("sites", 0)) == before_sites + 1
+		twice_ok = twice_ok and stamp_mode and stamp_count == 1
+		twice_ok = twice_ok and stamp_chip_label.text.contains("1 placed")
+		if not twice_ok and failure == "":
+			failure = "first_result"
+
+		# R rotates between stamps through the real key handler.
+		_smoke_press_key(bound_key("rotate"))
+		checks += 1
+		if rotation_deg != 90 and failure == "":
+			failure = "rotate"
+
+		# Second copy.
+		target_x = targets[1].x
+		target_z = targets[1].y
+		_refresh_preview(true)
+		var second := _place_at_target()
+		checks += 1
+		if not second and failure == "":
+			failure = "second_place"
+		var latest := _latest_placement()
+		rotate_ok = second and int(latest.get("rotation_deg", -1)) == 90
+		if not rotate_ok and failure == "":
+			failure = "rotate_record"
+		twice_ok = twice_ok and second
+		twice_ok = twice_ok and core.world_placement_count() == before_count + 2
+		twice_ok = twice_ok and stamp_mode and stamp_count == 2
+
+		# Both copies charged the normal price (3% of material cost each).
+		checks += 1
+		charge_ok = absf(float(core.economy_state().get("construction_spent", 0.0)) - (before_spent + cost * 2.0)) < 0.02
+		charge_ok = charge_ok and absf(float(core.economy_state().get("balance", 0.0)) - (before_balance - cost * 2.0)) < 0.02
+		charge_ok = charge_ok and int(core.construction_summary().get("sites", 0)) == before_sites + 2
+		if not charge_ok and failure == "":
+			failure = "charge"
+
+		# An invalid (water) target keeps the mode armed and changes nothing.
+		var count_before_invalid: int = core.world_placement_count()
+		var balance_before_invalid := float(core.economy_state().get("balance", 0.0))
+		target_x = 128.0
+		target_z = 128.0
+		rotation_deg = 0
+		_refresh_preview(true)
+		var invalid_place := _place_at_target()
+		checks += 1
+		invalid_ok = not invalid_place and not preview_valid
+		invalid_ok = invalid_ok and stamp_mode
+		invalid_ok = invalid_ok and core.world_placement_count() == count_before_invalid
+		invalid_ok = invalid_ok and absf(float(core.economy_state().get("balance", 0.0)) - balance_before_invalid) < 0.01
+		if not invalid_ok and failure == "":
+			failure = "invalid"
+
+		# Esc exits the stamp mode; it must not open the pause overlay.
+		_smoke_press_key(KEY_ESCAPE)
+		checks += 1
+		exit_ok = not stamp_mode and not stamp_chip.visible
+		exit_ok = exit_ok and (pause_menu == null or not pause_menu.is_open())
+		exit_ok = exit_ok and stamp_button.text == i18n.t("base.ui.stamp.button")
+		if not exit_ok and failure == "":
+			failure = "exit"
+
+		# Pad: A places and stays armed, A again places another, B exits.
+		_smoke_press_key(KEY_B, true)
+		target_x = targets[2].x
+		target_z = targets[2].y
+		rotation_deg = 0
+		_refresh_preview(true)
+		var pad_first := _dispatch_gamepad("ui_accept")
+		var pad_armed := stamp_mode
+		target_x = targets[3].x
+		target_z = targets[3].y
+		_refresh_preview(true)
+		var pad_second := _dispatch_gamepad("ui_accept")
+		var pad_stay := stamp_mode
+		var pad_exit := _dispatch_gamepad("ui_cancel")
+		checks += 1
+		pad_ok = pad_first and pad_second and pad_armed and pad_stay
+		pad_ok = pad_ok and pad_exit and not stamp_mode
+		pad_ok = pad_ok and core.world_placement_count() == count_before_invalid + 2
+		pad_ok = pad_ok and (pause_menu == null or not pause_menu.is_open())
+		if not pad_ok and failure == "":
+			failure = "pad"
+
+	var ok := failure == "" and arm_ok and twice_ok and charge_ok and rotate_ok \
+		and exit_ok and invalid_ok and pad_ok
+	print("BLUEPRINT_STAMP status=%s checks=%d arm=%d twice=%d charge=%d rotate=%d exit=%d invalid=%d pad=%d%s" % [
+		"ok" if ok else "error",
+		checks,
+		1 if arm_ok else 0,
+		1 if twice_ok else 0,
+		1 if charge_ok else 0,
+		1 if rotate_ok else 0,
+		1 if exit_ok else 0,
+		1 if invalid_ok else 0,
+		1 if pad_ok else 0,
+		"" if ok else " reason=" + failure,
+	])
+	return {"ok": ok, "checks": checks, "reason": failure}
+
+
 func _run_scene_smoke() -> void:
 	var status := "ok"
 	var preview_ok := false
@@ -17012,6 +17355,13 @@ func _run_scene_smoke() -> void:
 
 	if status == "ok" and not settlement_a11y_ok:
 		status = "settlement_a11y"
+
+	var stamp_ok := false
+	if status == "ok":
+		var stamp_contract := _run_stamp_contract()
+		stamp_ok = bool(stamp_contract.get("ok", false))
+		if not stamp_ok:
+			status = "stamp_failed:" + str(stamp_contract.get("reason", "?"))
 
 	if status == "ok" and rooms != 4:
 		status = "rooms_mismatch"
