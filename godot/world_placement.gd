@@ -24,6 +24,7 @@ const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
+const DemandHints = preload("res://demand_hints.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const TimeControlsScene = preload("res://time_controls.tscn")
@@ -440,6 +441,7 @@ var heatmap_cells := 0
 var heatmap_colors: Array[Color] = []
 var heatmap_peak := 0.0
 var heatmap_error := ""
+var demand_hints_refresh_accum := 0.0
 var industry_root: Node3D
 var industry_nodes: Dictionary = {}
 # Per-frame animation state for the industry spinners, rebuilt with the nodes
@@ -545,6 +547,9 @@ var dashboard_text: RichTextLabel
 var dashboard_visible := false
 var dashboard_title: Label
 var demand_panel: VBoxContainer
+## Read-only spatial demand hints (KEY_F). The overlay only draws markers for
+## the gaps `city_summary()` already reports; it never mutates the world.
+var demand_hints
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -847,6 +852,7 @@ func _ready() -> void:
 	_setup_services()
 	_setup_materialization()
 	_setup_heatmap()
+	_setup_demand_hints()
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -1041,6 +1047,15 @@ func _process(delta: float) -> void:
 			_refresh_heatmap()
 	else:
 		heatmap_refresh_accum = 0.0
+	# Demand hints refresh only while the overlay is on; the dashboard pushes the
+	# cheap city-only state on its own cadence so the panel can still name the gap.
+	if demand_hints != null and demand_hints.is_enabled():
+		demand_hints_refresh_accum += delta
+		if demand_hints_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
+			demand_hints_refresh_accum = 0.0
+			_refresh_demand_hints()
+	else:
+		demand_hints_refresh_accum = 0.0
 	# Photo mode is a design freeze like D-021 pause: the sim does not tick.
 	# Outside both, the HUD rate multiplies the frame delta.
 	var sim_delta := 0.0
@@ -1334,6 +1349,12 @@ func _unhandled_input(event: InputEvent) -> void:
 							_claim_selected_settlement()
 					else:
 						_toggle_crew()
+				KEY_F:
+					# View-only spatial demand hints. No build, policy, or
+					# settlement chord uses F, so it is free in both dashboard
+					# states and never touches the simulation or the save.
+					if not event.shift_pressed and not event.ctrl_pressed:
+						_toggle_demand_hints()
 				KEY_I:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
@@ -2008,6 +2029,7 @@ func _setup_ui() -> void:
 	demand_panel = DemandPanel.new()
 	demand_panel.name = "DemandPanel"
 	demand_panel.configure(i18n)
+	demand_panel.hints_toggle_requested.connect(_toggle_demand_hints)
 	dashboard_box.add_child(demand_panel)
 	dashboard_text = RichTextLabel.new()
 	dashboard_text.name = "DashboardText"
@@ -3406,6 +3428,55 @@ func _toggle_heatmap() -> bool:
 		_clear_heatmap()
 	_update_hud()
 	return heatmap_visible
+
+
+## KEY_F demand hints. The node is built once in `_ready` so the toggle never
+## allocates a scene; it owns no marker pool until the first refresh draws one.
+func _setup_demand_hints() -> void:
+	demand_hints = DemandHints.new()
+	demand_hints.name = "DemandHints"
+	demand_hints.configure(i18n, Callable(self, "_demand_hint_ground"))
+	add_child(demand_hints)
+
+
+func _demand_hint_ground(x: float, z: float) -> float:
+	if core == null:
+		return 0.0
+	return core.world_height_at(SEED, x, z)
+
+
+## View toggle only: no bridge write, no simulation step, no save change. The
+## dashboard hints row and KEY_F both land here.
+func _toggle_demand_hints() -> bool:
+	if demand_hints == null:
+		return false
+	var enabled: bool = demand_hints.toggle()
+	_refresh_demand_hints()
+	_update_hud()
+	return enabled
+
+
+## One bounded read per call. `demand_hints.gd` is a pure function of these
+## dictionaries, so the smoke can feed fixtures without a bridge or a world.
+func _refresh_demand_hints() -> Dictionary:
+	if demand_hints == null or core == null:
+		return {}
+	var city: Dictionary = core.city_summary()
+	var state: Dictionary
+	if demand_hints.is_enabled():
+		state = demand_hints.refresh(
+			city,
+			core.roads(),
+			core.world_placements(),
+			core.lots(),
+			core.industry_state()
+		)
+	else:
+		# Off: the panel still names the gap, so read the cheap summary only.
+		state = demand_hints.refresh(city, {}, {}, {}, {})
+	if demand_panel != null:
+		demand_panel.set_hints_state(state)
+	return state
 
 func _materialization_center() -> Vector3:
 	if selected_id >= 0:
@@ -6108,6 +6179,12 @@ func _update_hud() -> void:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error})
 		elif heatmap_peak <= 0.0:
 			status_label.text += "\n" + i18n.t("base.ui.heatmap.empty")
+	# Demand hints reuse the panel's own formatting so the HUD and the F1
+	# dashboard can never disagree about the same gap.
+	if demand_hints != null and demand_hints.is_enabled() and demand_panel != null:
+		status_label.text += "\n" + demand_panel.hints_text()
+		status_label.text += "\n" + demand_panel.hints_legend_text()
+		status_label.text += "\n" + demand_panel.hints_reason_text()
 	_refresh_time_controls()
 	_refresh_first_hour_guide()
 
@@ -6858,6 +6935,7 @@ func _update_dashboard() -> void:
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
+	_refresh_demand_hints()
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities)
 	if budget_panel != null:
