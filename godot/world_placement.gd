@@ -2737,6 +2737,11 @@ func _input(event: InputEvent) -> void:
 			return
 	if photo_mode != null and photo_mode.is_active():
 		return
+	# Read-only minimap zoom: pad LT/RT while the panel is open. Both trigger
+	# axes are unused elsewhere, and this runs after the modal gates above.
+	if minimap != null and minimap.handle_pad(event):
+		get_viewport().set_input_as_handled()
+		return
 	# Standalone LB/RB taps toggle the heatmap and cycle its metric. This is
 	# checked before the camera-preset chord so a clean tap is consumed here,
 	# while a shoulder + D-pad press still reaches `_handle_camera_preset_pad_event`.
@@ -3822,7 +3827,9 @@ func _demand_hint_ground(x: float, z: float) -> float:
 
 
 ## Read-only minimap panel in the bottom-left corner. Built once so the toggle
-## never allocates a scene; it owns its own 0.5 s refresh clock.
+## never allocates a scene; it owns its own 0.5 s refresh clock, plus its own
+## session-only zoom/pan view (wheel, middle-drag, arrows while focused, LT/RT,
+## Home). None of that reaches the world, the save, or a checksum.
 func _setup_minimap() -> void:
 	if ui_layer == null or core == null:
 		return

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Headless contract for the read-only corner minimap (M).
+# Headless contract for the read-only corner minimap (M) and its zoom/pan view.
 #
 # Builds the debug GDExtension, imports once (with the usual single retry for a
 # clean worktree), runs the fixture scene twice headless, and requires the same
-# marker both times. The static EN/DE table check runs here too, so the new
+# markers both times. The static EN/DE table check runs here too, so the new
 # minimap keys cannot land in only one locale.
 #
 # Success:
 #   MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1
+#   MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1
 #   MINIMAP_SMOKE status=ok
 set -euo pipefail
 
@@ -30,6 +31,7 @@ SMOKE_DIR="$(mktemp -d)"
 trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^MINIMAP status=ok checks=[0-9]+ roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1$'
+VIEW_CONTRACT='^MINIMAP_VIEW status=ok checks=[0-9]+ zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1$'
 
 run_minimap() {
 	local log="$1"
@@ -54,7 +56,7 @@ run_minimap() {
 		exit 1
 	fi
 
-	local marker
+	local marker view_marker
 	marker="$(grep '^MINIMAP status=' <<<"$output" | tail -1 || true)"
 	if [[ -z "$marker" ]]; then
 		echo "Minimap smoke failed: no MINIMAP status marker" >&2
@@ -64,19 +66,29 @@ run_minimap() {
 		echo "Minimap smoke contract mismatch: $marker" >&2
 		exit 1
 	fi
+	view_marker="$(grep '^MINIMAP_VIEW status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$view_marker" ]]; then
+		echo "Minimap smoke failed: no MINIMAP_VIEW status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$view_marker" =~ $VIEW_CONTRACT ]]; then
+		echo "Minimap view contract mismatch: $view_marker" >&2
+		exit 1
+	fi
 
 	printf '%s\n' "$marker" >"$log"
+	printf '%s\n' "$view_marker" >>"$log"
 }
 
 run_minimap "$SMOKE_DIR/first.marker"
 run_minimap "$SMOKE_DIR/second.marker"
 
-FIRST_MARKER="$(cat "$SMOKE_DIR/first.marker")"
-SECOND_MARKER="$(cat "$SMOKE_DIR/second.marker")"
-if [[ "$FIRST_MARKER" != "$SECOND_MARKER" ]]; then
+FIRST_MARKERS="$(cat "$SMOKE_DIR/first.marker")"
+SECOND_MARKERS="$(cat "$SMOKE_DIR/second.marker")"
+if [[ "$FIRST_MARKERS" != "$SECOND_MARKERS" ]]; then
 	echo "Minimap smoke failed: markers differ between runs" >&2
-	echo "  first:  $FIRST_MARKER" >&2
-	echo "  second: $SECOND_MARKER" >&2
+	echo "  first:  $FIRST_MARKERS" >&2
+	echo "  second: $SECOND_MARKERS" >&2
 	exit 1
 fi
 
@@ -88,4 +100,7 @@ if ! grep -Fq 'status=ok' <<<"$LOCALE_OUTPUT"; then
 	exit 1
 fi
 
-echo "MINIMAP_SMOKE OK ${FIRST_MARKER#MINIMAP }"
+FIRST_LINE="$(head -n 1 "$SMOKE_DIR/first.marker")"
+VIEW_LINE="$(sed -n '2p' "$SMOKE_DIR/first.marker")"
+echo "MINIMAP_SMOKE OK ${FIRST_LINE#MINIMAP }"
+echo "MINIMAP_VIEW OK ${VIEW_LINE#MINIMAP_VIEW }"
