@@ -18,4 +18,10 @@ if ! grep -qE '^SAVE_SLOTS status=ok checks=[0-9]+ slots=3 current=1$' <<<"$OUTP
 	echo "Save slot smoke failed: marker mismatch" >&2
 	exit 1
 fi
+ACTIONS_OUTPUT="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://save_actions_smoke.tscn 2>&1)"
+printf '%s\n' "$ACTIONS_OUTPUT"
+if ! grep -qE '^SAVE_ACTIONS status=ok checks=[0-9]+ dup=1 dup_guard=1 del=1 del_cancel=1 corrupt=1 pad=1 i18n=1$' <<<"$ACTIONS_OUTPUT"; then
+	echo "Save actions smoke failed: marker mismatch" >&2
+	exit 1
+fi
 echo "SAVE_SLOTS_SMOKE status=ok"
