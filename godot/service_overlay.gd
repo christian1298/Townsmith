@@ -1,0 +1,395 @@
+class_name ServiceOverlay
+extends Node3D
+
+## Read-only service and utility coverage overlay (docs/100 B-18).
+##
+## Two ground layers plus a legend:
+##   - one flat disc per operational water/power utility site and per
+##     operational civic service site (school, clinic, fire, police), scaled to
+##     that site's `radius_m`;
+##   - one small marker per completed residential building, green when the home
+##     is covered by water, power, and a civic service, red when at least one
+##     coverage network exists but misses it, grey when the city has no
+##     operational coverage site at all.
+##
+## Everything is read through the existing bridge calls (`world_placements`,
+## `utilities_state`, `services_state`) and classified with the same radius test
+## the first-hour guide uses. Nothing here writes the stores, the treasury, the
+## save, or a checksum; a refresh is a pure projection of the current state.
+## The legend carries screen-reader names and a bounded description per row.
+## There is no animation, so the reduced-motion preference needs no branch.
+
+## Coverage networks in draw order. Utilities first, then civic services.
+const NETWORK_ORDER: Array[String] = [
+	"water", "power", "school", "clinic", "fire", "police",
+]
+const NETWORK_COLORS := {
+	"water": Color(0.24, 0.60, 1.0, 0.30),
+	"power": Color(1.0, 0.84, 0.28, 0.30),
+	"school": Color(0.42, 0.90, 0.52, 0.30),
+	"clinic": Color(0.95, 0.55, 0.85, 0.30),
+	"fire": Color(1.0, 0.40, 0.30, 0.30),
+	"police": Color(0.55, 0.60, 1.0, 0.30),
+}
+const HOME_COLORS := {
+	"served": Color(0.36, 0.88, 0.48, 0.85),
+	"unserved": Color(0.95, 0.28, 0.28, 0.90),
+	"no_coverage": Color(0.78, 0.78, 0.78, 0.55),
+}
+const HOME_MARKER_M := 3.0
+## Draw caps keep a pathological store bounded; the counts still report truth.
+const MAX_COVERAGE_SITES := 1024
+const MAX_HOME_MARKERS := 8192
+const LIFT_M := 0.07
+
+var _coverage_instance: MultiMeshInstance3D
+var _home_instance: MultiMeshInstance3D
+var _legend_layer: CanvasLayer
+var _legend_panel: PanelContainer
+var _title: Label
+var _sites_label: Label
+var _served_label: Label
+var _unserved_label: Label
+var _none_label: Label
+var _hint: Label
+var _i18n = null
+var _visible := false
+var _site_count := 0
+var _home_count := 0
+var _served := 0
+var _unserved := 0
+var _none := 0
+
+
+func _init() -> void:
+	_coverage_instance = _make_layer("ServiceCoverageLayer", 1.0)
+	add_child(_coverage_instance)
+	_home_instance = _make_layer("ServiceCoverageHomes", HOME_MARKER_M)
+	add_child(_home_instance)
+	_build_legend()
+	_apply_labels()
+	_refresh_visible()
+
+
+func _make_layer(node_name: String, plane_m: float) -> MultiMeshInstance3D:
+	var instance := MultiMeshInstance3D.new()
+	instance.name = node_name
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(plane_m, plane_m)
+	var material := StandardMaterial3D.new()
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.vertex_color_use_as_albedo = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	plane.material = material
+	var mesh := MultiMesh.new()
+	mesh.transform_format = MultiMesh.TRANSFORM_3D
+	mesh.use_colors = true
+	mesh.mesh = plane
+	mesh.instance_count = 0
+	instance.multimesh = mesh
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return instance
+
+
+# --- legend ----------------------------------------------------------------
+
+func _build_legend() -> void:
+	_legend_layer = CanvasLayer.new()
+	_legend_layer.name = "ServiceLegendLayer"
+	_legend_layer.layer = 4
+	add_child(_legend_layer)
+	_legend_panel = PanelContainer.new()
+	_legend_panel.name = "ServiceLegend"
+	_legend_panel.anchor_top = 1.0
+	_legend_panel.anchor_bottom = 1.0
+	_legend_panel.offset_left = 16.0
+	_legend_panel.offset_right = 300.0
+	_legend_panel.offset_top = -150.0
+	_legend_panel.offset_bottom = -16.0
+	_legend_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.06, 0.08, 0.82)
+	style.border_color = Color(0.55, 0.70, 0.85, 0.55)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(6)
+	_legend_panel.add_theme_stylebox_override("panel", style)
+	var box := VBoxContainer.new()
+	box.name = "Rows"
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 2)
+	_legend_panel.add_child(box)
+	_title = _make_label(box, "Title", 14, Color(0.82, 0.92, 1.0))
+	_sites_label = _make_label(box, "Sites", 12, Color(0.78, 0.84, 0.92))
+	_served_label = _make_label(box, "Served", 12, HOME_COLORS["served"])
+	_unserved_label = _make_label(box, "Unserved", 12, HOME_COLORS["unserved"])
+	_none_label = _make_label(box, "NoCoverage", 12, HOME_COLORS["no_coverage"])
+	_hint = _make_label(box, "Hint", 11, Color(0.62, 0.68, 0.76))
+	_legend_layer.add_child(_legend_panel)
+	_legend_panel.visible = false
+
+
+func _make_label(parent: Node, node_name: String, size: int, color: Color) -> Label:
+	var label := Label.new()
+	label.name = node_name
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", size)
+	label.add_theme_color_override("font_color", color)
+	parent.add_child(label)
+	return label
+
+
+func configure(translator) -> void:
+	_i18n = translator
+	_apply_labels()
+
+
+func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
+	if _i18n == null:
+		return fallback.format(values)
+	var text := str(_i18n.t(key, values))
+	return fallback.format(values) if text.is_empty() or text.begins_with("!") else text
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	return trimmed.substr(0, 160).strip_edges() if trimmed.length() > 160 else trimmed
+
+
+func _apply_labels() -> void:
+	if _legend_panel == null:
+		return
+	_legend_panel.accessibility_name = _t(
+		"base.ui.world.service_coverage_a11y", "Service coverage overlay"
+	)
+	_title.text = _t("base.ui.world.service_coverage_legend", "Service coverage")
+	_title.accessibility_name = _legend_panel.accessibility_name
+	_title.accessibility_description = _bounded(_legend_panel.accessibility_name)
+	_hint.text = _t("base.ui.world.service_coverage_hint", "F or Esc to close")
+	_hint.accessibility_name = _bounded(_hint.text)
+	_hint.accessibility_description = _bounded(_hint.text)
+	_refresh_counts()
+
+
+func _refresh_counts() -> void:
+	if _sites_label == null:
+		return
+	_sites_label.text = _t(
+		"base.ui.world.service_coverage_sites",
+		"Coverage sites: {count}",
+		{"count": _number(_site_count)}
+	)
+	_served_label.text = _t(
+		"base.ui.world.service_coverage_served", "Served: {count}", {"count": _number(_served)}
+	)
+	_unserved_label.text = _t(
+		"base.ui.world.service_coverage_unserved", "Unserved: {count}", {"count": _number(_unserved)}
+	)
+	_none_label.text = _t(
+		"base.ui.world.service_coverage_none", "No coverage: {count}", {"count": _number(_none)}
+	)
+	for label in [_sites_label, _served_label, _unserved_label, _none_label]:
+		label.accessibility_name = _bounded(label.text)
+		label.accessibility_description = _bounded(label.text)
+
+
+func _number(value: int) -> String:
+	return _i18n.format_int(value) if _i18n != null else str(value)
+
+
+# --- visibility ------------------------------------------------------------
+
+func overlay_visible() -> bool:
+	return _visible
+
+
+func set_overlay_visible(visible: bool) -> bool:
+	_visible = visible
+	_refresh_visible()
+	return _visible
+
+
+func _refresh_visible() -> void:
+	var on := _visible and (_site_count > 0 or _home_count > 0)
+	_coverage_instance.visible = on and _site_count > 0
+	_home_instance.visible = on and _home_count > 0
+	_legend_panel.visible = on
+
+
+# --- read-only projection --------------------------------------------------
+
+## Project the live store onto the two layers. `construction` is the world's
+## id-indexed construction map; a missing entry means the placement predates
+## the clock and is treated as complete, matching the first-hour guide.
+func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
+	_site_count = 0
+	_home_count = 0
+	_served = 0
+	_unserved = 0
+	_none = 0
+	if core == null:
+		_apply_geometry(core, seed, [], [])
+		return counts()
+	var live: Array = []
+	var utilities: Dictionary = core.utilities_state()
+	for site in utilities.get("sites", []):
+		if str(site.get("kind", "")) in ["water", "power"]:
+			live.append(site)
+	var services: Dictionary = core.services_state()
+	for site in services.get("sites", []):
+		live.append(site)
+	var operational: Array = []
+	for site in live:
+		if float(site.get("build_days_remaining", 0.0)) > 0.0:
+			continue
+		if not NETWORK_COLORS.has(str(site.get("kind", ""))):
+			continue
+		operational.append(site)
+	var has_network := not operational.is_empty()
+
+	var homes: Array = []
+	var placements: Dictionary = core.world_placements()
+	for placement in placements.get("placements", []):
+		if int(placement.get("resident_capacity", 0)) <= 0:
+			continue
+		var id := int(placement.get("id", -1))
+		var site: Dictionary = construction.get(id, {})
+		if not site.is_empty() and not bool(site.get("complete", false)):
+			continue
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		if center.size() != 3:
+			continue
+		var home := {"x": float(center[0]), "y": float(center[1]), "z": float(center[2])}
+		var state := "no_coverage"
+		if has_network:
+			var covered := _covers(operational, "water", home) \
+				and _covers(operational, "power", home) \
+				and (_covers(operational, "school", home) or _covers(operational, "clinic", home))
+			state = "served" if covered else "unserved"
+		home["state"] = state
+		homes.append(home)
+
+	_home_count = homes.size()
+	for home in homes:
+		match str(home.get("state", "")):
+			"served":
+				_served += 1
+			"unserved":
+				_unserved += 1
+			_:
+				_none += 1
+	_site_count = operational.size()
+	_apply_geometry(core, seed, operational, homes)
+	_refresh_counts()
+	_refresh_visible()
+	return counts()
+
+
+func _covers(sites: Array, kind: String, home: Dictionary) -> bool:
+	for site in sites:
+		if str(site.get("kind", "")) != kind:
+			continue
+		var radius := float(site.get("radius_m", 0.0))
+		var dx := float(site.get("center_x", 0.0)) - float(home.get("x", 0.0))
+		var dz := float(site.get("center_z", 0.0)) - float(home.get("z", 0.0))
+		if dx * dx + dz * dz <= radius * radius:
+			return true
+	return false
+
+
+func _apply_geometry(core, seed: int, sites: Array, homes: Array) -> void:
+	_write_coverage(core, seed, sites)
+	_write_homes(core, seed, homes)
+
+
+func _write_coverage(core, seed: int, sites: Array) -> void:
+	var mesh: MultiMesh = _coverage_instance.multimesh
+	var count := mini(sites.size(), MAX_COVERAGE_SITES)
+	mesh.instance_count = count
+	for index in count:
+		var site: Dictionary = sites[index]
+		var x := float(site.get("center_x", 0.0))
+		var z := float(site.get("center_z", 0.0))
+		var ground := _ground(core, seed, x, z, float(site.get("center_y", 0.0)))
+		var diameter := maxf(1.0, float(site.get("radius_m", 0.0)) * 2.0)
+		mesh.set_instance_transform(
+			index,
+			Transform3D(
+				Basis.IDENTITY.scaled(Vector3(diameter, 1.0, diameter)),
+				Vector3(x, ground + LIFT_M, z)
+			)
+		)
+		mesh.set_instance_color(index, NETWORK_COLORS[str(site.get("kind", ""))])
+
+
+func _write_homes(core, seed: int, homes: Array) -> void:
+	var mesh: MultiMesh = _home_instance.multimesh
+	var count := mini(homes.size(), MAX_HOME_MARKERS)
+	mesh.instance_count = count
+	for index in count:
+		var home: Dictionary = homes[index]
+		var x := float(home.get("x", 0.0))
+		var z := float(home.get("z", 0.0))
+		var ground := _ground(core, seed, x, z, float(home.get("y", 0.0)))
+		mesh.set_instance_transform(
+			index, Transform3D(Basis.IDENTITY, Vector3(x, ground + LIFT_M * 1.5, z))
+		)
+		mesh.set_instance_color(index, HOME_COLORS[str(home.get("state", "no_coverage"))])
+
+
+func _ground(core, seed: int, x: float, z: float, fallback: float) -> float:
+	var height := fallback
+	if core != null:
+		var sampled: float = core.world_height_at(seed, x, z)
+		if sampled >= 0.0:
+			height = sampled
+	return maxf(0.0, height)
+
+
+# --- smoke interface -------------------------------------------------------
+
+func counts() -> Dictionary:
+	return {
+		"sites": _site_count,
+		"homes": _home_count,
+		"served": _served,
+		"unserved": _unserved,
+		"none": _none,
+	}
+
+
+func site_count() -> int:
+	return _site_count
+
+
+func home_count() -> int:
+	return _home_count
+
+
+func served_count() -> int:
+	return _served
+
+
+func unserved_count() -> int:
+	return _unserved
+
+
+func none_count() -> int:
+	return _none
+
+
+func legend_text() -> String:
+	return "\n".join([
+		_title.text, _sites_label.text, _served_label.text, _unserved_label.text,
+		_none_label.text, _hint.text,
+	])
+
+
+func accessibility_snapshot() -> Dictionary:
+	var rows: Array = []
+	for label in [_title, _sites_label, _served_label, _unserved_label, _none_label, _hint]:
+		rows.append({
+			"name": label.accessibility_name,
+			"description": label.accessibility_description,
+		})
+	return {"panel": _legend_panel.accessibility_name, "rows": rows}
