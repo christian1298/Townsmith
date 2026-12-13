@@ -324,6 +324,7 @@ jobs:
             smoke_toast_prefs \
             smoke_toast_focus \
             smoke_save_thumb \
+            smoke_save_search \
             smoke_photo_mode \
             smoke_pack_hot_reload \
             smoke_demand_hints; do
