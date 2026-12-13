@@ -64,6 +64,13 @@ pub struct RoadSegment {
     pub end: [i32; 2],
     /// Road width in metres.
     pub width_m: u8,
+    /// Whether traffic may only travel from `start` to `end`.
+    ///
+    /// Two-way segments omit the field from save JSON, so a network that has
+    /// never used one-way roads stays byte-identical to the pre-direction
+    /// format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_way: bool,
 }
 
 impl RoadSegment {
@@ -98,6 +105,8 @@ pub struct RoadRequest {
     pub end: [i32; 2],
     /// Road width in metres.
     pub width_m: u8,
+    /// Whether the requested segment is one-way from `start` to `end`.
+    pub one_way: bool,
 }
 
 /// Per-cell preview of a straight road run.
@@ -189,6 +198,16 @@ pub enum RoadError {
     },
     /// Id space exhausted.
     IdExhausted,
+    /// No segment carries the requested id.
+    UnknownId {
+        /// Requested id.
+        id: u64,
+    },
+    /// The direction change would contradict an overlapping one-way run.
+    DirectionConflict {
+        /// Segment id that was not changed.
+        id: u64,
+    },
 }
 
 impl RoadError {
@@ -212,6 +231,8 @@ impl RoadError {
             Self::InvalidRecord { .. } => "invalid_record",
             Self::InvalidNextId { .. } => "invalid_next_id",
             Self::IdExhausted => "id_exhausted",
+            Self::UnknownId { .. } => "unknown_id",
+            Self::DirectionConflict { .. } => "direction_conflict",
         }
     }
 }
@@ -253,6 +274,11 @@ impl fmt::Display for RoadError {
                 "next road id {next_id} is not greater than {max_id}"
             ),
             Self::IdExhausted => write!(formatter, "road id space exhausted"),
+            Self::UnknownId { id } => write!(formatter, "no road has id {id}"),
+            Self::DirectionConflict { id } => write!(
+                formatter,
+                "road {id} would contradict an overlapping one-way run"
+            ),
         }
     }
 }
@@ -443,9 +469,49 @@ impl RoadStore {
             start: request.start,
             end: request.end,
             width_m: request.width_m,
+            one_way: request.one_way,
         };
         self.roads.push(segment.clone());
         Ok(segment)
+    }
+
+    /// Set or clear one segment's direction without changing its geometry.
+    ///
+    /// Clearing direction is always allowed. Enabling it fails with
+    /// [`RoadError::DirectionConflict`] when a collinear segment overlaps this
+    /// one and already runs one-way the other way: the two pieces would claim
+    /// opposite directions for the same cells. Segments that merely touch at a
+    /// shared endpoint (a junction or a split run) may differ freely.
+    pub fn set_one_way(&mut self, id: u64, one_way: bool) -> Result<RoadSegment, RoadError> {
+        let index = self
+            .roads
+            .iter()
+            .position(|road| road.id == id)
+            .ok_or(RoadError::UnknownId { id })?;
+        if one_way && self.one_way_conflict(index) {
+            return Err(RoadError::DirectionConflict { id });
+        }
+        self.roads[index].one_way = one_way;
+        Ok(self.roads[index].clone())
+    }
+
+    /// Whether `index` overlaps a collinear one-way segment running the other
+    /// way.
+    fn one_way_conflict(&self, index: usize) -> bool {
+        let road = &self.roads[index];
+        let along_x = road.runs_along_x();
+        let (line, min, max) = segment_span(road);
+        let direction = segment_direction(road);
+        self.roads.iter().enumerate().any(|(other_index, other)| {
+            if other_index == index || !other.one_way || other.runs_along_x() != along_x {
+                return false;
+            }
+            let (other_line, other_min, other_max) = segment_span(other);
+            if other_line != line || other_max.min(max) <= other_min.max(min) {
+                return false;
+            }
+            segment_direction(other) != direction
+        })
     }
 
     /// Remove one segment by id.
@@ -562,6 +628,29 @@ impl RoadStore {
     }
 }
 
+/// `(perpendicular line, min, max)` for an axis-aligned segment.
+fn segment_span(road: &RoadSegment) -> (i64, i64, i64) {
+    if road.runs_along_x() {
+        (
+            i64::from(road.start[1]),
+            i64::from(road.start[0].min(road.end[0])),
+            i64::from(road.start[0].max(road.end[0])),
+        )
+    } else {
+        (
+            i64::from(road.start[0]),
+            i64::from(road.start[1].min(road.end[1])),
+            i64::from(road.start[1].max(road.end[1])),
+        )
+    }
+}
+
+/// `+1` or `-1` along the segment's running axis, from `start` to `end`.
+fn segment_direction(road: &RoadSegment) -> i64 {
+    let axis = if road.runs_along_x() { 0 } else { 1 };
+    i64::from((road.end[axis] - road.start[axis]).signum())
+}
+
 fn validate_record(road: &RoadSegment, next_id: u64) -> Result<(), RoadError> {
     if road.id == 0 || road.id > MAX_ROAD_ID || road.id >= next_id {
         return Err(RoadError::InvalidRecord {
@@ -573,6 +662,7 @@ fn validate_record(road: &RoadSegment, next_id: u64) -> Result<(), RoadError> {
         start: road.start,
         end: road.end,
         width_m: road.width_m,
+        one_way: false,
     };
     validate_geometry(&request).map_err(|error| RoadError::InvalidRecord {
         id: road.id,
@@ -656,12 +746,14 @@ mod tests {
                 start: [100, 100],
                 end: [120, 100],
                 width_m: 8,
+                one_way: false,
             }
         } else {
             RoadRequest {
                 start: [100, 100],
                 end: [100, 120],
                 width_m: 8,
+                one_way: false,
             }
         }
     }
@@ -688,6 +780,7 @@ mod tests {
             start: [0, 0],
             end: [0, 0],
             width_m: 8,
+            one_way: false,
         };
         assert_eq!(
             store.validate(&same, flat).expect_err("same").code(),
@@ -697,6 +790,7 @@ mod tests {
             start: [0, 0],
             end: [1, 1],
             width_m: 8,
+            one_way: false,
         };
         assert_eq!(
             store
@@ -709,6 +803,7 @@ mod tests {
             start: [0, 0],
             end: [10, 0],
             width_m: 1,
+            one_way: false,
         };
         assert_eq!(
             store.validate(&wide, flat).expect_err("width").code(),
@@ -718,6 +813,7 @@ mod tests {
             start: [0, 0],
             end: [MAX_ROAD_LENGTH_M + 1, 0],
             width_m: 8,
+            one_way: false,
         };
         assert_eq!(
             store.validate(&long, flat).expect_err("long").code(),
@@ -776,6 +872,7 @@ mod tests {
             start: [i32::MIN, 0],
             end: [i32::MAX, 0],
             width_m: 8,
+            one_way: false,
         };
         assert_eq!(
             store.validate(&extreme, flat).expect_err("extreme").code(),
@@ -835,6 +932,7 @@ mod tests {
             start: [100, 100],
             end: [120, 100],
             width_m: 8,
+            one_way: false,
         };
         assert_eq!(
             store
@@ -847,6 +945,7 @@ mod tests {
             start: [110, 100],
             end: [130, 100],
             width_m: 8,
+            one_way: false,
         };
         assert_eq!(
             store.validate(&overlap, flat).expect_err("overlap").code(),
@@ -856,12 +955,14 @@ mod tests {
             start: [120, 100],
             end: [120, 120],
             width_m: 8,
+            one_way: false,
         };
         assert!(store.validate(&tee, flat).is_ok());
         let crossing = RoadRequest {
             start: [110, 90],
             end: [110, 110],
             width_m: 8,
+            one_way: false,
         };
         assert!(store.validate(&crossing, flat).is_ok());
     }
@@ -913,6 +1014,7 @@ mod tests {
                     start: [0, 0],
                     end: [20, 0],
                     width_m: 8,
+                    one_way: false,
                 },
                 |_, _| 40,
             )
@@ -928,10 +1030,71 @@ mod tests {
                 start: [0, 0],
                 end: [20, 0],
                 width_m: 3,
+                one_way: false,
             },
             |_, _| 40,
         )
         .expect("odd road");
         assert!(odd.has_frontage([4, 2, 14, 12], 0));
+    }
+
+    #[test]
+    fn two_way_saves_omit_the_direction_field() {
+        let mut store = RoadStore::new(2026);
+        store.add(&request(true), flat).expect("road");
+        let json = store.to_json_pretty().expect("json");
+        assert!(
+            !json.contains("one_way"),
+            "two-way save must not grow: {json}"
+        );
+        assert_eq!(RoadStore::from_json(&json).expect("decode"), store);
+    }
+
+    #[test]
+    fn one_way_persists_and_toggles() {
+        let mut store = RoadStore::new(2026);
+        let mut req = request(true);
+        req.one_way = true;
+        let road = store.add(&req, flat).expect("road");
+        assert!(road.one_way);
+        let json = store.to_json_pretty().expect("json");
+        assert!(json.contains("\"one_way\": true"));
+        let mut decoded = RoadStore::from_json(&json).expect("decode");
+        assert!(decoded.roads[0].one_way);
+        assert_eq!(decoded.checksum(), store.checksum());
+
+        let cleared = decoded.set_one_way(road.id, false).expect("clear");
+        assert!(!cleared.one_way);
+        let back = decoded.set_one_way(road.id, true).expect("set");
+        assert!(back.one_way);
+        assert_eq!(back, road);
+    }
+
+    #[test]
+    fn set_one_way_reports_unknown_ids_and_conflicting_runs() {
+        let mut store = RoadStore::new(1);
+        store.add(&request(true), flat).expect("road");
+        assert_eq!(
+            store.set_one_way(99, true).expect_err("unknown").code(),
+            "unknown_id"
+        );
+        // Overlapping runs are normally rejected, so build the conflicting
+        // state directly to pin the guard.
+        let mut forward = store.roads[0].clone();
+        forward.id = 2;
+        forward.start = [105, 100];
+        forward.end = [115, 100];
+        forward.one_way = true;
+        let mut reverse = forward.clone();
+        reverse.id = 3;
+        reverse.start = [115, 100];
+        reverse.end = [105, 100];
+        store.roads = vec![forward, reverse];
+        store.next_id = 4;
+        assert_eq!(
+            store.set_one_way(3, true).expect_err("conflict").code(),
+            "direction_conflict"
+        );
+        assert!(store.set_one_way(3, false).is_ok());
     }
 }

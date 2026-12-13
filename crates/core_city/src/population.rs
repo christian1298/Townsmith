@@ -1864,6 +1864,7 @@ mod tests {
                 start,
                 end,
                 width_m: 8,
+                one_way: false,
             }
         }
         let graph = RoadGraph::build(&[
@@ -1912,6 +1913,7 @@ mod tests {
                 start,
                 end,
                 width_m: 8,
+                one_way: false,
             }
         }
         let homes = [
@@ -2641,6 +2643,7 @@ mod tests {
                 start,
                 end,
                 width_m: 8,
+                one_way: false,
             }
         }
         let mut roads = Vec::new();

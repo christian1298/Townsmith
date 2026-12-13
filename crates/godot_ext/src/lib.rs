@@ -13671,6 +13671,7 @@ fn road_request_from_args(
         start: [start_x, start_z],
         end: [end_x, end_z],
         width_m: width,
+        one_way: false,
     })
 }
 
@@ -18043,12 +18044,14 @@ mod tests {
                 start: [0, 0],
                 end: [20, 0],
                 width_m: 8,
+                one_way: false,
             },
             RoadSegment {
                 id: 2,
                 start: [100, 0],
                 end: [120, 0],
                 width_m: 8,
+                one_way: false,
             },
         ])
         .expect("graph");
@@ -19014,6 +19017,7 @@ mod tests {
                     start: [180, 125],
                     end: [200, 125],
                     width_m: 8,
+                    one_way: false,
                 },
                 |_, _| 40,
             )
@@ -19233,6 +19237,7 @@ mod tests {
             start: [180, 125],
             end: [200, 125],
             width_m: 8,
+            one_way: false,
         };
         store.add(&request, |_, _| 40).expect("road");
         let json = attach_roads("{}", &store).expect("attach");
@@ -19260,6 +19265,7 @@ mod tests {
                     start: [180, 125],
                     end: [200, 125],
                     width_m: 8,
+                    one_way: false,
                 },
                 |_, _| 40,
             )
@@ -20440,6 +20446,7 @@ mod tests {
             start: [0, 0],
             end: [100, 0],
             width_m: 6,
+            one_way: false,
         }])
         .expect("graph");
         (runtime, named, centers, workplaces, graph)
@@ -20587,6 +20594,7 @@ mod tests {
             start: [0, 0],
             end: [10, 0],
             width_m: 6,
+            one_way: false,
         });
         let first = cached_road_graph(&mut cache, 2026, Some(&store)).expect("first");
         let second = cached_road_graph(&mut cache, 2026, Some(&store)).expect("second");
@@ -20601,6 +20609,7 @@ mod tests {
             start: [10, 0],
             end: [20, 0],
             width_m: 6,
+            one_way: false,
         });
         let after_edit = cached_road_graph(&mut cache, 2026, Some(&store)).expect("edited");
         assert!(!Arc::ptr_eq(&before_edit, &after_edit));
@@ -21012,6 +21021,7 @@ mod tests {
             start: [0, 0],
             end: [100, 0],
             width_m: 6,
+            one_way: false,
         }])
         .expect("graph");
         let mut state = RoutePreviewState {
@@ -24983,6 +24993,7 @@ mod tests {
             start: [0, 0],
             end: [10, 0],
             width_m: 8,
+            one_way: false,
         });
         roads.next_id = 2;
         let economy = Economy::new(7);

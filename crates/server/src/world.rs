@@ -2273,6 +2273,7 @@ impl ServerWorld {
                 start: road.start,
                 end: road.end,
                 width_m: road.width_m,
+                one_way: false,
             })
             .collect();
         roads.sort_unstable_by_key(|road| road.id);
@@ -3549,6 +3550,7 @@ impl ServerWorld {
             start,
             end,
             width_m: WORLD_ROAD_WIDTH_M,
+            one_way: false,
         };
         match self.roads.add(&request, |_, _| PLACEHOLDER_GROUND_M) {
             Ok(_) => {

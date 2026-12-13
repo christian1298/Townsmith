@@ -54,6 +54,7 @@ impl Layers {
                     start: [180, 125],
                     end: [200, 125],
                     width_m: 8,
+                    one_way: false,
                 },
                 |_, _| 40,
             )

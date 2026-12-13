@@ -288,6 +288,7 @@ mod tests {
             start,
             end,
             width_m: 8,
+            one_way: false,
         }
     }
 

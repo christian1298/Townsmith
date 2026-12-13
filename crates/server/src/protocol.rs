@@ -3640,6 +3640,7 @@ mod tests {
                 start: [0, 0],
                 end: [8, 0],
                 width_m: 6,
+                one_way: false,
             }],
             truncated: true,
             buildings: vec![BuildingView {

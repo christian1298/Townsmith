@@ -341,6 +341,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             start: [0, offset],
             end: [extent, offset],
             width_m: 8,
+            one_way: false,
         });
         id += 1;
         roads.push(RoadSegment {
@@ -348,6 +349,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             start: [offset, 0],
             end: [offset, extent],
             width_m: 8,
+            one_way: false,
         });
         id += 1;
     }

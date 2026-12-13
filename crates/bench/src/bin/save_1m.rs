@@ -1217,6 +1217,7 @@ fn add_road_run(roads: &mut RoadStore, start: [i32; 2], end: [i32; 2]) -> Result
                     start: from,
                     end: to,
                     width_m: ROAD_WIDTH_M,
+                    one_way: false,
                 },
                 |_, _| GROUND_M,
             )

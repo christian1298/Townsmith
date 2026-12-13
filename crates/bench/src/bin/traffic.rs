@@ -53,6 +53,7 @@ fn main() {
             start: [0, index as i32 * SPACING_M + 8],
             end: [extent, index as i32 * SPACING_M + 8],
             width_m: 8,
+            one_way: false,
         });
     }
     let mut appended = RoadGraph::build(&roads).expect("traffic graph append base");
@@ -219,18 +220,21 @@ fn main() {
             start: [0, 0],
             end: [64, 0],
             width_m: 8,
+            one_way: false,
         },
         RoadSegment {
             id: 2,
             start: [64, 0],
             end: [64, 64],
             width_m: 8,
+            one_way: false,
         },
         RoadSegment {
             id: 3,
             start: [128, 0],
             end: [192, 0],
             width_m: 8,
+            one_way: false,
         },
     ])
     .expect("edit graph");
@@ -251,6 +255,7 @@ fn main() {
             start: [64, 0],
             end: [128, 0],
             width_m: 8,
+            one_way: false,
         })
         .expect("append edit road"));
     let edited_version = edit_graph.change_version();
@@ -439,6 +444,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             start: [0, offset],
             end: [extent, offset],
             width_m: 8,
+            one_way: false,
         });
         id += 1;
         roads.push(RoadSegment {
@@ -446,6 +452,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             start: [offset, 0],
             end: [offset, extent],
             width_m: 8,
+            one_way: false,
         });
         id += 1;
     }
@@ -562,18 +569,21 @@ mod tests {
                 start: [0, 0],
                 end: [64, 0],
                 width_m: 8,
+                one_way: false,
             },
             RoadSegment {
                 id: 2,
                 start: [64, 0],
                 end: [64, 64],
                 width_m: 8,
+                one_way: false,
             },
             RoadSegment {
                 id: 3,
                 start: [128, 0],
                 end: [192, 0],
                 width_m: 8,
+                one_way: false,
             },
         ];
         let connector = RoadSegment {
@@ -581,6 +591,7 @@ mod tests {
             start: [64, 0],
             end: [128, 0],
             width_m: 8,
+            one_way: false,
         };
         let goal = [64.0, 64.0];
         let mut graph = RoadGraph::build(&roads).expect("graph");

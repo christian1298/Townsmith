@@ -503,6 +503,7 @@ mod tests {
                     start: [100, 120],
                     end: [140, 120],
                     width_m: 8,
+                    one_way: false,
                 },
                 |_, _| 40,
             )
