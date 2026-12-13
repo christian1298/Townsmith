@@ -196,12 +196,12 @@ func _run() -> void:
 	# --- persistence: round-trip and unrelated-save preservation -----------
 	if FileAccess.file_exists(SMOKE_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SMOKE_PATH))
-	# Args 4-18 (window..day_night) are null; 19/20 are the two toggles.
+	# Args 4-16 (window..weather) are null; the last two are the toggles.
 	_check(
 		MenuSettings.save_to(
 			SMOKE_PATH, 50, false,
 			null, null, null, null, null, null, null, null,
-			null, null, null, null, null, null, null,
+			null, null, null, null, null, null, null, null,
 			true, true
 		) == OK,
 		"persist_save"

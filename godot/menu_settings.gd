@@ -1060,6 +1060,7 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	)
 	result["weather_visuals"] = sanitize_weather_visuals(
 		config.get_value("gameplay", "weather_visuals", DEFAULT_WEATHER_VISUALS)
+	)
 	result["camera_edge_scroll"] = sanitize_camera_edge_scroll(
 		config.get_value(
 			"gameplay", "camera_edge_scroll", DEFAULT_CAMERA_EDGE_SCROLL
@@ -1103,7 +1104,7 @@ static func save_to(
 	toast_announcements_value = null,
 	notification_prefs_value = null,
 	day_night_value = null,
-	weather_visuals_value = null
+	weather_visuals_value = null,
 	camera_edge_scroll_value = null,
 	camera_zoom_to_cursor_value = null
 ) -> Error:
@@ -1140,6 +1141,7 @@ static func save_to(
 		existing["weather_visuals"]
 		if weather_visuals_value == null
 		else weather_visuals_value
+	)
 	var edge_scroll_enabled = (
 		existing["camera_edge_scroll"]
 		if camera_edge_scroll_value == null
@@ -1201,6 +1203,9 @@ static func save_to(
 		"gameplay",
 		"weather_visuals",
 		sanitize_weather_visuals(weather_visuals_enabled)
+	)
+	config.set_value(
+		"gameplay",
 		"camera_edge_scroll",
 		sanitize_camera_edge_scroll(edge_scroll_enabled)
 	)
