@@ -417,7 +417,7 @@ jobs:
             smoke_building_detail \
             smoke_construction_visuals \
             smoke_minimap \
-            smoke_construction_a11y; do
+            smoke_construction_a11y \
             smoke_milestones; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
