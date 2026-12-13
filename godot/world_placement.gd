@@ -33,6 +33,7 @@ const UtilityLines = preload("res://utility_lines.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
+const BuildingMove = preload("res://building_move.gd")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
 const ToastCenter = preload("res://toast_center.gd")
@@ -875,6 +876,12 @@ var stamp_chip: PanelContainer
 var stamp_chip_label: Label
 var stamp_button: Button
 
+## Completed-building move tool (docs/100). Shift+M arms it because plain M is
+## the minimap toggle; the chip mirrors the build ghost palette.
+var building_move
+var move_chip: PanelContainer
+var move_chip_label: Label
+
 ## Stalled-site hints (docs/100 B-35). Presentation only: `stalled_sites` turns
 ## a long stall into one toast per site and drives the passive count chip.
 var stalled_sites = StalledSites.new()
@@ -1283,6 +1290,7 @@ func _process(delta: float) -> void:
 	target_z = float(cell.y)
 	_refresh_preview(false)
 	_refresh_bulldoze_target(false)
+	_refresh_building_move_cell()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
@@ -1406,6 +1414,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if building_detail != null and building_detail.is_open():
 				_close_building_detail()
 				return
+			if _cancel_building_move():
+				return
 			if _dismiss_service_coverage():
 				return
 			if follow_active:
@@ -1472,6 +1482,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			# run. Zone undo restores the pre-stroke kind of every touched
 			# cell; both are bridge state, so a loaded world clears them.
 			if event.ctrl_pressed and event.physical_keycode == KEY_Z:
+				if _undo_building_move():
+					return
 				if _undo_zone_brush():
 					return
 				if _undo_road_run():
@@ -1499,6 +1511,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if event.physical_keycode == build_key \
 					or (build_key == KEY_ENTER and event.physical_keycode == KEY_KP_ENTER):
+				# An armed move owns the primary action: confirm it and keep the
+				# mode armed for a second relocation.
+				if building_move != null and building_move.is_armed():
+					_confirm_building_move()
+					return
 				# Road mode reuses the same primary action: the first press
 				# starts a run at the ghost cell, the second commits it. No new
 				# keyboard binding is introduced.
@@ -1626,6 +1643,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_cycle_selected_member_role()
+						else:
+							# `Shift+M` is the move tool. Plain `M` is the
+							# minimap, so the chord is not free-standing.
+							_toggle_building_move()
 					elif not event.ctrl_pressed:
 						# Read-only view toggle. M is otherwise the Architect-mode
 						# "back to Mayor" key, which is handled before this match.
@@ -1719,7 +1740,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if first_click_guard:
 				first_click_guard = false
 				return
-			if zone_mode:
+			if building_move != null and building_move.is_armed():
+				_confirm_building_move()
+			elif zone_mode:
 				_zone_pointer_down(event.position)
 			elif bulldoze_mode:
 				_bulldoze_drag_press(event.position)
@@ -2407,6 +2430,7 @@ func _setup_ui() -> void:
 	_setup_build_pad(layer)
 	_setup_stamp_ui(layer)
 	_setup_stalled_ui(layer)
+	_setup_building_move(layer)
 	_setup_library_picker(layer)
 
 	pause_menu = PauseMenuScene.instantiate()
@@ -2503,12 +2527,13 @@ func _photo_hud_items() -> Array:
 		stamp_chip,
 		stamp_button,
 		stalled_chip,
+		move_chip,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
 ## box, and the bulldoze outline.
 func _photo_world_items() -> Array:
-	return [ghost, ghost_foundation, selection_box, bulldoze_outline]
+	return [ghost, ghost_foundation, selection_box, bulldoze_outline, building_move]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -2632,6 +2657,137 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	stalled_chip_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72))
 	stalled_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stalled_chip.add_child(stalled_chip_label)
+
+
+## Completed-building move tool (docs/100). `Shift+M` arms it because plain `M`
+## is the minimap toggle; the chip reuses the passive stamp-chip shape and the
+## tool owns its own ghost, so the build preview is never disturbed.
+func _setup_building_move(layer: CanvasLayer) -> void:
+	building_move = BuildingMove.new()
+	building_move.name = "BuildingMove"
+	add_child(building_move)
+	building_move.configure(self, i18n, SEED)
+
+	move_chip = PanelContainer.new()
+	move_chip.name = "MoveChip"
+	move_chip.anchor_top = 1.0
+	move_chip.anchor_bottom = 1.0
+	move_chip.offset_left = 16.0
+	move_chip.offset_right = 460.0
+	move_chip.offset_top = -208.0
+	move_chip.offset_bottom = -166.0
+	move_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	move_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.05, 0.12, 0.08, 0.9)
+	chip_style.border_color = Color(0.45, 0.9, 0.55, 0.85)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	move_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(move_chip)
+	move_chip_label = Label.new()
+	move_chip_label.name = "MoveChipLabel"
+	move_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	move_chip_label.add_theme_font_size_override("font_size", 14)
+	move_chip_label.add_theme_color_override("font_color", Color(0.84, 1.0, 0.88))
+	move_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	move_chip.add_child(move_chip_label)
+
+
+func _toggle_building_move() -> bool:
+	if mode != "mayor" or _editing_blocked() or building_move == null:
+		return false
+	if building_move.is_armed():
+		_cancel_building_move()
+		return true
+	# A right-click selection wins; otherwise the cell under the camera target.
+	var id := selected_id
+	if id < 0:
+		id = _pick_building_at_cell(Vector2i(floori(target_x), floori(target_z)))
+	if id < 0:
+		_set_modal(i18n.t("base.ui.move.none"), true)
+		return false
+	if not building_move.arm(id):
+		var reason: String = str(building_move.move_state().get("last_error", ""))
+		_set_modal(i18n.t(
+			"base.ui.move.incomplete" if reason == "incomplete" \
+				else "base.ui.move.unavailable"
+		), true)
+		return false
+	if bulldoze_mode:
+		_toggle_bulldoze_mode()
+	_set_modal(i18n.t("base.ui.move.enter"), false)
+	_refresh_building_move()
+	return true
+
+
+func _cancel_building_move() -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	building_move.cancel()
+	_set_modal(i18n.t("base.ui.move.cancelled"), false)
+	_refresh_building_move()
+	return true
+
+
+func _confirm_building_move() -> bool:
+	if building_move == null or not building_move.is_armed():
+		return false
+	var result: Dictionary = building_move.confirm()
+	if not bool(result.get("ok", false)):
+		_set_modal(i18n.t("base.ui.move.failed", {
+			"error": str(result.get("reason", "unknown")),
+		}), true)
+		_refresh_building_move()
+		return false
+	var placement = result.get("placement", {})
+	var placed_name := str(placement.get("name", "")) if placement is Dictionary else ""
+	_set_modal(i18n.t("base.ui.move.done", {"name": placed_name}), false)
+	_refresh_building_move()
+	return true
+
+
+func _undo_building_move() -> bool:
+	if building_move == null or not building_move.undo():
+		return false
+	_set_modal(i18n.t("base.ui.move.undone"), false)
+	_refresh_building_move()
+	return true
+
+
+## Follow the world's cell cursor while armed. A settled camera changes nothing,
+## so the validation call is skipped unless the cell moved.
+func _refresh_building_move_cell() -> void:
+	if building_move == null or not building_move.is_armed():
+		return
+	building_move.set_cell(Vector2i(floori(target_x), floori(target_z)))
+
+
+## Chip and screen-reader sync. Presentation only; safe before the UI exists.
+func _refresh_building_move() -> void:
+	if move_chip == null or building_move == null:
+		return
+	var state: Dictionary = building_move.move_state()
+	move_chip.visible = bool(state.get("armed", false))
+	if not move_chip.visible:
+		move_chip_label.text = ""
+		return
+	var placement: Dictionary = _placement_by_id(int(state.get("id", -1)))
+	var placed_name := str(placement.get("name", ""))
+	var line := ""
+	if bool(state.get("valid", false)):
+		line = i18n.t("base.ui.move.chip_ready", {"name": placed_name})
+	else:
+		line = i18n.t("base.ui.move.chip_blocked", {
+			"name": placed_name,
+			"reason": str(state.get("reason", "")),
+		})
+	move_chip_label.text = line
+	move_chip_label.accessibility_name = i18n.t("base.ui.move.a11y", {
+		"name": placed_name,
+		"hint": line,
+	})
+	move_chip_label.accessibility_description = move_chip_label.accessibility_name
 
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
@@ -2994,7 +3150,9 @@ func _dispatch_gamepad(action: String) -> bool:
 				if handled and bulldoze_mode and bulldoze_drag_active:
 					handled = _bulldoze_drag_pad_stroke()
 			"ui_accept":
-				if zone_mode:
+				if building_move != null and building_move.is_armed():
+					handled = _confirm_building_move()
+				elif zone_mode:
 					handled = _zone_pad_accept()
 				elif road_mode:
 					handled = _road_pad_accept()
@@ -3005,7 +3163,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			"ui_cancel":
 				# B exits stamp first, then cancels an armed tool, then opens
 				# the pause overlay. One arm per intent; no duplicate match.
-				if stamp_mode:
+				if building_move != null and building_move.is_armed():
+					handled = _cancel_building_move()
+				elif stamp_mode:
 					handled = _exit_stamp_mode()
 				elif road_mode:
 					handled = _road_pad_cancel()
@@ -3014,7 +3174,11 @@ func _dispatch_gamepad(action: String) -> bool:
 				else:
 					handled = _open_pause_menu()
 			"rotate":
-				handled = _rotate_placement()
+				if building_move != null and building_move.is_armed():
+					handled = building_move.rotate()
+					_refresh_building_move()
+				else:
+					handled = _rotate_placement()
 			"library":
 				handled = _open_library_picker()
 			"save":
@@ -3074,6 +3238,7 @@ func _move_ghost(dx: float, dz: float) -> bool:
 	_refresh_preview(true)
 	if bulldoze_mode:
 		_refresh_bulldoze_target(true)
+	_refresh_building_move_cell()
 	return true
 
 
