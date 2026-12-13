@@ -13,7 +13,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::traffic::{
-    fnv1a_feed, travel_time_seconds, FlowField, FlowFieldCache, RoadGraph,
+    fnv1a_feed, travel_time_seconds, CommuteFlow, FlowField, FlowFieldCache, RoadGraph,
     DEFAULT_TRAVEL_SPEED_MPS, FNV_OFFSET_BASIS,
 };
 
@@ -687,6 +687,36 @@ impl CityRuntime {
             .map(|household| household.commute_time_s * household.residents as f32)
             .sum::<f32>()
             / population as f32
+    }
+
+    /// Aggregate the remembered job assignment into commute flows.
+    ///
+    /// One flow is emitted per household with at least one worker and a known
+    /// [`Household::workplace_id`] that resolves in `workplaces`. It reuses the
+    /// home position and worker count already stored by the last job
+    /// assignment, so callers do not invent trips. Households iterate in id
+    /// order (a `BTreeMap`), which makes the result deterministic.
+    ///
+    /// Households without a remembered workplace, with zero workers, or whose
+    /// workplace is not in the supplied slice are skipped rather than clamped
+    /// to a guessed destination. This is derived diagnostic data: it changes
+    /// no household field, checksum, or job assignment.
+    #[must_use]
+    pub fn commute_flows(&self, workplaces: &[Workplace]) -> Vec<CommuteFlow> {
+        let destinations: BTreeMap<u64, [f32; 2]> = workplaces
+            .iter()
+            .map(|workplace| (workplace.id, workplace.center))
+            .collect();
+        self.households
+            .values()
+            .filter_map(|household| {
+                if household.workers == 0 {
+                    return None;
+                }
+                let to = destinations.get(&household.workplace_id?)?;
+                Some(CommuteFlow::new(household.home, *to, household.workers))
+            })
+            .collect()
     }
 
     /// Resident-weighted average need satisfaction.
@@ -1701,6 +1731,41 @@ mod tests {
         runtime.tick_with_workplaces(10.0, &homes, &[]);
         assert_eq!(runtime.households[&1].workers, 0);
         assert_eq!(runtime.households[&1].workplace_id, None);
+    }
+
+    #[test]
+    fn commute_flows_follow_the_remembered_assignment() {
+        let mut runtime = CityRuntime::new(2026);
+        runtime.set_move_in_per_second(10.0);
+        let homes = [Home {
+            id: 1,
+            capacity: 4,
+            center: [12.0, -3.0],
+        }];
+        let workplaces = [
+            Workplace {
+                id: 20,
+                slots: 4,
+                center: [30.0, 5.0],
+            },
+            Workplace {
+                id: 10,
+                slots: 0,
+                center: [-10.0, 0.0],
+            },
+        ];
+        runtime.tick_with_workplaces(10.0, &homes, &workplaces);
+
+        let flows = runtime.commute_flows(&workplaces);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].from, [12.0, -3.0]);
+        assert_eq!(flows[0].to, [30.0, 5.0]);
+        assert_eq!(flows[0].trips, 4);
+        // The order of the supplied workplaces does not change the result.
+        let reversed = [workplaces[1], workplaces[0]];
+        assert_eq!(runtime.commute_flows(&reversed), flows);
+        // A workspace the runtime did not remember is never guessed.
+        assert!(runtime.commute_flows(&[]).is_empty());
     }
 
     #[test]
