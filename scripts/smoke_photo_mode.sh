@@ -50,6 +50,13 @@ if [[ ! "$FILTER_LINE" =~ $FILTER_CONTRACT ]]; then
 	echo "Photo filter contract mismatch: ${FILTER_LINE:-no marker}" >&2
 	exit 1
 fi
+LENS_LINE="$(grep '^PHOTO_LENS ' <<<"$OUTPUT" | tail -1 || true)"
+LENS_CONTRACT='^PHOTO_LENS status=ok checks=[0-9]+ fov=1 tilt=1 clamp=1 restore=1 i18n=1$'
+if [[ ! "$LENS_LINE" =~ $LENS_CONTRACT ]]; then
+	echo "Photo lens contract mismatch: ${LENS_LINE:-no marker}" >&2
+	exit 1
+fi
 echo "$LINE"
 echo "$FILTER_LINE"
+echo "$LENS_LINE"
 echo "PHOTO_MODE_SMOKE status=ok"
