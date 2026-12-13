@@ -19904,6 +19904,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert!((weights.resident() - 1.5).abs() < 1e-6);
         assert!((weights.business() - 1.0).abs() < 1e-6);
@@ -19928,6 +19929,7 @@ mod tests {
             &homes,
             &workplaces,
             &runtime.staffing,
+            None,
         );
         assert!((weights.resident() - 0.5).abs() < 1e-6);
         assert!((weights.business() - 1.5).abs() < 1e-6);
