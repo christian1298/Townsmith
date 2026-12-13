@@ -42,7 +42,7 @@ use core_city::content_loader::{
 use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
-use core_city::zone::zone_tax_multipliers;
+use core_city::zone::{cell_center_world, zone_tax_multipliers};
 use core_city::{
     advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
     first_construction_payment, heatmap_grid, normalize_rotation, policy_placement_denial,
@@ -62,11 +62,12 @@ use core_city::{
     SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
     TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
     UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix,
-    ZoneStore, ZoneTaxRates, DAY_SECONDS, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
-    MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
-    MAX_WORLD_COORD_M, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
-    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
+    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
+    MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
+    STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -6378,6 +6379,67 @@ impl TownsmithCore {
         let (_, utility_upkeep) = self.utility_infrastructure_for_seed(seed);
         let (_, service_upkeep) = self.service_infrastructure_for_seed(seed);
 
+        // Painted zone mix for the optional resident/business split. The
+        // aggregates themselves stay neutral, so this only redistributes the
+        // business tax by painted cells and their per-zone rates. The policy
+        // store is read before the zone store, matching the bridge lock order.
+        let zone_tax = {
+            let policies = self
+                .policies
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            match zones.as_ref().filter(|zones| zones.seed == seed) {
+                None => None,
+                Some(zones) => {
+                    let mix = zones.mix();
+                    if mix.home_cells() + mix.work_cells() == 0 {
+                        None
+                    } else {
+                        let policies = policies.as_ref().filter(|policies| policies.seed == seed);
+                        let mut sums = [0.0_f64; 3];
+                        let mut counts = [0_u64; 3];
+                        for (x, z, kind) in zones.iter_cells() {
+                            let index = match kind {
+                                ZoneKind::Residential => 0,
+                                ZoneKind::Commercial => 1,
+                                ZoneKind::Industrial => 2,
+                                ZoneKind::Park => continue,
+                            };
+                            let rates = policies
+                                .and_then(|policies| policies.policy_at(cell_center_world(x, z)))
+                                .map_or(ZoneTaxRates::NEUTRAL, |policy| {
+                                    policy.zone_rates.clamped()
+                                });
+                            let rate = match kind {
+                                ZoneKind::Residential => rates.residential,
+                                ZoneKind::Commercial => rates.commercial,
+                                ZoneKind::Industrial => rates.industrial,
+                                ZoneKind::Park => continue,
+                            };
+                            sums[index] += f64::from(rate);
+                            counts[index] += 1;
+                        }
+                        let mean = |index: usize| {
+                            if counts[index] == 0 {
+                                f64::from(DEFAULT_DISTRICT_ZONE_TAX_RATE)
+                            } else {
+                                sums[index] / counts[index] as f64
+                            }
+                        };
+                        Some(ZoneTaxSplit {
+                            residential_cells: mix.residential,
+                            commercial_cells: mix.commercial,
+                            industrial_cells: mix.industrial,
+                            residential_rate: mean(0),
+                            commercial_rate: mean(1),
+                            industrial_rate: mean(2),
+                        })
+                    }
+                }
+            }
+        };
+
         // Copy the treasury snapshot, then release the lock before reading the
         // utility and service stores. This keeps one store lock held at a time.
         let snapshot = {
@@ -6425,6 +6487,7 @@ impl TownsmithCore {
             result.set("income_total", 0.0);
             result.set("expense_total", 0.0);
             result.set("total", 0.0);
+            result.set("zones_available", false);
             return result;
         };
 
@@ -6447,6 +6510,7 @@ impl TownsmithCore {
             loan_payment_per_day,
             construction: None,
             refunds: None,
+            zone_tax,
         };
         let mut budget = monthly_budget(&input);
         let month = f64::from(budget.month_days);
@@ -6556,6 +6620,18 @@ impl TownsmithCore {
         result.set("income_total", budget.income_total);
         result.set("expense_total", budget.expense_total);
         result.set("total", budget.total);
+        result.set("zones_available", budget.zone_breakdown.is_some());
+        if let Some(zone) = budget.zone_breakdown {
+            if let Some(amount) = zone.residential {
+                result.set("zone_residential", amount);
+            }
+            if let Some(amount) = zone.commercial {
+                result.set("zone_commercial", amount);
+            }
+            if let Some(amount) = zone.industrial {
+                result.set("zone_industrial", amount);
+            }
+        }
         result
     }
 

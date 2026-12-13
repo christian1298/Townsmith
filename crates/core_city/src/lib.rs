@@ -87,7 +87,7 @@ pub use advisor::{
 };
 pub use budget::{
     monthly_budget, rank_contributors, BudgetCategory, BudgetContributor, BudgetInput, BudgetKind,
-    BudgetLine, MonthlyBudget, MAX_CONTRIBUTORS, MONTH_DAYS,
+    BudgetLine, MonthlyBudget, ZoneBreakdown, ZoneTaxSplit, MAX_CONTRIBUTORS, MONTH_DAYS,
 };
 pub use construction::{
     bulldoze_refund, campaign_phase_days_for, campaign_total_days_for, first_construction_payment,

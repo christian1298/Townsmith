@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-13
 tags:
   - townsmith
   - phase-3
@@ -464,9 +464,9 @@ The dashboard's budget area gains an expandable **Budget breakdown** section (`g
 
 The bridge builds the payload from `core_city::budget`, a pure accessor over the treasury's existing rates and the derived city counts. It reuses the ledger's own categories — resident tax, business tax, D-039 settlement tax, refunds, wages, building upkeep, utility upkeep, civic service funding, loan service, and construction — in a fixed income-then-expense order. Amounts are one 30-day game month at the current daily rates, so they match the treasury line's daily rates. District tax and service-funding weights are neutral in this projection, exactly as in `economy_state().daily_net`; applying live policy weights is a separate treasury change.
 
-Income rows render with a leading `+`, expense rows with `−`, and the total is the sum of the available signed rows. Expanding a row (Enter/A or a click on a focusable row) reveals up to three ranked contributors from data the stores already expose: operational utility sites by kind, operational civic service sites by kind, and outstanding loans. Rows with no split show the localized "No contributor detail" line. A category the ledger cannot window reads `—`, never a fabricated zero: `construction_spent` and refunds are cumulative today, so those two rows report `available=false` until the ledger gains month buckets. A closed treasury renders every row and the total as `—`.
+Income rows render with a leading `+`, expense rows with `−`, and the total is the sum of the available signed rows. When the bridge reports `zones_available`, three additive rows under income split the same resident and business totals by painted mix: `zone_residential` is the whole resident tax, while `zone_commercial` and `zone_industrial` divide the business tax by commercial and industrial cells and their per-zone rates. The zone rows never enter the total; with no zone paint they read `—`. Expanding a row (Enter/A or a click on a focusable row) reveals up to three ranked contributors from data the stores already expose: operational utility sites by kind, operational civic service sites by kind, and outstanding loans. Rows with no split show the localized "No contributor detail" line. A category the ledger cannot window reads `—`, never a fabricated zero: `construction_spent` and refunds are cumulative today, so those two rows report `available=false` until the ledger gains month buckets. A closed treasury renders every row and the total as `—`.
 
-The period line reads `This month · day N of 30` (locale-formatted), and every row's screen-reader name carries the signed amount and the period phrase ("this month, 30 days"). All labels are keyed in EN/DE. The section is keyboard- and pad-navigable: Up/Down moves through the ten rows, Enter/A toggles the focused row, and Down from the last Demand & capacity row or Up from the first budget row crosses between the two sections. The headless contract is `scripts/smoke_budget_breakdown.sh` (`BUDGET_BREAKDOWN status=ok checks=85 income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1`); it covers both locales, signed amounts, the sum, contributors, the missing-category fallback, node reuse, and pad focus.
+The period line reads `This month · day N of 30` (locale-formatted), and every row's screen-reader name carries the signed amount and the period phrase ("this month, 30 days"). All labels are keyed in EN/DE. The section is keyboard- and pad-navigable: Up/Down moves through the ten category rows plus the three zone rows, Enter/A toggles the focused row, and Down from the last Demand & capacity row or Up from the first budget row crosses between the two sections. The headless contract is `scripts/smoke_budget_breakdown.sh` (`BUDGET_BREAKDOWN status=ok checks=103 income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1 zones=1`); it covers both locales, signed amounts, the sum, contributors, the missing-category fallback, node reuse, and pad focus.
 
 ## 6. Smoke
 
