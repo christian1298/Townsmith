@@ -3,7 +3,8 @@
 #
 # Runs `godot/policy_editor.tscn --smoke` twice, requires the bridge CRUD
 # walkthrough (create two, list, update one, reject an invalid radius, remove
-# both), requires the screen-reader marker (`POLICY_EDITOR_A11Y`), and compares
+# both), requires the screen-reader marker (`POLICY_EDITOR_A11Y`), the preset
+# contract (`POLICY_PRESETS`), and compares
 # every `POLICY_EDITOR*` line between runs so the state checksum and the
 # accessibility contract are proven deterministic. No display or human input is
 # required.
@@ -80,6 +81,14 @@ run_editor() {
 	fi
 	if ! grep -Eq '^POLICY_SERVICE_FUNDING status=ok percent=1 bridge=1$' <<<"$output"; then
 		echo "Policy editor smoke failed: service funding marker missing" >&2
+		exit 1
+	fi
+
+	# Presets fill the pending form only. The marker names each template, the
+	# custom flip, Cancel, pad activation, and the EN/DE labels; the registry
+	# checksum is asserted separately by the state marker above.
+	if ! grep -Eq '^POLICY_PRESETS status=ok checks=[0-9]+ residential=1 commercial=1 industrial=1 balanced=1 custom=1 cancel=1 pad=1 i18n=1$' <<<"$output"; then
+		echo "Policy editor smoke failed: preset marker missing" >&2
 		exit 1
 	fi
 
