@@ -30,6 +30,7 @@ extends RefCounted
 ##     autosave_seconds = 30
 ##     slot_sort = "name"
 ##     day_night = true
+##     weather_visuals = true
 ##
 ##     [privacy]
 ##     crash_reports = "ask"
@@ -82,6 +83,14 @@ extends RefCounted
 ## rate, save data, and checksums are untouched. The world reads the live value
 ## every frame through `ensure_day_night_loaded`, so Save applies without a
 ## scene reload.
+##
+## `weather_visuals` is a bool (default true) in `[gameplay]`. When false the
+## world hides the rain/snow particle layer, the "stop the weather drawing"
+## counterpart to `day_night`. It only toggles presentation: the deterministic
+## day/seed forecast still exists, and simulation, saves, and checksums are
+## untouched. The world reads the live value every frame through
+## `ensure_weather_visuals_loaded`, so an edited file applies without a scene
+## reload.
 ##
 ## `toast_announcements` is one of `TOAST_ANNOUNCEMENT_MODES` (`off`,
 ## `polite`, `assertive`) and defaults to `polite`, so old files gain
@@ -239,6 +248,10 @@ static var _autosave_loaded := false
 const DEFAULT_DAY_NIGHT := true
 static var day_night := DEFAULT_DAY_NIGHT
 static var _day_night_loaded := false
+## Visual rain/snow layer. On by default; Off hides every weather particle.
+const DEFAULT_WEATHER_VISUALS := true
+static var weather_visuals := DEFAULT_WEATHER_VISUALS
+static var _weather_visuals_loaded := false
 
 ## Tiny static notification registry. GDScript 4 has no static signals, so the
 ## live world connects to this shared object's `changed` signal instead of the
@@ -684,6 +697,37 @@ static func ensure_day_night_loaded(path: String = ACTIVE_PATH) -> bool:
 	return load_day_night(path)
 
 
+## Visual weather particles: only a real bool is accepted. Null and wrong types
+## fall back to On, so a hand-edited file cannot silently hide the weather.
+static func sanitize_weather_visuals(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_WEATHER_VISUALS
+
+
+## Set the live weather-visuals flag and mark it loaded. Preview only.
+static func apply_weather_visuals(raw) -> bool:
+	weather_visuals = sanitize_weather_visuals(raw)
+	_weather_visuals_loaded = true
+	return weather_visuals
+
+
+## Read `[gameplay] weather_visuals` from `path` into the live value.
+static func load_weather_visuals(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_weather_visuals(
+		state.get("weather_visuals", DEFAULT_WEATHER_VISUALS)
+	)
+
+
+## Load the weather-visuals flag once per process; the world reads the live
+## static every frame, so an edit applies without a scene reload.
+static func ensure_weather_visuals_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _weather_visuals_loaded:
+		return weather_visuals
+	return load_weather_visuals(path)
+
+
 ## The live interval as `float` seconds; `0.0` means Off.
 static func autosave_interval() -> float:
 	return float(sanitize_autosave(ensure_autosave_loaded()))
@@ -860,6 +904,7 @@ static func defaults() -> Dictionary:
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"slot_sort": DEFAULT_SLOT_SORT,
 		"day_night": DEFAULT_DAY_NIGHT,
+		"weather_visuals": DEFAULT_WEATHER_VISUALS,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
 		"loaded": false,
 	}
@@ -868,7 +913,8 @@ static func defaults() -> Dictionary:
 ## Read `path` and return
 ## `{version, volume, muted, window_mode, vsync, fps_cap, ui_scale,
 ## sensitivity, invert_y, color_mode, language, reduced_motion,
-## toast_announcements, autosave_seconds, day_night, crash_reports, loaded}`. `loaded` is
+## toast_announcements, autosave_seconds, day_night, weather_visuals,
+## crash_reports, loaded}`. `loaded` is
 ## true only when the
 ## file was read and accepted, so callers can tell a defaults fallback from a
 ## real save.
@@ -935,6 +981,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	result["day_night"] = sanitize_day_night(
 		config.get_value("gameplay", "day_night", DEFAULT_DAY_NIGHT)
 	)
+	result["weather_visuals"] = sanitize_weather_visuals(
+		config.get_value("gameplay", "weather_visuals", DEFAULT_WEATHER_VISUALS)
+	)
 	result["crash_reports"] = sanitize_crash_reports(
 		config.get_value("privacy", "crash_reports", DEFAULT_CRASH_REPORTS)
 	)
@@ -967,7 +1016,8 @@ static func save_to(
 	crash_reports = null,
 	toast_announcements_value = null,
 	notification_prefs_value = null,
-	day_night_value = null
+	day_night_value = null,
+	weather_visuals_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -997,6 +1047,11 @@ static func save_to(
 	var slot_sort_value = existing["slot_sort"] if slot_sort == null else slot_sort
 	var day_night_enabled = (
 		existing["day_night"] if day_night_value == null else day_night_value
+	)
+	var weather_visuals_enabled = (
+		existing["weather_visuals"]
+		if weather_visuals_value == null
+		else weather_visuals_value
 	)
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
@@ -1044,6 +1099,11 @@ static func save_to(
 	config.set_value("gameplay", "slot_sort", sanitize_slot_sort(slot_sort_value))
 	config.set_value(
 		"gameplay", "day_night", sanitize_day_night(day_night_enabled)
+	)
+	config.set_value(
+		"gameplay",
+		"weather_visuals",
+		sanitize_weather_visuals(weather_visuals_enabled)
 	)
 	config.set_value(
 		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)

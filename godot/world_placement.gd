@@ -44,6 +44,7 @@ const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 const DayNight = preload("res://day_night.gd")
+const Weather = preload("res://weather.gd")
 const BUTTON_COUNT_GUARD := 11
 
 const SEED := 2026
@@ -332,6 +333,9 @@ var architect_camera
 var day_night
 var day_night_light: DirectionalLight3D
 var day_night_environment: Environment
+## Visual-only rain/snow particles. Deterministic from the simulated day and
+## `SEED`, and toggled by `[gameplay] weather_visuals`; never simulation state.
+var weather
 var mode := "mayor"
 var placed_root: Node3D
 var road_root: Node3D
@@ -1017,6 +1021,10 @@ func _process(delta: float) -> void:
 		# A durable save in flight is IO, not simulation: let it finish.
 		_tick_async_save()
 		_tick_save_indicator(delta)
+		# Weather is presentation, not simulation: unlike day/night it keeps
+		# animating in photo mode so a still can show falling rain. The D-021
+		# pause below still freezes it.
+		_update_weather(false)
 		return
 	_sim_ticks += 1
 	_tick_content_watch(delta)
@@ -1131,6 +1139,10 @@ func _process(delta: float) -> void:
 	# so pause/photo mode freeze it and resume advances it. Off pins noon.
 	if day_night != null:
 		day_night.apply(_game_seconds, MenuSettings.ensure_day_night_loaded())
+	# Visual-only weather. The forecast follows the simulated day; D-021 pause
+	# freezes the live particles in place, and the persisted setting is read
+	# fresh so an edit applies without a reload.
+	_update_weather(time_paused)
 	hud_refresh_accum = minf(hud_refresh_accum + delta, HUD_REFRESH_SECONDS)
 	if hud_dirty and hud_refresh_accum >= HUD_REFRESH_SECONDS:
 		_update_hud()
@@ -1895,6 +1907,33 @@ func _absolute_arg(value: String) -> String:
 		return ProjectSettings.globalize_path(value)
 	return value
 
+## Orbit distance the weather layer uses to hide itself when zoomed out. The
+## Mayor rig stores the orbit distance directly; the Architect fly camera has
+## no orbit, so its absolute height is the proxy. Unknown rigs stay visible.
+func _weather_camera_distance() -> float:
+	if mode == "mayor" and mayor_camera != null:
+		return float(mayor_camera.distance)
+	if architect_camera != null:
+		return maxf(0.0, absf(float(architect_camera.global_position.y)))
+	return 0.0
+
+
+## One cheap visual update: follow the camera, pick the deterministic forecast
+## for the current simulated day, and honour the persisted toggle. `frozen`
+## is the D-021 design freeze, which stops the live particles without changing
+## the chosen weather.
+func _update_weather(frozen: bool) -> void:
+	if weather == null:
+		return
+	weather.update(
+		_game_seconds,
+		camera,
+		_weather_camera_distance(),
+		MenuSettings.ensure_weather_visuals_loaded(),
+		frozen
+	)
+
+
 func _setup_world() -> void:
 	streamer = TerrainStreamer.new()
 	streamer.seed = SEED
@@ -1943,6 +1982,20 @@ func _setup_world() -> void:
 	# Honour [gameplay] day_night at load; Off pins noon from the first frame.
 	day_night.apply(
 		_game_seconds, MenuSettings.ensure_day_night_loaded(), true
+	)
+
+	# Visual-only rain/snow, deterministic from the simulated day and SEED.
+	# It owns its meshes and materials, so no asset or import step is needed.
+	weather = Weather.new()
+	weather.name = "Weather"
+	add_child(weather)
+	weather.setup(SEED)
+	weather.update(
+		_game_seconds,
+		camera,
+		_weather_camera_distance(),
+		MenuSettings.ensure_weather_visuals_loaded(),
+		time_paused
 	)
 
 	placed_root = Node3D.new()
