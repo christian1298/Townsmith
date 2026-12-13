@@ -15,6 +15,14 @@ extends RefCounted
 ##   so it can never appear in a screenshot.
 ## - `F12` in this mode writes a viewport PNG under `user://screenshots/`. The
 ##   normal `F12` controls help is untouched outside the mode.
+## - `G` cycles the colour filter (None, Warm, Cool, Sepia, Monochrome). The
+##   look is one full-screen `ColorRect` with an inline shader over the rendered
+##   frame: no external asset, no texture, no `Environment` mutation, and no
+##   simulation, save, or checksum effect. A small caption names the active
+##   filter (EN/DE, own a11y label + polite live region). The swap is instant, so
+##   Reduced motion needs no branch. The filter resets to None on every entry
+##   and is never persisted. The `Environment` is snapshotted on entry and
+##   restored exactly on exit, so no look change can leak past photo mode.
 ## - Entry and exit each announce once through a zero-alpha polite live region.
 ##
 ## This module owns no input, no file naming policy beyond the slug, and no
@@ -37,6 +45,64 @@ const A11Y_LIVE_POLITE := 1
 const SPEEDS := [1.0, 2.0, 4.0]
 const CITY_SLUG_MAX := 32
 
+## Colour filters. `G` cycles this order and every entry resets to `none`, so
+## the list order *is* the contract the smoke pins. The look lives in one
+## full-screen shader: `tint` multiplies, `saturation` mixes toward luma, and
+## `contrast` pivots around 0.5. No texture, no external asset, no saved state.
+const FILTERS := [
+	{
+		"id": "none", "key": "base.ui.photo.filter.none", "fallback": "None",
+		"tint": Color(1.0, 1.0, 1.0), "saturation": 1.0, "contrast": 1.0,
+	},
+	{
+		"id": "warm", "key": "base.ui.photo.filter.warm", "fallback": "Warm",
+		"tint": Color(1.06, 1.0, 0.9), "saturation": 1.05, "contrast": 1.02,
+	},
+	{
+		"id": "cool", "key": "base.ui.photo.filter.cool", "fallback": "Cool",
+		"tint": Color(0.9, 0.98, 1.08), "saturation": 1.02, "contrast": 1.02,
+	},
+	{
+		"id": "sepia", "key": "base.ui.photo.filter.sepia", "fallback": "Sepia",
+		"tint": Color(1.12, 0.98, 0.8), "saturation": 0.28, "contrast": 1.06,
+	},
+	{
+		"id": "mono", "key": "base.ui.photo.filter.mono", "fallback": "Monochrome",
+		"tint": Color(1.0, 1.0, 1.0), "saturation": 0.0, "contrast": 1.08,
+	},
+]
+## One screen-space pass over the rendered frame. `hint_screen_texture` is a
+## back-buffer copy, so this must stay the first child of `_root`: the hint,
+## caption, and live region draw on top of it.
+const FILTER_SHADER := """shader_type canvas_item;
+uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_linear;
+uniform vec4 tint : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+uniform float saturation : hint_range(0.0, 2.0) = 1.0;
+uniform float contrast : hint_range(0.0, 2.0) = 1.0;
+
+void fragment() {
+	vec3 rgb = texture(screen_texture, SCREEN_UV).rgb;
+	float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+	rgb = mix(vec3(luma), rgb, saturation);
+	rgb = (rgb - vec3(0.5)) * contrast + vec3(0.5);
+	rgb *= tint.rgb;
+	COLOR = vec4(clamp(rgb, vec3(0.0), vec3(1.0)), 1.0);
+}
+"""
+## Environment fields a look could touch. Photographed on entry and restored
+## exactly on exit so a filter can never leak past photo mode. `day_night.gd`
+## owns ambient/background; the adjustment block is included because it is the
+## other look knob any future filter might reach for.
+const ENVIRONMENT_PROPERTIES := [
+	"adjustment_enabled",
+	"adjustment_brightness",
+	"adjustment_contrast",
+	"adjustment_saturation",
+	"ambient_light_color",
+	"ambient_light_energy",
+	"background_color",
+]
+
 var _host: Node
 var _i18n
 var _active := false
@@ -58,6 +124,12 @@ var _a11y: Label
 var _hint_elapsed := 0.0
 var _capture_hint_hidden := true
 var _announce_count := 0
+var _filter_rect: ColorRect
+var _filter_material: ShaderMaterial
+var _filter_caption: Label
+var _filter_index := 0
+var _environment: Environment
+var _env_entries: Array = []
 var _last_screenshot_path := ""
 var _screenshot_count := 0
 
@@ -66,13 +138,16 @@ var _screenshot_count := 0
 ## with a `visible` property (Controls, CanvasLayers, MeshInstance3D). Both are
 ## recorded on entry, not here, so a second session restores the new state.
 ## `transient_items` are hidden only for a capture (toasts and the hint).
+## `environment` is the live world `Environment`; it is snapshotted on entry and
+## restored on exit so the filter (or any future look) cannot leak.
 func setup(
 	host: Node,
 	i18n,
 	hud_items: Array,
 	world_items: Array = [],
 	transient_items: Array = [],
-	perf_hud = null
+	perf_hud = null,
+	environment: Environment = null
 ) -> void:
 	_host = host
 	_i18n = i18n
@@ -80,10 +155,26 @@ func setup(
 	_world_items = world_items.duplicate()
 	_transient_items = transient_items.duplicate()
 	_perf_hud = perf_hud
+	_environment = environment
 	_root = CanvasLayer.new()
 	_root.name = "PhotoMode"
 	_root.layer = LAYER
 	host.add_child(_root)
+
+	# First child: the filter pass draws under everything else this module owns.
+	_filter_rect = ColorRect.new()
+	_filter_rect.name = "PhotoModeFilter"
+	_filter_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_filter_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_filter_rect.focus_mode = Control.FOCUS_NONE
+	_filter_rect.color = Color(1.0, 1.0, 1.0, 1.0)
+	_filter_rect.visible = false
+	var shader := Shader.new()
+	shader.code = FILTER_SHADER
+	_filter_material = ShaderMaterial.new()
+	_filter_material.shader = shader
+	_filter_rect.material = _filter_material
+	_root.add_child(_filter_rect)
 
 	_hint = Label.new()
 	_hint.name = "PhotoModeHint"
@@ -105,6 +196,40 @@ func setup(
 	_hint.add_theme_color_override("font_outline_color", Color(0.04, 0.06, 0.09, 0.9))
 	_hint.visible = false
 	_root.add_child(_hint)
+
+	# Filter caption: names the active filter just above the hint. It is its own
+	# polite live region, so a change is spoken without the entry/exit
+	# announcement count moving. Static (no fade), so Reduced motion is moot.
+	_filter_caption = Label.new()
+	_filter_caption.name = "PhotoModeFilterCaption"
+	_filter_caption.anchor_left = 0.5
+	_filter_caption.anchor_right = 0.5
+	_filter_caption.anchor_top = 1.0
+	_filter_caption.anchor_bottom = 1.0
+	_filter_caption.offset_left = -220.0
+	_filter_caption.offset_right = 220.0
+	_filter_caption.offset_top = -136.0
+	_filter_caption.offset_bottom = -104.0
+	_filter_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_filter_caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_filter_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_filter_caption.focus_mode = Control.FOCUS_NONE
+	_filter_caption.add_theme_font_size_override("font_size", 14)
+	_filter_caption.add_theme_color_override("font_color", Color(0.96, 0.94, 0.86))
+	_filter_caption.add_theme_constant_override("outline_size", 5)
+	_filter_caption.add_theme_color_override(
+		"font_outline_color", Color(0.04, 0.06, 0.09, 0.9)
+	)
+	_filter_caption.accessibility_live = A11Y_LIVE_POLITE
+	_filter_caption.accessibility_name = _t(
+		"base.ui.photo.filter.a11y", "Photo filter"
+	)
+	_filter_caption.accessibility_description = _t(
+		"base.ui.photo.filter.a11y_desc",
+		"Names the active photo-mode colour filter. Press G to cycle."
+	)
+	_filter_caption.visible = false
+	_root.add_child(_filter_caption)
 
 	# Zero-alpha polite live region: present in the accessibility tree, absent
 	# from the rendered frame, pointer input, focus order, and screenshots.
@@ -157,6 +282,121 @@ func speed() -> float:
 	return _speed
 
 
+## --- Colour filters -------------------------------------------------------
+## Presentation only: a full-screen shader over the rendered frame. Nothing
+## here reads or writes simulation state, saves, or a checksum.
+
+func filter_count() -> int:
+	return FILTERS.size()
+
+
+func filter_index() -> int:
+	return _filter_index
+
+
+func filter_id() -> String:
+	return str(FILTERS[clampi(_filter_index, 0, FILTERS.size() - 1)]["id"])
+
+
+## `Filter · Warm` (EN) / `Filter · Warm` (DE) for the active filter. Empty on
+## None, because the caption is hidden there.
+func filter_caption_text() -> String:
+	if _filter_caption == null or filter_id() == "none":
+		return ""
+	return _filter_caption.text
+
+
+func filter_caption_visible() -> bool:
+	return _filter_caption != null and _filter_caption.visible
+
+
+## Always 0: the swap is a uniform write, never a tween, so Reduced motion has
+## nothing to shorten. Exposed so the smoke can pin "instant" instead of
+## trusting a comment.
+func filter_fade_seconds() -> float:
+	return 0.0
+
+
+## Advance none -> warm -> cool -> sepia -> mono -> none. Returns the new id.
+## Instant by construction; the caption region announces the new name politely.
+func cycle_filter() -> String:
+	return _set_filter((_filter_index + 1) % FILTERS.size(), true)
+
+## Select a filter by index. Out-of-range values clamp, so a stale caller can
+## never desynchronise the shader from the caption. Returns true when the look
+## changed.
+func set_filter(index: int) -> bool:
+	var clamped := clampi(index, 0, FILTERS.size() - 1)
+	var changed := clamped != _filter_index
+	_apply_filter(clamped, true)
+	return changed
+
+
+## The Environment fields a look could touch, as they are right now. The smoke
+## compares this before entry with the value after exit.
+func environment_snapshot() -> Dictionary:
+	var state := {}
+	if _environment == null or not is_instance_valid(_environment):
+		return state
+	for property in ENVIRONMENT_PROPERTIES:
+		state[property] = _environment.get(property)
+	return state
+
+
+func _set_filter(index: int, announce: bool) -> String:
+	_apply_filter(index, announce)
+	return filter_id()
+
+
+func _apply_filter(index: int, announce: bool) -> void:
+	_filter_index = clampi(index, 0, FILTERS.size() - 1)
+	var spec: Dictionary = FILTERS[_filter_index]
+	if _filter_material != null:
+		_filter_material.set_shader_parameter("tint", spec["tint"])
+		_filter_material.set_shader_parameter("saturation", float(spec["saturation"]))
+		_filter_material.set_shader_parameter("contrast", float(spec["contrast"]))
+	if _filter_caption != null:
+		var filter_name := _t(str(spec["key"]), str(spec["fallback"]))
+		_filter_caption.text = _t(
+			"base.ui.photo.filter.caption", "Filter · {name}", {"name": filter_name}
+		)
+	# The caption is its own polite live region: changing its text is the
+	# announcement, so `_announce_count` (entry/exit only) stays untouched.
+	if announce and _filter_caption != null and _active:
+		_filter_caption.accessibility_description = _filter_caption.text
+	_apply_filter_visuals(_active and filter_id() != "none")
+
+
+## Show or hide the pass and the caption together. A hidden pass costs no draw
+## call at all, so None is exactly the pre-filter frame.
+func _apply_filter_visuals(shown: bool) -> void:
+	if _filter_rect != null:
+		_filter_rect.visible = shown
+	if _filter_caption != null:
+		_filter_caption.visible = shown
+
+
+func _capture_environment() -> void:
+	_env_entries.clear()
+	if _environment == null or not is_instance_valid(_environment):
+		return
+	for property in ENVIRONMENT_PROPERTIES:
+		_env_entries.append({"property": property, "value": _environment.get(property)})
+
+
+## Write back only the fields that actually drifted, so the common case costs
+## zero render-state churn but an exact restore is still guaranteed.
+func _restore_environment() -> void:
+	if _environment == null or not is_instance_valid(_environment):
+		_env_entries.clear()
+		return
+	for entry in _env_entries:
+		var property := str(entry["property"])
+		if _environment.get(property) != entry["value"]:
+			_environment.set(property, entry["value"])
+	_env_entries.clear()
+
+
 func enter() -> bool:
 	if _active:
 		return false
@@ -170,6 +410,9 @@ func enter() -> bool:
 	if _perf_hud != null:
 		_perf_hud.hide_hud(false)
 	_active = true
+	# No persistence: every entry starts on None with a clean Environment guard.
+	_capture_environment()
+	_apply_filter(0, false)
 	_hint.text = _t("base.ui.photo.hint", "Photo mode · P to exit")
 	_hint.modulate.a = 1.0
 	_hint.visible = true
@@ -196,6 +439,12 @@ func exit() -> bool:
 			_perf_hud.hide_hud(false)
 	_hud_entries.clear()
 	_world_entries.clear()
+	# Drop the look and put the Environment back exactly as it was on entry.
+	_apply_filter_visuals(false)
+	_filter_index = 0
+	if _filter_caption != null:
+		_filter_caption.visible = false
+	_restore_environment()
 	_hint_elapsed = 0.0
 	_hint.modulate.a = 0.0
 	_hint.visible = false
@@ -254,6 +503,13 @@ func begin_capture() -> void:
 		(entry["item"] as Node).visible = false
 	_capture_entries.append({"item": _hint, "visible": _hint.visible})
 	_hint.visible = false
+	# The caption names the filter but is not part of the picture; the filter
+	# pass itself stays on, so the captured frame keeps the look.
+	if _filter_caption != null:
+		_capture_entries.append(
+			{"item": _filter_caption, "visible": _filter_caption.visible}
+		)
+		_filter_caption.visible = false
 	_capture_hint_hidden = not _hint.visible
 
 
@@ -354,6 +610,11 @@ func snapshot() -> Dictionary:
 		"screenshot_count": _screenshot_count,
 		"perf_shown": _perf_shown,
 		"capture_hint_hidden": _capture_hint_hidden,
+		"filter": filter_id(),
+		"filter_index": _filter_index,
+		"filter_caption": filter_caption_text(),
+		"filter_fade": filter_fade_seconds(),
+		"environment": environment_snapshot(),
 	}
 
 
@@ -374,10 +635,10 @@ func _announce(key: String, fallback: String) -> void:
 	_announce_count += 1
 
 
-func _t(key: String, fallback: String) -> String:
+func _t(key: String, fallback: String, params := {}) -> String:
 	if _i18n == null:
-		return fallback
-	var value := str(_i18n.t(key))
+		return fallback if params.is_empty() else fallback.format(params)
+	var value := str(_i18n.t(key, params))
 	if value.is_empty() or value == "!%s!" % key:
-		return fallback
+		return fallback if params.is_empty() else fallback.format(params)
 	return value

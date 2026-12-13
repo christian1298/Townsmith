@@ -803,6 +803,15 @@ const TABLES := {
 		"base.ui.photo.save_failed": "Screenshot could not be saved",
 		"base.ui.photo.a11y": "Photo mode",
 		"base.ui.photo.a11y_desc": "Announcements for entering and leaving photo mode",
+		# Photo-mode colour filters (G). Presentation only; nothing persists.
+		"base.ui.photo.filter.caption": "Filter · {name}",
+		"base.ui.photo.filter.none": "None",
+		"base.ui.photo.filter.warm": "Warm",
+		"base.ui.photo.filter.cool": "Cool",
+		"base.ui.photo.filter.sepia": "Sepia",
+		"base.ui.photo.filter.mono": "Monochrome",
+		"base.ui.photo.filter.a11y": "Photo filter",
+		"base.ui.photo.filter.a11y_desc": "Names the active photo-mode colour filter. Press G to cycle.",
 		# Modal messages: selection, placement, crew, save/load.
 		"base.ui.modal.select_building": "Select a building first (RMB)",
 		"base.ui.modal.select_building_full": "Select a building first (right-click)",
@@ -2415,6 +2424,15 @@ const TABLES := {
 		"base.ui.photo.save_failed": "Screenshot konnte nicht gespeichert werden",
 		"base.ui.photo.a11y": "Fotomodus",
 		"base.ui.photo.a11y_desc": "Ansagen beim Betreten und Verlassen des Fotomodus",
+		# Farbfilter im Fotomodus (G). Reine Darstellung, nichts wird gespeichert.
+		"base.ui.photo.filter.caption": "Filter · {name}",
+		"base.ui.photo.filter.none": "Keiner",
+		"base.ui.photo.filter.warm": "Warm",
+		"base.ui.photo.filter.cool": "Kühl",
+		"base.ui.photo.filter.sepia": "Sepia",
+		"base.ui.photo.filter.mono": "Monochrom",
+		"base.ui.photo.filter.a11y": "Fotofilter",
+		"base.ui.photo.filter.a11y_desc": "Nennt den aktiven Farbfilter im Fotomodus. Mit G weiterschalten.",
 		# Modalmeldungen: Auswahl, Platzierung, Crew, Speichern/Laden.
 		"base.ui.modal.select_building": "Zuerst ein Gebäude auswählen (RMB)",
 		"base.ui.modal.select_building_full": "Zuerst ein Gebäude auswählen (Rechtsklick)",
