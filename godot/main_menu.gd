@@ -749,8 +749,6 @@ func _write_slot_meta(slot: int, name: String) -> bool:
 	return SaveSlots.write_meta(_slot_root_dir(), slot, name)
 
 
-## Remove the save and its sidecar. The legacy `world.json` fallback is left
-## alone: the picker only owns `slot-N.json`.
 ## Optional preview PNG beside a slot, written by the game after a save.
 func _slot_info_path(slot: int) -> String:
 	return _slot_root_dir().path_join(
@@ -768,48 +766,22 @@ func _slot_thumb_path(slot: int) -> String:
 	return _slot_save_path(slot).get_basename() + SLOT_THUMB_SUFFIX
 
 
-func _delete_slot_files(slot: int) -> void:
-	for path in [_slot_save_path(slot), _slot_meta_path(slot), _slot_thumb_path(slot)]:
-		if FileAccess.file_exists(path):
-			DirAccess.remove_absolute(path)
+## Remove every artifact a slot owns: the save, both sidecars, and the preview
+## (plus a quarantined `.corrupt` copy). The legacy `world.json` fallback is
+## left alone: the picker only owns `slot-N.*`.
+func _delete_slot_files(slot: int) -> int:
+	return SaveSlots.delete_slot_artifacts(_slot_root_dir(), slot)
 
 
-## A copy target must hold neither a save nor a (possibly stale) sidecar. The
-## slot model uses `_slot_source_path`, so the slot-1 legacy fallback also
-## counts as occupied and is never overwritten.
+## A copy target must hold none of the slot's artifacts (save, name/info
+## sidecars, preview), so a partial slot never becomes a half-copy. The slot
+## model uses `_slot_source_path`, so the slot-1 legacy fallback also counts as
+## occupied and is never overwritten.
 func _slot_is_free(slot: int, states: Array) -> bool:
 	for state in states:
 		if int(state["slot"]) == slot and bool(state["present"]):
 			return false
-	return (
-		not FileAccess.file_exists(_slot_save_path(slot))
-		and not FileAccess.file_exists(_slot_meta_path(slot))
-	)
-
-
-## Byte-exact copy in bounded chunks, then an atomic rename. The source save is
-## never parsed or rewritten, so a copy stays byte-identical to its origin.
-func _copy_file_exact(source_path: String, target_path: String) -> bool:
-	var source := FileAccess.open(source_path, FileAccess.READ)
-	if source == null:
-		return false
-	var target := FileAccess.open(target_path, FileAccess.WRITE)
-	if target == null:
-		source.close()
-		return false
-	var remaining := source.get_length()
-	while remaining > 0:
-		var chunk := source.get_buffer(mini(remaining, 64 * 1024))
-		if chunk.is_empty():
-			break
-		target.store_buffer(chunk)
-		remaining -= chunk.size()
-	source.close()
-	target.close()
-	if remaining != 0:
-		DirAccess.remove_absolute(target_path)
-		return false
-	return true
+	return SaveSlots.slot_is_free(_slot_root_dir(), slot)
 
 
 ## Localized " (copy)" name, kept unique against the other slots' names and
@@ -839,29 +811,17 @@ func _copy_slot_name(base_name: String, source: int, target: int) -> String:
 	return candidate
 
 
-## Copy one readable slot into another free slot. `meta` is optional: an
-## unnamed source leaves the copy unnamed, while a named source gets the
-## localized suffix and a fresh `updated_unix`.
+## Copy one readable slot into another free slot. The save, both sidecars, and
+## the preview travel through `SaveSlots.copy_slot_artifacts`, so the copy is
+## byte-exact and a partial target is never replaced. A named source then gets
+## the localized " (copy)" suffix and a fresh `updated_unix`; an unnamed source
+## keeps the copy unnamed.
 func _copy_slot_files(source: int, target: int) -> bool:
 	if source == target:
 		return false
-	var source_path := _slot_source_path(source)
-	if not FileAccess.file_exists(source_path):
-		return false
-	var target_path := _slot_save_path(target)
-	DirAccess.make_dir_recursive_absolute(target_path.get_base_dir())
-	if FileAccess.file_exists(target_path) or FileAccess.file_exists(_slot_meta_path(target)):
-		return false
-	var temp_path := target_path + ".tmp"
-	if not _copy_file_exact(source_path, temp_path):
-		return false
-	# Re-check right before the rename so a save that appeared mid-copy is never
-	# replaced.
-	if FileAccess.file_exists(target_path):
-		DirAccess.remove_absolute(temp_path)
-		return false
-	if DirAccess.rename_absolute(temp_path, target_path) != OK:
-		DirAccess.remove_absolute(temp_path)
+	if not SaveSlots.copy_slot_artifacts(
+		_slot_root_dir(), source, target, _slot_source_path(source)
+	):
 		return false
 	var name := _normalize_slot_name(str(_read_slot_meta(source).get("name", "")))
 	if not name.is_empty():

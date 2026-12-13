@@ -12,6 +12,13 @@ extends RefCounted
 ## (Godot's `user://world_placement`, or an isolated smoke fixture) so callers
 ## own their own path policy.
 ##
+## Duplicate and delete act on the whole slot, not just the save: the four
+## artifacts (`slot-N.json`, `.meta.json`, `.info.json`, `.thumb.png`) are one
+## unit. `copy_slot_artifacts` refuses a same-slot or occupied target and copies
+## every artifact byte-exactly, while `delete_slot_artifacts` removes them all.
+## Keeping both here means the picker, its smoke, and any future dialog cannot
+## disagree about what a slot owns.
+##
 ## Real thumbnails are captured by the world after a successful save and written
 ## beside the slot as `slot-N.thumb.png` (320x180 by default). The camera pose
 ## that produced the image is merged into the display-side `slot-N.info.json`
@@ -110,6 +117,119 @@ static func file_size(path: String) -> int:
 ## counts as occupied, so Save As asks before replacing it.
 static func is_occupied(root: String, slot: int) -> bool:
 	return file_size(slot_path(root, slot)) > 0
+
+
+## Every file the picker may read or write for one slot, in copy/delete order.
+## A partial slot (a stray sidecar or preview without a save) is still a slot
+## with bytes on disk, so the action layer treats all four as one unit.
+static func slot_artifact_paths(root: String, slot: int) -> Array:
+	return [
+		slot_path(root, slot),
+		meta_path(root, slot),
+		info_path(root, slot),
+		thumb_path(root, slot),
+	]
+
+
+## True when the slot holds no artifact at all, save included. A zero-byte or
+## unreadable save still counts as occupied, matching `is_occupied`, so a
+## duplicate never replaces something the picker cannot even read.
+static func slot_is_free(root: String, slot: int) -> bool:
+	if is_occupied(root, slot):
+		return false
+	for path in slot_artifact_paths(root, slot):
+		if FileAccess.file_exists(path):
+			return false
+	return true
+
+
+## Copy every artifact of `source` into `target`: the save byte-for-byte through
+## a temp file and an atomic rename, then the name/info sidecars and the preview
+## (each byte-exact, best effort). The target must be free, so an occupied or
+## partial slot is never replaced; `source == target` is refused.
+##
+## `source_save` overrides the file the save bytes come from. The main menu uses
+## it for the slot-1 legacy `world.json`, whose sidecars still live beside the
+## numbered slot. A failure copying the save writes nothing; a failure copying a
+## sidecar rolls back only what this call created.
+static func copy_slot_artifacts(
+	root: String, source: int, target: int, source_save := ""
+) -> bool:
+	if source == target:
+		return false
+	if not slot_is_free(root, target):
+		return false
+	var source_path := source_save if not source_save.is_empty() else slot_path(root, source)
+	if not FileAccess.file_exists(source_path):
+		return false
+	var target_path := slot_path(root, target)
+	DirAccess.make_dir_recursive_absolute(target_path.get_base_dir())
+	if not _copy_exact_atomic(source_path, target_path):
+		return false
+	var written: Array = []
+	var targets := slot_artifact_paths(root, target)
+	var sources := slot_artifact_paths(root, source)
+	for index in range(1, sources.size()):
+		var from_path := str(sources[index])
+		var to_path := str(targets[index])
+		if not FileAccess.file_exists(from_path):
+			continue
+		if not _copy_exact_atomic(from_path, to_path):
+			_remove_paths([target_path] + written)
+			return false
+		written.append(to_path)
+	return true
+
+
+## Remove every artifact of `slot`. The legacy `world.json` beside `slots/` is
+## not a slot artifact and is left alone. Returns the number of files removed.
+static func delete_slot_artifacts(root: String, slot: int) -> int:
+	var removed := 0
+	for path in slot_artifact_paths(root, slot):
+		if DirAccess.remove_absolute(path) == OK:
+			removed += 1
+	# A quarantined preview belongs to the same slot; dropping the save would
+	# otherwise leave a stale `.corrupt` copy behind.
+	var corrupt := thumb_path(root, slot) + CORRUPT_SUFFIX
+	if DirAccess.remove_absolute(corrupt) == OK:
+		removed += 1
+	return removed
+
+
+## Byte-exact copy in bounded chunks through `<path>.tmp`, then an atomic
+## rename. The source is never parsed or rewritten, so a copied save stays
+## byte-identical to its origin.
+static func _copy_exact_atomic(source_path: String, target_path: String) -> bool:
+	var source := FileAccess.open(source_path, FileAccess.READ)
+	if source == null:
+		return false
+	var temp_path := target_path + ".tmp"
+	var target := FileAccess.open(temp_path, FileAccess.WRITE)
+	if target == null:
+		source.close()
+		return false
+	var remaining := source.get_length()
+	while remaining > 0:
+		var chunk := source.get_buffer(mini(remaining, 64 * 1024))
+		if chunk.is_empty():
+			break
+		target.store_buffer(chunk)
+		remaining -= chunk.size()
+	source.close()
+	target.close()
+	if remaining != 0:
+		DirAccess.remove_absolute(temp_path)
+		return false
+	if FileAccess.file_exists(target_path):
+		DirAccess.remove_absolute(temp_path)
+		return false
+	return DirAccess.rename_absolute(temp_path, target_path) == OK
+
+
+static func _remove_paths(paths: Array) -> void:
+	for path in paths:
+		if FileAccess.file_exists(str(path)):
+			DirAccess.remove_absolute(str(path))
 
 
 ## Trim, then bound to `SLOT_NAME_MAX`. Whitespace-only means "no name".
