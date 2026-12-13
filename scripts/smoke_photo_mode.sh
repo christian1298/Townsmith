@@ -44,5 +44,12 @@ if [[ ! "$LINE" =~ $CONTRACT ]]; then
 	echo "Photo mode contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi
+FILTER_LINE="$(grep '^PHOTO_FILTERS ' <<<"$OUTPUT" | tail -1 || true)"
+FILTER_CONTRACT='^PHOTO_FILTERS status=ok checks=[0-9]+ cycle=1 restore=1 caption=1 i18n=1 instant=1$'
+if [[ ! "$FILTER_LINE" =~ $FILTER_CONTRACT ]]; then
+	echo "Photo filter contract mismatch: ${FILTER_LINE:-no marker}" >&2
+	exit 1
+fi
 echo "$LINE"
+echo "$FILTER_LINE"
 echo "PHOTO_MODE_SMOKE status=ok"

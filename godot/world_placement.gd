@@ -1183,13 +1183,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
 		return
-	# Photo mode owns its three keys and swallows every build/edit path. Camera
+	# Photo mode owns its keys and swallows every build/edit path. Camera
 	# movement is polled by the camera node, so falling through here (without
 	# marking the event handled) keeps orbit/pan/zoom live.
 	if photo_mode != null and photo_mode.is_active():
 		if event is InputEventKey and event.pressed and not event.echo:
 			if event.physical_keycode == KEY_F12:
 				_capture_photo_screenshot()
+			elif event.physical_keycode == KEY_G:
+				# Colour filter cycle; presentation only, nothing saved.
+				photo_mode.cycle_filter()
 			elif event.physical_keycode == KEY_P and not event.shift_pressed:
 				_exit_photo_mode()
 			elif event.physical_keycode == KEY_ESCAPE:
@@ -2235,7 +2238,8 @@ func _setup_photo_mode() -> void:
 		_photo_hud_items(),
 		[],
 		[campaign_toast],
-		perf_hud
+		perf_hud,
+		day_night_environment
 	)
 
 
@@ -11718,6 +11722,14 @@ func _run_photo_smoke() -> void:
 	var shot_ok := false
 	var restore_ok := false
 	var pad_ok := false
+	# Filter contract (separate marker so PHOTO_MODE stays byte-compatible).
+	var filter_checks := 0
+	var filter_status := "ok"
+	var cycle_ok := false
+	var filter_restore_ok := false
+	var caption_ok := true
+	var filter_i18n_ok := true
+	var instant_ok := false
 
 	_clear_photo_screenshots()
 	# Make the perf HUD observable and leave one HUD surface deliberately hidden
@@ -11731,6 +11743,13 @@ func _run_photo_smoke() -> void:
 	var world_before := _photo_visibilities(world_items)
 	var perf_before: bool = perf_hud.is_shown()
 	var render_before: String = await _photo_render_checksum()
+	# A deliberately non-default look state before entry: the Environment on
+	# exit must match this exactly, even after injected drift mid-session.
+	day_night_environment.adjustment_enabled = true
+	day_night_environment.adjustment_saturation = 0.7
+	day_night_environment.adjustment_contrast = 1.15
+	var env_prior: Dictionary = photo_mode.environment_snapshot()
+	var sim_before := _photo_sim_checksum()
 	var camera_distance: float = mayor_camera.distance
 	var key := InputEventKey.new()
 	key.physical_keycode = KEY_P
@@ -11771,6 +11790,72 @@ func _run_photo_smoke() -> void:
 	if not hint_held or not hint_fading or photo_mode.hint_visible():
 		if status == "ok":
 			status = "hint_lifetime"
+
+	# --- colour filters: entry reset, cycle order, caption, i18n, instant ---
+	# Entry always starts on None, caption hidden, and the swap is unconditional
+	# (fade span 0), so Reduced motion has nothing to shorten.
+	instant_ok = photo_mode.filter_fade_seconds() == 0.0 \
+		and photo_mode.filter_id() == "none" \
+		and not photo_mode.filter_caption_visible()
+	filter_checks += 1
+	if not instant_ok:
+		filter_status = "instant"
+	var key_g := InputEventKey.new()
+	key_g.physical_keycode = KEY_G
+	key_g.pressed = true
+	var filter_order: Array = []
+	for _step in PhotoMode.FILTERS.size():
+		_unhandled_input(key_g)
+		filter_order.append(photo_mode.filter_id())
+		filter_checks += 1
+		if photo_mode.filter_id() == "none":
+			if photo_mode.filter_caption_visible():
+				caption_ok = false
+			continue
+		var filter_name: String = i18n.t(
+			"base.ui.photo.filter.%s" % photo_mode.filter_id()
+		)
+		var expected_caption: String = i18n.t(
+			"base.ui.photo.filter.caption", {"name": filter_name}
+		)
+		if not photo_mode.filter_caption_visible() \
+				or photo_mode.filter_caption_text() != expected_caption:
+			caption_ok = false
+		if expected_caption.contains("!") or filter_name.is_empty():
+			filter_i18n_ok = false
+	filter_checks += 1
+	cycle_ok = filter_order == ["warm", "cool", "sepia", "mono", "none"]
+	if not cycle_ok and filter_status == "ok":
+		filter_status = "cycle"
+	# EN/DE must actually differ, and both must be non-empty and formattable.
+	var german = WorldI18n.new("de")
+	for id in ["warm", "cool", "sepia", "mono"]:
+		var filter_key := "base.ui.photo.filter.%s" % id
+		var en: String = i18n.t(filter_key)
+		var de: String = german.t(filter_key)
+		if en.is_empty() or de.is_empty() or en.contains("!") or de.contains("!"):
+			filter_i18n_ok = false
+	if i18n.t("base.ui.photo.filter.mono") == german.t("base.ui.photo.filter.mono"):
+		filter_i18n_ok = false
+	if not german.t("base.ui.photo.filter.caption").contains("{name}") \
+			or german.t("base.ui.photo.filter.caption").format(
+				{"name": german.t("base.ui.photo.filter.mono")}
+			) != "Filter · Monochrom":
+		filter_i18n_ok = false
+	filter_checks += 1
+	if not caption_ok and filter_status == "ok":
+		filter_status = "caption"
+	if not filter_i18n_ok and filter_status == "ok":
+		filter_status = "i18n"
+	# Presentation only: cycling every filter changes no simulation checksum.
+	filter_checks += 1
+	if _photo_sim_checksum() != sim_before:
+		filter_status = "sim"
+	# Drive the look somewhere else, then let exit put it back exactly.
+	day_night_environment.adjustment_enabled = false
+	day_night_environment.adjustment_saturation = 0.0
+	day_night_environment.adjustment_contrast = 1.0
+	day_night_environment.ambient_light_energy = 0.05
 
 	# --- sim clock frozen while the mode is active -------------------------
 	var seconds_before := _game_seconds
@@ -11845,6 +11930,18 @@ func _run_photo_smoke() -> void:
 	if not restore_ok and status == "ok":
 		status = "restore"
 
+	# --- filters leave no trace: Environment restored, sim untouched -------
+	filter_checks += 1
+	filter_restore_ok = _photo_environment_equal(
+		photo_mode.environment_snapshot(), env_prior
+	) and photo_mode.filter_id() == "none" \
+		and not photo_mode.filter_caption_visible()
+	if not filter_restore_ok and filter_status == "ok":
+		filter_status = "restore"
+	filter_checks += 1
+	if _photo_sim_checksum() != sim_before and filter_status == "ok":
+		filter_status = "sim_exit"
+
 	# --- the previous 2x rate applies again (1.0 s over 0.5 s of frames) ---
 	construction_tick_accum = 0.0
 	var seconds_after := _game_seconds
@@ -11861,6 +11958,13 @@ func _run_photo_smoke() -> void:
 	_input(pad)
 	checks += 1
 	pad_ok = photo_mode.is_active()
+	# No persistence: every entry starts on None with the caption hidden.
+	filter_checks += 1
+	if not pad_ok or photo_mode.filter_id() != "none" \
+			or photo_mode.filter_caption_visible():
+		cycle_ok = false
+		if filter_status == "ok":
+			filter_status = "reentry"
 	_input(pad)
 	checks += 1
 	pad_ok = pad_ok and not photo_mode.is_active()
@@ -11892,11 +11996,38 @@ func _run_photo_smoke() -> void:
 			int(edit_ok), int(shot_ok), int(restore_ok), int(pad_ok),
 		]
 	)
+	print(
+		"PHOTO_FILTERS status=%s checks=%d cycle=%d restore=%d caption=%d i18n=%d instant=%d"
+		% [
+			filter_status, filter_checks, int(cycle_ok), int(filter_restore_ok),
+			int(caption_ok), int(filter_i18n_ok), int(instant_ok),
+		]
+	)
 	if status != "ok":
 		push_error("Photo mode smoke failed: " + status)
 		get_tree().quit(1)
 		return
+	if filter_status != "ok":
+		push_error("Photo filter smoke failed: " + filter_status)
+		get_tree().quit(1)
+		return
 	get_tree().quit(0)
+
+
+## Presentation only: the simulation stores must be byte-identical across a
+## filter session. No filter, caption, or Environment write touches them.
+func _photo_sim_checksum() -> String:
+	return "%s|%s|%s" % [
+		str(core.world_placement_checksum()),
+		str(core.construction_checksum()),
+		str(core.population_checksum()),
+	]
+
+
+## Dictionaries hold floats and Colors here; `var_to_str` is an exact,
+## order-independent-enough textual form for a before/after equality check.
+func _photo_environment_equal(before: Dictionary, after: Dictionary) -> bool:
+	return var_to_str(before) == var_to_str(after)
 
 
 func _photo_visibilities(items: Array) -> Array:
