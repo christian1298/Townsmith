@@ -464,6 +464,9 @@ const UI_FONT_BASE_META := "ui_scale_base_font"
 var _slots_overlay: Control
 var _slots_title: Label
 var _slots_hint_label: Label
+var _slots_search_label: Label
+var _slots_search: LineEdit
+var _slots_no_match: Label
 var _slots_sort_label: Label
 var _slots_sort: OptionButton
 var _slots_status_label: Label
@@ -478,8 +481,14 @@ var _slot_rename_buttons: Dictionary = {}
 var _slot_delete_buttons: Dictionary = {}
 ## slot number -> {main, rename, delete} controls used for focus wiring.
 var _slot_row_actions: Dictionary = {}
-## Latest `_slot_states()` model, in display order (the picker's sort).
+## Latest `_slot_states()` model, unfiltered and in display order. Duplicate and
+## its free-slot test read this, so a search never hides an available slot.
+var _slot_all_entries: Array = []
+## The visible subset of `_slot_all_entries`: the search query applied.
 var _slot_entries: Array = []
+## Live picker search text. Display-only, memory-only, cleared when the picker
+## closes, so it can never filter the menu's Continue path.
+var _slot_search_query := ""
 ## Display-only picker sort, persisted in `[gameplay] slot_sort`. It never
 ## changes which file a row action targets: actions carry the slot number.
 var _slot_sort := MenuSettings.DEFAULT_SLOT_SORT
@@ -3167,6 +3176,29 @@ func _build_slots_overlay() -> void:
 	_slots_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_slots_hint_label)
 
+	var search_row := HBoxContainer.new()
+	search_row.name = "SlotsSearchRow"
+	search_row.add_theme_constant_override("separation", 8)
+	column.add_child(search_row)
+
+	_slots_search_label = Label.new()
+	_slots_search_label.name = "SlotsSearchLabel"
+	_slots_search_label.add_theme_font_size_override("font_size", 14)
+	_slots_search_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_search_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	search_row.add_child(_slots_search_label)
+
+	_slots_search = LineEdit.new()
+	_slots_search.name = "SlotsSearch"
+	_slots_search.custom_minimum_size = Vector2(0, 34)
+	_slots_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slots_search.focus_mode = Control.FOCUS_ALL
+	_slots_search.add_theme_font_size_override("font_size", 15)
+	_slots_search.max_length = 48
+	_slots_search.text_changed.connect(_on_slot_search_changed)
+	_slots_search.focus_entered.connect(_on_overlay_focus.bind(_slots_search))
+	search_row.add_child(_slots_search)
+
 	var sort_row := HBoxContainer.new()
 	sort_row.name = "SlotsSortRow"
 	sort_row.add_theme_constant_override("separation", 8)
@@ -3192,6 +3224,18 @@ func _build_slots_overlay() -> void:
 	_slot_rows_box.name = "SlotRows"
 	_slot_rows_box.add_theme_constant_override("separation", 8)
 	column.add_child(_slot_rows_box)
+
+	# Only visible while a search is active and nothing matches, so the list is
+	# never a blank panel. A Label is not focusable; the hidden state removes it
+	# from layout, so the sort/row/footer chain is unchanged without a query.
+	_slots_no_match = Label.new()
+	_slots_no_match.name = "SlotsNoMatch"
+	_slots_no_match.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_slots_no_match.add_theme_font_size_override("font_size", 14)
+	_slots_no_match.add_theme_color_override("font_color", MUTED_COLOR)
+	_slots_no_match.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_slots_no_match.visible = false
+	column.add_child(_slots_no_match)
 
 	_slots_status_label = Label.new()
 	_slots_status_label.name = "SlotsStatus"
@@ -3240,6 +3284,12 @@ func _refresh_slots_locale() -> void:
 	_slots_title.text = _i18n.t("base.ui.menu.slots.title")
 	_slots_hint_label.text = _i18n.t("base.ui.menu.slots.hint")
 	_slots_cancel.text = _i18n.t("base.ui.menu.slots.cancel")
+	if _slots_search != null:
+		_slots_search_label.text = _i18n.t("base.ui.menu.slots.search")
+		_slots_search.placeholder_text = _i18n.t("base.ui.menu.slots.search_hint")
+		_slots_search.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.search")
+		_slots_search.accessibility_description = _i18n.t(
+			"base.ui.menu.slots.a11y.search_hint")
 	if _slots_duplicate != null:
 		_slots_duplicate.text = _i18n.t("base.ui.menu.slots.duplicate")
 		_slots_duplicate.accessibility_name = _i18n.t("base.ui.menu.slots.a11y.duplicate")
@@ -3276,7 +3326,8 @@ func _refresh_slot_rows() -> void:
 	_rename_edit = null
 	_confirm_delete_button = null
 	_confirm_cancel_button = null
-	_slot_entries = _slot_sort_entries(_slot_states())
+	_slot_all_entries = _slot_sort_entries(_slot_states())
+	_slot_entries = _visible_slot_entries(_slot_all_entries)
 	for state in _slot_entries:
 		var entry: Dictionary = state
 		var slot := int(entry["slot"])
@@ -3295,12 +3346,11 @@ func _refresh_slot_rows() -> void:
 			_build_rename_row(row, slot, str(entry.get("name", "")))
 			continue
 
-		var detail: String = _i18n.t("base.ui.menu.slots.empty")
+		var detail := _slot_detail_text(entry)
 		var card_name: String = _i18n.t(
 			"base.ui.menu.slots.a11y.empty_card", {"slot": slot}
 		)
 		if present and corrupt:
-			detail = _i18n.t("base.ui.menu.slots.corrupt")
 			card_name = _i18n.t("base.ui.menu.slots.a11y.corrupt_card", {"slot": slot})
 		elif readable:
 			var population := int(entry.get("population", -1))
@@ -3314,22 +3364,11 @@ func _refresh_slot_rows() -> void:
 			var city_text := str(entry.get("city", ""))
 			if city_text.is_empty():
 				city_text = MISSING_FIELD
-			var date := _save_date_label(int(entry["modified_unix"]))
-			var parts := PackedStringArray()
-			parts.append(city_text)
-			parts.append(_i18n.t("base.ui.menu.slots.meta", {
-				"population": population_text,
-				"day": day_text,
-			}))
-			parts.append(_i18n.t("base.ui.menu.slots.saved", {"date": date}))
-			parts.append(_save_size_label(int(entry["size"])))
-			parts.append(_i18n.t("base.ui.menu.slots.occupied"))
-			detail = " · ".join(parts)
 			card_name = _i18n.t("base.ui.menu.slots.a11y.card", {
 				"city": city_text,
 				"day": day_text,
 				"population": population_text,
-				"date": date,
+				"date": _save_date_label(int(entry["modified_unix"])),
 			})
 		var thumb_path := _slot_thumb_path(slot)
 		if present and not corrupt and FileAccess.file_exists(thumb_path):
@@ -3384,15 +3423,100 @@ func _refresh_slot_rows() -> void:
 			actions["rename"] = rename_button
 			actions["delete"] = delete_button
 		_slot_row_actions[slot] = actions
+	if _slots_no_match != null:
+		var query := _slot_search_query.strip_edges()
+		_slots_no_match.text = _i18n.t(
+			"base.ui.menu.slots.no_match", {"query": query})
+		_slots_no_match.visible = not query.is_empty() and _slot_entries.is_empty()
 	_wire_slot_row_focus()
 	if _slots_duplicate != null:
+		# Duplicate reads the unfiltered model: a search must never hide the
+		# only free slot or make the button lie about it.
 		var has_source := not _readable_slots().is_empty()
 		var has_free := false
-		for state in _slot_entries:
+		for state in _slot_all_entries:
 			if _slot_is_free(int(state["slot"]), _slot_entries):
 				has_free = true
 				break
 		_slots_duplicate.disabled = not (has_source and has_free)
+
+
+## The visible detail line for a row. Shared with the search haystack so what a
+## player can read is exactly what the query matches (`Empty` and `Corrupt save`
+## included: a broken slot stays findable).
+func _slot_detail_text(entry: Dictionary) -> String:
+	var present := bool(entry.get("present", false))
+	var corrupt := bool(entry.get("corrupt", false))
+	var readable := bool(entry.get("readable", false))
+	if present and corrupt:
+		return _i18n.t("base.ui.menu.slots.corrupt")
+	if not readable:
+		return _i18n.t("base.ui.menu.slots.empty")
+	var population := int(entry.get("population", -1))
+	var age_days := int(entry.get("age_days", -1))
+	var population_text: String = (
+		_i18n.format_int(population) if population >= 0 else MISSING_FIELD
+	)
+	var day_text: String = (
+		_i18n.format_int(age_days) if age_days >= 0 else MISSING_FIELD
+	)
+	var city_text := str(entry.get("city", ""))
+	if city_text.is_empty():
+		city_text = MISSING_FIELD
+	var parts := PackedStringArray()
+	parts.append(city_text)
+	parts.append(_i18n.t("base.ui.menu.slots.meta", {
+		"population": population_text,
+		"day": day_text,
+	}))
+	parts.append(_i18n.t("base.ui.menu.slots.saved", {
+		"date": _save_date_label(int(entry.get("modified_unix", 0))),
+	}))
+	parts.append(_save_size_label(int(entry.get("size", 0))))
+	parts.append(_i18n.t("base.ui.menu.slots.occupied"))
+	return " · ".join(parts)
+
+
+## Apply the live search to the display-ordered model. A row that is being
+## renamed or is waiting for a delete confirmation is always kept, so an
+## in-flight edit can never be filtered out from under the focus.
+func _visible_slot_entries(entries: Array) -> Array:
+	var query := _slot_search_query.strip_edges()
+	if query.is_empty():
+		return entries
+	var visible: Array = []
+	for entry in entries:
+		var item: Dictionary = entry
+		if int(entry["slot"]) != _rename_slot and int(entry["slot"]) != _confirm_delete_slot:
+			item = entry.duplicate()
+			item["detail"] = _slot_detail_text(entry)
+			if not SaveSlots.matches_query(SaveSlots.search_haystack(item), query):
+				continue
+		visible.append(entry)
+	return visible
+
+
+## Every keystroke rebuilds the rows: three slots, so a full rebuild is cheaper
+## to reason about than an incremental filter, and the sort/slot model is
+## untouched. Focus stays in the field.
+func _on_slot_search_changed(text: String) -> void:
+	_slot_search_query = text
+	_refresh_slot_rows()
+	_ring_target = _slots_search
+	_update_focus_ring()
+
+
+## Deliberately not persisted: the query is a view state, cleared whenever the
+## picker opens or closes, and can never affect Continue or the save files.
+func _clear_slot_search() -> void:
+	_slot_search_query = ""
+	if _slots_search != null:
+		_slots_search.text = ""
+	_refresh_slot_rows()
+	if _slots_search != null and _slots_overlay != null and _slots_overlay.visible:
+		_ring_target = _slots_search
+		_slots_search.grab_focus()
+		_update_focus_ring()
 
 
 ## One row action button. Bounded a11y name (what it does to which slot) plus a
@@ -3551,22 +3675,28 @@ func _wire_slot_row_focus() -> void:
 				last_controls.size() - 1
 			].get_path()
 			control.focus_neighbor_bottom = first_controls[0].get_path()
-		elif _slots_sort != null:
-			control.focus_neighbor_top = _slots_sort.get_path()
-			control.focus_neighbor_bottom = _slots_sort.get_path()
+		elif _slots_search != null:
+			control.focus_neighbor_top = _slots_search.get_path()
+			control.focus_neighbor_bottom = _slots_search.get_path()
+	# Search sits above sort, both above the rows, and the footer wraps back to
+	# search: search ⇄ sort ⇄ rows ⇄ footer ⇄ search, so D-pad and Tab reach
+	# every control and never fall through to the menu behind the dim layer.
+	if _slots_search != null:
+		_slots_search.focus_neighbor_top = _slots_cancel.get_path()
+		_slots_search.focus_neighbor_bottom = (
+			_slots_sort.get_path() if _slots_sort != null else _slots_cancel.get_path()
+		)
+		_slots_cancel.focus_neighbor_bottom = _slots_search.get_path()
 	if _slots_sort != null:
-		# The sort row sits above the slots: Down enters the first row, Up wraps
-		# to Cancel, and Cancel's Up/Down includes the sort control so D-pad
-		# cannot skip it.
-		_slots_sort.focus_neighbor_top = _slots_cancel.get_path()
+		_slots_sort.focus_neighbor_top = (
+			_slots_search.get_path() if _slots_search != null else _slots_cancel.get_path()
+		)
 		if row_count > 0:
 			var first_controls: Array = row_controls[0]
 			first_controls[0].focus_neighbor_top = _slots_sort.get_path()
 			_slots_sort.focus_neighbor_bottom = first_controls[0].get_path()
-			_slots_cancel.focus_neighbor_bottom = _slots_sort.get_path()
 		else:
 			_slots_sort.focus_neighbor_bottom = _slots_cancel.get_path()
-			_slots_cancel.focus_neighbor_bottom = _slots_sort.get_path()
 
 
 func _slot_state(slot: int) -> Dictionary:
@@ -3660,6 +3790,9 @@ func _open_slot_picker() -> void:
 	_rename_slot = 0
 	_rename_edit = null
 	_confirm_delete_slot = 0
+	_slot_search_query = ""
+	if _slots_search != null:
+		_slots_search.text = ""
 	_refresh_slots_locale()
 	_slots_overlay.visible = true
 	_set_menu_focusable(false)
@@ -3678,6 +3811,9 @@ func _close_slot_picker() -> void:
 	_confirm_delete_slot = 0
 	_confirm_delete_button = null
 	_confirm_cancel_button = null
+	_slot_search_query = ""
+	if _slots_search != null:
+		_slots_search.text = ""
 	if _slots_overlay == null:
 		return
 	_slots_overlay.visible = false
@@ -5053,6 +5189,11 @@ func _on_settings_cancel() -> void:
 ## back to.
 func _back() -> void:
 	if _slots_overlay != null and _slots_overlay.visible:
+		# Esc/B backs out one layer at a time: an active search clears first,
+		# the picker closes only on the second press.
+		if not _slot_search_query.strip_edges().is_empty():
+			_clear_slot_search()
+			return
 		_close_slot_picker()
 		return
 	if _actions_panel != null and _actions_panel.visible:
@@ -5102,6 +5243,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			and _slots_overlay.visible
 			and _rename_slot == 0
 			and _confirm_delete_slot == 0
+			and not (_slots_search != null and _slots_search.has_focus())
 		):
 			_duplicate_focused_slot()
 			get_viewport().set_input_as_handled()

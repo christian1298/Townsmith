@@ -55,6 +55,24 @@ const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
 ## Sidecar key holding the camera pose that produced the real thumbnail.
 const THUMB_POSE_KEY := "thumbnail_pose"
 
+## Latin fold table for the picker search. Deliberately small and explicit: the
+## save list is name/city text, and a fixed table keeps the match deterministic
+## (no locale collation) and testable. Lowercasing happens first, so only
+## lowercase pairs are needed.
+const FOLD_PAIRS := [
+	["ä", "a"],
+	["ö", "o"],
+	["ü", "u"],
+	["ß", "ss"],
+	["é", "e"],
+	["è", "e"],
+	["à", "a"],
+	["ç", "c"],
+	["ñ", "n"],
+	["æ", "ae"],
+	["œ", "oe"],
+]
+
 
 static func clamp_slot(slot: int) -> int:
 	return clampi(slot, 1, SLOT_COUNT)
@@ -545,3 +563,44 @@ static func _write_json_atomic(path: String, data: Dictionary) -> bool:
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
 	return DirAccess.rename_absolute(temp, path) == OK
+
+
+## Lowercase plus Latin fold, so `Müller` matches `muller` and `Straße`
+## matches `strasse`. Stateless on purpose: the picker search is display-only
+## and must never touch the save.
+static func fold_text(text: String) -> String:
+	var folded := text.to_lower()
+	for pair in FOLD_PAIRS:
+		folded = folded.replace(str(pair[0]), str(pair[1]))
+	return folded
+
+
+## Everything a picker row shows, folded into one searchable string: the
+## player's name, the header city, the slot number, and the visible detail
+## line (`entry["detail"]`, supplied by the caller because it is localized).
+static func search_haystack(entry: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for key in ["name", "city", "detail"]:
+		var value := str(entry.get(key, "")).strip_edges()
+		if not value.is_empty():
+			parts.append(value)
+	var slot := int(entry.get("slot", 0))
+	if slot > 0:
+		parts.append(str(slot))
+		parts.append("#%d" % slot)
+	return fold_text(" ".join(parts))
+
+
+## Every whitespace-separated token must appear; an empty query matches all.
+## Token order does not matter, so `riv 3` finds `Riverton` in slot 3.
+static func matches_query(haystack: String, query: String) -> bool:
+	var normalized := fold_text(query).strip_edges()
+	for space in ["\t", "\n", "\r"]:
+		normalized = normalized.replace(space, " ")
+	var tokens := normalized.split(" ", false)
+	if tokens.is_empty():
+		return true
+	for token in tokens:
+		if not haystack.contains(token):
+			return false
+	return true
