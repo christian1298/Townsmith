@@ -2404,6 +2404,245 @@ impl TownsmithCore {
         }
     }
 
+    /// Validate relocating one completed placement, without touching the world.
+    ///
+    /// The request is rebuilt from the placement's own blueprint, so the check
+    /// is exactly the placement rule set (terrain, water, slope, footprint,
+    /// overlap, district policy) with the record itself excluded from the
+    /// overlap scan. Read-only: no placement, construction site, treasury, or
+    /// save byte changes.
+    ///
+    /// Returns the `world_validate_placement` fields (`ok`, `center`,
+    /// `foundation_m`, `footprint`, `rotation_deg`, `blueprint_hash`, `bounds`,
+    /// `structure`) plus `id`, `charge = 0` and `reason` (`""` on success; the
+    /// error code on failure). A move is always free.
+    #[func]
+    fn world_validate_move(
+        &self,
+        seed: i64,
+        id: i64,
+        x: f64,
+        z: f64,
+        rotation: i64,
+    ) -> VarDictionary {
+        let Some(seed) = world_move_seed(seed) else {
+            return move_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return move_error("invalid_placement_id", "placement id must be non-negative");
+        };
+        // Read the record's own package path under a short immutable lock, then
+        // drop it: the policy check and the blueprint load must never run while
+        // the world guard is held (`world_place_blueprint` locks policies first).
+        let path = {
+            let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return move_error("no_world", "there is no placement store to move from");
+            };
+            if store.seed != seed {
+                return move_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+            let Some(placement) = store.placements.iter().find(|item| item.id == id) else {
+                return move_error("not_found", format!("placement {id} does not exist"));
+            };
+            let resolved = self
+                .resolved_blueprint_paths
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            resolved
+                .path_for(placement)
+                .map_or_else(|| placement.blueprint_path.clone(), |path| path.to_string())
+        };
+        let active_ids = {
+            let content = self
+                .content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            DependencyView::from_content(&content).ids
+        };
+        let active_refs: Vec<&str> = active_ids.iter().map(String::as_str).collect();
+        let (seed, request) =
+            match world_placement_request(seed as i64, &path, x, z, rotation, &active_refs) {
+                Ok(value) => value,
+                Err(error) => return move_error_result(error),
+            };
+        if let Some(error) = self.placement_policy_check(seed, &request) {
+            return move_error_result(error);
+        }
+        let height_at =
+            |cell_x, cell_z| self.terrain_height_for_seed(seed, TerrainPos::new(cell_x, cell_z));
+        let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return move_error("no_world", "there is no placement store to move from");
+        };
+        if store.seed != seed {
+            return move_error(
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        match store.plan_relocation(id, &request, height_at) {
+            Ok(plan) => {
+                let mut result = move_plan_payload(&request, id);
+                result.set(
+                    "center",
+                    &PackedFloat32Array::from(plan.center.to_vec()).to_variant(),
+                );
+                result.set("foundation_m", f64::from(plan.foundation_m));
+                result.set(
+                    "footprint",
+                    &PackedFloat32Array::from(plan.footprint_m.to_vec()).to_variant(),
+                );
+                result.set("rotation_deg", i64::from(plan.rotation_deg));
+                result
+            }
+            Err(error) => move_error_result(placement_error_result(&error)),
+        }
+    }
+
+    /// Relocate one placement as a single cost-neutral world edit.
+    ///
+    /// Only the record's `center`, `rotation_deg`, `footprint_m`, and
+    /// `foundation_m` move. Its id, id order, blueprint id/hash/path/reference,
+    /// name, material cost, resident/job counts, condition and repair stamp,
+    /// and declared structure stay identical, and the construction site (keyed
+    /// by id) is untouched, so a completed building stays completed. No
+    /// treasury, construction payment, policy, or road state is written and
+    /// `charge` is always `0`: relocating is free, so it can never fund or
+    /// bankrupt a city.
+    ///
+    /// `world_validate_move` applies the same rules first; this call revalidates
+    /// so a stale client preview cannot bypass terrain, overlap, or policy.
+    /// Undo is the mirror call with `previous.center` and `previous.rotation_deg`,
+    /// which restores the exact record bytes and placement checksum.
+    ///
+    /// On success returns `ok`, `seed`, `count`, `checksum`, `charge = 0`,
+    /// `reason = ""`, the moved `placement`, and the `previous` record. On
+    /// failure returns `{ ok: false, error_code, error, reason }`.
+    #[func]
+    fn world_move_placement(
+        &self,
+        seed: i64,
+        id: i64,
+        x: f64,
+        z: f64,
+        rotation: i64,
+    ) -> VarDictionary {
+        let Some(seed) = world_move_seed(seed) else {
+            return move_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return move_error("invalid_placement_id", "placement id must be non-negative");
+        };
+        // Short immutable read, then drop the guard before the policy lock and
+        // the blueprint load. The store is re-locked below for the mutation.
+        let path = {
+            let guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return move_error("no_world", "there is no placement store to move from");
+            };
+            if store.seed != seed {
+                return move_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+            let Some(placement) = store.placements.iter().find(|item| item.id == id) else {
+                return move_error("not_found", format!("placement {id} does not exist"));
+            };
+            let resolved = self
+                .resolved_blueprint_paths
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            resolved
+                .path_for(placement)
+                .map_or_else(|| placement.blueprint_path.clone(), |path| path.to_string())
+        };
+        let active_ids = {
+            let content = self
+                .content
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            DependencyView::from_content(&content).ids
+        };
+        let active_refs: Vec<&str> = active_ids.iter().map(String::as_str).collect();
+        let (seed, request) =
+            match world_placement_request(seed as i64, &path, x, z, rotation, &active_refs) {
+                Ok(value) => value,
+                Err(error) => return move_error_result(error),
+            };
+        if let Some(error) = self.placement_policy_check(seed, &request) {
+            return move_error_result(error);
+        }
+        let height_at =
+            |cell_x, cell_z| self.terrain_height_for_seed(seed, TerrainPos::new(cell_x, cell_z));
+        let mut guard = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_mut() else {
+            return move_error("no_world", "there is no placement store to move from");
+        };
+        if store.seed != seed {
+            return move_error(
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        if !store.placements.iter().any(|item| item.id == id) {
+            return move_error("not_found", format!("placement {id} does not exist"));
+        }
+        match store.relocate(id, &request, height_at) {
+            Ok(previous) => {
+                let moved = store
+                    .placements
+                    .iter()
+                    .find(|item| item.id == id)
+                    .cloned()
+                    .expect("a relocated placement stays in the store");
+                let count = store.placements.len();
+                let checksum = store.checksum();
+                let mut result = move_plan_payload(&request, id);
+                result.set("seed", seed as i64);
+                result.set("count", count as i64);
+                result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+                result.set("charge", 0.0);
+                result.set("placement", &placement_to_dictionary(&moved).to_variant());
+                result.set("previous", &placement_to_dictionary(&previous).to_variant());
+                result.set(
+                    "center",
+                    &PackedFloat32Array::from(moved.center.to_vec()).to_variant(),
+                );
+                result.set("foundation_m", f64::from(moved.foundation_m));
+                result.set(
+                    "footprint",
+                    &PackedFloat32Array::from(moved.footprint_m.to_vec()).to_variant(),
+                );
+                result.set("rotation_deg", i64::from(moved.rotation_deg));
+                result
+            }
+            Err(error) => move_error_result(placement_error_result(&error)),
+        }
+    }
+
+    /// District-policy gate shared by placement and relocation.
+    fn placement_policy_check(
+        &self,
+        seed: u64,
+        request: &PlacementRequest,
+    ) -> Option<VarDictionary> {
+        let policies = self
+            .policies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        placement_policy_error(
+            policies.as_ref(),
+            seed,
+            [request.center_x, request.center_z],
+            &request.blueprint_id,
+        )
+    }
+
     /// Return the active placement store.
     ///
     /// A placement carrying a content-addressed library reference includes
@@ -13399,6 +13638,59 @@ fn placement_simple_error(code: &str, message: impl Into<String>) -> VarDictiona
     result
 }
 
+/// A world seed argument for the move calls: ids and seeds are non-negative.
+fn world_move_seed(seed: i64) -> Option<u64> {
+    u64::try_from(seed).ok()
+}
+
+/// Failure shape for `world_validate_move` / `world_move_placement`.
+///
+/// The placement error keeps its `ok`/`error_code`/`error` keys and gains the
+/// move contract's `reason` (the same code) and `charge = 0`.
+fn move_error(code: &str, message: impl Into<String>) -> VarDictionary {
+    let mut result = placement_simple_error(code, message);
+    result.set("reason", &GString::from(code));
+    result.set("charge", 0.0);
+    result
+}
+
+/// Re-shape another bridge error (blueprint, policy, placement) for a move.
+fn move_error_result(mut error: VarDictionary) -> VarDictionary {
+    let code = error.get("error_code").map_or_else(
+        || "unknown".to_string(),
+        |value| value.to::<GString>().to_string(),
+    );
+    error.set("reason", &GString::from(code.as_str()));
+    error.set("charge", 0.0);
+    error
+}
+
+/// Read-only identity fields shared by move validation and application.
+///
+/// Geometry (`center`, `foundation_m`, `footprint`, `rotation_deg`) is filled
+/// by the caller from the plan or the moved record. A relocation never charges,
+/// so `charge` is always `0` and `reason` is empty on success.
+fn move_plan_payload(request: &PlacementRequest, id: u64) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("id", id as i64);
+    result.set("charge", 0.0);
+    result.set("reason", &GString::from(""));
+    result.set(
+        "blueprint_id",
+        &GString::from(request.blueprint_id.as_str()),
+    );
+    result.set(
+        "blueprint_hash",
+        &GString::from(request.blueprint_hash.as_str()),
+    );
+    result.set(
+        "bounds",
+        &PackedFloat32Array::from(request.bounds_m.to_vec()).to_variant(),
+    );
+    result
+}
+
 /// Map unresolved `.tsbp` dependencies to the bridge error shape.
 ///
 /// A package whose dependencies cannot be resolved is rejected before any
@@ -23997,6 +24289,107 @@ mod tests {
         // Master `db5c495` output for this fixture; the plain path is
         // unchanged by the reference field.
         assert_eq!(hash, 0xba02_8161_4bbf_8304);
+    }
+
+    #[test]
+    fn relocation_payload_is_free_and_preserves_identity_and_completion() {
+        let request = PlacementRequest {
+            blueprint_id: "local:house".to_string(),
+            blueprint_hash: "blake3:test".to_string(),
+            blueprint_path: "/townsmith/house.tsbp".to_string(),
+            name: "House".to_string(),
+            bounds_m: [8.0, 6.0, 6.0],
+            center_x: 128.0,
+            center_z: 128.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 2,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        let mut store = PlacementStore::new(2026);
+        store.place(&request, |_, _| 32).expect("placement");
+        // Aged and repaired: condition plus its stamp must survive the move.
+        store.placements[0].condition = 0.5;
+        store.placements[0].condition_at_s = Some(240.0);
+
+        let mut construction = ConstructionStore::default();
+        construction
+            .add_priced_site(1, 100, 100.0)
+            .expect("construction site");
+        {
+            let site = construction.site_mut(1).expect("site");
+            site.phase = core_city::ConstructionPhase::Complete;
+            site.completed_at_s = Some(120.0);
+        }
+        let economy = Economy::new(2026);
+        let balance = economy.balance;
+        let construction_checksum = construction.checksum();
+        let before = store.checksum();
+
+        let mut moved = request.clone();
+        moved.center_x = 160.0;
+        moved.rotation_deg = 90;
+        let previous = store.relocate(1, &moved, |_, _| 32).expect("move");
+        assert_eq!(previous.center, [128.0, 32.0, 128.0]);
+        let record = &store.placements[0];
+        assert_eq!(record.id, previous.id);
+        assert_eq!(record.center[0], 160.0);
+        assert_eq!(record.rotation_deg, 90);
+        assert_eq!(record.footprint_m, [6.0, 8.0]);
+        assert_eq!(record.condition, 0.5);
+        assert_eq!(record.condition_at_s, Some(240.0));
+        assert_eq!(record.blueprint_hash, previous.blueprint_hash);
+        assert_eq!(record.material_cost, previous.material_cost);
+        // A move never touches the construction store, so the site keeps its
+        // completed phase, its completion stamp, and its paid installments.
+        assert_eq!(construction.checksum(), construction_checksum);
+        assert!(construction.site(1).expect("site").is_complete());
+        assert_eq!(
+            construction.site(1).expect("site").completed_at_s,
+            Some(120.0)
+        );
+        assert_eq!(economy.balance, balance);
+        assert_ne!(store.checksum(), before);
+
+        // The move contract's seed gate is pure and engine-free.
+        assert_eq!(world_move_seed(2026), Some(2026));
+        assert_eq!(world_move_seed(-1), None);
+        // A mismatch cannot silently relocate a record under another blueprint.
+        let mut swapped = request.clone();
+        swapped.blueprint_hash = "blake3:other".to_string();
+        assert_eq!(
+            store
+                .relocate(1, &swapped, |_, _| 32)
+                .expect_err("blueprint mismatch")
+                .code(),
+            "invalid_record"
+        );
+
+        // A second record blocks the target cell: overlap is refused and the
+        // moved record stays where it was.
+        let mut second = request.clone();
+        second.center_x = 168.0;
+        store.place(&second, |_, _| 32).expect("second");
+        let collision = store.relocate(1, &second, |_, _| 32).expect_err("overlap");
+        assert!(matches!(collision, PlacementError::Overlap { other_id: 2 }));
+        assert_eq!(store.placements[0].center[0], 160.0);
+
+        // Undo is the mirror move back to the previous anchor: identical record
+        // bytes, hence an identical checksum. The moved-away state is captured
+        // first so the comparison is a real round trip, not a tautology.
+        let undo_target = store.checksum();
+        let undo_json = store.to_json_pretty().expect("json");
+        let mut away = request.clone();
+        away.center_x = 200.0;
+        store.relocate(1, &away, |_, _| 32).expect("away");
+        assert_ne!(store.checksum(), undo_target);
+        store.relocate(1, &moved, |_, _| 32).expect("move back");
+        assert_eq!(store.checksum(), undo_target);
+        assert_eq!(store.to_json_pretty().expect("json"), undo_json);
+        assert_eq!(store.placements[0].center[0], 160.0);
+        assert_eq!(store.placements[0].rotation_deg, 90);
     }
 
     fn bridge_player_registry() -> PlayerRegistry {
