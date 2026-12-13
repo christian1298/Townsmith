@@ -78,6 +78,10 @@ run_editor() {
 		echo "Policy editor smoke failed: gamepad marker missing" >&2
 		exit 1
 	fi
+	if ! grep -Eq '^POLICY_SERVICE_FUNDING status=ok percent=1 bridge=1$' <<<"$output"; then
+		echo "Policy editor smoke failed: service funding marker missing" >&2
+		exit 1
+	fi
 
 	grep '^POLICY_EDITOR' <<<"$output" | grep -v '^POLICY_EDITOR status=' >"$log"
 	printf '%s\n' "$marker" >"$marker_file"

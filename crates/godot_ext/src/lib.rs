@@ -46,28 +46,118 @@ use core_city::zone::{cell_center_world, zone_tax_multipliers};
 use core_city::{
     advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
     first_construction_payment, heatmap_grid, normalize_rotation, policy_placement_denial,
-    projected_monthly_income, resolve_settlement_tax, road_cost, settle_first_installment, starter,
-    structure_age_error, summarize, summarize_district, summarize_heatmap, AdvisorInput,
-    AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityLayout,
-    CityRuntime, CitySummary, CityTier, CongestionEdge, CongestionReport, ConstructionSite,
-    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, Home, Household, IndustryKind,
-    IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore,
-    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
-    NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
-    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
-    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
-    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix,
-    ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    FULL_CONDITION, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
-    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
-    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    projected_monthly_income,
+    resolve_settlement_tax,
+    road_cost,
+    settle_first_installment,
+    starter,
+    structure_age_error,
+    summarize,
+    summarize_district,
+    summarize_heatmap,
+    AdvisorInput,
+    AdvisorReport,
+    Age,
+    AgeState,
+    CitizenDeath,
+    CitizenMotion,
+    CitizenPosition,
+    CityLayout,
+    CityRuntime,
+    CitySummary,
+    CityTier,
+    CongestionEdge,
+    CongestionReport,
+    ConstructionSite,
+    ConstructionStore,
+    ConstructionTimeScale,
+    ContentPack,
+    ContentRegistry,
+    DistrictHeatmap,
+    DistrictPolicy,
+    DistrictPolicyError,
+    DistrictPolicyRequest,
+    DistrictPolicyStore,
+    DistrictSummary,
+    Economy,
+    EconomyTick,
+    EditBatchError,
+    Home,
+    Household,
+    IndustryKind,
+    IndustryStore,
+    InfrastructureCosts,
+    LifecycleTick,
+    Lot,
+    LotError,
+    LotRequest,
+    LotStore,
+    MaterializationBudget,
+    MaterializationSelection,
+    MaterializedCitizen,
+    MotionLeg,
+    NamedCitizens,
+    NamedSave,
+    PackError,
+    PlacedBlueprintEdit,
+    Placement,
+    PlacementError,
+    PlacementRequest,
+    PlacementStore,
+    PolicyPlacementDenial,
+    PolicyServiceWeight,
+    PolicyTaxWeights,
+    ResearchStore,
+    RoadError,
+    RoadGraph,
+    RoadRequest,
+    RoadRunPreview,
+    RoadSegment,
+    RoadStore,
+    RouteCache,
+    ServiceConsumer,
+    ServiceKind,
+    ServiceReport,
+    ServiceStore,
+    ServiceTier,
+    Settlement,
+    SettlementError,
+    SettlementRequest,
+    SettlementRole,
+    SettlementStore,
+    SettlementTaxSite,
+    TaxLocation,
+    TechTree,
+    Trade,
+    TradePool,
+    TutorialInput,
+    UtilityConsumer,
+    UtilityKind,
+    UtilityReport,
+    UtilityStore,
+    VoxelEdit,
+    VoxelEditError,
+    Workplace,
+    Zone,
+    ZoneKind,
+    ZoneMix,
+    ZoneStore,
+    ZoneTaxRates,
+    ZoneTaxSplit,
+    DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE,
+    DEFAULT_LOAN_RATE_PER_DAY,
+    DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY,
+    FULL_CONDITION,
+    MAX_DISTRICT_ZONE_TAX_RATE,
+    MAX_HEATMAP_CELLS,
+    MAX_HEATMAP_CELL_M,
+    MAX_LOANS,
+    service_funding_percent_to_multiplier,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -6007,6 +6097,115 @@ impl TownsmithCore {
             Ok(policy) => district_policy_result(seed, &policy),
             Err(error) => district_policy_error_result(&error),
         }
+    }
+
+    /// Replace the service funding of one district policy from a whole
+    /// percentage.
+    ///
+    /// Data only: see [`Self::district_policy_create`]. `percent` is clamped
+    /// into `50..=150` before it reaches the core, which stores the
+    /// authoritative multiplier (`0.5..=1.5`). The id and every other field
+    /// stay unchanged, and the save format is untouched. The result carries
+    /// the stored policy plus `requested_percent`, the clamped
+    /// `service_funding_percent`, and `clamped` so the editor can explain input
+    /// it had to clamp.
+    #[func]
+    fn district_policy_set_service_funding(
+        &self,
+        seed: i64,
+        id: i64,
+        percent: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("not_found", "district policy id must be non-negative");
+        };
+        let requested = percent;
+        let clamped = clamp_service_funding_percent(percent);
+        let mut guard = self
+            .policies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match district_policy_set_service_funding_in(guard.as_mut(), seed, id, clamped) {
+            Ok(policy) => {
+                let mut result = district_policy_result(seed, &policy);
+                result.set("requested_percent", requested);
+                result.set(
+                    "service_funding_percent",
+                    i64::from(policy.service_funding_percent()),
+                );
+                result.set(
+                    "clamped",
+                    requested != i64::from(policy.service_funding_percent()),
+                );
+                result
+            }
+            Err(error) => district_policy_error_result(&error),
+        }
+    }
+
+    /// Read-only projected civic service upkeep for a pending funding
+    /// percentage.
+    ///
+    /// Reuses the same clamped percentage-to-multiplier mapping as
+    /// [`Self::district_policy_set_service_funding`] and the D-031 rule that
+    /// scales **only** civic service upkeep. `catalog_upkeep_per_day` is a
+    /// caller-supplied reference figure, so the editor can show a live effect
+    /// without opening a world or charging the treasury. Nothing is mutated.
+    #[func]
+    fn district_policy_service_funding_projection(
+        &self,
+        seed: i64,
+        id: i64,
+        percent: i64,
+        catalog_upkeep_per_day: f64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("not_found", "district policy id must be non-negative");
+        };
+        if !catalog_upkeep_per_day.is_finite() || catalog_upkeep_per_day < 0.0 {
+            return placement_simple_error(
+                "invalid_projection_base",
+                "catalog upkeep per day must be finite and non-negative",
+            );
+        }
+        let guard = self
+            .policies
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return district_policy_error_result(&DistrictPolicyError::NotFound { id });
+        };
+        if store.seed != seed {
+            return district_policy_error_result(&DistrictPolicyError::SeedMismatch {
+                expected: seed,
+                found: store.seed,
+            });
+        }
+        if store.get(id).is_none() {
+            return district_policy_error_result(&DistrictPolicyError::NotFound { id });
+        }
+        let requested = percent;
+        let clamped = clamp_service_funding_percent(percent);
+        let multiplier = f64::from(service_funding_percent_to_multiplier(clamped));
+        let projected = catalog_upkeep_per_day * multiplier;
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("id", id as i64);
+        result.set("requested_percent", requested);
+        result.set("service_funding_percent", i64::from(clamped));
+        result.set("service_funding", multiplier);
+        result.set("catalog_upkeep_per_day", catalog_upkeep_per_day);
+        result.set("projected_upkeep_per_day", projected);
+        result.set("delta_per_day", projected - catalog_upkeep_per_day);
+        result.set("clamped", requested != i64::from(clamped));
+        result
     }
 
     /// Read-only monthly income projection for one policy and tax base.
@@ -15938,6 +16137,10 @@ fn district_policy_to_dictionary(policy: &DistrictPolicy) -> VarDictionary {
     result.set("tax_multiplier", f64::from(policy.tax_multiplier));
     result.set("service_funding", f64::from(policy.service_funding));
     result.set(
+        "service_funding_percent",
+        i64::from(policy.service_funding_percent()),
+    );
+    result.set(
         "zone_rates",
         &zone_tax_rates_to_dictionary(policy.zone_rates).to_variant(),
     );
@@ -15973,6 +16176,16 @@ fn clamp_zone_tax_rate(value: i64) -> u16 {
     u16::try_from(value)
         .unwrap_or(MIN_DISTRICT_ZONE_TAX_RATE)
         .clamp(MIN_DISTRICT_ZONE_TAX_RATE, MAX_DISTRICT_ZONE_TAX_RATE)
+}
+
+/// Clamp a bridge-provided service-funding percentage, including negative and
+/// oversized input, into the D-031 band `50..=150`.
+fn clamp_service_funding_percent(value: i64) -> u16 {
+    let clamped = value.clamp(
+        i64::from(MIN_DISTRICT_SERVICE_FUNDING_PERCENT),
+        i64::from(MAX_DISTRICT_SERVICE_FUNDING_PERCENT),
+    );
+    u16::try_from(clamped).unwrap_or(MIN_DISTRICT_SERVICE_FUNDING_PERCENT)
 }
 
 /// One copy of the full district policy registry.
@@ -16042,6 +16255,24 @@ fn district_policy_create_in(
 ///
 /// A missing registry is reported as `not_found` for the requested id so the
 /// bridge keeps one error code for "no registry" and "no such policy".
+fn district_policy_set_service_funding_in(
+    store: Option<&mut DistrictPolicyStore>,
+    seed: u64,
+    id: u64,
+    percent: u16,
+) -> Result<DistrictPolicy, DistrictPolicyError> {
+    let Some(store) = store else {
+        return Err(DistrictPolicyError::NotFound { id });
+    };
+    if store.seed != seed {
+        return Err(DistrictPolicyError::SeedMismatch {
+            expected: seed,
+            found: store.seed,
+        });
+    }
+    store.set_service_funding_percent(id, percent)
+}
+
 fn district_policy_update_in(
     store: Option<&mut DistrictPolicyStore>,
     seed: u64,

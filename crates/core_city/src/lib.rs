@@ -190,13 +190,15 @@ pub use player::{
     MAX_PLAYER_NAME_CHARS, PLAYER_FORMAT_VERSION,
 };
 pub use policy::{
-    policy_allows_placement, policy_placement_denial, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, PolicyPlacementDenial, ZoneTaxRates,
+    policy_allows_placement, policy_placement_denial, service_funding_percent_to_multiplier,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    PolicyPlacementDenial, ZoneTaxRates, DEFAULT_DISTRICT_SERVICE_FUNDING_PERCENT,
     DEFAULT_DISTRICT_ZONE_TAX_RATE, DISTRICT_POLICY_FORMAT_VERSION, MAX_DISTRICT_POLICIES,
     MAX_DISTRICT_POLICY_ALLOWLIST, MAX_DISTRICT_POLICY_ID, MAX_DISTRICT_POLICY_NAME_CHARS,
-    MAX_DISTRICT_POLICY_RADIUS_M, MAX_DISTRICT_SERVICE_FUNDING, MAX_DISTRICT_TAX_MULTIPLIER,
-    MAX_DISTRICT_ZONE_TAX_RATE, MIN_DISTRICT_POLICY_RADIUS_M, MIN_DISTRICT_TAX_MULTIPLIER,
-    MIN_DISTRICT_ZONE_TAX_RATE,
+    MAX_DISTRICT_POLICY_RADIUS_M, MAX_DISTRICT_SERVICE_FUNDING,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_TAX_MULTIPLIER, MAX_DISTRICT_ZONE_TAX_RATE,
+    MIN_DISTRICT_POLICY_RADIUS_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MIN_DISTRICT_TAX_MULTIPLIER, MIN_DISTRICT_ZONE_TAX_RATE,
 };
 pub use policy_effect::{
     apply_multiplier, clamp_base_rate, projected_monthly_income, DistrictPolicyEffect,

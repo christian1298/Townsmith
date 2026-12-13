@@ -67,6 +67,30 @@ pub const MAX_DISTRICT_TAX_MULTIPLIER: f32 = 4.0;
 /// Largest accepted service-funding multiplier.
 pub const MAX_DISTRICT_SERVICE_FUNDING: f32 = 2.0;
 
+/// Neutral service funding, in whole percent of the catalog upkeep.
+pub const DEFAULT_DISTRICT_SERVICE_FUNDING_PERCENT: u16 = 100;
+
+/// Smallest accepted service-funding percentage.
+pub const MIN_DISTRICT_SERVICE_FUNDING_PERCENT: u16 = 50;
+
+/// Largest accepted service-funding percentage.
+pub const MAX_DISTRICT_SERVICE_FUNDING_PERCENT: u16 = 150;
+
+/// Map a whole service-funding percentage onto the stored multiplier.
+///
+/// The percentage is clamped into
+/// [`MIN_DISTRICT_SERVICE_FUNDING_PERCENT`]..=[`MAX_DISTRICT_SERVICE_FUNDING_PERCENT`]
+/// first, so `50` is `0.5`, `100` is exactly `1.0`, and `150` is `1.5`.
+/// Values outside the band clamp instead of failing, matching the
+/// hand-edited-save rule used by the zone tax rates.
+#[must_use]
+pub fn service_funding_percent_to_multiplier(percent: u16) -> f32 {
+    f32::from(percent.clamp(
+        MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
+        MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
+    )) / 100.0
+}
+
 /// Smallest accepted per-zone tax rate, in whole percent of the base rate.
 pub const MIN_DISTRICT_ZONE_TAX_RATE: u16 = 50;
 
@@ -265,6 +289,25 @@ impl DistrictPolicy {
         let average =
             (f64::from(self.zone_rates.commercial) + f64::from(self.zone_rates.industrial)) / 200.0;
         clamp_tax_multiplier(f64::from(self.tax_multiplier) * average)
+    }
+
+    /// Service funding as a whole percentage of the catalog upkeep.
+    ///
+    /// The stored multiplier is authoritative; this is the bridge and UI
+    /// projection. A stored `1.0` is exactly `100`, `0.5` is `50`, and `1.5` is
+    /// `150`. A legacy or hand-edited record outside `0.5..=1.5` still reports
+    /// its real percentage instead of hiding it; only
+    /// [`DistrictPolicyStore::set_service_funding_percent`] clamps new input.
+    #[must_use]
+    pub fn service_funding_percent(&self) -> u16 {
+        let percent = (f64::from(self.service_funding) * 100.0).round();
+        if percent.is_finite() && percent >= 0.0 && percent <= f64::from(u16::MAX) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let clamped = percent as u16;
+            clamped
+        } else {
+            DEFAULT_DISTRICT_SERVICE_FUNDING_PERCENT
+        }
     }
 
     /// Whether two policy circles intersect or touch.
@@ -953,6 +996,37 @@ impl DistrictPolicyStore {
         };
         let mut policy = previous.clone();
         policy.zone_rates = rates.clamped();
+        validate_policy(&policy)?;
+        self.index.remove(&previous);
+        self.index.insert(&policy);
+        self.policies.insert(id, policy.clone());
+        Ok(policy)
+    }
+
+    /// Replace the service funding of one policy from a whole percentage.
+    ///
+    /// The percentage is clamped into
+    /// [`MIN_DISTRICT_SERVICE_FUNDING_PERCENT`]..=[`MAX_DISTRICT_SERVICE_FUNDING_PERCENT`]
+    /// and stored as the authoritative multiplier. The id and every other
+    /// field stay unchanged, so an update through this method never rewrites
+    /// the save format. A missing id returns [`DistrictPolicyError::NotFound`]
+    /// without mutating the registry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DistrictPolicyError::NotFound`] when `id` is absent, or the
+    /// same record validation error as [`Self::update`] if the existing policy
+    /// is malformed.
+    pub fn set_service_funding_percent(
+        &mut self,
+        id: u64,
+        percent: u16,
+    ) -> Result<DistrictPolicy, DistrictPolicyError> {
+        let Some(previous) = self.policies.get(&id).cloned() else {
+            return Err(DistrictPolicyError::NotFound { id });
+        };
+        let mut policy = previous.clone();
+        policy.service_funding = service_funding_percent_to_multiplier(percent);
         validate_policy(&policy)?;
         self.index.remove(&previous);
         self.index.insert(&policy);
@@ -2158,6 +2232,92 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["base:house", "base:shop"]
         );
+    }
+
+    #[test]
+    fn service_funding_percent_maps_cut_neutral_and_boost() {
+        let (mut store, policy) = store_with_one();
+        assert_eq!(policy.service_funding_percent(), 100);
+        assert_eq!(policy.service_funding, 1.0);
+
+        let cut = store
+            .set_service_funding_percent(policy.id, 50)
+            .expect("cut");
+        assert_eq!(cut.service_funding, 0.5);
+        assert_eq!(cut.service_funding_percent(), 50);
+        assert_eq!(cut.tax_multiplier, policy.tax_multiplier);
+        assert_eq!(cut.zone_rates, policy.zone_rates);
+
+        let boosted = store
+            .set_service_funding_percent(policy.id, 150)
+            .expect("boost");
+        assert_eq!(boosted.service_funding, 1.5);
+        assert_eq!(boosted.service_funding_percent(), 150);
+
+        let neutral = store
+            .set_service_funding_percent(policy.id, 100)
+            .expect("neutral");
+        assert_eq!(neutral.service_funding, 1.0);
+        assert_eq!(neutral.service_funding_percent(), 100);
+        assert_eq!(store.get(policy.id), Some(&neutral));
+    }
+
+    #[test]
+    fn service_funding_percent_clamps_out_of_band_input() {
+        let (mut store, policy) = store_with_one();
+        let low = store
+            .set_service_funding_percent(policy.id, 0)
+            .expect("low clamps");
+        assert_eq!(low.service_funding, 0.5);
+        assert_eq!(low.service_funding_percent(), 50);
+
+        let high = store
+            .set_service_funding_percent(policy.id, u16::MAX)
+            .expect("high clamps");
+        assert_eq!(high.service_funding, 1.5);
+        assert_eq!(high.service_funding_percent(), 150);
+
+        assert_eq!(service_funding_percent_to_multiplier(50), 0.5);
+        assert_eq!(service_funding_percent_to_multiplier(100), 1.0);
+        assert_eq!(service_funding_percent_to_multiplier(150), 1.5);
+        assert_eq!(service_funding_percent_to_multiplier(1), 0.5);
+        assert_eq!(service_funding_percent_to_multiplier(u16::MAX), 1.5);
+        assert_eq!(
+            store.set_service_funding_percent(99, 150),
+            Err(DistrictPolicyError::NotFound { id: 99 })
+        );
+        assert_eq!(store.get(policy.id), Some(&high));
+    }
+
+    #[test]
+    fn service_funding_percent_keeps_save_bytes_and_checksum_stable() {
+        let (mut store, policy) = store_with_one();
+        let neutral_json = store.to_json_pretty().expect("neutral json");
+        let neutral_checksum = store.checksum();
+        assert!(neutral_json.contains("\"service_funding\": 1.0"));
+
+        store
+            .set_service_funding_percent(policy.id, 150)
+            .expect("boost");
+        let boosted_json = store.to_json_pretty().expect("boosted json");
+        assert!(boosted_json.contains("\"service_funding\": 1.5"));
+        assert_ne!(boosted_json, neutral_json);
+        assert_ne!(store.checksum(), neutral_checksum);
+
+        let loaded = DistrictPolicyStore::from_json(&boosted_json).expect("load boost");
+        assert_eq!(
+            loaded
+                .get(policy.id)
+                .expect("loaded")
+                .service_funding_percent(),
+            150
+        );
+
+        store
+            .set_service_funding_percent(policy.id, 100)
+            .expect("neutral again");
+        assert_eq!(store.to_json_pretty().expect("restored json"), neutral_json);
+        assert_eq!(store.checksum(), neutral_checksum);
     }
 
     #[test]
