@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-17
 tags:
   - townsmith
   - ui
