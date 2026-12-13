@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-17
 tags:
   - townsmith
   - settings
@@ -238,7 +238,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 | Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
-| Photo mode | `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1` | Every HUD/overlay/outline hides and the prior mixed visibility restores exactly, the sim clock freezes and resumes at the remembered rate, edits are refused, F12 writes a named PNG with a toast, pad L3 toggles, and the render checksum is unchanged while off |
+| Photo mode | `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1`, `PHOTO_FILTERS status=ok checks=12 cycle=1 restore=1 caption=1 i18n=1 instant=1`, `PHOTO_GALLERY status=ok checks=11 capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1` | Every HUD/overlay/outline hides and the prior mixed visibility restores exactly, the sim clock freezes and resumes at the remembered rate, edits are refused, F12 writes a timestamped never-overwriting PNG with a toast and a `Photos · N` counter, G cycles five filters, L/pad Y browses the newest 24 photos with preview, Cancel-default delete, corrupt-skip, and zero/missing-folder states, pad L3 toggles, and the render and simulation checksums are unchanged |
 | Widget contrast | `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4` | WCAG AA ratio for main-menu, Settings, pause, HUD, and editor text in all five colour modes (`scripts/smoke_contrast_audit.sh`) |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
@@ -390,12 +390,28 @@ Photo mode is a **view-only** state for taking screenshots. It hides the HUD and
 |---|---|
 | `P` (world, dashboard closed) | Enter photo mode. With the F1 dashboard open, `P` stays the policy-create chord; `Shift+P` stays remove. |
 | `P`, `Esc`, pad **L3** (left-stick click) | Leave photo mode |
-| `F12` (in photo mode) | Save a screenshot to `user://screenshots/<city>-<day>-<tick>.png` and show a toast naming the file |
+| `F12` (in photo mode) | Save a screenshot to `user://screenshots/<city>-<day>-<tick>-<YYYYMMDD>-<HHMMSS>.png` and show a toast naming the file |
+| `L`, pad **Y** (in photo mode) | Open or close the photo gallery |
 | `F12` (outside photo mode) | Unchanged: opens the controls reference |
 
-`<city>` is the active save's file stem, lowercased and slugged to `[a-z0-9-]` (bounded at 32 characters, `city` when unnamed). `<day>` and `<tick>` come from the same simulated clock the performance HUD shows and are frozen for the duration of the mode, so two shots in one session land on the same tick and overwrite only when nothing has advanced. The PNG is written as a temp file and renamed; a failed write reports an error toast and leaves no partial `.png`. A headless run cannot read the framebuffer, so it writes a small solid image (the same fallback the save-preview path uses) so the contract still leaves nonzero bytes. Screenshots are local files only: they never require a network, are never read by the renderer, and are excluded from benchmark checksums.
+`<city>` is the active save's file stem, lowercased and slugged to `[a-z0-9-]` (bounded at 32 characters, `city` when unnamed). `<day>` and `<tick>` come from the same simulated clock the performance HUD shows and are frozen for the duration of the mode; the timestamp is the wall clock, and `PhotoMode.free_path` appends `-2`, `-3`, … when a name is already taken, so **a capture never replaces an existing photo** (two shots of one tick are two files). The PNG is written as a temp file and renamed; a failed write reports an error toast and leaves no partial `.png`. A headless run cannot read the framebuffer, so it writes a small solid image (the same fallback the save-preview path uses) so the contract still leaves nonzero bytes. Screenshots are local files only: they never require a network, are never read by the renderer, and are excluded from benchmark checksums. A `Photos · N` counter shows the session capture count while the mode is active; it is hidden for every capture, like the hint.
 
-Entry and exit each announce **once** through a 1×1 zero-alpha polite live region (''Photo mode on'' / ''Photo mode off''); the hint is a plain, non-focusable label, not a live region, so it is never re-read. The bottom-centre hint `Photo mode · P to exit` appears for 3 s and then fades through `UiMotion` (instant under **Reduced motion**); no other animation is introduced. The hint and the screenshot toast are hidden for the captured frame, so neither can appear in a screenshot. Exiting restores the exact pre-entry visibility of every HUD surface — including one the player had deliberately hidden — the developer HUD's saved on/off preference, the 3D ghost/selection/outline overlays, and the remembered simulation rate. `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1` (`scripts/smoke_photo_mode.sh`) runs the live world scene and asserts all of the above, including that the deterministic render checksum is unchanged while the mode is off. A recorded physical-controller and GPU screenshot pass remain manual evidence.
+Entry and exit each announce **once** through a 1×1 zero-alpha polite live region (''Photo mode on'' / ''Photo mode off''); the hint is a plain, non-focusable label, not a live region, so it is never re-read. The bottom-centre hint `Photo mode · P to exit · L gallery` appears for 3 s and then fades through `UiMotion` (instant under **Reduced motion**); no other animation is introduced. The hint, the counter, and the screenshot toast are hidden for the captured frame, so none can appear in a screenshot. Exiting restores the exact pre-entry visibility of every HUD surface — including one the player had deliberately hidden — the developer HUD's saved on/off preference, the 3D ghost/selection/outline overlays, and the remembered simulation rate. `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1` (`scripts/smoke_photo_mode.sh`) runs the live world scene and asserts all of the above, including that the deterministic render checksum is unchanged while the mode is off. A recorded physical-controller and GPU screenshot pass remain manual evidence.
+
+#### Photo gallery
+
+`L` (or pad **Y**) opens a read-only gallery over `user://screenshots/`: the newest 24 PNGs, newest first by the filename stamp and then the `-N` collision counter, as a six-column grid of focusable thumbnails. It is its own `CanvasLayer` above the photo HUD and below the pause overlay, and it never writes, renames, or deletes anything except the one photo the player confirms.
+
+| Control | Action |
+|---|---|
+| `Up`/`Down`/`Left`/`Right`, D-pad | Move the selection (row steps are six thumbnails) |
+| `Enter`, pad **A** | Preview the selected photo full-frame; again closes the preview |
+| `Delete`, pad **X** | Ask to delete the selected photo (the confirmation starts on **Cancel**) |
+| `Left`/`Right`, `Tab` (confirmation only) | Move between Cancel and Delete |
+| `Esc`, pad **B** | Close the preview, then the gallery; `L` / pad **Y** closes the gallery directly |
+| `P`, pad **L3** | Still leaves photo mode and closes the gallery with it |
+
+`F12` and `G` are consumed while the gallery is open, so a capture can never photograph the overlay itself. A folder that does not exist and a folder with no photos both read as zero photos with a localized empty line; a corrupt PNG is counted and skipped instead of listed or previewed, so a half-written file never shows a broken thumbnail. Deleting removes exactly that PNG, and a failed removal reports it and leaves the row in place. Browsing and deleting touch no world, save, or simulation store: the placement, construction, and population checksums are unchanged across the whole flow. EN/DE names, hints, empty text, confirmation, and a zero-alpha polite live region are covered by `PHOTO_GALLERY status=ok checks=11 capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1` in the same `scripts/smoke_photo_mode.sh` run. A recorded screen-reader and physical-controller pass remain manual evidence.
 
 ## 5. Keybind conflicts
 

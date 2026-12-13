@@ -7,13 +7,20 @@
 #   - the simulation clock is frozen while the mode is active and resumes at
 #     the remembered 2x rate on exit;
 #   - the camera stays live and every build/edit path is refused;
-#   - F12 writes user://screenshots/<city>-<day>-<tick>.png with nonzero bytes,
-#     the hint is hidden for the capture, and a toast names the file;
+#   - F12 writes user://screenshots/<city>-<day>-<tick>-<stamp>.png with
+#     nonzero bytes, a never-overwriting timestamped name, the hint and the
+#     `Photos · N` counter hidden for the capture, and a toast naming the file;
+#   - the gallery (L / pad Y) lists the newest 24 thumbnails, navigates with
+#     arrows/pad, previews, deletes only after a Cancel-default confirmation,
+#     skips a corrupt PNG, and treats zero photos and a missing folder as
+#     normal states;
 #   - pad L3 toggles the mode;
 #   - the deterministic render checksum is unchanged while the mode is off.
 #
 # Prints exactly:
 #   PHOTO_MODE status=ok checks=<n> hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1
+#   PHOTO_FILTERS status=ok checks=<n> cycle=1 restore=1 caption=1 i18n=1 instant=1
+#   PHOTO_GALLERY status=ok checks=<n> capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -56,7 +63,14 @@ if [[ ! "$LENS_LINE" =~ $LENS_CONTRACT ]]; then
 	echo "Photo lens contract mismatch: ${LENS_LINE:-no marker}" >&2
 	exit 1
 fi
+GALLERY_LINE="$(grep '^PHOTO_GALLERY ' <<<"$OUTPUT" | tail -1 || true)"
+GALLERY_CONTRACT='^PHOTO_GALLERY status=ok checks=[0-9]+ capture=1 list=1 nav=1 delete=1 cancel=1 corrupt=1 pad=1 i18n=1$'
+if [[ ! "$GALLERY_LINE" =~ $GALLERY_CONTRACT ]]; then
+	echo "Photo gallery contract mismatch: ${GALLERY_LINE:-no marker}" >&2
+	exit 1
+fi
 echo "$LINE"
 echo "$FILTER_LINE"
 echo "$LENS_LINE"
+echo "$GALLERY_LINE"
 echo "PHOTO_MODE_SMOKE status=ok"
