@@ -1,6 +1,6 @@
 extends Control
 
-## Read-only corner minimap (M in Mayor mode).
+## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view.
 ##
 ## A small top-down view of the city: road segments, placement footprints
 ## coloured by kind, and the Mayor camera's target plus a view cone. It reads
@@ -12,6 +12,16 @@ extends Control
 ## `REFRESH_SECONDS` (0.5 s), and `_draw` only walks the cached lists. There is
 ## no per-frame bridge read and no animation, so Reduced motion needs no branch.
 ##
+## The view is a window on that snapshot. `refresh()` fits the city once into
+## `fit_rect()`; the wheel (over the panel) and the pad's LT/RT then zoom
+## between `MIN_ZOOM` and `MAX_ZOOM`, and the middle button or the arrow keys
+## (while the panel has focus) pan. `Home` returns to the fitted view. Zoom and
+## pan are session state only: they are never written to a profile, a save, or
+## the bridge, and they are applied in one step, so there is still no animation
+## to gate on Reduced motion. A single world-to-panel transform
+## (`world_to_panel`) serves every layer, so zoom and pan cannot desynchronise
+## roads, footprints, the marker, or its cone.
+##
 ## Data sources are `Callable`s rather than a bridge object, so the headless
 ## smoke can feed fixed dictionaries without a world, a save, or a server.
 
@@ -22,9 +32,19 @@ const MAX_PLACEMENTS := 4096
 ## The smallest square the view ever shows, in metres. A fresh city still gets
 ## a readable map area instead of a degenerate zero-size rect.
 const MIN_SPAN_M := 400.0
+## Session-only view limits. 0.5x shows twice the fitted city, 4x a quarter.
+const MIN_ZOOM := 0.5
+const MAX_ZOOM := 4.0
+const ZOOM_STEP := 1.25
+## One pad trigger press is one zoom step; the axis must fall below this before
+## it can fire again, so holding LT/RT does not run away.
+const TRIGGER_DEADZONE := 0.5
+## Arrow-key pan step in panel pixels (converted through the live scale).
+const PAN_STEP_PX := 24.0
 const PADDING := 8.0
 const TITLE_H := 18.0
 const FOOTER_H := 16.0
+const ZOOM_LABEL_W := 76.0
 const MARKER_RADIUS := 4.0
 const CAMERA_CONE_PX := 30.0
 const CAMERA_CONE_DEG := 34.0
@@ -32,6 +52,7 @@ const CAMERA_CONE_DEG := 34.0
 const PANEL_BG := Color(0.06, 0.08, 0.11, 0.86)
 const MAP_BG := Color(0.10, 0.13, 0.17, 0.92)
 const BORDER := Color(0.55, 0.62, 0.70, 0.85)
+const FOCUS_COLOR := Color(0.98, 0.82, 0.36)
 const TEXT_COLOR := Color(0.86, 0.90, 0.94)
 const ROAD_COLOR := Color(0.78, 0.78, 0.72)
 const HOME_COLOR := Color(0.45, 0.82, 0.50)
@@ -49,6 +70,7 @@ var _roads_source := Callable()
 var _placements_source := Callable()
 var _camera_source := Callable()
 var _title: Label
+var _zoom_label: Label
 var _counts_label: Label
 var _open := false
 var _refresh_accum := 0.0
@@ -56,8 +78,16 @@ var _refresh_accum := 0.0
 var _roads: Array = []
 var _placements: Array = []
 var _camera := {}
+var _fit := Rect2()
 var _view := Rect2()
 var _kind_counts := {KIND_HOME: 0, KIND_WORK: 0, KIND_CIVIC: 0}
+# Session-only view state: `_zoom` scales the fitted square, `_pan` offsets its
+# centre in metres. Neither is saved anywhere; `_apply_view()` clamps `_pan`.
+var _zoom := 1.0
+var _pan := Vector2.ZERO
+var _panning := false
+var _left_trigger_held := false
+var _right_trigger_held := false
 
 
 func _ready() -> void:
@@ -69,19 +99,41 @@ func _ready() -> void:
 func _ensure_ui() -> void:
 	if _title != null:
 		return
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	focus_mode = Control.FOCUS_NONE
+	# PASS: the panel reads the wheel and the middle button but still lets a
+	# left click fall through to the world underneath (as IGNORE did before).
+	mouse_filter = Control.MOUSE_FILTER_PASS
+	# CLICK keeps the panel out of the default focus order until the player
+	# selects it (click, Tab, or pad focus navigation); the arrow keys pan only
+	# while the panel owns focus, and Tab still leaves, so there is no trap.
+	focus_mode = Control.FOCUS_CLICK
+	focus_entered.connect(queue_redraw)
+	focus_exited.connect(queue_redraw)
 	_title = Label.new()
 	_title.name = "MinimapTitle"
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title.focus_mode = Control.FOCUS_NONE
 	_title.add_theme_font_size_override("font_size", 13)
 	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_title.anchor_right = 1.0
 	_title.offset_left = PADDING
 	_title.offset_top = 3.0
-	_title.offset_right = -PADDING
+	_title.offset_right = -ZOOM_LABEL_W - PADDING
 	_title.offset_bottom = TITLE_H
 	add_child(_title)
+	_zoom_label = Label.new()
+	_zoom_label.name = "MinimapZoom"
+	_zoom_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_zoom_label.focus_mode = Control.FOCUS_NONE
+	_zoom_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_zoom_label.add_theme_font_size_override("font_size", 11)
+	_zoom_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_zoom_label.anchor_left = 1.0
+	_zoom_label.anchor_right = 1.0
+	_zoom_label.offset_left = -ZOOM_LABEL_W - PADDING
+	_zoom_label.offset_top = 4.0
+	_zoom_label.offset_right = -PADDING
+	_zoom_label.offset_bottom = TITLE_H
+	add_child(_zoom_label)
 	_counts_label = Label.new()
 	_counts_label.name = "MinimapCounts"
 	_counts_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -95,6 +147,7 @@ func _ensure_ui() -> void:
 	_counts_label.offset_right = -PADDING
 	_counts_label.offset_bottom = -3.0
 	add_child(_counts_label)
+	_refresh_zoom_text()
 
 
 func configure(
@@ -123,6 +176,10 @@ func set_open(value: bool) -> bool:
 		refresh()
 	else:
 		_refresh_accum = 0.0
+		# A held trigger must not count as a fresh press after reopening.
+		_left_trigger_held = false
+		_right_trigger_held = false
+		_panning = false
 	return _open
 
 
@@ -144,9 +201,35 @@ func kind_counts() -> Dictionary:
 	return _kind_counts.duplicate()
 
 
-## World-space XZ bounds shown by the current snapshot.
+## World-space XZ bounds currently visible (the fitted snapshot plus zoom/pan).
 func view_rect() -> Rect2:
 	return _view
+
+
+## World-space XZ bounds the snapshot was fitted to: the pannable city bounds.
+func fit_rect() -> Rect2:
+	return _fit
+
+
+## Session-only zoom factor. 1.0 is the fitted city, 4.0 a quarter of it.
+func zoom() -> float:
+	return _zoom
+
+
+## Session-only pan offset from the fitted centre, in metres (clamped).
+func pan_offset() -> Vector2:
+	return _pan
+
+
+## Panel-space rect the map itself is drawn into.
+func map_area() -> Rect2:
+	return _map_rect()
+
+
+## Panel-space point for a world-space XZ point. Roads, footprints, the camera
+## marker, and its cone all go through this one transform.
+func world_to_panel(point: Vector2) -> Vector2:
+	return _to_panel(point)
 
 
 ## Panel-space camera dot for the current snapshot.
@@ -168,6 +251,146 @@ func camera_cone() -> PackedVector2Array:
 		apex + forward.rotated(deg_to_rad(CAMERA_CONE_DEG)),
 		apex + forward.rotated(deg_to_rad(-CAMERA_CONE_DEG)),
 	])
+
+
+## Clamped zoom. Returns the applied factor.
+func set_zoom(value: float) -> float:
+	_zoom = clampf(value, MIN_ZOOM, MAX_ZOOM)
+	_apply_view()
+	_refresh_zoom_text()
+	queue_redraw()
+	return _zoom
+
+
+## Wheel/trigger step: one positive step is `ZOOM_STEP` in, one negative out.
+func zoom_by(steps: float) -> float:
+	return set_zoom(_zoom * pow(ZOOM_STEP, steps))
+
+
+## Pan by panel pixels (middle-drag and arrow keys). Returns the clamped offset.
+func pan_by_pixels(delta: Vector2) -> Vector2:
+	var map := _map_rect()
+	if map.size.x <= 0.0 or map.size.y <= 0.0 or _view.size.x <= 0.0:
+		return _pan
+	_pan += Vector2(
+		delta.x * _view.size.x / map.size.x,
+		delta.y * _view.size.y / map.size.y
+	)
+	_apply_view()
+	queue_redraw()
+	return _pan
+
+
+## Back to the fitted snapshot. Session-only; a closed panel rejects it.
+func reset_view() -> bool:
+	if not _open:
+		return false
+	_zoom = 1.0
+	_pan = Vector2.ZERO
+	_apply_view()
+	_refresh_zoom_text()
+	queue_redraw()
+	return true
+
+
+func is_default_view() -> bool:
+	return is_equal_approx(_zoom, 1.0) and _pan.is_zero_approx()
+
+
+## Wheel over the panel. Returns true when the panel consumed the event.
+func handle_wheel(button: int) -> bool:
+	if not _open:
+		return false
+	match button:
+		MOUSE_BUTTON_WHEEL_UP:
+			zoom_by(1.0)
+			return true
+		MOUSE_BUTTON_WHEEL_DOWN:
+			zoom_by(-1.0)
+			return true
+	return false
+
+
+## Home and the arrow keys, while the panel has focus.
+func handle_key(keycode: int) -> bool:
+	if not _open:
+		return false
+	match keycode:
+		KEY_HOME:
+			reset_view()
+		KEY_LEFT:
+			pan_by_pixels(Vector2(-PAN_STEP_PX, 0.0))
+		KEY_RIGHT:
+			pan_by_pixels(Vector2(PAN_STEP_PX, 0.0))
+		KEY_UP:
+			pan_by_pixels(Vector2(0.0, -PAN_STEP_PX))
+		KEY_DOWN:
+			pan_by_pixels(Vector2(0.0, PAN_STEP_PX))
+		_:
+			return false
+	return true
+
+
+## Pad LT/RT zoom, routed by the world after its own modal gates. One step per
+## press: holding the trigger does not keep stepping.
+func handle_pad(event: InputEvent) -> bool:
+	if not _open:
+		return false
+	if event is InputEventJoypadMotion:
+		var motion := event as InputEventJoypadMotion
+		if motion.axis == JOY_AXIS_TRIGGER_RIGHT:
+			return _pad_trigger(true, motion.axis_value)
+		if motion.axis == JOY_AXIS_TRIGGER_LEFT:
+			return _pad_trigger(false, motion.axis_value)
+	return false
+
+
+func _pad_trigger(right: bool, value: float) -> bool:
+	var held := value >= TRIGGER_DEADZONE
+	if right:
+		if held and not _right_trigger_held:
+			zoom_by(1.0)
+		_right_trigger_held = held
+	else:
+		if held and not _left_trigger_held:
+			zoom_by(-1.0)
+		_left_trigger_held = held
+	return true
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not _open:
+		return
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.button_index == MOUSE_BUTTON_MIDDLE:
+			_panning = button.pressed
+			if button.pressed:
+				grab_focus()
+			accept_event()
+			return
+		if button.pressed and handle_wheel(button.button_index):
+			accept_event()
+			return
+		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
+			# Focus only: the click still reaches the world underneath, so the
+			# read-only panel never swallows a build or camera click.
+			grab_focus()
+		return
+	if event is InputEventMouseMotion and _panning:
+		var motion := event as InputEventMouseMotion
+		pan_by_pixels(-motion.relative)
+		accept_event()
+		return
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if not key.pressed or key.echo:
+			return
+		if not has_focus():
+			return
+		var code := key.physical_keycode if key.physical_keycode != 0 else key.keycode
+		if handle_key(code):
+			accept_event()
 
 
 func _process(delta: float) -> void:
@@ -248,11 +471,27 @@ func refresh() -> Dictionary:
 	var span := max_point - min_point
 	var side := maxf(maxf(span.x, span.y) * 1.1, MIN_SPAN_M)
 	var center := (min_point + max_point) * 0.5
-	_view = Rect2(center - Vector2(side, side) * 0.5, Vector2(side, side))
+	_fit = Rect2(center - Vector2(side, side) * 0.5, Vector2(side, side))
+	_apply_view()
 
 	_refresh_text()
 	queue_redraw()
 	return marker_counts()
+
+
+## Recompute `_view` from the fitted rect, the zoom, and a clamped pan. The
+## visible square never leaves the fitted city rect: at 1x and below there is
+## no room to pan, so the view stays centred.
+func _apply_view() -> void:
+	if _fit.size.x <= 0.0:
+		_view = _fit
+		return
+	var side := maxf(_fit.size.x / _zoom, 1.0)
+	var limit := maxf(0.0, (_fit.size.x - side) * 0.5)
+	_pan = Vector2(clampf(_pan.x, -limit, limit), clampf(_pan.y, -limit, limit))
+	var center := _fit.get_center() + _pan
+	var half := side * 0.5
+	_view = Rect2(center - Vector2(half, half), Vector2(side, side))
 
 
 func _call_source(source: Callable) -> Dictionary:
@@ -277,9 +516,12 @@ func _apply_text() -> void:
 		return
 	_title.text = title_text()
 	_title.accessibility_name = _tr("base.ui.minimap.title")
+	_zoom_label.accessibility_name = _tr("base.ui.minimap.zoom", {"zoom": _format_float(_zoom, 1)})
 	_counts_label.accessibility_name = _tr("base.ui.minimap.title")
 	accessibility_name = _tr("base.ui.minimap.title")
-	accessibility_description = _tr("base.ui.minimap.a11y")
+	accessibility_description = _tr("base.ui.minimap.a11y") + " " \
+		+ _tr("base.ui.minimap.view_a11y")
+	_refresh_zoom_text()
 	_refresh_text()
 
 
@@ -297,10 +539,25 @@ func _refresh_text() -> void:
 	})
 
 
+func _refresh_zoom_text() -> void:
+	if _zoom_label == null:
+		return
+	var text := _tr("base.ui.minimap.zoom", {"zoom": _format_float(_zoom, 1)})
+	_zoom_label.text = text
+	_zoom_label.accessibility_name = text
+	_zoom_label.tooltip_text = _tr("base.ui.minimap.view_a11y")
+
+
 func _format_int(value: int) -> String:
 	if _i18n != null:
 		return _i18n.format_int(value)
 	return str(value)
+
+
+func _format_float(value: float, decimals: int) -> String:
+	if _i18n != null:
+		return _i18n.format_float(value, decimals)
+	return String.num(value, decimals)
 
 
 func _tr(key: String, params := {}) -> String:
@@ -339,10 +596,12 @@ func _draw() -> void:
 
 	var scale := _px_per_m()
 	for road in _roads:
-		var a: Vector2 = _to_panel(road["a"])
-		var b: Vector2 = _to_panel(road["b"])
-		var width := clampf(float(road["w"]) * scale, 2.0, 10.0)
-		draw_line(a, b, ROAD_COLOR, width)
+		var segment := _clip_segment(_to_panel(road["a"]), _to_panel(road["b"]), map)
+		if segment.size() != 2:
+			continue
+		draw_line(
+			segment[0], segment[1], ROAD_COLOR, clampf(float(road["w"]) * scale, 2.0, 10.0)
+		)
 
 	for placement in _placements:
 		var center: Vector2 = _to_panel(placement["center"])
@@ -351,13 +610,51 @@ func _draw() -> void:
 			center - extent * 0.5,
 			Vector2(maxf(2.0, extent.x), maxf(2.0, extent.y))
 		)
-		draw_rect(box, _kind_color(str(placement["kind"])), true)
+		var visible := box.intersection(map)
+		if visible.size.x <= 0.0 or visible.size.y <= 0.0:
+			continue
+		draw_rect(visible, _kind_color(str(placement["kind"])), true)
 
 	if not _camera.is_empty():
-		draw_colored_polygon(camera_cone(), CONE_COLOR)
-		draw_circle(camera_marker(), MARKER_RADIUS, CAMERA_COLOR)
+		var marker := camera_marker()
+		# A zoomed/off-centre view can push the camera out of the window; the
+		# marker and cone are drawn only while the target is inside the map.
+		if map.has_point(marker):
+			draw_colored_polygon(camera_cone(), CONE_COLOR)
+			draw_circle(marker, MARKER_RADIUS, CAMERA_COLOR)
 
 	draw_rect(outer, BORDER, false, 2.0)
+	if has_focus():
+		draw_rect(outer, FOCUS_COLOR, false, 1.0)
+
+
+## Liang-Barsky segment clip against the map rect, so a zoomed view never draws
+## roads over the title or the footer.
+func _clip_segment(a: Vector2, b: Vector2, rect: Rect2) -> PackedVector2Array:
+	var t0 := 0.0
+	var t1 := 1.0
+	var d := b - a
+	var edges := [
+		[-d.x, a.x - rect.position.x],
+		[d.x, rect.end.x - a.x],
+		[-d.y, a.y - rect.position.y],
+		[d.y, rect.end.y - a.y],
+	]
+	for edge in edges:
+		var p: float = float(edge[0])
+		var q: float = float(edge[1])
+		if is_zero_approx(p):
+			if q < 0.0:
+				return PackedVector2Array()
+			continue
+		var r := q / p
+		if p < 0.0:
+			t0 = maxf(t0, r)
+		else:
+			t1 = minf(t1, r)
+		if t0 > t1:
+			return PackedVector2Array()
+	return PackedVector2Array([a + d * t0, a + d * t1])
 
 
 func _kind_color(kind: String) -> Color:
