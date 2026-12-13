@@ -1217,10 +1217,10 @@ static func save_to(
 	notification_prefs_value = null,
 	day_night_value = null,
 	weather_visuals_value = null,
-	weather_affects_sim_value = null,
 	camera_edge_scroll_value = null,
 	camera_zoom_to_cursor_value = null,
-	toast_verbosity_value = null
+	toast_verbosity_value = null,
+	weather_affects_sim_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
