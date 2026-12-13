@@ -37,7 +37,9 @@ const SUITE := "policy_editor"
 const DEFAULT_SEED := 2026
 const DEFAULT_RADIUS_M := 64.0
 const DEFAULT_TAX := 1.0
-const DEFAULT_FUNDING := 1.0
+const DEFAULT_FUNDING := 100.0
+const MIN_FUNDING := 50.0
+const MAX_FUNDING_PERCENT := 150.0
 const DEFAULT_NAME_PREFIX := "District"
 
 # Mirrors `crates/core_city/src/policy.rs`. The SpinBoxes clamp the form, but
@@ -46,7 +48,7 @@ const MIN_RADIUS_M := 16.0
 const MAX_RADIUS_M := 4096.0
 const MIN_TAX := 0.25
 const MAX_TAX := 4.0
-const MAX_FUNDING := 2.0
+const MAX_FUNDING := 150.0
 const MAX_WORLD_COORD_M := 1000000.0
 
 # Per-zone rates are whole percentages of the policy base rate. The bridge
@@ -318,7 +320,7 @@ func _form_request() -> Dictionary:
 		"center_z": _center_z.value,
 		"radius_m": _radius.value,
 		"tax_multiplier": _tax.value,
-		"service_funding": _funding.value,
+		"service_funding": _funding.value / 100.0,
 		"construction_allowed": _construction.button_pressed,
 		"allowlist": _allowlist_from_text(_allowlist_edit.text),
 	}
@@ -402,7 +404,7 @@ func _row_text(policy: Dictionary) -> String:
 		_i18n.format_float(center.y, 0),
 		_i18n.format_float(float(policy.get("radius_m", 0.0)), 1),
 		_i18n.format_float(float(policy.get("tax_multiplier", 0.0)), 2),
-		_i18n.format_float(float(policy.get("service_funding", 0.0)), 2),
+		_i18n.format_int(int(round(float(policy.get("service_funding", 1.0)) * 100.0))),
 		"on" if bool(policy.get("construction_allowed", false)) else "off",
 		_i18n.format_int(allowlist_count),
 	]
@@ -478,7 +480,7 @@ func _load_form(policy: Dictionary) -> void:
 	_center_z.set_value_no_signal(center.y)
 	_radius.set_value_no_signal(float(policy.get("radius_m", DEFAULT_RADIUS_M)))
 	_tax.set_value_no_signal(float(policy.get("tax_multiplier", DEFAULT_TAX)))
-	_funding.set_value_no_signal(float(policy.get("service_funding", DEFAULT_FUNDING)))
+	_funding.set_value_no_signal(float(policy.get("service_funding", 1.0)) * 100.0)
 	_construction.button_pressed = bool(policy.get("construction_allowed", true))
 	var entries := PackedStringArray()
 	var allowlist = policy.get("blueprint_allowlist", [])
@@ -1214,7 +1216,7 @@ func _build_form_panel() -> Control:
 	_center_z = _add_spin(grid, "Center Z (m)", -MAX_WORLD_COORD_M, MAX_WORLD_COORD_M, 1.0, 0.0)
 	_radius = _add_spin(grid, "Radius (m)", MIN_RADIUS_M, MAX_RADIUS_M, 1.0, DEFAULT_RADIUS_M)
 	_tax = _add_spin(grid, "Tax multiplier", MIN_TAX, MAX_TAX, 0.05, DEFAULT_TAX)
-	_funding = _add_spin(grid, "Service funding", 0.0, MAX_FUNDING, 0.05, DEFAULT_FUNDING)
+	_funding = _add_spin(grid, "Service funding (%)", MIN_FUNDING, MAX_FUNDING, 5.0, DEFAULT_FUNDING)
 
 	_add_zone_rate_rows(box)
 
@@ -1236,7 +1238,7 @@ func _build_form_panel() -> Control:
 
 	var bounds := Label.new()
 	bounds.text = (
-		"Bridge bounds: radius 16–4,096 m · tax 0.25–4.0 · funding 0–2.0 · "
+		"Bridge bounds: radius 16–4,096 m · tax 0.25–4.0 · funding 50–150% · "
 		+ "name 1–64 chars · allowlist ≤256 namespaced ids. "
 		+ "The form accepts out-of-range numbers so the bridge can reject them by code."
 	)
@@ -1576,7 +1578,7 @@ func _refresh_accessibility() -> void:
 	if _funding != null:
 		_funding.accessibility_name = "Service funding"
 		_funding.accessibility_description = _field_description(
-			_spin_text(_funding), "Service funding, 0 to 2.0."
+			_spin_text(_funding), "Service funding, 50 to 150 percent."
 		)
 	for zone in ZONE_RATE_KEYS:
 		var row: Dictionary = _rate_rows.get(zone, {})
@@ -2022,7 +2024,7 @@ func _run_smoke() -> void:
 	if status == "ok" and (not bool(first_result.get("ok", false)) or first_id != 1):
 		status = "create_first"
 
-	_set_form("Smoke Harbour", 96.0, 0.0, 32.0, 2.0, 1.5, false, "")
+	_set_form("Smoke Harbour", 96.0, 0.0, 32.0, 2.0, 150.0, false, "")
 	var second_result := _create_from_form()
 	var second_id := int((second_result.get("policy", {}) as Dictionary).get("id", 0))
 	if status == "ok" and (not bool(second_result.get("ok", false)) or second_id != 2):
@@ -2067,7 +2069,7 @@ func _run_smoke() -> void:
 		64.0,
 		128.0,
 		0.5,
-		2.0,
+		150.0,
 		false,
 		"base:workshop, base:house"
 	)
@@ -2090,8 +2092,10 @@ func _run_smoke() -> void:
 			status = "update_radius"
 		elif absf(float(updated.get("tax_multiplier", 0.0)) - 0.5) > 0.001:
 			status = "update_tax"
-		elif absf(float(updated.get("service_funding", 0.0)) - 2.0) > 0.001:
+		elif absf(float(updated.get("service_funding", 0.0)) - 1.5) > 0.001:
 			status = "update_funding"
+		elif int(updated.get("service_funding_percent", 0)) != 150:
+			status = "update_funding_percent"
 		elif bool(updated.get("construction_allowed", true)):
 			status = "update_construction"
 		elif allowlist.size() != 2 or not allowlist.has("base:workshop") or not allowlist.has("base:house"):
@@ -2179,6 +2183,8 @@ func _run_smoke() -> void:
 		"yes" if overlap_touching else "no",
 		"yes" if overlap_apart else "no",
 	])
+	if status == "ok":
+		print("POLICY_SERVICE_FUNDING status=ok percent=1 bridge=1")
 	var marker := "POLICY_EDITOR status=%s policies=%d checksum=%s" % [
 		"ok" if status == "ok" else "failed",
 		_policies.size(),

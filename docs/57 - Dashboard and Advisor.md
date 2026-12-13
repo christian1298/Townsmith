@@ -420,7 +420,7 @@ The footer adds the localized `base.ui.dashboard.policy_hint` line: `P create ·
 
 `Shift+T` cycles the selected settlement's stored `tax_rate` by 5 percentage points: `0 → 5 → 10 → … → 100 → 0`. It works only while the dashboard is visible, a settlement is selected, and the record is owned. Plain `T` stays the policy-tax control, so the existing binding is unchanged.
 
-The detail block also shows a read-only projected local multiplier using the pure D-039 helper: `Projected local multiplier: x1.05 (preview, D-039 proposed)`. It is a display-only preview of the proposed composition, has no treasury or save effect, and is hidden if the bridge rejects the rate. D-039 and Q-121/Q-122 remain Proposed/Open.
+The detail block also shows a read-only projected local multiplier using the pure D-039 helper: `Projected local multiplier: x1.05 (preview, D-039 accepted)`. It is a display-only preview of the proposed composition, has no treasury or save effect, and is hidden if the bridge rejects the rate. D-039 and Q-121/Q-122 remain Proposed/Open.
 
 The control calls the bridge `settlement_set_tax(settlement_id, rate)`. The bridge uses the record's current `owner_id` as the local actor and enforces D-033's `tax` permission, ownership, and revision rules. A successful call refreshes the settlement list/detail in place, keeps the same selected id, and shows `Settlement tax: N% · checksum <hex>`. A bridge rejection shows `error_code: error` and leaves the displayed rate unchanged; an unowned record is rejected locally as `settlement.unowned` with no bridge call and no mutation.
 
