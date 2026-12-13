@@ -163,6 +163,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 
 |---|---|---|---|
 | CI gate | **Ready** | Format, clippy, workspace tests, 17 editor contracts, 16 M0 smokes from one canonical list (CI matrix plus `M0_LIST` drift guard), save goldens, deterministic soak smoke | — |
+| Benchmark route playback | **Ready** | The benchmark screen plays any fixed camera route in an inline SubViewport preview, report-only: focus a row and Play, then Pause/Stop/Reset; routes are validated first (missing file, malformed JSON, bad schema, non-increasing time) and refused by name without touching the report or the gate (`BENCH_PLAYBACK status=ok checks=<n> play=1 stop=1 reset=1 corrupt=1 noresult=1 pad=1 i18n=1`; `scripts/smoke_bench_screen.sh`); docs/15 §4 | Preview is schematic; real frame times still come from a measured route run |
 | Reproducible benchmark scenes | **Ready** | docs/15 fixed routes/settings | Minimum-spec hardware run |
 | Store build and packaging | **Partial** | Linux/Windows export presets + `PACKAGE_BUILD status=ok`; reproducible `manifest.json` beside `version.json` (`PACKAGE_MANIFEST status=ok ... target=dryrun`) with `PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1`; local 72 MiB Linux export verified | Code signing, store metadata, CI templates, and license/NOTICE choice ([[09 - Open Questions]] Q-136) |
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
