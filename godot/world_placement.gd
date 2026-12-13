@@ -359,6 +359,11 @@ var weather
 ## Compact read-only "next 3 days" line in the HUD panel. Reads the same
 ## deterministic forecast as `weather`; adds no randomness and no save field.
 var weather_forecast
+## Current weather simulation effect appended to the forecast line, e.g.
+## `Rain: build 75%`. Rebuilt with the HUD from `construction_summary`.
+var weather_effect_text := ""
+## Throttle for the bridge weather clock: the last whole simulated second.
+var weather_sim_last_second := -1.0
 var mode := "mayor"
 var placed_root: Node3D
 var road_root: Node3D
@@ -1244,6 +1249,17 @@ func _process(delta: float) -> void:
 	# pathological stall is dropped by this explicit clamp, not by truncation.
 	if construction_tick_accum > CONSTRUCTION_STEP_SECONDS * CONSTRUCTION_MAX_STEPS:
 		construction_tick_accum = CONSTRUCTION_STEP_SECONDS * CONSTRUCTION_MAX_STEPS
+	# Weather simulation modifiers read the same simulated clock and seed as the
+	# visual layer. Configure at most once per simulated second, before the tick
+	# loop, so a slowed site and the HUD describe the same day.
+	var weather_second := floorf(_game_seconds)
+	if weather_second != weather_sim_last_second:
+		weather_sim_last_second = weather_second
+		core.weather_sim_configure(
+			_game_seconds,
+			SEED,
+			MenuSettings.ensure_weather_affects_sim_loaded()
+		)
 	var steps := 0
 	while construction_tick_accum >= CONSTRUCTION_STEP_SECONDS and steps < CONSTRUCTION_MAX_STEPS:
 		_advance_construction(CONSTRUCTION_STEP_SECONDS, true)
@@ -2145,8 +2161,35 @@ func _update_weather(frozen: bool) -> void:
 	)
 	if weather_forecast != null:
 		weather_forecast.refresh(
-			Weather.day_for(_game_seconds), SEED, visuals_enabled
+			Weather.day_for(_game_seconds), SEED, visuals_enabled,
+			weather_effect_text
 		)
+
+
+## One localized line naming the active weather effect, e.g.
+## `Rain: build 75%` or `Winter: heating 135%`. Neutral days and a disabled
+## toggle say so explicitly, so the HUD never implies an effect that is off.
+func _weather_effect_text(construction: Dictionary) -> String:
+	if not bool(construction.get("weather_enabled", false)):
+		return i18n.t("base.ui.weather.effect_off")
+	var condition := str(construction.get("weather_condition", "clear"))
+	var season := str(construction.get("weather_season", "spring"))
+	var speed := float(construction.get("weather_build_speed", 1.0))
+	var heating := float(construction.get("weather_heating_demand", 1.0))
+	var parts: Array[String] = []
+	if speed < 0.999:
+		parts.append(i18n.t("base.ui.weather.effect_build", {
+			"condition": i18n.t("base.ui.weather." + condition),
+			"speed": i18n.format_int(roundi(speed * 100.0)),
+		}))
+	if heating > 1.001:
+		parts.append(i18n.t("base.ui.weather.effect_heating", {
+			"season": i18n.t("base.ui.weather." + season),
+			"heating": i18n.format_int(roundi(heating * 100.0)),
+		}))
+	if parts.is_empty():
+		return i18n.t("base.ui.weather.effect_clear")
+	return " · ".join(parts)
 
 
 func _setup_world() -> void:
@@ -7117,6 +7160,7 @@ func _update_hud() -> void:
 		else i18n.t("base.ui.hud.invalid", {"error": preview_error})
 	)
 	var construction: Dictionary = core.construction_summary()
+	weather_effect_text = _weather_effect_text(construction)
 	var city: Dictionary = core.city_summary()
 	var progression: Dictionary = core.progression_state(SEED)
 	var age_text := "—"
@@ -7620,6 +7664,15 @@ func _building_detail_state() -> Dictionary:
 			}
 		else:
 			missing["materials"] = "base.ui.building_detail.missing.no_materials"
+
+	if not site.is_empty() and str(site.get("phase", "")) != "complete":
+		# Only an in-progress site is slowed; show the active weather
+		# modifier and hide the row on a neutral day.
+		var weather_summary: Dictionary = core.construction_summary()
+		if bool(weather_summary.get("weather_enabled", false)):
+			var build_speed := float(weather_summary.get("weather_build_speed", 1.0))
+			if build_speed < 0.999:
+				state["build_speed"] = build_speed
 
 	# Next inspection is the modeled final inspection phase; there is no
 	# scheduled inspection time in the v0 state, so absent means `—` + reason.
