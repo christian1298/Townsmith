@@ -49,7 +49,6 @@ const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
-const BUTTON_COUNT_GUARD := 11
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
