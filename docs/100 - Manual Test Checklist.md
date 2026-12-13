@@ -226,6 +226,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | `./target/release/townsmith-server --stats --save PATH [--json]` | `SERVER_STATS status=ok version=… buildings=… roads=… placements=… population=… checksum=…` |
 | `./target/release/townsmith-server --status --save PATH` (or `--status-file PATH`) while the server runs | `SERVER_STATUS status=ok version=… commit=… tick=… day=… clients=… agents=… cohorts=… population=… tps=… save=world.json` and exit 0; `--json` carries `uptime`, `bytes`, and `last_save_unix`. A stopped server or a missing heartbeat prints `status=partial` with `-` for unknown fields and exits 1. `scripts/smoke_server_status.sh` prints `SERVER_STATUS_SMOKE status=ok ok=1 partial=1 json=1 stale=1` |
 
+| B-22 | Arm the `Zone` tool (`O`), pick a kind, then press and drag across several cells and release. Repeat with a drag that runs off the map edge, then press `Ctrl+Z`. | Every cell the pointer crosses is painted in one batched stroke (<=256 per bridge call), the running count names how many cells changed, and a single click still paints exactly one cell. A drag that leaves the valid area stops at the first invalid cell and paints nothing past it. One `Ctrl+Z` restores every touched cell to its prior kind (including unpainted) and the zone checksum matches the pre-stroke value. Pad: A starts, the D-pad paints, A ends one undo step. EN/DE and the headless contract are covered by `scripts/smoke_zone_brush.sh` (`ZONE_BRUSH status=ok checks=<n> click=1 drag=1 batch=1 undo=1 invalid=1 pad=1`). |
+
 **Pass / Fail / Notes:**
 
 | Pass | Fail | Notes |

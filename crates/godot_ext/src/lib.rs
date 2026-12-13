@@ -5416,6 +5416,34 @@ impl TownsmithCore {
         result
     }
 
+    /// Read the painted kind of each listed cell.
+    ///
+    /// `cells` uses the same flat `[x, z, ...]` layout as [`Self::zone_paint`].
+    /// The result is parallel to the request: one entry per pair, either the
+    /// zone kind name or `""` for an unpainted cell. An absent store, another
+    /// seed's store, an unpainted cell, or a malformed request also reads
+    /// `""`; the caller treats that as "nothing to restore", so a drag undo
+    /// never invents a cell. Reads never mutate the store or the save.
+    #[func]
+    fn zone_kinds_at(&self, seed: i64, cells: PackedInt32Array) -> PackedStringArray {
+        let Ok(seed) = u64::try_from(seed) else {
+            return PackedStringArray::new();
+        };
+        let Ok(cells) = zone_cells_from_packed(&cells) else {
+            return PackedStringArray::new();
+        };
+        let guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let store = guard.as_ref().filter(|store| store.seed == seed);
+        let mut out = PackedStringArray::new();
+        for [x, z] in cells {
+            let name = store
+                .and_then(|store| store.kind_at(x, z))
+                .map_or("", core_city::zone::ZoneKind::as_str);
+            out.push(&GString::from(name));
+        }
+        out
+    }
+
     /// Return household records and the move-in policy.
     #[func]
     fn population_state(&self) -> VarDictionary {

@@ -364,6 +364,8 @@ var zone_cursor := Vector2i(-999999, -999999)
 var zone_overlay
 var zone_overlay_visible := true
 var zone_last_painted := 0
+# Freehand brush state (docs/100 B-21). One stroke is one undo step.
+var zone_brush = null
 # F read-only service/utility coverage overlay. Off by default; a toggle
 # projects the live stores onto two ground layers and never writes them.
 var service_coverage_overlay
@@ -1317,10 +1319,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				if event.physical_keycode == KEY_E and not event.ctrl_pressed:
 					_focus_building_detail()
 					return
-			# Ctrl+Z undoes the last committed road run. The ids are bridge
-			# state; a loaded world clears the run, so undo never removes a
-			# segment the player did not place in this session.
+			# Ctrl+Z undoes the last zone stroke, then the last committed road
+			# run. Zone undo restores the pre-stroke kind of every touched
+			# cell; both are bridge state, so a loaded world clears them.
 			if event.ctrl_pressed and event.physical_keycode == KEY_Z:
+				if _undo_zone_brush():
+					return
 				if _undo_road_run():
 					return
 			# Rebindable build/rotate/delete keys. Defaults match the shipped
@@ -2598,14 +2602,27 @@ func _dispatch_gamepad(action: String) -> bool:
 		match action:
 			"ui_up":
 				handled = _move_ghost(0.0, -1.0)
+				if handled and zone_mode:
+					handled = _zone_pad_stroke()
 			"ui_down":
 				handled = _move_ghost(0.0, 1.0)
+				if handled and zone_mode:
+					handled = _zone_pad_stroke()
 			"ui_left":
 				handled = _move_ghost(-1.0, 0.0)
+				if handled and zone_mode:
+					handled = _zone_pad_stroke()
 			"ui_right":
 				handled = _move_ghost(1.0, 0.0)
+				if handled and zone_mode:
+					handled = _zone_pad_stroke()
 			"ui_accept":
-				handled = _road_pad_accept() if road_mode else _place_at_target()
+				if zone_mode:
+					handled = _zone_pad_accept()
+				elif road_mode:
+					handled = _road_pad_accept()
+				else:
+					handled = _place_at_target()
 			"ui_cancel":
 				handled = _road_pad_cancel() if road_mode else _open_pause_menu()
 				handled = _bulldoze_confirm_or_remove() if bulldoze_mode else _place_at_target()
@@ -9309,29 +9326,6 @@ func _zone_cell_at(screen: Vector2) -> Vector2i:
 		floori(point.x / ZONE_CELL_M), floori(point.y / ZONE_CELL_M)
 	)
 
-## Inclusive straight line in cell space, so a fast drag cannot skip a cell.
-func _zone_line_cells(from: Vector2i, to: Vector2i) -> Array[Vector2i]:
-	var cells: Array[Vector2i] = []
-	var dx := absi(to.x - from.x)
-	var dz := absi(to.y - from.y)
-	var sx := signi(to.x - from.x)
-	var sz := signi(to.y - from.y)
-	var x := from.x
-	var z := from.y
-	var error := dx - dz
-	while true:
-		cells.append(Vector2i(x, z))
-		if x == to.x and z == to.y:
-			break
-		var doubled := error * 2
-		if doubled > -dz:
-			error -= dz
-			x += sx
-		if doubled < dx:
-			error += dx
-			z += sz
-	return cells
-
 func _zone_ground_at(cell: Vector2i) -> float:
 	var ground: float = core.world_height_at(
 		SEED,
@@ -9356,71 +9350,139 @@ func _update_zone_cursor() -> void:
 	zone_overlay.show_cursor(cell, _zone_ground_at(cell), zone_kind)
 
 func _zone_pointer_down(screen: Vector2) -> bool:
-	var cell := _zone_cell_at(screen)
-	if zone_drag_active:
-		return _commit_zone_run()
-	zone_drag_active = true
-	zone_drag_start = cell
-	zone_drag_hover = cell
-	zone_drag_cells = _zone_line_cells(cell, cell)
-	return true
+	return _zone_brush_begin(_zone_cell_at(screen))
 
 func _zone_pointer_move(screen: Vector2) -> bool:
-	if not zone_drag_active:
-		return false
-	var cell := _zone_cell_at(screen)
-	if cell == zone_drag_hover:
-		return false
-	zone_drag_hover = cell
-	zone_drag_cells = _zone_line_cells(zone_drag_start, zone_drag_hover)
-	return true
+	return _zone_brush_stroke(_zone_cell_at(screen))
 
 func _zone_pointer_up(screen: Vector2) -> bool:
 	if not zone_drag_active:
 		return false
-	zone_drag_hover = _zone_cell_at(screen)
-	zone_drag_cells = _zone_line_cells(zone_drag_start, zone_drag_hover)
-	return _commit_zone_run()
+	_zone_brush_stroke(_zone_cell_at(screen))
+	return _zone_finish_zone_stroke()
 
+## Primary action on the pad (and keyboard Enter) mirrors the pointer: the
+## first press arms a stroke on the ghost cell, D-pad movement paints, and the
+## next press finishes it, so one pad stroke is also one undo step.
 func _zone_pad_accept() -> bool:
 	if zone_drag_active:
-		return _commit_zone_run()
+		return _zone_finish_zone_stroke()
 	var cell := Vector2i(
 		floori(target_x / ZONE_CELL_M), floori(target_z / ZONE_CELL_M)
 	)
+	return _zone_brush_begin(cell)
+
+func _zone_pad_stroke() -> bool:
+	if not zone_mode or not zone_drag_active:
+		return false
+	var cell := Vector2i(
+		floori(target_x / ZONE_CELL_M), floori(target_z / ZONE_CELL_M)
+	)
+	return _zone_brush_stroke(cell)
+
+func _ensure_zone_brush() -> void:
+	if zone_brush == null:
+		zone_brush = ZoneBrush.new()
+
+func _zone_brush_begin(cell: Vector2i) -> bool:
+	_ensure_zone_brush()
+	if zone_brush.is_active():
+		return false
+	if not zone_brush.begin(core, SEED, cell, zone_kind):
+		_zone_invalid_toast()
+		return false
 	zone_drag_active = true
 	zone_drag_start = cell
 	zone_drag_hover = cell
-	zone_drag_cells = _zone_line_cells(cell, cell)
-	return _commit_zone_run()
+	zone_drag_cells = zone_brush.preview_cells()
+	_refresh_zone_preview()
+	_zone_stroke_status()
+	return true
 
-func _commit_zone_run() -> bool:
-	if zone_drag_cells.is_empty():
-		_cancel_zone_drag_state()
+func _zone_brush_stroke(cell: Vector2i) -> bool:
+	if not zone_drag_active or zone_brush == null:
 		return false
-	var packed := PackedInt32Array()
-	for cell in zone_drag_cells:
-		packed.append(cell.x)
-		packed.append(cell.y)
-	var result: Dictionary
-	if zone_kind == "erase":
-		result = core.zone_erase(SEED, packed)
-	else:
-		result = core.zone_paint(SEED, packed, zone_kind)
-	_cancel_zone_drag_state()
-	if not bool(result.get("ok", false)):
-		_set_modal(i18n.t("base.ui.world.zone_failed", {
-			"error": str(result.get("error_code", result.get("error", ""))),
-		}), true)
-		_update_hud()
+	if cell == zone_drag_hover:
 		return false
-	zone_last_painted = int(result.get(
-		"erased" if zone_kind == "erase" else "painted", 0
-	))
+	zone_drag_hover = cell
+	zone_brush.stroke_to(cell)
+	zone_drag_cells = zone_brush.preview_cells()
+	_refresh_zone_preview()
+	if zone_brush.is_invalid():
+		return _zone_finish_zone_stroke()
+	_zone_stroke_status()
+	return true
+
+## One batched stroke ends here: one undo record, one overlay refresh, one
+## toast. The prior kinds travel with the brush, so `Ctrl+Z` restores the exact
+## pre-drag mix.
+func _zone_finish_zone_stroke() -> bool:
+	if zone_brush == null or not zone_brush.is_active():
+		_clear_zone_drag_ui()
+		return false
+	var changed: int = zone_brush.end_drag()
+	var total: int = zone_brush.total_count()
+	var bad: bool = zone_brush.is_invalid()
+	var bad_cell: Vector2i = zone_brush.invalid_at
+	zone_last_painted = changed
+	_clear_zone_drag_ui()
 	_refresh_zone_overlay()
-	_set_modal(i18n.t("base.ui.world.zone_painted", {
-		"count": zone_last_painted,
-		"total": int(result.get("count", 0)),
+	if bad:
+		_set_modal(i18n.t("base.ui.world.zone_brush_invalid", {
+			"x": bad_cell.x,
+			"z": bad_cell.y,
+			"count": changed,
+		}), true)
+	else:
+		_set_modal(i18n.t("base.ui.world.zone_painted", {
+			"count": changed,
+			"total": total,
+		}), false)
+	_update_hud()
+	return true
+
+func _refresh_zone_preview() -> void:
+	if zone_overlay == null or zone_brush == null:
+		return
+	var bad := Vector2i(-999999, -999999)
+	if zone_brush.is_invalid():
+		bad = zone_brush.invalid_at
+	zone_overlay.set_preview(core, SEED, zone_drag_cells, zone_kind, bad)
+
+func _zone_stroke_status() -> void:
+	if zone_brush == null:
+		return
+	var kind: String
+	if zone_kind == "erase":
+		kind = str(i18n.t("base.ui.world.zone_erase"))
+	else:
+		kind = zone_overlay.zone_name(zone_kind)
+	_set_modal(i18n.t("base.ui.world.zone_brush_active", {
+		"kind": kind,
+		"count": zone_brush.changed_count(),
+	}), false)
+	_update_hud()
+
+func _zone_invalid_toast() -> void:
+	var bad := Vector2i(0, 0)
+	if zone_brush != null:
+		bad = zone_brush.invalid_at
+	_set_modal(i18n.t("base.ui.world.zone_brush_invalid", {
+		"x": bad.x,
+		"z": bad.y,
+		"count": 0,
+	}), true)
+	_update_hud()
+
+func _undo_zone_brush() -> bool:
+	if zone_brush == null or not zone_brush.has_undo():
+		return false
+	var restored: int = zone_brush.undo()
+	if restored <= 0:
+		return false
+	_refresh_zone_overlay()
+	_set_modal(i18n.t("base.ui.world.zone_brush_undone", {
+		"count": restored,
 	}), false)
 	_update_hud()
 	return true
@@ -9433,13 +9495,21 @@ func _cancel_zone_run() -> bool:
 	_update_hud()
 	return true
 
-func _cancel_zone_drag_state() -> void:
+## Reset the drag UI. The brush keeps its completed undo record; only an
+## in-progress stroke is reverted.
+func _clear_zone_drag_ui() -> void:
 	zone_drag_active = false
 	zone_drag_start = Vector2i(-999999, -999999)
 	zone_drag_hover = Vector2i(-999999, -999999)
 	zone_drag_cells.clear()
 	if zone_overlay != null:
+		zone_overlay.clear_preview()
 		zone_overlay.hide_cursor()
+
+func _cancel_zone_drag_state() -> void:
+	if zone_brush != null:
+		zone_brush.cancel()
+	_clear_zone_drag_ui()
 
 func _road_cell_at(screen: Vector2) -> Vector2i:
 	var point := _road_ground_point(screen)
@@ -11003,6 +11073,12 @@ func _load_world(from_menu := false) -> bool:
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
+	# A loaded world's zone store replaces the one the last stroke recorded
+	# against, so drop that undo record.
+	if zone_brush != null:
+		zone_brush.clear()
+	else:
+		_cancel_zone_drag_state()
 	# A loaded city is not a fresh founding: retire a guide left open by an
 	# earlier New City and clear its placement cache for the new store.
 	if first_hour_guide != null:

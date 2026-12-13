@@ -32,6 +32,8 @@ const ZONE_NAMES := {
 }
 
 var _mesh_instance: MultiMeshInstance3D
+var _preview_instance: MultiMeshInstance3D
+var _preview_visible := false
 var _cursor: MeshInstance3D
 var _cursor_material: StandardMaterial3D
 var _legend_layer: CanvasLayer
@@ -61,9 +63,31 @@ func _init() -> void:
 	_mesh_instance.multimesh = mesh
 	_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_mesh_instance)
+	_build_preview()
 	_build_cursor()
 	_build_legend()
 	_refresh_legend()
+
+func _build_preview() -> void:
+	_preview_instance = MultiMeshInstance3D.new()
+	_preview_instance.name = "ZoneBrushPreview"
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(ZONE_CELL_M, ZONE_CELL_M)
+	var material := StandardMaterial3D.new()
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.vertex_color_use_as_albedo = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	plane.material = material
+	var mesh := MultiMesh.new()
+	mesh.transform_format = MultiMesh.TRANSFORM_3D
+	mesh.use_colors = true
+	mesh.mesh = plane
+	mesh.instance_count = 0
+	_preview_instance.multimesh = mesh
+	_preview_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_preview_instance.visible = false
+	add_child(_preview_instance)
 
 func _build_cursor() -> void:
 	_cursor = MeshInstance3D.new()
@@ -182,6 +206,7 @@ func _refresh_visible() -> void:
 	_mesh_instance.visible = _overlay_visible and _count > 0
 	_legend_panel.visible = _overlay_visible and _count > 0
 	_cursor.visible = _overlay_visible and _cursor_visible
+	_preview_instance.visible = _overlay_visible and _preview_visible
 
 func refresh(core, seed: int) -> int:
 	if core == null:
@@ -206,6 +231,53 @@ func refresh(core, seed: int) -> int:
 	_count = cells.size()
 	_refresh_visible()
 	return _count
+
+## Draw the live brush path: one tinted plate per entered cell, plus the first
+## invalid cell in red. `invalid_cell` uses the (-999999, -999999) sentinel for
+## "none". Reads terrain height only; never mutates the zone store.
+func set_preview(core, seed: int, cells: Array, kind: String, invalid_cell: Vector2i) -> int:
+	var mesh: MultiMesh = _preview_instance.multimesh
+	var total: int = cells.size() + (1 if invalid_cell.x != -999999 else 0)
+	mesh.instance_count = total
+	var color: Color = color_for(kind)
+	if kind == "erase":
+		color = Color(0.92, 0.92, 0.92, 0.5)
+	color.a = 0.55
+	var half := ZONE_CELL_M * 0.5
+	for index in range(cells.size()):
+		var cell: Vector2i = cells[index]
+		var x := float(cell.x) * ZONE_CELL_M + half
+		var z := float(cell.y) * ZONE_CELL_M + half
+		var ground: float = 0.0
+		if core != null:
+			ground = core.world_height_at(seed, x, z)
+		mesh.set_instance_transform(
+			index,
+			Transform3D(Basis.IDENTITY, Vector3(x, maxf(ground, 0.0) + 0.09, z))
+		)
+		mesh.set_instance_color(index, color)
+	if invalid_cell.x != -999999:
+		var x := float(invalid_cell.x) * ZONE_CELL_M + half
+		var z := float(invalid_cell.y) * ZONE_CELL_M + half
+		var ground: float = 0.0
+		if core != null:
+			ground = core.world_height_at(seed, x, z)
+		mesh.set_instance_transform(
+			total - 1,
+			Transform3D(Basis.IDENTITY, Vector3(x, maxf(ground, 0.0) + 0.09, z))
+		)
+		mesh.set_instance_color(total - 1, Color(1.0, 0.22, 0.18, 0.72))
+	_preview_visible = total > 0
+	_refresh_visible()
+	return total
+
+func clear_preview() -> void:
+	_preview_visible = false
+	_preview_instance.multimesh.instance_count = 0
+	_refresh_visible()
+
+func preview_count() -> int:
+	return _preview_instance.multimesh.instance_count if _preview_visible else 0
 
 func show_cursor(cell: Vector2i, ground: float, kind: String) -> void:
 	_cursor_visible = true
