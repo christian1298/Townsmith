@@ -64,7 +64,7 @@ use core_city::{
     UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix,
     ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
     DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    FULL_CONDITION, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
     MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
     MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
     STARTING_BALANCE, TAX_COMPOSITION_CAP,
@@ -2374,12 +2374,42 @@ impl TownsmithCore {
         match guard.as_ref() {
             Some(store) => {
                 result.set("open", true);
+                // Live condition needs the treasury clock and the completion
+                // timestamp, exactly like `repair_quote`.
+                let now_s = self
+                    .economy
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .as_ref()
+                    .filter(|economy| economy.seed == store.seed)
+                    .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                let mut live_condition: Vec<f32> = Vec::with_capacity(store.placements.len());
+                {
+                    let construction = self
+                        .construction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    for placement in &store.placements {
+                        let completed_at_s = construction
+                            .site(placement.id)
+                            .and_then(|site| site.completed_at_s);
+                        live_condition.push(placement.condition_at(completed_at_s, now_s));
+                    }
+                }
                 let mut placements: Array<VarDictionary> = Array::new();
-                for placement in &store.placements {
-                    placements.push(&placement_to_dictionary_with_resolved(
+                for (placement, condition) in store.placements.iter().zip(live_condition) {
+                    let mut item = placement_to_dictionary_with_resolved(
                         placement,
                         resolved.path_for(placement),
-                    ));
+                    );
+                    item.set("condition", f64::from(condition));
+                    if let Some(structure) = item.get("structure") {
+                        if let Ok(mut structure) = structure.try_to::<VarDictionary>() {
+                            structure.set("condition", f64::from(condition));
+                            item.set("structure", &structure.to_variant());
+                        }
+                    }
+                    placements.push(&item);
                 }
                 result.set("seed", store.seed as i64);
                 result.set("next_id", store.next_id as i64);
@@ -4330,6 +4360,236 @@ impl TownsmithCore {
         result.set("population_after", population_after as i64);
         result.set("balance_before", balance_before);
         result.set("balance_after", balance_after);
+        result
+    }
+
+    /// Authoritative preview for repairing one aged building.
+    ///
+    /// Read-only. Reports the current condition, the price the treasury would
+    /// charge, whether the city can pay it, and a stable reason code when it
+    /// cannot (`not_complete`, `treasury_closed`, `at_full_condition`,
+    /// `insufficient_funds`). The client never computes condition or cost.
+    #[func]
+    fn repair_preview(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "placement id must be non-negative");
+        };
+        self.repair_quote(seed, id)
+    }
+
+    /// Authoritative repair of one building's structure.
+    ///
+    /// Charges the previewed cost and restores full condition. A pristine
+    /// building is a free no-op (`applied=false`), so a repeated press cannot
+    /// bill twice. The charge is rolled back when the placement vanished or the
+    /// store refused the mutation, mirroring `settle_first_installment`.
+    #[func]
+    fn world_repair(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "placement id must be non-negative");
+        };
+        let mut result = self.repair_quote(seed, id);
+        if !result.get("ok").is_some_and(|value| value.to::<bool>()) {
+            return result;
+        }
+        let can_repair = result
+            .get("can_repair")
+            .is_some_and(|value| value.to::<bool>());
+        if !can_repair {
+            // The quote already carries the refusal code; nothing was charged.
+            return result;
+        }
+        let cost = result.get("cost").map_or(0.0, |value| value.to::<f64>());
+        let balance_before = result.get("balance").map_or(0.0, |value| value.to::<f64>());
+        let condition_before = result
+            .get("condition")
+            .map_or(f64::from(FULL_CONDITION), |value| value.to::<f64>());
+        // Charge first so a refused mutation can be unwound exactly.
+        let mut charged = 0.0;
+        if cost > 0.0 {
+            let mut guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match guard.as_mut() {
+                Some(economy) if economy.seed == seed => {
+                    if economy.try_charge_road(cost) {
+                        charged = cost;
+                    } else {
+                        return placement_simple_error(
+                            "insufficient_funds",
+                            "the treasury changed before the repair",
+                        );
+                    }
+                }
+                _ => {
+                    return placement_simple_error(
+                        "insufficient_funds",
+                        "the treasury changed before the repair",
+                    );
+                }
+            }
+        }
+        let outcome = {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_mut() else {
+                return self.refund_repair(charged, "no_world", "no world placement store is open");
+            };
+            let completed_at_s = {
+                let construction = self
+                    .construction
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                construction.site(id).and_then(|site| site.completed_at_s)
+            };
+            let now_s = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|economy| economy.seed == seed)
+                .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+            match store.repair(id, completed_at_s, now_s) {
+                Some(outcome) => outcome,
+                None => {
+                    return self.refund_repair(
+                        charged,
+                        "unknown_placement",
+                        format!("placement {id} disappeared before the repair"),
+                    );
+                }
+            }
+        };
+        if !outcome.applied {
+            return self.refund_repair(
+                charged,
+                "at_full_condition",
+                "the structure is already pristine",
+            );
+        }
+        let balance_after = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(balance_before - charged, |economy| economy.balance);
+        result.set("applied", true);
+        result.set("charged", charged);
+        result.set("cost", charged);
+        result.set("condition", condition_before);
+        result.set("condition_after", f64::from(outcome.condition_after));
+        result.set("balance_before", balance_before);
+        result.set("balance_after", balance_after);
+        result.set("balance", balance_after);
+        result
+    }
+
+    /// Unwind a repair charge after a refused mutation.
+    fn refund_repair(&self, charged: f64, code: &str, message: impl Into<String>) -> VarDictionary {
+        if charged > 0.0 {
+            let mut guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(economy) = guard.as_mut() {
+                economy.refund_road(charged);
+            }
+        }
+        let mut result = placement_simple_error(code, message);
+        result.set("charged", 0.0);
+        result.set("cost", 0.0);
+        result.set("applied", false);
+        result
+    }
+
+    fn repair_quote(&self, seed: u64, placement_id: u64) -> VarDictionary {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return placement_simple_error("no_world", "no world placement store is open");
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        let Some(placement) = store
+            .placements
+            .iter()
+            .find(|placement| placement.id == placement_id)
+        else {
+            return placement_simple_error(
+                "unknown_placement",
+                format!("placement {placement_id} is not in this world"),
+            );
+        };
+        let (complete, completed_at_s) = {
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match construction.site(placement_id) {
+                Some(site) => (site.is_complete(), site.completed_at_s),
+                None => (true, None),
+            }
+        };
+        let (now_s, balance, treasury_open, bankrupt) = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match economy.as_ref() {
+                Some(economy) if economy.seed == seed => (
+                    economy.days_elapsed * DAY_SECONDS,
+                    economy.balance,
+                    true,
+                    economy.bankrupt,
+                ),
+                _ => (0.0, 0.0, false, false),
+            }
+        };
+        let condition_before = placement.condition_at(completed_at_s, now_s);
+        let at_full = condition_before >= FULL_CONDITION;
+        let cost = if complete {
+            placement.repair_cost(completed_at_s, now_s)
+        } else {
+            0.0
+        };
+        let affordable = treasury_open && !bankrupt && balance >= cost;
+        let can_repair = complete && treasury_open && !at_full && affordable;
+        let code = if !complete {
+            "not_complete"
+        } else if !treasury_open {
+            "treasury_closed"
+        } else if at_full {
+            "at_full_condition"
+        } else if !affordable {
+            "insufficient_funds"
+        } else {
+            ""
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("found", true);
+        result.set("kind", &GString::from("building"));
+        result.set("id", placement_id as i64);
+        result.set("name", &GString::from(placement.name.as_str()));
+        result.set("complete", complete);
+        result.set("condition", f64::from(condition_before));
+        result.set("cost", cost);
+        result.set("can_repair", can_repair);
+        result.set("affordable", affordable);
+        result.set("treasury_open", treasury_open);
+        result.set("balance", balance);
+        result.set("material_cost", placement.material_cost);
+        result.set("code", &GString::from(code));
         result
     }
 
@@ -13184,14 +13444,18 @@ fn placement_to_dictionary(placement: &Placement) -> VarDictionary {
     result.set("solid_voxels", placement.solid_voxels as i64);
     result.set("resident_capacity", i64::from(placement.resident_capacity));
     result.set("job_slots", i64::from(placement.job_slots));
-    result.set(
-        "structure",
-        &placement
-            .structure
-            .as_ref()
-            .map_or_else(VarDictionary::new, structure_payload)
-            .to_variant(),
-    );
+    // Stored condition; `world_placements` rewrites this with the live,
+    // age-decayed value from the treasury clock.
+    result.set("condition", f64::from(placement.condition));
+    if let Some(stamp) = placement.condition_at_s {
+        result.set("condition_at_s", stamp);
+    }
+    let mut structure = placement
+        .structure
+        .as_ref()
+        .map_or_else(VarDictionary::new, structure_payload);
+    structure.set("condition", f64::from(placement.condition));
+    result.set("structure", &structure.to_variant());
     result
 }
 
