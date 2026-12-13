@@ -246,6 +246,26 @@ static func restore(snapshot_value) -> String:
 	return _scheme
 
 
+## Install a complete snapshot without the `restore` validity fallback.
+##
+## Keybind profiles (docs/102 B-32) may deliberately carry a key that another
+## action already owns: import reports conflicts but never blocks them, and
+## `restore` would silently replace such a map with the defaults. The caller
+## validates the candidate first and verifies it through `snapshot()`; the
+## `custom` scheme is still sanitized, because a half-filled movement map must
+## never claim it.
+static func install(snapshot_value) -> String:
+	if snapshot_value is Dictionary:
+		var keys = snapshot_value.get("keys", {})
+		_custom_keys = keys.duplicate() if keys is Dictionary else {}
+		var actions = snapshot_value.get("actions", DEFAULT_ACTION_KEYS)
+		_action_keys = actions.duplicate() if actions is Dictionary else DEFAULT_ACTION_KEYS.duplicate()
+		_scheme = sanitize_scheme(snapshot_value.get("scheme", DEFAULT_SCHEME))
+	_loaded = true
+	_clear_capture()
+	return _scheme
+
+
 ## Enter capture for one action. Seeds the movement draft from the active
 ## scheme so conflict checks see all four movement keys, even before the first
 ## key; the non-movement draft is always complete.

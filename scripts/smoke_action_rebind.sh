@@ -52,3 +52,17 @@ if [[ ! "$LINE" =~ ^ACTION_REBIND\ status=ok\ checks=[0-9]+\ actions=6\ captured
 fi
 
 printf '%s\n' "$LINE"
+
+PROFILE_OUTPUT="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" -s res://keybind_profiles_smoke.gd 2>&1)"
+PROFILE_STATUS=$?
+printf '%s\n' "$PROFILE_OUTPUT" >&2
+if [[ $PROFILE_STATUS -ne 0 ]]; then
+	echo "Keybind profile smoke failed: Godot exited with status $PROFILE_STATUS" >&2
+	exit 1
+fi
+PROFILE_LINE="$(grep '^KEYBIND_PROFILES ' <<<"$PROFILE_OUTPUT" | tail -1 || true)"
+if [[ ! "$PROFILE_LINE" =~ ^KEYBIND_PROFILES\ status=ok\ checks=[0-9]+\ export=1\ import=1\ roundtrip=1\ malformed=1\ version=1\ conflict=1\ pad=1\ i18n=1$ ]]; then
+	echo "Keybind profile contract mismatch: ${PROFILE_LINE:-no marker}" >&2
+	exit 1
+fi
+printf '%s\n' "$PROFILE_LINE"
