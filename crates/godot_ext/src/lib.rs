@@ -3351,13 +3351,46 @@ impl TownsmithCore {
     /// recorded charge.
     #[func]
     fn road_add(&self, seed: i64, x1: i64, z1: i64, x2: i64, z2: i64, width: i64) -> VarDictionary {
+        self.road_add_with_direction(seed, x1, z1, x2, z2, width, false)
+    }
+
+    /// Add one straight one-way road from `(x1, z1)` to `(x2, z2)`.
+    ///
+    /// Shares the whole validation, affordability, charge, and rollback path
+    /// with [`Self::road_add`]; only the stored direction differs. The start
+    /// cell is the upstream end.
+    #[func]
+    fn road_add_one_way(
+        &self,
+        seed: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        width: i64,
+    ) -> VarDictionary {
+        self.road_add_with_direction(seed, x1, z1, x2, z2, width, true)
+    }
+
+    /// Shared road-add path for two-way and one-way segments.
+    #[allow(clippy::too_many_arguments)]
+    fn road_add_with_direction(
+        &self,
+        seed: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        width: i64,
+        one_way: bool,
+    ) -> VarDictionary {
         let seed = match u64::try_from(seed) {
             Ok(seed) => seed,
             Err(_) => {
                 return placement_simple_error("invalid_seed", "road seed must be non-negative")
             }
         };
-        let request = match road_request_from_args(x1, z1, x2, z2, width) {
+        let request = match road_request_from_args_directed(x1, z1, x2, z2, width, one_way) {
             Ok(request) => request,
             Err(error) => return error,
         };
@@ -3593,6 +3626,52 @@ impl TownsmithCore {
             }
         }
         true
+    }
+
+    /// Set or clear one committed road's direction.
+    ///
+    /// Direction is a property of the existing segment, so this neither
+    /// charges nor refunds, and the segment keeps its id and recorded build
+    /// cost. Returns the updated payload plus the new road checksum so a shell
+    /// can refresh its overlay from one call. Unknown ids surface
+    /// `unknown_id`; an edit that would contradict an overlapping one-way run
+    /// surfaces `direction_conflict`.
+    #[func]
+    fn road_set_one_way(&self, seed: i64, id: i64, one_way: bool) -> VarDictionary {
+        let seed = match u64::try_from(seed) {
+            Ok(seed) => seed,
+            Err(_) => {
+                return placement_simple_error("invalid_seed", "road seed must be non-negative")
+            }
+        };
+        let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_mut() else {
+            return road_error_result(&RoadError::UnknownId {
+                id: id.max(0) as u64,
+            });
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the road store belongs to a different seed",
+            );
+        }
+        match set_road_direction(store, id, one_way) {
+            Ok(road) => {
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("seed", seed as i64);
+                result.set("count", store.roads.len() as i64);
+                result.set("one_way", road.one_way);
+                result.set(
+                    "checksum",
+                    &GString::from(&format!("{:016x}", store.checksum())),
+                );
+                result.set("road", &road_to_dictionary(&road).to_variant());
+                result
+            }
+            Err(error) => road_error_result(&error),
+        }
     }
 
     /// Validate a zoned lot without mutating the store.
@@ -13627,6 +13706,21 @@ fn road_request_from_args(
     z2: i64,
     width: i64,
 ) -> Result<RoadRequest, VarDictionary> {
+    road_request_from_args_directed(x1, z1, x2, z2, width, false)
+}
+
+/// Build a road request with an explicit direction.
+///
+/// `road_add` keeps its six-argument GDScript signature and delegates here with
+/// `one_way = false`; `road_add_one_way` passes `true`.
+fn road_request_from_args_directed(
+    x1: i64,
+    z1: i64,
+    x2: i64,
+    z2: i64,
+    width: i64,
+    one_way: bool,
+) -> Result<RoadRequest, VarDictionary> {
     let Ok(start_x) = i32::try_from(x1) else {
         return Err(placement_simple_error(
             "coordinate_out_of_range",
@@ -13671,7 +13765,7 @@ fn road_request_from_args(
         start: [start_x, start_z],
         end: [end_x, end_z],
         width_m: width,
-        one_way: false,
+        one_way,
     })
 }
 
@@ -13684,24 +13778,71 @@ fn road_error_result(error: &RoadError) -> VarDictionary {
     placement_simple_error(error.code(), error.to_string())
 }
 
+/// Apply a shell direction edit to a store, keeping id conversion and error
+/// codes in one place.
+///
+/// A negative GDScript id can never name a segment, so it reports
+/// [`RoadError::UnknownId`] instead of wrapping.
+fn set_road_direction(
+    store: &mut RoadStore,
+    id: i64,
+    one_way: bool,
+) -> Result<RoadSegment, RoadError> {
+    let Ok(id) = u64::try_from(id) else {
+        return Err(RoadError::UnknownId { id: 0 });
+    };
+    store.set_one_way(id, one_way)
+}
+
+/// Engine-free projection of one road's shell payload.
+///
+/// Keeping the fields in a plain struct lets unit tests pin the `one_way`
+/// contract without constructing a Godot `Dictionary` (which needs a live
+/// engine). [`road_to_dictionary`] is the only consumer.
+struct RoadPayload {
+    id: i64,
+    start: [i32; 2],
+    end: [i32; 2],
+    width_m: i64,
+    length_m: i64,
+    center: [f32; 2],
+    runs_along_x: bool,
+    one_way: bool,
+}
+
+fn road_payload(road: &RoadSegment) -> RoadPayload {
+    RoadPayload {
+        id: road.id as i64,
+        start: road.start,
+        end: road.end,
+        width_m: i64::from(road.width_m),
+        length_m: road.length_m(),
+        center: road.center(),
+        runs_along_x: road.runs_along_x(),
+        one_way: road.one_way,
+    }
+}
+
 fn road_to_dictionary(road: &RoadSegment) -> VarDictionary {
+    let payload = road_payload(road);
     let mut result = VarDictionary::new();
-    result.set("id", road.id as i64);
+    result.set("id", payload.id);
     result.set(
         "start",
-        &PackedInt32Array::from(road.start.to_vec()).to_variant(),
+        &PackedInt32Array::from(payload.start.to_vec()).to_variant(),
     );
     result.set(
         "end",
-        &PackedInt32Array::from(road.end.to_vec()).to_variant(),
+        &PackedInt32Array::from(payload.end.to_vec()).to_variant(),
     );
-    result.set("width_m", i64::from(road.width_m));
-    result.set("length_m", road.length_m());
+    result.set("width_m", payload.width_m);
+    result.set("length_m", payload.length_m);
     result.set(
         "center",
-        &PackedFloat32Array::from(road.center().to_vec()).to_variant(),
+        &PackedFloat32Array::from(payload.center.to_vec()).to_variant(),
     );
-    result.set("runs_along_x", road.runs_along_x());
+    result.set("runs_along_x", payload.runs_along_x);
+    result.set("one_way", payload.one_way);
     result
 }
 
@@ -19254,6 +19395,125 @@ mod tests {
         store.format_version = 99;
         let json = attach_roads("{}", &store).expect("attach");
         assert!(roads_from_world_json(&json).is_err());
+    }
+
+    #[test]
+    fn bridge_one_way_add_keeps_two_way_cost_and_geometry() {
+        let two_way = road_request_from_args(180, 125, 200, 125, 8).expect("two-way request");
+        let directed =
+            road_request_from_args_directed(180, 125, 200, 125, 8, true).expect("directed request");
+        assert!(!two_way.one_way);
+        assert!(directed.one_way);
+        assert_eq!(directed.start, two_way.start);
+        assert_eq!(directed.end, two_way.end);
+        assert_eq!(directed.width_m, two_way.width_m);
+        assert_eq!(road_length(&directed), road_length(&two_way));
+        assert_eq!(
+            core_city::road_cost(road_length(&directed)),
+            core_city::road_cost(road_length(&two_way))
+        );
+    }
+
+    #[test]
+    fn bridge_road_payload_reports_direction() {
+        let mut segment = RoadSegment {
+            id: 4,
+            start: [180, 125],
+            end: [200, 125],
+            width_m: 8,
+            one_way: false,
+        };
+        let plain = road_payload(&segment);
+        assert!(!plain.one_way);
+        segment.one_way = true;
+        let directed = road_payload(&segment);
+        assert!(directed.one_way);
+        assert_eq!(directed.start, plain.start);
+        assert_eq!(directed.end, plain.end);
+        assert_eq!(directed.width_m, plain.width_m);
+        assert_eq!(directed.length_m, plain.length_m);
+        assert_eq!(directed.center, plain.center);
+        assert_eq!(directed.runs_along_x, plain.runs_along_x);
+    }
+
+    #[test]
+    fn bridge_direction_update_toggles_and_persists() {
+        let mut store = RoadStore::new(7);
+        let request =
+            road_request_from_args_directed(180, 125, 200, 125, 8, true).expect("directed request");
+        let road = store.add(&request, |_, _| 40).expect("road");
+        assert!(road.one_way);
+        let directed_checksum = store.checksum();
+
+        let cleared = set_road_direction(&mut store, road.id as i64, false).expect("clear");
+        assert!(!cleared.one_way);
+        assert_ne!(store.checksum(), directed_checksum);
+
+        let restored = set_road_direction(&mut store, road.id as i64, true).expect("set");
+        assert!(restored.one_way);
+        assert_eq!(store.checksum(), directed_checksum);
+        let json = store.to_json_pretty().expect("json");
+        assert!(json.contains("\"one_way\": true"));
+        let decoded = roads_from_world_json(&attach_roads("{}", &store).expect("attach"))
+            .expect("parse")
+            .expect("roads");
+        assert_eq!(decoded.checksum(), directed_checksum);
+        assert!(decoded.roads[0].one_way);
+    }
+
+    #[test]
+    fn bridge_direction_update_rejects_unknown_and_conflicting_edits() {
+        let mut store = RoadStore::new(7);
+        store
+            .add(
+                &road_request_from_args(180, 125, 200, 125, 8).expect("request"),
+                |_, _| 40,
+            )
+            .expect("road");
+        assert_eq!(
+            set_road_direction(&mut store, 99, true)
+                .expect_err("unknown")
+                .code(),
+            "unknown_id"
+        );
+        assert_eq!(
+            set_road_direction(&mut store, -1, true)
+                .expect_err("negative")
+                .code(),
+            "unknown_id"
+        );
+
+        let mut forward = store.roads[0].clone();
+        forward.start = [185, 125];
+        forward.end = [195, 125];
+        forward.one_way = true;
+        let mut reverse = forward.clone();
+        reverse.id = forward.id + 1;
+        reverse.start = [195, 125];
+        reverse.end = [185, 125];
+        store.roads = vec![forward, reverse];
+        store.next_id = 3;
+        assert_eq!(
+            set_road_direction(&mut store, 2, true)
+                .expect_err("conflict")
+                .code(),
+            "direction_conflict"
+        );
+        assert!(set_road_direction(&mut store, 2, false).is_ok());
+    }
+
+    #[test]
+    fn bridge_two_way_save_bytes_stay_free_of_direction() {
+        let mut store = RoadStore::new(7);
+        store
+            .add(
+                &road_request_from_args(180, 125, 200, 125, 8).expect("request"),
+                |_, _| 40,
+            )
+            .expect("road");
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("one_way"));
+        assert!(!road_payload(&store.roads[0]).one_way);
     }
 
     #[test]
