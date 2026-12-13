@@ -1382,6 +1382,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_F3:
 					if event.shift_pressed:
 						_toggle_follow()
+					elif event.ctrl_pressed:
+						_cycle_perf_hud_page()
 					else:
 						_toggle_perf_hud()
 				KEY_F4:
@@ -1498,7 +1500,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		else:
 			match event.physical_keycode:
 				KEY_F3:
-					_toggle_perf_hud()
+					if event.ctrl_pressed:
+						_cycle_perf_hud_page()
+					else:
+						_toggle_perf_hud()
 				KEY_F5:
 					_save_world()
 				KEY_F9:
@@ -6530,6 +6535,13 @@ func _toggle_perf_hud() -> void:
 		perf_hud.toggle()
 
 
+## Ctrl+F3 pages the detail view while the overlay is on. Shift+F3 keeps
+## the follow shortcut, so the page chord never competes with it.
+func _cycle_perf_hud_page() -> void:
+	if perf_hud != null and perf_hud.is_shown():
+		perf_hud.cycle_page()
+
+
 ## --- Photo mode -----------------------------------------------------------
 ## A view-only state (docs/102 §4): the sim clock freezes exactly like a pause
 ## (no auto-resume, explicit exit), the camera stays live, and every build/edit
@@ -6633,6 +6645,33 @@ func perf_hud_values() -> Dictionary:
 		"chunks": chunks,
 		"day": day,
 		"tick": floori(_game_seconds / CONSTRUCTION_STEP_SECONDS),
+	}
+
+
+## Richer rows for the HUD's Detail page. Read-only bridge and streamer
+## state, sampled by the overlay only while that page is visible. `-1`
+## means the shell does not track the value, and the row renders `—`.
+func perf_hud_detail_values() -> Dictionary:
+	var chunks_loaded := -1
+	var chunks_queued := -1
+	if streamer != null and is_instance_valid(streamer):
+		chunks_loaded = streamer.chunk_count()
+		chunks_queued = streamer.queued_count()
+	var placements := -1
+	var citizens := -1
+	var sites := -1
+	if core != null:
+		placements = core.world_placement_count()
+		if materialization_visible:
+			citizens = movement_ids.size() + movement_far_ids.size()
+		if core.has_method("construction_summary"):
+			sites = int(core.construction_summary().get("sites", 0))
+	return {
+		"chunks_loaded": chunks_loaded,
+		"chunks_queued": chunks_queued,
+		"placements": placements,
+		"citizens": citizens,
+		"sites": sites,
 	}
 
 func _start_follow() -> bool:

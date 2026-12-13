@@ -12,12 +12,18 @@ extends Node3D
 ## writing a preference, and the off state leaves a deterministic streamed
 ## render checksum unchanged across two fresh runs.
 ##
-## Prints exactly one contract line:
+## It also proves the Basic/Detail page cycle (`Ctrl+F3` while shown), the
+## `—` fallbacks for every metric with no source or no drawing device, and
+## the EN/DE labels behind the detail rows.
+##
+## Prints exactly two contract lines:
 ##   PERF_HUD status=ok checks=<n> toggle=1 persist=1 throttle=1 noninteractive=1 bench=1
+##   PERF_HUD_DETAIL status=ok checks=<n> page=1 cycle=1 render=1 world=1 city=1 dash=1 i18n=1
 
 const PerfHudScene = preload("res://perf_hud.tscn")
 const PerfHud = preload("res://perf_hud.gd")
 const TerrainStreamer = preload("res://terrain_streamer.gd")
+const WorldI18n = preload("res://world_i18n.gd")
 
 const SMOKE_CONFIG := "user://perf_hud_smoke.cfg"
 const FORCED_CONFIG := "user://perf_hud_forced_smoke.cfg"
@@ -33,6 +39,23 @@ class FakeSource:
 
 	func perf_hud_values() -> Dictionary:
 		return {"agents": 12, "chunks": 34, "day": 5, "tick": 678}
+
+	func perf_hud_detail_values() -> Dictionary:
+		return {
+			"chunks_loaded": 34,
+			"chunks_queued": 7,
+			"placements": 1234,
+			"citizens": 56,
+			"sites": 8,
+		}
+
+
+## Source without `perf_hud_detail_values()`: the shell rows stay unknown.
+class BasicSource:
+	extends RefCounted
+
+	func perf_hud_values() -> Dictionary:
+		return {"agents": 3, "chunks": 4, "day": 2, "tick": 5}
 
 
 var _checks := 0
@@ -222,11 +245,135 @@ func _run() -> void:
 	forced.queue_free()
 	await get_tree().process_frame
 
+	# --- detail page: cycle, bridge rows, and `—` fallbacks ----------------
+	var detail_hud = PerfHudScene.instantiate()
+	detail_hud.name = "PerfHudDetail"
+	add_child(detail_hud)
+	detail_hud.configure(fake, true, FORCED_CONFIG)
+	detail_hud.set_process(false)
+	await get_tree().process_frame
+	_check(detail_hud.page_token() == "basic", "page.default_basic")
+	_check(_noninteractive(detail_hud), "page.noninteractive")
+	detail_hud.hide_hud(false)
+	_check(
+		not _press_ctrl_f3(detail_hud) and detail_hud.page_token() == "basic",
+		"page.hidden_noop"
+	)
+	detail_hud.show_hud(false)
+	await get_tree().process_frame
+	_check(_press_ctrl_f3(detail_hud), "page.cycle_key")
+	_check(detail_hud.page_token() == "detail", "page.detail")
+	detail_hud.tick(0.25)
+
+	var i18n = WorldI18n.new()
+	# The renderer monitors need a drawing device; headless reports them as
+	# unknown instead of a fake zero, and a display-backed run must not.
+	var renderer_available := bool(detail_hud.read_values()["renderer_available"])
+	_check(
+		(not renderer_available and detail_hud.row_text("render.draw_calls") == "—")
+		or (renderer_available and detail_hud.row_text("render.draw_calls") != "—"),
+		"render.available_rule"
+	)
+	_check(detail_hud.row_text("render.primitives") == "—" or renderer_available, "dash.render_primitives")
+	_check(detail_hud.row_text("render.objects") == "—" or renderer_available, "dash.render_objects")
+	_check(detail_hud.row_text("memory.video") == "—" or renderer_available, "dash.memory_video")
+	_check(detail_hud.row_text("memory.static") != "—", "detail.memory_static")
+	_check(detail_hud.row_text("frame.fps") != "—", "detail.frame_fps")
+	_check(
+		detail_hud.row_text("world.loaded") == str(i18n.format_int(34))
+		and detail_hud.row_text("world.queued") == str(i18n.format_int(7)),
+		"detail.world"
+	)
+	_check(
+		detail_hud.row_text("city.placements") == str(i18n.format_int(1234))
+		and detail_hud.row_text("city.citizens") == str(i18n.format_int(56))
+		and detail_hud.row_text("city.sites") == str(i18n.format_int(8)),
+		"detail.city"
+	)
+
+	# A source with only `perf_hud_values()` keeps its shell rows unknown.
+	var basic_source := BasicSource.new()
+	detail_hud.configure(basic_source, true, FORCED_CONFIG)
+	detail_hud.set_process(false)
+	detail_hud.cycle_page()
+	detail_hud.cycle_page()
+	detail_hud.tick(0.25)
+	_check(
+		detail_hud.row_text("world.loaded") == "—"
+		and detail_hud.row_text("city.placements") == "—",
+		"dash.no_detail_method"
+	)
+
+	# No source at all: every shell row is unknown, never a zero.
+	var bare_hud = PerfHudScene.instantiate()
+	bare_hud.name = "PerfHudBare"
+	add_child(bare_hud)
+	bare_hud.configure(null, true, FORCED_CONFIG)
+	bare_hud.set_process(false)
+	bare_hud.cycle_page()
+	bare_hud.tick(0.25)
+	_check(
+		bare_hud.row_text("world.queued") == "—"
+		and bare_hud.row_text("city.sites") == "—",
+		"dash.no_source"
+	)
+
+	# Cycling back keeps the basic rows current.
+	_check(_press_ctrl_f3(detail_hud), "page.cycle_back_key")
+	_check(detail_hud.page_token() == "basic", "page.basic_again")
+	_check(detail_hud.row_text("fps") != "—", "page.basic_rows_kept")
+
+	# Every new label resolves in EN and DE, with locale-specific wording.
+	var i18n_en = WorldI18n.new()
+	i18n_en.set_locale("en")
+	var i18n_de = WorldI18n.new()
+	i18n_de.set_locale("de")
+	var detail_keys := [
+		"base.ui.perf_hud.page.basic",
+		"base.ui.perf_hud.page.detail",
+		"base.ui.perf_hud.page_indicator",
+		"base.ui.perf_hud.hint_detail",
+		"base.ui.perf_hud.section.renderer",
+		"base.ui.perf_hud.section.frame",
+		"base.ui.perf_hud.section.world",
+		"base.ui.perf_hud.section.city",
+		"base.ui.perf_hud.section.memory",
+		"base.ui.perf_hud.primitives",
+		"base.ui.perf_hud.objects",
+		"base.ui.perf_hud.process",
+		"base.ui.perf_hud.physics",
+		"base.ui.perf_hud.chunks_loaded",
+		"base.ui.perf_hud.chunks_queued",
+		"base.ui.perf_hud.placements",
+		"base.ui.perf_hud.citizens",
+		"base.ui.perf_hud.construction_sites",
+		"base.ui.perf_hud.memory_static",
+		"base.ui.perf_hud.memory_video",
+		"base.ui.perf_hud.ms_value",
+	]
+	var i18n_ok := true
+	for key in detail_keys:
+		for table in [i18n_en, i18n_de]:
+			var value := str(table.t(key))
+			if value.is_empty() or value.begins_with("!") or value == key:
+				i18n_ok = false
+	_check(i18n_ok, "detail.i18n")
+	_check(
+		str(i18n_en.t("base.ui.perf_hud.page.basic")) != str(i18n_de.t("base.ui.perf_hud.page.basic"))
+		and str(i18n_en.t("base.ui.perf_hud.hint_detail")) != str(i18n_de.t("base.ui.perf_hud.hint_detail")),
+		"detail.i18n_locale"
+	)
+
+	detail_hud.queue_free()
+	bare_hud.queue_free()
+	await get_tree().process_frame
+
 	# Leave no preference file behind; the assertions above already read it.
 	_remove(SMOKE_CONFIG)
 
 	if _status == "ok":
 		print("PERF_HUD status=ok checks=%d toggle=1 persist=1 throttle=1 noninteractive=1 bench=1" % _checks)
+		print("PERF_HUD_DETAIL status=ok checks=%d page=1 cycle=1 render=1 world=1 city=1 dash=1 i18n=1" % _checks)
 		get_tree().quit(0)
 		return
 	print("PERF_HUD status=fail checks=%d failed=%s" % [_checks, ",".join(_failures)])
@@ -238,6 +385,16 @@ func _press_f3() -> bool:
 	event.pressed = true
 	event.physical_keycode = KEY_F3
 	return _hud.handle_key(event)
+
+
+## Ctrl+F3 pages the overlay. Shift stays free for the world's follow
+## shortcut, so a shifted press is refused by `handle_key`.
+func _press_ctrl_f3(hud) -> bool:
+	var event := InputEventKey.new()
+	event.pressed = true
+	event.physical_keycode = KEY_F3
+	event.ctrl_pressed = true
+	return hud.handle_key(event)
 
 
 func _noninteractive(node: Node) -> bool:

@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-13
 tags:
   - townsmith
   - settings
@@ -373,9 +373,9 @@ The main menu itself is not animated, and benchmark camera routes remain measure
 
 ### Developer performance HUD
 
-`F3` toggles an opt-in developer overlay (`godot/perf_hud.gd`). It sits top-left, shows FPS and frame avg/max over the last second, process RSS, draw calls, visible chunks, simulated day/tick, and agents while the F4 movement layer draws them, and refreshes at most four times per second. Labels are built once; between refreshes the frame path only samples numbers and never writes text. The overlay is **off by default**, never accepts pointer input or focus (`MOUSE_FILTER_IGNORE` / `FOCUS_NONE`), and remembers the toggle per profile (`user://perf_hud.cfg`, or `user://profiles/<id>/perf_hud.cfg` for a named profile). `--perf-hud` forces it on for one run without writing that preference.
+`F3` toggles an opt-in developer overlay (`godot/perf_hud.gd`). It sits top-left and has two pages: **Basic** shows FPS and frame avg/max over the last second, process RSS, draw calls, visible chunks, simulated day/tick, and agents while the F4 movement layer draws them; **Detail** (`Ctrl+F3` while the overlay is on) adds read-only renderer (draw calls, primitives, objects), frame breakdown (FPS, process, physics), world (chunks loaded, queued), city (placements, materialized citizens, construction sites), and memory (static, video). A metric the shell or the drawing device cannot supply shows `—`, never `0`. It refreshes at most four times per second. Labels are built once; between refreshes the frame path only samples numbers and never writes text. The overlay is **off by default**, never accepts pointer input or focus (`MOUSE_FILTER_IGNORE` / `FOCUS_NONE`), and remembers the toggle per profile (`user://perf_hud.cfg`, or `user://profiles/<id>/perf_hud.cfg` for a named profile). `--perf-hud` forces it on for one run without writing that preference.
 
-**Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=30 toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` (`scripts/smoke_perf_hud.sh`) pins hidden-by-default, F3 toggle, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
+**Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=<n> toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` and `PERF_HUD_DETAIL status=ok checks=<n> page=1 cycle=1 render=1 world=1 city=1 dash=1 i18n=1` (`scripts/smoke_perf_hud.sh`) pin hidden-by-default, F3 toggle, the Basic/Detail cycle and its `—` fallbacks, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
 
 ### Photo mode
 
