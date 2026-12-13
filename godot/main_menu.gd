@@ -182,6 +182,7 @@ const SaveSlots = preload("res://save_slots.gd")
 const CameraLook = preload("res://camera_look.gd")
 const InputBindings = preload("res://input_bindings.gd")
 const KeybindConflicts = preload("res://keybind_conflicts.gd")
+const KeybindProfiles = preload("res://keybind_profiles.gd")
 const ColorMode = preload("res://color_mode.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const MayorCamera = preload("res://mayor_camera.gd")
@@ -447,6 +448,8 @@ var _open_movement_scheme := InputBindings.DEFAULT_SCHEME
 var _open_bindings := {}
 var _settings_rebind: Button
 var _settings_actions: Button
+var _settings_export: Button
+var _settings_import: Button
 ## "Keybind conflicts" row + list, shown only when a saved binding collides
 ## with another catalog action (docs/102). The row owns one Reset per conflict.
 var _settings_conflicts: Button
@@ -2088,6 +2091,42 @@ func _build_settings_overlay() -> void:
 	_settings_actions.focus_entered.connect(_on_overlay_focus.bind(_settings_actions))
 	actions_row.add_child(_settings_actions)
 
+
+	# Keybind profiles: export the current bindings or import a saved JSON.
+	var profiles_row := HBoxContainer.new()
+	profiles_row.name = "KeybindProfilesRow"
+	profiles_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	profiles_row.add_theme_constant_override("separation", 8)
+	column.add_child(profiles_row)
+	_settings_export = Button.new()
+	_settings_export.name = "KeybindExport"
+	_settings_export.custom_minimum_size = Vector2(SETTINGS_WIDTH * 0.5 - 4.0, 40)
+	_settings_export.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_export.focus_mode = Control.FOCUS_ALL
+	_settings_export.add_theme_font_size_override("font_size", 15)
+	_settings_export.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_export.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_export.text = _i18n.t("base.ui.menu.settings.profiles.export")
+	_settings_export.accessibility_name = _settings_export.text
+	_settings_export.accessibility_description = _i18n.t("base.ui.menu.settings.profiles.a11y.export")
+	_settings_export.pressed.connect(_on_export_profile_pressed)
+	_settings_export.focus_entered.connect(_on_overlay_focus.bind(_settings_export))
+	profiles_row.add_child(_settings_export)
+	_settings_import = Button.new()
+	_settings_import.name = "KeybindImport"
+	_settings_import.custom_minimum_size = Vector2(SETTINGS_WIDTH * 0.5 - 4.0, 40)
+	_settings_import.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_import.focus_mode = Control.FOCUS_ALL
+	_settings_import.add_theme_font_size_override("font_size", 15)
+	_settings_import.add_theme_color_override("font_color", TEXT_COLOR)
+	_settings_import.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_settings_import.text = _i18n.t("base.ui.menu.settings.profiles.import")
+	_settings_import.accessibility_name = _settings_import.text
+	_settings_import.accessibility_description = _i18n.t("base.ui.menu.settings.profiles.a11y.import")
+	_settings_import.pressed.connect(_on_import_profile_pressed)
+	_settings_import.focus_entered.connect(_on_overlay_focus.bind(_settings_import))
+	profiles_row.add_child(_settings_import)
+
 	# Keybind conflicts: hidden until the catalog finds a saved binding that
 	# collides with another action in a shared context. Opening it lists every
 	# conflict with one Reset of the offending action.
@@ -2279,8 +2318,16 @@ func _build_settings_overlay() -> void:
 	_settings_rebind.focus_neighbor_top = _settings_movement.get_path()
 	_settings_rebind.focus_neighbor_bottom = _settings_actions.get_path()
 	_settings_actions.focus_neighbor_top = _settings_rebind.get_path()
-	_settings_actions.focus_neighbor_bottom = _settings_reference.get_path()
-	_settings_reference.focus_neighbor_top = _settings_actions.get_path()
+	_settings_actions.focus_neighbor_bottom = _settings_export.get_path()
+	_settings_export.focus_neighbor_top = _settings_actions.get_path()
+	_settings_export.focus_neighbor_bottom = _settings_reference.get_path()
+	_settings_export.focus_neighbor_left = _settings_import.get_path()
+	_settings_export.focus_neighbor_right = _settings_import.get_path()
+	_settings_import.focus_neighbor_top = _settings_actions.get_path()
+	_settings_import.focus_neighbor_bottom = _settings_reference.get_path()
+	_settings_import.focus_neighbor_left = _settings_export.get_path()
+	_settings_import.focus_neighbor_right = _settings_export.get_path()
+	_settings_reference.focus_neighbor_top = _settings_export.get_path()
 	_settings_reference.focus_neighbor_bottom = _settings_clear_thumbs.get_path()
 	_settings_clear_thumbs.focus_neighbor_top = _settings_reference.get_path()
 	_settings_clear_thumbs.focus_neighbor_bottom = _settings_reset.get_path()
@@ -4722,6 +4769,47 @@ func _on_rebind_pressed() -> void:
 
 ## Open or close the compact list of non-movement actions. Opening focuses the
 ## first row so a keyboard-only or D-pad player can capture without a mouse.
+func _on_export_profile_pressed() -> void:
+	var result := KeybindProfiles.export_profile(
+		_i18n.t("base.ui.menu.settings.profiles")
+	)
+	if str(result.get("status", "error")) == "ok":
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.profiles.exported",
+			{"name": str(result.get("file", ""))})
+	else:
+		_settings_status.text = _i18n.t("base.ui.menu.settings.profiles.empty")
+
+
+func _on_import_profile_pressed() -> void:
+	var profiles := KeybindProfiles.list_profiles()
+	var chosen: Dictionary = {}
+	for entry in profiles:
+		if bool(entry.get("valid", false)):
+			chosen = entry
+	if chosen.is_empty():
+		_settings_status.text = _i18n.t("base.ui.menu.settings.profiles.empty")
+		return
+	var parsed := KeybindProfiles.read_profile(str(chosen.get("path", "")))
+	var applied := KeybindProfiles.apply(parsed)
+	if str(applied.get("status", "error")) != "ok":
+		_settings_status.text = _i18n.t(
+			str(KeybindProfiles.message_key(int(applied.get("code", 0)))),
+			{"version": 1, "expected": ""})
+		return
+	_open_bindings = InputBindings.snapshot()
+	_refresh_conflicts()
+	var count := int(applied.get("conflict_count", 0))
+	if count > 0:
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.profiles.imported_conflicts",
+			{"name": str(applied.get("name", "")), "count": str(count)})
+	else:
+		_settings_status.text = _i18n.t(
+			"base.ui.menu.settings.profiles.imported",
+			{"name": str(applied.get("name", ""))})
+
+
 func _on_actions_pressed() -> void:
 	if _actions_panel == null:
 		return
