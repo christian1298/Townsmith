@@ -24,6 +24,8 @@ const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const MilestonesSmoke = preload("res://milestones_smoke.gd")
+const CitizenDetail = preload("res://citizen_detail.gd")
+const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
 const Minimap = preload("res://minimap.gd")
@@ -708,6 +710,12 @@ var citizen_panel: PanelContainer
 var citizen_text: RichTextLabel
 var citizen_visible := false
 var citizen_refresh_accum := 0.0
+## F2 row selection and the read-only detail card for that row. The card is
+## built from named-citizen, movement, and household reads only.
+var citizen_selected_index := 0
+var citizen_detail
+var citizen_detail_citizen: Dictionary = {}
+var citizen_detail_refresh_accum := 0.0
 # Lifecycle clock state. The last result is kept so the status block can show
 # the most recent tick without re-running it; the totals are presentation only.
 var lifecycle_clock_enabled := true
@@ -981,6 +989,8 @@ func _ready() -> void:
 		return
 	if user_args.has("--milestones-smoke"):
 		MilestonesSmoke.new().run(self)
+	if user_args.has("--citizen-detail-smoke"):
+		CitizenDetailSmoke.new().run(self)
 		return
 	# A fresh New City launch gets the first-hour guide and the one-shot
 	# fly-in. Resume never reopens either: loading a save is not a new city.
@@ -1097,6 +1107,13 @@ func _process(delta: float) -> void:
 			_update_citizen_panel()
 	else:
 		citizen_refresh_accum = 0.0
+	if citizen_detail != null and citizen_detail.is_open():
+		citizen_detail_refresh_accum += delta
+		if citizen_detail_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
+			citizen_detail_refresh_accum = 0.0
+			_update_citizen_detail()
+	else:
+		citizen_detail_refresh_accum = 0.0
 	if building_detail != null and building_detail.is_open():
 		building_detail_refresh_accum += delta
 		if building_detail_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
@@ -1281,6 +1298,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
 			return
+		# The F2 list owns Up/Down/Enter while it is open: the arrows move the
+		# resident row and Enter opens its read-only card. The card itself owns
+		# Esc/B and E through the dedicated branches below.
+		if citizen_visible and (citizen_detail == null or not citizen_detail.is_open()):
+			if event.physical_keycode == KEY_UP:
+				_move_citizen_selection(-1)
+				return
+			if event.physical_keycode == KEY_DOWN:
+				_move_citizen_selection(1)
+				return
+			if event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
+				_open_selected_citizen_detail()
+				return
 		# Ctrl+1..4 / Shift+1..4 save and recall the four Mayor views. Checked
 		# before the hotkey match so a preset wins over the plain lot-zone keys.
 		if _handle_camera_preset_key(event):
@@ -1323,6 +1353,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			_return_to_mayor()
 			return
 		if event.physical_keycode == KEY_ESCAPE:
+			if citizen_detail != null and citizen_detail.is_open():
+				_close_citizen_detail()
+				return
 			if building_detail != null and building_detail.is_open():
 				_close_building_detail()
 				return
@@ -1372,6 +1405,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			# The selected-building card owns B (close) and E (focus) while it is
 			# open. B otherwise cycles the starter blueprint; that is unchanged
 			# when the card is closed.
+			if citizen_detail != null and citizen_detail.is_open():
+				if event.physical_keycode == KEY_B and not event.shift_pressed:
+					_close_citizen_detail()
+					return
+				if event.physical_keycode == KEY_E and not event.ctrl_pressed:
+					_focus_citizen_detail()
+					return
 			if building_detail != null and building_detail.is_open():
 				if event.physical_keycode == KEY_B and not event.shift_pressed:
 					_close_building_detail()
@@ -2171,6 +2211,10 @@ func _setup_ui() -> void:
 	building_detail.name = "BuildingDetail"
 	building_detail.configure(i18n)
 	layer.add_child(building_detail)
+	citizen_detail = CitizenDetail.new()
+	citizen_detail.name = "CitizenDetail"
+	citizen_detail.configure(i18n)
+	layer.add_child(citizen_detail)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -2369,6 +2413,7 @@ func _photo_hud_items() -> Array:
 		dashboard_panel,
 		citizen_panel,
 		building_detail,
+		citizen_detail,
 		settlement_rename_panel,
 		_library_picker_root,
 		_save_status_label,
@@ -2668,6 +2713,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		return false
 	# B closes the selected-building card and returns focus to the build strip
 	# before the normal cancel path can open the pause overlay.
+	if citizen_detail != null and citizen_detail.is_open() and action == "ui_cancel":
+		return _close_citizen_detail()
 	if building_detail != null and building_detail.is_open() and action == "ui_cancel":
 		return _close_building_detail()
 	# B dismisses the coverage overlay first, mirroring the Esc chain.
@@ -2685,6 +2732,23 @@ func _dispatch_gamepad(action: String) -> bool:
 			if _build_pad != null:
 				_build_pad.grab_focus()
 			return not time_controls.has_control_focus()
+	# The open citizen card owns cancel (close). While the F2 list is open and
+	# the card is closed, Up/Down move the resident row and A opens the card;
+	# the ghost does not move underneath it.
+	if citizen_detail != null and citizen_detail.is_open():
+		if action in ["ui_up", "ui_down", "ui_accept"]:
+			return false
+	elif citizen_visible:
+		if action == "ui_up":
+			return _move_citizen_selection(-1)
+		if action == "ui_down":
+			return _move_citizen_selection(1)
+		if action == "ui_accept":
+			return _open_selected_citizen_detail()
+		if action == "ui_cancel":
+			_close_citizen_panel()
+			_ensure_focus_owner(_build_pad)
+			return true
 	if _library_picker_open:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
@@ -2751,7 +2815,7 @@ func _dispatch_gamepad(action: String) -> bool:
 			"guide":
 				handled = _focus_first_hour_guide()
 			"detail":
-				handled = _focus_building_detail()
+				handled = _focus_detail_card()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -6845,13 +6909,21 @@ func _toggle_citizen_panel() -> bool:
 	if citizen_visible:
 		if building_detail != null:
 			building_detail.close()
+		if citizen_detail != null:
+			citizen_detail.close()
+		citizen_selected_index = 0
 		_update_citizen_panel()
+	else:
+		if citizen_detail != null:
+			citizen_detail.close()
 	return citizen_visible
 
 func _close_citizen_panel() -> void:
 	citizen_visible = false
 	if citizen_panel != null:
 		citizen_panel.visible = false
+	if citizen_detail != null:
+		citizen_detail.close()
 	citizen_refresh_accum = 0.0
 
 
@@ -7030,6 +7102,203 @@ func _building_detail_state() -> Dictionary:
 			}
 
 	missing["services"] = "base.ui.building_detail.missing.services_not_tracked"
+	state["missing"] = missing
+	return state
+
+
+# --- Selected-citizen details (read-only, F2 rows) -------------------------
+#
+# The card is built from bridge reads only: `named_citizens_for` for identity,
+# slot, and age; the last movement payload for the route leg and progress; and
+# the population runtime for household needs, happiness, and commute. Nothing
+# here writes a citizen, household, placement, economy, or save.
+
+## One placement record by id. Read-only.
+func _placement_by_id(id: int) -> Dictionary:
+	if id < 0:
+		return {}
+	var state: Dictionary = core.world_placements()
+	for placement in state.get("placements", []):
+		if int(placement.get("id", -1)) == id:
+			return placement
+	return {}
+
+
+## The household route for a home placement, or {} when the movement layer is
+## off or the household has no reachable workplace.
+func _movement_route_for(placement_id: int) -> Dictionary:
+	for route in last_movement_state.get("route_polylines", []):
+		if int(route.get("placement_id", -1)) == placement_id:
+			return route
+	return {}
+
+
+## The sampled movement position for one citizen, or {} when it is not drawn.
+func _movement_sample_for(citizen_id: int) -> Dictionary:
+	for sample in last_movement_state.get("positions", []):
+		if int(sample.get("id", -1)) == citizen_id:
+			return sample
+	return {}
+
+
+## Named residents of the selected home, in bridge order. The F2 list and the
+## detail card share this one read so a row and a card never disagree.
+func _citizen_list() -> Array:
+	if selected_id < 0:
+		return []
+	var named: Dictionary = core.named_citizens_for(SEED, selected_id)
+	return named.get("citizens", [])
+
+
+func _move_citizen_selection(delta: int) -> bool:
+	var citizens := _citizen_list()
+	if citizens.is_empty():
+		return false
+	var next := clampi(citizen_selected_index + delta, 0, citizens.size() - 1)
+	if next == citizen_selected_index:
+		return false
+	citizen_selected_index = next
+	_update_citizen_panel()
+	return true
+
+
+func _open_selected_citizen_detail(citizen: Dictionary = {}) -> bool:
+	if citizen_detail == null:
+		return false
+	if citizen.is_empty():
+		var citizens := _citizen_list()
+		if citizens.is_empty():
+			return false
+		citizen_selected_index = clampi(citizen_selected_index, 0, citizens.size() - 1)
+		citizen = citizens[citizen_selected_index]
+	var state := _citizen_detail_state(citizen)
+	if state.is_empty():
+		citizen_detail.close()
+		return false
+	if building_detail != null:
+		building_detail.close()
+	citizen_detail_citizen = citizen.duplicate(true)
+	citizen_detail_refresh_accum = 0.0
+	return citizen_detail.show_state(state)
+
+
+func _update_citizen_detail() -> void:
+	if citizen_detail == null or not citizen_detail.is_open():
+		return
+	if citizen_detail_citizen.is_empty() or selected_id < 0:
+		citizen_detail.close()
+		return
+	var state := _citizen_detail_state(citizen_detail_citizen)
+	if state.is_empty():
+		citizen_detail.close()
+	else:
+		citizen_detail.refresh(state)
+
+
+## Esc/B path. The F2 panel stays open; focus returns to the world's build
+## strip, the stable keyboard/pad owner for the 3D view.
+func _close_citizen_detail() -> bool:
+	if citizen_detail == null or not citizen_detail.is_open():
+		return false
+	citizen_detail.close()
+	_ensure_focus_owner(_build_pad)
+	return true
+
+
+func _focus_citizen_detail() -> bool:
+	if citizen_detail == null or not citizen_detail.is_open():
+		return false
+	return citizen_detail.focus_panel()
+
+
+## The pad `detail` action (RB) focuses whichever read-only card is open.
+func _focus_detail_card() -> bool:
+	if citizen_detail != null and citizen_detail.is_open():
+		return _focus_citizen_detail()
+	return _focus_building_detail()
+
+
+func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
+	if citizen.is_empty():
+		return {}
+	var citizen_id := int(citizen.get("id", -1))
+	if citizen_id < 0:
+		return {}
+	var home_id := selected_id
+	var missing: Dictionary = {}
+	var state: Dictionary = {
+		"id": citizen_id,
+		"slot": int(citizen.get("slot", 0)),
+	}
+	var name := str(citizen.get("name", "")).strip_edges()
+	if name != "":
+		state["name"] = name
+	else:
+		missing["name"] = "base.ui.citizen_detail.missing.no_name"
+	if citizen.has("age_years"):
+		state["age_years"] = int(citizen.get("age_years", 0))
+	else:
+		missing["age"] = "base.ui.citizen_detail.missing.no_age"
+
+	var home := _placement_by_id(home_id)
+	if home.is_empty():
+		missing["home"] = "base.ui.citizen_detail.missing.no_home"
+	else:
+		var home_name := _starter_display(
+			str(home.get("blueprint_id", "")), str(home.get("name", "")))
+		if home_name.strip_edges() == "":
+			missing["home"] = "base.ui.citizen_detail.missing.no_home"
+		else:
+			state["home"] = i18n.t("base.ui.citizen_detail.home_value", {
+				"name": home_name,
+				"id": i18n.format_int(home_id),
+			})
+
+	var route := _movement_route_for(home_id)
+	if route.is_empty():
+		missing["workplace"] = "base.ui.citizen_detail.missing.no_movement"
+		missing["activity"] = "base.ui.citizen_detail.missing.no_movement"
+	else:
+		var workplace_id := int(route.get("workplace_id", -1))
+		var workplace := _placement_by_id(workplace_id)
+		if workplace.is_empty():
+			missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
+		else:
+			var workplace_name := _starter_display(
+				str(workplace.get("blueprint_id", "")), str(workplace.get("name", "")))
+			if workplace_name.strip_edges() == "":
+				missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
+			else:
+				state["workplace"] = workplace_name
+				var industry_kind := str(industry_kinds.get(workplace_id, ""))
+				if industry_kind != "":
+					state["industry"] = _content_display(
+						"base.content.industry.%s" % industry_kind, industry_kind)
+		var sample := _movement_sample_for(citizen_id)
+		var leg := str(sample.get("leg", ""))
+		if sample.is_empty() or leg == "":
+			missing["activity"] = "base.ui.citizen_detail.missing.no_activity"
+		else:
+			state["activity"] = {
+				"leg": leg,
+				"progress": float(sample.get("route_progress", 0.0)),
+			}
+
+	var household := _household_for(home_id)
+	if household.is_empty():
+		missing["needs"] = "base.ui.citizen_detail.missing.no_household"
+		missing["happiness"] = "base.ui.citizen_detail.missing.no_household"
+		missing["commute"] = "base.ui.citizen_detail.missing.no_household"
+	else:
+		state["needs"] = {
+			"food": float(household.get("food", 0.0)),
+			"water": float(household.get("water", 0.0)),
+			"rest": float(household.get("rest", 0.0)),
+		}
+		state["happiness"] = float(household.get("happiness", 0.0))
+		state["commute_m"] = float(household.get("commute_m", 0.0))
+		state["employed"] = bool(citizen.get("employed", false))
+
 	state["missing"] = missing
 	return state
 
@@ -7277,15 +7546,23 @@ func _update_citizen_panel() -> void:
 	var named: Dictionary = core.named_citizens_for(SEED, selected_id)
 	var citizens: Array = named.get("citizens", [])
 	if citizens.is_empty():
+		citizen_selected_index = 0
 		lines.append(i18n.t("base.ui.citizen.no_named"))
 	else:
-		for citizen in citizens:
-			lines.append(i18n.t("base.ui.citizen.resident_line", {
+		citizen_selected_index = clampi(citizen_selected_index, 0, citizens.size() - 1)
+		lines.append(i18n.t("base.ui.citizen.select_hint"))
+		for index in citizens.size():
+			var citizen: Dictionary = citizens[index]
+			var resident_line: String = i18n.t("base.ui.citizen.resident_line", {
 				"name": str(citizen.get("name", "?")),
 				"slot": int(citizen.get("slot", 0)) + 1,
 				"age": int(citizen.get("age_years", 0)),
 				"employment": i18n.t("base.ui.citizen.employed") if bool(citizen.get("employed", false)) else i18n.t("base.ui.citizen.unemployed"),
-			}))
+			})
+			if index == citizen_selected_index:
+				lines.append("[color=#f9c73f]> %s[/color]" % resident_line.trim_prefix("· "))
+			else:
+				lines.append(resident_line)
 	var household := _household_for(selected_id)
 	if household.is_empty():
 		lines.append("")
