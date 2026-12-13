@@ -12414,6 +12414,9 @@ func _pause_smoke_quit() -> void:
 ## smoke never swaps the scene. The menu itself owns the AppState flag.
 func _pause_smoke_new_city() -> bool:
 	_pause_smoke_new_city_calls += 1
+	AppState.resume_requested = false
+	AppState.new_city_requested = true
+	AppState.set_slot(1)
 	return true
 
 
