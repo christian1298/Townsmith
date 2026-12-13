@@ -2273,7 +2273,7 @@ impl ServerWorld {
                 start: road.start,
                 end: road.end,
                 width_m: road.width_m,
-                one_way: false,
+                one_way: road.one_way,
             })
             .collect();
         roads.sort_unstable_by_key(|road| road.id);

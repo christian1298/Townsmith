@@ -928,6 +928,9 @@ pub struct RoadView {
     pub end: [i32; 2],
     /// Road width in metres.
     pub width_m: u8,
+    /// Directed travel: the segment may only be used from `start` to `end`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_way: bool,
 }
 
 /// One building detail in [`ServerMessage::InterestView`].
