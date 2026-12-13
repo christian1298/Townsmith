@@ -558,8 +558,32 @@ impl UtilityStore {
     /// demand also lowers the city-wide service share. Sites still inside
     /// their campaign lead time contribute no capacity or coverage.
     pub fn refresh(&mut self, consumers: &[UtilityConsumer]) -> UtilityReport {
+        self.refresh_with_heating(consumers, 1.0)
+    }
+
+    /// Recompute service coverage with a residential power-demand multiplier.
+    ///
+    /// `heating_factor` is the weather winter multiplier (`1.0` outside
+    /// winter); it scales both the reported power demand and the covered
+    /// demand, so a fixed capacity serves a smaller share in a cold month.
+    /// [`Self::refresh`] is exactly `refresh_with_heating(consumers, 1.0)`, so
+    /// a caller without weather keeps its exact numbers.
+    pub fn refresh_with_heating(
+        &mut self,
+        consumers: &[UtilityConsumer],
+        heating_factor: f64,
+    ) -> UtilityReport {
+        let heating = if heating_factor.is_finite() && heating_factor >= 0.0 {
+            heating_factor
+        } else {
+            1.0
+        };
         let water_demand: f64 = consumers.iter().map(UtilityConsumer::water_demand).sum();
-        let power_demand: f64 = consumers.iter().map(UtilityConsumer::power_demand).sum();
+        let power_demand: f64 = consumers
+            .iter()
+            .map(UtilityConsumer::power_demand)
+            .sum::<f64>()
+            * heating;
         let water_capacity: f64 = self
             .water_sites
             .values()
@@ -573,7 +597,8 @@ impl UtilityStore {
             .map(|site| site.capacity)
             .sum();
         let water_covered = covered_demand(consumers, &self.water_sites, UtilityDemand::Water);
-        let power_covered = covered_demand(consumers, &self.power_sites, UtilityDemand::Power);
+        let power_covered =
+            covered_demand(consumers, &self.power_sites, UtilityDemand::Power) * heating;
         let water = supply_share(
             water_demand,
             water_covered,
@@ -862,6 +887,42 @@ mod tests {
         assert_eq!(report.power_demand, 3.0);
         assert_eq!(report.water_sites, 0);
         assert_eq!(report.power_sites, 0);
+    }
+
+    #[test]
+    fn neutral_heating_matches_the_legacy_refresh() {
+        let consumers = [consumer(1, 12, 4, 0.0, 0.0), consumer(2, 8, 2, 60.0, 0.0)];
+        let mut plain = UtilityStore::new(2026);
+        plain
+            .add_site(10, UtilityKind::Power, [0.0, 0.0, 0.0])
+            .expect("power site");
+        plain
+            .add_site(11, UtilityKind::Water, [0.0, 0.0, 0.0])
+            .expect("water site");
+        let mut heated = plain.clone();
+        let legacy = plain.refresh(&consumers);
+        let neutral = heated.refresh_with_heating(&consumers, 1.0);
+        assert_eq!(legacy, neutral);
+        assert_eq!(plain.power_supply, heated.power_supply);
+    }
+
+    #[test]
+    fn winter_heating_raises_power_demand_and_lowers_supply() {
+        let consumers = [consumer(1, 1_600, 0, 0.0, 0.0)];
+        let mut store = UtilityStore::new(2026);
+        store
+            .add_site(10, UtilityKind::Power, [0.0, 0.0, 0.0])
+            .expect("power site");
+        let mild = store.refresh(&consumers);
+        let winter = store.refresh_with_heating(&consumers, 1.35);
+        // 1,600 residents at 0.25 power each; one site serves 300.
+        assert!((mild.power_demand - 400.0).abs() < 1e-9);
+        assert!((winter.power_demand - 540.0).abs() < 1e-9);
+        assert!(winter.power_supply < mild.power_supply);
+        assert_eq!(winter.water_demand, mild.water_demand);
+        // A non-finite factor falls back to neutral instead of poisoning.
+        let fallback = store.refresh_with_heating(&consumers, f64::NAN);
+        assert_eq!(fallback, mild);
     }
 
     #[test]

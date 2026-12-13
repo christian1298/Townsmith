@@ -42,6 +42,7 @@ use core_city::content_loader::{
 use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
+use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_tax_multipliers};
 use core_city::{
     advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
@@ -1249,6 +1250,83 @@ struct PreparedSave {
     json: String,
 }
 
+/// Bridge-local weather clock for the simulation modifiers (D-018).
+///
+/// The shell sets this from the same simulated clock and seed the visual
+/// layer uses, before the construction tick, so the modifier the tick sees is
+/// deterministic for a save, a seed, and a tick count. It is never serialized
+/// and starts disabled, which keeps every existing bridge golden neutral.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WeatherSimClock {
+    sim_seconds: f64,
+    seed: u64,
+    enabled: bool,
+}
+
+impl Default for WeatherSimClock {
+    fn default() -> Self {
+        Self {
+            sim_seconds: 0.0,
+            seed: weather_model::DEFAULT_WEATHER_SEED,
+            enabled: false,
+        }
+    }
+}
+
+impl WeatherSimClock {
+    /// Sanitize a shell configuration: a non-finite or negative clock reads
+    /// as midnight on day 0, and a negative seed falls back to the default.
+    fn sanitized(sim_seconds: f64, seed: i64, enabled: bool) -> Self {
+        Self {
+            sim_seconds: if sim_seconds.is_finite() && sim_seconds > 0.0 {
+                sim_seconds
+            } else {
+                0.0
+            },
+            seed: if seed < 0 {
+                weather_model::DEFAULT_WEATHER_SEED
+            } else {
+                seed as u64
+            },
+            enabled,
+        }
+    }
+
+    /// Modifiers for the day this clock reads.
+    fn modifiers(self) -> WeatherModifiers {
+        weather_model::modifiers_for(
+            weather_model::day_for_seconds(self.sim_seconds),
+            self.seed,
+            self.enabled,
+        )
+    }
+}
+
+/// Plain view of the weather keys [`TownsmithCore::construction_summary`]
+/// publishes, so the mapping is testable without the engine runtime.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WeatherSummary {
+    enabled: bool,
+    condition: &'static str,
+    season: &'static str,
+    day: u64,
+    build_speed: f64,
+    heating_demand: f64,
+}
+
+impl WeatherSummary {
+    fn from_modifiers(modifiers: &WeatherModifiers) -> Self {
+        Self {
+            enabled: modifiers.enabled,
+            condition: modifiers.condition.as_str(),
+            season: modifiers.season.as_str(),
+            day: modifiers.day,
+            build_speed: modifiers.construction_speed,
+            heating_demand: modifiers.heating_demand,
+        }
+    }
+}
+
 /// Coarse bridge object used by the Godot shell.
 #[derive(GodotClass)]
 #[class(init, base=RefCounted)]
@@ -1275,6 +1353,9 @@ struct TownsmithCore {
     /// load. Bridge-only: never serialized and not part of any checksum.
     resolved_blueprint_paths: Mutex<ResolvedBlueprintPaths>,
     construction: Mutex<ConstructionStore>,
+    /// Bridge-local weather clock for the simulation modifiers. Never
+    /// serialized; starts disabled so existing goldens stay neutral.
+    weather_sim: Mutex<WeatherSimClock>,
     roads: Mutex<Option<RoadStore>>,
     /// Charges recorded by [`TownsmithCore::road_add`], keyed by segment id.
     /// Bridge-only: never serialized and cleared by a load, a road clear, or
@@ -1330,6 +1411,7 @@ impl Default for TownsmithCore {
             voxel_edits: Mutex::new(BTreeMap::new()),
             resolved_blueprint_paths: Mutex::new(ResolvedBlueprintPaths::default()),
             construction: Mutex::new(ConstructionStore::default()),
+            weather_sim: Mutex::new(WeatherSimClock::default()),
             roads: Mutex::new(None),
             road_charges: Mutex::new(BTreeMap::new()),
             bulldoze_snapshot: Mutex::new(None),
@@ -5267,6 +5349,64 @@ impl TownsmithCore {
         result
     }
 
+    /// Configure the bridge-local weather clock for simulation modifiers.
+    ///
+    /// `sim_seconds` is the same simulated clock the HUD and the visual
+    /// weather layer read; `seed` is the world seed; `enabled` is the
+    /// persisted "weather affects simulation" setting. Returns the new
+    /// [`Self::weather_sim_state`]. A non-finite clock reads as midnight on
+    /// day 0 and a negative seed falls back to the visual layer's default.
+    /// Nothing is serialized: a load starts neutral until the shell calls
+    /// this again.
+    #[func]
+    fn weather_sim_configure(&self, sim_seconds: f64, seed: i64, enabled: bool) -> VarDictionary {
+        let clock = WeatherSimClock::sanitized(sim_seconds, seed, enabled);
+        *self
+            .weather_sim
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = clock;
+        self.weather_sim_state()
+    }
+
+    /// Current weather modifiers the simulation would apply this tick.
+    ///
+    /// Returns `{ ok, enabled, day, season, condition, intensity,
+    /// construction_speed, heating_demand, seed }`. The multipliers are
+    /// exactly `1.0` while the layer is disabled, so a disabled save keeps its
+    /// current numbers.
+    #[func]
+    fn weather_sim_state(&self) -> VarDictionary {
+        let clock = *self
+            .weather_sim
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        weather_modifiers_dictionary(&clock.modifiers(), clock.seed)
+    }
+
+    /// Pure probe: the modifiers for an explicit day and seed.
+    ///
+    /// The headless contract uses this to find a rain or winter day without
+    /// moving the live clock. A negative day reads as day 0 and a negative
+    /// seed falls back to the visual layer's default.
+    #[func]
+    fn weather_sim_for_day(&self, day: i64, seed: i64, enabled: bool) -> VarDictionary {
+        let clock = WeatherSimClock::sanitized(0.0, seed, enabled);
+        let day = u64::try_from(day).unwrap_or(0);
+        weather_modifiers_dictionary(
+            &weather_model::modifiers_for(day, clock.seed, enabled),
+            clock.seed,
+        )
+    }
+
+    /// Weather modifiers for the bridge clock. Callers read this before
+    /// taking the construction or utility locks.
+    fn weather_modifiers(&self) -> WeatherModifiers {
+        self.weather_sim
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .modifiers()
+    }
+
     /// Advance every construction site by `delta_seconds`.
     ///
     /// Returns `{ ok, completed[], phase_changed[], active, stalled,
@@ -5277,11 +5417,14 @@ impl TownsmithCore {
         if !delta_seconds.is_finite() {
             return placement_simple_error("invalid_delta", "construction delta must be finite");
         }
+        // Read the weather clock before the construction lock so a slowed
+        // site and the HUD always describe the same day.
+        let weather_speed = self.weather_modifiers().construction_speed;
         let mut store = self
             .construction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let report = store.tick(delta_seconds);
+        let report = store.tick_scaled(delta_seconds, weather_speed);
         let (payments, completed_at_s) = {
             let mut economy = self
                 .economy
@@ -5357,6 +5500,8 @@ impl TownsmithCore {
     /// Construction counts and shared resources.
     #[func]
     fn construction_summary(&self) -> VarDictionary {
+        // Weather first: one lock, read before the construction store.
+        let weather = WeatherSummary::from_modifiers(&self.weather_modifiers());
         let store = self
             .construction
             .lock()
@@ -5408,6 +5553,15 @@ impl TownsmithCore {
             "seconds_per_game_day",
             store.time_scale().seconds_per_game_day().unwrap_or(0.0),
         );
+        // Additive weather keys (D-018): the HUD shows "Rain: build speed 75%".
+        // Neutral values while the layer is disabled keep the base payload
+        // identical in effect to a build without weather.
+        result.set("weather_enabled", weather.enabled);
+        result.set("weather_condition", &GString::from(weather.condition));
+        result.set("weather_season", &GString::from(weather.season));
+        result.set("weather_day", weather.day as i64);
+        result.set("weather_build_speed", weather.build_speed);
+        result.set("weather_heating_demand", weather.heating_demand);
         result.set(
             "checksum",
             &GString::from(&format!("{:016x}", store.checksum())),
@@ -8468,6 +8622,8 @@ impl TownsmithCore {
     /// Return utility sites, coverage, demand, and service shares.
     #[func]
     fn utilities_state(&self) -> VarDictionary {
+        // Weather first, then the utility locks.
+        let heating = self.weather_modifiers().heating_demand;
         let consumers = self.collect_utility_consumers();
         let mut guard = self
             .utilities
@@ -8475,7 +8631,7 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         match guard.as_mut() {
             Some(store) => {
-                let report = store.refresh(&consumers);
+                let report = store.refresh_with_heating(&consumers, heating);
                 utility_payload(store, &report)
             }
             None => utility_closed_payload(consumers.len()),
@@ -8500,6 +8656,7 @@ impl TownsmithCore {
             }
         }
         let consumers = self.collect_utility_consumers();
+        let heating = self.weather_modifiers().heating_demand;
         let mut guard = self
             .utilities
             .lock()
@@ -8512,7 +8669,7 @@ impl TownsmithCore {
                         "the utilities store belongs to a different seed",
                     );
                 }
-                let report = store.refresh(&consumers);
+                let report = store.refresh_with_heating(&consumers, heating);
                 utility_payload(store, &report)
             }
             None => utility_closed_payload(consumers.len()),
@@ -9673,6 +9830,9 @@ impl TownsmithCore {
             });
             let consumers =
                 completed_utility_consumers(Some(&store), &construction, population.as_ref());
+            // Save normalization stays neutral: a stored supply must not
+            // depend on when the shell configured the weather clock. The next
+            // live `utilities_state` refresh applies the heating factor.
             utilities.refresh(&consumers);
             if let Err(error) = utilities.validate() {
                 return placement_simple_error("invalid_utilities", error.to_string());
@@ -10741,6 +10901,9 @@ impl TownsmithCore {
         if let Some(utilities) = utilities.as_mut() {
             let consumers =
                 completed_utility_consumers(Some(&store), &construction, Some(&population));
+            // Load normalization stays neutral for the same reason as a save:
+            // a load is independent of the clock configured after it. The
+            // next live refresh applies the weather heating factor.
             utilities.refresh(&consumers);
             if let Err(error) = utilities.validate() {
                 return placement_simple_error("invalid_utilities", error.to_string());
@@ -15275,6 +15438,25 @@ fn utility_closed_payload(consumers: usize) -> VarDictionary {
     result.set("consumers", consumers as i64);
     result.set("sites", &Array::<VarDictionary>::new().to_variant());
     result.set("checksum", &GString::from("0000000000000000"));
+    result
+}
+
+/// Bridge payload for one set of weather modifiers.
+///
+/// Kept beside [`utility_payload`] with the other payload builders. The
+/// multipliers are exactly `1.0` when the layer is disabled, so a caller can
+/// read them unconditionally.
+fn weather_modifiers_dictionary(modifiers: &WeatherModifiers, seed: u64) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("enabled", modifiers.enabled);
+    result.set("day", modifiers.day as i64);
+    result.set("season", &GString::from(modifiers.season.as_str()));
+    result.set("condition", &GString::from(modifiers.condition.as_str()));
+    result.set("intensity", modifiers.intensity);
+    result.set("construction_speed", modifiers.construction_speed);
+    result.set("heating_demand", modifiers.heating_demand);
+    result.set("seed", seed as i64);
     result
 }
 
@@ -24583,5 +24765,60 @@ mod tests {
                 .map_or(0.0, |e| e.balance),
             balance
         );
+    }
+
+    #[test]
+    fn weather_sim_clock_defaults_to_disabled_and_neutral() {
+        let clock = WeatherSimClock::default();
+        assert_eq!(clock.seed, weather_model::DEFAULT_WEATHER_SEED);
+        let modifiers = clock.modifiers();
+        assert!(!modifiers.enabled);
+        assert_eq!(modifiers.construction_speed, 1.0);
+        assert_eq!(modifiers.heating_demand, 1.0);
+    }
+
+    #[test]
+    fn weather_sim_clock_reports_rain_speed_for_day_zero() {
+        let clock = WeatherSimClock::sanitized(0.0, 2026, true);
+        let modifiers = clock.modifiers();
+        assert!(modifiers.enabled);
+        assert_eq!(modifiers.day, 0);
+        assert_eq!(modifiers.condition.as_str(), "rain");
+        assert_eq!(modifiers.construction_speed, 0.75);
+        assert_eq!(modifiers.heating_demand, 1.0);
+        // Day 90 is winter: heating rises whatever the condition is.
+        let winter = WeatherSimClock::sanitized(90.0 * 60.0, 2026, true).modifiers();
+        assert_eq!(winter.day, 90);
+        assert_eq!(winter.season.as_str(), "winter");
+        assert_eq!(winter.heating_demand, 1.35);
+    }
+
+    #[test]
+    fn weather_sim_clock_sanitizes_input() {
+        let nan = WeatherSimClock::sanitized(f64::NAN, -3, true);
+        assert_eq!(nan.sim_seconds, 0.0);
+        assert_eq!(nan.seed, weather_model::DEFAULT_WEATHER_SEED);
+        let negative = WeatherSimClock::sanitized(-10.0, 9, false);
+        assert_eq!(negative.sim_seconds, 0.0);
+        assert_eq!(negative.seed, 9);
+        assert!(!negative.enabled);
+        assert_eq!(negative.modifiers().construction_speed, 1.0);
+    }
+
+    #[test]
+    fn weather_summary_maps_neutral_and_rain() {
+        let neutral = WeatherSummary::from_modifiers(&weather_model::modifiers_for(0, 2026, false));
+        assert!(!neutral.enabled);
+        assert_eq!(neutral.condition, "rain");
+        assert_eq!(neutral.season, "spring");
+        assert_eq!(neutral.build_speed, 1.0);
+        assert_eq!(neutral.heating_demand, 1.0);
+        let rain = WeatherSummary::from_modifiers(&weather_model::modifiers_for(0, 2026, true));
+        assert!(rain.enabled);
+        assert_eq!(rain.condition, "rain");
+        assert_eq!(rain.build_speed, 0.75);
+        let winter = WeatherSummary::from_modifiers(&weather_model::modifiers_for(90, 2026, true));
+        assert_eq!(winter.season, "winter");
+        assert_eq!(winter.heating_demand, 1.35);
     }
 }
