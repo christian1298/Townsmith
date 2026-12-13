@@ -115,7 +115,7 @@ func cancel() -> bool:
 	return true
 
 
-func rotate() -> bool:
+func rotate_ghost() -> bool:
 	if not _armed:
 		return false
 	_rotation = (_rotation + 90) % 360

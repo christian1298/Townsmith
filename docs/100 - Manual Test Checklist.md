@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-17
+updated: 2026-12-18
 tags:
   - townsmith
   - qa
@@ -246,6 +246,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-39 | Watch the HUD weather line through several simulated days, then disable weather visuals in Settings. | A compact line names the next three days with `°` clear, `~` rain, and `*` snow marks and the localized state names; the screen reader reads a full sentence naming each state. The forecast follows the deterministic schedule (same on reload) and disappears when weather visuals are off. Headless contract: `WEATHER_FORECAST status=ok checks=<n> next=3 disabled=1 i18n=1 a11y=1 stable=1` via `scripts/smoke_weather.sh`. |
 | B-41 | In the save-slot picker, select a slot and press **Rename**. Commit with Enter and again with **Save**; then clear the name, type 30 characters, and cancel a rename. | Empty names are refused with a localized hint and the field keeps focus; long names clamp to 24 characters with a `shortened` hint; Save and Enter commit the same live text; Cancel leaves the stored name untouched; renaming is refused while a delete confirmation is open; the world JSON stays byte-identical and duplicate names are allowed. Save joins the row pad ring and EN/DE labels differ. Headless contract: `SLOT_RENAME status=ok checks=<n> commit=1 cancel=1 empty=1 clamp=1 bytes=1 pad=1 i18n=1` via `scripts/smoke_save_slots.sh`. |
 | B-43 | Open the benchmark screen and Tab to a route row, then press **Play**; press Space to pause, Esc to stop, R to reset. Then point `--playback-route` at a truncated file. | Playback advances the preview clock and camera, pause freezes it, stop returns to the first keyframe, reset clears progress; a malformed route is refused with a named reason and the report/gate lines do not change. Headless contract: `BENCH_PLAYBACK status=ok checks=<n> play=1 stop=1 reset=1 corrupt=1 noresult=1 pad=1 i18n=1`. |
+| B-44 | Place a building and wait for it to finish, then press `Shift+M` (plain `M` is the minimap, so the chord is deliberate) or select the building and press `Shift+M` again to aim. Move the ghost, press `R`, click/A, then `Ctrl+Z`. Repeat over an occupied cell and with a pad. | A translucent footprint ghost in the build ghost's green/red palette follows the grid cell and names the building in the bottom-left chip with the reason when blocked. Moving is one cost-neutral bridge edit: the building keeps its id, blueprint, name, cost, condition, and repair stamp, a completed site stays complete, the treasury does not move (`charge = 0`), and the placement checksum changes once. An occupied or invalid cell refuses with the chip naming the reason and leaves the checksum untouched. `Ctrl+Z` restores the exact pre-move placement checksum, and undo is single-level. Pad `A` confirms, `B` cancels (after the detail card closes), `X` rotates, and the D-pad walks the ghost. EN/DE chip copy and bounded screen-reader labels are covered by `scripts/smoke_building_move.sh` (`BUILDING_MOVE status=ok checks=<n> move=1 id=1 overlap=1 undo=1 cost=0 pad=1 i18n=1`). |
 
 **Pass / Fail / Notes:**
 

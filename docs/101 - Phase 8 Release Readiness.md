@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-17
+updated: 2026-12-18
 tags:
   - townsmith
   - release
@@ -169,6 +169,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Steam achievements / Workshop / cloud | **Missing** | — | Integration + store configuration |
 | Marketing trailer and store page | **Missing** | — | — |
 | Privacy and crash-consent copy | **Partial** | `[privacy] crash_reports` off/ask/always with EN/DE Settings copy and local-only reports (`PRIVACY_CONSENT status=ok default=ask off=1 ask=1 persist=1 capture=1`); [[107 - Privacy and Crash Consent]] | Platform crash upload, a native first-crash dialog, and localized store-policy copy remain external |
+| Moving a completed building | **Ready** | `world_move_placement` relocates one placement in place (`center`, `rotation`, `footprint`, `foundation` only): id, blueprint, name, cost, condition and repair stamp, and the construction site are untouched, the treasury is never charged (`charge = 0`), and a mirror call restores the exact placement checksum. The `Shift+M` tool draws a grid-snapped ghost through `world_validate_move` (terrain, water, slope, overlap, district policy) and `Ctrl+Z` undoes one move (`BUILDING_MOVE status=ok checks=45 move=1 id=1 overlap=1 undo=1 cost=0 pad=1 i18n=1`; `cargo test -p godot_ext` covers the record and deletion-free invariants); [[100 - Manual Test Checklist]] B-40 | A drag-batch move, moving a building with attached roads, and a multiplayer placement command remain follow-ups |
 | Rollback plan | **Ready** | Atomic `.bak`, `--save-rotate 0..=10` chain, `--verify-save` (`SERVER_VERIFY`), `--verify-all` read-only chain report (`SERVER_VERIFY_ALL status=ok/degraded/failed`, SHA-256 per file, exit 0/1/2/3; `scripts/smoke_verify_all.sh`: `VERIFY_ALL_SMOKE status=ok ok=1 degraded=1 failed=1 json=1`), `scripts/rollback_check.sh` chain inventory (`ROLLBACK_CHECK status=ok`), and a deterministic rehearsal (`scripts/restore_drill.sh`: `RESTORE_DRILL status=ok steps=7 backups=4 corrupt=1 restore=1 verify=1 checksum=…`); [[106 - Rollback Runbook]] | A real drill on a staging server (its disk, permissions, live-service swap, and off-host copy) is still recommended |
 | Server world stats | **Ready** | `townsmith-server --stats --save PATH [--json]` loads a save read-only and prints counts, population, and checksum (`SERVER_STATS status=ok version=1 content=base bytes=… checksum=…`); [[104 - Dedicated Server Runbook]] | — |
 

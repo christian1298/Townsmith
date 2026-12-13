@@ -3175,7 +3175,7 @@ func _dispatch_gamepad(action: String) -> bool:
 					handled = _open_pause_menu()
 			"rotate":
 				if building_move != null and building_move.is_armed():
-					handled = building_move.rotate()
+					handled = building_move.rotate_ghost()
 					_refresh_building_move()
 				else:
 					handled = _rotate_placement()
