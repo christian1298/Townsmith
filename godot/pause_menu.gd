@@ -3085,9 +3085,13 @@ func _start_new_city() -> void:
 	_new_city_calls += 1
 	# One-shot cross-scene hand-off: a fresh city starts in the default slot
 	# with no resume, exactly like the front-end New City action.
-	AppState.resume_requested = false
-	AppState.new_city_requested = true
-	AppState.set_slot(1)
+	# Resolved dynamically: `-s` script smokes load this menu before autoloads
+	# exist, so a bare `AppState` identifier would fail to compile there.
+	var app_state = get_node_or_null("/root/AppState")
+	if app_state != null:
+		app_state.resume_requested = false
+		app_state.new_city_requested = true
+		app_state.set_slot(1)
 	var result = null
 	if _new_city_callback.is_valid():
 		result = _new_city_callback.call()
@@ -3096,7 +3100,8 @@ func _start_new_city() -> void:
 	var ok := true if result == null else bool(result)
 	if ok:
 		return
-	AppState.new_city_requested = false
+	if app_state != null:
+		app_state.new_city_requested = false
 	_open = true
 	_root.visible = true
 	get_tree().paused = true
