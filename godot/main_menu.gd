@@ -381,6 +381,16 @@ var _sensitivity := MenuSettings.DEFAULT_SENSITIVITY
 var _open_sensitivity := MenuSettings.DEFAULT_SENSITIVITY
 var _invert_y := MenuSettings.DEFAULT_INVERT_Y
 var _open_invert_y := MenuSettings.DEFAULT_INVERT_Y
+## Pointer camera toggles (docs/102). Both default off; the preview is live, the
+## value persists only on Save, and Cancel restores the opening pair.
+var _camera_edge_scroll := MenuSettings.DEFAULT_CAMERA_EDGE_SCROLL
+var _open_camera_edge_scroll := MenuSettings.DEFAULT_CAMERA_EDGE_SCROLL
+var _camera_zoom_to_cursor := MenuSettings.DEFAULT_CAMERA_ZOOM_TO_CURSOR
+var _open_camera_zoom_to_cursor := MenuSettings.DEFAULT_CAMERA_ZOOM_TO_CURSOR
+var _settings_edge_scroll_label: Label
+var _settings_edge_scroll: OptionButton
+var _settings_zoom_cursor_label: Label
+var _settings_zoom_cursor: OptionButton
 var _settings_sensitivity_label: Label
 var _settings_sensitivity: HSlider
 var _settings_sensitivity_value: Label
@@ -1814,6 +1824,58 @@ func _build_settings_overlay() -> void:
 	_settings_invert.focus_entered.connect(_on_overlay_focus.bind(_settings_invert))
 	invert_row.add_child(_settings_invert)
 
+	var edge_scroll_row := HBoxContainer.new()
+	edge_scroll_row.name = "CameraEdgeScrollRow"
+	edge_scroll_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(edge_scroll_row)
+	_settings_edge_scroll_label = Label.new()
+	_settings_edge_scroll_label.name = "CameraEdgeScrollLabel"
+	_settings_edge_scroll_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_edge_scroll_label.add_theme_font_size_override("font_size", 16)
+	_settings_edge_scroll_label.add_theme_color_override("font_color", TEXT_COLOR)
+	edge_scroll_row.add_child(_settings_edge_scroll_label)
+	_settings_edge_scroll = OptionButton.new()
+	_settings_edge_scroll.name = "CameraEdgeScroll"
+	_settings_edge_scroll.focus_mode = Control.FOCUS_ALL
+	_settings_edge_scroll.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_edge_scroll.add_item(_i18n.t(
+			"base.ui.menu.settings.camera_edge_scroll.on"
+			if enabled
+			else "base.ui.menu.settings.camera_edge_scroll.off"
+		))
+	_settings_edge_scroll.item_selected.connect(_on_camera_edge_scroll_selected)
+	_settings_edge_scroll.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_edge_scroll)
+	)
+	edge_scroll_row.add_child(_settings_edge_scroll)
+
+	var zoom_cursor_row := HBoxContainer.new()
+	zoom_cursor_row.name = "CameraZoomCursorRow"
+	zoom_cursor_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(zoom_cursor_row)
+	_settings_zoom_cursor_label = Label.new()
+	_settings_zoom_cursor_label.name = "CameraZoomCursorLabel"
+	_settings_zoom_cursor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_zoom_cursor_label.add_theme_font_size_override("font_size", 16)
+	_settings_zoom_cursor_label.add_theme_color_override("font_color", TEXT_COLOR)
+	zoom_cursor_row.add_child(_settings_zoom_cursor_label)
+	_settings_zoom_cursor = OptionButton.new()
+	_settings_zoom_cursor.name = "CameraZoomToCursor"
+	_settings_zoom_cursor.focus_mode = Control.FOCUS_ALL
+	_settings_zoom_cursor.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_zoom_cursor.add_item(_i18n.t(
+			"base.ui.menu.settings.camera_zoom_to_cursor.on"
+			if enabled
+			else "base.ui.menu.settings.camera_zoom_to_cursor.off"
+		))
+	_settings_zoom_cursor.item_selected.connect(_on_camera_zoom_cursor_selected)
+	_settings_zoom_cursor.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_zoom_cursor)
+	)
+	zoom_cursor_row.add_child(_settings_zoom_cursor)
+
 	var color_row := HBoxContainer.new()
 	color_row.name = "ColorModeRow"
 	color_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2216,8 +2278,12 @@ func _build_settings_overlay() -> void:
 	_settings_sensitivity.focus_neighbor_top = _settings_ui_scale.get_path()
 	_settings_sensitivity.focus_neighbor_bottom = _settings_invert.get_path()
 	_settings_invert.focus_neighbor_top = _settings_sensitivity.get_path()
-	_settings_invert.focus_neighbor_bottom = _settings_color_mode.get_path()
-	_settings_color_mode.focus_neighbor_top = _settings_invert.get_path()
+	_settings_invert.focus_neighbor_bottom = _settings_edge_scroll.get_path()
+	_settings_edge_scroll.focus_neighbor_top = _settings_invert.get_path()
+	_settings_edge_scroll.focus_neighbor_bottom = _settings_zoom_cursor.get_path()
+	_settings_zoom_cursor.focus_neighbor_top = _settings_edge_scroll.get_path()
+	_settings_zoom_cursor.focus_neighbor_bottom = _settings_color_mode.get_path()
+	_settings_color_mode.focus_neighbor_top = _settings_zoom_cursor.get_path()
 	_settings_color_mode.focus_neighbor_bottom = _settings_motion.get_path()
 	# The disabled Autosave row is not a focus stop, so the ring skips it.
 	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
@@ -2304,6 +2370,7 @@ func _build_settings_overlay() -> void:
 	for option in [
 		_settings_language, _settings_window, _settings_vsync, _settings_fps,
 		_settings_ui_scale, _settings_invert, _settings_color_mode,
+		_settings_edge_scroll, _settings_zoom_cursor,
 		_settings_autosave, _settings_motion, _settings_movement,
 		_settings_announcements,
 	]:
@@ -2418,6 +2485,28 @@ func _apply_locale(locale: String) -> String:
 	if _settings_invert != null:
 		_settings_invert.set_item_text(0, _i18n.t("base.ui.menu.settings.invert_y.on"))
 		_settings_invert.set_item_text(1, _i18n.t("base.ui.menu.settings.invert_y.off"))
+	if _settings_edge_scroll_label != null:
+		_settings_edge_scroll_label.text = _i18n.t(
+			"base.ui.menu.settings.camera_edge_scroll"
+		)
+	if _settings_edge_scroll != null:
+		_settings_edge_scroll.set_item_text(
+			0, _i18n.t("base.ui.menu.settings.camera_edge_scroll.on")
+		)
+		_settings_edge_scroll.set_item_text(
+			1, _i18n.t("base.ui.menu.settings.camera_edge_scroll.off")
+		)
+	if _settings_zoom_cursor_label != null:
+		_settings_zoom_cursor_label.text = _i18n.t(
+			"base.ui.menu.settings.camera_zoom_to_cursor"
+		)
+	if _settings_zoom_cursor != null:
+		_settings_zoom_cursor.set_item_text(
+			0, _i18n.t("base.ui.menu.settings.camera_zoom_to_cursor.on")
+		)
+		_settings_zoom_cursor.set_item_text(
+			1, _i18n.t("base.ui.menu.settings.camera_zoom_to_cursor.off")
+		)
 	if _settings_language_label != null:
 		_settings_language_label.text = _i18n.t("base.ui.menu.settings.language")
 	if _settings_language != null:
@@ -2652,6 +2741,18 @@ func _refresh_accessibility() -> void:
 		_settings_autosave_label.text,
 		_i18n.t("base.ui.menu.a11y.autosave_disabled")
 	)
+	if _settings_edge_scroll != null:
+		_a11y_set(
+			_settings_edge_scroll,
+			_settings_edge_scroll_label.text,
+			_i18n.t("base.ui.menu.a11y.camera_edge_scroll_hint")
+		)
+	if _settings_zoom_cursor != null:
+		_a11y_set(
+			_settings_zoom_cursor,
+			_settings_zoom_cursor_label.text,
+			_i18n.t("base.ui.menu.a11y.camera_zoom_to_cursor_hint")
+		)
 	if _settings_autosave_note != null:
 		_a11y_set(
 			_settings_autosave_note,
@@ -2824,6 +2925,10 @@ func accessibility_snapshot() -> Dictionary:
 			"sensitivity_value": _a11y_entry(_settings_sensitivity_value, "status"),
 			"language": _a11y_entry(_settings_language, "option"),
 			"invert_y": _a11y_entry(_settings_invert, "option"),
+			"camera_edge_scroll": _a11y_entry(_settings_edge_scroll, "option"),
+			"camera_zoom_to_cursor": _a11y_entry(
+				_settings_zoom_cursor, "option"
+			),
 			"color_mode": _a11y_entry(_settings_color_mode, "option"),
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
@@ -4376,6 +4481,14 @@ func _load_settings() -> void:
 	)
 	_sensitivity = float(look["sensitivity"])
 	_invert_y = bool(look["invert_y"])
+	_camera_edge_scroll = MenuSettings.apply_camera_edge_scroll(
+		state.get("camera_edge_scroll", MenuSettings.DEFAULT_CAMERA_EDGE_SCROLL)
+	)
+	_camera_zoom_to_cursor = MenuSettings.apply_camera_zoom_to_cursor(
+		state.get(
+			"camera_zoom_to_cursor", MenuSettings.DEFAULT_CAMERA_ZOOM_TO_CURSOR
+		)
+	)
 	_color_mode = MenuSettings.apply_color_mode(
 		state.get("color_mode", MenuSettings.DEFAULT_COLOR_MODE)
 	)
@@ -4493,6 +4606,26 @@ func _on_invert_y_selected(index: int) -> void:
 	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
 
 
+## Index 0 is On, index 1 is Off, matching the item order.
+func _on_camera_edge_scroll_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_camera_edge_scroll = index == 0
+	if _applying_settings:
+		return
+	MenuSettings.apply_camera_edge_scroll(_camera_edge_scroll)
+
+
+## Index 0 is On, index 1 is Off, matching the item order.
+func _on_camera_zoom_cursor_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_camera_zoom_to_cursor = index == 0
+	if _applying_settings:
+		return
+	MenuSettings.apply_camera_zoom_to_cursor(_camera_zoom_to_cursor)
+
+
 func _on_color_mode_selected(index: int) -> void:
 	if index < 0 or index >= ColorMode.MODES.size():
 		return
@@ -4599,6 +4732,11 @@ func _update_sensitivity_value() -> void:
 
 
 func _invert_y_index(enabled: bool) -> int:
+	return 0 if enabled else 1
+
+
+## On/Off option index shared by the pointer camera rows: 0 is On, 1 is Off.
+func _on_off_index(enabled: bool) -> int:
 	return 0 if enabled else 1
 
 
@@ -4950,6 +5088,8 @@ func _open_settings() -> void:
 	_open_ui_scale = _ui_scale
 	_open_sensitivity = _sensitivity
 	_open_invert_y = _invert_y
+	_open_camera_edge_scroll = _camera_edge_scroll
+	_open_camera_zoom_to_cursor = _camera_zoom_to_cursor
 	_open_color_mode = _color_mode
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
@@ -4973,6 +5113,8 @@ func _open_settings() -> void:
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_settings_sensitivity.value = _sensitivity
 	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_edge_scroll.select(_on_off_index(_camera_edge_scroll))
+	_settings_zoom_cursor.select(_on_off_index(_camera_zoom_to_cursor))
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
@@ -5047,6 +5189,8 @@ func _on_settings_reset() -> void:
 	_ui_scale = float(defaults["ui_scale"])
 	_sensitivity = float(defaults["sensitivity"])
 	_invert_y = bool(defaults["invert_y"])
+	_camera_edge_scroll = bool(defaults["camera_edge_scroll"])
+	_camera_zoom_to_cursor = bool(defaults["camera_zoom_to_cursor"])
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_day_night = MenuSettings.apply_day_night(defaults["day_night"])
@@ -5066,6 +5210,8 @@ func _on_settings_reset() -> void:
 	MenuSettings.apply_fps_cap(_fps_cap)
 	MenuSettings.apply_ui_scale(_ui_scale)
 	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+	MenuSettings.apply_camera_edge_scroll(_camera_edge_scroll)
+	MenuSettings.apply_camera_zoom_to_cursor(_camera_zoom_to_cursor)
 	_applying_settings = true
 	_settings_slider.value = _volume
 	_settings_mute.button_pressed = _muted
@@ -5075,6 +5221,8 @@ func _on_settings_reset() -> void:
 	_settings_ui_scale.select(MenuSettings.ui_scale_index(_ui_scale))
 	_settings_sensitivity.value = _sensitivity
 	_settings_invert.select(_invert_y_index(_invert_y))
+	_settings_edge_scroll.select(_on_off_index(_camera_edge_scroll))
+	_settings_zoom_cursor.select(_on_off_index(_camera_zoom_to_cursor))
 	_settings_color_mode.select(ColorMode.mode_index(_color_mode))
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
@@ -5132,7 +5280,8 @@ func _on_settings_save() -> void:
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
 		_language, _slot_sort, _crash_reports, _toast_announcements,
-		_notification_prefs, _day_night
+		_notification_prefs, _day_night, _camera_edge_scroll,
+		_camera_zoom_to_cursor
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -5156,6 +5305,8 @@ func _on_settings_cancel() -> void:
 	_ui_scale = _open_ui_scale
 	_sensitivity = _open_sensitivity
 	_invert_y = _open_invert_y
+	_camera_edge_scroll = _open_camera_edge_scroll
+	_camera_zoom_to_cursor = _open_camera_zoom_to_cursor
 	_color_mode = MenuSettings.apply_color_mode(_open_color_mode)
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
@@ -5177,6 +5328,8 @@ func _on_settings_cancel() -> void:
 	MenuSettings.apply_fps_cap(_fps_cap)
 	MenuSettings.apply_ui_scale(_ui_scale)
 	MenuSettings.apply_camera_look(_sensitivity, _invert_y)
+	MenuSettings.apply_camera_edge_scroll(_camera_edge_scroll)
+	MenuSettings.apply_camera_zoom_to_cursor(_camera_zoom_to_cursor)
 	_apply_menu_colors()
 	# A language preview changed the labels through `_apply_locale`; restore the
 	# pre-open locale's strings too, not only the persisted code.

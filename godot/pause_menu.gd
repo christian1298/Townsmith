@@ -2228,6 +2228,9 @@ func open() -> bool:
 		UiMotion.cancel(_close_tween, _root, 1.0)
 		_close_tween = null
 	_open = true
+	# Own pointer input while the overlay is up: the Mayor camera refuses edge
+	# scroll and zoom-to-cursor while a member of this group is in the tree.
+	add_to_group("camera_input_modal")
 	_confirm_open = false
 	_confirm_root.visible = false
 	_cancel_dialog_motion()
@@ -2274,6 +2277,7 @@ func resume() -> bool:
 		return false
 	_persist_settings()
 	_open = false
+	remove_from_group("camera_input_modal")
 	_reload_pending = false
 	_confirm_open = false
 	_cancel_dialog_motion()

@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-14
+updated: 2026-12-16
 tags:
   - townsmith
   - release
@@ -86,6 +86,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Window mode | **Ready** | `MENU_DISPLAY checks=13` | — |
 | VSync and FPS cap | **Ready** | `MENU_VSYNC checks=21 vsync=1 cap=1`; docs/86 | — |
 | Camera sensitivity and invert Y | **Ready** | `MENU_CAMERA checks=14 sensitivity=1 invert=1 cancel=1` | — |
+| Edge scroll and zoom to cursor | **Ready** | Two persisted `[gameplay]` toggles (both default Off) expose optional pointer camera behaviours: edge scroll pans from an 8 px screen-edge band with an interior dead zone, a speed cap at the existing `move_speed_mps`, and modal/drag/text-entry blocking; zoom to cursor keeps the ground point under the pointer fixed inside the existing 10–420 m clamp. Both rows are keyboard/pad reachable with EN/DE labels and screen-reader names (`CAMERA_SETTINGS status=ok checks=70 edge=1 zoom=1 deadzone=1 persist=1 menu=1 i18n=1`, `scripts/smoke_camera_settings.sh`); Off/Off leaves the shipped camera, simulation, saves, and checksums untouched; docs/102 | Physical pointer-edge feel on target hardware; a settings row in the pause menu |
 | Camera view presets | **Ready** | Four views per save slot in `world_settings.cfg`; `Ctrl+1–4` store and `Shift+1–4` recall through named actions, with `LB/RB + D-pad` on a pad (`CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1`); recall eases ~250 ms through `UiMotion` and snaps under Reduced motion; docs/102 | The pad chord is a code-level modifier, not an InputMap chord; preset recall keeps its fixed `Ctrl`/`Shift` modifiers |
 | Time controls (D-021) | **Ready** | Bottom-centre HUD cluster with `Day N · HH:MM`, Pause / 1× / 2× / 4×, a visible paused banner, Space + 1/2/4 keys, and Back/A/D-pad on a pad. Single-player focus loss auto-pauses and never auto-resumes; pause freezes construction and citizen ticks while edit/remove still work. Server mode is read-only without `time.control`, exposes the vote affordance only when the host reports one is possible, and admin presses emit the existing `time_control` commands (`TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1`; `scripts/smoke_time_controls.sh`); docs/102 | Mounting the server-mode cluster in a long-lived multiplayer gameplay client; recorded screen-reader pass |
 | Day/night visual cycle | **Ready** | One shadowed `DirectionalLight3D` follows the same simulated `_game_seconds` the HUD clock prints: angle, warm/cool colour, light energy, ambient, and background move from noon through dusk to a moonlit night, with a readable ambient floor. Pause and photo mode freeze it because they freeze that clock; `[gameplay] day_night = false` pins noon. Visual-only: no simulation rate, save data, or checksum change (`DAY_NIGHT status=ok checks=15 noon=1 dusk=1 night=1 floor=1 off=1 frozen=1 persist=1`, 0.98 µs per apply, one light, zero draw calls); docs/102 | Art-directed sky gradient and a time-of-day photo-mode scrub (out of this slice) |
