@@ -1296,6 +1296,27 @@ const TABLES := {
 		"base.ui.tax_rates.a11y_confirm": "Applies the pending zone rates. Invalid values clamp to 50–150%.",
 		"base.ui.tax_rates.a11y_cancel": "Restores the last committed zone rates.",
 
+		# District policy presets in the standalone policy editor. Presets only
+		# fill the pending form; nothing is stored until Create, Save changes,
+		# or Confirm rates.
+		"base.ui.policy_presets.title": "Presets",
+		"base.ui.policy_presets.hint": "Fill the pending form. Nothing is stored until Create, Save, or Confirm rates.",
+		"base.ui.policy_presets.residential": "Residential",
+		"base.ui.policy_presets.commercial": "Commercial",
+		"base.ui.policy_presets.industrial": "Industrial",
+		"base.ui.policy_presets.balanced": "Balanced",
+		"base.ui.policy_presets.active": "Preset: {preset} · pending until Save",
+		"base.ui.policy_presets.match": "Preset: {preset}",
+		"base.ui.policy_presets.custom": "Custom values",
+		"base.ui.policy_presets.cancel": "Cancel",
+		"base.ui.policy_presets.applied": "Preset applied: {preset} (not saved)",
+		"base.ui.policy_presets.cancelled": "Preset edits cancelled.",
+		"base.ui.policy_presets.no_restore": "There is no pending preset edit to cancel.",
+		"base.ui.policy_presets.tooltip": "Fill the pending form with the {preset} preset.",
+		"base.ui.policy_presets.a11y_status": "Active preset",
+		"base.ui.policy_presets.a11y_cancel": "Restores the form and pending rates from before the preset. Nothing is saved.",
+		"base.ui.policy_presets.a11y_apply": "Fills the pending form with the {preset} preset. Nothing is saved.",
+
 		# Compact dashboard policy editing. Bridge error codes, ids, and
 		# policy names stay verbatim parameters.
 		"base.ui.policies.created": "Policy {id} created: {name}",
@@ -3049,6 +3070,27 @@ const TABLES := {
 		"base.ui.tax_rates.a11y_projection": "Prognostizierte Monatseinnahmen",
 		"base.ui.tax_rates.a11y_confirm": "Übernimmt die ausstehenden Zonensätze. Ungültige Werte werden auf 50–150% begrenzt.",
 		"base.ui.tax_rates.a11y_cancel": "Stellt die zuletzt gespeicherten Zonensätze wieder her.",
+
+		# Voreinstellungen im eigenständigen Richtlinien-Editor. Sie füllen nur
+		# das ausstehende Formular; erst Anlegen, Änderungen speichern oder
+		# Sätze bestätigen speichert etwas.
+		"base.ui.policy_presets.title": "Voreinstellungen",
+		"base.ui.policy_presets.hint": "Füllt das ausstehende Formular. Erst Anlegen, Speichern oder Bestätigen speichert etwas.",
+		"base.ui.policy_presets.residential": "Wohngebiet",
+		"base.ui.policy_presets.commercial": "Gewerbegebiet",
+		"base.ui.policy_presets.industrial": "Industriegebiet",
+		"base.ui.policy_presets.balanced": "Ausgewogen",
+		"base.ui.policy_presets.active": "Voreinstellung: {preset} · ausstehend bis Speichern",
+		"base.ui.policy_presets.match": "Voreinstellung: {preset}",
+		"base.ui.policy_presets.custom": "Eigene Werte",
+		"base.ui.policy_presets.cancel": "Abbrechen",
+		"base.ui.policy_presets.applied": "Voreinstellung angewendet: {preset} (nicht gespeichert)",
+		"base.ui.policy_presets.cancelled": "Voreinstellungsänderungen verworfen.",
+		"base.ui.policy_presets.no_restore": "Keine ausstehende Voreinstellungsänderung zum Abbrechen.",
+		"base.ui.policy_presets.tooltip": "Füllt das ausstehende Formular mit der Voreinstellung {preset}.",
+		"base.ui.policy_presets.a11y_status": "Aktive Voreinstellung",
+		"base.ui.policy_presets.a11y_cancel": "Stellt Formular und ausstehende Sätze vom Stand vor der Voreinstellung wieder her. Es wird nichts gespeichert.",
+		"base.ui.policy_presets.a11y_apply": "Füllt das ausstehende Formular mit der Voreinstellung {preset}. Es wird nichts gespeichert.",
 
 		# Kompakte Richtlinienbearbeitung im Dashboard. Fehlercodes, IDs und
 		# Richtliniennamen bleiben unveränderte Parameter.

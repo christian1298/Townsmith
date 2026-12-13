@@ -57,6 +57,39 @@ const MIN_ZONE_RATE := 50
 const MAX_ZONE_RATE := 150
 const ZONE_RATE_STEP := 5
 const ZONE_RATE_KEYS := ["residential", "commercial", "industrial"]
+## Pending form templates for the district editor. A preset fills the tax
+## multiplier, the service funding, the construction flag, and the three zone
+## rates as *pending* values; nothing reaches the bridge until Create, Save
+## changes, or Confirm rates. `_apply_preset_values` re-clamps every number to
+## the bridge bounds, so a bad template cannot widen the form contract.
+const PRESETS := {
+	"residential": {
+		"tax": 0.9,
+		"funding": 1.25,
+		"construction": true,
+		"rates": {"residential": 80, "commercial": 115, "industrial": 120},
+	},
+	"commercial": {
+		"tax": 1.1,
+		"funding": 1.1,
+		"construction": true,
+		"rates": {"residential": 110, "commercial": 80, "industrial": 120},
+	},
+	"industrial": {
+		"tax": 1.15,
+		"funding": 0.9,
+		"construction": true,
+		"rates": {"residential": 115, "commercial": 110, "industrial": 80},
+	},
+	"balanced": {
+		"tax": 1.0,
+		"funding": 1.0,
+		"construction": true,
+		"rates": {"residential": 100, "commercial": 100, "industrial": 100},
+	},
+}
+## Display, a11y, and pad-focus order for the Preset row.
+const PRESET_KEYS := ["residential", "commercial", "industrial", "balanced"]
 ## Reference tax base for the read-only monthly projection. The policy editor
 ## is standalone, so it deliberately projects a fixed sample rather than an
 ## empty local city; the arithmetic is the treasury's own tax formula.
@@ -135,6 +168,10 @@ const GAMEPAD_FOCUS_RING := [
 	"rate_confirm",
 	"rate_cancel",
 	"remove",
+	"preset_residential",
+	"preset_commercial",
+	"preset_industrial",
+	"preset_balanced",
 ]
 
 var smoke_mode := false
@@ -193,6 +230,17 @@ var _rate_cancel_button: Button
 var _rates_loading := false
 ## Pad edit mode: one `ZONE_RATE_KEYS` entry, or empty when not editing a row.
 var _rate_editing := ""
+## Applied preset key (a `PRESET_KEYS` entry) or empty when the form is custom.
+## `_preset_restore` is the form snapshot that Cancel puts back; presets are
+## UI-only and never write the bridge registry.
+var _preset_key := ""
+var _preset_restore := {}
+var _preset_loading := false
+var _preset_buttons := {}
+var _preset_title_label: Label
+var _preset_hint_label: Label
+var _preset_status_label: Label
+var _preset_cancel_button: Button
 
 
 func _ready() -> void:
@@ -260,6 +308,7 @@ func _create_from_form() -> Dictionary:
 	if _apply_bridge_result("Create", result):
 		var policy: Dictionary = result.get("policy", {})
 		_selected_id = int(policy.get("id", 0))
+		_preset_restore = {}
 		_refresh()
 	return result
 
@@ -284,7 +333,8 @@ func _update_selected() -> Dictionary:
 		bool(request["construction_allowed"]),
 		request["allowlist"]
 	)
-	_apply_bridge_result("Save", result)
+	if _apply_bridge_result("Save", result):
+		_preset_restore = {}
 	_refresh()
 	return result
 
@@ -461,6 +511,9 @@ func _select_policy(id: int) -> void:
 		_selected_id = 0
 		_form_title.text = "No policy selected"
 		_set_rate_state(_default_zone_rates(), _default_zone_rates())
+		_preset_key = ""
+		_preset_restore = {}
+		_refresh_preset_status()
 		_refresh_accessibility()
 		return
 	_selected_id = id
@@ -481,7 +534,7 @@ func _load_form(policy: Dictionary) -> void:
 	_radius.set_value_no_signal(float(policy.get("radius_m", DEFAULT_RADIUS_M)))
 	_tax.set_value_no_signal(float(policy.get("tax_multiplier", DEFAULT_TAX)))
 	_funding.set_value_no_signal(float(policy.get("service_funding", 1.0)) * 100.0)
-	_construction.button_pressed = bool(policy.get("construction_allowed", true))
+	_construction.set_pressed_no_signal(bool(policy.get("construction_allowed", true)))
 	var entries := PackedStringArray()
 	var allowlist = policy.get("blueprint_allowlist", [])
 	for entry in allowlist:
@@ -489,6 +542,9 @@ func _load_form(policy: Dictionary) -> void:
 	_allowlist_edit.text = ", ".join(entries)
 	var rates := _zone_rates_from_policy(policy)
 	_set_rate_state(rates, rates)
+	_preset_key = ""
+	_preset_restore = {}
+	_refresh_preset_status()
 
 
 func _set_form(
@@ -507,7 +563,7 @@ func _set_form(
 	_radius.set_value_no_signal(radius_m)
 	_tax.set_value_no_signal(tax)
 	_funding.set_value_no_signal(funding)
-	_construction.button_pressed = construction
+	_construction.set_pressed_no_signal(construction)
 	_allowlist_edit.text = allowlist
 
 
@@ -547,6 +603,7 @@ func _set_rate_state(original: Dictionary, pending: Dictionary) -> void:
 	_rates_loading = false
 	_rate_editing = ""
 	_refresh_rate_rows()
+	_refresh_preset_status()
 
 
 ## Row status, confirm/cancel enablement, and the live projection.
@@ -601,6 +658,7 @@ func _step_rate(zone: String, delta: int) -> void:
 		spin.set_value_no_signal(float(next))
 		_rates_loading = false
 	_refresh_rate_rows()
+	_mark_custom()
 
 
 ## Bridge projection for the pending rates. Returns the payload or an empty
@@ -646,6 +704,7 @@ func _on_rate_changed(value: float, zone: String) -> void:
 		_rates_loading = false
 	_rate_pending[zone] = int(round(value))
 	_refresh_rate_rows()
+	_mark_custom()
 
 
 func _zone_name_key(zone: String) -> String:
@@ -723,6 +782,185 @@ func _set_rate_message(text: String, is_error: bool) -> void:
 
 func _default_center(index: int) -> Vector2:
 	return DEFAULT_CENTERS[index % DEFAULT_CENTERS.size()]
+
+
+# --- Presets ---------------------------------------------------------------
+
+## Localized label for one preset key.
+func _preset_label(key: String) -> String:
+	return _i18n.t("base.ui.policy_presets.%s" % key)
+
+
+## Current form values as one snapshot. Cancel and the smoke both use this.
+func _form_snapshot() -> Dictionary:
+	return {
+		"name": _name_edit.text,
+		"center_x": _center_x.value,
+		"center_z": _center_z.value,
+		"radius_m": _radius.value,
+		"tax": _tax.value,
+		"funding": _funding.value,
+		"construction": _construction.button_pressed,
+		"allowlist": _allowlist_edit.text,
+		"rates": _rate_pending.duplicate(),
+		"preset_key": _preset_key,
+	}
+
+
+## Write a snapshot back without emitting form signals. The committed rates
+## stay in `_rate_original`, so a restored pending value still reads as pending
+## when it differs from the record.
+func _restore_form_snapshot(snapshot: Dictionary) -> void:
+	if snapshot.is_empty():
+		return
+	_preset_loading = true
+	_name_edit.text = str(snapshot.get("name", ""))
+	_center_x.set_value_no_signal(float(snapshot.get("center_x", 0.0)))
+	_center_z.set_value_no_signal(float(snapshot.get("center_z", 0.0)))
+	_radius.set_value_no_signal(float(snapshot.get("radius_m", DEFAULT_RADIUS_M)))
+	_tax.set_value_no_signal(float(snapshot.get("tax", DEFAULT_TAX)))
+	_funding.set_value_no_signal(float(snapshot.get("funding", DEFAULT_FUNDING)))
+	_construction.set_pressed_no_signal(bool(snapshot.get("construction", true)))
+	_allowlist_edit.text = str(snapshot.get("allowlist", ""))
+	_preset_loading = false
+	_set_rate_state(_rate_original, snapshot.get("rates", _default_zone_rates()))
+	_preset_key = str(snapshot.get("preset_key", ""))
+	_refresh_preset_status()
+
+
+## Apply one named preset as pending form values. Never calls the bridge;
+## Create, Save changes, and Confirm rates still own every write.
+func _apply_preset(key: String) -> Dictionary:
+	var preset: Dictionary = PRESETS.get(key, {})
+	if preset.is_empty():
+		return {"ok": false, "error_code": "unknown_preset"}
+	_preset_restore = _form_snapshot()
+	var applied := _apply_preset_values(preset)
+	_preset_key = key
+	_refresh_preset_status()
+	_set_message(
+		_i18n.t("base.ui.policy_presets.applied", {"preset": _preset_label(key)}),
+		false
+	)
+	return {"ok": true, "values": applied}
+
+
+## Fill the form from a preset-shaped dictionary, clamping every number to the
+## bridge bounds. Returns the values that reached the widgets.
+func _apply_preset_values(values: Dictionary) -> Dictionary:
+	_preset_loading = true
+	var tax := clampf(float(values.get("tax", DEFAULT_TAX)), MIN_TAX, MAX_TAX)
+	var funding := clampf(float(values.get("funding", DEFAULT_FUNDING)), 0.0, MAX_FUNDING)
+	var construction := bool(values.get("construction", true))
+	var rates := _default_zone_rates()
+	var raw = values.get("rates", {})
+	if raw is Dictionary:
+		for zone in ZONE_RATE_KEYS:
+			var value = raw.get(zone, 100)
+			if value is int or value is float:
+				rates[zone] = clampi(int(value), MIN_ZONE_RATE, MAX_ZONE_RATE)
+	_tax.set_value_no_signal(tax)
+	_funding.set_value_no_signal(funding)
+	_construction.set_pressed_no_signal(construction)
+	_set_rate_state(_rate_original, rates)
+	_preset_loading = false
+	var applied := {"tax": tax, "funding": funding, "construction": construction}
+	applied.merge(rates)
+	return applied
+
+
+## Undo the pending preset edit and put the pre-preset form back. Without a
+## snapshot, reload the selected record or report that nothing is pending.
+func _cancel_form() -> void:
+	if not _preset_restore.is_empty():
+		var snapshot := _preset_restore
+		_preset_restore = {}
+		_restore_form_snapshot(snapshot)
+		_set_message(_i18n.t("base.ui.policy_presets.cancelled"), false)
+		return
+	var policy := _find_policy(_selected_id)
+	if not policy.is_empty():
+		_load_form(policy)
+		_set_message(_i18n.t("base.ui.policy_presets.cancelled"), false)
+		return
+	_set_message(_i18n.t("base.ui.policy_presets.no_restore"), true)
+
+
+## A manual edit invalidates the applied preset. Programmatic writes are guarded
+## by `_preset_loading` and never call this.
+func _mark_custom() -> void:
+	if _preset_loading:
+		return
+	_preset_key = ""
+	_refresh_preset_status()
+
+
+func _on_form_field_changed(_value = null) -> void:
+	_mark_custom()
+
+
+func _on_preset_pressed(key: String) -> void:
+	_apply_preset(key)
+
+
+## Preset whose values exactly match the form, or an empty string.
+func _preset_for_values() -> String:
+	for key in PRESET_KEYS:
+		var preset: Dictionary = PRESETS.get(key, {})
+		if preset.is_empty():
+			continue
+		if absf(_tax.value - float(preset.get("tax", DEFAULT_TAX))) > 0.0001:
+			continue
+		if absf(_funding.value - float(preset.get("funding", DEFAULT_FUNDING))) > 0.0001:
+			continue
+		if _construction.button_pressed != bool(preset.get("construction", true)):
+			continue
+		var expected: Dictionary = preset.get("rates", {})
+		var matches := true
+		for zone in ZONE_RATE_KEYS:
+			if int(_rate_pending.get(zone, 100)) != int(expected.get(zone, 100)):
+				matches = false
+				break
+		if matches:
+			return key
+	return ""
+
+
+## Status line: the applied preset, an exact match, or custom values.
+func _refresh_preset_status() -> void:
+	if _preset_status_label == null:
+		return
+	var applied := not _preset_key.is_empty()
+	var key := _preset_key if applied else _preset_for_values()
+	var text := ""
+	if key.is_empty():
+		text = _i18n.t("base.ui.policy_presets.custom")
+	elif applied:
+		text = _i18n.t("base.ui.policy_presets.active", {"preset": _preset_label(key)})
+	else:
+		text = _i18n.t("base.ui.policy_presets.match", {"preset": _preset_label(key)})
+	_preset_status_label.text = text
+	_refresh_accessibility()
+
+
+## Re-resolve the row chrome for the active locale. Only the preset row is
+## re-keyed at runtime; the rest of this developer scene stays English.
+func _refresh_preset_labels() -> void:
+	if _preset_title_label != null:
+		_preset_title_label.text = _i18n.t("base.ui.policy_presets.title")
+	if _preset_hint_label != null:
+		_preset_hint_label.text = _i18n.t("base.ui.policy_presets.hint")
+	for key in PRESET_KEYS:
+		var button: Button = _preset_buttons.get(key, null)
+		if button == null:
+			continue
+		button.text = _preset_label(key)
+		button.tooltip_text = _i18n.t("base.ui.policy_presets.tooltip", {
+			"preset": _preset_label(key),
+		})
+	if _preset_cancel_button != null:
+		_preset_cancel_button.text = _i18n.t("base.ui.policy_presets.cancel")
+	_refresh_preset_status()
 
 
 # --- UI callbacks ----------------------------------------------------------
@@ -895,6 +1133,11 @@ func _gamepad_accept() -> bool:
 				return false
 			_rate_editing = zone
 			return true
+	if _gamepad_focus.begins_with("preset_"):
+		var preset := _gamepad_focus.trim_prefix("preset_")
+		if PRESETS.has(preset):
+			_apply_preset(preset)
+			return true
 	match _gamepad_focus:
 		"list":
 			if _find_policy(_selected_id).is_empty():
@@ -960,6 +1203,14 @@ func _gamepad_field(focus: String) -> Control:
 			return _rate_confirm_button
 		"rate_cancel":
 			return _rate_cancel_button
+		"preset_residential":
+			return _preset_buttons.get("residential", null)
+		"preset_commercial":
+			return _preset_buttons.get("commercial", null)
+		"preset_industrial":
+			return _preset_buttons.get("industrial", null)
+		"preset_balanced":
+			return _preset_buttons.get("balanced", null)
 	return null
 
 
@@ -1227,6 +1478,9 @@ func _build_form_panel() -> Control:
 	_construction.text = "Allowed inside the circle"
 	_construction.button_pressed = true
 	grid.add_child(_construction)
+	_tax.value_changed.connect(_on_form_field_changed)
+	_funding.value_changed.connect(_on_form_field_changed)
+	_construction.toggled.connect(_on_form_field_changed)
 
 	var allowlist_label := Label.new()
 	allowlist_label.text = "Allowlist"
@@ -1246,6 +1500,7 @@ func _build_form_panel() -> Control:
 	bounds.add_theme_font_size_override("font_size", 12)
 	bounds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(bounds)
+	_add_preset_row(box)
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
@@ -1277,6 +1532,54 @@ func _build_form_panel() -> Control:
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 	return scroll
+
+
+## Preset row: four pending templates plus Cancel. Every button fills or
+## restores the form only; the bridge sees a value only through the existing
+## Create, Save changes, and Confirm rates paths.
+func _add_preset_row(box: VBoxContainer) -> void:
+	var section := VBoxContainer.new()
+	section.add_theme_constant_override("separation", 4)
+	box.add_child(section)
+
+	_preset_title_label = Label.new()
+	_preset_title_label.text = _i18n.t("base.ui.policy_presets.title")
+	_preset_title_label.add_theme_font_size_override("font_size", 15)
+	section.add_child(_preset_title_label)
+
+	_preset_hint_label = Label.new()
+	_preset_hint_label.text = _i18n.t("base.ui.policy_presets.hint")
+	_preset_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_preset_hint_label.add_theme_font_size_override("font_size", 12)
+	_preset_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_preset_hint_label)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	section.add_child(row)
+
+	for key in PRESET_KEYS:
+		var button := Button.new()
+		button.text = _preset_label(key)
+		button.tooltip_text = _i18n.t("base.ui.policy_presets.tooltip", {
+			"preset": _preset_label(key),
+		})
+		button.pressed.connect(_on_preset_pressed.bind(key))
+		row.add_child(button)
+		_preset_buttons[key] = button
+
+	_preset_cancel_button = Button.new()
+	_preset_cancel_button.text = _i18n.t("base.ui.policy_presets.cancel")
+	_preset_cancel_button.tooltip_text = _i18n.t("base.ui.policy_presets.a11y_cancel")
+	_preset_cancel_button.pressed.connect(_cancel_form)
+	row.add_child(_preset_cancel_button)
+
+	_preset_status_label = Label.new()
+	_preset_status_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_preset_status_label.add_theme_font_size_override("font_size", 12)
+	_preset_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_preset_status_label)
+	_refresh_preset_status()
 
 
 func _add_spin(
@@ -1462,6 +1765,19 @@ func accessibility_snapshot() -> Dictionary:
 		"rate_projection": _a11y_entry(_rate_projection_label, "status"),
 		"rate_confirm": _a11y_entry(_rate_confirm_button, "button"),
 		"rate_cancel": _a11y_entry(_rate_cancel_button, "button"),
+		"preset_residential": _a11y_entry(
+			_preset_buttons.get("residential", null), "button"
+		),
+		"preset_commercial": _a11y_entry(
+			_preset_buttons.get("commercial", null), "button"
+		),
+		"preset_industrial": _a11y_entry(
+			_preset_buttons.get("industrial", null), "button"
+		),
+		"preset_balanced": _a11y_entry(
+			_preset_buttons.get("balanced", null), "button"
+		),
+		"preset_status": _a11y_entry(_preset_status_label, "status"),
 		"construction": _a11y_entry(_construction, "check_box"),
 		"allowlist": _a11y_entry(_allowlist_edit, "text_field"),
 		"remove_id": _a11y_entry(_remove_id, "number_field"),
@@ -1620,6 +1936,30 @@ func _refresh_accessibility() -> void:
 		)
 		_rate_cancel_button.accessibility_description = _bounded(
 			_i18n.t("base.ui.tax_rates.a11y_cancel")
+		)
+	for key in PRESET_KEYS:
+		var preset_button: Button = _preset_buttons.get(key, null)
+		if preset_button == null:
+			continue
+		preset_button.accessibility_name = _preset_label(key)
+		preset_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.policy_presets.a11y_apply", {"preset": _preset_label(key)})
+		)
+	if _preset_cancel_button != null:
+		_preset_cancel_button.accessibility_name = _i18n.t(
+			"base.ui.policy_presets.cancel"
+		)
+		_preset_cancel_button.accessibility_description = _bounded(
+			_i18n.t("base.ui.policy_presets.a11y_cancel")
+		)
+	if _preset_status_label != null:
+		_preset_status_label.accessibility_name = _i18n.t(
+			"base.ui.policy_presets.a11y_status"
+		)
+		_set_a11y_text(
+			_preset_status_label,
+			_i18n.t("base.ui.policy_presets.a11y_status"),
+			_preset_status_label.text
 		)
 	if _construction != null:
 		_construction.accessibility_name = "Construction allowed"
@@ -2166,6 +2506,10 @@ func _run_smoke() -> void:
 	# Screen-reader semantics are checked last: the block only mutates widget
 	# accessibility properties and the message line, never the registry, so the
 	# state markers above and the final checksum stay untouched.
+	var preset_result := run_policy_presets_smoke()
+	if status == "ok" and str(preset_result["status"]) != "ok":
+		status = "presets_" + str(preset_result["status"])
+
 	var a11y_result := _run_a11y_smoke()
 	if status == "ok" and str(a11y_result["status"]) != "ok":
 		status = "a11y_" + str(a11y_result["status"])
@@ -2352,7 +2696,7 @@ func _run_gamepad_smoke() -> Dictionary:
 	# Left from the list wraps to the last action; Right returns to the list.
 	pad = gamepad_action("ui_left")
 	checks += 1
-	if status == "ok" and str(pad["focus"]) != "remove":
+	if status == "ok" and str(pad["focus"]) != "preset_balanced":
 		status = "left_wrap"
 	pad = gamepad_action("ui_right")
 	checks += 1
@@ -2419,3 +2763,229 @@ func _run_gamepad_smoke() -> Dictionary:
 
 	print("POLICY_EDITOR_GAMEPAD status=%s checks=%d" % [status, checks])
 	return {"status": status, "checks": checks}
+## Preset contract for the standalone district editor: every template fills its
+## expected pending values, a manual edit turns the status into custom, Cancel
+## restores the form from before the preset, out-of-range template numbers
+## clamp to the bridge bounds, the pad can activate a preset and still reach the
+## row from the list, and the labels exist in EN and DE. Nothing here calls a
+## bridge mutation, so the registry and its checksum stay untouched. Prints
+## `POLICY_PRESETS` once.
+func run_policy_presets_smoke() -> Dictionary:
+	var checks := 0
+	var status := "ok"
+	var flags := {
+		"residential": false,
+		"commercial": false,
+		"industrial": false,
+		"balanced": false,
+		"custom": false,
+		"cancel": false,
+		"pad": false,
+		"i18n": false,
+	}
+	var original_locale: String = _i18n.locale()
+	_i18n.set_locale("en")
+	var before_form := _form_snapshot()
+	var before_checksum := _checksum
+	var before_count := _policies.size()
+	_preset_restore = {}
+
+	# 1. Every preset fills its own pending values and names itself.
+	for key in PRESET_KEYS:
+		var applied := _apply_preset(key)
+		var expected: Dictionary = PRESETS.get(key, {})
+		var expected_rates: Dictionary = expected.get("rates", {})
+		checks += 1
+		if not bool(applied.get("ok", false)) or _preset_key != key:
+			status = status if status != "ok" else "apply_%s" % key
+		checks += 1
+		if (
+			absf(_tax.value - float(expected.get("tax", 0.0))) > 0.0001
+			or absf(_funding.value - float(expected.get("funding", 0.0))) > 0.0001
+			or _construction.button_pressed != bool(expected.get("construction", false))
+		):
+			status = status if status != "ok" else "field_%s" % key
+		for zone in ZONE_RATE_KEYS:
+			var row: Dictionary = _rate_rows.get(zone, {})
+			var spin: SpinBox = row.get("spin", null)
+			checks += 1
+			if (
+				int(_rate_pending.get(zone, 0)) != int(expected_rates.get(zone, -1))
+				or spin == null
+				or int(spin.value) != int(expected_rates.get(zone, -1))
+			):
+				status = status if status != "ok" else "rate_%s_%s" % [key, zone]
+		checks += 1
+		if not _preset_status_label.text.contains(_preset_label(key)):
+			status = status if status != "ok" else "status_%s" % key
+		flags[key] = status == "ok"
+
+	# 2. A manual edit after a preset is custom, not a preset.
+	var custom_text: String = _i18n.t("base.ui.policy_presets.custom")
+	_apply_preset("residential")
+	_on_rate_changed(140.0, "industrial")
+	checks += 1
+	if not _preset_key.is_empty() or _preset_status_label.text != custom_text:
+		status = status if status != "ok" else "custom_rate"
+	_apply_preset("balanced")
+	_tax.value = 1.4
+	checks += 1
+	if not _preset_key.is_empty() or _preset_status_label.text != custom_text:
+		status = status if status != "ok" else "custom_tax"
+	flags["custom"] = status == "ok"
+
+	# 3. Cancel restores the whole form, including pending rates, from before
+	# the preset was applied.
+	_set_form("Preset Prior", 12.0, -8.0, 48.0, 1.35, 1.6, false, "base:workshop")
+	_set_rate_state(_default_zone_rates(), {
+		"residential": 120,
+		"commercial": 130,
+		"industrial": 140,
+	})
+	_preset_restore = {}
+	_preset_key = ""
+	_refresh_preset_status()
+	var prior := _form_snapshot()
+	_apply_preset("commercial")
+	checks += 1
+	if absf(_tax.value - 1.1) > 0.0001 or _preset_key != "commercial":
+		status = status if status != "ok" else "cancel_apply"
+	_cancel_form()
+	var industrial_row: Dictionary = _rate_rows.get("industrial", {})
+	var industrial_spin: SpinBox = industrial_row.get("spin", null)
+	checks += 1
+	if (
+		_name_edit.text != "Preset Prior"
+		or absf(_center_x.value - 12.0) > 0.0001
+		or absf(_center_z.value + 8.0) > 0.0001
+		or absf(_radius.value - 48.0) > 0.0001
+		or absf(_tax.value - 1.35) > 0.0001
+		or absf(_funding.value - 1.6) > 0.0001
+		or _construction.button_pressed
+		or _allowlist_edit.text != "base:workshop"
+		or int(_rate_pending.get("residential", 0)) != 120
+		or int(_rate_pending.get("commercial", 0)) != 130
+		or int(_rate_pending.get("industrial", 0)) != 140
+		or industrial_spin == null
+		or int(industrial_spin.value) != 140
+		or not _preset_key.is_empty()
+	):
+		status = status if status != "ok" else "cancel_restore"
+	flags["cancel"] = status == "ok"
+
+	# 4. Out-of-range template numbers clamp to the bridge bounds.
+	var clamped := _apply_preset_values({
+		"tax": 9.0,
+		"funding": -1.0,
+		"construction": true,
+		"rates": {"residential": 999, "commercial": -5, "industrial": 151},
+	})
+	checks += 1
+	if (
+		absf(float(clamped.get("tax", 0.0)) - MAX_TAX) > 0.0001
+		or absf(float(clamped.get("funding", 1.0))) > 0.0001
+		or int(clamped.get("residential", 0)) != MAX_ZONE_RATE
+		or int(clamped.get("commercial", 0)) != MIN_ZONE_RATE
+		or int(clamped.get("industrial", 0)) != MAX_ZONE_RATE
+	):
+		status = status if status != "ok" else "clamp_values"
+	checks += 1
+	var clamped_row: Dictionary = _rate_rows.get("residential", {})
+	var clamped_spin: SpinBox = clamped_row.get("spin", null)
+	if (
+		absf(_tax.value - MAX_TAX) > 0.0001
+		or absf(_funding.value) > 0.0001
+		or clamped_spin == null
+		or int(clamped_spin.value) != MAX_ZONE_RATE
+	):
+		status = status if status != "ok" else "clamp_widgets"
+	_restore_form_snapshot(prior)
+
+	# 5. The pad activates a preset and reaches the row from the list.
+	_gamepad_focus = "preset_residential"
+	var pad: Dictionary = gamepad_action("ui_accept")
+	checks += 1
+	if _preset_key != "residential" or str(pad.get("focus", "")) != "preset_residential":
+		status = status if status != "ok" else "pad_accept"
+	_gamepad_focus = "list"
+	pad = gamepad_action("ui_left")
+	checks += 1
+	if str(pad.get("focus", "")) != "preset_balanced":
+		status = status if status != "ok" else "pad_ring"
+	flags["pad"] = status == "ok"
+
+	# 6. EN and DE labels name the presets, the status, and Cancel, and the
+	# German copy is a real translation rather than the English fallback.
+	var en_labels := {}
+	for key in PRESET_KEYS:
+		en_labels[key] = _preset_label(key)
+	for locale in ["en", "de"]:
+		_i18n.set_locale(locale)
+		_refresh_preset_labels()
+		for key in PRESET_KEYS:
+			var label := _preset_label(key)
+			var button: Button = _preset_buttons.get(key, null)
+			checks += 1
+			if (
+				label.is_empty()
+				or label.contains("base.ui.")
+				or label == key
+				or button == null
+				or button.text != label
+			):
+				status = status if status != "ok" else "label_%s_%s" % [locale, key]
+			checks += 1
+			if locale == "de" and label == str(en_labels.get(key, "")):
+				status = status if status != "ok" else "untranslated_%s" % key
+		checks += 1
+		if (
+			_preset_cancel_button == null
+			or _preset_cancel_button.text != _i18n.t("base.ui.policy_presets.cancel")
+			or _i18n.t("base.ui.policy_presets.cancel").contains("base.ui.")
+		):
+			status = status if status != "ok" else "cancel_label_%s" % locale
+		checks += 1
+		if (
+			_i18n.t("base.ui.policy_presets.custom").is_empty()
+			or _i18n.t("base.ui.policy_presets.custom").contains("base.ui.")
+			or _preset_status_label.text.contains("base.ui.")
+		):
+			status = status if status != "ok" else "status_label_%s" % locale
+		checks += 1
+		var snap := accessibility_snapshot()
+		if not (snap["counts"] as Dictionary)["unlabelled"].is_empty():
+			status = status if status != "ok" else "a11y_%s" % locale
+		if not _a11y_no_leak(snap):
+			status = status if status != "ok" else "leak_%s" % locale
+	flags["i18n"] = status == "ok"
+
+	# 7. Presets are UI-only: the registry and its checksum never move.
+	_i18n.set_locale(original_locale)
+	_preset_restore = {}
+	_gamepad_focus = "list"
+	_gamepad_active = false
+	_restore_form_snapshot(before_form)
+	_refresh_preset_labels()
+	checks += 1
+	if _checksum != before_checksum or _policies.size() != before_count:
+		status = status if status != "ok" else "readonly"
+	_set_message("Create: ok", false)
+
+	print("POLICY_PRESETS status=%s checks=%d residential=%d commercial=%d industrial=%d balanced=%d custom=%d cancel=%d pad=%d i18n=%d" % [
+		status,
+		checks,
+		_flag(flags, "residential"),
+		_flag(flags, "commercial"),
+		_flag(flags, "industrial"),
+		_flag(flags, "balanced"),
+		_flag(flags, "custom"),
+		_flag(flags, "cancel"),
+		_flag(flags, "pad"),
+		_flag(flags, "i18n"),
+	])
+	return {"status": status, "checks": checks, "flags": flags}
+
+
+## 1/0 for one smoke flag, for the deterministic marker.
+func _flag(flags: Dictionary, key: String) -> int:
+	return 1 if bool(flags.get(key, false)) else 0
