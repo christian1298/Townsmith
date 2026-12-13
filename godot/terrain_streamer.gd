@@ -109,6 +109,12 @@ func bind_camera(camera_node: Camera3D) -> void:
 func chunk_count() -> int:
 	return chunks.size()
 
+
+## Chunks whose build has not started or is still in flight. This is the
+## streamer's own work queue, not the loaded set: the HUD reports both.
+func queued_count() -> int:
+	return queue.size() + in_flight.size()
+
 ## Cells along one chunk edge. A terrain edit on a border cell only remeshes
 ## the neighbour when the caller knows the last local index, so callers derive
 ## their edge test from this instead of copying `CHUNK_CELLS - 1`.
