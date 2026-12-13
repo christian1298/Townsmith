@@ -79,6 +79,7 @@ pub mod traffic;
 pub mod tutorial;
 pub mod utilities;
 pub mod voxel_edit;
+pub mod weather;
 pub mod zone;
 
 use std::error::Error;
@@ -276,6 +277,13 @@ pub use voxel_edit::{
     in_bounds, is_canonical_blueprint_hash, validate_batch, EditBatchError, PlacedBlueprintEdit,
     VoxelEdit, VoxelEditError, BLUEPRINT_HASH_HEX_LEN, BLUEPRINT_HASH_PREFIX, MATERIAL_EMPTY,
     MATERIAL_RESERVED, MAX_EDITS_PER_BATCH, MAX_EDIT_LOG,
+};
+pub use weather::{
+    construction_speed_for, day_for_seconds, forecast_for, heating_demand_for, modifiers_for,
+    season_for, Season, WeatherCondition, WeatherForecast, WeatherModifiers, CLEAR_BUILD_SPEED,
+    DAYS_PER_SEASON, DEFAULT_WEATHER_SEED, MAX_BUILD_SPEED, MIN_BUILD_SPEED,
+    NEUTRAL_HEATING_FACTOR, RAIN_BUILD_SPEED, SEASONS as WEATHER_SEASONS,
+    SECONDS_PER_DAY as WEATHER_SECONDS_PER_DAY, SNOW_BUILD_SPEED, WINTER_HEATING_FACTOR,
 };
 pub use zone::{
     cell_at_world, cell_center_world, zone_tax_multipliers, ZoneCell, ZoneError, ZoneKind, ZoneMix,
