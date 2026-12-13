@@ -65,25 +65,25 @@ const ZONE_RATE_KEYS := ["residential", "commercial", "industrial"]
 const PRESETS := {
 	"residential": {
 		"tax": 0.9,
-		"funding": 1.25,
+		"funding": 125.0,
 		"construction": true,
 		"rates": {"residential": 80, "commercial": 115, "industrial": 120},
 	},
 	"commercial": {
 		"tax": 1.1,
-		"funding": 1.1,
+		"funding": 110.0,
 		"construction": true,
 		"rates": {"residential": 110, "commercial": 80, "industrial": 120},
 	},
 	"industrial": {
 		"tax": 1.15,
-		"funding": 0.9,
+		"funding": 90.0,
 		"construction": true,
 		"rates": {"residential": 115, "commercial": 110, "industrial": 80},
 	},
 	"balanced": {
 		"tax": 1.0,
-		"funding": 1.0,
+		"funding": 100.0,
 		"construction": true,
 		"rates": {"residential": 100, "commercial": 100, "industrial": 100},
 	},
@@ -850,7 +850,7 @@ func _apply_preset(key: String) -> Dictionary:
 func _apply_preset_values(values: Dictionary) -> Dictionary:
 	_preset_loading = true
 	var tax := clampf(float(values.get("tax", DEFAULT_TAX)), MIN_TAX, MAX_TAX)
-	var funding := clampf(float(values.get("funding", DEFAULT_FUNDING)), 0.0, MAX_FUNDING)
+	var funding := clampf(float(values.get("funding", DEFAULT_FUNDING)), MIN_FUNDING, MAX_FUNDING)
 	var construction := bool(values.get("construction", true))
 	var rates := _default_zone_rates()
 	var raw = values.get("rates", {})
@@ -2836,7 +2836,7 @@ func run_policy_presets_smoke() -> Dictionary:
 
 	# 3. Cancel restores the whole form, including pending rates, from before
 	# the preset was applied.
-	_set_form("Preset Prior", 12.0, -8.0, 48.0, 1.35, 1.6, false, "base:workshop")
+	_set_form("Preset Prior", 12.0, -8.0, 48.0, 1.35, 140.0, false, "base:workshop")
 	_set_rate_state(_default_zone_rates(), {
 		"residential": 120,
 		"commercial": 130,
@@ -2860,7 +2860,7 @@ func run_policy_presets_smoke() -> Dictionary:
 		or absf(_center_z.value + 8.0) > 0.0001
 		or absf(_radius.value - 48.0) > 0.0001
 		or absf(_tax.value - 1.35) > 0.0001
-		or absf(_funding.value - 1.6) > 0.0001
+		or absf(_funding.value - 140.0) > 0.0001
 		or _construction.button_pressed
 		or _allowlist_edit.text != "base:workshop"
 		or int(_rate_pending.get("residential", 0)) != 120
@@ -2883,7 +2883,7 @@ func run_policy_presets_smoke() -> Dictionary:
 	checks += 1
 	if (
 		absf(float(clamped.get("tax", 0.0)) - MAX_TAX) > 0.0001
-		or absf(float(clamped.get("funding", 1.0))) > 0.0001
+		or absf(float(clamped.get("funding", 1.0)) - MIN_FUNDING) > 0.0001
 		or int(clamped.get("residential", 0)) != MAX_ZONE_RATE
 		or int(clamped.get("commercial", 0)) != MIN_ZONE_RATE
 		or int(clamped.get("industrial", 0)) != MAX_ZONE_RATE
@@ -2894,7 +2894,7 @@ func run_policy_presets_smoke() -> Dictionary:
 	var clamped_spin: SpinBox = clamped_row.get("spin", null)
 	if (
 		absf(_tax.value - MAX_TAX) > 0.0001
-		or absf(_funding.value) > 0.0001
+		or absf(_funding.value - MIN_FUNDING) > 0.0001
 		or clamped_spin == null
 		or int(clamped_spin.value) != MAX_ZONE_RATE
 	):

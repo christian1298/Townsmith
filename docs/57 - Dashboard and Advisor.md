@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-13
+updated: 2026-12-17
 tags:
   - townsmith
   - phase-3
@@ -185,6 +185,8 @@ Invalid input returns the core error code as `code` (for example `invalid_radius
 Persistence: `world_save` appends the registry as `"policies": { format_version, seed, next_id, policies }` only when a registry is open, after validating it and its seed. A save without the object is byte-identical to a pre-policy save, and `world_load` then closes the registry (clearing any loaded one). `world_load` rejects a malformed or non-object document with `invalid_json`, a malformed or invalid `policies` member with `invalid_policies`, and a registry whose seed differs from `expected_seed` with `seed_mismatch`; `world_save` reports a foreign seed as `seed_mismatch`, an invalid registry as `invalid_policies`, and a serialization failure as `save_failed`. The world result adds `district_policies` (count) and `district_policy_checksum`, keeping every existing key; both read `0` / `0000000000000000` when no registry is open. The registry is committed to the live slot only after the save file is durable, and only after a complete load has passed every other validation.
 
 ### 4.2 Standalone policy editor (developer scene)
+
+**Presets.** The standalone policy editor also offers Residential, Commercial, Industrial, and Balanced templates. They only fill the pending form (tax, funding percent, construction, zone rates); Save/Confirm still owns every write, a manual edit marks the form **Custom values**, and Cancel restores the pre-preset form. Headless contract: `POLICY_PRESETS status=ok checks=55 residential=1 commercial=1 industrial=1 balanced=1 custom=1 cancel=1 pad=1 i18n=1`.
 
 `godot/policy_editor.tscn` (with `godot/policy_editor.gd`) is a developer-only `Control` scene that exercises the §4.1 CRUD over one `TownsmithCore` instance. It runs outside the world scene and the dashboard and is not reachable from either. It is a bridge/validation harness, not a player-facing panel.
 
