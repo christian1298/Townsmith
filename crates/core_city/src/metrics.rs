@@ -45,6 +45,15 @@ pub struct CitySummary {
     pub construction_sites: usize,
     /// Settlement records in the world.
     pub settlements: usize,
+    /// Mean workforce qualification from school coverage, `0..=1`.
+    ///
+    /// Zero when no settlement is tracked. Populated by the bridge from the
+    /// civic service store; [`summarize`] itself stays service-free.
+    pub qualified_share: f32,
+    /// Installed school capacity in demand units.
+    pub school_capacity: f64,
+    /// School demand served in the last service refresh.
+    pub school_covered: f64,
 }
 
 /// Summarize a world from completed construction sites and household runtime.
@@ -150,6 +159,9 @@ pub fn summarize(
         completed_buildings,
         construction_sites,
         settlements,
+        qualified_share: 0.0,
+        school_capacity: 0.0,
+        school_covered: 0.0,
     }
 }
 
