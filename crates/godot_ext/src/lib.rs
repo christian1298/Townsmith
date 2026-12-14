@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use core_city::player::{Player, PlayerError, PlayerId, PlayerRegistry};
 use core_city::traffic::FlowFieldCache;
+use core_city::upgrade::{apply_upgrade, tier_name, UpgradePlan, UpgradeRequest, MAX_UPGRADE_TIER};
 use godot::builtin::{
     PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedInt64Array,
     PackedVector2Array, PackedVector3Array, VarArray, Variant,
@@ -5508,6 +5509,246 @@ impl TownsmithCore {
         result.set("cost", 0.0);
         result.set("applied", false);
         result
+    }
+
+    /// Authoritative preview for upgrading one building's material tier.
+    ///
+    /// Read-only: no placement, treasury, construction site, or save byte is
+    /// modified. The payload carries the core plan's `ok`, `from_tier`,
+    /// `to_tier`, `cost`, `days`, and `reason`, plus `from_tier_name`,
+    /// `to_tier_name` (and `from_name`/`to_name`/`tier_name` aliases). The
+    /// upgrade cost is never checked or charged by the preview.
+    ///
+    /// A placement with no construction site is treated as complete, matching
+    /// the repair quote. A site still under construction rejects with
+    /// `not_complete`. No construction site is created by either upgrade call.
+    #[func]
+    fn upgrade_preview(&self, seed: i64, id: i64, target_tier: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return upgrade_error_payload(0, 0, "invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return upgrade_error_payload(0, 0, "invalid_id", "placement id must be non-negative");
+        };
+        let Ok(target_tier) = u8::try_from(target_tier) else {
+            return upgrade_error_payload(
+                id,
+                0,
+                "invalid_tier",
+                format!("target tier must be within 0..={MAX_UPGRADE_TIER}"),
+            );
+        };
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return upgrade_error_payload(
+                id,
+                target_tier,
+                "no_world",
+                "no world placement store is open",
+            );
+        };
+        if store.seed != seed {
+            return upgrade_error_payload(
+                id,
+                target_tier,
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            );
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match plan_upgrade(store, &construction, id, target_tier) {
+            Ok(plan) => upgrade_plan_payload(id, &plan),
+            Err((code, message)) => upgrade_error_payload(id, target_tier, code, message),
+        }
+    }
+
+    /// Authoritative material upgrade of one completed building.
+    ///
+    /// Charges exactly the previewed `cost` through the seed treasury (opening
+    /// the starting treasury if none exists), applies the core upgrade to the
+    /// stored placement, and rolls the charge back if the placement vanished,
+    /// changed tier, or the store refused the mutation. Only `upgrade_tier`
+    /// changes: the placement id, blueprint identity, condition and its age
+    /// anchor, resident capacity, and every other record field stay intact, and
+    /// the population store is never touched, so residents are preserved.
+    ///
+    /// No construction site is created, removed, or modified. A caller that
+    /// wants phased construction schedules it separately from `days`; the tier
+    /// changes immediately on this call. A placement with no site counts as
+    /// complete, matching the repair contract.
+    ///
+    /// On success returns `ok`, `placement`, `charge`, and `checksum` (plus the
+    /// plan fields). A refusal returns `ok = false`, `charge = 0`, a stable
+    /// `error_code`, and the plan's `reason`.
+    #[func]
+    fn upgrade_apply(&self, seed: i64, id: i64, target_tier: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return upgrade_error_payload(0, 0, "invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return upgrade_error_payload(0, 0, "invalid_id", "placement id must be non-negative");
+        };
+        let Ok(target_tier) = u8::try_from(target_tier) else {
+            let mut result = upgrade_error_payload(
+                id,
+                0,
+                "invalid_tier",
+                format!("target tier must be within 0..={MAX_UPGRADE_TIER}"),
+            );
+            result.set("charge", 0.0);
+            result.set("charged", 0.0);
+            return result;
+        };
+        let plan = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_ref() else {
+                let mut result = upgrade_error_payload(
+                    id,
+                    target_tier,
+                    "no_world",
+                    "no world placement store is open",
+                );
+                result.set("charge", 0.0);
+                result.set("charged", 0.0);
+                return result;
+            };
+            if store.seed != seed {
+                let mut result = upgrade_error_payload(
+                    id,
+                    target_tier,
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+                result.set("charge", 0.0);
+                result.set("charged", 0.0);
+                return result;
+            }
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match plan_upgrade(store, &construction, id, target_tier) {
+                Ok(plan) => plan,
+                Err((code, message)) => {
+                    let mut result = upgrade_error_payload(id, target_tier, code, message);
+                    result.set("charge", 0.0);
+                    result.set("charged", 0.0);
+                    return result;
+                }
+            }
+        };
+        if !plan.ok {
+            let mut result = upgrade_plan_payload(id, &plan);
+            result.set("charge", 0.0);
+            result.set("charged", 0.0);
+            return result;
+        }
+        let cost = plan.cost;
+        let mut charged = 0.0;
+        let mut created_treasury = false;
+        if cost > 0.0 {
+            let mut guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let (treasury, created) = match economy_for_seed(&mut guard, seed) {
+                Ok(value) => value,
+                Err((code, message)) => {
+                    let mut result = upgrade_error_payload(id, target_tier, code, message);
+                    result.set("charge", 0.0);
+                    result.set("charged", 0.0);
+                    return result;
+                }
+            };
+            if !treasury.try_charge_road(cost) {
+                if created {
+                    *guard = None;
+                }
+                let mut result = upgrade_error_payload(
+                    id,
+                    target_tier,
+                    "insufficient_funds",
+                    format!("the upgrade needs {cost:.2} but the treasury cannot pay it"),
+                );
+                result.set("charge", 0.0);
+                result.set("charged", 0.0);
+                result.set("cost", cost);
+                return result;
+            }
+            charged = cost;
+            created_treasury = created;
+        }
+        let mutation = (|| -> Result<(Placement, u64), (&'static str, String)> {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_mut() else {
+                return Err(("no_world", "no world placement store is open".to_string()));
+            };
+            if store.seed != seed {
+                return Err((
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed".to_string(),
+                ));
+            }
+            let Some(placement) = store
+                .placements
+                .iter_mut()
+                .find(|placement| placement.id == id)
+            else {
+                return Err((
+                    "unknown_placement",
+                    format!("placement {id} disappeared before the upgrade"),
+                ));
+            };
+            if !apply_upgrade(placement, &plan) {
+                return Err((
+                    "upgrade_rejected",
+                    "the placement changed before the upgrade could be applied".to_string(),
+                ));
+            }
+            let updated = placement.clone();
+            let checksum = store.checksum();
+            Ok((updated, checksum))
+        })();
+        let (updated, checksum) = match mutation {
+            Ok(value) => value,
+            Err((code, message)) => {
+                self.rollback_upgrade_charge(charged, created_treasury);
+                let mut result = upgrade_error_payload(id, target_tier, code, message);
+                result.set("charge", 0.0);
+                result.set("charged", 0.0);
+                return result;
+            }
+        };
+        let mut result = upgrade_plan_payload(id, &plan);
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("placement", &placement_to_dictionary(&updated).to_variant());
+        result.set("charge", charged);
+        result.set("charged", charged);
+        result.set("cost", cost);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result
+    }
+
+    /// Unwind an upgrade charge after a refused placement mutation.
+    fn rollback_upgrade_charge(&self, charged: f64, created_treasury: bool) {
+        if charged <= 0.0 && !created_treasury {
+            return;
+        }
+        let mut guard = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if created_treasury {
+            *guard = None;
+        } else if charged > 0.0 {
+            if let Some(economy) = guard.as_mut() {
+                economy.refund_road(charged);
+            }
+        }
     }
 
     fn repair_quote(&self, seed: u64, placement_id: u64) -> VarDictionary {
@@ -15646,6 +15887,101 @@ fn placement_simple_error(code: &str, message: impl Into<String>) -> VarDictiona
     result
 }
 
+/// Stable bridge error code for a rejected upgrade plan.
+fn upgrade_plan_code(plan: &UpgradePlan) -> &'static str {
+    if plan.reason.contains("unknown placement") {
+        "unknown_placement"
+    } else if plan.reason.contains("not complete") {
+        "not_complete"
+    } else if plan.reason.contains("higher than the current tier") {
+        "not_higher_tier"
+    } else if plan.reason.contains("exceeds maximum tier") {
+        "max_tier"
+    } else if plan.reason.contains("invalid footprint") {
+        "invalid_placement"
+    } else {
+        "invalid_upgrade"
+    }
+}
+
+/// Shared upgrade-plan payload for preview and apply.
+///
+/// Exposes the plan's `ok`, `from_tier`, `to_tier`, `cost`, `days`, and
+/// `reason`, plus both tier names. The tier name is empty for an out-of-range
+/// target tier.
+fn upgrade_plan_payload(id: u64, plan: &UpgradePlan) -> VarDictionary {
+    let from_name = tier_name(plan.from_tier).unwrap_or("");
+    let to_name = tier_name(plan.to_tier).unwrap_or("");
+    let mut result = VarDictionary::new();
+    result.set("ok", plan.ok);
+    result.set("id", id as i64);
+    result.set("from_tier", i64::from(plan.from_tier));
+    result.set("from_tier_name", &GString::from(from_name));
+    result.set("from_name", &GString::from(from_name));
+    result.set("to_tier", i64::from(plan.to_tier));
+    result.set("to_tier_name", &GString::from(to_name));
+    result.set("to_name", &GString::from(to_name));
+    result.set("tier_name", &GString::from(to_name));
+    result.set("cost", plan.cost);
+    result.set("days", plan.days);
+    result.set("reason", &GString::from(plan.reason.as_str()));
+    if !plan.ok {
+        result.set("error_code", &GString::from(upgrade_plan_code(plan)));
+        result.set("error", &GString::from(plan.reason.as_str()));
+    }
+    result
+}
+
+/// Engine-free upgrade planning shared by preview and apply.
+///
+/// Unknown placements fail with `unknown_placement`; a known placement uses the
+/// core planner, treating a missing construction site as complete (matching the
+/// repair quote) and a site still under construction as `not_complete`.
+fn plan_upgrade(
+    store: &PlacementStore,
+    construction: &ConstructionStore,
+    id: u64,
+    target: u8,
+) -> Result<UpgradePlan, (&'static str, String)> {
+    if !store.placements.iter().any(|placement| placement.id == id) {
+        return Err((
+            "unknown_placement",
+            format!("placement {id} is not in this world"),
+        ));
+    }
+    let complete = match construction.site(id) {
+        Some(site) => site.is_complete() || site.completed_at_s.is_some(),
+        None => true,
+    };
+    let request = UpgradeRequest {
+        placement_id: id,
+        target_tier: target,
+    };
+    Ok(store.upgrade_plan_with(request, |_| complete))
+}
+
+/// Rejected upgrade payload with a stable bridge error code.
+fn upgrade_error_payload(
+    id: u64,
+    target_tier: u8,
+    code: &str,
+    message: impl Into<String>,
+) -> VarDictionary {
+    let reason = message.into();
+    let plan = UpgradePlan {
+        ok: false,
+        from_tier: 0,
+        to_tier: target_tier,
+        cost: 0.0,
+        days: 0.0,
+        reason,
+    };
+    let mut result = upgrade_plan_payload(id, &plan);
+    result.set("error_code", &GString::from(code));
+    result.set("error", &GString::from(plan.reason.as_str()));
+    result
+}
+
 /// A world seed argument for the move calls: ids and seeds are non-negative.
 fn world_move_seed(seed: i64) -> Option<u64> {
     u64::try_from(seed).ok()
@@ -16388,6 +16724,11 @@ fn placement_to_dictionary(placement: &Placement) -> VarDictionary {
     result.set("solid_voxels", placement.solid_voxels as i64);
     result.set("resident_capacity", i64::from(placement.resident_capacity));
     result.set("job_slots", i64::from(placement.job_slots));
+    result.set("upgrade_tier", i64::from(placement.upgrade_tier));
+    result.set(
+        "tier_name",
+        &GString::from(tier_name(placement.upgrade_tier).unwrap_or("")),
+    );
     // Stored condition; `world_placements` rewrites this with the live,
     // age-decayed value from the treasury clock.
     result.set("condition", f64::from(placement.condition));
@@ -28377,5 +28718,147 @@ mod tests {
         assert_eq!(a.happiness_hundredths, b.happiness_hundredths);
         assert_eq!(first.checksum(), second.checksum());
         assert!(a.attendance > 0);
+    }
+
+    fn upgrade_test_store() -> PlacementStore {
+        let mut store = PlacementStore::new(7);
+        place_world_house(
+            &mut store,
+            Path::new("/tmp/upgrade.tsbp"),
+            "blake3:upgrade",
+            "local:upgrade",
+            "Upgrade House",
+            100.0,
+        );
+        let placement = &mut store.placements[0];
+        placement.resident_capacity = 4;
+        placement.condition = 0.65;
+        placement.condition_at_s = Some(400.0);
+        store
+    }
+
+    fn upgrade_test_construction() -> ConstructionStore {
+        ConstructionStore::new(4, 1_000_000)
+    }
+
+    #[test]
+    fn upgrade_preview_plan_reports_ok_cost_and_days() {
+        let store = upgrade_test_store();
+        let construction = upgrade_test_construction();
+        let checksum = store.checksum();
+        let placement = &store.placements[0];
+        let area = f64::from(placement.footprint_m[0]) * f64::from(placement.footprint_m[1]);
+
+        let plan = plan_upgrade(&store, &construction, 1, 2).expect("known placement");
+        assert!(plan.ok, "{}", plan.reason);
+        assert_eq!(plan.from_tier, 0);
+        assert_eq!(plan.to_tier, 2);
+        assert_eq!(plan.cost, core_city::upgrade_cost(0, 2, area));
+        assert!(plan.cost > 0.0);
+        assert!(plan.days > 0.0);
+        assert!(plan.reason.is_empty());
+        assert_eq!(tier_name(plan.from_tier), Some("tent/shed"));
+        assert_eq!(tier_name(plan.to_tier), Some("stone"));
+
+        // Planning is read-only: no placement or construction mutation.
+        assert_eq!(store.checksum(), checksum);
+        assert_eq!(store.placements[0].upgrade_tier, 0);
+        assert!(construction.sites.is_empty());
+    }
+
+    #[test]
+    fn upgrade_plan_refuses_unknown_ids() {
+        let store = upgrade_test_store();
+        let construction = upgrade_test_construction();
+        let checksum = store.checksum();
+        let (code, message) =
+            plan_upgrade(&store, &construction, 99, 1).expect_err("unknown placement");
+        assert_eq!(code, "unknown_placement");
+        assert!(message.contains("99"));
+        assert_eq!(store.checksum(), checksum);
+    }
+
+    #[test]
+    fn upgrade_plan_refuses_same_and_lower_tiers() {
+        let mut store = upgrade_test_store();
+        let construction = upgrade_test_construction();
+        store.placements[0].upgrade_tier = 3;
+        for target in [3, 2, 0] {
+            let plan = plan_upgrade(&store, &construction, 1, target).expect("known placement");
+            assert!(!plan.ok, "target {target} must be refused");
+            assert_eq!(plan.from_tier, 3);
+            assert_eq!(plan.to_tier, target);
+            assert_eq!(plan.cost, 0.0);
+            assert_eq!(plan.days, 0.0);
+            assert!(plan.reason.contains("higher"));
+        }
+    }
+
+    #[test]
+    fn upgrade_plan_enforces_the_maximum_tier() {
+        let store = upgrade_test_store();
+        let construction = upgrade_test_construction();
+        let last =
+            plan_upgrade(&store, &construction, 1, MAX_UPGRADE_TIER).expect("known placement");
+        assert!(last.ok, "{}", last.reason);
+        assert_eq!(last.to_tier, MAX_UPGRADE_TIER);
+        assert_eq!(tier_name(MAX_UPGRADE_TIER), Some("steel/glass"));
+
+        let mut at_max = store;
+        at_max.placements[0].upgrade_tier = MAX_UPGRADE_TIER;
+        let over =
+            plan_upgrade(&at_max, &construction, 1, MAX_UPGRADE_TIER + 1).expect("known placement");
+        assert!(!over.ok);
+        assert_eq!(over.cost, 0.0);
+        assert!(over.reason.contains("maximum tier"));
+
+        let same =
+            plan_upgrade(&at_max, &construction, 1, MAX_UPGRADE_TIER).expect("known placement");
+        assert!(!same.ok);
+        assert!(same.reason.contains("higher"));
+    }
+
+    #[test]
+    fn apply_upgrade_preserves_placement_fields_and_residents() {
+        let mut store = upgrade_test_store();
+        let construction = upgrade_test_construction();
+        let before = store.placements[0].clone();
+        let plan = plan_upgrade(&store, &construction, 1, 3).expect("known placement");
+        assert!(plan.ok, "{}", plan.reason);
+
+        assert!(apply_upgrade(&mut store.placements[0], &plan));
+        let after = &store.placements[0];
+        assert_eq!(after.upgrade_tier, 3);
+        assert_eq!(tier_name(after.upgrade_tier), Some("half-timber"));
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.blueprint_id, before.blueprint_id);
+        assert_eq!(after.blueprint_hash, before.blueprint_hash);
+        assert_eq!(after.center, before.center);
+        assert_eq!(after.condition, before.condition);
+        assert_eq!(after.condition_at_s, before.condition_at_s);
+        assert_eq!(after.resident_capacity, before.resident_capacity);
+        assert_eq!(after.material_cost, before.material_cost);
+        assert_eq!(after.solid_voxels, before.solid_voxels);
+    }
+
+    #[test]
+    fn upgraded_tier_round_trips_through_save_json() {
+        let mut store = upgrade_test_store();
+        let construction = upgrade_test_construction();
+        let plan = plan_upgrade(&store, &construction, 1, 4).expect("known placement");
+        assert!(plan.ok, "{}", plan.reason);
+        assert!(apply_upgrade(&mut store.placements[0], &plan));
+        let checksum = store.checksum();
+
+        let json = store.to_json_pretty().expect("save json");
+        assert!(json.contains("\"upgrade_tier\": 4"));
+        let loaded = PlacementStore::from_json(&json).expect("load save");
+        assert_eq!(loaded, store);
+        assert_eq!(loaded.checksum(), checksum);
+        let placement = &loaded.placements[0];
+        assert_eq!(placement.upgrade_tier, 4);
+        assert_eq!(placement.id, 1);
+        assert_eq!(placement.resident_capacity, 4);
+        assert_eq!(placement.condition_at_s, Some(400.0));
     }
 }

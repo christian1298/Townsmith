@@ -6441,6 +6441,7 @@ mod tests {
             structure: None,
             condition: 1.0,
             condition_at_s: None,
+            upgrade_tier: 0,
         }
     }
 
