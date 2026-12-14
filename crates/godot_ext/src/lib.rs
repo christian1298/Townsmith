@@ -11483,6 +11483,55 @@ impl TownsmithCore {
         }
     }
 
+    /// Read-only bus line geometry for the shell overlay.
+    ///
+    /// Returns `{ ok, open, seed, count, lines, checksum }`. Each line entry is
+    /// `{ id, stops, capacity, headway_s, fare, checksum }` with `stops` as a
+    /// flat `[x, z, ...]` packed array in snapped road-grid cells. A closed
+    /// store reports zero lines and a zero checksum.
+    #[func]
+    fn transit_lines(&self) -> VarDictionary {
+        let guard = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        let Some(store) = guard.as_ref() else {
+            result.set("open", false);
+            result.set("seed", 0);
+            result.set("count", 0);
+            result.set("lines", &Array::<VarDictionary>::new().to_variant());
+            result.set("checksum", &GString::from("0000000000000000"));
+            return result;
+        };
+        let rows = transit_line_rows(store);
+        let mut lines: Array<VarDictionary> = Array::new();
+        for row in &rows {
+            let mut entry = VarDictionary::new();
+            entry.set("id", row.id as i64);
+            let flat: Vec<i32> = row.stops.iter().flat_map(|cell| [cell[0], cell[1]]).collect();
+            entry.set("stops", &PackedInt32Array::from(flat).to_variant());
+            entry.set("capacity", row.capacity as i64);
+            entry.set("headway_s", row.headway_s as i64);
+            entry.set("fare", row.fare);
+            entry.set(
+                "checksum",
+                &GString::from(&format!("{:016x}", row.checksum)),
+            );
+            lines.push(&entry);
+        }
+        result.set("open", true);
+        result.set("seed", store.seed as i64);
+        result.set("count", rows.len() as i64);
+        result.set("lines", &lines.to_variant());
+        result.set(
+            "checksum",
+            &GString::from(&format!("{:016x}", store.checksum())),
+        );
+        result
+    }
+
     /// Add one bus line and charge its fixed build cost.
     ///
     /// `stops_packed` is a flat `[x, z, ...]` array in metres; every stop
@@ -21299,6 +21348,44 @@ fn transit_error_code(error: &TransitError) -> &'static str {
         TransitError::SeedMismatch { .. } => "seed_mismatch",
         _ => "invalid_transit",
     }
+}
+
+/// Engine-free projection of one bus line for `transit_lines()`.
+struct TransitLineRow {
+    id: u64,
+    stops: Vec<[i32; 2]>,
+    capacity: u32,
+    headway_s: u32,
+    fare: f64,
+    checksum: u64,
+}
+
+/// Deterministic FNV-1a checksum over one line's serialized fields.
+fn transit_line_checksum(line: &TransitLine) -> u64 {
+    let json = serde_json::to_vec(line).expect("transit line serialization cannot fail");
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in json {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Ordered line geometry for the shell overlay. Engine-free so the bridge
+/// contract test does not need a Godot engine.
+fn transit_line_rows(store: &TransitStore) -> Vec<TransitLineRow> {
+    store
+        .lines
+        .iter()
+        .map(|line| TransitLineRow {
+            id: line.id,
+            stops: line.stops.iter().map(|stop| stop.cell).collect(),
+            capacity: line.vehicle_capacity,
+            headway_s: line.headway_s,
+            fare: line.fare,
+            checksum: transit_line_checksum(line),
+        })
+        .collect()
 }
 
 fn transit_closed_payload() -> VarDictionary {
@@ -32352,6 +32439,21 @@ mod tests {
 
     fn transit_flat(_x: i64, _z: i64) -> u16 {
         40
+    }
+
+    #[test]
+    fn transit_lines_rows_expose_stops_and_stable_checksums() {
+        let store = transit_test_store(2026, &[[10, 0], [40, 0]], 40, 600, 2.0);
+        let rows = transit_line_rows(&store);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 1);
+        assert_eq!(rows[0].stops, vec![[10, 0], [40, 0]]);
+        assert_eq!(rows[0].capacity, 40);
+        assert_eq!(rows[0].headway_s, 600);
+        assert!((rows[0].fare - 2.0).abs() < 1e-9);
+        assert_eq!(rows[0].checksum, transit_line_checksum(&store.lines[0]));
+        assert_eq!(transit_line_rows(&store)[0].checksum, rows[0].checksum);
+        assert!(transit_line_rows(&TransitStore::new(2026)).is_empty());
     }
 
     #[test]
