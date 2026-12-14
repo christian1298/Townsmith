@@ -171,6 +171,11 @@ const LOAN_AMOUNT := CampaignBalance.LOAN_AMOUNT
 # research summaries; traffic_state rebuilds the road graph. That is too much
 # work per HUD update, so the visible panel is refreshed on this cadence.
 const DASHBOARD_REFRESH_SECONDS := 0.5
+## Health is a read-only HUD cache: one bridge read per second feeds the
+## demand panel and the sickness warning.
+const HEALTH_REFRESH_SECONDS := 1.0
+## Sick share that raises the one-shot citizens warning.
+const HEALTH_WARNING_SICK_SHARE := 0.10
 # A construction tick runs at 4 Hz and ends with a full HUD rebuild (blueprint,
 # selected placement/owner, advisor, city, economy, industry, utilities,
 # services, construction, traffic, progression, and research bridge queries).
@@ -769,6 +774,9 @@ const WASTE_REFRESH_SECONDS := 1.0
 var waste_last_state: Dictionary = {}
 var waste_refresh_accum := 0.0
 var _waste_warning_last := ""
+var health_refresh_accum := 0.0
+var health_state_cache: Dictionary = {}
+var _health_warned := false
 ## Upper bound on a proxy description; the visible dashboard keeps the full
 ## text and the semantic copy only announces the start of the block.
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -1013,6 +1021,7 @@ func _ready() -> void:
 	_setup_materialization()
 	_setup_heatmap()
 	_setup_demand_hints()
+	_refresh_health_state()
 	_setup_minimap()
 	_setup_utility_lines()
 	_autosave_interval = MenuSettings.autosave_interval()
@@ -1192,6 +1201,12 @@ func _process(delta: float) -> void:
 	if waste_refresh_accum >= WASTE_REFRESH_SECONDS:
 		waste_refresh_accum = 0.0
 		_refresh_waste_state()
+	# Health refreshes once a second even while the dashboard is closed, so the
+	# warning sees the same value the next panel refresh will draw.
+	health_refresh_accum += delta
+	if health_refresh_accum >= HEALTH_REFRESH_SECONDS:
+		health_refresh_accum = 0.0
+		_refresh_health_state()
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -8516,6 +8531,34 @@ func _update_dashboard_settlement_a11y(
 		dashboard_settlement_a11y_detail.accessibility_live = A11Y_LIVE_POLITE
 
 
+## Cache the bridge health summary and raise one citizens warning when the sick
+## share first crosses the threshold. The flag clears below the threshold, so a
+## later outbreak warns again; repeated reads do not repeat the toast.
+func _refresh_health_state() -> void:
+	health_state_cache = core.health_state()
+	var wanted := _health_warning_wanted(health_state_cache)
+	if wanted and not _health_warned:
+		_health_warned = true
+		var percent := float(health_state_cache.get("sick_share", 0.0)) * 100.0
+		_show_campaign_toast(
+			i18n.t("base.ui.health.warning", {
+				"percent": i18n.format_float(percent, 1),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"warning",
+			"citizens"
+		)
+	elif not wanted:
+		_health_warned = false
+
+
+## Pure threshold predicate, exposed for the smoke. A closed store never warns.
+func _health_warning_wanted(state: Dictionary) -> bool:
+	return bool(state.get("ok", false)) \
+		and bool(state.get("open", false)) \
+		and float(state.get("sick_share", 0.0)) > HEALTH_WARNING_SICK_SHARE
+
+
 func _update_dashboard() -> void:
 	if dashboard_text == null:
 		return
@@ -8551,7 +8594,7 @@ func _update_dashboard() -> void:
 	_refresh_demand_hints()
 	_refresh_waste_state()
 	if demand_panel != null:
-		demand_panel.refresh(city, utilities)
+		demand_panel.refresh(city, utilities, health_state_cache)
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
 	var population := int(city.get("population", 0))

@@ -21,9 +21,8 @@ extends VBoxContainer
 ##
 ## Layout is built once in `_init()`. `refresh()` only rewrites text and
 ## accessibility properties, so the dashboard's 0.5 s cadence allocates no
-## nodes. The three density rows plus the hints row are focusable buttons that
-## reuse the build strip's gold focus ring and are wired into a vertical focus
-## ring.
+## nodes. The four rows plus the hints row are focusable buttons that reuse the
+## build strip's gold focus ring and are wired into a vertical focus ring.
 
 signal hints_toggle_requested
 
@@ -33,12 +32,19 @@ const ROW_HOUSING := "housing"
 const ROW_JOBS := "jobs"
 const ROW_UTILITIES := "utilities"
 const ROW_EDUCATION := "education"
-const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES, ROW_EDUCATION]
+const ROW_HEALTH := "health"
+const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES, ROW_EDUCATION, ROW_HEALTH]
 
 const STATE_SHORT := "short"
 const STATE_BALANCED := "balanced"
 const STATE_OVER := "over"
 const STATE_UNAVAILABLE := "unavailable"
+const STATE_HEALTHY := "healthy"
+const STATE_STABLE := "stable"
+const STATE_AT_RISK := "at_risk"
+
+## Sick share that turns the health row's status to "At risk".
+const HEALTH_AT_RISK_SHARE := 0.10
 
 const ROW_WASTE_FILL := "waste_fill"
 const ROW_WASTE_HYGIENE := "waste_hygiene"
@@ -305,14 +311,15 @@ func set_hints_state(state: Dictionary) -> void:
 	_refresh_hints()
 
 
-## Rewrite the three rows from live bridge dictionaries. Returns the status of
-## each row for callers and the smoke. Unknown or zeroed data stays `—`.
-func refresh(city: Dictionary, utilities: Dictionary) -> Dictionary:
+## Rewrite the rows from live bridge dictionaries. Returns the status of each
+## row for callers and the smoke. Unknown or zeroed data stays `—`.
+func refresh(city: Dictionary, utilities: Dictionary, health := {}) -> Dictionary:
 	_refresh_titles()
 	_refresh_housing(city)
 	_refresh_jobs(city)
 	_refresh_utilities(utilities)
 	_refresh_education(city)
+	_refresh_health(health)
 	_refresh_hints()
 	_refresh_waste()
 	return {
@@ -321,6 +328,7 @@ func refresh(city: Dictionary, utilities: Dictionary) -> Dictionary:
 		ROW_JOBS: _statuses[ROW_JOBS],
 		ROW_UTILITIES: _statuses[ROW_UTILITIES],
 		ROW_EDUCATION: _statuses[ROW_EDUCATION],
+		ROW_HEALTH: _statuses[ROW_HEALTH],
 	}
 
 
@@ -750,6 +758,41 @@ func _refresh_education(city: Dictionary) -> void:
 		)
 	)
 
+func _refresh_health(health: Dictionary) -> void:
+	var open := bool(health.get("ok", false)) and bool(health.get("open", false))
+	if not open:
+		_set_unavailable(ROW_HEALTH, "Health", "Health and sickness")
+		return
+	var sick := _float(health, "sick")
+	var sick_share := _float(health, "sick_share")
+	var health_value := _float(health, "health")
+	var absent := int(health.get("absent_workers", 0))
+	var state := STATE_HEALTHY
+	if sick_share > HEALTH_AT_RISK_SHARE:
+		state = STATE_AT_RISK
+	elif sick_share > 0.0 or absent > 0 or health_value < 1.0:
+		state = STATE_STABLE
+	var detail := _t(
+		"base.ui.demand.health.line",
+		"{sick} sick · {sick_pct}% ill · {health_pct}% health · {absent} absent",
+		{
+			"sick": _fmt_float(sick),
+			"sick_pct": _fmt_float(sick_share * 100.0),
+			"health_pct": _fmt_float(health_value * 100.0),
+			"absent": _fmt_int(absent),
+		}
+	)
+	_set_row(
+		ROW_HEALTH,
+		_t("base.ui.demand.row.health", "Health"),
+		state,
+		detail,
+		_t(
+			"base.ui.demand.unit.health",
+			"Unit: sick residents, illness share, health stat, and absent workers."
+		)
+	)
+
 func _waste_title(key: String) -> String:
 	if key == ROW_WASTE_HYGIENE:
 		return _t("base.ui.demand.row.waste_hygiene", "Hygiene")
@@ -935,6 +978,8 @@ func _empty_a11y_name(key: String) -> String:
 		fallback = "Education coverage"
 	elif key in WASTE_ROW_KEYS:
 		fallback = _waste_a11y(key)
+	elif key == ROW_HEALTH:
+		fallback = "Health and sickness"
 	return _t("base.ui.demand.a11y.%s" % key, fallback)
 
 
@@ -956,6 +1001,8 @@ func _unit_short(key: String) -> String:
 		fallback = "hygiene"
 	elif key == ROW_WASTE_BLOCKED:
 		fallback = "blocked sites"
+	elif key == ROW_HEALTH:
+		fallback = "sick share vs health"
 	return _t("base.ui.demand.unit_short.%s" % key, fallback)
 
 
@@ -981,6 +1028,12 @@ func _status_label(state: String) -> String:
 			return _t("base.ui.demand.status.clean", "Clean")
 		STATE_BLOCKED:
 			return _t("base.ui.demand.status.blocked", "Blocked")
+		STATE_HEALTHY:
+			return _t("base.ui.demand.health.status.healthy", "Healthy")
+		STATE_STABLE:
+			return _t("base.ui.demand.health.status.stable", "Stable")
+		STATE_AT_RISK:
+			return _t("base.ui.demand.health.status.at_risk", "At risk")
 	return "—"
 
 

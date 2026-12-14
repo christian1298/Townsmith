@@ -54,19 +54,20 @@ use core_city::{
     CityTier, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
     ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy,
     DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy,
-    EconomyTick, EditBatchError, FireBuilding, FireState, FireStation, FireStore, Home, Household,
-    IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
-    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
-    ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore,
-    RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
-    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
-    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
-    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
-    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
+    EconomyTick, EditBatchError, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick,
+    Lot, LotError, LotRequest, LotStore, MaterializationBudget, MaterializationSelection,
+    MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit,
+    Placement, PlacementError, PlacementRequest, PlacementStore, PolicyPlacementDenial,
+    PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError, RoadGraph, RoadRequest,
+    RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer, ServiceKind,
+    ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest,
+    SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree, Trade, TradePool,
+    TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
+    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
+    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
     MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
     MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
     MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
@@ -1387,6 +1388,9 @@ struct TownsmithCore {
     /// so a base city keeps its exact save bytes.
     waste: Mutex<Option<WasteStore>>,
     fire: Mutex<Option<FireStore>>,
+    /// Per-settlement sickness and clinic recovery. An empty/neutral store
+    /// adds no `health` key, so legacy saves stay byte-identical.
+    health: Mutex<Option<HealthStore>>,
     research: Mutex<Option<ResearchStore>>,
     route_preview: Mutex<Option<RoutePreviewState>>,
     graph_cache: Mutex<Option<RoadGraphCache>>,
@@ -1436,6 +1440,7 @@ impl Default for TownsmithCore {
             services: Mutex::new(None),
             waste: Mutex::new(None),
             fire: Mutex::new(None),
+            health: Mutex::new(None),
             research: Mutex::new(None),
             route_preview: Mutex::new(None),
             graph_cache: Mutex::new(None),
@@ -4557,6 +4562,10 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .map(FireStore::clear);
+        *self
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         *self
             .world_content
             .lock()
@@ -7790,6 +7799,19 @@ impl TownsmithCore {
                     .map_err(|error| error.to_string())?;
             }
         }
+        // Health is last: world -> construction -> population -> services ->
+        // settlements -> health. A zero-length step is a no-op.
+        if days > 0.0 {
+            let health_seed_matches = self
+                .health
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .is_none_or(|store| store.seed == seed);
+            if health_seed_matches {
+                self.advance_health(seed, f64::from(days))?;
+            }
+        }
         Ok(())
     }
 
@@ -9735,6 +9757,98 @@ impl TownsmithCore {
         (stations, buildings)
     }
 
+    /// Read-only sickness and clinic recovery summary.
+    ///
+    /// Returns `{ ok, open, seed, settlements, covered, sick, sick_share,
+    /// health, absent_workers, checksum }`. A closed or neutral store reports
+    /// `open: false` (or `true` with every value neutral) and never writes a
+    /// `health` key into a world save.
+    #[func]
+    fn health_state(&self) -> VarDictionary {
+        let guard = self
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref() {
+            Some(store) => health_payload(store),
+            None => health_closed_payload(),
+        }
+    }
+
+    /// Advance sickness and clinic recovery by one game day.
+    #[func]
+    fn health_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the placement store belongs to a different seed",
+                    );
+                }
+            }
+        }
+        if let Err(error) = self.advance_health(seed, 1.0) {
+            return placement_simple_error("invalid_health", error);
+        }
+        self.health_state()
+    }
+
+    /// Advance the sickness model by `days`.
+    ///
+    /// Consumers come from completed homes and workplaces. A consumer is
+    /// covered when at least one operational clinic is within its radius, and
+    /// it belongs to the settlement returned by `SettlementStore::at` (or the
+    /// unassigned bucket). A neutral store with no clinic is left closed, so no
+    /// `health` key appears in the save.
+    fn advance_health(&self, seed: u64, days: f64) -> Result<(), String> {
+        let consumers = self.collect_service_consumers();
+        let health_consumers: Vec<HealthConsumer> = consumers
+            .iter()
+            .map(|consumer| HealthConsumer::new(consumer.id, consumer.residents, consumer.workers))
+            .collect();
+        let coverage = {
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            clinic_coverage_by_consumer(services.as_ref(), seed, &consumers)
+        };
+        let settlement_of = {
+            let settlements = self
+                .settlements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            settlement_by_consumer(settlements.as_ref(), seed, &consumers)
+        };
+        let mut guard = self
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if guard.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err("the health store belongs to a different seed".to_string());
+        }
+        // An absent store with no clinic stays closed: the model is neutral and
+        // the save keeps its legacy bytes.
+        if guard.is_none() && !coverage.values().any(|value| *value > 0.0) {
+            return Ok(());
+        }
+        let store = guard.get_or_insert_with(|| HealthStore::new(seed));
+        store
+            .advance(
+                days,
+                &health_consumers,
+                |id| coverage.get(&id).copied().unwrap_or(0.0),
+                |id| settlement_of.get(&id).copied().flatten(),
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     /// Apply a fire damage ledger to placement conditions.
     ///
     /// Condition is read at the current simulated second, reduced, and stamped
@@ -10625,6 +10739,7 @@ impl TownsmithCore {
             mut services,
             waste,
             fire,
+            health,
             industry,
             research,
             policies,
@@ -10660,6 +10775,10 @@ impl TownsmithCore {
                 .unwrap_or_else(|error| error.into_inner());
             let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
             let fire = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+            let health = self
+                .health
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let industry = self
                 .industry
                 .lock()
@@ -10686,6 +10805,7 @@ impl TownsmithCore {
                 services.as_ref().cloned(),
                 waste.as_ref().cloned(),
                 fire.as_ref().cloned(),
+                health.as_ref().cloned(),
                 industry.as_ref().cloned(),
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
@@ -10935,6 +11055,24 @@ impl TownsmithCore {
         let json = match attach_optional_fire(json, fire.as_ref(), store.seed) {
             Ok(json) => json,
             Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let json = match health.as_ref() {
+            Some(health) => {
+                if health.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the health store belongs to a different seed",
+                    );
+                }
+                if let Err(error) = health.validate() {
+                    return placement_simple_error("invalid_health", error.to_string());
+                }
+                match attach_health(&json, health) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
+            None => json,
         };
         let json = match industry.as_ref() {
             Some(industry) => {
@@ -11700,6 +11838,24 @@ impl TownsmithCore {
                 return placement_simple_error("invalid_waste", error.to_string());
             }
         }
+        let health = match health_from_world_json(&json) {
+            Ok(health) => health,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(health) = health.as_ref() {
+            if health.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the health store uses seed {} but this world is {expected_seed}",
+                        health.seed
+                    ),
+                );
+            }
+            if let Err(error) = health.validate() {
+                return placement_simple_error("invalid_health", error.to_string());
+            }
+        }
         let research = match research_from_world_json(&json) {
             Ok(Some(research)) => research,
             Ok(None) => ResearchStore::new(expected_seed),
@@ -11953,6 +12109,10 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         let mut waste_guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
         let mut fire_guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+        let mut health_guard = self
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut industry_guard = self
             .industry
             .lock()
@@ -12010,6 +12170,7 @@ impl TownsmithCore {
         *services_guard = services;
         *waste_guard = waste;
         *fire_guard = fire;
+        *health_guard = health;
         *industry_guard = industry;
         *research_guard = Some(research);
         *policies_guard = policies;
@@ -16553,6 +16714,114 @@ fn fire_payload(
     result
 }
 
+fn health_closed_payload() -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", false);
+    result.set("seed", 0);
+    result.set("settlements", 0);
+    result.set("covered", 0.0);
+    result.set("sick", 0.0);
+    result.set("sick_share", 0.0);
+    result.set("health", 1.0);
+    result.set("absent_workers", 0);
+    result.set("checksum", &GString::from("0000000000000000"));
+    result
+}
+
+fn health_payload(store: &HealthStore) -> VarDictionary {
+    let report = store.report();
+    let (weight, covered_sum) =
+        store
+            .settlements
+            .values()
+            .fold((0.0_f64, 0.0_f64), |(weight, covered_sum), entry| {
+                let residents = entry.residents as f64;
+                (weight + residents, covered_sum + entry.covered * residents)
+            });
+    let covered = if weight > 0.0 {
+        covered_sum / weight
+    } else {
+        0.0
+    };
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", true);
+    result.set("seed", store.seed as i64);
+    result.set("settlements", store.settlements.len() as i64);
+    result.set("covered", covered);
+    result.set("sick", report.sick);
+    result.set("sick_share", report.sick_share);
+    result.set("health", report.health);
+    result.set("absent_workers", report.absent_workers as i64);
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
+/// Per-consumer clinic coverage: `1.0` when an operational clinic covers the
+/// consumer, `0.0` otherwise. A missing or foreign-seeded store covers nobody.
+fn clinic_coverage_by_consumer(
+    services: Option<&ServiceStore>,
+    seed: u64,
+    consumers: &[ServiceConsumer],
+) -> BTreeMap<u64, f64> {
+    let Some(store) = services.filter(|store| store.seed == seed) else {
+        return BTreeMap::new();
+    };
+    let clinics: Vec<([f32; 3], f32)> = store
+        .sites
+        .values()
+        .filter(|site| site.kind == ServiceKind::Clinic && site.is_operational())
+        .map(|site| (site.center, site.radius_m))
+        .collect();
+    consumers
+        .iter()
+        .map(|consumer| {
+            let covered = clinics.iter().any(|(center, radius)| {
+                let dx = f64::from(center[0]) - f64::from(consumer.center[0]);
+                let dz = f64::from(center[2]) - f64::from(consumer.center[1]);
+                dx * dx + dz * dz <= f64::from(*radius) * f64::from(*radius)
+            });
+            (consumer.id, if covered { 1.0 } else { 0.0 })
+        })
+        .collect()
+}
+
+/// Per-consumer settlement attribution: nearest containing settlement, or
+/// `None` outside every settlement.
+fn settlement_by_consumer(
+    settlements: Option<&SettlementStore>,
+    seed: u64,
+    consumers: &[ServiceConsumer],
+) -> BTreeMap<u64, Option<u64>> {
+    let Some(store) = settlements.filter(|store| store.seed == seed) else {
+        return BTreeMap::new();
+    };
+    consumers
+        .iter()
+        .map(|consumer| {
+            let settlement = store
+                .at(
+                    health_coord(consumer.center[0]),
+                    health_coord(consumer.center[1]),
+                )
+                .map(|settlement| settlement.id);
+            (consumer.id, settlement)
+        })
+        .collect()
+}
+
+fn health_coord(value: f32) -> i32 {
+    if value.is_finite() {
+        value.round() as i32
+    } else {
+        0
+    }
+}
+
 fn utility_closed_payload(consumers: usize) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -18338,6 +18607,31 @@ fn waste_from_world_json(json: &str) -> Result<Option<WasteStore>, (&'static str
     store
         .validate()
         .map_err(|error| ("invalid_waste", error.to_string()))?;
+    Ok(Some(store))
+}
+
+/// Attach the health layer, leaving the document untouched while neutral.
+fn attach_health(json: &str, store: &HealthStore) -> Result<String, String> {
+    if store.is_neutral() {
+        return Ok(json.to_string());
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["health"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+fn health_from_world_json(json: &str) -> Result<Option<HealthStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("health") else {
+        return Ok(None);
+    };
+    let store: HealthStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_health", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_health", error.to_string()))?;
     Ok(Some(store))
 }
 
@@ -21237,6 +21531,131 @@ mod tests {
         let json = serde_json::to_string(&serde_json::json!({"services": store})).expect("json");
         let error = services_from_world_json(&json).expect_err("reject");
         assert_eq!(error.0, "invalid_services");
+    }
+
+    #[test]
+    fn neutral_health_store_adds_no_key_and_closed_state_is_neutral() {
+        let neutral = HealthStore::new(2026);
+        assert!(neutral.is_neutral());
+        assert_eq!(
+            attach_health("{}", &neutral).expect("attach"),
+            "{}",
+            "a neutral store must not add a health key"
+        );
+        assert!(health_from_world_json("{}").expect("old save").is_none());
+    }
+
+    #[test]
+    fn health_world_json_round_trips() {
+        let consumers = [HealthConsumer::new(1, 100, 50)];
+        let mut store = HealthStore::new(2026);
+        store
+            .advance(1.0, &consumers, |_| 1.0, |_| Some(1))
+            .expect("advance");
+        assert!(!store.is_neutral());
+
+        let json = attach_health("{}", &store).expect("attach");
+        let decoded = health_from_world_json(&json)
+            .expect("parse")
+            .expect("present");
+        assert_eq!(decoded, store);
+        assert_eq!(
+            decoded.to_json_pretty().expect("decoded json"),
+            store.to_json_pretty().expect("store json")
+        );
+    }
+
+    #[test]
+    fn clinic_coverage_lowers_sickness() {
+        let consumers = [
+            ServiceConsumer {
+                id: 1,
+                center: [0.0, 0.0],
+                residents: 100,
+                workers: 50,
+            },
+            ServiceConsumer {
+                id: 2,
+                center: [500.0, 0.0],
+                residents: 100,
+                workers: 50,
+            },
+        ];
+        let mut services = ServiceStore::new(2026);
+        services
+            .add_site(1, ServiceKind::Clinic, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("clinic");
+        let coverage = clinic_coverage_by_consumer(Some(&services), 2026, &consumers);
+        assert_eq!(coverage.get(&1), Some(&1.0));
+        assert_eq!(coverage.get(&2), Some(&0.0));
+
+        let mut settlements = SettlementStore::new(2026);
+        settlements
+            .found(&SettlementRequest {
+                name: "Covered".to_string(),
+                owner: "player".to_string(),
+                center: [0, 0],
+                radius_m: 100,
+            })
+            .expect("covered settlement");
+        settlements
+            .found(&SettlementRequest {
+                name: "Uncovered".to_string(),
+                owner: "player".to_string(),
+                center: [500, 0],
+                radius_m: 100,
+            })
+            .expect("uncovered settlement");
+        let settlement_of = settlement_by_consumer(Some(&settlements), 2026, &consumers);
+        assert_eq!(settlement_of.get(&1), Some(&Some(1)));
+        assert_eq!(settlement_of.get(&2), Some(&Some(2)));
+
+        let health_consumers: Vec<HealthConsumer> = consumers
+            .iter()
+            .map(|consumer| HealthConsumer::new(consumer.id, consumer.residents, consumer.workers))
+            .collect();
+        let mut health = HealthStore::new(2026);
+        for _ in 0..30 {
+            health
+                .advance(
+                    1.0,
+                    &health_consumers,
+                    |id| coverage.get(&id).copied().unwrap_or(0.0),
+                    |id| settlement_of.get(&id).copied().flatten(),
+                )
+                .expect("advance");
+        }
+        let covered = health.state(1);
+        let uncovered = health.state(2);
+        assert!(covered.covered > 0.99);
+        assert_eq!(uncovered.covered, 0.0);
+        assert!(covered.sick < uncovered.sick);
+        assert!(covered.sick_share < uncovered.sick_share);
+        assert!(covered.absent_workers < uncovered.absent_workers);
+        assert!(covered.health > uncovered.health);
+    }
+
+    #[test]
+    fn no_clinic_health_tick_is_a_neutral_no_op() {
+        let core = TownsmithCore::default();
+        core.advance_health(2026, 30.0).expect("neutral advance");
+        assert!(core
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_none());
+
+        // An already-open neutral store also stays neutral and unchanged.
+        *core
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(HealthStore::new(2026));
+        core.advance_health(2026, 30.0).expect("neutral advance");
+        let guard = core
+            .health
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        assert!(guard.as_ref().is_some_and(HealthStore::is_neutral));
     }
 
     #[test]

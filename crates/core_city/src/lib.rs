@@ -44,6 +44,7 @@ pub mod content_validate;
 pub mod district;
 pub mod economy;
 pub mod fire;
+pub mod health;
 pub mod industry;
 pub mod journal;
 pub mod library;
@@ -148,6 +149,12 @@ pub use fire::{
     FIRE_DENSITY_RISK_WEIGHT, FIRE_DENSITY_SATURATION, FIRE_FORMAT_VERSION, FIRE_MAX_RISK_PER_DAY,
     FIRE_RESPONSE_FEE, FIRE_RESPONSE_TICKS, FIRE_STALL_DAYS, FIRE_UNCOVERED_DAMAGE,
     MAX_FIRE_CATCHUP_DAYS, MAX_FIRE_INCIDENTS,
+};
+pub use health::{
+    HealthConsumer, HealthError, HealthReport, HealthState, HealthStore, SettlementHealth,
+    COVERED_SICK_SHARE, HEALTH_DECAY_PER_DAY, HEALTH_FORMAT_VERSION, HEALTH_RECOVERY_PER_DAY,
+    MAX_ADVANCE_DAYS, MAX_ELAPSED_DAYS, MAX_HEALTH_SETTLEMENTS, MAX_OUTBREAK_FACTOR,
+    MIN_OUTBREAK_FACTOR, SICKNESS_RESPONSE_PER_DAY, UNASSIGNED_SETTLEMENT, UNCOVERED_SICK_SHARE,
 };
 pub use industry::{
     IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile,

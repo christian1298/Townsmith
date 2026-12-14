@@ -148,7 +148,7 @@ func _ready() -> void:
 	pad_ok = _expect(panel.focus_first(), "pad.focus_first") and pad_ok
 	pad_ok = _expect(panel.focused_index() == 0, "pad.focus_index_zero") and pad_ok
 	var count := panel.rows().size()
-	var down_ok := count == 8
+	var down_ok := count == 9
 	for index in range(1, count):
 		down_ok = panel.handle_pad("ui_down") and panel.focused_index() == index and down_ok
 	pad_ok = _expect(down_ok, "pad.down_all") and pad_ok
