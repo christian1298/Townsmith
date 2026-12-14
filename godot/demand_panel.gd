@@ -40,6 +40,22 @@ const STATE_BALANCED := "balanced"
 const STATE_OVER := "over"
 const STATE_UNAVAILABLE := "unavailable"
 
+const ROW_WASTE_FILL := "waste_fill"
+const ROW_WASTE_HYGIENE := "waste_hygiene"
+const ROW_WASTE_BLOCKED := "waste_blocked"
+const WASTE_ROW_KEYS := [ROW_WASTE_FILL, ROW_WASTE_HYGIENE, ROW_WASTE_BLOCKED]
+
+const STATE_FULL := "full"
+const STATE_FILLING := "filling"
+const STATE_CLEAR := "clear"
+const STATE_LOW := "low"
+const STATE_FAIR := "fair"
+const STATE_CLEAN := "clean"
+const STATE_BLOCKED := "blocked"
+
+## Hygiene below this value is reported as low and raises the HUD warning.
+const LOW_HYGIENE := 0.5
+
 ## Float guard for demand/capacity equality. Utilities store f64 demand where
 ## power adds 0.25 per resident plus one per worker, so exact integer equality
 ## is not reliable for that row.
@@ -71,6 +87,9 @@ var _hints_legend_text := ""
 var _hints_reason_text := ""
 var _hints_a11y_name := ""
 var _hints_a11y_description := ""
+var _waste_state: Dictionary = {}
+var _waste_warning := ""
+var _waste_texts: Dictionary = {}
 
 
 func _init() -> void:
@@ -127,6 +146,7 @@ func _init() -> void:
 		_a11y_names[key] = ""
 		_a11y_descriptions[key] = ""
 
+	_build_waste_section()
 	_build_hints_section()
 
 
@@ -181,6 +201,89 @@ func _ready() -> void:
 	_wire_focus_ring()
 
 
+## The Waste section is appended after the hints row so the original rows and
+## their focus indices stay unchanged. Three plain rows report landfill fill,
+## mean home hygiene, and blocked landfill count from `waste_state()`.
+func _build_waste_section() -> void:
+	var section := VBoxContainer.new()
+	section.name = "WasteSection"
+	section.add_theme_constant_override("separation", 0)
+	add_child(section)
+	for key in WASTE_ROW_KEYS:
+		var row := VBoxContainer.new()
+		row.name = "%sRow" % str(key).to_pascal_case()
+		row.add_theme_constant_override("separation", 0)
+		section.add_child(row)
+
+		var header := Button.new()
+		header.name = "%sHeader" % str(key).to_pascal_case()
+		header.focus_mode = Control.FOCUS_ALL
+		header.flat = true
+		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		header.custom_minimum_size = Vector2(0.0, 22.0)
+		header.add_theme_font_size_override("font_size", 13)
+		header.add_theme_color_override("font_color", TEXT_COLOR)
+		header.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		header.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+		header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+		header.add_theme_stylebox_override("focus", _make_focus_ring())
+		header.pressed.connect(_on_row_pressed.bind(key))
+		row.add_child(header)
+
+		var detail := Label.new()
+		detail.name = "%sDetail" % str(key).to_pascal_case()
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		detail.add_theme_font_size_override("font_size", 12)
+		detail.add_theme_color_override("font_color", DETAIL_COLOR)
+		detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		detail.focus_mode = Control.FOCUS_NONE
+		row.add_child(detail)
+
+		_rows.append(header)
+		_by_key[key] = {
+			"row": row, "header": header, "detail": detail,
+			"button_index": _rows.size() - 1,
+		}
+		_statuses[key] = STATE_UNAVAILABLE
+		_texts[key] = ""
+		_a11y_names[key] = ""
+		_a11y_descriptions[key] = ""
+
+
+## Feed the live `waste_state()` dictionary. The section only formats it; no
+## world, simulation, or save write is reachable from here.
+func set_waste_state(state: Dictionary) -> void:
+	_waste_state = state.duplicate()
+	_refresh_waste()
+
+
+## Warning line for the HUD, or `""` when waste is closed or healthy. A full
+## landfill takes priority over low hygiene.
+func waste_warning_text() -> String:
+	return _waste_warning
+
+
+func waste_warning_a11y() -> String:
+	if _waste_warning.is_empty():
+		return ""
+	return _clip(
+		_t("base.ui.demand.waste.a11y.warning", "Waste warning: {warning}", {
+			"warning": _waste_warning,
+		}),
+		A11Y_DESCRIPTION_LIMIT
+	)
+
+
+func waste_button(key: String) -> Button:
+	var entry: Dictionary = _by_key.get(key, {})
+	if entry.is_empty():
+		return null
+	return entry["header"] as Button
+
+
 func configure(i18n) -> void:
 	_i18n = i18n
 	_title.text = _t("base.ui.demand.title", "Demand & capacity")
@@ -192,6 +295,7 @@ func configure(i18n) -> void:
 			header.accessibility_name = _empty_a11y_name(key)
 	_refresh_titles()
 	_refresh_hints()
+	_refresh_waste()
 
 
 ## Feed the overlay state `demand_hints.gd` returns. The section stores a copy
@@ -210,6 +314,7 @@ func refresh(city: Dictionary, utilities: Dictionary) -> Dictionary:
 	_refresh_utilities(utilities)
 	_refresh_education(city)
 	_refresh_hints()
+	_refresh_waste()
 	return {
 		"ok": true,
 		ROW_HOUSING: _statuses[ROW_HOUSING],
@@ -645,6 +750,122 @@ func _refresh_education(city: Dictionary) -> void:
 		)
 	)
 
+func _waste_title(key: String) -> String:
+	if key == ROW_WASTE_HYGIENE:
+		return _t("base.ui.demand.row.waste_hygiene", "Hygiene")
+	if key == ROW_WASTE_BLOCKED:
+		return _t("base.ui.demand.row.waste_blocked", "Blocked sites")
+	return _t("base.ui.demand.row.waste_fill", "Waste")
+
+
+func _waste_a11y(key: String) -> String:
+	if key == ROW_WASTE_HYGIENE:
+		return _t("base.ui.demand.a11y.waste_hygiene", "Home hygiene")
+	if key == ROW_WASTE_BLOCKED:
+		return _t("base.ui.demand.a11y.waste_blocked", "Blocked waste sites")
+	return _t("base.ui.demand.a11y.waste_fill", "Waste collection")
+
+
+## Format the closed/open waste summary. A closed store renders `—` in every
+## waste row, never a fabricated zero; a closed city raises no warning.
+func _refresh_waste() -> void:
+	_waste_warning = ""
+	var open := bool(_waste_state.get("ok", false)) and bool(_waste_state.get("open", false))
+	if not open:
+		for key in WASTE_ROW_KEYS:
+			_set_unavailable(key, _waste_title(key), _waste_a11y(key))
+		return
+
+	var percent := clampf(_float(_waste_state, "landfill_fill_percent"), 0.0, 100.0)
+	var fill := _float(_waste_state, "landfill_fill")
+	var capacity := _float(_waste_state, "landfill_capacity")
+	var landfills := int(_waste_state.get("landfill_sites", 0))
+	var recycling := int(_waste_state.get("recycling_sites", 0))
+	var blocked := int(_waste_state.get("blocked_sites", 0))
+	var hygiene := clampf(_float(_waste_state, "hygiene_average"), 0.0, 1.0)
+	var homes := int(_waste_state.get("homes", 0))
+	var low := int(_waste_state.get("low_hygiene_homes", 0))
+	var sites := int(_waste_state.get("site_count", landfills + recycling))
+
+	var fill_state := STATE_FILLING
+	if blocked > 0 or percent >= 99.5:
+		fill_state = STATE_FULL
+	elif fill <= 0.0:
+		fill_state = STATE_CLEAR
+	_set_row(
+		ROW_WASTE_FILL,
+		_waste_title(ROW_WASTE_FILL),
+		fill_state,
+		_t(
+			"base.ui.demand.waste.fill_line",
+			"{percent}% full · {fill} / {capacity} units · {landfills} landfill · {recycling} recycling",
+			{
+				"percent": _fmt_float(percent),
+				"fill": _fmt_float(fill),
+				"capacity": _fmt_float(capacity),
+				"landfills": _fmt_int(landfills),
+				"recycling": _fmt_int(recycling),
+			}
+		),
+		_t(
+			"base.ui.demand.unit.waste_fill",
+			"Unit: landfill fill percentage and stored waste versus capacity."
+		)
+	)
+
+	var hygiene_state := STATE_CLEAN
+	if hygiene < LOW_HYGIENE:
+		hygiene_state = STATE_LOW
+	elif hygiene < 0.8:
+		hygiene_state = STATE_FAIR
+	_set_row(
+		ROW_WASTE_HYGIENE,
+		_waste_title(ROW_WASTE_HYGIENE),
+		hygiene_state,
+		_t(
+			"base.ui.demand.waste.hygiene_line",
+			"{percent}% average · {low} homes below 50% · {homes} homes",
+			{
+				"percent": _fmt_float(hygiene * 100.0),
+				"low": _fmt_int(low),
+				"homes": _fmt_int(homes),
+			}
+		),
+		_t(
+			"base.ui.demand.unit.waste_hygiene",
+			"Unit: mean home hygiene; below 50% is low."
+		)
+	)
+
+	var blocked_state := STATE_BLOCKED if blocked > 0 else STATE_CLEAR
+	_set_row(
+		ROW_WASTE_BLOCKED,
+		_waste_title(ROW_WASTE_BLOCKED),
+		blocked_state,
+		_t(
+			"base.ui.demand.waste.blocked_line",
+			"{blocked} full · {sites} sites",
+			{"blocked": _fmt_int(blocked), "sites": _fmt_int(sites)}
+		),
+		_t(
+			"base.ui.demand.unit.waste_blocked",
+			"Unit: landfills with no room left."
+		)
+	)
+
+	if blocked > 0:
+		_waste_warning = _t(
+			"base.ui.demand.waste.warning.fill",
+			"Landfill full: {sites} site cannot accept more waste.",
+			{"sites": _fmt_int(blocked)}
+		)
+	elif homes > 0 and hygiene < LOW_HYGIENE:
+		_waste_warning = _t(
+			"base.ui.demand.waste.warning.hygiene",
+			"Low hygiene: {homes} homes below 50%.",
+			{"homes": _fmt_int(maxi(low, 1))}
+		)
+
 
 func _set_row(key: String, title: String, state: String, detail: String, unit: String) -> void:
 	var entry: Dictionary = _by_key[key]
@@ -712,6 +933,8 @@ func _empty_a11y_name(key: String) -> String:
 		fallback = "Utility capacity"
 	elif key == ROW_EDUCATION:
 		fallback = "Education coverage"
+	elif key in WASTE_ROW_KEYS:
+		fallback = _waste_a11y(key)
 	return _t("base.ui.demand.a11y.%s" % key, fallback)
 
 
@@ -727,6 +950,12 @@ func _unit_short(key: String) -> String:
 		fallback = "workers vs jobs"
 	elif key == ROW_EDUCATION:
 		fallback = "students vs seats"
+	elif key == ROW_WASTE_FILL:
+		fallback = "fill %"
+	elif key == ROW_WASTE_HYGIENE:
+		fallback = "hygiene"
+	elif key == ROW_WASTE_BLOCKED:
+		fallback = "blocked sites"
 	return _t("base.ui.demand.unit_short.%s" % key, fallback)
 
 
@@ -738,6 +967,20 @@ func _status_label(state: String) -> String:
 			return _t("base.ui.demand.status.balanced", "Balanced")
 		STATE_OVER:
 			return _t("base.ui.demand.status.over", "Over capacity")
+		STATE_FULL:
+			return _t("base.ui.demand.status.full", "Full")
+		STATE_FILLING:
+			return _t("base.ui.demand.status.filling", "Filling")
+		STATE_CLEAR:
+			return _t("base.ui.demand.status.clear", "Clear")
+		STATE_LOW:
+			return _t("base.ui.demand.status.low", "Low")
+		STATE_FAIR:
+			return _t("base.ui.demand.status.fair", "Fair")
+		STATE_CLEAN:
+			return _t("base.ui.demand.status.clean", "Clean")
+		STATE_BLOCKED:
+			return _t("base.ui.demand.status.blocked", "Blocked")
 	return "—"
 
 
