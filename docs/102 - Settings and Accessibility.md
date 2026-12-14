@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-18
+updated: 2026-12-21
 tags:
   - townsmith
   - settings
@@ -235,6 +235,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Notification camera focus | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` | Anchored row eases the camera onto its recorded cell, read-only row is a no-op, D-pad/A activation, gameplay focus restored, serialized/restored payload focuses the same cell with bounded size, Reduced-motion snap |
 | Toast announcements | `TOAST_A11Y status=ok checks=97 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | Toast verbosity | `A11Y_VERBOSITY status=ok checks=41 minimal=1 normal=1 verbose=1 persist=1 off=1 pad=1 i18n=1` | Minimal drops warnings and routine lines while keeping errors and focus-critical toasts; Normal keeps the shipped chatter and drops routine; Verbose admits routine confirmations; `filtered_count` proves each drop; Off wins over Verbose and counts nothing; `[accessibility] toast_verbosity` save/load round-trip and Normal default; three-choice reachable Settings row with a live preview; EN/DE labels and the pseudo-locale length budget |
+| Overlay data table | `DATA_TABLE status=ok checks=<n> empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1` | `Ctrl+T` opens a read-only modal table for the active overlay (service coverage sites with radius/served counts and summary, city housing/jobs/utilities plus waste/health/fire when open, traffic graph edges, painted zones). Arrows/D-pad move rows and columns; each cell name/announcement carries its row label, column header, and value through a zero-alpha polite live region; Tab reaches Copy (TSV) and Close; headless Copy records without a clipboard write; Esc/B closes only the modal, leaves the overlay intact, and no store or render checksum changes; EN/DE labels/headers and a 150% scale fit hold |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Bulldoze | `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` | Red target outline, exact name/refund in the HUD and screen-reader name, confirmation-only rules, resident displacement, cancel-without-change, authoritative treasury deltas, and no pulse under Reduced motion |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |

@@ -37,6 +37,7 @@ const BuildingMove = preload("res://building_move.gd")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
 const PhotoGallery = preload("res://photo_gallery.gd")
+const DataTablePanel = preload("res://data_table_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -721,6 +722,8 @@ var focus_auto_pause_enabled := false
 ## shell keeps the camera live and refuses editing through `_editing_blocked`.
 var photo_mode
 var photo_gallery
+## Ctrl+T read-only overlay data table (docs/100 B-52, docs/102).
+var data_table
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -1417,6 +1420,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	# own keys in `_input`, and this guard keeps a direct call (the smoke)
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
+		return
+	# The overlay data table is modal in Mayor and photo modes. Ctrl+T toggles
+	# it, Esc closes it, and every other key is consumed by the panel.
+	if data_table != null and data_table.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_T:
+				_toggle_data_table()
+			else:
+				data_table.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
+	if event is InputEventKey and event.pressed and not event.echo \
+			and event.ctrl_pressed and not event.shift_pressed \
+			and event.physical_keycode == KEY_T \
+			and not settlement_screen_visible and not settlement_rename_visible:
+		_toggle_data_table()
 		return
 	# Photo mode owns its keys and swallows every build/edit path. Camera
 	# movement is polled by the camera node, so falling through here (without
@@ -2632,6 +2655,7 @@ func _setup_ui() -> void:
 	add_child(perf_hud)
 	perf_hud.configure(self)
 	_setup_photo_mode()
+	_setup_data_table()
 
 
 
@@ -2675,6 +2699,77 @@ func _setup_photo_mode() -> void:
 	# created here so the world owns its lifetime and closes it on exit.
 	photo_gallery = PhotoGallery.new()
 	photo_gallery.setup(self, i18n, PhotoMode.SCREENSHOT_DIR)
+
+
+## Read-only overlay data table (Ctrl+T). Built once; it reads the same state
+## dictionaries the overlays and dashboard already receive.
+func _setup_data_table() -> void:
+	data_table = DataTablePanel.new()
+	data_table.setup(self, i18n)
+	data_table.closed.connect(_on_data_table_closed)
+
+
+func _on_data_table_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+## Which overlay the table summarizes. Service coverage wins while visible,
+## then the traffic/heatmap layer, then painted zones, otherwise the city
+## summary (housing/jobs/utilities plus optional waste/health/fire).
+func _active_data_table_overlay() -> String:
+	if service_coverage_visible:
+		return "service"
+	if heatmap_visible:
+		return "traffic"
+	if zone_overlay_visible and zone_overlay != null and zone_overlay.zone_count() > 0:
+		return "zones"
+	return "city"
+
+
+## Same state payloads the overlays and dashboard already read; no new bridge
+## method and no store write. Exposed for the standalone smoke.
+func data_table_state() -> Dictionary:
+	if core == null:
+		return {}
+	var traffic: Dictionary = traffic_stats
+	if traffic.is_empty():
+		traffic = core.traffic_state(SEED)
+	var waste: Dictionary = waste_last_state
+	if waste.is_empty():
+		waste = core.waste_state()
+	var health: Dictionary = health_state_cache
+	if health.is_empty():
+		health = core.health_state()
+	var fire: Dictionary = fire_state_cache
+	if fire.is_empty():
+		fire = core.fire_state()
+	return {
+		"city": core.city_summary(),
+		"utilities": core.utilities_state(),
+		"services": core.services_state(),
+		"placements": core.world_placements(),
+		"construction": _construction_index(),
+		"traffic": traffic,
+		"zones": core.zone_state(SEED),
+		"waste": waste,
+		"health": health,
+		"fire": fire,
+	}
+
+
+func _toggle_data_table() -> bool:
+	if data_table == null:
+		return false
+	if data_table.is_open():
+		return data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	if not data_table.open(data_table_state(), _active_data_table_overlay()):
+		return false
+	_set_cameras_frozen(true)
+	return true
 
 
 ## The HUD surfaces photo mode hides and restores. The smoke reads the same
@@ -3097,6 +3192,17 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	# The overlay data table is modal in Mayor and photo modes: pad navigation
+	# and B belong to its focus ring before GUI focus or the build dispatcher.
+	if data_table != null and data_table.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var table_action := _gamepad_action_for_event(event)
+			if not table_action.is_empty():
+				data_table.handle_pad(table_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The photo gallery is modal inside photo mode: it takes its keys and pads
 	# here, before GUI focus navigation, so arrows drive the thumbnail grid and
 	# never fall through to the camera or the build dispatcher.
@@ -8079,6 +8185,8 @@ func _exit_photo_mode() -> bool:
 		return false
 	if photo_gallery != null:
 		photo_gallery.close()
+	if data_table != null and data_table.is_open():
+		data_table.close()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
