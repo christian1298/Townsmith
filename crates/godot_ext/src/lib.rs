@@ -63,11 +63,12 @@ use core_city::{
     RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
     ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement,
     SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
-    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
-    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
-    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
+    TaxLocation, TechTree, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
+    TourismStore, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport,
+    UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore,
+    Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
     MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
     MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
     MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
@@ -1394,6 +1395,13 @@ struct TownsmithCore {
     health: Mutex<Option<HealthStore>>,
     /// Aggregate crime and police coverage. Always locked last.
     crime: Mutex<Option<CrimeStore>>,
+    /// Derived tourism. Created by `tourism_tick` only when a completed
+    /// attraction exists; a save attaches the store only when it carries
+    /// state, so a base city keeps its exact save bytes.
+    tourism: Mutex<Option<TourismStore>>,
+    /// Bridge-local day counter for tourism. Process state, never serialized:
+    /// each `tourism_tick` derives one day and advances it.
+    tourism_day: Mutex<u64>,
     research: Mutex<Option<ResearchStore>>,
     route_preview: Mutex<Option<RoutePreviewState>>,
     graph_cache: Mutex<Option<RoadGraphCache>>,
@@ -1445,6 +1453,8 @@ impl Default for TownsmithCore {
             fire: Mutex::new(None),
             health: Mutex::new(None),
             crime: Mutex::new(None),
+            tourism: Mutex::new(None),
+            tourism_day: Mutex::new(0),
             research: Mutex::new(None),
             route_preview: Mutex::new(None),
             graph_cache: Mutex::new(None),
@@ -4571,6 +4581,15 @@ impl TownsmithCore {
             .health
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.tourism
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_mut()
+            .map(TourismStore::clear);
+        *self
+            .tourism_day
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = 0;
         *self
             .world_content
             .lock()
@@ -7884,6 +7903,9 @@ impl TownsmithCore {
                 return placement_simple_error("invalid_infrastructure", error.to_string());
             }
         };
+        // Derived tourism is read before the economy lock, so a treasury
+        // report never nests the tourism, road, or zone locks inside it.
+        let tourism = self.tourism_state();
         let guard = self
             .economy
             .lock()
@@ -7966,6 +7988,26 @@ impl TownsmithCore {
                 result.set("checksum", &GString::from("0000000000000000"));
             }
         }
+        // Additive tourism readout: neutral (zero) without attractions, so an
+        // existing shell that ignores these keys is unaffected.
+        result.set(
+            "tourists",
+            tourism
+                .get("visitors")
+                .map_or(0.0, |value| value.to::<f64>()),
+        );
+        result.set(
+            "overnight",
+            tourism
+                .get("overnight")
+                .map_or(0.0, |value| value.to::<f64>()),
+        );
+        result.set(
+            "tourism_spend",
+            tourism
+                .get("spend_per_day")
+                .map_or(0.0, |value| value.to::<f64>()),
+        );
         result
     }
 
@@ -9275,6 +9317,212 @@ impl TownsmithCore {
         result.set("kind", &GString::from(kind.as_str()));
         result.set("capacity", capacity);
         result
+    }
+
+    /// Current derived tourism projection for the next simulated day.
+    ///
+    /// Read-only: the attraction set is classified from completed placements
+    /// on every call and no store is created here. A placement is a landmark,
+    /// park, or civic attraction when its blueprint name or id contains one of
+    /// the documented whole-word tokens, so "parking" is not a park. Park
+    /// coverage is the painted-park share of the zone mix; road access is the
+    /// share of attractions within [`LOT_ROAD_GAP_M`] of a road corridor.
+    /// Lodging capacity is twenty beds per completed lodging building.
+    ///
+    /// The counts are season- and weather-neutral and quantized by
+    /// [`TourismStore::derive_state`]. `open` reports whether a persisted
+    /// tourism store exists; a neutral city has none.
+    #[func]
+    fn tourism_state(&self) -> VarDictionary {
+        let (attractions, seed, road_access, lodging) = self.collect_tourism_attractions();
+        let park_coverage = self.tourism_park_coverage();
+        let input = TourismInput::new(road_access, park_coverage);
+        let day = *self
+            .tourism_day
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let projected = tourism_store_from(&attractions, seed);
+        let state = projected
+            .derive_state(&input, day, lodging)
+            .unwrap_or_else(|_| TourismState::neutral());
+        let checksum = if projected.has_state() {
+            projected.checksum()
+        } else {
+            0
+        };
+        let open = self
+            .tourism
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some();
+        tourism_payload(seed, &state, day, checksum, open, 0.0)
+    }
+
+    /// Derive one tourism day, charge the treasury, and advance the day.
+    ///
+    /// Attractions are re-classified from completed placements, so the store
+    /// always matches the live world. A city with no attraction returns the
+    /// neutral payload without creating a store or charging anything. The
+    /// daily spend is credited through [`Economy::try_charge_road`]; a closed
+    /// treasury or a short balance reports `charged` below the `due` amount.
+    /// The day advances either way, so a repeated call cannot bill the same
+    /// day twice.
+    #[func]
+    fn tourism_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the placement store belongs to a different seed",
+                    );
+                }
+            }
+        }
+        let (attractions, seed, road_access, lodging) = self.collect_tourism_attractions();
+        if attractions.is_empty() {
+            // Neutral: no store, no charge, no day.
+            return self.tourism_state();
+        }
+        let input = TourismInput::new(road_access, self.tourism_park_coverage());
+        let day = {
+            let mut guard = self
+                .tourism_day
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let day = *guard;
+            *guard = guard.wrapping_add(1);
+            day
+        };
+        let state = {
+            let mut guard = self
+                .tourism
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if guard.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the tourism store belongs to a different seed",
+                );
+            }
+            let store = guard.get_or_insert_with(|| TourismStore::new(seed));
+            store.clear();
+            for attraction in &attractions {
+                if let Err(error) = store.add_attraction(*attraction) {
+                    return placement_simple_error("invalid_tourism", error.to_string());
+                }
+            }
+            if let Err(error) = store.validate() {
+                return placement_simple_error("invalid_tourism", error.to_string());
+            }
+            match store.derive_state(&input, day, lodging) {
+                Ok(state) => state,
+                Err(error) => return placement_simple_error("invalid_tourism", error.to_string()),
+            }
+        };
+        let due = state.spend_per_day;
+        let mut charged = 0.0;
+        if due > 0.0 {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(treasury) = economy.as_mut().filter(|treasury| treasury.seed == seed) {
+                if treasury.try_charge_road(due) {
+                    charged = due;
+                }
+            }
+        }
+        let guard = self
+            .tourism
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let checksum = guard.as_ref().map_or(0, TourismStore::checksum);
+        let open = guard.as_ref().is_some_and(TourismStore::has_state);
+        tourism_payload(seed, &state, day, checksum, open, charged)
+    }
+
+    /// Remove the tourism store and reset the day counter.
+    #[func]
+    fn tourism_clear(&self) -> bool {
+        *self
+            .tourism
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        *self
+            .tourism_day
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = 0;
+        true
+    }
+
+    /// Classify completed placements into an attraction set.
+    ///
+    /// Returns the attractions in placement order, the world seed (zero with
+    /// no world), the share of attractions with road frontage, and the lodging
+    /// bed count. Lock order stays world -> construction -> roads.
+    fn collect_tourism_attractions(&self) -> (Vec<TourismAttraction>, u64, f32, u32) {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return (Vec::new(), 0, 0.0, 0);
+        };
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let mut attractions = Vec::new();
+        let mut with_road = 0_usize;
+        let mut lodging_beds = 0_u32;
+        for placement in &store.placements {
+            if !construction
+                .site(placement.id)
+                .is_some_and(|site| site.is_complete())
+            {
+                continue;
+            }
+            if tourism_is_lodging(placement) {
+                lodging_beds = lodging_beds.saturating_add(TOURISM_BEDS_PER_LODGING);
+            }
+            let Some(kind) = tourism_attraction_kind(placement) else {
+                continue;
+            };
+            attractions.push(TourismAttraction {
+                id: placement.id,
+                kind,
+                weight: 1.0,
+            });
+            let frontage = roads.as_ref().is_some_and(|roads| {
+                roads.has_frontage(tourism_frontage_bounds(placement), LOT_ROAD_GAP_M)
+            });
+            if frontage {
+                with_road += 1;
+            }
+        }
+        let road_access = if attractions.is_empty() {
+            0.0
+        } else {
+            with_road as f32 / attractions.len() as f32
+        };
+        (attractions, store.seed, road_access, lodging_beds)
+    }
+
+    /// Painted park share of the city zone mix, `0.0..=1.0`.
+    fn tourism_park_coverage(&self) -> f32 {
+        let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(zones) = zones.as_ref() else {
+            return 0.0;
+        };
+        let mix = zones.mix();
+        let total = mix.total();
+        if total == 0 {
+            return 0.0;
+        }
+        (mix.park as f64 / total as f64).clamp(0.0, 1.0) as f32
     }
 
     /// Add or replace a civic service site on a completed job building.
@@ -10748,6 +10996,13 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+        let tourism = self
+            .tourism
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|store| store.has_state())
+            .map(TourismStore::checksum);
         let industry = self
             .industry
             .lock()
@@ -10785,6 +11040,13 @@ impl TownsmithCore {
             terrain_checksum,
             terrain_seed,
         );
+        // Tourism is append-only in the signature: a base city keeps the
+        // sixteen-field string byte for byte, and a city with attractions
+        // extends it by one field.
+        let signature = match tourism {
+            Some(checksum) => format!("{signature}:{checksum:016x}"),
+            None => signature,
+        };
         GString::from(&signature)
     }
 
@@ -10863,6 +11125,7 @@ impl TownsmithCore {
             waste,
             fire,
             health,
+            tourism,
             industry,
             research,
             policies,
@@ -10903,6 +11166,10 @@ impl TownsmithCore {
                 .health
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let tourism = self
+                .tourism
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let industry = self
                 .industry
                 .lock()
@@ -10931,6 +11198,7 @@ impl TownsmithCore {
                 waste.as_ref().cloned(),
                 fire.as_ref().cloned(),
                 health.as_ref().cloned(),
+                tourism.as_ref().cloned(),
                 industry.as_ref().cloned(),
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
@@ -11209,6 +11477,24 @@ impl TownsmithCore {
                     );
                 }
                 match attach_crime(&json, crime) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
+            None => json,
+        };
+        let json = match tourism.as_ref() {
+            Some(tourism) => {
+                if tourism.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the tourism store belongs to a different seed",
+                    );
+                }
+                if let Err(error) = tourism.validate() {
+                    return placement_simple_error("invalid_tourism", error.to_string());
+                }
+                match attach_tourism_if_needed(&json, tourism) {
                     Ok(json) => json,
                     Err(error) => return placement_simple_error("save_failed", error),
                 }
@@ -12015,6 +12301,24 @@ impl TownsmithCore {
                 return placement_simple_error("invalid_crime", error.to_string());
             }
         }
+        let tourism = match tourism_from_world_json(&json) {
+            Ok(tourism) => tourism,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(tourism) = tourism.as_ref() {
+            if tourism.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the tourism store uses seed {} but this world is {expected_seed}",
+                        tourism.seed
+                    ),
+                );
+            }
+            if let Err(error) = tourism.validate() {
+                return placement_simple_error("invalid_tourism", error.to_string());
+            }
+        }
         let research = match research_from_world_json(&json) {
             Ok(Some(research)) => research,
             Ok(None) => ResearchStore::new(expected_seed),
@@ -12272,6 +12576,10 @@ impl TownsmithCore {
             .health
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut tourism_guard = self
+            .tourism
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut industry_guard = self
             .industry
             .lock()
@@ -12331,6 +12639,11 @@ impl TownsmithCore {
         *waste_guard = waste;
         *fire_guard = fire;
         *health_guard = health;
+        *tourism_guard = tourism;
+        *self
+            .tourism_day
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = 0;
         *industry_guard = industry;
         *research_guard = Some(research);
         *policies_guard = policies;
@@ -18851,6 +19164,146 @@ fn attach_waste_if_needed(json: &str, store: &WasteStore) -> Result<String, Stri
     } else {
         Ok(json.to_string())
     }
+}
+
+/// Attraction tokens matched as whole words in a blueprint name or id.
+const TOURISM_LANDMARK_TOKENS: &[&str] = &[
+    "landmark",
+    "monument",
+    "cathedral",
+    "memorial",
+    "obelisk",
+    "castle",
+];
+
+/// Park tokens; whole-word matching keeps "parking" from becoming a park.
+const TOURISM_PARK_TOKENS: &[&str] = &["park", "garden", "green", "playground", "plaza", "square"];
+
+/// Civic attraction tokens.
+const TOURISM_CIVIC_TOKENS: &[&str] = &[
+    "museum", "stadium", "theatre", "theater", "gallery", "library", "arena", "zoo", "aquarium",
+    "cinema",
+];
+
+/// Lodging tokens; a matched completed building adds beds, not visitors.
+const TOURISM_LODGING_TOKENS: &[&str] = &["hotel", "inn", "motel", "hostel", "lodge", "guesthouse"];
+
+/// Beds one completed lodging building contributes.
+const TOURISM_BEDS_PER_LODGING: u32 = 20;
+
+fn text_has_token(text: &str, tokens: &[&str]) -> bool {
+    text.to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| tokens.contains(&word))
+}
+
+fn placement_matches_tokens(placement: &Placement, tokens: &[&str]) -> bool {
+    text_has_token(&placement.name, tokens) || text_has_token(&placement.blueprint_id, tokens)
+}
+
+fn tourism_attraction_kind(placement: &Placement) -> Option<TourismAttractionKind> {
+    if placement_matches_tokens(placement, TOURISM_LANDMARK_TOKENS) {
+        Some(TourismAttractionKind::Landmark)
+    } else if placement_matches_tokens(placement, TOURISM_PARK_TOKENS) {
+        Some(TourismAttractionKind::Park)
+    } else if placement_matches_tokens(placement, TOURISM_CIVIC_TOKENS) {
+        Some(TourismAttractionKind::Civic)
+    } else {
+        None
+    }
+}
+
+fn tourism_is_lodging(placement: &Placement) -> bool {
+    placement_matches_tokens(placement, TOURISM_LODGING_TOKENS)
+}
+
+/// Footprint bounds in whole metres for [`RoadStore::has_frontage`].
+fn tourism_frontage_bounds(placement: &Placement) -> [i32; 4] {
+    let clamp = |value: f32| -> i32 {
+        if value.is_finite() {
+            value.clamp(-MAX_WORLD_COORD_M, MAX_WORLD_COORD_M) as i32
+        } else {
+            0
+        }
+    };
+    let half = |extent: f32| -> f32 {
+        if extent.is_finite() {
+            (extent * 0.5).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let half_x = half(placement.footprint_m[0]);
+    let half_z = half(placement.footprint_m[1]);
+    [
+        clamp(placement.center[0] - half_x),
+        clamp(placement.center[2] - half_z),
+        clamp(placement.center[0] + half_x),
+        clamp(placement.center[2] + half_z),
+    ]
+}
+
+fn tourism_store_from(attractions: &[TourismAttraction], seed: u64) -> TourismStore {
+    let mut store = TourismStore::new(seed);
+    for attraction in attractions {
+        // The collected set is already validated; a refused attraction is a
+        // programming error, so it simply cannot enter the projection.
+        let _ = store.add_attraction(*attraction);
+    }
+    store
+}
+
+fn tourism_payload(
+    seed: u64,
+    state: &TourismState,
+    day: u64,
+    checksum: u64,
+    open: bool,
+    charged: f64,
+) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", open);
+    result.set("seed", seed as i64);
+    result.set("day", day as i64);
+    result.set("visitors", state.visitors);
+    result.set("overnight", state.overnight);
+    result.set("spend_per_day", state.spend_per_day);
+    result.set("charged", charged);
+    result.set("due", (state.spend_per_day - charged).max(0.0));
+    result.set("capacity", state.capacity as i64);
+    result.set("attractions", state.attractions as i64);
+    result.set("checksum", checksum as i64);
+    result
+}
+
+fn attach_tourism(json: &str, store: &TourismStore) -> Result<String, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["tourism"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+fn attach_tourism_if_needed(json: &str, store: &TourismStore) -> Result<String, String> {
+    if store.has_state() {
+        attach_tourism(json, store)
+    } else {
+        Ok(json.to_string())
+    }
+}
+
+fn tourism_from_world_json(json: &str) -> Result<Option<TourismStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("tourism") else {
+        return Ok(None);
+    };
+    let store: TourismStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_tourism", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_tourism", error.to_string()))?;
+    Ok(Some(store))
 }
 
 fn waste_from_world_json(json: &str) -> Result<Option<WasteStore>, (&'static str, String)> {
@@ -27163,5 +27616,109 @@ mod tests {
         let mut store = CrimeStore::new(2026);
         store.advance(30.0, &consumers, |_| 0.0, |_| Some(1));
         assert!(store.is_neutral());
+    }
+
+    #[test]
+    fn tourism_bridge_keeps_an_empty_store_out_of_saves() {
+        let json = "{\n  \"format_version\": 1\n}";
+        let store = TourismStore::new(2026);
+        assert_eq!(
+            attach_tourism_if_needed(json, &store).expect("attach"),
+            json
+        );
+        assert!(tourism_from_world_json(json).expect("load").is_none());
+        assert!(!store.has_state());
+        // Neutral bytes: an untouched store has no `attractions` member.
+        assert_eq!(
+            serde_json::to_string(&store).expect("json"),
+            "{\"format_version\":1,\"seed\":2026}"
+        );
+    }
+
+    #[test]
+    fn tourism_bridge_round_trips_a_seeded_store() {
+        let mut store = TourismStore::new(2026);
+        store
+            .add_attraction(TourismAttraction::new(1, TourismAttractionKind::Landmark))
+            .expect("landmark");
+        store
+            .add_attraction(TourismAttraction {
+                id: 2,
+                kind: TourismAttractionKind::Civic,
+                weight: 0.5,
+            })
+            .expect("museum");
+        assert!(store.has_state());
+        let json = attach_tourism("{\n  \"format_version\": 1\n}", &store).expect("attach");
+        let decoded = tourism_from_world_json(&json)
+            .expect("load")
+            .expect("store");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(decoded.seed, 2026);
+        assert_eq!(
+            attach_tourism_if_needed(&json, &store).expect("idempotent"),
+            json
+        );
+    }
+
+    #[test]
+    fn tourism_attractions_are_classified_and_raise_visitors() {
+        let mut store = PlacementStore::new(2026);
+        let museum = place_world_house(
+            &mut store,
+            Path::new("/tmp/museum.tsbp"),
+            "blake3:test",
+            "museum",
+            "City Museum",
+            0.0,
+        );
+        let parking = place_world_house(
+            &mut store,
+            Path::new("/tmp/parking.tsbp"),
+            "blake3:test",
+            "parking_lot",
+            "Parking Lot",
+            8.0,
+        );
+        let hotel = place_world_house(
+            &mut store,
+            Path::new("/tmp/hotel.tsbp"),
+            "blake3:test",
+            "hotel",
+            "Grand Hotel",
+            16.0,
+        );
+        assert_eq!(
+            tourism_attraction_kind(&museum),
+            Some(TourismAttractionKind::Civic)
+        );
+        // Whole-word matching keeps "parking" from becoming a park.
+        assert_eq!(tourism_attraction_kind(&parking), None);
+        assert!(tourism_is_lodging(&hotel));
+        assert!(!tourism_is_lodging(&museum));
+        assert_eq!(
+            tourism_frontage_bounds(&museum),
+            [-1, 98, 1, 101],
+            "a 3.2 m footprint rounds out to whole metres"
+        );
+
+        let input = TourismInput::new(1.0, 0.0);
+        let neutral = TourismStore::new(2026)
+            .derive_state(&input, 0, 0)
+            .expect("derives");
+        assert!(neutral.is_neutral());
+        let projected = tourism_store_from(
+            &[TourismAttraction {
+                id: museum.id,
+                kind: TourismAttractionKind::Civic,
+                weight: 1.0,
+            }],
+            2026,
+        );
+        let raised = projected.derive_state(&input, 0, 0).expect("derives");
+        assert!(raised.visitors > neutral.visitors);
+        assert!(raised.spend_per_day > 0.0);
+        assert_eq!(raised.attractions, 1);
     }
 }
