@@ -44,6 +44,7 @@ pub mod content_validate;
 pub mod crime;
 pub mod district;
 pub mod economy;
+pub mod events;
 pub mod fire;
 pub mod health;
 pub mod industry;
@@ -152,6 +153,11 @@ pub use economy::{
     MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY, MAX_LOAN, MAX_LOANS, MAX_LOAN_RATE_PER_DAY,
     MAX_LOAN_TERM_DAYS, MAX_POLICY_SERVICE_WEIGHT, MAX_POLICY_TAX_WEIGHT, MAX_TOTAL_DEBT,
     MIN_POLICY_SERVICE_WEIGHT, MIN_POLICY_TAX_WEIGHT, STARTING_BALANCE,
+};
+pub use events::{
+    CityEvent, EventError, EventKind, EventQuote, EventRequest, EventStatus, EventStore, EventTick,
+    EVENTS_FORMAT_VERSION, MAX_ATTENDANCE_PER_DAY, MAX_EVENTS, MAX_EVENT_ADVANCE_DAYS,
+    MAX_EVENT_DAY,
 };
 pub use fire::{
     daily_risk, risk_roll, ActiveFire, FireBuilding, FireError, FireState, FireStation, FireStore,

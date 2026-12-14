@@ -50,29 +50,31 @@ use core_city::{
     policy_placement_denial, projected_monthly_income, resolve_settlement_tax, road_cost,
     service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
     summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
-    AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary,
-    CityTier, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
+    AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime,
+    CitySummary, CityTier, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
     ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
     DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, FireBuilding, FireState, FireStation,
-    FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind, IndustryStore,
-    InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError,
-    RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
-    ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement,
-    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
-    TaxLocation, TechTree, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
-    TourismStore, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport,
-    UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore,
-    Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
+    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick,
+    Lot, LotError, LotRequest, LotStore, MaterializationBudget, MaterializationSelection,
+    MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit,
+    Placement, PlacementError, PlacementRequest, PlacementStore, PolicyPlacementDenial,
+    PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError, RoadGraph, RoadRequest,
+    RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer, ServiceKind,
+    ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement, SettlementError,
+    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
+    TourismAttraction, TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade,
+    TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
+    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
+    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
     DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
     DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
-    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
-    MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
-    MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
-    MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
+    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
+    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
+    STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
@@ -1403,6 +1405,10 @@ struct TownsmithCore {
     /// each `tourism_tick` derives one day and advances it.
     tourism_day: Mutex<u64>,
     research: Mutex<Option<ResearchStore>>,
+    /// Scheduled festivals, markets, and fairs. Created by `event_schedule`;
+    /// a save attaches the store only when it is non-empty, so a base city
+    /// keeps its exact save bytes.
+    events: Mutex<Option<EventStore>>,
     route_preview: Mutex<Option<RoutePreviewState>>,
     graph_cache: Mutex<Option<RoadGraphCache>>,
     movement_cache: Mutex<MovementCacheSlot>,
@@ -1456,6 +1462,7 @@ impl Default for TownsmithCore {
             tourism: Mutex::new(None),
             tourism_day: Mutex::new(0),
             research: Mutex::new(None),
+            events: Mutex::new(None),
             route_preview: Mutex::new(None),
             graph_cache: Mutex::new(None),
             movement_cache: Mutex::new(MovementCacheSlot::default()),
@@ -4591,6 +4598,10 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = 0;
         *self
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        *self
             .world_content
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
@@ -5996,8 +6007,44 @@ impl TownsmithCore {
             summary.school_capacity = store.school_capacity;
             summary.school_covered = store.school_covered;
         }
+        // D-018 living-world additive keys: the HUD can show the expected
+        // festival boost and the active kind without changing `happiness`
+        // itself. The calendar is read last, matching the bridge lock order
+        // (world -> ... -> services -> events).
+        let (festival_happiness, active_event, active_event_id) = {
+            let events = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match events
+                .as_ref()
+                .filter(|store| placements.as_ref().is_none_or(|p| p.seed == store.seed))
+            {
+                Some(store) => {
+                    let mut happiness = 0.0_f64;
+                    let mut name = String::new();
+                    let mut id = 0_u64;
+                    for event in store.events.values() {
+                        if event.is_completed() || event.start_day > store.day || !event.is_active()
+                        {
+                            continue;
+                        }
+                        happiness += f64::from(event.kind.happiness_per_day());
+                        if name.is_empty() {
+                            name = event.kind.as_str().to_string();
+                            id = event.id;
+                        }
+                    }
+                    (happiness, name, id)
+                }
+                None => (0.0, String::new(), 0_u64),
+            }
+        };
         let mut result = VarDictionary::new();
         result.set("ok", true);
+        result.set("festival_happiness", festival_happiness);
+        result.set("active_event", &GString::from(active_event.as_str()));
+        result.set("active_event_id", active_event_id as i64);
         result.set("population", summary.population as i64);
         result.set("housing_capacity", summary.housing_capacity as i64);
         result.set("vacancies", summary.vacancies as i64);
@@ -10593,6 +10640,322 @@ impl TownsmithCore {
         true
     }
 
+    /// Read the event calendar, scheduled rows, quotes, and checksum.
+    ///
+    /// Read-only. `seed` comes from the open world, falling back to the
+    /// treasury and finally the calendar itself, so the HUD can call this
+    /// before any other store exists. `cost` is the sum of the quoted costs of
+    /// every upcoming and active event; `happiness` is the expected per-day
+    /// boost of the active kinds (the tick reports the realised delta).
+    #[func]
+    fn events_state(&self) -> VarDictionary {
+        let world_seed = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            world.as_ref().map(|store| store.seed)
+        };
+        let treasury_seed = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            economy.as_ref().map(|treasury| treasury.seed)
+        };
+        let guard = self
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let seed = guard
+            .as_ref()
+            .map(|store| store.seed)
+            .or(world_seed)
+            .or(treasury_seed)
+            .unwrap_or(0);
+        events_state_payload(guard.as_ref(), seed)
+    }
+
+    /// Schedule the next festival, market, or fair at the city centre.
+    ///
+    /// The bridge quotes the cost for the earliest free day after today,
+    /// charges it through the treasury with [`Economy::try_charge_road`], and
+    /// only then adds the event. A failed schedule refunds the charge (and
+    /// removes a treasury this call opened), so a refused request leaves no
+    /// money or calendar state behind. `[0, 0]` is the only cell until the
+    /// shell gains a placement picker; the day is chosen deterministically.
+    #[func]
+    fn event_schedule(&self, seed: i64, kind: GString) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Some(kind) = EventKind::parse(&kind.to_string()) else {
+            return placement_simple_error(
+                "invalid_kind",
+                "event kind must be festival, market, or fair",
+            );
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let quote = {
+            let mut guard = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if guard.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the event calendar belongs to a different seed",
+                );
+            }
+            let store = guard.get_or_insert_with(|| EventStore::new(seed));
+            let request = match earliest_event_request(store, kind) {
+                Some(request) => request,
+                None => {
+                    return placement_simple_error(
+                        "event_failed",
+                        "no free day is available for this event",
+                    )
+                }
+            };
+            match store.quote(&request) {
+                Ok(quote) => quote,
+                Err(error) => return placement_simple_error("event_failed", error.to_string()),
+            }
+        };
+        let created_treasury: bool;
+        {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match economy_for_seed(&mut economy, seed) {
+                Ok((treasury, created)) => {
+                    created_treasury = created;
+                    if !treasury.try_charge_road(quote.cost) {
+                        rollback_created_treasury(&mut economy, created);
+                        return placement_simple_error(
+                            "insufficient_funds",
+                            "the treasury cannot afford this event",
+                        );
+                    }
+                }
+                Err((code, message)) => return placement_simple_error(code, message),
+            }
+        }
+        let request = EventRequest::new(quote.kind, quote.cell, quote.start_day);
+        let scheduled = {
+            let mut guard = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(store) = guard.as_mut() else {
+                self.refund_event_charge(seed, quote.cost, created_treasury);
+                return placement_simple_error("event_failed", "the event calendar closed");
+            };
+            match store.schedule(&request) {
+                Ok(id) => id,
+                Err(error) => {
+                    drop(guard);
+                    self.refund_event_charge(seed, quote.cost, created_treasury);
+                    return placement_simple_error("event_failed", error.to_string());
+                }
+            }
+        };
+        let mut result = {
+            let guard = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            events_state_payload(guard.as_ref(), seed)
+        };
+        result.set("scheduled", scheduled as i64);
+        result.set("start_day", quote.start_day as i64);
+        result.set("end_day", quote.end_day as i64);
+        result.set("cost", quote.cost);
+        result.set("charged", quote.cost);
+        result
+    }
+
+    /// Cancel one event that has not started and refund its cost.
+    ///
+    /// Core only allows a cancel before the start day, so every cancel is a
+    /// full refund; a partial-run refund is unreachable. The amount is the
+    /// cost re-quoted for the cancelled event's kind, cell, and start day,
+    /// which equals the constant per-kind cost even when a later event of the
+    /// same kind makes that day unquotable. The treasury is checked before the
+    /// calendar is mutated, so a foreign treasury refuses without cancelling.
+    #[func]
+    fn event_cancel(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "event id must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if economy
+                .as_ref()
+                .is_some_and(|treasury| treasury.seed != seed)
+            {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the treasury belongs to a different seed",
+                );
+            }
+        }
+        let (cancelled, refund) = {
+            let mut guard = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(store) = guard.as_mut() else {
+                return placement_simple_error("no_events", "no event calendar is open");
+            };
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the event calendar belongs to a different seed",
+                );
+            }
+            match store.cancel(id) {
+                Ok(removed) => {
+                    // Re-quote after the cancel: the removed event no longer
+                    // occupies its day. A same-kind event later in the
+                    // calendar can make the quote fail, so fall back to the
+                    // constant quoted cost, which is what scheduling charged.
+                    let request = EventRequest::new(removed.kind, removed.cell, removed.start_day);
+                    let refund = store
+                        .quote(&request)
+                        .map_or_else(|_| removed.kind.cost(), |quote| quote.cost);
+                    (removed, refund)
+                }
+                Err(EventError::UnknownEvent(_)) => {
+                    return placement_simple_error(
+                        "event_unknown",
+                        format!("event {id} is not scheduled"),
+                    )
+                }
+                Err(error) => return placement_simple_error("event_started", error.to_string()),
+            }
+        };
+        let mut refunded = 0.0;
+        {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(treasury) = economy.as_mut().filter(|treasury| treasury.seed == seed) {
+                // `try_charge_road` refuses negative amounts, so the reversal
+                // uses the dedicated refund entry point.
+                treasury.refund_road(refund);
+                refunded = refund;
+            }
+        }
+        let mut result = {
+            let guard = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            events_state_payload(guard.as_ref(), seed)
+        };
+        result.set("cancelled", cancelled.id as i64);
+        result.set("refunded", refunded);
+        result.set("refund_skipped", refunded == 0.0);
+        result
+    }
+
+    /// Advance the event calendar by one game day.
+    ///
+    /// Attendance comes from the city population and the seed; the returned
+    /// `attendance` and `happiness_delta` cover this one day. The store day is
+    /// independent of the treasury clock, so thirty calls equal thirty days
+    /// and a chunked run leaves the same calendar as one core advance.
+    /// A city with no calendar open reports a closed state and creates
+    /// nothing, keeping an unused save free of an `events` key.
+    #[func]
+    fn events_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let population = variant_u64(&self.city_summary(), "population");
+        self.events_tick_impl(seed, population)
+    }
+
+    fn events_tick_impl(&self, seed: u64, population: u64) -> VarDictionary {
+        let mut guard = self
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if guard.as_ref().is_some_and(|store| store.seed != seed) {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the event calendar belongs to a different seed",
+            );
+        }
+        let Some(store) = guard.as_mut() else {
+            return events_state_payload(None, seed);
+        };
+        let tick = store.advance(1, population);
+        let mut result = events_state_payload(Some(store), seed);
+        result.set("advanced_days", 1);
+        result.set("day", tick.day as i64);
+        result.set("attendance", tick.attendance as i64);
+        result.set("happiness_delta", f64::from(tick.happiness_delta));
+        result.set("happiness_hundredths", tick.happiness_hundredths as i64);
+        let mut completed: Array<VarDictionary> = Array::new();
+        for event in &tick.completed {
+            completed.push(&event_status_row(event));
+        }
+        result.set("completed", &completed.to_variant());
+        result
+    }
+
+    /// Refund a schedule charge; a treasury created by the failed call is
+    /// removed instead of being left behind with the starting balance.
+    fn refund_event_charge(&self, seed: u64, amount: f64, created: bool) {
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if created {
+            if economy
+                .as_ref()
+                .is_some_and(|treasury| treasury.seed == seed)
+            {
+                *economy = None;
+            }
+        } else if let Some(treasury) = economy.as_mut().filter(|treasury| treasury.seed == seed) {
+            treasury.refund_road(amount);
+        }
+    }
+
     /// Derived population-age state for the current city.
     ///
     /// Age is not saved: it is a pure function of the completed city
@@ -11003,6 +11366,10 @@ impl TownsmithCore {
             .as_ref()
             .filter(|store| store.has_state())
             .map(TourismStore::checksum);
+        let events = self
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let industry = self
             .industry
             .lock()
@@ -11022,7 +11389,7 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .unwrap_or(0);
         let signature = format!(
-            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
+            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
             world.as_ref().map_or(0, PlacementStore::checksum),
             construction.checksum(),
             roads.as_ref().map_or(0, RoadStore::checksum),
@@ -11035,6 +11402,7 @@ impl TownsmithCore {
             utilities.as_ref().map_or(0, UtilityStore::checksum),
             services.as_ref().map_or(0, ServiceStore::checksum),
             waste.as_ref().map_or(0, WasteStore::checksum),
+            events.as_ref().map_or(0, EventStore::checksum),
             industry.as_ref().map_or(0, IndustryStore::checksum),
             research.as_ref().map_or(0, ResearchStore::checksum),
             terrain_checksum,
@@ -11131,6 +11499,7 @@ impl TownsmithCore {
             policies,
             zones,
             crime,
+            events,
         ) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
@@ -11184,6 +11553,10 @@ impl TownsmithCore {
                 .unwrap_or_else(|error| error.into_inner());
             let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
             let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+            let events = self
+                .events
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             (
                 world.as_ref().cloned(),
                 construction.clone(),
@@ -11204,6 +11577,7 @@ impl TownsmithCore {
                 policies.as_ref().cloned(),
                 zones.as_ref().cloned(),
                 crime.as_ref().cloned(),
+                events.as_ref().cloned(),
             )
         };
         let Some(mut store) = store else {
@@ -11543,6 +11917,24 @@ impl TownsmithCore {
                 Ok(json) => json,
                 Err(error) => return placement_simple_error(error.code(), error.to_string()),
             },
+            None => json,
+        };
+        let json = match events.as_ref() {
+            Some(events) => {
+                if events.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the event calendar belongs to a different seed",
+                    );
+                }
+                if let Err(error) = events.validate() {
+                    return placement_simple_error("invalid_events", error.to_string());
+                }
+                match attach_events_if_needed(&json, events) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
             None => json,
         };
         // D-034: decide the content identity before the file is written. A
@@ -12344,6 +12736,24 @@ impl TownsmithCore {
             Ok(zones) => zones,
             Err(error) => return placement_simple_error(error.code(), error.to_string()),
         };
+        let events = match events_from_world_json(&json) {
+            Ok(events) => events,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(events) = events.as_ref() {
+            if events.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the event calendar uses seed {} but this world is {expected_seed}",
+                        events.seed
+                    ),
+                );
+            }
+            if let Err(error) = events.validate() {
+                return placement_simple_error("invalid_events", error.to_string());
+            }
+        }
         let store = match PlacementStore::from_json(&json) {
             Ok(store) => store,
             Err(error) => return placement_error_result(&error),
@@ -12594,6 +13004,10 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         let mut zones_guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
         let mut crime_guard = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+        let mut events_guard = self
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut deltas_guard = self
             .terrain_deltas
             .write()
@@ -12649,6 +13063,7 @@ impl TownsmithCore {
         *policies_guard = policies;
         *zones_guard = zones;
         *crime_guard = crime;
+        *events_guard = events;
         *deltas_guard = deltas;
         *self
             .terrain_seed
@@ -18618,6 +19033,198 @@ fn advisor_payload(seed: u64, report: &AdvisorReport) -> VarDictionary {
     }
     result.set("messages", &messages.to_variant());
     result
+}
+
+/// Earliest cancellable day after today on which `kind` passes every quote
+/// rule. Duplicate-day and cooldown refusals move the candidate forward; any
+/// other refusal ends the search. The loop is bounded by the event cap, so a
+/// corrupt calendar cannot spin here.
+fn earliest_event_request(store: &EventStore, kind: EventKind) -> Option<EventRequest> {
+    let mut candidate = store.day.saturating_add(1);
+    for _ in 0..=MAX_EVENTS {
+        if candidate > MAX_EVENT_DAY {
+            return None;
+        }
+        let request = EventRequest::new(kind, [0.0, 0.0], candidate);
+        match store.quote(&request) {
+            Ok(_) => return Some(request),
+            Err(EventError::DuplicateDay(day)) => candidate = day.saturating_add(1),
+            Err(EventError::Cooldown { ready_day, .. }) => {
+                candidate = ready_day.max(candidate.saturating_add(1));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn event_row(event: &CityEvent) -> VarDictionary {
+    let mut row = VarDictionary::new();
+    row.set("id", event.id as i64);
+    row.set("kind", &GString::from(event.kind.as_str()));
+    row.set("x", f64::from(event.cell[0]));
+    row.set("z", f64::from(event.cell[1]));
+    row.set("start_day", i64::from(event.start_day));
+    row.set("end_day", i64::from(event.end_day()));
+    row.set("days_elapsed", i64::from(event.days_elapsed));
+    row.set("remaining_days", i64::from(event.remaining_days()));
+    row.set("attendance_total", event.attendance_total as i64);
+    row.set(
+        "happiness_per_day",
+        f64::from(event.kind.happiness_per_day()),
+    );
+    row.set("active", event.is_active());
+    row
+}
+
+fn event_status_row(event: &EventStatus) -> VarDictionary {
+    let mut row = VarDictionary::new();
+    row.set("id", event.id as i64);
+    row.set("kind", &GString::from(event.kind.as_str()));
+    row.set("x", f64::from(event.cell[0]));
+    row.set("z", f64::from(event.cell[1]));
+    row.set("start_day", i64::from(event.start_day));
+    row.set("end_day", i64::from(event.end_day));
+    row.set("days_elapsed", i64::from(event.days_elapsed));
+    row.set(
+        "remaining_days",
+        i64::from(
+            event
+                .kind
+                .duration_days()
+                .saturating_sub(event.days_elapsed),
+        ),
+    );
+    row.set("attendance_total", event.attendance_total as i64);
+    row.set(
+        "happiness_per_day",
+        f64::from(event.kind.happiness_per_day()),
+    );
+    row.set("active", !event.is_completed());
+    row
+}
+
+fn event_kind_rows(store: &EventStore) -> Array<VarDictionary> {
+    let mut rows: Array<VarDictionary> = Array::new();
+    for kind in EventKind::ALL {
+        let quote =
+            earliest_event_request(store, kind).and_then(|request| store.quote(&request).ok());
+        let (start_day, cost) =
+            quote.map_or((0_u32, kind.cost()), |quote| (quote.start_day, quote.cost));
+        let mut row = VarDictionary::new();
+        row.set("kind", &GString::from(kind.as_str()));
+        row.set("cost", cost);
+        row.set("duration_days", i64::from(kind.duration_days()));
+        row.set("cooldown_days", i64::from(kind.cooldown_days()));
+        row.set("happiness_per_day", f64::from(kind.happiness_per_day()));
+        row.set("attendance_ppm", i64::from(kind.attendance_ppm()));
+        row.set("start_day", i64::from(start_day));
+        row.set("can_schedule", quote.is_some());
+        rows.push(&row);
+    }
+    rows
+}
+
+/// Plain payload shared by `events_state`, a schedule result, and a tick.
+fn events_state_payload(store: Option<&EventStore>, seed: u64) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    let Some(store) = store else {
+        result.set("open", false);
+        result.set("day", 0);
+        result.set("event_count", 0);
+        result.set("upcoming", &VarArray::new());
+        result.set("active", &VarArray::new());
+        result.set("completed_events", 0);
+        result.set("cost", 0.0);
+        result.set("happiness", 0.0);
+        result.set("attendance_total", 0);
+        result.set("active_event", &GString::new());
+        result.set("active_event_id", 0);
+        result.set("kinds", &VarArray::new());
+        result.set("checksum", &GString::from("0000000000000000"));
+        return result;
+    };
+    let mut upcoming: Array<VarDictionary> = Array::new();
+    let mut active: Array<VarDictionary> = Array::new();
+    let mut completed_events = 0_i64;
+    let mut cost = 0.0_f64;
+    let mut happiness = 0.0_f64;
+    let mut attendance_total = 0_u64;
+    let mut active_event = String::new();
+    let mut active_event_id = 0_u64;
+    for event in store.events.values() {
+        attendance_total = attendance_total.saturating_add(event.attendance_total);
+        if event.is_completed() {
+            completed_events += 1;
+            continue;
+        }
+        if event.start_day > store.day {
+            upcoming.push(&event_row(event));
+            cost += event.kind.cost();
+            continue;
+        }
+        if event.is_active() {
+            active.push(&event_row(event));
+            cost += event.kind.cost();
+            happiness += f64::from(event.kind.happiness_per_day());
+            if active_event.is_empty() {
+                active_event = event.kind.as_str().to_string();
+                active_event_id = event.id;
+            }
+        }
+    }
+    result.set("open", true);
+    result.set("day", store.day as i64);
+    result.set("event_count", store.event_count() as i64);
+    result.set("upcoming", &upcoming.to_variant());
+    result.set("active", &active.to_variant());
+    result.set("completed_events", completed_events);
+    result.set("cost", cost);
+    result.set("happiness", happiness);
+    result.set("attendance_total", attendance_total as i64);
+    result.set("active_event", &GString::from(active_event.as_str()));
+    result.set("active_event_id", active_event_id as i64);
+    result.set("kinds", &event_kind_rows(store).to_variant());
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
+fn attach_events(json: &str, store: &EventStore) -> Result<String, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["events"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+/// Attach the event calendar only when it carries state.
+///
+/// A calendar that was never used (or only created and left at day zero)
+/// writes no key, so a city without festivals keeps its exact save bytes.
+fn attach_events_if_needed(json: &str, store: &EventStore) -> Result<String, String> {
+    if store.is_empty() {
+        Ok(json.to_string())
+    } else {
+        attach_events(json, store)
+    }
+}
+
+fn events_from_world_json(json: &str) -> Result<Option<EventStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("events") else {
+        return Ok(None);
+    };
+    let store: EventStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_events", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_events", error.to_string()))?;
+    Ok(Some(store))
 }
 
 fn attach_research(json: &str, store: &ResearchStore) -> Result<String, String> {
@@ -27663,6 +28270,37 @@ mod tests {
     }
 
     #[test]
+    fn event_bridge_keeps_an_empty_calendar_out_of_saves() {
+        let json = "{\n  \"format_version\": 1\n}";
+        let store = EventStore::new(2026);
+        assert_eq!(attach_events_if_needed(json, &store).expect("attach"), json);
+        assert!(events_from_world_json(json).expect("load").is_none());
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn event_bridge_round_trips_a_scheduled_calendar() {
+        let mut store = EventStore::new(2026);
+        let request = EventRequest {
+            kind: EventKind::Festival,
+            cell: [10.0, 20.0],
+            start_day: 3,
+        };
+        let quote = store.quote(&request).expect("quote");
+        let id = store.schedule(&request).expect("schedule");
+        let json = attach_events("{\n  \"format_version\": 1\n}", &store).expect("attach");
+        let decoded = events_from_world_json(&json).expect("load").expect("store");
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert!(!decoded.is_empty());
+        assert!(quote.cost > 0.0);
+        assert!(id > 0);
+        assert_eq!(
+            attach_events_if_needed(&json, &store).expect("idempotent"),
+            json
+        );
+    }
+
+    #[test]
     fn tourism_attractions_are_classified_and_raise_visitors() {
         let mut store = PlacementStore::new(2026);
         let museum = place_world_house(
@@ -27720,5 +28358,24 @@ mod tests {
         assert!(raised.visitors > neutral.visitors);
         assert!(raised.spend_per_day > 0.0);
         assert_eq!(raised.attractions, 1);
+    }
+
+    #[test]
+    fn event_bridge_advances_attendance_deterministically() {
+        let mut first = EventStore::new(2026);
+        let mut second = EventStore::new(2026);
+        let request = EventRequest {
+            kind: EventKind::Market,
+            cell: [4.0, 4.0],
+            start_day: 1,
+        };
+        first.schedule(&request).expect("first");
+        second.schedule(&request).expect("second");
+        let a = first.advance(5, 400);
+        let b = second.advance(5, 400);
+        assert_eq!(a.attendance, b.attendance);
+        assert_eq!(a.happiness_hundredths, b.happiness_hundredths);
+        assert_eq!(first.checksum(), second.checksum());
+        assert!(a.attendance > 0);
     }
 }
