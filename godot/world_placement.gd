@@ -54,6 +54,7 @@ const ConstructionVisuals = preload("res://construction_visuals.gd")
 const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
+const NightLights = preload("res://night_lights.gd")
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
@@ -221,6 +222,9 @@ const SERVICE_COVERAGE_REFRESH_SECONDS := 0.5
 # construction ticks. The banner is deduped by placement id, so a repeated
 # refresh is silent.
 const FIRE_REFRESH_SECONDS := 1.0
+## Night window overlay occupancy/placement re-read cadence. Presentation only:
+## the per-frame fade still runs `night_lights.update` every frame.
+const NIGHT_LIGHTS_REFRESH_SECONDS := 1.0
 const FIRE_TOAST_SECONDS := 6.0
 # Colorblind-safe, perceptually ordered ramp for the F7 overlay. The six stops
 # run dark purple -> blue -> teal -> green -> yellow, and sRGB luminance
@@ -376,6 +380,10 @@ var day_night_environment: Environment
 ## Visual-only rain/snow particles. Deterministic from the simulated day and
 ## `SEED`, and toggled by `[gameplay] weather_visuals`; never simulation state.
 var weather
+## Presentation-only warm window overlay on completed buildings. Reads the
+## world/population stores; never writes simulation state, saves, or checksums.
+var night_lights
+var night_lights_refresh_accum := 0.0
 ## Compact read-only "next 3 days" line in the HUD panel. Reads the same
 ## deterministic forecast as `weather`; adds no randomness and no save field.
 var weather_forecast
@@ -1344,6 +1352,21 @@ func _process(delta: float) -> void:
 	# freezes the live particles in place, and the persisted setting is read
 	# fresh so an edit applies without a reload.
 	_update_weather(time_paused)
+	# Visual-only night windows. Fade in from dusk to midnight and out toward
+	# dawn from the same simulated clock; off when day_night is disabled.
+	night_lights_refresh_accum += delta
+	if night_lights_refresh_accum >= NIGHT_LIGHTS_REFRESH_SECONDS:
+		_refresh_night_lights()
+	if night_lights != null:
+		var cycle_on := MenuSettings.ensure_day_night_loaded()
+		if day_night != null:
+			cycle_on = day_night.enabled
+		night_lights.update(
+			_game_seconds,
+			cycle_on,
+			weather.current_type() if weather != null else "clear",
+			weather.current_intensity() if weather != null else 0.0
+		)
 	hud_refresh_accum = minf(hud_refresh_accum + delta, HUD_REFRESH_SECONDS)
 	if hud_dirty and hud_refresh_accum >= HUD_REFRESH_SECONDS:
 		_update_hud()
@@ -2347,6 +2370,15 @@ func _setup_world() -> void:
 		time_paused
 	)
 
+	# Presentation-only warm windows on completed buildings. The overlay is a
+	# world node (not a HUD/photo-hidden item), so photo-mode filters still
+	# render it and tint it with the rest of the frame.
+	night_lights = NightLights.new()
+	night_lights.name = "NightLights"
+	add_child(night_lights)
+	night_lights.bind(core)
+	_refresh_night_lights()
+
 	placed_root = Node3D.new()
 	placed_root.name = "Placed"
 	add_child(placed_root)
@@ -3006,6 +3038,7 @@ func _confirm_building_move() -> bool:
 		return false
 	var placement = result.get("placement", {})
 	var placed_name := str(placement.get("name", "")) if placement is Dictionary else ""
+	_refresh_night_lights()
 	_set_modal(i18n.t("base.ui.move.done", {"name": placed_name}), false)
 	_refresh_building_move()
 	return true
@@ -3014,6 +3047,7 @@ func _confirm_building_move() -> bool:
 func _undo_building_move() -> bool:
 	if building_move == null or not building_move.undo():
 		return false
+	_refresh_night_lights()
 	_set_modal(i18n.t("base.ui.move.undone"), false)
 	_refresh_building_move()
 	return true
@@ -10699,6 +10733,7 @@ func _bulldoze_confirm_or_remove() -> bool:
 		if selected_id == id:
 			_clear_selection()
 		_refresh_construction_visuals()
+		_refresh_night_lights()
 		_refresh_industry_visuals()
 		_refresh_utility_visuals()
 		_refresh_service_visuals()
@@ -10999,6 +11034,7 @@ func _bulldoze_drag_apply() -> bool:
 	if road_ids.size() > 0:
 		_rebuild_roads()
 	_refresh_construction_visuals()
+	_refresh_night_lights()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
 	_refresh_service_visuals()
@@ -11037,6 +11073,7 @@ func _undo_bulldoze_drag() -> bool:
 	_refresh_construction_overlay()
 	_rebuild_roads()
 	_refresh_construction_visuals()
+	_refresh_night_lights()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
 	_refresh_service_visuals()
@@ -12050,6 +12087,7 @@ func _place_at_target() -> bool:
 	_add_placement_visual(placement)
 	_note_first_hour_placement(placement)
 	_refresh_construction_overlay()
+	_refresh_night_lights()
 	if campaign_active:
 		_hide_campaign_marker()
 	# A stamp keeps the same blueprint armed after a successful copy. The bridge
@@ -12225,6 +12263,7 @@ func _refresh_construction_visuals() -> void:
 	var sites: Dictionary = {}
 	for site in state.get("sites", []):
 		sites[int(site.get("id", -1))] = site
+	var completed_any := false
 	for id in construction_nodes.keys().duplicate():
 		var entry: Dictionary = construction_nodes[id]
 		var site: Dictionary = sites.get(id, {})
@@ -12235,6 +12274,7 @@ func _refresh_construction_visuals() -> void:
 			placed_nodes.erase(id)
 			construction_nodes.erase(id)
 			_add_placement_node(entry.get("placement", {}))
+			completed_any = true
 			continue
 		var mesh: MeshInstance3D = entry.get("mesh")
 		var label: Label3D = entry.get("label")
@@ -12242,6 +12282,8 @@ func _refresh_construction_visuals() -> void:
 			mesh.scale.y = clampf(float(site.get("progress", 0.0)), 0.02, 0.98)
 		if is_instance_valid(label):
 			label.text = _construction_label(site)
+	if completed_any:
+		_refresh_night_lights()
 
 func _research_next() -> void:
 	var state: Dictionary = core.research_state(SEED)
@@ -12481,6 +12523,13 @@ func _refresh_construction_overlay() -> Dictionary:
 	construction_visual_root.bind(core)
 	return construction_visual_root.refresh()
 
+
+func _refresh_night_lights() -> Dictionary:
+	if night_lights == null or core == null:
+		return {}
+	night_lights_refresh_accum = 0.0
+	return night_lights.refresh()
+
 func _clear_placed_nodes() -> void:
 	for node in placed_nodes.values():
 		if is_instance_valid(node):
@@ -12496,6 +12545,7 @@ func _clear_placements() -> void:
 	_clear_selection()
 	_clear_placed_nodes()
 	core.world_clear_placements()
+	_refresh_night_lights()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
 	_refresh_service_visuals()
@@ -13454,6 +13504,7 @@ func _load_world(from_menu := false) -> bool:
 		)
 	# Recompute the phase overlay from the restored sites; nothing is stored.
 	_refresh_construction_overlay()
+	_refresh_night_lights()
 	if placed_nodes.size() != int(state.get("count", -1)):
 		_set_modal(
 			i18n.t("base.ui.modal.loaded_mismatch", {

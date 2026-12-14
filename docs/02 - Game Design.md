@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-20
+updated: 2026-12-21
 tags:
   - townsmith
   - design
@@ -36,6 +36,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 
 > [!note] HUD time controls
 > The world HUD now exposes these D-021 controls directly: a bottom-centre clock cluster with **Pause / 1× / 2× / 4×**, a visible paused banner that says editing is allowed, and **Space** + **1/2/4** keys. Single-player also auto-pauses on window-focus loss and never auto-resumes when focus returns; resuming is always explicit. In multiplayer the cluster is server-authoritative — a player without `time.control` sees the rate read-only, and the vote affordance appears only when a vote is possible. See [[102 - Settings and Accessibility]] §2.
+
+> [!note] Night window lights
+> Presentation-only warm windows appear on completed residential and commercial/workplace buildings, fading in from dusk to midnight and out toward dawn on the same simulated clock as the day/night cycle. Construction sites stay dark and completed homes with no residents yet are dimmer; rain and snow dim the lights, disabling day/night hides them completely, and photo-mode filters still render them. They write no save data or checksum. See [[100 - Manual Test Checklist]] B-52.
 
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.
