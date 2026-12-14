@@ -7,12 +7,21 @@
 //! with the loader's stable `content.*` code. The same answer is usable by CI
 //! and by an operator before starting a server.
 //!
+//! `save inspect` and `save migrate` are the offline world-save commands. They
+//! read and write the same outer document as the dedicated server
+//! (`townsmith_server::save`), never rewrite their input, and refuse an outer
+//! version newer than this build. See [`save`] for the migration contract.
+//!
 //! ```text
 //! townsmith-content check <dir> [--json]
 //! townsmith-content list  <dir> [--json]
 //! townsmith-content resolve <dir> [--json]
 //! townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
+//! townsmith-content save inspect <path> [--json]
+//! townsmith-content save migrate <in> <out> [--json]
 //! ```
+
+mod save;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,8 +30,18 @@ use core_city::content_loader::{discover_packs, resolve_load_order, ContentPack,
 use core_city::content_validate::{validate_content_tree, ContentTreeError};
 use core_city::runtime_content::DefinitionCounts;
 
+use crate::save::{
+    inspect_path, migrate_paths, DiffEntry, MigrationReport, SaveCliError, SaveInspection,
+    StoreInspection,
+};
+
 const USAGE: &str = "usage: townsmith-content <check|list|resolve> <dir> [--json]
-       townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]";
+       townsmith-content validate [<dir>] [--root DIR] [--pack DIR]... [--json]
+       townsmith-content save inspect <path> [--json]
+       townsmith-content save migrate <in> <out> [--json]";
+
+/// Changed-path lines printed before the remainder is summarized.
+const MAX_CHANGE_LINES: usize = 32;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,6 +57,9 @@ fn run(args: &[String]) -> Result<(), u8> {
     };
     if command == "validate" {
         return run_validate(&args[1..]);
+    }
+    if command == "save" {
+        return run_save(&args[1..]);
     }
     let Some(dir) = args.get(1) else {
         return usage("missing pack directory");
@@ -373,6 +395,266 @@ fn ordered_packs<'a>(
             })
         })
         .collect()
+}
+
+/// `save inspect` / `save migrate` dispatcher.
+fn run_save(args: &[String]) -> Result<(), u8> {
+    let Some(subcommand) = args.first().map(String::as_str) else {
+        return usage("missing save subcommand");
+    };
+    match subcommand {
+        "inspect" => run_save_inspect(&args[1..]),
+        "migrate" => run_save_migrate(&args[1..]),
+        other => usage(&format!("unknown save subcommand `{other}`")),
+    }
+}
+
+fn run_save_inspect(args: &[String]) -> Result<(), u8> {
+    let (paths, json) = match parse_positionals(args, 1) {
+        Ok(parsed) => parsed,
+        Err(message) => return usage(&message),
+    };
+    let inspection = match inspect_path(&paths[0]) {
+        Ok(inspection) => inspection,
+        Err(error) => return fail_save("SAVE_INSPECT", &error, json),
+    };
+    if json {
+        println!("{}", inspection_json(&inspection));
+    } else {
+        print_inspection(&inspection);
+    }
+    Ok(())
+}
+
+fn run_save_migrate(args: &[String]) -> Result<(), u8> {
+    let (paths, json) = match parse_positionals(args, 2) {
+        Ok(parsed) => parsed,
+        Err(message) => return usage(&message),
+    };
+    let report = match migrate_paths(&paths[0], &paths[1]) {
+        Ok(report) => report,
+        Err(error) => return fail_save("SAVE_MIGRATE", &error, json),
+    };
+    if json {
+        println!("{}", migration_json(&report));
+    } else {
+        print_migration(&report);
+    }
+    Ok(())
+}
+
+/// Read exactly `want` positional paths plus an optional `--json` flag.
+fn parse_positionals(args: &[String], want: usize) -> Result<(Vec<PathBuf>, bool), String> {
+    let mut paths = Vec::new();
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other if other.starts_with('-') && other.len() > 1 => {
+                return Err(format!("unknown option `{other}`"));
+            }
+            other => paths.push(PathBuf::from(other)),
+        }
+    }
+    if paths.len() != want {
+        return Err(format!(
+            "expected {want} path argument(s), got {}",
+            paths.len()
+        ));
+    }
+    Ok((paths, json))
+}
+
+fn opt_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".to_string(), |value| value.to_string())
+}
+
+fn opt_bool(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "-",
+    }
+}
+
+fn opt_text(value: Option<&str>) -> &str {
+    value.unwrap_or("-")
+}
+
+fn print_inspection(inspection: &SaveInspection) {
+    let file = inspection
+        .path
+        .as_ref()
+        .map_or_else(|| "-".to_string(), |path| path.display().to_string());
+    println!(
+        "SAVE_INSPECT file={file} format_version={} seed={} tick={} population={} employed={} buildings={} paused={} bytes={}",
+        opt_u64(inspection.format_version),
+        opt_u64(inspection.seed),
+        opt_u64(inspection.tick),
+        opt_u64(inspection.population),
+        opt_u64(inspection.employed),
+        opt_u64(inspection.buildings),
+        opt_bool(inspection.paused),
+        inspection.bytes
+    );
+    match &inspection.content {
+        Some(content) => println!(
+            "SAVE_INSPECT content={} version={} documents_checksum={}",
+            opt_text(content.pack_id.as_deref()),
+            opt_text(content.pack_version.as_deref()),
+            opt_text(content.documents_checksum.as_deref())
+        ),
+        None => println!("SAVE_INSPECT content=none"),
+    }
+    for store in &inspection.stores {
+        println!(
+            "SAVE_STORE name={} present={} version={} count={}",
+            store.name,
+            u8::from(store.present),
+            opt_u64(store.format_version),
+            store
+                .count
+                .map_or_else(|| "-".to_string(), |count| count.to_string())
+        );
+    }
+    let blocked = inspection
+        .blocked
+        .as_ref()
+        .map_or("none", |blocked| blocked.code);
+    println!(
+        "SAVE_INSPECT checksum={} migration_needed={} blocked={blocked} status=ok",
+        opt_text(inspection.checksum.as_deref()),
+        u8::from(inspection.migration_needed)
+    );
+    if let Some(blocked) = &inspection.blocked {
+        println!(
+            "SAVE_BLOCKED code={} message={}",
+            blocked.code, blocked.message
+        );
+    }
+}
+
+fn store_json(store: &StoreInspection) -> serde_json::Value {
+    serde_json::json!({
+        "name": store.name,
+        "present": store.present,
+        "version": store.format_version,
+        "count": store.count,
+    })
+}
+
+fn inspection_json(inspection: &SaveInspection) -> serde_json::Value {
+    serde_json::json!({
+        "status": "ok",
+        "file": inspection.path.as_ref().map(|path| path.display().to_string()),
+        "bytes": inspection.bytes,
+        "format_version": inspection.format_version,
+        "seed": inspection.seed,
+        "tick": inspection.tick,
+        "population": inspection.population,
+        "employed": inspection.employed,
+        "buildings": inspection.buildings,
+        "paused": inspection.paused,
+        "content": inspection.content.as_ref().map(|content| serde_json::json!({
+            "pack_id": content.pack_id,
+            "pack_version": content.pack_version,
+            "documents_checksum": content.documents_checksum,
+        })),
+        "stores": inspection.stores.iter().map(store_json).collect::<Vec<_>>(),
+        "checksum": inspection.checksum,
+        "migration_needed": inspection.migration_needed,
+        "blocked": inspection.blocked.as_ref().map(|blocked| serde_json::json!({
+            "code": blocked.code,
+            "message": blocked.message,
+        })),
+    })
+}
+
+fn count_kind(changes: &[DiffEntry], kind: save::DiffKind) -> usize {
+    changes.iter().filter(|change| change.kind == kind).count()
+}
+
+fn print_migration(report: &MigrationReport) {
+    let keys = report.top_level_keys();
+    println!(
+        "SAVE_MIGRATE in={} out={} before={} after={} before_checksum={} after_checksum={} checksum_preserved={} bytes_in={} bytes_out={} changed={} added={} removed={} changed_values={} keys={} status=ok",
+        report.input.display(),
+        report.output.display(),
+        report.before_version,
+        report.after_version,
+        report.before_checksum,
+        report.after_checksum,
+        u8::from(report.checksum_preserved()),
+        report.bytes_in,
+        report.bytes_out,
+        u8::from(report.changed()),
+        count_kind(&report.changes, save::DiffKind::Added),
+        count_kind(&report.changes, save::DiffKind::Removed),
+        count_kind(&report.changes, save::DiffKind::Changed),
+        if keys.is_empty() {
+            "-".to_string()
+        } else {
+            keys.join(",")
+        }
+    );
+    for change in report.changes.iter().take(MAX_CHANGE_LINES) {
+        println!(
+            "SAVE_CHANGE path={} kind={}",
+            change.path,
+            change.kind.as_str()
+        );
+    }
+    if report.changes.len() > MAX_CHANGE_LINES {
+        println!(
+            "SAVE_CHANGE truncated={} listed={MAX_CHANGE_LINES}",
+            report.changes.len() - MAX_CHANGE_LINES
+        );
+    }
+}
+
+fn migration_json(report: &MigrationReport) -> serde_json::Value {
+    let changes: Vec<serde_json::Value> = report
+        .changes
+        .iter()
+        .map(|change| {
+            serde_json::json!({
+                "path": change.path,
+                "kind": change.kind.as_str(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "status": "ok",
+        "in": report.input.display().to_string(),
+        "out": report.output.display().to_string(),
+        "before_version": report.before_version,
+        "after_version": report.after_version,
+        "before_checksum": report.before_checksum,
+        "after_checksum": report.after_checksum,
+        "checksum_preserved": report.checksum_preserved(),
+        "bytes_in": report.bytes_in,
+        "bytes_out": report.bytes_out,
+        "changed": report.changed(),
+        "keys": report.top_level_keys(),
+        "changes": changes,
+    })
+}
+
+fn fail_save(label: &str, error: &SaveCliError, json: bool) -> Result<(), u8> {
+    if json {
+        let value = serde_json::json!({
+            "status": "error",
+            "code": error.code,
+            "message": error.message,
+        });
+        println!("{value}");
+    } else {
+        println!(
+            "{label} status=error code={} message={}",
+            error.code, error.message
+        );
+    }
+    Err(1)
 }
 
 fn usage(message: &str) -> Result<(), u8> {
