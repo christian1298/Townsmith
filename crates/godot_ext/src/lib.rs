@@ -45,32 +45,32 @@ use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_tax_multipliers};
 use core_city::{
-    advise, bulldoze_refund, compose_tax_multiplier, diff_selection, evaluate_tutorial,
-    first_construction_payment, heatmap_grid, normalize_rotation, policy_placement_denial,
-    projected_monthly_income, resolve_settlement_tax, road_cost,
+    advise, bulldoze_refund, clamp_condition, compose_tax_multiplier, diff_selection,
+    evaluate_tutorial, first_construction_payment, heatmap_grid, normalize_rotation,
+    policy_placement_denial, projected_monthly_income, resolve_settlement_tax, road_cost,
     service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
     summarize, summarize_district, summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState,
     CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier,
     CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale,
     ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
     DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
-    EditBatchError, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts,
-    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError,
-    RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
-    ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError,
-    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
-    Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
-    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
-    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, FULL_CONDITION, MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
-    MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
-    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
-    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
-    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    EditBatchError, FireBuilding, FireState, FireStation, FireStore, Home, Household, IndustryKind,
+    IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore,
+    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
+    NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
+    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
+    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
+    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
+    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
+    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
+    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
+    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FULL_CONDITION,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
+    MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
+    MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
+    MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -1386,6 +1386,7 @@ struct TownsmithCore {
     /// `waste_add_site`; a save attaches the store only when it carries state,
     /// so a base city keeps its exact save bytes.
     waste: Mutex<Option<WasteStore>>,
+    fire: Mutex<Option<FireStore>>,
     research: Mutex<Option<ResearchStore>>,
     route_preview: Mutex<Option<RoutePreviewState>>,
     graph_cache: Mutex<Option<RoadGraphCache>>,
@@ -1434,6 +1435,7 @@ impl Default for TownsmithCore {
             utilities: Mutex::new(None),
             services: Mutex::new(None),
             waste: Mutex::new(None),
+            fire: Mutex::new(None),
             research: Mutex::new(None),
             route_preview: Mutex::new(None),
             graph_cache: Mutex::new(None),
@@ -4550,6 +4552,11 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .map(WasteStore::clear);
+        self.fire
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_mut()
+            .map(FireStore::clear);
         *self
             .world_content
             .lock()
@@ -8429,6 +8436,17 @@ impl TownsmithCore {
             });
         let utility_payment_due = self.settle_utility_payments(seed, economy);
         let service_payment_due = self.settle_service_payments(seed, economy);
+        let economy_checksum = economy.checksum();
+        // Release the treasury lock before the fire tick: it charges response
+        // fees through the same treasury and reads the world/construction
+        // stores, which must not be locked from inside the economy order.
+        drop(guard);
+        let fire = self.advance_fire(seed);
+        let fire_active = fire.get("active").map_or(0, |value| value.to::<i64>());
+        let fire_extinguished = fire
+            .get("tick_extinguished")
+            .map_or(0, |value| value.to::<PackedInt64Array>().len() as i64);
+        let fire_response_fee = fire.get("fee").map_or(0.0, |value| value.to::<f64>());
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("income", tick.income);
@@ -8447,6 +8465,9 @@ impl TownsmithCore {
         result.set("balance", tick.balance);
         result.set("utility_payment_due", utility_payment_due);
         result.set("service_payment_due", service_payment_due);
+        result.set("fire_active", fire_active);
+        result.set("fire_extinguished", fire_extinguished);
+        result.set("fire_response_fee", fire_response_fee);
         result.set(
             "infrastructure_payment_due",
             utility_payment_due + service_payment_due,
@@ -8461,7 +8482,7 @@ impl TownsmithCore {
         result.set("bankrupt", tick.bankrupt);
         result.set(
             "checksum",
-            &GString::from(&format!("{:016x}", economy.checksum())),
+            &GString::from(&format!("{economy_checksum:016x}")),
         );
         result
     }
@@ -9452,6 +9473,259 @@ impl TownsmithCore {
         true
     }
 
+    /// Read the fire risk and incident summary.
+    ///
+    /// Read-only apart from lazily opening the store for the current world
+    /// seed. Fires are keyed by placement id; `fires` carries one row per
+    /// burning building with its tick countdown and whether a station covers
+    /// it right now. `response_fee` is the lifetime covered-response cost
+    /// (`extinguished * FIRE_RESPONSE_FEE`); the fee actually charged by a
+    /// tick is reported by [`Self::fire_tick`].
+    #[func]
+    fn fire_state(&self) -> VarDictionary {
+        let seed = self.fire_seed();
+        let day = self.fire_day(seed);
+        let (stations, buildings) = self.fire_inputs(seed);
+        let mut guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+        let store = guard.get_or_insert_with(|| FireStore::new(seed));
+        if store.seed != seed {
+            return fire_payload(store, &fire_state_empty(), &stations, day);
+        }
+        let state = store.state(&stations, &buildings, day);
+        fire_payload(store, &state, &stations, day)
+    }
+
+    /// Stable fire store checksum.
+    #[func]
+    fn fire_checksum(&self) -> GString {
+        let guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+        let checksum = guard.as_ref().map_or(0, FireStore::checksum);
+        GString::from(&format!("{checksum:016x}"))
+    }
+
+    /// Close the fire store.
+    #[func]
+    fn fire_clear(&self) -> bool {
+        *self.fire.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        true
+    }
+
+    /// Advance one fire tick at the current simulated day.
+    ///
+    /// Collects completed placements and operational fire stations, rolls any
+    /// unprocessed day, resolves burning incidents, applies pending condition
+    /// damage through the repair path, and charges covered response fees to the
+    /// treasury when it can afford them. Uncharged fees stay in the payload as
+    /// `fee_due`.
+    #[func]
+    fn fire_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        self.advance_fire(seed)
+    }
+
+    fn advance_fire(&self, seed: u64) -> VarDictionary {
+        let day = self.fire_day(seed);
+        let (stations, buildings) = self.fire_inputs(seed);
+        let (tick, mut payload) = {
+            let mut guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+            let store = match guard.as_mut() {
+                Some(store) if store.seed == seed => store,
+                Some(_) => {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the fire store belongs to a different seed",
+                    );
+                }
+                None => guard.get_or_insert_with(|| FireStore::new(seed)),
+            };
+            let tick = store.advance(&stations, &buildings, day);
+            let damage = store.take_damage();
+            let state = store.state(&stations, &buildings, day);
+            let mut payload = fire_payload(store, &state, &stations, day);
+            let applied = self.apply_fire_damage(seed, &damage);
+            payload.set("damage_applied", applied as i64);
+            (tick, payload)
+        };
+        let fee = tick.response_fee;
+        let charged = self.charge_fire_response(seed, fee);
+        let mut started: Vec<i64> = tick.started.iter().map(|id| *id as i64).collect();
+        started.sort_unstable();
+        let mut extinguished: Vec<i64> = tick.extinguished.iter().map(|id| *id as i64).collect();
+        extinguished.sort_unstable();
+        let mut burned: Vec<i64> = tick.burned.iter().map(|id| *id as i64).collect();
+        burned.sort_unstable();
+        payload.set(
+            "tick_started",
+            &PackedInt64Array::from(started).to_variant(),
+        );
+        payload.set(
+            "tick_extinguished",
+            &PackedInt64Array::from(extinguished).to_variant(),
+        );
+        payload.set("tick_burned", &PackedInt64Array::from(burned).to_variant());
+        payload.set("fee", fee);
+        payload.set("fee_charged", charged);
+        payload.set("fee_due", (fee - charged).max(0.0));
+        payload
+    }
+
+    /// Resolve the seed used by the fire store: world first, then treasury.
+    fn fire_seed(&self) -> u64 {
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                return store.seed;
+            }
+        }
+        self.economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map_or(0, |economy| economy.seed)
+    }
+
+    /// Current simulated game day, truncated to a whole day.
+    fn fire_day(&self, seed: u64) -> u32 {
+        let days = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.days_elapsed);
+        if !days.is_finite() || days <= 0.0 {
+            0
+        } else {
+            days.floor().min(f64::from(u32::MAX)) as u32
+        }
+    }
+
+    /// Completed buildings and operational fire stations for one tick.
+    fn fire_inputs(&self, seed: u64) -> (Vec<FireStation>, Vec<FireBuilding>) {
+        let now_s = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return (Vec::new(), Vec::new());
+        };
+        if store.seed != seed {
+            return (Vec::new(), Vec::new());
+        }
+        let mut buildings = Vec::new();
+        for placement in &store.placements {
+            let Some(site) = construction.site(placement.id) else {
+                continue;
+            };
+            if !site.is_complete() {
+                continue;
+            }
+            buildings.push(FireBuilding {
+                id: placement.id,
+                center: [placement.center[0], placement.center[2]],
+                condition: placement.condition_at(site.completed_at_s, now_s),
+                residents: population
+                    .as_ref()
+                    .filter(|runtime| runtime.seed == seed)
+                    .and_then(|runtime| runtime.households.get(&placement.id))
+                    .map_or(0, |household| household.residents),
+            });
+        }
+        let stations = {
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            services
+                .as_ref()
+                .filter(|services| services.seed == seed)
+                .map_or_else(Vec::new, |services| {
+                    services
+                        .sites
+                        .iter()
+                        .filter_map(|(&id, site)| FireStation::from_service_site(id, site))
+                        .collect()
+                })
+        };
+        (stations, buildings)
+    }
+
+    /// Apply a fire damage ledger to placement conditions.
+    ///
+    /// Condition is read at the current simulated second, reduced, and stamped
+    /// at that second, exactly like a repair stamps its anchor. Missing
+    /// placements are skipped, so a bulldozed building cannot resurrect.
+    fn apply_fire_damage(&self, seed: u64, damage: &BTreeMap<u64, f32>) -> usize {
+        if damage.is_empty() {
+            return 0;
+        }
+        let now_s = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+        let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_mut() else {
+            return 0;
+        };
+        if store.seed != seed {
+            return 0;
+        }
+        let mut applied = 0;
+        for (&id, &delta) in damage {
+            let completed_at_s = construction.site(id).and_then(|site| site.completed_at_s);
+            let Some(placement) = store
+                .placements
+                .iter_mut()
+                .find(|placement| placement.id == id)
+            else {
+                continue;
+            };
+            let current = placement.condition_at(completed_at_s, now_s);
+            placement.condition = clamp_condition(current - delta.max(0.0));
+            placement.condition_at_s = Some(now_s);
+            applied += 1;
+        }
+        applied
+    }
+
+    /// Charge covered-response fees, returning the amount actually charged.
+    fn charge_fire_response(&self, seed: u64, fee: f64) -> f64 {
+        if !fee.is_finite() || fee <= 0.0 {
+            return 0.0;
+        }
+        let mut guard = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(economy) = guard.as_mut() {
+            if economy.seed == seed && economy.try_charge_road(fee) {
+                return fee;
+            }
+        }
+        0.0
+    }
+
     fn collect_service_consumers(&self) -> Vec<ServiceConsumer> {
         let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
         let construction = self
@@ -10279,6 +10553,7 @@ impl TownsmithCore {
             mut utilities,
             mut services,
             waste,
+            fire,
             industry,
             research,
             policies,
@@ -10313,6 +10588,7 @@ impl TownsmithCore {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+            let fire = self.fire.lock().unwrap_or_else(|error| error.into_inner());
             let industry = self
                 .industry
                 .lock()
@@ -10338,6 +10614,7 @@ impl TownsmithCore {
                 utilities.as_ref().cloned(),
                 services.as_ref().cloned(),
                 waste.as_ref().cloned(),
+                fire.as_ref().cloned(),
                 industry.as_ref().cloned(),
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
@@ -10583,6 +10860,10 @@ impl TownsmithCore {
                 }
             }
             None => json,
+        };
+        let json = match attach_optional_fire(json, fire.as_ref(), store.seed) {
+            Ok(json) => json,
+            Err((code, message)) => return placement_simple_error(code, message),
         };
         let json = match industry.as_ref() {
             Some(industry) => {
@@ -11301,6 +11582,24 @@ impl TownsmithCore {
             Ok(services) => services,
             Err((code, error)) => return placement_simple_error(code, error),
         };
+        let fire = match fire_from_world_json(&json) {
+            Ok(fire) => fire,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(fire) = fire.as_ref() {
+            if fire.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the fire store uses seed {} but this world is {expected_seed}",
+                        fire.seed
+                    ),
+                );
+            }
+            if let Err(error) = fire.validate() {
+                return placement_simple_error("invalid_fire", error.to_string());
+            }
+        }
         if let Some(services) = services.as_ref() {
             if services.seed != expected_seed {
                 return placement_simple_error(
@@ -11582,6 +11881,7 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut waste_guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+        let mut fire_guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
         let mut industry_guard = self
             .industry
             .lock()
@@ -11638,6 +11938,7 @@ impl TownsmithCore {
         *utilities_guard = utilities;
         *services_guard = services;
         *waste_guard = waste;
+        *fire_guard = fire;
         *industry_guard = industry;
         *research_guard = Some(research);
         *policies_guard = policies;
@@ -16129,6 +16430,61 @@ fn service_payload(store: &ServiceStore, report: &ServiceReport) -> VarDictionar
     result
 }
 
+/// An all-zero fire summary for a closed or foreign-seed store.
+fn fire_state_empty() -> FireState {
+    FireState::default()
+}
+
+/// Bridge payload for one fire summary.
+///
+/// `response_fee` is the lifetime covered-response cost derived from the
+/// `extinguished` counter, so it survives without extra save state. A tick's
+/// charged and deferred fee is reported by [`TownsmithCore::fire_tick`].
+fn fire_payload(
+    store: &FireStore,
+    state: &FireState,
+    stations: &[FireStation],
+    day: u32,
+) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", true);
+    result.set("seed", store.seed as i64);
+    result.set("day", i64::from(day));
+    result.set("stations", state.stations as i64);
+    result.set("covered_homes", state.covered_homes as i64);
+    result.set("risk", f64::from(state.risk));
+    result.set("active", state.active as i64);
+    result.set("extinguished", state.extinguished as i64);
+    result.set("damage", f64::from(state.damage));
+    result.set("stalled_homes", state.stalled_homes as i64);
+    result.set("burned", state.burned as i64);
+    result.set(
+        "response_fee",
+        state.extinguished as f64 * core_city::FIRE_RESPONSE_FEE,
+    );
+    let mut fires: Array<VarDictionary> = Array::new();
+    for (&id, fire) in &store.active {
+        let mut row = VarDictionary::new();
+        row.set("placement_id", id as i64);
+        row.set("ticks_left", i64::from(fire.ticks_left));
+        row.set("started_day", i64::from(fire.started_day));
+        row.set(
+            "covered",
+            stations
+                .iter()
+                .any(|station| station.covers_point(fire.center)),
+        );
+        fires.push(&row);
+    }
+    result.set("fires", &fires.to_variant());
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
 fn utility_closed_payload(consumers: usize) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -17719,6 +18075,43 @@ fn industry_from_world_json(json: &str) -> Result<Option<IndustryStore>, (&'stat
     Ok(Some(store))
 }
 
+fn attach_optional_fire(
+    json: String,
+    store: Option<&FireStore>,
+    seed: u64,
+) -> Result<String, (&'static str, String)> {
+    let Some(store) = store.filter(|store| !store.is_empty()) else {
+        return Ok(json);
+    };
+    if store.seed != seed {
+        return Err((
+            "seed_mismatch",
+            "the fire store belongs to a different seed".to_string(),
+        ));
+    }
+    store
+        .validate()
+        .map_err(|error| ("invalid_fire", error.to_string()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| ("invalid_json", error.to_string()))?;
+    value["fire"] =
+        serde_json::to_value(store).map_err(|error| ("save_failed", error.to_string()))?;
+    serde_json::to_string_pretty(&value).map_err(|error| ("save_failed", error.to_string()))
+}
+
+fn fire_from_world_json(json: &str) -> Result<Option<FireStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("fire") else {
+        return Ok(None);
+    };
+    let store: FireStore =
+        serde_json::from_value(raw.clone()).map_err(|error| ("invalid_fire", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_fire", error.to_string()))?;
+    Ok(Some(store))
+}
 fn attach_services(json: &str, store: &ServiceStore) -> Result<String, String> {
     let mut value: serde_json::Value =
         serde_json::from_str(json).map_err(|error| error.to_string())?;
