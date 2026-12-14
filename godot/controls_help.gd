@@ -55,10 +55,12 @@ const GROUPS := [
 			["H", "base.ui.controls.row.lot"],
 			["X", "base.ui.controls.row.bulldoze"],
 			["Shift+B", "base.ui.controls.row.stamp"],
+D
 			["Shift+M", "base.ui.controls.row.move_building"],
 			["Shift+U", "base.ui.controls.row.utility_lines"],
 			["Shift+G", "base.ui.controls.row.upgrade"],
 			["Shift+T", "base.ui.controls.row.terraform"],
+			["Shift+L", "base.ui.controls.row.bus"],
 			["R", "base.ui.controls.row.rotate_blueprint"],
 			["I / U / K", "base.ui.controls.row.trades"],
 			["F", "base.ui.controls.row.demand_hints"],

@@ -31,6 +31,7 @@ const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
 const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
+const BusLines = preload("res://bus_lines.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
@@ -131,6 +132,18 @@ const ROAD_DIRECTION_REVERSE := 2
 const MAX_ROAD_ARROWS := 4096
 const ROAD_ARROW_LIFT_M := 0.35
 const ROAD_ARROW_COLOR := Color(1.0, 0.78, 0.20, 0.9)
+## Bus line tool (docs/100 B-54). The bridge fixes the build cost at 5000
+## and refunds 50% on removal; the shell shows the same quote and never
+## invents a second price. `Shift+L` is free in the Mayor bindings (`L`
+## alone is the loan shortcut; editor Shift+L is a separate context).
+const BUS_LINE_BUILD_COST := 5000.0
+const BUS_LINE_REMOVE_REFUND := 2500.0
+const BUS_DEFAULT_CAPACITY := 40
+const BUS_DEFAULT_HEADWAY_S := 600
+const BUS_DEFAULT_FARE := 2.0
+const BUS_MAX_STOPS := 256
+const BUS_AIM_RADIUS_M := 8.0
+const BUS_REFRESH_SECONDS := 1.0
 ## Bulldoze outline. The fill is deliberately translucent so the red box reads
 ## as a target, not a replacement mesh. The pulse is skipped entirely under
 ## Reduced motion (docs/102); it never changes the target or the refund.
@@ -731,6 +744,27 @@ var minimap
 ## sites to the placements they cover; view only, never a bridge write.
 var utility_lines
 var utility_lines_refresh_accum := 0.0
+## Bus line tool and overlay (Shift+L, docs/100 B-54). The overlay draws
+## committed geometry from `transit_lines()` plus the pending stop cells; the
+## tool mutates the transit store only through `transit_add_line` /
+## `transit_remove_line`.
+var bus_overlay
+var bus_mode := false
+var bus_drag_active := false
+var bus_drag_last_cell := Vector2i(-999999, -999999)
+var bus_pending_stops: Array[Vector2i] = []
+var bus_remove_armed_id := -1
+var bus_remove_armed_stop := -1
+var bus_chip: PanelContainer
+var bus_chip_label: Label
+var bus_button: Button
+var bus_lines_cache: Dictionary = {}
+var bus_state_cache: Dictionary = {}
+var bus_lines_dirty := true
+var bus_refresh_accum := 0.0
+var _bus_hover_valid := false
+var _bus_hover_cell := Vector2i(-999999, -999999)
+var _bus_last_commit: Dictionary = {}
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -840,10 +874,12 @@ const CONTROLS_HELP_KEYS := [
 	"R",
 	"X",
 	"Shift+B",
+D
 	"Shift+M",
 	"Shift+U",
 	"Shift+G",
 	"Shift+T",
+	"Shift+L",
 	"I / U / K",
 	"F",
 	"Shift+F",
@@ -1154,6 +1190,8 @@ func _ready() -> void:
 	_refresh_tourism_state()
 	_setup_minimap()
 	_setup_utility_lines()
+	_setup_bus_lines()
+	_refresh_bus_overlay(true)
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -1427,6 +1465,16 @@ func _process(delta: float) -> void:
 			_refresh_utility_lines()
 	else:
 		utility_lines_refresh_accum = 0.0
+	# Bus chip/overlay share the 1 Hz presentation cadence. Committed geometry
+	# only rebuilds when the transit checksum changes; the chip still reads
+	# live riders/coverage from `transit_state()`.
+	if bus_overlay != null:
+		bus_refresh_accum += delta
+		if bus_refresh_accum >= BUS_REFRESH_SECONDS:
+			bus_refresh_accum = 0.0
+			_refresh_bus_overlay()
+	else:
+		bus_refresh_accum = 0.0
 	if service_coverage_visible:
 		service_coverage_refresh_accum += delta
 		if service_coverage_refresh_accum >= SERVICE_COVERAGE_REFRESH_SECONDS:
@@ -1565,6 +1613,8 @@ func _process(delta: float) -> void:
 	_refresh_building_move_cell()
 	_refresh_terraform_cell()
 	_refresh_pedestrian_cell()
+	if bus_mode:
+		_refresh_bus_ghost()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
@@ -1785,6 +1835,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_dashboard()
 			elif mode == "architect":
 				_return_to_mayor()
+			elif bus_mode:
+				_bus_cancel_action()
 			elif zone_mode:
 				if zone_drag_active:
 					_cancel_zone_run()
@@ -1895,6 +1947,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				# Road mode reuses the same primary action: the first press
 				# starts a run at the ghost cell, the second commits it. No new
 				# keyboard binding is introduced.
+				if bus_mode:
+					_bus_accept_primary()
+					return
 				if road_mode:
 					_road_pad_accept()
 				if zone_mode:
@@ -1913,9 +1968,11 @@ func _unhandled_input(event: InputEvent) -> void:
 						_open_settlement_rename()
 				KEY_B:
 					# Shift+B arms/disarms the blueprint stamp; plain B stays
-					# the starter cycle.
+					# the starter cycle unless the bus tool owns cancel first.
 					if event.shift_pressed:
 						_toggle_stamp_mode()
+					elif bus_mode:
+						_bus_cancel_action()
 					else:
 						_cycle_starter()
 				KEY_X:
@@ -2020,7 +2077,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					else:
 						_cycle_tax_policy()
 				KEY_L:
-					_borrow()
+					if event.shift_pressed:
+						_toggle_bus_mode()
+					else:
+						_borrow()
 				KEY_M:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
@@ -2089,6 +2149,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					if zone_mode:
 						_set_zone_kind("erase")
 				KEY_BACKSPACE:
+					if bus_mode:
+						_bus_backspace()
+						return
 					if lot_mode:
 						core.lot_clear()
 						_rebuild_lots()
@@ -2122,6 +2185,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cancel_pedestrian()
 			elif terraform_tool != null and terraform_tool.is_armed():
 				_cancel_terraform()
+			elif bus_mode:
+				_bus_cancel_action()
 			elif stamp_mode:
 				_exit_stamp_mode()
 			elif zone_mode:
@@ -2143,6 +2208,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_confirm_terraform()
 			elif building_move != null and building_move.is_armed():
 				_confirm_building_move()
+			elif bus_mode:
+				_bus_pointer_down(event.position)
 			elif zone_mode:
 				_zone_pointer_down(event.position)
 			elif bulldoze_mode:
@@ -2160,6 +2227,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
 				and zone_mode and zone_drag_active:
 			_zone_pointer_up(event.position)
+		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
+				and bus_mode and bus_drag_active:
+			_bus_pointer_up(event.position)
 		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
 				and road_mode and road_drag_active:
 			_road_pointer_up(event.position)
@@ -2893,6 +2963,7 @@ func _setup_ui() -> void:
 	_setup_build_pad(layer)
 	_setup_stamp_ui(layer)
 	_setup_stalled_ui(layer)
+	_setup_bus_ui(layer)
 	_setup_building_move(layer)
 	_setup_terraform(layer)
 	_setup_pedestrian(layer)
@@ -3626,6 +3697,8 @@ func _photo_hud_items() -> Array:
 		events_panel,
 		pedestrian_chip,
 		achievements_panel,
+		bus_chip,
+		bus_button,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -3640,6 +3713,7 @@ func _photo_world_items() -> Array:
 		terraform_tool,
 		pedestrian_tool,
 		event_markers_root,
+		bus_overlay,
 	]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
@@ -4599,6 +4673,15 @@ func _input(event: InputEvent) -> void:
 			_open_photo_gallery()
 			get_viewport().set_input_as_handled()
 			return
+	if event is InputEventMouseMotion and bus_mode and bus_drag_active \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_bus_pointer_move(event.position)
+		return
+	if event is InputEventMouseMotion and bus_mode \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_bus_pointer_hover(event.position)
 	if event is InputEventMouseMotion and road_mode and road_drag_active \
 			and not (pause_menu != null and pause_menu.is_open()) \
 			and not (controls_help != null and controls_help.is_open()):
@@ -4817,24 +4900,32 @@ func _dispatch_gamepad(action: String) -> bool:
 		match action:
 			"ui_up":
 				handled = _move_ghost(0.0, -1.0)
+				if handled and bus_mode:
+					_refresh_bus_ghost()
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
 				if handled and bulldoze_mode and bulldoze_drag_active:
 					handled = _bulldoze_drag_pad_stroke()
 			"ui_down":
 				handled = _move_ghost(0.0, 1.0)
+				if handled and bus_mode:
+					_refresh_bus_ghost()
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
 				if handled and bulldoze_mode and bulldoze_drag_active:
 					handled = _bulldoze_drag_pad_stroke()
 			"ui_left":
 				handled = _move_ghost(-1.0, 0.0)
+				if handled and bus_mode:
+					_refresh_bus_ghost()
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
 				if handled and bulldoze_mode and bulldoze_drag_active:
 					handled = _bulldoze_drag_pad_stroke()
 			"ui_right":
 				handled = _move_ghost(1.0, 0.0)
+				if handled and bus_mode:
+					_refresh_bus_ghost()
 				if handled and zone_mode:
 					handled = _zone_pad_stroke()
 				if handled and bulldoze_mode and bulldoze_drag_active:
@@ -4846,6 +4937,8 @@ func _dispatch_gamepad(action: String) -> bool:
 					handled = _confirm_terraform()
 				elif building_move != null and building_move.is_armed():
 					handled = _confirm_building_move()
+				elif bus_mode:
+					handled = _bus_accept_primary()
 				elif zone_mode:
 					handled = _zone_pad_accept()
 				elif road_mode:
@@ -4863,6 +4956,8 @@ func _dispatch_gamepad(action: String) -> bool:
 					handled = _cancel_terraform()
 				elif building_move != null and building_move.is_armed():
 					handled = _cancel_building_move()
+				elif bus_mode:
+					handled = _bus_cancel_action()
 				elif stamp_mode:
 					handled = _exit_stamp_mode()
 				elif road_mode:
@@ -4974,6 +5069,8 @@ func _move_ghost(dx: float, dz: float) -> bool:
 		_refresh_bulldoze_target(true)
 	_refresh_building_move_cell()
 	_refresh_terraform_cell()
+	if bus_mode:
+		_refresh_bus_ghost()
 	return true
 
 
@@ -5403,6 +5500,8 @@ func _toggle_lot_mode() -> void:
 	if lot_mode:
 		if stamp_mode:
 			_exit_stamp_mode()
+		if bus_mode:
+			_exit_bus_mode()
 		road_mode = false
 		road_start = Vector2i(-999999, -999999)
 		_set_modal(i18n.t("base.ui.modal.lot_mode_help"), false)
@@ -5956,6 +6055,583 @@ func _refresh_demand_hints() -> Dictionary:
 	if demand_panel != null:
 		demand_panel.set_hints_state(state)
 	return state
+
+
+# --- Bus line tool (Shift+L, docs/100 B-54) --------------------------------
+
+## Passive riders/coverage chip and its focusable HUD button. The chip reads
+## `transit_state()`; the button mirrors the stamp/bulldoze buttons for
+## pointer and accessibility users.
+func _setup_bus_ui(layer: CanvasLayer) -> void:
+	bus_chip = PanelContainer.new()
+	bus_chip.name = "BusChip"
+	bus_chip.anchor_top = 1.0
+	bus_chip.anchor_bottom = 1.0
+	bus_chip.offset_left = 16.0
+	bus_chip.offset_right = 520.0
+	bus_chip.offset_top = -260.0
+	bus_chip.offset_bottom = -214.0
+	bus_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bus_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.05, 0.11, 0.13, 0.9)
+	chip_style.border_color = Color(0.25, 0.82, 0.9, 0.85)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	bus_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(bus_chip)
+	bus_chip_label = Label.new()
+	bus_chip_label.name = "BusChipLabel"
+	bus_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bus_chip_label.add_theme_font_size_override("font_size", 14)
+	bus_chip_label.add_theme_color_override("font_color", Color(0.78, 0.96, 1.0))
+	bus_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bus_chip.add_child(bus_chip_label)
+
+	bus_button = Button.new()
+	bus_button.name = "BusButton"
+	bus_button.text = i18n.t("base.ui.bus.button")
+	bus_button.focus_mode = Control.FOCUS_ALL
+	bus_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	bus_button.anchor_left = 0.5
+	bus_button.anchor_right = 0.5
+	bus_button.anchor_top = 1.0
+	bus_button.anchor_bottom = 1.0
+	bus_button.offset_left = -716.0
+	bus_button.offset_right = -580.0
+	bus_button.offset_top = -54.0
+	bus_button.offset_bottom = -14.0
+	bus_button.add_theme_font_size_override("font_size", 14)
+	bus_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
+	var bus_ring := StyleBoxFlat.new()
+	bus_ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
+	bus_ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
+	bus_ring.set_border_width_all(2)
+	bus_ring.set_corner_radius_all(8)
+	bus_button.add_theme_stylebox_override("focus", bus_ring)
+	bus_button.accessibility_name = i18n.t("base.ui.bus.a11y")
+	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
+	bus_button.pressed.connect(_toggle_bus_mode)
+	layer.add_child(bus_button)
+
+
+## Bus overlay node. Built once in `_ready` after the road store exists.
+func _setup_bus_lines() -> void:
+	bus_overlay = BusLines.new()
+	bus_overlay.name = "BusLines"
+	bus_overlay.configure(core, SEED, i18n)
+	add_child(bus_overlay)
+
+
+func _bus_tool_hint() -> String:
+	return i18n.t("base.ui.bus.tool_hint")
+
+
+func _bus_need_two_text() -> String:
+	return i18n.t("base.ui.bus.need_two")
+
+
+func _bus_cancel_attempt() -> void:
+	bus_drag_active = false
+	bus_drag_last_cell = Vector2i(-999999, -999999)
+
+
+func _toggle_bus_mode() -> bool:
+	if _editing_blocked() or mode != "mayor":
+		return false
+	if bus_mode:
+		if bus_remove_armed_id >= 0:
+			return _bus_cancel_remove()
+		if not bus_pending_stops.is_empty() or bus_drag_active:
+			_bus_clear_pending()
+			_set_modal(_bus_tool_hint(), false)
+			_update_hud()
+			return true
+		var aim := _bus_aim_line(_bus_aim_cell())
+		if not aim.is_empty():
+			return _bus_arm_remove(int(aim.get("line_id", -1)), int(aim.get("stop_index", -1)))
+		return _exit_bus_mode()
+	if stamp_mode:
+		_exit_stamp_mode()
+	if road_mode:
+		_exit_road_mode()
+	if zone_mode:
+		_exit_zone_mode()
+	if bulldoze_mode:
+		_cancel_bulldoze()
+	if lot_mode:
+		lot_mode = false
+		lot_start = Vector2i(-999999, -999999)
+	bus_mode = true
+	bus_remove_armed_id = -1
+	bus_remove_armed_stop = -1
+	_bus_hover_valid = false
+	_bus_hover_cell = Vector2i(-999999, -999999)
+	_bus_clear_pending()
+	_set_modal(_bus_tool_hint(), false)
+	_refresh_bus_overlay(true)
+	_update_hud()
+	return true
+
+
+func _exit_bus_mode() -> bool:
+	if not bus_mode and bus_remove_armed_id < 0:
+		return false
+	bus_mode = false
+	_bus_cancel_attempt()
+	_bus_clear_pending()
+	bus_remove_armed_id = -1
+	bus_remove_armed_stop = -1
+	if bus_overlay != null:
+		bus_overlay.clear_ghost()
+		bus_overlay.set_remove_highlight(-1)
+	_set_modal("", false)
+	_update_hud()
+	return true
+
+
+func _bus_clear_pending() -> void:
+	_bus_cancel_attempt()
+	bus_pending_stops.clear()
+	if bus_overlay != null:
+		bus_overlay.clear_ghost()
+
+
+func _bus_cancel_action() -> bool:
+	if not bus_mode:
+		return false
+	if bus_remove_armed_id >= 0:
+		return _bus_cancel_remove()
+	if not bus_pending_stops.is_empty() or bus_drag_active:
+		_bus_clear_pending()
+		_set_modal(i18n.t("base.ui.bus.cancelled"), false)
+		_update_hud()
+		return true
+	return _exit_bus_mode()
+
+
+func _bus_accept_primary() -> bool:
+	if _editing_blocked() or not bus_mode:
+		return false
+	if bus_remove_armed_id >= 0:
+		return _bus_confirm_remove()
+	if bus_pending_stops.size() >= 2:
+		return _bus_commit_line()
+	var raw := _bus_target_cell()
+	var snapped := _bus_snap_to_road(raw)
+	if snapped.x == -999999:
+		_set_modal(i18n.t("base.ui.bus.not_on_road"), true)
+		_update_hud()
+		return false
+	if bus_pending_stops.size() == 1 and bus_pending_stops[0] == snapped:
+		_set_modal(_bus_need_two_text(), true)
+		_update_hud()
+		return false
+	if _bus_pending_has(snapped):
+		_set_modal(_bus_need_two_text(), true)
+		_update_hud()
+		return false
+	return _bus_add_stop(snapped)
+
+
+func _bus_pending_has(cell: Vector2i) -> bool:
+	for stop in bus_pending_stops:
+		if stop == cell:
+			return true
+	return false
+
+
+func _bus_add_stop(cell: Vector2i) -> bool:
+	if bus_pending_stops.size() >= BUS_MAX_STOPS:
+		_set_modal(i18n.t("base.ui.bus.max_stops"), true)
+		_update_hud()
+		return false
+	if _bus_pending_has(cell):
+		return false
+	bus_pending_stops.append(cell)
+	_set_modal(_bus_status_text(), false)
+	_refresh_bus_ghost()
+	_update_hud()
+	return true
+
+
+func _bus_backspace() -> bool:
+	if not bus_mode:
+		return false
+	if bus_remove_armed_id >= 0:
+		return _bus_confirm_remove()
+	var aim := _bus_aim_line(_bus_aim_cell())
+	if not aim.is_empty() and bus_pending_stops.is_empty():
+		return _bus_arm_remove(int(aim.get("line_id", -1)), int(aim.get("stop_index", -1)))
+	if not bus_pending_stops.is_empty():
+		bus_pending_stops.pop_back()
+		_set_modal(i18n.t("base.ui.bus.stop_removed"), false)
+		_refresh_bus_ghost()
+		_update_hud()
+		return true
+	return false
+
+
+func _bus_aim_cell() -> Vector2i:
+	if _bus_hover_valid:
+		return _bus_hover_cell
+	return _bus_target_cell()
+
+
+func _bus_target_cell() -> Vector2i:
+	return Vector2i(roundi(target_x), roundi(target_z))
+
+
+func _bus_cell_at(screen: Vector2) -> Vector2i:
+	var raw := _road_cell_at(screen)
+	return _bus_snap_to_road(raw)
+
+
+## Replicate the core stop snap: nearest road centreline cell within the snap
+## radius, deterministic on ties. `Vector2i(-999999, -999999)` means no road.
+func _bus_snap_to_road(raw: Vector2i) -> Vector2i:
+	var roads_state: Dictionary = core.roads()
+	if not bool(roads_state.get("ok", false)) or not bool(roads_state.get("open", false)):
+		return Vector2i(-999999, -999999)
+	var best := Vector2i(-999999, -999999)
+	var best_dist := INF
+	var px := float(raw.x)
+	var pz := float(raw.y)
+	var radius := 64.0
+	for road in roads_state.get("roads", []):
+		var start: PackedInt32Array = road.get("start", PackedInt32Array())
+		var end: PackedInt32Array = road.get("end", PackedInt32Array())
+		if start.size() != 2 or end.size() != 2:
+			continue
+		var min_x := float(mini(start[0], end[0])) - radius
+		var max_x := float(maxi(start[0], end[0])) + radius
+		var min_z := float(mini(start[1], end[1])) - radius
+		var max_z := float(maxi(start[1], end[1])) + radius
+		if px < min_x or px > max_x or pz < min_z or pz > max_z:
+			continue
+		var dx := signi(end[0] - start[0])
+		var dz := signi(end[1] - start[1])
+		var length := absi(end[0] - start[0]) + absi(end[1] - start[1])
+		for step in length + 1:
+			var cell := Vector2i(start[0] + dx * step, start[1] + dz * step)
+			var distance := Vector2(px - float(cell.x), pz - float(cell.y)).length()
+			if distance > radius:
+				continue
+			if best.x == -999999 or distance < best_dist - 0.0001 					or (absf(distance - best_dist) <= 0.0001 and cell < best):
+				best = cell
+				best_dist = distance
+	return best
+
+
+func _bus_cell_on_road(cell: Vector2i) -> bool:
+	return _bus_snap_to_road(cell) == cell
+
+
+func _bus_aim_line(cell: Vector2i) -> Dictionary:
+	var lines: Array = bus_lines_cache.get("lines", [])
+	var best := {}
+	var best_distance := BUS_AIM_RADIUS_M
+	for line in lines:
+		var id := int(line.get("id", -1))
+		if id < 0:
+			continue
+		var flat: PackedInt32Array = line.get("stops", PackedInt32Array())
+		var cells: Array[Vector2i] = []
+		var pair_count := int(flat.size() / 2)
+		for index in pair_count:
+			cells.append(Vector2i(flat[index * 2], flat[index * 2 + 1]))
+		for index in cells.size():
+			var stop_cell: Vector2i = cells[index]
+			var distance := Vector2(float(cell.x - stop_cell.x), float(cell.y - stop_cell.y)).length()
+			if distance <= best_distance:
+				best_distance = distance
+				best = {"line_id": id, "stop_index": index + 1, "distance": distance}
+		for index in range(1, cells.size()):
+			var distance := _distance_point_segment_2d(
+				Vector2(cell), Vector2(cells[index - 1]), Vector2(cells[index])
+			)
+			if distance <= minf(best_distance, BUS_AIM_RADIUS_M * 0.5):
+				best_distance = distance
+				best = {"line_id": id, "stop_index": -1, "distance": distance}
+	return best
+
+
+func _distance_point_segment_2d(point: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var length_sq := ab.length_squared()
+	if length_sq <= 0.0001:
+		return point.distance_to(a)
+	var t := clampf((point - a).dot(ab) / length_sq, 0.0, 1.0)
+	return point.distance_to(a + ab * t)
+
+
+func _bus_arm_remove(line_id: int, stop_index: int) -> bool:
+	if line_id < 0:
+		_set_modal(i18n.t("base.ui.bus.remove_aim_none"), true)
+		_update_hud()
+		return false
+	bus_remove_armed_id = line_id
+	bus_remove_armed_stop = stop_index
+	if bus_overlay != null:
+		bus_overlay.set_remove_highlight(line_id, stop_index)
+	_set_modal(i18n.t("base.ui.bus.remove_prompt", {
+		"id": i18n.format_int(line_id),
+		"refund": i18n.format_float(BUS_LINE_REMOVE_REFUND, 0),
+	}), false)
+	_update_hud()
+	return true
+
+
+func _bus_cancel_remove() -> bool:
+	bus_remove_armed_id = -1
+	bus_remove_armed_stop = -1
+	if bus_overlay != null:
+		bus_overlay.set_remove_highlight(-1)
+	_set_modal(i18n.t("base.ui.bus.remove_cancelled"), false)
+	_update_hud()
+	return true
+
+
+func _bus_confirm_remove() -> bool:
+	var line_id := bus_remove_armed_id
+	if line_id < 0:
+		return false
+	var result: Dictionary = core.transit_remove_line(SEED, line_id)
+	if not bool(result.get("ok", false)):
+		bus_remove_armed_id = -1
+		bus_remove_armed_stop = -1
+		if bus_overlay != null:
+			bus_overlay.set_remove_highlight(-1)
+		_set_modal(i18n.t("base.ui.bus.remove_failed", {
+			"code": str(result.get("error_code", "unknown")),
+		}), true)
+		_update_hud()
+		return false
+	var refund := float(result.get("refund", BUS_LINE_REMOVE_REFUND))
+	bus_remove_armed_id = -1
+	bus_remove_armed_stop = -1
+	_bus_clear_pending()
+	bus_lines_dirty = true
+	_refresh_bus_overlay(true)
+	_set_modal(i18n.t("base.ui.bus.remove_done", {
+		"id": i18n.format_int(line_id),
+		"refund": i18n.format_float(refund, 0),
+	}), false)
+	_update_hud()
+	return true
+
+
+func _bus_commit_line() -> bool:
+	if bus_pending_stops.size() < 2:
+		_set_modal(_bus_need_two_text(), true)
+		_update_hud()
+		return false
+	var packed := PackedFloat32Array()
+	for cell in bus_pending_stops:
+		packed.append(float(cell.x))
+		packed.append(float(cell.y))
+	var result: Dictionary = core.transit_add_line(
+		SEED, packed, BUS_DEFAULT_CAPACITY, BUS_DEFAULT_HEADWAY_S, BUS_DEFAULT_FARE
+	)
+	if not bool(result.get("ok", false)):
+		_set_modal(i18n.t("base.ui.bus.add_failed", {
+			"code": str(result.get("error_code", "unknown")),
+		}), true)
+		_update_hud()
+		return false
+	_bus_last_commit = result.duplicate(true)
+	_bus_clear_pending()
+	bus_lines_dirty = true
+	_refresh_bus_overlay(true)
+	_set_modal(i18n.t("base.ui.bus.added", {
+		"id": i18n.format_int(int(result.get("id", 0))),
+		"stops": i18n.format_int(int(result.get("stops", 0))),
+		"cost": i18n.format_float(float(result.get("cost", BUS_LINE_BUILD_COST)), 0),
+	}), false)
+	_update_hud()
+	return true
+
+
+func _bus_status_text() -> String:
+	var cost_text: String = str(i18n.format_float(BUS_LINE_BUILD_COST, 0))
+	if bus_pending_stops.size() >= 2:
+		return i18n.t("base.ui.bus.status_ready", {
+			"stops": i18n.format_int(bus_pending_stops.size()),
+			"cost": cost_text,
+		})
+	return i18n.t("base.ui.bus.status_drawing", {
+		"stops": i18n.format_int(bus_pending_stops.size()),
+		"cost": cost_text,
+	})
+
+
+func _bus_pointer_down(screen: Vector2) -> bool:
+	if _editing_blocked() or not bus_mode:
+		return false
+	if bus_remove_armed_id >= 0:
+		_bus_cancel_remove()
+		return true
+	var cell := _bus_cell_at(screen)
+	if cell.x == -999999:
+		_set_modal(i18n.t("base.ui.bus.not_on_road"), true)
+		_update_hud()
+		return false
+	bus_drag_active = true
+	bus_drag_last_cell = cell
+	_bus_hover_valid = true
+	_bus_hover_cell = cell
+	if not _bus_pending_has(cell):
+		if not _bus_add_stop(cell):
+			return false
+	else:
+		_refresh_bus_ghost()
+		_update_hud()
+	return true
+
+
+func _bus_pointer_move(screen: Vector2) -> bool:
+	if _editing_blocked() or not bus_mode or not bus_drag_active:
+		return false
+	var cell := _bus_cell_at(screen)
+	if cell.x == -999999:
+		return false
+	_bus_hover_valid = true
+	_bus_hover_cell = cell
+	if cell == bus_drag_last_cell:
+		return false
+	var from_cell := bus_drag_last_cell
+	var steps := maxi(absi(cell.x - from_cell.x), absi(cell.y - from_cell.y))
+	if steps <= 0:
+		return false
+	var last := from_cell
+	for step in range(1, steps + 1):
+		var t := float(step) / float(steps)
+		var raw := Vector2i(
+			roundi(lerpf(float(from_cell.x), float(cell.x), t)),
+			roundi(lerpf(float(from_cell.y), float(cell.y), t))
+		)
+		var snapped := _bus_snap_to_road(raw)
+		if snapped.x == -999999 or snapped == last:
+			continue
+		if not _bus_pending_has(snapped):
+			if not _bus_add_stop(snapped):
+				break
+		last = snapped
+		if bus_pending_stops.size() >= BUS_MAX_STOPS:
+			break
+	bus_drag_last_cell = cell
+	_refresh_bus_ghost()
+	_update_hud()
+	return true
+
+
+func _bus_pointer_up(screen: Vector2) -> bool:
+	if not bus_drag_active:
+		return false
+	_bus_pointer_move(screen)
+	_bus_cancel_attempt()
+	_refresh_bus_ghost()
+	_update_hud()
+	return true
+
+
+func _bus_pointer_hover(screen: Vector2) -> void:
+	if _editing_blocked() or not bus_mode or bus_drag_active:
+		return
+	var cell := _bus_cell_at(screen)
+	_bus_hover_valid = true
+	_bus_hover_cell = cell
+	_refresh_bus_ghost()
+
+
+func _bus_ghost_cursor() -> Vector2i:
+	if _bus_hover_valid:
+		return _bus_hover_cell
+	return _bus_snap_to_road(_bus_target_cell())
+
+
+func _refresh_bus_ghost() -> Dictionary:
+	if bus_overlay == null:
+		return {}
+	if not bus_mode:
+		bus_overlay.clear_ghost()
+		return {}
+	var cursor := _bus_ghost_cursor()
+	var valid := cursor.x != -999999
+	var state: Dictionary = bus_overlay.refresh_ghost(
+		bus_pending_stops, cursor, valid, bus_mode
+	)
+	if bus_remove_armed_id >= 0:
+		bus_overlay.set_remove_highlight(bus_remove_armed_id, bus_remove_armed_stop)
+	return state
+
+
+## Rebuild the committed overlay and read the HUD state. Committed geometry is
+## rebuilt only when the lines payload is dirty or its checksum changed, so the
+## 1 Hz refresh stays cheap; live riders/coverage always come from
+## `transit_state()` and never mutate the store.
+func _refresh_bus_overlay(force := false) -> Dictionary:
+	if core == null:
+		return {}
+	bus_refresh_accum = 0.0
+	var lines_payload: Dictionary = core.transit_lines()
+	var checksum := str(lines_payload.get("checksum", ""))
+	if force or bus_lines_dirty \
+			or checksum != str(bus_lines_cache.get("checksum", "")):
+		bus_lines_cache = lines_payload
+		bus_lines_dirty = false
+		if bus_overlay != null:
+			bus_overlay.refresh_committed(bus_lines_cache)
+			if bus_remove_armed_id >= 0:
+				bus_overlay.set_remove_highlight(bus_remove_armed_id, bus_remove_armed_stop)
+	elif bus_overlay != null and bus_remove_armed_id >= 0:
+		bus_overlay.set_remove_highlight(bus_remove_armed_id, bus_remove_armed_stop)
+	bus_state_cache = core.transit_state()
+	if bus_mode:
+		_refresh_bus_ghost()
+	_refresh_bus_chip()
+	return bus_state_cache
+
+
+func _refresh_bus_chip() -> void:
+	if bus_chip == null or bus_chip_label == null:
+		return
+	var state: Dictionary = bus_state_cache
+	var lines := int(state.get("lines", 0))
+	var stops := int(state.get("stops", 0))
+	var riders := int(state.get("riders", 0))
+	var coverage := float(state.get("coverage_share", 0.0)) * 100.0
+	var visible_now := bus_mode or lines > 0 or stops > 0 or bus_remove_armed_id >= 0
+	bus_chip.visible = visible_now
+	if bus_button != null:
+		bus_button.text = (
+			i18n.t("base.ui.bus.active") if bus_mode else i18n.t("base.ui.bus.button")
+		)
+	if not visible_now:
+		bus_chip_label.text = ""
+		return
+	var lines_text: String = (
+		i18n.t("base.ui.bus.chip_tool", {
+			"pending": i18n.format_int(bus_pending_stops.size()),
+			"cost": i18n.format_float(BUS_LINE_BUILD_COST, 0),
+			"riders": i18n.format_int(riders),
+			"coverage": i18n.format_float(coverage, 0),
+		}) if bus_mode else i18n.t("base.ui.bus.chip", {
+			"lines": i18n.format_int(lines),
+			"stops": i18n.format_int(stops),
+			"riders": i18n.format_int(riders),
+			"coverage": i18n.format_float(coverage, 0),
+		})
+	)
+	bus_chip_label.text = lines_text
+	bus_chip_label.accessibility_name = i18n.t("base.ui.bus.chip_a11y", {
+		"lines": i18n.format_int(lines),
+		"stops": i18n.format_int(stops),
+		"riders": i18n.format_int(riders),
+		"coverage": i18n.format_float(coverage, 0),
+		"hint": _bus_tool_hint() if bus_mode else i18n.t("base.ui.bus.chip_hint"),
+	})
+	bus_chip_label.accessibility_description = bus_chip_label.accessibility_name
 
 
 ## Shift+U utility lines. Built once in `_ready`; the node owns no instance
@@ -8677,6 +9353,7 @@ func _update_hud() -> void:
 	hud_refresh_accum = 0.0
 	_refresh_stamp_ui()
 	_refresh_stalled_chip()
+	_refresh_bus_chip()
 	var blueprint_name := _starter_display(str(blueprint_info.get("id", "")), str(blueprint_info.get("name", "none")))
 	var rooms := int(blueprint_info.get("rooms", 0))
 	var capacity := int(blueprint_info.get("resident_capacity", 0))
@@ -9801,6 +10478,8 @@ func _enter_photo_mode() -> bool:
 		_close_events_panel()
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
+	if bus_mode:
+		_exit_bus_mode()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -12088,6 +12767,8 @@ func _toggle_bulldoze_mode() -> bool:
 	if bulldoze_mode:
 		if stamp_mode:
 			_exit_stamp_mode()
+		if bus_mode:
+			_exit_bus_mode()
 		if road_mode:
 			_toggle_road_mode()
 		if lot_mode:
@@ -12947,6 +13628,8 @@ func _toggle_road_mode() -> void:
 	if road_mode:
 		if stamp_mode:
 			_exit_stamp_mode()
+		if bus_mode:
+			_exit_bus_mode()
 		lot_mode = false
 		lot_start = Vector2i(-999999, -999999)
 		_set_road_modal(_road_tool_hint(), false)
@@ -13338,6 +14021,8 @@ func _toggle_zone_mode() -> void:
 	if zone_mode:
 		if stamp_mode:
 			_exit_stamp_mode()
+		if bus_mode:
+			_exit_bus_mode()
 		road_mode = false
 		_cancel_road_drag_state()
 		lot_mode = false
@@ -14029,7 +14714,7 @@ func _toggle_stamp_mode() -> bool:
 	if blueprint_path.is_empty() or blueprint_mesh == null:
 		_set_modal(i18n.t("base.ui.stamp.no_blueprint"), true)
 		return false
-	if road_mode or zone_mode or bulldoze_mode or lot_mode:
+	if road_mode or zone_mode or bulldoze_mode or lot_mode or bus_mode:
 		return false
 	stamp_mode = true
 	_update_hud()
@@ -15524,6 +16209,14 @@ func _load_world(from_menu := false) -> bool:
 	_rebuild_roads()
 	_rebuild_lots()
 	_rebuild_settlements()
+	bus_pending_stops.clear()
+	bus_drag_active = false
+	bus_remove_armed_id = -1
+	bus_remove_armed_stop = -1
+	if bus_overlay != null:
+		bus_overlay.clear_ghost()
+		bus_overlay.set_remove_highlight(-1)
+	_refresh_bus_overlay(true)
 	_refresh_zone_overlay()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
