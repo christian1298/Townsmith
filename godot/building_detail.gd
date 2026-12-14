@@ -69,6 +69,7 @@ const ROWS := [
 	{"id": "footprint", "key": "base.ui.building_detail.row.footprint", "fallback": "Footprint"},
 	{"id": "phase", "key": "base.ui.building_detail.row.phase", "fallback": "Phase"},
 	{"id": "progress", "key": "base.ui.building_detail.row.progress", "fallback": "Progress"},
+	{"id": "build_speed", "key": "base.ui.building_detail.row.build_speed", "fallback": "Build speed"},
 	{"id": "crew", "key": "base.ui.building_detail.row.crew", "fallback": "Crew"},
 	{"id": "materials", "key": "base.ui.building_detail.row.materials", "fallback": "Materials"},
 	{"id": "inspection", "key": "base.ui.building_detail.row.inspection", "fallback": "Next inspection"},
@@ -327,6 +328,13 @@ func _apply_state() -> void:
 		var missing := value == NOT_AVAILABLE or value.strip_edges().is_empty()
 		if missing and value.strip_edges().is_empty():
 			value = NOT_AVAILABLE
+		# The weather build-speed row only exists when weather is slowing the
+		# site; a neutral day hides it instead of printing 100%.
+		if field == "build_speed" and not _state.has("build_speed"):
+			missing = true
+			row.visible = false
+		else:
+			row.visible = true
 		_row_values[field] = value
 		_row_missing[field] = missing
 		label.text = _t(str(row_def["key"]), str(row_def["fallback"]))
@@ -387,6 +395,14 @@ func repair_button_text() -> String:
 
 
 func _row_text(field: String) -> String:
+	if field == "build_speed":
+		if not _state.has("build_speed"):
+			return NOT_AVAILABLE
+		var speed := clampf(float(_state.get("build_speed", 1.0)), 0.0, 1.0)
+		return _t(
+			"base.ui.building_detail.build_speed_line",
+			"Weather: build speed {percent}%",
+			{"percent": _int(roundi(speed * 100.0))})
 	if field == "condition":
 		if not _state.has("condition"):
 			return NOT_AVAILABLE

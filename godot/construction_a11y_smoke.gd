@@ -59,6 +59,9 @@ func _ready() -> void:
 
 
 func _run() -> void:
+	# The announcement contract owns the clock below; weather must not slow the
+	# construction ticks it drives, so it is disabled before the world boots.
+	MenuSettings.apply_weather_affects_sim(false)
 	_world = WorldScene.instantiate()
 	add_child(_world)
 	await get_tree().process_frame

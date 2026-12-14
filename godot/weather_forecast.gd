@@ -36,6 +36,7 @@ var _cache_valid := false
 var _day := 0
 var _seed := 0
 var _enabled := true
+var _effect := ""
 var _locale := ""
 
 ## Shared English table for the no-translator path (tests and previews).
@@ -75,7 +76,9 @@ static func entries(day: int, seed: int, count: int = DAYS) -> Array:
 ## Compact one-line text, e.g.
 ## `Next 3 days · ° Clear · ~ Rain · * Snow`. Localized names come from the
 ## existing `base.ui.weather.*` keys, so there is no second weather table.
-static func line_for(day: int, seed: int, translator, count: int = DAYS) -> String:
+static func line_for(
+	day: int, seed: int, translator, count: int = DAYS, effect := ""
+) -> String:
 	var rows := entries(day, seed, count)
 	var parts: Array[String] = []
 	for row in rows:
@@ -85,34 +88,43 @@ static func line_for(day: int, seed: int, translator, count: int = DAYS) -> Stri
 	var label := _t(translator, "base.ui.weather.forecast.label", {
 		"days": _count_text(translator, rows.size()),
 	})
-	return "%s · %s" % [label, " · ".join(parts)]
+	var line := "%s · %s" % [label, " · ".join(parts)]
+	if str(effect) != "":
+		line += " · " + str(effect)
+	return line
 
 
 ## Screen-reader sentence naming every state, without the decorative marks.
-static func a11y_for(day: int, seed: int, translator, count: int = DAYS) -> String:
+static func a11y_for(
+	day: int, seed: int, translator, count: int = DAYS, effect := ""
+) -> String:
 	var rows := entries(day, seed, count)
 	var names: Array[String] = []
 	for row in rows:
 		names.append(_t(translator, Weather.label_key(str(row["type"]))))
-	return _t(translator, "base.ui.weather.forecast.a11y", {
+	var spoken := _t(translator, "base.ui.weather.forecast.a11y", {
 		"days": _count_text(translator, rows.size()),
 		"states": ", ".join(names),
 	})
+	if str(effect) != "":
+		spoken += " · " + str(effect)
+	return spoken
 
 
 ## Per-frame entry point from the world's weather update. Returns true when the
 ## visible surface changed. The line only rebuilds when the simulated day, the
 ## seed, the visuals flag, or the locale changes, so a frame that keeps the same
 ## forecast writes nothing.
-func refresh(day: int, seed: int, enabled: bool) -> bool:
+func refresh(day: int, seed: int, enabled: bool, effect := "") -> bool:
 	_style()
 	var locale := _locale_text()
 	if _cache_valid and _day == day and _seed == seed and _enabled == enabled \
-			and _locale == locale:
+			and _effect == str(effect) and _locale == locale:
 		return false
 	_day = day
 	_seed = seed
 	_enabled = enabled
+	_effect = str(effect)
 	_locale = locale
 	_cache_valid = true
 	return _render()
@@ -127,6 +139,7 @@ func snapshot() -> Dictionary:
 		"day": _day,
 		"seed": _seed,
 		"enabled": _enabled,
+		"effect": _effect,
 		"locale": _locale,
 		"rendered": _cache_valid,
 	}
@@ -143,15 +156,15 @@ func _render() -> bool:
 		text = ""
 		accessibility_name = ""
 		return hidden
-	if not _enabled:
+	if not _enabled and _effect == "":
 		var changed := visible or not text.is_empty() \
 			or not accessibility_name.is_empty()
 		visible = false
 		text = ""
 		accessibility_name = ""
 		return changed
-	var line := line_for(_day, _seed, _i18n)
-	var spoken := a11y_for(_day, _seed, _i18n)
+	var line := line_for(_day, _seed, _i18n, DAYS, _effect)
+	var spoken := a11y_for(_day, _seed, _i18n, DAYS, _effect)
 	var changed := not visible or text != line or accessibility_name != spoken
 	text = line
 	accessibility_name = spoken

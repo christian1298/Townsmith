@@ -32,6 +32,7 @@ extends RefCounted
 ##     slot_sort = "name"
 ##     day_night = true
 ##     weather_visuals = true
+##     weather_affects_sim = true
 ##
 ##     [privacy]
 ##     crash_reports = "ask"
@@ -92,6 +93,15 @@ extends RefCounted
 ## untouched. The world reads the live value every frame through
 ## `ensure_weather_visuals_loaded`, so an edited file applies without a scene
 ## reload.
+##
+## `weather_affects_sim` is a bool (default true) in `[gameplay]`. It is the
+## simulation counterpart to `weather_visuals`: when false, rain, snow, and
+## winter leave construction speed and heating demand exactly neutral, so a
+## save keeps the numbers it had before weather existed. When true the world
+## configures the bridge weather clock from the simulated day and seed, and
+## rain/snow slow construction while winter raises heating demand. The world
+## reads the live value every frame through `ensure_weather_affects_sim_loaded`,
+## so an edit or Save applies without a scene reload.
 ## `camera_edge_scroll` and `camera_zoom_to_cursor` are bools (both default
 ## false, both in `[gameplay]`). Edge scroll pans while the pointer is in the
 ## 8 px screen-edge band (interior dead zone, speed capped at the camera's
@@ -279,6 +289,11 @@ static var _day_night_loaded := false
 const DEFAULT_WEATHER_VISUALS := true
 static var weather_visuals := DEFAULT_WEATHER_VISUALS
 static var _weather_visuals_loaded := false
+## Weather simulation modifiers (construction speed, winter heating). On by
+## default; Off keeps every modifier exactly neutral.
+const DEFAULT_WEATHER_AFFECTS_SIM := true
+static var weather_affects_sim := DEFAULT_WEATHER_AFFECTS_SIM
+static var _weather_affects_sim_loaded := false
 ## Pointer camera behaviours. Both default off so an old file keeps the shipped
 ## keyboard-only pan and centre zoom. Live values are read by the Mayor camera.
 const DEFAULT_CAMERA_EDGE_SCROLL := false
@@ -794,6 +809,39 @@ static func ensure_weather_visuals_loaded(path: String = ACTIVE_PATH) -> bool:
 	if _weather_visuals_loaded:
 		return weather_visuals
 	return load_weather_visuals(path)
+
+
+## Weather simulation modifiers: only a real bool is accepted. Null and wrong
+## types fall back to On, so a hand-edited file cannot silently drop the
+## season's effect on construction and heating.
+static func sanitize_weather_affects_sim(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_WEATHER_AFFECTS_SIM
+
+
+## Set the live weather-simulation flag and mark it loaded. Preview only: no
+## file write. Returns the applied value.
+static func apply_weather_affects_sim(raw) -> bool:
+	weather_affects_sim = sanitize_weather_affects_sim(raw)
+	_weather_affects_sim_loaded = true
+	return weather_affects_sim
+
+
+## Read `[gameplay] weather_affects_sim` from `path` into the live value.
+static func load_weather_affects_sim(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_weather_affects_sim(
+		state.get("weather_affects_sim", DEFAULT_WEATHER_AFFECTS_SIM)
+	)
+
+
+## Load the weather-simulation flag once per process; the world reads the live
+## static every frame, so an edit applies without a scene reload.
+static func ensure_weather_affects_sim_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _weather_affects_sim_loaded:
+		return weather_affects_sim
+	return load_weather_affects_sim(path)
 ## Booleans only; strings such as `"true"` are not coerced. Default off.
 static func sanitize_camera_edge_scroll(raw) -> bool:
 	if typeof(raw) == TYPE_BOOL:
@@ -1031,6 +1079,7 @@ static func defaults() -> Dictionary:
 		"slot_sort": DEFAULT_SLOT_SORT,
 		"day_night": DEFAULT_DAY_NIGHT,
 		"weather_visuals": DEFAULT_WEATHER_VISUALS,
+		"weather_affects_sim": DEFAULT_WEATHER_AFFECTS_SIM,
 		"camera_edge_scroll": DEFAULT_CAMERA_EDGE_SCROLL,
 		"camera_zoom_to_cursor": DEFAULT_CAMERA_ZOOM_TO_CURSOR,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
@@ -1119,6 +1168,11 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	result["weather_visuals"] = sanitize_weather_visuals(
 		config.get_value("gameplay", "weather_visuals", DEFAULT_WEATHER_VISUALS)
 	)
+	result["weather_affects_sim"] = sanitize_weather_affects_sim(
+		config.get_value(
+			"gameplay", "weather_affects_sim", DEFAULT_WEATHER_AFFECTS_SIM
+		)
+	)
 	result["camera_edge_scroll"] = sanitize_camera_edge_scroll(
 		config.get_value(
 			"gameplay", "camera_edge_scroll", DEFAULT_CAMERA_EDGE_SCROLL
@@ -1165,7 +1219,8 @@ static func save_to(
 	weather_visuals_value = null,
 	camera_edge_scroll_value = null,
 	camera_zoom_to_cursor_value = null,
-	toast_verbosity_value = null
+	toast_verbosity_value = null,
+	weather_affects_sim_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1200,6 +1255,11 @@ static func save_to(
 		existing["weather_visuals"]
 		if weather_visuals_value == null
 		else weather_visuals_value
+	)
+	var weather_affects_sim_enabled = (
+		existing["weather_affects_sim"]
+		if weather_affects_sim_value == null
+		else weather_affects_sim_value
 	)
 	var edge_scroll_enabled = (
 		existing["camera_edge_scroll"]
@@ -1275,6 +1335,11 @@ static func save_to(
 	)
 	config.set_value(
 		"gameplay",
+		"weather_affects_sim",
+		sanitize_weather_affects_sim(weather_affects_sim_enabled)
+	)
+	config.set_value(
+		"gameplay",
 		"camera_edge_scroll",
 		sanitize_camera_edge_scroll(edge_scroll_enabled)
 	)
@@ -1293,6 +1358,7 @@ static func save_to(
 	if error == OK:
 		apply_autosave(autosave_value)
 		apply_notification_prefs(notification_prefs_sanitized)
+		apply_weather_affects_sim(weather_affects_sim_enabled)
 	return error
 
 
