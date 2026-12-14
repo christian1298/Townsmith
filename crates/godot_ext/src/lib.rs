@@ -57,32 +57,32 @@ use core_city::{
     DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
     DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
     EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick,
-    Lot, LotError, LotRequest, LotStore, MaterializationBudget, MaterializationSelection,
-    MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit,
-    Placement, PlacementError, PlacementRequest, PlacementStore, PolicyPlacementDenial,
-    PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError, RoadGraph, RoadRequest,
-    RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer, ServiceKind,
-    ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement, SettlementError,
-    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
-    TourismAttraction, TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade,
-    TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
-    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
-    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
-    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
-    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
-    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
-    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
-    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
+    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
+    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
+    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
+    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
+    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
+    RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
+    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
+    SettlementTaxSite, TaxLocation, TechTree, TourismAttraction, TourismAttractionKind,
+    TourismInput, TourismState, TourismStore, Trade, TradePool, TutorialInput, UtilityConsumer,
+    UtilityKind, UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer,
+    WasteReport, WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore,
+    ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
+    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
+    FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M,
+    MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
-
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
     RoomMaterials, RoomStats, FLOOR_BAND_M,
 };
+
 use core_structure::{StructuralSystem, StructureSpec};
 use core_voxel::coords::{MaterialId, AIR, CHUNK_SIZE, VOXEL_SIZE_M};
 use core_voxel::demo;
@@ -107,6 +107,9 @@ use content_identity::{
 };
 
 const MAX_TERRAIN_WORKERS: usize = 4;
+
+/// Neighborhood radius for park-zone share and nearby industry/road noise.
+const LAND_VALUE_NEIGHBORHOOD_RADIUS_M: f32 = 64.0;
 
 /// Material ids used by the Phase 1 editor palette and room detector.
 const EDITOR_WALL: u16 = 1;
@@ -1380,6 +1383,9 @@ struct TownsmithCore {
     /// Painted zoning cells. Bridge-local until the next world save; an empty
     /// store adds no `zones` object, so base saves stay byte-identical.
     zones: Mutex<Option<ZoneStore>>,
+    /// Optional per-placement land-value and rent cache. An empty store adds
+    /// no `land_values` object, so base saves stay byte-identical.
+    land_values: Mutex<Option<LandValueStore>>,
     population: Mutex<Option<CityRuntime>>,
     population_flows: Mutex<PopulationFlowFields>,
     named: Mutex<Option<NamedCitizens>>,
@@ -1448,6 +1454,7 @@ impl Default for TownsmithCore {
             players: Mutex::new(LocalPlayers::default()),
             policies: Mutex::new(None),
             zones: Mutex::new(None),
+            land_values: Mutex::new(None),
             population: Mutex::new(None),
             population_flows: Mutex::new(PopulationFlowFields::default()),
             named: Mutex::new(None),
@@ -4603,6 +4610,10 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         *self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        *self
             .world_content
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
@@ -6226,6 +6237,10 @@ impl TownsmithCore {
             .services
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let land_values = self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut summary = match placements.as_ref() {
             Some(placements) => {
                 let empty_runtime = CityRuntime::new(placements.seed);
@@ -6281,6 +6296,14 @@ impl TownsmithCore {
                 None => (0.0, String::new(), 0_u64),
             }
         };
+        let (land_value_total, rent_total) = land_values
+            .as_ref()
+            .filter(|store| {
+                placements
+                    .as_ref()
+                    .is_none_or(|placements| placements.seed == store.seed)
+            })
+            .map_or((0.0, 0.0), |store| land_value_totals(Some(store)));
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("festival_happiness", festival_happiness);
@@ -6308,6 +6331,8 @@ impl TownsmithCore {
         result.set("qualified_share", f64::from(summary.qualified_share));
         result.set("school_capacity", summary.school_capacity);
         result.set("school_covered", summary.school_covered);
+        result.set("land_value_total", land_value_total);
+        result.set("rent_total", rent_total);
         result
     }
 
@@ -10053,6 +10078,200 @@ impl TownsmithCore {
         true
     }
 
+    /// Return the cached per-placement land values and monthly rents.
+    ///
+    /// Rows cover one completed placement each with `placement_id`, `value`,
+    /// `area_m2`, `monthly_rent`, `kind`, and a nested `signals` summary.
+    /// `open` is false until the first [`Self::land_value_tick`].
+    #[func]
+    fn land_value_state(&self) -> VarDictionary {
+        let guard = self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref() {
+            Some(store) => land_value_payload(store),
+            None => land_value_closed_payload(),
+        }
+    }
+
+    /// Refresh cached land values and rents for every completed placement.
+    ///
+    /// Signals come from operational service and utility sites, park zone
+    /// share in the placement neighborhood, police coverage as crime safety,
+    /// nearby completed industry, nearby roads, and the building's live
+    /// condition. An empty result leaves the optional cache closed.
+    #[func]
+    fn land_value_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        if let Err((code, message)) = self.refresh_land_values(seed) {
+            return placement_simple_error(code, message);
+        }
+        self.land_value_state()
+    }
+
+    fn refresh_land_values(&self, seed: u64) -> Result<(), (&'static str, String)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(placements) = world.as_ref() else {
+            return Ok(());
+        };
+        if placements.seed != seed {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed".to_string(),
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now_s = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if services
+            .as_ref()
+            .is_some_and(|services| services.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the services store belongs to a different seed".to_string(),
+            ));
+        }
+        let utilities = self
+            .utilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if utilities
+            .as_ref()
+            .is_some_and(|utilities| utilities.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the utilities store belongs to a different seed".to_string(),
+            ));
+        }
+        let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        if zones.as_ref().is_some_and(|zones| zones.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "zones belong to a different seed".to_string(),
+            ));
+        }
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        if roads.as_ref().is_some_and(|roads| roads.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the road store belongs to a different seed".to_string(),
+            ));
+        }
+
+        let completed: Vec<&Placement> = placements
+            .placements
+            .iter()
+            .filter(|placement| {
+                construction
+                    .site(placement.id)
+                    .is_some_and(|site| site.is_complete())
+            })
+            .collect();
+        let industry_centers: Vec<(u64, [f32; 2])> = completed
+            .iter()
+            .filter(|placement| {
+                placement_is_industry(placement, services.as_ref(), utilities.as_ref())
+            })
+            .map(|placement| (placement.id, [placement.center[0], placement.center[2]]))
+            .collect();
+        let mut updates = Vec::with_capacity(completed.len());
+        for placement in completed {
+            let Some(site) = construction.site(placement.id) else {
+                continue;
+            };
+            let point = [placement.center[0], placement.center[2]];
+            let school_coverage =
+                service_coverage_at(services.as_ref(), seed, point, ServiceKind::School);
+            let clinic_coverage =
+                service_coverage_at(services.as_ref(), seed, point, ServiceKind::Clinic);
+            let fire_coverage =
+                service_coverage_at(services.as_ref(), seed, point, ServiceKind::Fire);
+            let police_coverage =
+                service_coverage_at(services.as_ref(), seed, point, ServiceKind::Police);
+            let water_coverage =
+                utility_coverage_at(utilities.as_ref(), seed, point, UtilityKind::Water);
+            let power_coverage =
+                utility_coverage_at(utilities.as_ref(), seed, point, UtilityKind::Power);
+            let park_share = park_share_at(zones.as_ref(), seed, point);
+            let industry_proximity = industry_proximity_at(&industry_centers, placement.id, point);
+            let road_noise = road_noise_at(roads.as_ref(), seed, point);
+            let condition = placement.condition_at(site.completed_at_s, now_s);
+            let input = LandValueInput {
+                school_coverage,
+                clinic_coverage,
+                fire_coverage,
+                police_coverage,
+                water_coverage,
+                power_coverage,
+                park_share,
+                crime_safety: police_coverage,
+                industry_proximity,
+                road_noise,
+                condition,
+            };
+            updates.push((
+                placement.id,
+                placement_area_m2(placement),
+                placement_rent_kind(placement),
+                input,
+            ));
+        }
+        drop(roads);
+        drop(zones);
+        drop(utilities);
+        drop(services);
+        drop(construction);
+        drop(world);
+
+        let mut guard = self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if guard.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the land value store belongs to a different seed".to_string(),
+            ));
+        }
+        if updates.is_empty() {
+            *guard = None;
+            return Ok(());
+        }
+        let live: BTreeSet<u64> = updates.iter().map(|(id, _, _, _)| *id).collect();
+        let store = guard.get_or_insert_with(|| LandValueStore::new(seed));
+        let stale: Vec<u64> = store
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| !live.contains(id))
+            .collect();
+        for id in stale {
+            store.remove_placement(id);
+        }
+        for (id, area_m2, kind, input) in updates {
+            store
+                .set_placement(id, area_m2, kind, &input)
+                .map_err(|error| ("invalid_land_value", error.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Read the fire risk and incident summary.
     ///
     /// Read-only apart from lazily opening the store for the current world
@@ -11619,6 +11838,10 @@ impl TownsmithCore {
             .research
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let land_values = self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let terrain_checksum = self
             .terrain_deltas
             .read()
@@ -11629,8 +11852,12 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .unwrap_or(0);
+        let land_value_suffix = land_values
+            .as_ref()
+            .filter(|store| !store.is_empty())
+            .map_or_else(String::new, |store| format!(":{:016x}", store.checksum()));
         let signature = format!(
-            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
+            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}{}",
             world.as_ref().map_or(0, PlacementStore::checksum),
             construction.checksum(),
             roads.as_ref().map_or(0, RoadStore::checksum),
@@ -11648,6 +11875,7 @@ impl TownsmithCore {
             research.as_ref().map_or(0, ResearchStore::checksum),
             terrain_checksum,
             terrain_seed,
+            land_value_suffix,
         );
         // Tourism is append-only in the signature: a base city keeps the
         // sixteen-field string byte for byte, and a city with attractions
@@ -11741,6 +11969,7 @@ impl TownsmithCore {
             zones,
             crime,
             events,
+            land_values,
         ) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
@@ -11798,6 +12027,10 @@ impl TownsmithCore {
                 .events
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let land_values = self
+                .land_values
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             (
                 world.as_ref().cloned(),
                 construction.clone(),
@@ -11819,6 +12052,7 @@ impl TownsmithCore {
                 zones.as_ref().cloned(),
                 crime.as_ref().cloned(),
                 events.as_ref().cloned(),
+                land_values.as_ref().cloned(),
             )
         };
         let Some(mut store) = store else {
@@ -12177,6 +12411,10 @@ impl TownsmithCore {
                 }
             }
             None => json,
+        };
+        let json = match attach_optional_land_values(&json, land_values.as_ref(), store.seed) {
+            Ok(json) => json,
+            Err((code, message)) => return placement_simple_error(code, message),
         };
         // D-034: decide the content identity before the file is written. A
         // base-only world returns the assembled JSON untouched; a bound world
@@ -12995,6 +13233,10 @@ impl TownsmithCore {
                 return placement_simple_error("invalid_events", error.to_string());
             }
         }
+        let land_values = match land_values_from_world_json(&json, expected_seed) {
+            Ok(land_values) => land_values,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
         let store = match PlacementStore::from_json(&json) {
             Ok(store) => store,
             Err(error) => return placement_error_result(&error),
@@ -13249,6 +13491,10 @@ impl TownsmithCore {
             .events
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut land_values_guard = self
+            .land_values
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut deltas_guard = self
             .terrain_deltas
             .write()
@@ -13305,6 +13551,7 @@ impl TownsmithCore {
         *zones_guard = zones;
         *crime_guard = crime;
         *events_guard = events;
+        *land_values_guard = land_values;
         *deltas_guard = deltas;
         *self
             .terrain_seed
@@ -17986,6 +18233,305 @@ fn service_payload(store: &ServiceStore, report: &ServiceReport) -> VarDictionar
         &GString::from(&format!("{:016x}", store.checksum())),
     );
     result
+}
+
+fn land_value_signals_payload(input: &LandValueInput) -> VarDictionary {
+    let mut signals = VarDictionary::new();
+    signals.set("school_coverage", f64::from(input.school_coverage));
+    signals.set("clinic_coverage", f64::from(input.clinic_coverage));
+    signals.set("fire_coverage", f64::from(input.fire_coverage));
+    signals.set("police_coverage", f64::from(input.police_coverage));
+    signals.set("water_coverage", f64::from(input.water_coverage));
+    signals.set("power_coverage", f64::from(input.power_coverage));
+    signals.set("park_share", f64::from(input.park_share));
+    signals.set("crime_safety", f64::from(input.crime_safety));
+    signals.set("industry_proximity", f64::from(input.industry_proximity));
+    signals.set("road_noise", f64::from(input.road_noise));
+    signals.set("condition", f64::from(input.condition));
+    signals
+}
+
+fn land_value_totals(store: Option<&LandValueStore>) -> (f64, f64) {
+    store.map_or((0.0, 0.0), |store| {
+        store
+            .iter()
+            .fold((0.0, 0.0), |(values, rents), (_, entry)| {
+                (values + f64::from(entry.value), rents + entry.rent)
+            })
+    })
+}
+
+fn land_value_row_payload(placement_id: u64, entry: &LandValueEntry) -> VarDictionary {
+    let mut row = VarDictionary::new();
+    row.set("placement_id", placement_id as i64);
+    row.set("value", f64::from(entry.value));
+    row.set("area_m2", f64::from(entry.area_m2));
+    row.set("monthly_rent", entry.rent);
+    row.set("kind", &GString::from(entry.kind.as_str()));
+    row.set(
+        "signals",
+        &land_value_signals_payload(&entry.input).to_variant(),
+    );
+    row
+}
+
+fn land_value_closed_payload() -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", false);
+    result.set("seed", 0);
+    result.set("count", 0);
+    result.set("land_value_total", 0.0);
+    result.set("rent_total", 0.0);
+    result.set("placements", &Array::<VarDictionary>::new().to_variant());
+    result.set("checksum", &GString::from("0000000000000000"));
+    result
+}
+
+fn land_value_payload(store: &LandValueStore) -> VarDictionary {
+    let (land_value_total, rent_total) = land_value_totals(Some(store));
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", true);
+    result.set("seed", store.seed as i64);
+    result.set("count", store.count() as i64);
+    result.set("land_value_total", land_value_total);
+    result.set("rent_total", rent_total);
+    let mut rows: Array<VarDictionary> = Array::new();
+    for (placement_id, entry) in store.iter() {
+        rows.push(&land_value_row_payload(placement_id, entry));
+    }
+    result.set("placements", &rows.to_variant());
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
+fn site_covers_point(center: [f32; 3], radius_m: f32, point: [f32; 2]) -> bool {
+    if !center.iter().all(|value| value.is_finite())
+        || !radius_m.is_finite()
+        || !point.iter().all(|value| value.is_finite())
+    {
+        return false;
+    }
+    let dx = f64::from(center[0]) - f64::from(point[0]);
+    let dz = f64::from(center[2]) - f64::from(point[1]);
+    let radius = f64::from(radius_m);
+    dx * dx + dz * dz <= radius * radius
+}
+
+fn service_coverage_at(
+    store: Option<&ServiceStore>,
+    seed: u64,
+    point: [f32; 2],
+    kind: ServiceKind,
+) -> f32 {
+    let Some(store) = store.filter(|store| store.seed == seed) else {
+        return 0.0;
+    };
+    let covered = store.sites.values().any(|site| {
+        site.kind == kind
+            && site.is_operational()
+            && site_covers_point(site.center, site.radius_m, point)
+    });
+    if covered {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn utility_coverage_at(
+    store: Option<&UtilityStore>,
+    seed: u64,
+    point: [f32; 2],
+    kind: UtilityKind,
+) -> f32 {
+    let Some(store) = store.filter(|store| store.seed == seed) else {
+        return 0.0;
+    };
+    let sites = match kind {
+        UtilityKind::Water => &store.water_sites,
+        UtilityKind::Power => &store.power_sites,
+    };
+    let covered = sites
+        .values()
+        .any(|site| site.is_operational() && site_covers_point(site.center, site.radius_m, point));
+    if covered {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn park_share_at(store: Option<&ZoneStore>, seed: u64, point: [f32; 2]) -> f32 {
+    let Some(store) = store.filter(|store| store.seed == seed) else {
+        return 0.0;
+    };
+    let mix = store.mix_in_circle(point, LAND_VALUE_NEIGHBORHOOD_RADIUS_M);
+    let total = mix.total();
+    if total == 0 {
+        0.0
+    } else {
+        (mix.park as f64 / total as f64) as f32
+    }
+}
+
+fn placement_is_industry(
+    placement: &Placement,
+    services: Option<&ServiceStore>,
+    utilities: Option<&UtilityStore>,
+) -> bool {
+    if let Some(starter) = starter(&placement.blueprint_id) {
+        return starter.category == core_city::StarterCategory::Industry;
+    }
+    if placement.job_slots == 0 || placement.resident_capacity > 0 {
+        return false;
+    }
+    let is_service = services.is_some_and(|store| store.sites.contains_key(&placement.id));
+    let is_utility = utilities.is_some_and(|store| {
+        store.water_sites.contains_key(&placement.id)
+            || store.power_sites.contains_key(&placement.id)
+    });
+    !is_service && !is_utility
+}
+
+fn industry_proximity_at(centers: &[(u64, [f32; 2])], placement_id: u64, point: [f32; 2]) -> f32 {
+    let mut nearest = LAND_VALUE_NEIGHBORHOOD_RADIUS_M;
+    let mut found = false;
+    for &(other_id, center) in centers {
+        if other_id == placement_id {
+            continue;
+        }
+        let dx = center[0] - point[0];
+        let dz = center[1] - point[1];
+        let distance = (dx * dx + dz * dz).sqrt();
+        if distance < nearest {
+            nearest = distance;
+            found = true;
+        }
+    }
+    if found {
+        (1.0 - nearest / LAND_VALUE_NEIGHBORHOOD_RADIUS_M).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn distance_to_road(point: [f32; 2], road: &core_city::RoadSegment) -> f32 {
+    let (start_x, start_z) = (road.start[0] as f32, road.start[1] as f32);
+    let (end_x, end_z) = (road.end[0] as f32, road.end[1] as f32);
+    if road.runs_along_x() {
+        let min_x = start_x.min(end_x);
+        let max_x = start_x.max(end_x);
+        let closest_x = point[0].clamp(min_x, max_x);
+        let dx = point[0] - closest_x;
+        let dz = point[1] - start_z;
+        (dx * dx + dz * dz).sqrt()
+    } else {
+        let min_z = start_z.min(end_z);
+        let max_z = start_z.max(end_z);
+        let closest_z = point[1].clamp(min_z, max_z);
+        let dx = point[0] - start_x;
+        let dz = point[1] - closest_z;
+        (dx * dx + dz * dz).sqrt()
+    }
+}
+
+fn road_noise_at(store: Option<&RoadStore>, seed: u64, point: [f32; 2]) -> f32 {
+    let Some(store) = store.filter(|store| store.seed == seed) else {
+        return 0.0;
+    };
+    let mut nearest = LAND_VALUE_NEIGHBORHOOD_RADIUS_M;
+    for road in &store.roads {
+        let edge = (distance_to_road(point, road) - f32::from(road.width_m) * 0.5).max(0.0);
+        if edge < nearest {
+            nearest = edge;
+        }
+    }
+    (1.0 - nearest / LAND_VALUE_NEIGHBORHOOD_RADIUS_M).clamp(0.0, 1.0)
+}
+
+fn placement_area_m2(placement: &Placement) -> f32 {
+    let area = placement.footprint_m[0] * placement.footprint_m[1];
+    if area.is_finite() {
+        area.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn placement_rent_kind(placement: &Placement) -> RentKind {
+    if placement.resident_capacity > 0 {
+        RentKind::Residential
+    } else if placement.job_slots > 0 {
+        RentKind::Business
+    } else {
+        RentKind::Residential
+    }
+}
+
+fn attach_optional_land_values(
+    json: &str,
+    store: Option<&LandValueStore>,
+    seed: u64,
+) -> Result<String, (&'static str, String)> {
+    let Some(store) = store.filter(|store| !store.is_empty()) else {
+        return Ok(json.to_string());
+    };
+    if store.seed != seed {
+        return Err((
+            "seed_mismatch",
+            format!(
+                "land values use seed {} but this world is {seed}",
+                store.seed
+            ),
+        ));
+    }
+    store
+        .validate()
+        .map_err(|error| ("invalid_land_value", error.to_string()))?;
+    store
+        .attach_to_world_save(json, seed)
+        .map_err(|error| match error {
+            LandValueError::SeedMismatch { .. } => ("seed_mismatch", error.to_string()),
+            LandValueError::InvalidJson(message) => ("save_failed", message),
+            other => ("invalid_land_value", other.to_string()),
+        })
+}
+
+fn land_values_from_world_json(
+    json: &str,
+    expected_seed: u64,
+) -> Result<Option<LandValueStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    if !value.is_object() {
+        return Err((
+            "invalid_json",
+            "the world save is not a JSON object".to_string(),
+        ));
+    }
+    if value.get("land_values").is_none() {
+        return Ok(None);
+    }
+    let store = LandValueStore::from_world_save(json, expected_seed)
+        .map_err(|error| match error {
+            LandValueError::SeedMismatch { .. } => ("seed_mismatch", error.to_string()),
+            other => ("invalid_land_value", other.to_string()),
+        })?
+        .ok_or_else(|| {
+            (
+                "invalid_land_value",
+                "land_values object is missing".to_string(),
+            )
+        })?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_land_value", error.to_string()))?;
+    Ok(Some(store))
 }
 
 /// Bridge payload for one fire summary.
@@ -23213,6 +23759,187 @@ mod tests {
         let json = serde_json::to_string(&serde_json::json!({"services": store})).expect("json");
         let error = services_from_world_json(&json).expect_err("reject");
         assert_eq!(error.0, "invalid_services");
+    }
+
+    fn land_value_harness(
+        seed: u64,
+        specs: &[(f32, f32, f32, f32, u32, u32, &str)],
+    ) -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut store = PlacementStore::new(seed);
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        for (index, &(x, z, width, depth, residents, jobs, blueprint_id)) in
+            specs.iter().enumerate()
+        {
+            let request = PlacementRequest {
+                blueprint_id: blueprint_id.to_string(),
+                blueprint_hash: format!("blake3:land-value-{index}"),
+                blueprint_path: format!("/tmp/land_value_{index}.tsbp"),
+                name: format!("Land Value {index}"),
+                bounds_m: [width, 3.0, depth],
+                center_x: x,
+                center_z: z,
+                rotation_deg: 0,
+                material_cost: 100.0,
+                resident_capacity: residents,
+                job_slots: jobs,
+                solid_voxels: 100,
+                structure: None,
+            };
+            let placement = store.place(&request, |_, _| 40).expect("placement");
+            construction.add_site(placement.id, 100).expect("site");
+            if let Some(site) = construction.sites.get_mut(&placement.id) {
+                site.phase = core_city::ConstructionPhase::Complete;
+                site.completed_at_s = Some(0.0);
+            }
+        }
+        *core.world.lock().expect("world") = Some(store);
+        *core.construction.lock().expect("construction") = construction;
+        core
+    }
+
+    #[test]
+    fn land_values_empty_store_adds_no_key_and_keeps_neutral_bytes() {
+        let base = "{\n  \"format_version\": 1,\n  \"seed\": 2026,\n  \"next_id\": 1,\n  \"placements\": []\n}\n";
+        assert_eq!(
+            attach_optional_land_values(base, None, 2026).expect("none"),
+            base
+        );
+        let empty = LandValueStore::new(2026);
+        assert_eq!(
+            attach_optional_land_values(base, Some(&empty), 2026).expect("empty"),
+            base
+        );
+        assert_eq!(land_values_from_world_json(base, 2026), Ok(None));
+    }
+
+    #[test]
+    fn land_values_world_json_round_trips_with_seed_checksum() {
+        let core = land_value_harness(
+            2026,
+            &[
+                (20.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage"),
+                (80.0, 20.0, 10.0, 8.0, 0, 4, "base:workshop"),
+            ],
+        );
+        core.refresh_land_values(2026).expect("refresh");
+        let store = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .clone()
+            .expect("store");
+        let base = "{\"format_version\":1,\"seed\":2026,\"next_id\":3,\"placements\":[]}";
+        let json = attach_optional_land_values(base, Some(&store), 2026).expect("attach");
+        let loaded = land_values_from_world_json(&json, 2026)
+            .expect("load")
+            .expect("present");
+        assert_eq!(loaded, store);
+        assert_eq!(
+            loaded.to_json_pretty().expect("loaded json"),
+            store.to_json_pretty().expect("store json")
+        );
+        assert_eq!(loaded.checksum(), store.checksum());
+    }
+
+    #[test]
+    fn land_values_world_json_rejects_foreign_seed_and_invalid_store() {
+        let core = land_value_harness(2026, &[(20.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage")]);
+        core.refresh_land_values(2026).expect("refresh");
+        let store = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .clone()
+            .expect("store");
+        let base = "{\"format_version\":1,\"seed\":2026,\"next_id\":2,\"placements\":[]}";
+        let json = attach_optional_land_values(base, Some(&store), 2026).expect("attach");
+
+        let (code, _) = land_values_from_world_json(&json, 2027).expect_err("foreign load");
+        assert_eq!(code, "seed_mismatch");
+        let (code, _) =
+            attach_optional_land_values(base, Some(&store), 2027).expect_err("foreign attach");
+        assert_eq!(code, "seed_mismatch");
+
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        value["land_values"]["entries"][0]["value"] = serde_json::json!(9.0);
+        let (code, _) =
+            land_values_from_world_json(&value.to_string(), 2026).expect_err("invalid store");
+        assert_eq!(code, "invalid_land_value");
+    }
+
+    #[test]
+    fn land_value_coverage_raises_the_cached_value() {
+        let core = land_value_harness(2026, &[(20.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage")]);
+        core.refresh_land_values(2026).expect("baseline");
+        let baseline = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .as_ref()
+            .and_then(|store| store.value_at(1))
+            .expect("baseline value");
+        assert_eq!(baseline, 1.0);
+
+        let mut services = ServiceStore::new(2026);
+        for (id, kind) in [
+            (99, ServiceKind::School),
+            (98, ServiceKind::Clinic),
+            (97, ServiceKind::Fire),
+            (96, ServiceKind::Police),
+        ] {
+            services
+                .add_site(id, kind, ServiceTier::Basic, [20.0, 0.0, 20.0])
+                .expect("service");
+        }
+        let mut utilities = UtilityStore::new(2026);
+        for (id, kind) in [(95, UtilityKind::Water), (94, UtilityKind::Power)] {
+            utilities
+                .add_site(id, kind, [20.0, 0.0, 20.0])
+                .expect("utility");
+        }
+        *core.services.lock().expect("services") = Some(services);
+        *core.utilities.lock().expect("utilities") = Some(utilities);
+
+        core.refresh_land_values(2026).expect("covered");
+        let covered = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .as_ref()
+            .and_then(|store| store.value_at(1))
+            .expect("covered value");
+        assert!(covered > baseline, "{covered} must exceed {baseline}");
+    }
+
+    #[test]
+    fn land_value_monthly_rent_scales_with_area_and_kind() {
+        let core = land_value_harness(
+            2026,
+            &[
+                (20.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage"),
+                (80.0, 20.0, 20.0, 8.0, 4, 0, "base:cottage"),
+                (300.0, 20.0, 10.0, 8.0, 0, 4, "base:workshop"),
+            ],
+        );
+        core.refresh_land_values(2026).expect("refresh");
+        let guard = core.land_values.lock().expect("land values");
+        let store = guard.as_ref().expect("store");
+        let small = store.rent_at(1).expect("small rent");
+        let large = store.rent_at(2).expect("large rent");
+        let business = store.rent_at(3).expect("business rent");
+        assert!((large - small * 2.0).abs() < 1e-9);
+        assert!(business > small);
+        assert!((business - small * (20.0 / 12.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn world_clear_placements_clears_land_values() {
+        let core = land_value_harness(2026, &[(20.0, 20.0, 10.0, 8.0, 4, 0, "base:cottage")]);
+        core.refresh_land_values(2026).expect("refresh");
+        assert!(core.land_values.lock().expect("land values").is_some());
+        assert!(core.world_clear_placements());
+        assert!(core.land_values.lock().expect("land values").is_none());
     }
 
     #[test]
