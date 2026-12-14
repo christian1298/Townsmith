@@ -445,7 +445,8 @@ jobs:
             smoke_events_panel \
             smoke_pedestrian_ui \
             smoke_road_tier \
-            smoke_upgrade_visuals; do
+            smoke_upgrade_visuals \
+            smoke_achievements; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

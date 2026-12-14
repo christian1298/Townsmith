@@ -33120,7 +33120,6 @@ mod tests {
         assert_eq!(core.world_state_signature_string(), baseline);
     }
 
-    #[test]
     fn achievement_core_with_population(seed: u64, residents: u32) -> TownsmithCore {
         let core = TownsmithCore::default();
         let mut placements = PlacementStore::new(seed);
