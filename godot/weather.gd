@@ -171,6 +171,18 @@ func update(
 	return changed
 
 
+## Current visual type (`clear`, `rain`, `snow`). Read-only; used by the
+## night window lights to dim the city in precipitation without building a
+## per-frame state Dictionary.
+func current_type() -> String:
+	return _type
+
+
+## Current visual intensity in [0, 1]. Read-only companion to `current_type`.
+func current_intensity() -> float:
+	return _intensity
+
+
 ## Copy of the current state. Used by the headless contract; never a save.
 func weather_state() -> Dictionary:
 	return {
