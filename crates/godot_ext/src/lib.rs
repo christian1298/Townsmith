@@ -64,7 +64,8 @@ use core_city::{
     HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
     LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
     LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
+    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
+    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
     PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
     RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
     RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
@@ -121,6 +122,20 @@ const TRANSIT_LINE_BUILD_COST: f64 = 5_000.0;
 
 /// Fixed share of the build cost refunded when removing a bus line.
 const TRANSIT_LINE_REMOVE_REFUND_SHARE: f64 = 0.5;
+/// Construction cost of one metre of pedestrian path, in treasury units.
+const PEDESTRIAN_COST_PER_METRE: f64 = 40.0;
+
+/// Share of the build charge refunded when a path is removed.
+const PEDESTRIAN_REFUND_SHARE: f64 = 0.5;
+
+/// Cost of a path of `length_m` metres.
+fn pedestrian_cost(length_m: i64) -> f64 {
+    if length_m <= 0 {
+        0.0
+    } else {
+        length_m as f64 * PEDESTRIAN_COST_PER_METRE
+    }
+}
 
 /// Material ids used by the Phase 1 editor palette and room detector.
 const EDITOR_WALL: u16 = 1;
@@ -1378,6 +1393,9 @@ struct TownsmithCore {
     /// serialized; starts disabled so existing goldens stay neutral.
     weather_sim: Mutex<WeatherSimClock>,
     roads: Mutex<Option<RoadStore>>,
+    /// Footpaths and shortcuts. A save attaches the store only when non-empty
+    /// and a neutral store adds no `pedestrians` key.
+    pedestrians: Mutex<Option<PedestrianStore>>,
     /// Charges recorded by [`TownsmithCore::road_add`], keyed by segment id.
     /// Bridge-only: never serialized and cleared by a load, a road clear, or
     /// an economy clear so an old segment cannot refund into a new treasury.
@@ -1467,6 +1485,7 @@ impl Default for TownsmithCore {
             construction: Mutex::new(ConstructionStore::default()),
             weather_sim: Mutex::new(WeatherSimClock::default()),
             roads: Mutex::new(None),
+            pedestrians: Mutex::new(None),
             road_charges: Mutex::new(BTreeMap::new()),
             bulldoze_snapshot: Mutex::new(None),
             lots: Mutex::new(None),
@@ -3216,6 +3235,214 @@ impl TownsmithCore {
     fn road_graph_cache_clear(&self) -> bool {
         *self
             .graph_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        true
+    }
+
+    /// Current pedestrian paths and deterministic walk summary.
+    ///
+    /// Returns `{ ok, open, seed, next_id, count, paths, walk_m, walk_s,
+    /// trips, shortcut_share, coverage, checksum }`. A closed store reports
+    /// `open: false` with zero metrics.
+    #[func]
+    fn pedestrian_state(&self) -> VarDictionary {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let pedestrians = self
+            .pedestrians
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = pedestrians.as_ref() else {
+            return pedestrian_closed_payload();
+        };
+        let seed = store.seed;
+        let road_store = roads.as_ref().filter(|store| store.seed == seed);
+        let lot_store = lots.as_ref().filter(|store| store.seed == seed);
+        let placements = world.as_ref().filter(|store| store.seed == seed);
+        let runtime = population.as_ref().filter(|store| store.seed == seed);
+        let flows = pedestrian_flows_for(seed, placements, &construction, runtime);
+        let report = pedestrian_report_for(store, road_store, lot_store, &flows);
+        pedestrian_payload(store, &report)
+    }
+
+    /// Add one footpath or shortcut after terrain and public-cell validation.
+    ///
+    /// The call is atomic: geometry, terrain, duplicate/overlap, public-cell,
+    /// and affordability checks run before the path is appended. A successful
+    /// add charges a per-metre cost to the seed treasury; a failure restores
+    /// any store or treasury this call opened.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn pedestrian_add_path(
+        &self,
+        seed: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        kind: GString,
+        width: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "path seed must be non-negative");
+        };
+        let request = match path_request_from_args(x1, z1, x2, z2, &kind.to_string(), width) {
+            Ok(request) => request,
+            Err(error) => return error,
+        };
+        let (added, cost, balance) = {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the world belongs to a different seed",
+                );
+            }
+            if roads.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the road store belongs to a different seed",
+                );
+            }
+            if lots.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the lot store belongs to a different seed",
+                );
+            }
+            if pedestrians.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the pedestrian store belongs to a different seed",
+                );
+            }
+            let road_store = roads.as_ref().filter(|store| store.seed == seed);
+            let lot_store = lots.as_ref().filter(|store| store.seed == seed);
+            let public_base =
+                |x: i32, z: i32| pedestrian_public_cell(road_store, &[], lot_store, x, z);
+            let height = |x: i64, z: i64| self.terrain_height_for_seed(seed, TerrainPos::new(x, z));
+            let created_world = world.is_none();
+            let (path, cost, balance) = match add_pedestrian_path_to_stores(
+                seed,
+                &request,
+                &height,
+                &public_base,
+                &mut pedestrians,
+                &mut economy,
+            ) {
+                Ok(values) => values,
+                Err((code, message)) => return placement_simple_error(code, message),
+            };
+            if created_world {
+                *world = Some(PlacementStore::new(seed));
+            }
+            (path, cost, balance)
+        };
+        let mut result = self.pedestrian_state();
+        result.set("cost", cost);
+        result.set("balance", balance);
+        result.set("path", &path_to_dictionary(&added).to_variant());
+        result
+    }
+
+    /// Remove one footpath or shortcut by id and refund a fixed share.
+    #[func]
+    fn pedestrian_remove_path(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "path seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("unknown_id", "path id must be non-negative");
+        };
+        let (refund, balance) = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the world belongs to a different seed",
+                );
+            }
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match remove_pedestrian_path_from_stores(seed, id, &mut pedestrians, &mut economy) {
+                Ok(values) => values,
+                Err((code, message)) => return placement_simple_error(code, message),
+            }
+        };
+        let mut result = self.pedestrian_state();
+        result.set("removed", true);
+        result.set("id", id as i64);
+        result.set("refund", refund);
+        result.set("balance", balance);
+        result
+    }
+
+    /// Recompute and return the pedestrian summary for `seed`.
+    #[func]
+    fn pedestrian_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "path seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the world belongs to a different seed",
+                );
+            }
+        }
+        {
+            let pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = pedestrians.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the pedestrian store belongs to a different seed",
+                    );
+                }
+                if let Err(error) = store.validate_loaded() {
+                    return placement_simple_error("invalid_pedestrian", error.to_string());
+                }
+            }
+        }
+        self.pedestrian_state()
+    }
+
+    /// Close and clear the pedestrian path store.
+    #[func]
+    fn pedestrian_clear(&self) -> bool {
+        *self
+            .pedestrians
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         true
@@ -6252,6 +6479,8 @@ impl TownsmithCore {
             .construction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
         let settlements = self
             .settlements
             .lock()
@@ -6271,6 +6500,10 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         let transit = self
             .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let pedestrians = self
+            .pedestrians
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut summary = match placements.as_ref() {
@@ -6358,6 +6591,38 @@ impl TownsmithCore {
             }
             None => (0, 0.0),
         };
+        let pedestrian_seed = placements
+            .as_ref()
+            .map(|store| store.seed)
+            .or_else(|| pedestrians.as_ref().map(|store| store.seed))
+            .unwrap_or(0);
+        let placement_store = placements
+            .as_ref()
+            .filter(|store| store.seed == pedestrian_seed);
+        let runtime = population
+            .as_ref()
+            .filter(|store| store.seed == pedestrian_seed);
+        let flows = pedestrian_flows_for(pedestrian_seed, placement_store, &construction, runtime);
+        let (walk_time_s, shortcut_share) = match pedestrians
+            .as_ref()
+            .filter(|store| store.seed == pedestrian_seed)
+        {
+            Some(store) => {
+                let road_store = roads.as_ref().filter(|store| store.seed == pedestrian_seed);
+                let lot_store = lots.as_ref().filter(|store| store.seed == pedestrian_seed);
+                let report = pedestrian_report_for(store, road_store, lot_store, &flows);
+                (report.average_walk_s(), report.shortcut_share)
+            }
+            None => {
+                let graph = roads
+                    .as_ref()
+                    .filter(|store| store.seed == pedestrian_seed)
+                    .and_then(|store| RoadGraph::build(&store.roads).ok())
+                    .unwrap_or_default();
+                let report = core_city::road_only_report(&graph, &flows);
+                (report.average_walk_s(), 0.0)
+            }
+        };
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("festival_happiness", festival_happiness);
@@ -6392,6 +6657,8 @@ impl TownsmithCore {
             i64::try_from(transit_riders).unwrap_or(i64::MAX),
         );
         result.set("transit_coverage", transit_coverage);
+        result.set("walk_time_s", walk_time_s);
+        result.set("shortcut_share", shortcut_share);
         result
     }
 
@@ -12310,6 +12577,11 @@ impl TownsmithCore {
     /// cadence. `""` is never returned; an empty world has a stable signature.
     #[func]
     fn world_state_signature(&self) -> GString {
+        GString::from(&self.world_state_signature_string())
+    }
+
+    /// Plain-string form of [`Self::world_state_signature`] used by unit tests.
+    fn world_state_signature_string(&self) -> String {
         let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
         let construction = self
             .construction
@@ -12366,6 +12638,10 @@ impl TownsmithCore {
             .land_values
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let pedestrians = self
+            .pedestrians
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let terrain_checksum = self
             .terrain_deltas
             .read()
@@ -12419,7 +12695,10 @@ impl TownsmithCore {
         if let Some(checksum) = transit_checksum {
             signature.push_str(&format!(":{checksum:016x}"));
         }
-        GString::from(&signature)
+        if let Some(store) = (*pedestrians).as_ref().filter(|store| !store.is_empty()) {
+            signature.push_str(&format!(":{:016x}", store.checksum()));
+        }
+        signature
     }
 
     /// Write the placement store as JSON.
@@ -12506,6 +12785,7 @@ impl TownsmithCore {
             crime,
             events,
             land_values,
+            pedestrians,
         ) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
@@ -12571,6 +12851,10 @@ impl TownsmithCore {
                 .land_values
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             (
                 world.as_ref().cloned(),
                 construction.clone(),
@@ -12594,6 +12878,7 @@ impl TownsmithCore {
                 crime.as_ref().cloned(),
                 events.as_ref().cloned(),
                 land_values.as_ref().cloned(),
+                pedestrians.as_ref().cloned(),
             )
         };
         let Some(mut store) = store else {
@@ -12975,6 +13260,24 @@ impl TownsmithCore {
             }
             None => json,
         };
+        let json = match pedestrians.as_ref().filter(|store| !store.is_empty()) {
+            Some(pedestrians) => {
+                if pedestrians.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "pedestrians belong to a different seed",
+                    );
+                }
+                if let Err(error) = pedestrians.validate_loaded() {
+                    return placement_simple_error("invalid_pedestrian", error.to_string());
+                }
+                match attach_pedestrian_if_needed(&json, pedestrians) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
+            None => json,
+        };
         // D-034: decide the content identity before the file is written. A
         // base-only world returns the assembled JSON untouched; a bound world
         // gets outer v2 and the one `content` object. Nothing is committed
@@ -13148,6 +13451,10 @@ impl TownsmithCore {
             lots.as_ref().map_or(0, |lots| lots.lots.len()) as i64,
         );
         result.set(
+            "pedestrians",
+            pedestrians.as_ref().map_or(0, |store| store.paths.len()) as i64,
+        );
+        result.set(
             "settlements",
             settlements.as_ref().map_or(0, |store| store.count()) as i64,
         );
@@ -13194,6 +13501,13 @@ impl TownsmithCore {
             &GString::from(&format!(
                 "{:016x}",
                 lots.as_ref().map_or(0, LotStore::checksum)
+            )),
+        );
+        result.set(
+            "pedestrian_checksum",
+            &GString::from(&format!(
+                "{:016x}",
+                pedestrians.as_ref().map_or(0, PedestrianStore::checksum)
             )),
         );
         result.set(
@@ -13814,6 +14128,21 @@ impl TownsmithCore {
             Ok(land_values) => land_values,
             Err((code, error)) => return placement_simple_error(code, error),
         };
+        let pedestrians = match pedestrian_from_world_json(&json) {
+            Ok(pedestrians) => pedestrians,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(pedestrians) = pedestrians.as_ref() {
+            if pedestrians.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "pedestrians use seed {} but this world is {expected_seed}",
+                        pedestrians.seed
+                    ),
+                );
+            }
+        }
         let store = match PlacementStore::from_json(&json) {
             Ok(store) => store,
             Err(error) => return placement_error_result(&error),
@@ -13988,6 +14317,8 @@ impl TownsmithCore {
         let road_checksum = roads.as_ref().map_or(0, RoadStore::checksum);
         let lot_count = lots.as_ref().map_or(0, |lots| lots.lots.len());
         let lot_checksum = lots.as_ref().map_or(0, LotStore::checksum);
+        let pedestrian_count = pedestrians.as_ref().map_or(0, |store| store.paths.len());
+        let pedestrian_checksum = pedestrians.as_ref().map_or(0, PedestrianStore::checksum);
         let settlement_count = settlements.as_ref().map_or(0, |store| store.count());
         let settlement_checksum = settlements.as_ref().map_or(0, SettlementStore::checksum);
         let industry_count = industry.as_ref().map_or(0, IndustryStore::site_count);
@@ -14076,6 +14407,10 @@ impl TownsmithCore {
             .land_values
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut pedestrians_guard = self
+            .pedestrians
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut deltas_guard = self
             .terrain_deltas
             .write()
@@ -14135,6 +14470,7 @@ impl TownsmithCore {
         *crime_guard = crime;
         *events_guard = events;
         *land_values_guard = land_values;
+        *pedestrians_guard = pedestrians;
         *deltas_guard = deltas;
         *self
             .terrain_seed
@@ -14183,6 +14519,7 @@ impl TownsmithCore {
         result.set("construction_sites", construction_count as i64);
         result.set("roads", road_count as i64);
         result.set("lots", lot_count as i64);
+        result.set("pedestrians", pedestrian_count as i64);
         result.set("settlements", settlement_count as i64);
         result.set("checksum", &GString::from(&format!("{checksum:016x}")));
         result.set(
@@ -14211,6 +14548,10 @@ impl TownsmithCore {
         result.set(
             "lot_checksum",
             &GString::from(&format!("{lot_checksum:016x}")),
+        );
+        result.set(
+            "pedestrian_checksum",
+            &GString::from(&format!("{pedestrian_checksum:016x}")),
         );
         result.set(
             "settlement_checksum",
@@ -16982,6 +17323,329 @@ fn road_to_dictionary(road: &RoadSegment) -> VarDictionary {
     result.set("runs_along_x", payload.runs_along_x);
     result.set("one_way", payload.one_way);
     result
+}
+
+fn path_request_from_args(
+    x1: i64,
+    z1: i64,
+    x2: i64,
+    z2: i64,
+    kind: &str,
+    width: i64,
+) -> Result<PathRequest, VarDictionary> {
+    let Ok(start_x) = i32::try_from(x1) else {
+        return Err(placement_simple_error(
+            "coordinate_out_of_range",
+            "path start X is out of range",
+        ));
+    };
+    let Ok(start_z) = i32::try_from(z1) else {
+        return Err(placement_simple_error(
+            "coordinate_out_of_range",
+            "path start Z is out of range",
+        ));
+    };
+    let Ok(end_x) = i32::try_from(x2) else {
+        return Err(placement_simple_error(
+            "coordinate_out_of_range",
+            "path end X is out of range",
+        ));
+    };
+    let Ok(end_z) = i32::try_from(z2) else {
+        return Err(placement_simple_error(
+            "coordinate_out_of_range",
+            "path end Z is out of range",
+        ));
+    };
+    let normalized_kind = kind.trim().to_ascii_lowercase();
+    let Some(kind) = PathKind::parse(&normalized_kind) else {
+        return Err(placement_simple_error(
+            "invalid_path_kind",
+            "path kind must be footpath or shortcut",
+        ));
+    };
+    let min_width = i64::from(core_city::MIN_PATH_WIDTH_M);
+    let max_width = i64::from(core_city::MAX_PATH_WIDTH_M);
+    if !(min_width..=max_width).contains(&width) {
+        return Err(placement_simple_error(
+            "invalid_width",
+            format!("path width must be {min_width}..={max_width} m"),
+        ));
+    }
+    let Ok(width_m) = u8::try_from(width) else {
+        return Err(placement_simple_error(
+            "invalid_width",
+            "path width is out of range",
+        ));
+    };
+    Ok(PathRequest {
+        start: [start_x, start_z],
+        end: [end_x, end_z],
+        width_m,
+        kind,
+    })
+}
+
+#[allow(dead_code)]
+fn pedestrian_error_result(error: &core_city::PedestrianError) -> VarDictionary {
+    placement_simple_error(error.code(), error.to_string())
+}
+
+fn path_to_dictionary(path: &PathSegment) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("id", path.id as i64);
+    result.set(
+        "start",
+        &PackedInt32Array::from(path.start.to_vec()).to_variant(),
+    );
+    result.set(
+        "end",
+        &PackedInt32Array::from(path.end.to_vec()).to_variant(),
+    );
+    result.set("width_m", i64::from(path.width_m));
+    result.set("kind", &GString::from(path.kind.as_str()));
+    result.set("length_m", path.length_m());
+    result.set(
+        "center",
+        &PackedFloat32Array::from(path.center().to_vec()).to_variant(),
+    );
+    result.set("runs_along_x", path.runs_along_x());
+    result.set("is_shortcut", path.is_shortcut());
+    result
+}
+
+fn corridor_contains(start: [i32; 2], end: [i32; 2], width_m: u8, x: i32, z: i32) -> bool {
+    let half = (i32::from(width_m) + 1) / 2;
+    if start[1] == end[1] {
+        let min_x = start[0].min(end[0]);
+        let max_x = start[0].max(end[0]);
+        x >= min_x && x <= max_x && (z - start[1]).abs() <= half
+    } else if start[0] == end[0] {
+        let min_z = start[1].min(end[1]);
+        let max_z = start[1].max(end[1]);
+        z >= min_z && z <= max_z && (x - start[0]).abs() <= half
+    } else {
+        false
+    }
+}
+
+/// Whether `(x, z)` is a public cell for shortcut validation.
+///
+/// Road corridors, existing footpaths/shortcuts, and lot parcels count as
+/// public access; open terrain outside them does not.
+fn pedestrian_public_cell(
+    road_store: Option<&RoadStore>,
+    paths: &[PathSegment],
+    lot_store: Option<&LotStore>,
+    x: i32,
+    z: i32,
+) -> bool {
+    if let Some(store) = road_store {
+        if store
+            .roads
+            .iter()
+            .any(|road| corridor_contains(road.start, road.end, road.width_m, x, z))
+        {
+            return true;
+        }
+    }
+    if paths
+        .iter()
+        .any(|path| corridor_contains(path.start, path.end, path.width_m, x, z))
+    {
+        return true;
+    }
+    lot_store.is_some_and(|store| {
+        store.lots.iter().any(|lot| {
+            x >= lot.bounds[0] && x <= lot.bounds[2] && z >= lot.bounds[1] && z <= lot.bounds[3]
+        })
+    })
+}
+
+fn pedestrian_flows_for(
+    seed: u64,
+    placements: Option<&PlacementStore>,
+    construction: &ConstructionStore,
+    runtime: Option<&CityRuntime>,
+) -> Vec<PedestrianFlow> {
+    let (Some(placements), Some(runtime)) = (placements, runtime) else {
+        return Vec::new();
+    };
+    if placements.seed != seed || runtime.seed != seed {
+        return Vec::new();
+    }
+    let workplaces = completed_workplaces(placements, construction);
+    runtime
+        .commute_flows(&workplaces)
+        .into_iter()
+        .map(|flow| PedestrianFlow::new(flow.from, flow.to, flow.trips))
+        .collect()
+}
+
+fn pedestrian_report_for(
+    store: &PedestrianStore,
+    road_store: Option<&RoadStore>,
+    lot_store: Option<&LotStore>,
+    flows: &[PedestrianFlow],
+) -> PedestrianReport {
+    let graph = road_store
+        .and_then(|store| RoadGraph::build(&store.roads).ok())
+        .unwrap_or_default();
+    store.report(&graph, flows, |x, z| {
+        pedestrian_public_cell(road_store, &store.paths, lot_store, x, z)
+    })
+}
+
+fn pedestrian_closed_payload() -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", false);
+    result.set("seed", 0);
+    result.set("next_id", 1);
+    result.set("count", 0);
+    result.set("path_count", 0);
+    result.set("paths", &Array::<VarDictionary>::new().to_variant());
+    result.set("walk_m", 0.0);
+    result.set("walk_s", 0.0);
+    result.set("trips", 0);
+    result.set("shortcut_share", 0.0);
+    result.set("coverage", 0.0);
+    result.set("checksum", &GString::from("0000000000000000"));
+    result
+}
+
+fn pedestrian_payload(store: &PedestrianStore, report: &PedestrianReport) -> VarDictionary {
+    let mut paths: Array<VarDictionary> = Array::new();
+    for path in &store.paths {
+        paths.push(&path_to_dictionary(path));
+    }
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", true);
+    result.set("seed", store.seed as i64);
+    result.set("next_id", store.next_id as i64);
+    result.set("count", store.paths.len() as i64);
+    result.set("path_count", store.paths.len() as i64);
+    result.set("paths", &paths.to_variant());
+    result.set("walk_m", report.walk_m);
+    result.set("walk_s", report.walk_s);
+    result.set("trips", report.trips as i64);
+    result.set("shortcut_share", report.shortcut_share);
+    result.set("coverage", report.coverage);
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
+/// Shared store/treasury mutation for `pedestrian_add_path`.
+///
+/// Validation, public checks, affordability, append, and rollback live here so
+/// the bridge method and unit tests use one path without Godot containers.
+fn add_pedestrian_path_to_stores(
+    seed: u64,
+    request: &PathRequest,
+    height_at: &impl Fn(i64, i64) -> u16,
+    is_public_base: &impl Fn(i32, i32) -> bool,
+    pedestrians: &mut Option<PedestrianStore>,
+    economy: &mut Option<Economy>,
+) -> Result<(PathSegment, f64, f64), (&'static str, String)> {
+    if pedestrians.as_ref().is_some_and(|store| store.seed != seed) {
+        return Err((
+            "seed_mismatch",
+            "the pedestrian store belongs to a different seed".to_string(),
+        ));
+    }
+    let existing_paths: Vec<PathSegment> = pedestrians
+        .as_ref()
+        .map_or_else(Vec::new, |store| store.paths.clone());
+    let is_public = |x: i32, z: i32| {
+        is_public_base(x, z)
+            || existing_paths
+                .iter()
+                .any(|path| corridor_contains(path.start, path.end, path.width_m, x, z))
+    };
+    let validation = match pedestrians.as_ref() {
+        Some(store) => store.validate(request, height_at, is_public),
+        None => PedestrianStore::new(seed).validate(request, height_at, is_public),
+    };
+    if let Err(error) = validation {
+        return Err((error.code(), error.to_string()));
+    }
+    let length = i64::from((request.end[0] - request.start[0]).abs())
+        + i64::from((request.end[1] - request.start[1]).abs());
+    let cost = pedestrian_cost(length);
+    let created_economy = match economy_for_seed(economy, seed) {
+        Ok((_, created)) => created,
+        Err(error) => return Err(error),
+    };
+    if !economy
+        .as_ref()
+        .is_some_and(|treasury| treasury.can_afford(cost))
+    {
+        rollback_created_treasury(economy, created_economy);
+        return Err((
+            "unaffordable",
+            format!("path needs {cost} now and the treasury cannot cover it"),
+        ));
+    }
+    let created_store = pedestrians.is_none();
+    let result = pedestrians
+        .get_or_insert_with(|| PedestrianStore::new(seed))
+        .add(request, height_at, is_public);
+    let path = match result {
+        Ok(path) => path,
+        Err(error) => {
+            rollback_created_treasury(economy, created_economy);
+            if created_store {
+                *pedestrians = None;
+            }
+            return Err((error.code(), error.to_string()));
+        }
+    };
+    let treasury = economy
+        .as_mut()
+        .expect("a successful path add keeps the treasury");
+    treasury.charge_road(cost);
+    let balance = treasury.balance;
+    Ok((path, cost, balance))
+}
+
+/// Shared store/treasury removal for `pedestrian_remove_path`.
+fn remove_pedestrian_path_from_stores(
+    seed: u64,
+    id: u64,
+    pedestrians: &mut Option<PedestrianStore>,
+    economy: &mut Option<Economy>,
+) -> Result<(f64, f64), (&'static str, String)> {
+    let Some(store) = pedestrians.as_mut() else {
+        return Err(("unknown_id", "no pedestrian store is open".to_string()));
+    };
+    if store.seed != seed {
+        return Err((
+            "seed_mismatch",
+            "the pedestrian store belongs to a different seed".to_string(),
+        ));
+    }
+    let Some(length) = store
+        .paths
+        .iter()
+        .find(|path| path.id == id)
+        .map(PathSegment::length_m)
+    else {
+        return Err(("unknown_id", format!("no path has id {id}")));
+    };
+    store.remove(id);
+    let refund = pedestrian_cost(length) * PEDESTRIAN_REFUND_SHARE;
+    let balance = match economy.as_mut().filter(|treasury| treasury.seed == seed) {
+        Some(treasury) => {
+            treasury.refund_road(refund);
+            treasury.balance
+        }
+        None => 0.0,
+    };
+    Ok((refund, balance))
 }
 
 // Stable D-038 codes mirrored from `townsmith_server::protocol::codes`. The
@@ -21997,6 +22661,37 @@ fn crime_from_world_json(json: &str) -> Result<Option<CrimeStore>, (&'static str
     store
         .validate()
         .map_err(|error| ("invalid_crime", error.to_string()))?;
+    Ok(Some(store))
+}
+
+fn attach_pedestrian(json: &str, store: &PedestrianStore) -> Result<String, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["pedestrians"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+fn attach_pedestrian_if_needed(json: &str, store: &PedestrianStore) -> Result<String, String> {
+    if store.is_empty() {
+        Ok(json.to_string())
+    } else {
+        attach_pedestrian(json, store)
+    }
+}
+
+fn pedestrian_from_world_json(
+    json: &str,
+) -> Result<Option<PedestrianStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("pedestrians") else {
+        return Ok(None);
+    };
+    let store: PedestrianStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_pedestrian", error.to_string()))?;
+    store
+        .validate_loaded()
+        .map_err(|error| ("invalid_pedestrian", error.to_string()))?;
     Ok(Some(store))
 }
 
@@ -30629,6 +31324,16 @@ mod tests {
     }
 
     #[test]
+    fn pedestrian_empty_store_adds_no_save_key() {
+        let store = PedestrianStore::new(2026);
+        let json = attach_pedestrian_if_needed("{}", &store).expect("attach");
+        assert_eq!(json, "{}");
+        assert!(!json.contains("pedestrian"));
+        assert_eq!(pedestrian_from_world_json("{}").expect("load"), None);
+        assert!(store.is_empty());
+    }
+
+    #[test]
     fn tourism_bridge_round_trips_a_seeded_store() {
         let mut store = TourismStore::new(2026);
         store
@@ -30956,5 +31661,173 @@ mod tests {
         let treasury = existing.as_ref().expect("pre-existing treasury stays open");
         assert!((treasury.balance - 500.0).abs() < 1e-9);
         assert!((treasury.construction_spent).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pedestrian_add_charges_and_remove_refunds_share() {
+        let seed = 2026;
+        let request = PathRequest {
+            start: [0, 0],
+            end: [10, 0],
+            width_m: 2,
+            kind: PathKind::Footpath,
+        };
+        let mut pedestrians = None;
+        let mut economy = None;
+        let (path, cost, balance) = add_pedestrian_path_to_stores(
+            seed,
+            &request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("add");
+        assert_eq!(path.id, 1);
+        assert_eq!(path.length_m(), 10);
+        assert!((cost - PEDESTRIAN_COST_PER_METRE * 10.0).abs() < 1e-9);
+        assert!((balance - (STARTING_BALANCE - cost)).abs() < 1e-9);
+        assert_eq!(pedestrians.as_ref().expect("store").paths.len(), 1);
+
+        let (refund, after) =
+            remove_pedestrian_path_from_stores(seed, path.id, &mut pedestrians, &mut economy)
+                .expect("remove");
+        let expected_refund = cost * PEDESTRIAN_REFUND_SHARE;
+        assert!((refund - expected_refund).abs() < 1e-9);
+        assert!((after - (STARTING_BALANCE - cost + expected_refund)).abs() < 1e-9);
+        assert!(pedestrians.as_ref().expect("store").paths.is_empty());
+
+        // An unaffordable add rolls back the store and treasury it opened.
+        let mut fresh_pedestrians = None;
+        let mut broke = Some(Economy::new(seed));
+        broke.as_mut().expect("treasury").balance = 0.0;
+        let error = add_pedestrian_path_to_stores(
+            seed,
+            &request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut fresh_pedestrians,
+            &mut broke,
+        )
+        .expect_err("unaffordable");
+        assert_eq!(error.0, "unaffordable");
+        assert!(fresh_pedestrians.is_none());
+        assert_eq!(broke.as_ref().expect("treasury").balance, 0.0);
+    }
+
+    #[test]
+    fn pedestrian_shortcut_shortens_walk_time() {
+        let roads = {
+            let mut store = RoadStore::new(2026);
+            for (start, end) in [([0, 0], [0, 20]), ([0, 20], [40, 20]), ([40, 20], [40, 0])] {
+                store
+                    .add(
+                        &RoadRequest {
+                            start,
+                            end,
+                            width_m: 8,
+                            one_way: false,
+                        },
+                        |_, _| 40,
+                    )
+                    .expect("road");
+            }
+            store
+        };
+        let flows = [PedestrianFlow::new([0.0, 0.0], [40.0, 0.0], 2)];
+        let graph = RoadGraph::build(&roads.roads).expect("graph");
+        let road_only = core_city::road_only_report(&graph, &flows);
+
+        let mut paths = PedestrianStore::new(2026);
+        paths
+            .add(
+                &PathRequest {
+                    start: [0, 0],
+                    end: [40, 0],
+                    width_m: 2,
+                    kind: PathKind::Shortcut,
+                },
+                |_, _| 40,
+                |x, z| (x == 0 && z == 0) || (x == 40 && z == 0),
+            )
+            .expect("shortcut");
+        let report = pedestrian_report_for(&paths, Some(&roads), None, &flows);
+        assert!(report.average_walk_s() < road_only.average_walk_s());
+        assert!(report.shortcut_share > 0.0);
+    }
+
+    #[test]
+    fn pedestrian_save_round_trips_and_rejects_bad_payloads() {
+        let mut store = PedestrianStore::new(2026);
+        store
+            .add(
+                &PathRequest {
+                    start: [0, 0],
+                    end: [10, 0],
+                    width_m: 2,
+                    kind: PathKind::Footpath,
+                },
+                |_, _| 40,
+                |_, _| true,
+            )
+            .expect("path");
+        let json = attach_pedestrian("{}", &store).expect("attach");
+        let decoded = pedestrian_from_world_json(&json)
+            .expect("parse")
+            .expect("present");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(
+            decoded.to_json_pretty().expect("decoded json"),
+            store.to_json_pretty().expect("source json")
+        );
+
+        let bad_version = r#"{"pedestrians":{"format_version":99,"seed":2026}}"#;
+        let (code, _) = pedestrian_from_world_json(bad_version).expect_err("bad version");
+        assert_eq!(code, "invalid_pedestrian");
+        let bad_next = r#"{"pedestrians":{"format_version":1,"seed":2026,"next_id":1,"paths":[{"id":1,"start":[0,0],"end":[10,0],"width_m":2,"kind":"footpath"}]}}"#;
+        let (code, _) = pedestrian_from_world_json(bad_next).expect_err("bad next id");
+        assert_eq!(code, "invalid_pedestrian");
+    }
+
+    #[test]
+    fn pedestrian_neutral_signature_matches_the_baseline() {
+        let core = TownsmithCore::default();
+        let baseline = core.world_state_signature_string();
+        assert_eq!(
+            baseline.split(':').count(),
+            17,
+            "master signature has sixteen world fields plus tourism"
+        );
+
+        *core
+            .pedestrians
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(PedestrianStore::new(2026));
+        assert_eq!(core.world_state_signature_string(), baseline);
+
+        let mut store = PedestrianStore::new(2026);
+        store
+            .add(
+                &PathRequest {
+                    start: [0, 0],
+                    end: [10, 0],
+                    width_m: 2,
+                    kind: PathKind::Footpath,
+                },
+                |_, _| 40,
+                |_, _| true,
+            )
+            .expect("path");
+        *core
+            .pedestrians
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(store);
+        let present = core.world_state_signature_string();
+        assert_ne!(present, baseline);
+        assert_eq!(present.split(':').count(), 18);
+
+        assert!(core.pedestrian_clear());
+        assert_eq!(core.world_state_signature_string(), baseline);
     }
 }
