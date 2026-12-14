@@ -9489,7 +9489,7 @@ impl TownsmithCore {
         let mut guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
         let store = guard.get_or_insert_with(|| FireStore::new(seed));
         if store.seed != seed {
-            return fire_payload(store, &fire_state_empty(), &stations, day);
+            *store = FireStore::new(seed);
         }
         let state = store.state(&stations, &buildings, day);
         fire_payload(store, &state, &stations, day)
@@ -16499,11 +16499,6 @@ fn service_payload(store: &ServiceStore, report: &ServiceReport) -> VarDictionar
         &GString::from(&format!("{:016x}", store.checksum())),
     );
     result
-}
-
-/// An all-zero fire summary for a closed or foreign-seed store.
-fn fire_state_empty() -> FireState {
-    FireState::default()
 }
 
 /// Bridge payload for one fire summary.

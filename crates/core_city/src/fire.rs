@@ -271,10 +271,14 @@ impl FireStore {
     }
 
     /// Whether the store has never recorded an incident.
+    ///
+    /// The day cursor alone does not count: a city that has run economy ticks
+    /// but never caught fire still writes no `fire` object, so a base save
+    /// keeps its exact bytes. The cursor is persisted only together with an
+    /// incident; a fresh load re-rolls the day it lands on.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.last_day.is_none()
-            && self.active.is_empty()
+        self.active.is_empty()
             && self.damage.is_empty()
             && self.stalled.is_empty()
             && self.extinguished == 0
@@ -853,6 +857,14 @@ mod tests {
             serde_json::from_str(r#"{"format_version":1,"seed":7}"#).expect("legacy");
         assert_eq!(decoded, empty);
         assert!(decoded.validate().is_ok());
+        // A day cursor without an incident is still "empty": the shell omits
+        // the whole store, so a base save keeps its bytes.
+        let day_only = FireStore {
+            last_day: Some(3),
+            ..FireStore::new(7)
+        };
+        assert!(day_only.is_empty());
+        assert!(day_only.validate().is_ok());
     }
 
     #[test]
