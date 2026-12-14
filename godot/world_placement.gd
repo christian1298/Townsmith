@@ -40,6 +40,7 @@ const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
 const PhotoGallery = preload("res://photo_gallery.gd")
 const DataTablePanel = preload("res://data_table_panel.gd")
+const EventsPanel = preload("res://events_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -734,6 +735,16 @@ var photo_mode
 var photo_gallery
 ## Ctrl+T read-only overlay data table (docs/100 B-52, docs/102).
 var data_table
+## Ctrl+E read-only events calendar; scheduling charges the treasury and
+## cancelling refunds it. The calendar advances one game day per 60 simulated
+## seconds, announces happiness deltas, and toasts event starts/finishes.
+var events_panel
+var events_state_cache: Dictionary = {}
+var events_refresh_accum := 0.0
+var events_clock_accum := 0.0
+var _events_completed_history: Array = []
+var _events_started_announced: Dictionary = {}
+var _events_active_ids: Dictionary = {}
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -787,6 +798,9 @@ var _pause_smoke_save_slot_target := 0
 var _pause_smoke_quit_calls := 0
 var _pause_smoke_new_city_calls := 0
 var dashboard_refresh_accum := 0.0
+## Events calendar projection refresh cadence (read-only; ticks advance the
+## store's own day on the simulated clock).
+const EVENTS_REFRESH_SECONDS := 1.0
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
@@ -1252,6 +1266,10 @@ func _process(delta: float) -> void:
 	if crime_refresh_accum >= CRIME_REFRESH_SECONDS:
 		crime_refresh_accum = 0.0
 		_refresh_crime_state()
+	events_refresh_accum += delta
+	if events_refresh_accum >= EVENTS_REFRESH_SECONDS:
+		events_refresh_accum = 0.0
+		_refresh_events_state()
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -1485,6 +1503,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			and not settlement_screen_visible and not settlement_rename_visible:
 		_toggle_data_table()
 		return
+	# The events calendar is modal: Ctrl+E toggles it, Esc/B closes it, and
+	# every other key is routed to the panel and swallowed.
+	if events_panel != null and events_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_E:
+				_close_events_panel()
+			else:
+				events_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
 	# Photo mode owns its keys and swallows every build/edit path. Camera
 	# movement is polled by the camera node, so falling through here (without
 	# marking the event handled) keeps orbit/pan/zoom live.
@@ -1541,6 +1573,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cancel_settlement_rename()
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
+			return
+		# Ctrl+E opens the events calendar modal. It is free in the world (E is
+		# only the Architect "back to Mayor" key in that mode).
+		if event.ctrl_pressed and not event.shift_pressed \
+				and event.physical_keycode == KEY_E \
+				and not _library_picker_open:
+			_toggle_events_panel()
 			return
 		# The F2 list owns Up/Down/Enter while it is open: the arrows move the
 		# resident row and Enter opens its read-only card. The card itself owns
@@ -2732,6 +2771,7 @@ func _setup_ui() -> void:
 	perf_hud.name = "PerfHud"
 	add_child(perf_hud)
 	perf_hud.configure(self)
+	_setup_events_panel(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -2791,6 +2831,269 @@ func _on_data_table_closed() -> void:
 	_set_cameras_frozen(false)
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
+
+
+## City events calendar (Ctrl+E). The panel is presentation and emits
+## schedule/cancel requests; the world owns every bridge call and save/load.
+func _setup_events_panel(layer: CanvasLayer) -> void:
+	events_panel = EventsPanel.new()
+	events_panel.name = "EventsPanel"
+	layer.add_child(events_panel)
+	events_panel.configure(i18n)
+	events_panel.closed.connect(_on_events_panel_closed)
+	events_panel.schedule_requested.connect(_on_events_schedule_requested)
+	events_panel.cancel_requested.connect(_on_events_cancel_requested)
+	_refresh_events_state(true)
+
+
+func _on_events_panel_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_events_panel() -> bool:
+	if events_panel == null:
+		return false
+	if events_panel.is_open():
+		return _close_events_panel()
+	return _open_events_panel()
+
+
+func _open_events_panel() -> bool:
+	if events_panel == null:
+		return false
+	if events_panel.is_open():
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	_refresh_events_state()
+	if not events_panel.open(_events_panel_state()):
+		return false
+	_set_cameras_frozen(true)
+	return true
+
+
+func _close_events_panel() -> bool:
+	if events_panel == null or not events_panel.is_open():
+		return false
+	return events_panel.close()
+
+
+func _on_events_schedule_requested(kind: String) -> void:
+	if core == null or events_panel == null:
+		return
+	var result: Dictionary = core.event_schedule(SEED, kind)
+	if bool(result.get("ok", false)):
+		_apply_events_state(result)
+		events_panel.announce_scheduled(kind, result)
+	else:
+		var code := str(result.get("error_code", result.get("error", "event_failed")))
+		events_panel.announce_failure(code)
+		_refresh_events_state()
+	_update_hud()
+
+
+func _on_events_cancel_requested(id: int) -> void:
+	if core == null or events_panel == null:
+		return
+	var kind := ""
+	var start_day := 0
+	for row in events_state_cache.get("upcoming", []):
+		if row is Dictionary and int(row.get("id", -1)) == id:
+			kind = str(row.get("kind", ""))
+			start_day = int(row.get("start_day", 0))
+			break
+	var result: Dictionary = core.event_cancel(SEED, id)
+	if bool(result.get("ok", false)):
+		_apply_events_state(result)
+		events_panel.announce_cancelled(kind, start_day, result)
+	else:
+		var code := str(result.get("error_code", result.get("error", "event_failed")))
+		events_panel.announce_failure(code)
+		_refresh_events_state()
+	_update_hud()
+
+
+## Poll the read-only calendar projection (1 Hz). The bridge owns the store;
+## this only mirrors it for the HUD, panel, and change toasts.
+func _refresh_events_state(seed_only := false) -> Dictionary:
+	if core == null:
+		return {}
+	var state: Dictionary = core.events_state()
+	if state.is_empty():
+		return events_state_cache
+	_apply_events_state(state, seed_only)
+	return events_state_cache
+
+
+func _apply_events_state(state: Dictionary, seed_only := false) -> void:
+	if state.is_empty():
+		return
+	var previous_checksum := str(events_state_cache.get("checksum", ""))
+	var previous_active := _events_active_ids.duplicate()
+	events_state_cache = state.duplicate(true)
+	var active_ids := {}
+	for row in state.get("active", []):
+		if row is Dictionary:
+			var id := int(row.get("id", -1))
+			if id >= 0:
+				active_ids[id] = (row as Dictionary).duplicate(true)
+	if seed_only:
+		for id in active_ids.keys():
+			_events_started_announced[id] = true
+	else:
+		for id in active_ids.keys():
+			if previous_active.has(id) or _events_started_announced.has(id):
+				continue
+			_events_started_announced[id] = true
+			var row: Dictionary = active_ids[id]
+			var kind := str(row.get("kind", ""))
+			var text: String = i18n.t("base.ui.events.toast_started", {
+				"kind": _events_kind_name(kind),
+				"day": _event_day_text(row),
+			})
+			_show_campaign_toast(
+				text, CAMPAIGN_TOAST_SECONDS, "info", "citizens"
+			)
+	_events_active_ids = active_ids
+	if events_panel != null:
+		events_panel.refresh(_events_panel_state())
+	if seed_only or str(state.get("checksum", "")) != previous_checksum:
+		hud_dirty = true
+
+
+func _events_panel_state() -> Dictionary:
+	var state: Dictionary = events_state_cache.duplicate(true)
+	state["completed"] = _events_completed_history.duplicate(true)
+	return state
+
+
+## One game day per 60 simulated seconds, matching the lifecycle clock.
+func _advance_events_clock(seconds: float) -> int:
+	if core == null or seconds <= 0.0 or not is_finite(seconds):
+		return 0
+	if not bool(events_state_cache.get("open", false)):
+		events_clock_accum = 0.0
+		return 0
+	events_clock_accum += seconds
+	var ticks := 0
+	while events_clock_accum >= LIFECYCLE_SECONDS_PER_DAY and ticks < 32:
+		events_clock_accum -= LIFECYCLE_SECONDS_PER_DAY
+		_tick_events_day()
+		ticks += 1
+	return ticks
+
+
+func _tick_events_day() -> Dictionary:
+	if core == null:
+		return {}
+	var result: Dictionary = core.events_tick(SEED)
+	if not bool(result.get("ok", false)):
+		return result
+	if not bool(result.get("open", false)):
+		_apply_events_state(result)
+		return result
+	var completed_rows: Array = result.get("completed", [])
+	for row in completed_rows:
+		if not (row is Dictionary):
+			continue
+		var entry: Dictionary = (row as Dictionary).duplicate(true)
+		_events_completed_history.append(entry)
+		var kind := str(entry.get("kind", ""))
+		_show_campaign_toast(
+			i18n.t("base.ui.events.toast_finished", {
+				"kind": _events_kind_name(kind),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"info",
+			"citizens"
+		)
+	while _events_completed_history.size() > 32:
+		_events_completed_history.pop_front()
+	_apply_events_state(result)
+	var delta := float(result.get("happiness_delta", 0.0))
+	if events_panel != null and (delta > 0.0 or not completed_rows.is_empty()):
+		events_panel.announce_tick(result)
+	return result
+
+
+func _reset_events_state() -> void:
+	_events_completed_history.clear()
+	_events_started_announced.clear()
+	_events_active_ids.clear()
+	events_clock_accum = 0.0
+	events_refresh_accum = 0.0
+	events_state_cache = {}
+
+
+func _events_kind_name(kind: String) -> String:
+	return str(i18n.t("base.ui.events.kind.%s" % kind))
+
+
+func _event_day_text(row: Dictionary) -> String:
+	var start_day := int(row.get("start_day", 0))
+	var end_day := int(row.get("end_day", start_day + 1))
+	var last_day := maxi(start_day, end_day - 1)
+	if last_day <= start_day:
+		return i18n.t("base.ui.events.day_single", {
+			"day": i18n.format_int(start_day),
+		})
+	return i18n.t("base.ui.events.day_range", {
+		"start": i18n.format_int(start_day),
+		"last": i18n.format_int(last_day),
+	})
+
+
+## Compact HUD line: names the active event with its day range, otherwise the
+## upcoming count or `none`. Read-only; derived from the cached calendar.
+func events_hud_line() -> String:
+	var state := events_state_cache
+	if state.is_empty() or not bool(state.get("open", false)):
+		return i18n.t("base.ui.events.hud_none")
+	var active_event := str(state.get("active_event", ""))
+	if active_event != "":
+		var row: Dictionary = {}
+		var active_id := int(state.get("active_event_id", 0))
+		for candidate in state.get("active", []):
+			if candidate is Dictionary and int(candidate.get("id", 0)) == active_id:
+				row = candidate
+				break
+		if row.is_empty() and state.get("active", []) is Array \
+				and not (state.get("active", []) as Array).is_empty():
+			var first = (state.get("active", []) as Array)[0]
+			if first is Dictionary:
+				row = first
+		var day_text: String = _event_day_text(row) if not row.is_empty() \
+			else i18n.t("base.ui.events.day_single", {
+				"day": i18n.format_int(int(state.get("day", 0))),
+			})
+		return i18n.t("base.ui.events.hud_active", {
+			"kind": _events_kind_name(active_event),
+			"day": day_text,
+		})
+	var upcoming = state.get("upcoming", [])
+	var count: int = (upcoming as Array).size() if upcoming is Array else 0
+	if count > 0:
+		return i18n.t("base.ui.events.hud_upcoming", {
+			"count": i18n.format_int(count),
+		})
+	return i18n.t("base.ui.events.hud_none")
+
+
+func events_snapshot() -> Dictionary:
+	return {
+		"state": events_state_cache.duplicate(true),
+		"completed": _events_completed_history.duplicate(true),
+		"hud": events_hud_line(),
+		"panel_open": events_panel != null and events_panel.is_open(),
+		"clock_accum": events_clock_accum,
+		"refresh_accum": events_refresh_accum,
+	}
 
 
 ## Which overlay the table summarizes. Service coverage wins while visible,
@@ -2871,6 +3174,7 @@ func _photo_hud_items() -> Array:
 		stalled_chip,
 		move_chip,
 		terraform_chip,
+		events_panel,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -3475,6 +3779,15 @@ func _input(event: InputEvent) -> void:
 			var table_action := _gamepad_action_for_event(event)
 			if not table_action.is_empty():
 				data_table.handle_pad(table_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
+	if events_panel != null and events_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var events_action := _gamepad_action_for_event(event)
+			if not events_action.is_empty():
+				events_panel.handle_pad(events_action)
 			get_viewport().set_input_as_handled()
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
@@ -7808,6 +8121,7 @@ func _update_hud() -> void:
 		i18n.t("base.ui.hud.civic", {"value": service_text}),
 		i18n.t("base.ui.hud.fire", {"value": fire_text}),
 		i18n.t("base.ui.hud.traffic", {"value": traffic_text}),
+		events_hud_line(),
 		i18n.t("base.ui.hud.construction", {
 			"active": i18n.format_int(int(construction.get("active", 0))),
 			"stalled": i18n.format_int(int(construction.get("stalled", 0))),
@@ -8582,6 +8896,8 @@ func _enter_photo_mode() -> bool:
 		_cancel_campaign_intro()
 	if stamp_mode:
 		_exit_stamp_mode()
+	if events_panel != null and events_panel.is_open():
+		_close_events_panel()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -12807,6 +13123,7 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	core.population_tick(SEED, seconds)
 	core.research_tick(SEED, seconds)
 	core.economy_tick(SEED, seconds)
+	_advance_events_clock(seconds)
 	_refresh_construction_visuals()
 	_track_stalled_sites(report)
 	if bulldoze_mode and not bulldoze_target.is_empty() \
@@ -13904,6 +14221,8 @@ func _load_world(from_menu := false) -> bool:
 	# old completion line.
 	_reset_construction_announcements()
 	_reset_stalled_sites()
+	_reset_events_state()
+	_refresh_events_state(true)
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
