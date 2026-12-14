@@ -50,6 +50,154 @@ pub fn road_cost(length_m: i64) -> f64 {
     }
 }
 
+/// Shape of the paid difference refunded when a segment is downgraded.
+pub const TIER_DOWNGRADE_REFUND_SHARE: f64 = 0.5;
+
+/// Road surface tier.
+///
+/// Dirt is the legacy default. A segment at `Dirt` omits the field from save
+/// JSON, so pre-tier road stores stay byte-identical. The tier controls the
+/// suggested carriageway shape, travel-time and capacity multipliers, and the
+/// upgrade/downgrade cost delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RoadTier {
+    /// Unpaved dirt track: slowest, lowest capacity, cheapest.
+    #[default]
+    Dirt,
+    /// Paved two-lane street: baseline speed and capacity.
+    Paved,
+    /// Multi-lane avenue: fastest, highest capacity, most expensive.
+    Avenue,
+}
+
+impl RoadTier {
+    /// Every tier in ascending order.
+    pub const ALL: [Self; 3] = [Self::Dirt, Self::Paved, Self::Avenue];
+
+    /// Lowercase save code.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dirt => "dirt",
+            Self::Paved => "paved",
+            Self::Avenue => "avenue",
+        }
+    }
+
+    /// Whether this is the legacy default tier.
+    #[must_use]
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::Dirt)
+    }
+
+    /// Suggested carriageway width for new segments of this tier, in metres.
+    #[must_use]
+    pub const fn width_m(self) -> u8 {
+        match self {
+            Self::Dirt => 4,
+            Self::Paved => 8,
+            Self::Avenue => 16,
+        }
+    }
+
+    /// Number of carriageway lanes for this tier.
+    #[must_use]
+    pub const fn lanes(self) -> u8 {
+        match self {
+            Self::Dirt => 1,
+            Self::Paved => 2,
+            Self::Avenue => 4,
+        }
+    }
+
+    /// Relative speed against a paved street.
+    ///
+    /// Travel time is the reciprocal of this factor; see
+    /// [`Self::travel_time_multiplier`].
+    #[must_use]
+    pub fn speed_multiplier(self) -> f32 {
+        1.0 / self.travel_time_multiplier()
+    }
+
+    /// Multiplier applied to free-flow edge travel time.
+    ///
+    /// Dirt is 25% slower than paved and an avenue is 25% faster.
+    #[must_use]
+    pub const fn travel_time_multiplier(self) -> f32 {
+        match self {
+            Self::Dirt => 1.25,
+            Self::Paved => 1.0,
+            Self::Avenue => 0.75,
+        }
+    }
+
+    /// Relative daily edge capacity against a dirt track.
+    #[must_use]
+    pub const fn capacity_multiplier(self) -> u64 {
+        match self {
+            Self::Dirt => 1,
+            Self::Paved => 2,
+            Self::Avenue => 4,
+        }
+    }
+
+    /// Relative construction cost against a dirt track.
+    #[must_use]
+    pub const fn cost_multiplier(self) -> f64 {
+        match self {
+            Self::Dirt => 1.0,
+            Self::Paved => 2.0,
+            Self::Avenue => 4.0,
+        }
+    }
+}
+
+impl fmt::Display for RoadTier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+fn is_default_tier(tier: &RoadTier) -> bool {
+    tier.is_default()
+}
+
+/// Cost of a segment of `length_m` metres at `tier`.
+#[must_use]
+pub fn road_tier_cost(length_m: i64, tier: RoadTier) -> f64 {
+    road_cost(length_m) * tier.cost_multiplier()
+}
+
+/// Treasury delta for changing a segment of `length_m` metres from `from` to
+/// `to`.
+///
+/// Upgrades charge the full difference and return a positive delta. Downgrades
+/// refund [`TIER_DOWNGRADE_REFUND_SHARE`] of the difference and return a
+/// negative delta. A no-op change returns `0.0`.
+#[must_use]
+pub fn road_tier_change_delta(length_m: i64, from: RoadTier, to: RoadTier) -> f64 {
+    if from == to {
+        return 0.0;
+    }
+    let old_cost = road_tier_cost(length_m, from);
+    let new_cost = road_tier_cost(length_m, to);
+    if new_cost >= old_cost {
+        new_cost - old_cost
+    } else {
+        -(old_cost - new_cost) * TIER_DOWNGRADE_REFUND_SHARE
+    }
+}
+
+/// Summary of one surface-tier change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoadTierChange {
+    /// Segment after the change.
+    pub road: RoadSegment,
+    /// Treasury delta: positive charges the player, negative refunds.
+    pub cost_delta: f64,
+}
+
 /// Largest id representable by the GDScript bridge.
 pub const MAX_ROAD_ID: u64 = i64::MAX as u64;
 
@@ -71,6 +219,12 @@ pub struct RoadSegment {
     /// format.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one_way: bool,
+    /// Surface tier.
+    ///
+    /// Dirt segments omit the field from save JSON, so pre-tier stores stay
+    /// byte-identical.
+    #[serde(default, skip_serializing_if = "is_default_tier")]
+    pub tier: RoadTier,
 }
 
 impl RoadSegment {
@@ -470,9 +624,34 @@ impl RoadStore {
             end: request.end,
             width_m: request.width_m,
             one_way: request.one_way,
+            tier: RoadTier::Dirt,
         };
         self.roads.push(segment.clone());
         Ok(segment)
+    }
+
+    /// Change one segment's surface tier without changing its geometry.
+    ///
+    /// Upgrading charges the full cost difference; downgrading refunds
+    /// [`TIER_DOWNGRADE_REFUND_SHARE`] of the difference. Re-setting the same
+    /// tier is accepted as a zero-cost no-op.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RoadError::UnknownId`] when no segment carries `id`.
+    pub fn set_tier(&mut self, id: u64, tier: RoadTier) -> Result<RoadTierChange, RoadError> {
+        let index = self
+            .roads
+            .iter()
+            .position(|road| road.id == id)
+            .ok_or(RoadError::UnknownId { id })?;
+        let previous = self.roads[index].tier;
+        let cost_delta = road_tier_change_delta(self.roads[index].length_m(), previous, tier);
+        self.roads[index].tier = tier;
+        Ok(RoadTierChange {
+            road: self.roads[index].clone(),
+            cost_delta,
+        })
     }
 
     /// Set or clear one segment's direction without changing its geometry.
@@ -1096,5 +1275,121 @@ mod tests {
             "direction_conflict"
         );
         assert!(store.set_one_way(3, false).is_ok());
+    }
+
+    #[test]
+    fn legacy_dirt_saves_omit_the_tier_field_and_stay_byte_identical() {
+        let mut store = RoadStore::new(2026);
+        store.add(&request(true), flat).expect("road");
+        let json = store.to_json_pretty().expect("json");
+        assert!(
+            !json.contains("\"tier\""),
+            "dirt save must not grow a tier field: {json}"
+        );
+        let expected = "{\n  \"format_version\": 1,\n  \"seed\": 2026,\n  \"next_id\": 2,\n  \"roads\": [\n    {\n      \"id\": 1,\n      \"start\": [\n        100,\n        100\n      ],\n      \"end\": [\n        120,\n        100\n      ],\n      \"width_m\": 8\n    }\n  ]\n}";
+        assert_eq!(json, expected);
+        let decoded = RoadStore::from_json(&json).expect("decode legacy");
+        assert_eq!(decoded.roads[0].tier, RoadTier::Dirt);
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+    }
+
+    #[test]
+    fn tier_persists_and_round_trips_on_a_segment() {
+        let mut store = RoadStore::new(2026);
+        store.add(&request(true), flat).expect("road");
+        let change = store.set_tier(1, RoadTier::Paved).expect("paved");
+        assert_eq!(change.road.tier, RoadTier::Paved);
+        let change = store.set_tier(1, RoadTier::Avenue).expect("avenue");
+        assert_eq!(change.road.tier, RoadTier::Avenue);
+
+        let json = store.to_json_pretty().expect("json");
+        assert!(json.contains("\"tier\": \"avenue\""), "{json}");
+        let decoded = RoadStore::from_json(&json).expect("decode");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.roads[0].tier, RoadTier::Avenue);
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert!(decoded.validate_loaded().is_ok());
+    }
+
+    #[test]
+    fn tier_properties_order_consistently() {
+        let [dirt, paved, avenue] = RoadTier::ALL;
+        assert!(dirt.width_m() < paved.width_m());
+        assert!(paved.width_m() < avenue.width_m());
+        assert!(dirt.lanes() < paved.lanes());
+        assert!(paved.lanes() < avenue.lanes());
+        assert!(dirt.speed_multiplier() < paved.speed_multiplier());
+        assert!(paved.speed_multiplier() < avenue.speed_multiplier());
+        assert!(dirt.travel_time_multiplier() > paved.travel_time_multiplier());
+        assert!(paved.travel_time_multiplier() > avenue.travel_time_multiplier());
+        assert_eq!(dirt.travel_time_multiplier(), 1.25);
+        assert_eq!(paved.travel_time_multiplier(), 1.0);
+        assert_eq!(avenue.travel_time_multiplier(), 0.75);
+        assert!(dirt.capacity_multiplier() < paved.capacity_multiplier());
+        assert!(paved.capacity_multiplier() < avenue.capacity_multiplier());
+        assert!(road_tier_cost(20, dirt) < road_tier_cost(20, paved));
+        assert!(road_tier_cost(20, paved) < road_tier_cost(20, avenue));
+        assert!(dirt.is_default());
+        assert!(!paved.is_default());
+        assert_eq!(dirt.as_str(), "dirt");
+        assert_eq!(paved.as_str(), "paved");
+        assert_eq!(avenue.as_str(), "avenue");
+    }
+
+    #[test]
+    fn upgrade_costs_are_monotonic_and_downgrade_refunds_a_share() {
+        let mut store = RoadStore::new(2026);
+        store.add(&request(true), flat).expect("20 m road");
+        let dirt_cost = road_tier_cost(20, RoadTier::Dirt);
+        let paved_cost = road_tier_cost(20, RoadTier::Paved);
+        let avenue_cost = road_tier_cost(20, RoadTier::Avenue);
+        assert!(dirt_cost < paved_cost && paved_cost < avenue_cost);
+
+        let to_paved = store.set_tier(1, RoadTier::Paved).expect("upgrade");
+        assert!((to_paved.cost_delta - (paved_cost - dirt_cost)).abs() < 1e-9);
+        assert!(to_paved.cost_delta > 0.0);
+        let to_avenue = store.set_tier(1, RoadTier::Avenue).expect("upgrade");
+        assert!((to_avenue.cost_delta - (avenue_cost - paved_cost)).abs() < 1e-9);
+        assert!(to_avenue.cost_delta > to_paved.cost_delta);
+
+        let same = store.set_tier(1, RoadTier::Avenue).expect("no-op");
+        assert_eq!(same.cost_delta, 0.0);
+
+        let to_paved_again = store.set_tier(1, RoadTier::Paved).expect("downgrade");
+        let expected_refund = -(avenue_cost - paved_cost) * TIER_DOWNGRADE_REFUND_SHARE;
+        assert!((to_paved_again.cost_delta - expected_refund).abs() < 1e-9);
+        assert!(to_paved_again.cost_delta < 0.0);
+        assert!(to_paved_again.cost_delta.abs() < to_avenue.cost_delta);
+
+        let to_dirt = store.set_tier(1, RoadTier::Dirt).expect("downgrade");
+        assert!((to_dirt.cost_delta + (paved_cost - dirt_cost) * 0.5).abs() < 1e-9);
+        assert!(to_dirt.cost_delta < 0.0);
+        assert_eq!(to_dirt.road.tier, RoadTier::Dirt);
+    }
+
+    #[test]
+    fn set_tier_rejects_unknown_ids_and_load_rejects_invalid_tier_json() {
+        let mut store = RoadStore::new(1);
+        store.add(&request(true), flat).expect("road");
+        assert_eq!(
+            store
+                .set_tier(99, RoadTier::Paved)
+                .expect_err("unknown")
+                .code(),
+            "unknown_id"
+        );
+
+        let json = store.to_json_pretty().expect("json");
+        let invalid = json.replace(
+            "\"width_m\": 8",
+            "\"width_m\": 8,\n      \"tier\": \"lava\"",
+        );
+        assert_eq!(
+            RoadStore::from_json(&invalid)
+                .expect_err("invalid tier")
+                .code(),
+            "invalid_json"
+        );
     }
 }

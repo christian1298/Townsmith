@@ -651,6 +651,7 @@ impl City {
             end: [120, 128 + (rows as i32 - 1) * 20 + 10],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         for index in 0..rows {
             roads.roads.push(RoadSegment {
@@ -659,6 +660,7 @@ impl City {
                 end: [318, 118 + index as i32 * 20],
                 width_m: 8,
                 one_way: false,
+                tier: core_city::RoadTier::Dirt,
             });
         }
         roads.next_id = rows + 2;

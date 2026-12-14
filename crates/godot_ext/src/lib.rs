@@ -20100,6 +20100,7 @@ mod tests {
                 end: [20, 0],
                 width_m: 8,
                 one_way: false,
+                tier: core_city::RoadTier::Dirt,
             },
             RoadSegment {
                 id: 2,
@@ -20107,6 +20108,7 @@ mod tests {
                 end: [120, 0],
                 width_m: 8,
                 one_way: false,
+                tier: core_city::RoadTier::Dirt,
             },
         ])
         .expect("graph");
@@ -21336,6 +21338,7 @@ mod tests {
             end: [200, 125],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         };
         let plain = road_payload(&segment);
         assert!(!plain.one_way);
@@ -22751,6 +22754,7 @@ mod tests {
             end: [100, 0],
             width_m: 6,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         }])
         .expect("graph");
         (runtime, named, centers, workplaces, graph)
@@ -22899,6 +22903,7 @@ mod tests {
             end: [10, 0],
             width_m: 6,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         let first = cached_road_graph(&mut cache, 2026, Some(&store)).expect("first");
         let second = cached_road_graph(&mut cache, 2026, Some(&store)).expect("second");
@@ -22914,6 +22919,7 @@ mod tests {
             end: [20, 0],
             width_m: 6,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         let after_edit = cached_road_graph(&mut cache, 2026, Some(&store)).expect("edited");
         assert!(!Arc::ptr_eq(&before_edit, &after_edit));
@@ -23326,6 +23332,7 @@ mod tests {
             end: [100, 0],
             width_m: 6,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         }])
         .expect("graph");
         let mut state = RoutePreviewState {
@@ -27298,6 +27305,7 @@ mod tests {
             end: [10, 0],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         roads.next_id = 2;
         let economy = Economy::new(7);

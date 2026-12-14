@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::placement::MAX_WORLD_COORD_M;
-use crate::road::RoadSegment;
+use crate::road::{RoadSegment, RoadTier};
 
 /// Maximum road segments accepted by one traffic graph.
 pub const MAX_TRAFFIC_ROADS: usize = 10_000;
@@ -90,13 +90,18 @@ pub const MAX_CONGESTION_FLOWS: usize = 4_096;
 /// load map. Exceeding it returns [`TrafficError::TooManyCongestionEdges`].
 pub const MAX_CONGESTION_EDGES: usize = 65_536;
 
-/// Fixed daily capacity of one road-graph edge, in one-way commute trips.
+/// Base daily capacity of one road-graph edge, in one-way commute trips.
 ///
-/// The graph does not carry width or lane data, so congestion v0 gives every
-/// link the same capacity. It is a diagnostic constant for the
-/// `1 + load / capacity` factor, not an economic or routing input. A
-/// length- or width-scaled capacity is future work.
+/// This is the capacity of a dirt-tier link. Paved and avenue edges scale it by
+/// [`RoadTier::capacity_multiplier`]. It is a diagnostic constant for the
+/// `1 + load / capacity` factor, not an economic or routing input.
 pub const DEFAULT_EDGE_DAILY_CAPACITY: u64 = 1_000;
+
+/// Daily capacity of one road-graph edge at `tier`.
+#[must_use]
+pub const fn edge_daily_capacity(tier: RoadTier) -> u64 {
+    DEFAULT_EDGE_DAILY_CAPACITY * tier.capacity_multiplier()
+}
 
 /// Largest trip count one [`CommuteFlow`] can charge to the graph.
 ///
@@ -230,12 +235,22 @@ pub struct CongestionEdge {
     pub to: RoadNode,
     /// Edge length in integer metres.
     pub length_m: u32,
+    /// Surface tier of the edge.
+    pub tier: RoadTier,
     /// One-way commute trips routed through this edge per day.
     pub load: u64,
     /// Daily capacity used for the factor.
     pub capacity: u64,
     /// Congestion multiplier for this edge, `1.0..=MAX_CONGESTION_FACTOR`.
     pub factor: f32,
+}
+
+impl CongestionEdge {
+    /// Surface travel-time multiplier for this edge.
+    #[must_use]
+    pub const fn travel_time_multiplier(&self) -> f32 {
+        self.tier.travel_time_multiplier()
+    }
 }
 
 /// Deterministic edge-load summary for a batch of commute flows.
@@ -310,8 +325,8 @@ impl CongestionReport {
     }
 }
 
-fn congestion_factor(load: u64) -> f32 {
-    let ratio = load as f64 / DEFAULT_EDGE_DAILY_CAPACITY as f64;
+fn congestion_factor(load: u64, capacity: u64) -> f32 {
+    let ratio = load as f64 / capacity.max(1) as f64;
     (1.0 + ratio).min(f64::from(MAX_CONGESTION_FACTOR)) as f32
 }
 
@@ -359,6 +374,7 @@ fn polyline_length_m(points: &[[f32; 2]]) -> f64 {
 
 fn build_congestion_report(
     loads: &BTreeMap<[RoadNode; 2], u64>,
+    edge_tiers: &BTreeMap<[RoadNode; 2], RoadTier>,
     routed_flows: usize,
     skipped_flows: usize,
     total_trips: u64,
@@ -381,13 +397,19 @@ fn build_congestion_report(
     let mut load_weight = 0_u64;
 
     for (&[from, to], &load) in loads {
+        let tier = edge_tiers
+            .get(&[from, to])
+            .copied()
+            .unwrap_or(RoadTier::Dirt);
+        let capacity = edge_daily_capacity(tier);
         let edge = CongestionEdge {
             from,
             to,
             length_m: edge_length(from, to),
+            tier,
             load,
-            capacity: DEFAULT_EDGE_DAILY_CAPACITY,
-            factor: congestion_factor(load),
+            capacity,
+            factor: congestion_factor(load, capacity),
         };
         // `loads` is a BTreeMap keyed by canonical `[from, to]`, so pushing in
         // iteration order already yields the required deterministic order.
@@ -399,8 +421,15 @@ fn build_congestion_report(
         fnv1a_feed(&mut hash, u64::from(edge.length_m));
         fnv1a_feed(&mut hash, load);
         fnv1a_feed(&mut hash, u64::from(edge.factor.to_bits()));
+        if !tier.is_default() {
+            // Keep legacy dirt-only report checksums byte-identical.
+            fnv1a_feed(&mut hash, u64::from(tier.as_str().len() as u32));
+            for byte in tier.as_str().bytes() {
+                fnv1a_feed(&mut hash, u64::from(byte));
+            }
+        }
 
-        if load > DEFAULT_EDGE_DAILY_CAPACITY {
+        if load > capacity {
             overloaded_edges += 1;
         }
         factor_weighted_sum += f64::from(edge.factor) * load as f64;
@@ -589,6 +618,22 @@ fn segment_direction(road: &RoadSegment) -> i64 {
 ///
 /// Returns whether the arc was new. An existing arc keeps the shorter length,
 /// matching the former undirected insert rule.
+fn canonical_edge(a: RoadNode, b: RoadNode) -> [RoadNode; 2] {
+    if a <= b {
+        [a, b]
+    } else {
+        [b, a]
+    }
+}
+
+fn travel_time_quarter_units(tier: RoadTier) -> u64 {
+    match tier {
+        RoadTier::Dirt => 5,
+        RoadTier::Paved => 4,
+        RoadTier::Avenue => 3,
+    }
+}
+
 fn insert_neighbor(
     map: &mut BTreeMap<RoadNode, Vec<(RoadNode, u32)>>,
     from: RoadNode,
@@ -682,6 +727,11 @@ pub struct RoadGraph {
     grid: NodeGrid,
     /// Accepted segments keyed by id, used to detect duplicate appends.
     roads: BTreeMap<u64, RoadSegment>,
+    /// Non-dirt edge tiers keyed by canonical undirected endpoints.
+    ///
+    /// Dirt edges keep no entry, so legacy dirt-only graphs retain their
+    /// original checksum and memory shape.
+    edge_tiers: BTreeMap<[RoadNode; 2], RoadTier>,
     /// Graph nodes keyed by row (`z`) for constant-time split-point scans.
     row_nodes: BTreeMap<i32, BTreeSet<i32>>,
     /// Graph nodes keyed by column (`x`) for constant-time split-point scans.
@@ -701,6 +751,7 @@ impl Default for RoadGraph {
             nodes: Vec::new(),
             grid: NodeGrid::default(),
             roads: BTreeMap::new(),
+            edge_tiers: BTreeMap::new(),
             row_nodes: BTreeMap::new(),
             column_nodes: BTreeMap::new(),
             road_count: 0,
@@ -1095,7 +1146,7 @@ impl RoadGraph {
             });
             points.dedup();
             let direction = road.one_way.then(|| segment_direction(road));
-            graph.connect_points(&points, direction);
+            graph.connect_points(&points, direction, road.tier);
         }
 
         if graph.adjacency.len() > MAX_TRAFFIC_NODES {
@@ -1140,14 +1191,15 @@ impl RoadGraph {
             if existing == road {
                 return Ok(false);
             }
-            let direction_only = existing.start == road.start
+            let metadata_change = existing.start == road.start
                 && existing.end == road.end
                 && existing.width_m == road.width_m
-                && existing.one_way != road.one_way;
-            if direction_only {
-                // A direction flip changes existing arcs, which an append
-                // cannot express. Rebuilding from the recorded list keeps the
-                // graph exact and advances `change_version` for caches.
+                && (existing.one_way != road.one_way || existing.tier != road.tier);
+            if metadata_change {
+                // A direction flip or tier change alters existing arcs or edge
+                // metadata, which an append cannot express. Rebuilding from the
+                // recorded list keeps the graph exact and advances
+                // `change_version` for caches.
                 let mut roads: Vec<RoadSegment> = self.roads.values().cloned().collect();
                 let entry = roads
                     .iter_mut()
@@ -1177,7 +1229,7 @@ impl RoadGraph {
             self.split_at(point);
         }
         let direction = road.one_way.then(|| segment_direction(road));
-        let changed = self.connect_points(&points, direction);
+        let changed = self.connect_points(&points, direction, road.tier);
         self.roads.insert(road.id, road.clone());
         self.road_count += 1;
         if changed {
@@ -1345,17 +1397,19 @@ impl RoadGraph {
     /// them undirected would silently turn a one-way road two-way, so each
     /// present arc is split along its own orientation.
     fn split_edge(&mut self, lower: RoadNode, upper: RoadNode, point: RoadNode) {
+        let tier = self.edge_tier_or_dirt(lower, upper);
         let forward = self.has_edge(lower, upper);
         let reverse = self.has_edge(upper, lower);
+        self.edge_tiers.remove(&canonical_edge(lower, upper));
         if forward {
             self.remove_arc(lower, upper);
-            self.insert_arc(lower, point);
-            self.insert_arc(point, upper);
+            self.insert_arc(lower, point, tier);
+            self.insert_arc(point, upper, tier);
         }
         if reverse {
             self.remove_arc(upper, lower);
-            self.insert_arc(upper, point);
-            self.insert_arc(point, lower);
+            self.insert_arc(upper, point, tier);
+            self.insert_arc(point, lower, tier);
         }
     }
 
@@ -1377,23 +1431,32 @@ impl RoadGraph {
     ///
     /// Returns whether any arc was new. The length is fixed by the endpoint
     /// geometry, so an existing duplicate keeps its value.
-    fn insert_edge(&mut self, a: RoadNode, b: RoadNode) -> bool {
-        let forward = self.insert_arc(a, b);
-        let reverse = self.insert_arc(b, a);
+    fn insert_edge(&mut self, a: RoadNode, b: RoadNode, tier: RoadTier) -> bool {
+        let forward = self.insert_arc(a, b, tier);
+        let reverse = self.insert_arc(b, a, tier);
         forward || reverse
     }
 
     /// Add one directed arc, keeping neighbor lists sorted by node.
     ///
     /// The arc lives in `adjacency` at its tail and in `reverse_adjacency` at
-    /// its head. Returns whether the arc was new.
-    fn insert_arc(&mut self, a: RoadNode, b: RoadNode) -> bool {
+    /// its head. Returns whether the arc was new or its tier changed.
+    fn insert_arc(&mut self, a: RoadNode, b: RoadNode, tier: RoadTier) -> bool {
         self.ensure_node(a);
         self.ensure_node(b);
         let length = edge_length(a, b);
+        let key = canonical_edge(a, b);
         let inserted = insert_neighbor(&mut self.adjacency, a, b, length);
         insert_neighbor(&mut self.reverse_adjacency, b, a, length);
-        inserted
+        let tier_changed = if tier.is_default() {
+            self.edge_tiers.remove(&key).is_some()
+        } else if self.edge_tiers.get(&key) == Some(&tier) {
+            false
+        } else {
+            self.edge_tiers.insert(key, tier);
+            true
+        };
+        inserted || tier_changed
     }
 
     /// Ensure a node exists in the adjacency, sorted node list, grid, and
@@ -1419,7 +1482,12 @@ impl RoadGraph {
     /// Returns whether any node or edge was new. `build` and `add_segment`
     /// share this step, which is what keeps an appended graph identical to a
     /// fresh build.
-    fn connect_points(&mut self, points: &[RoadNode], direction: Option<i64>) -> bool {
+    fn connect_points(
+        &mut self,
+        points: &[RoadNode],
+        direction: Option<i64>,
+        tier: RoadTier,
+    ) -> bool {
         let Some(&first) = points.first() else {
             return false;
         };
@@ -1429,12 +1497,28 @@ impl RoadGraph {
                 // `points` is sorted ascending along the running axis, so a
                 // positive direction runs low to high and a negative one runs
                 // high to low.
-                Some(value) if value >= 0 => self.insert_arc(pair[0], pair[1]),
-                Some(_) => self.insert_arc(pair[1], pair[0]),
-                None => self.insert_edge(pair[0], pair[1]),
+                Some(value) if value >= 0 => self.insert_arc(pair[0], pair[1], tier),
+                Some(_) => self.insert_arc(pair[1], pair[0], tier),
+                None => self.insert_edge(pair[0], pair[1], tier),
             };
         }
         changed
+    }
+
+    /// Surface tier of the edge between `a` and `b`, if that edge exists.
+    ///
+    /// Edges default to [`RoadTier::Dirt`] when no non-default tier is stored.
+    #[must_use]
+    pub fn edge_tier(&self, a: RoadNode, b: RoadNode) -> Option<RoadTier> {
+        self.has_any_edge(a, b)
+            .then_some(self.edge_tier_or_dirt(a, b))
+    }
+
+    fn edge_tier_or_dirt(&self, a: RoadNode, b: RoadNode) -> RoadTier {
+        self.edge_tiers
+            .get(&canonical_edge(a, b))
+            .copied()
+            .unwrap_or(RoadTier::Dirt)
     }
 
     /// Derived graph statistics.
@@ -1515,6 +1599,38 @@ impl RoadGraph {
         let (goal, goal_access) = self.nearest_node(to)?;
         let path = self.shortest_path(start, goal)?;
         Some(start_access + path as f32 + goal_access)
+    }
+
+    /// Free-flow travel time along the fastest tier-weighted route.
+    ///
+    /// Edge travel time is scaled by [`RoadTier::travel_time_multiplier`], so
+    /// an avenue route can win over a shorter dirt route. Access legs from the
+    /// endpoints to their nearest graph nodes are included at the same speed.
+    /// One-way direction rules match [`Self::distance_m`].
+    ///
+    /// Returns `None` for non-finite points, a non-positive or non-finite
+    /// speed, disconnected nodes, or a non-finite result.
+    #[must_use]
+    pub fn travel_time_seconds(&self, from: [f32; 2], to: [f32; 2], speed_mps: f32) -> Option<f32> {
+        if !from.iter().chain(to.iter()).all(|value| value.is_finite())
+            || !speed_mps.is_finite()
+            || speed_mps <= 0.0
+        {
+            return None;
+        }
+        let dx = to[0] - from[0];
+        let dz = to[1] - from[1];
+        if dx * dx + dz * dz <= 0.000_1 {
+            return travel_time_seconds(0.0, speed_mps);
+        }
+        let (start, start_access) = self.nearest_node(from)?;
+        let (goal, goal_access) = self.nearest_node(to)?;
+        let units = self.shortest_travel_time_units(start, goal)?;
+        let metres = f64::from(start_access) + units as f64 / 4.0 + f64::from(goal_access);
+        if !metres.is_finite() || metres < 0.0 || metres > f64::from(f32::MAX) {
+            return None;
+        }
+        travel_time_seconds(metres as f32, speed_mps)
     }
 
     /// Polyline from `from` to `to` along the road network.
@@ -1623,6 +1739,7 @@ impl RoadGraph {
         let total_route_length_m = route_lengths.into_iter().sum();
         Ok(build_congestion_report(
             &loads,
+            &self.edge_tiers,
             routed_flows,
             flows.len().saturating_sub(routed_flows),
             total_trips,
@@ -1745,6 +1862,15 @@ impl RoadGraph {
                     fnv1a_feed(&mut hash, next[1] as u32 as u64);
                     fnv1a_feed(&mut hash, u64::from(length));
                 }
+            }
+        }
+        for (edge, tier) in &self.edge_tiers {
+            fnv1a_feed(&mut hash, edge[0][0] as u32 as u64);
+            fnv1a_feed(&mut hash, edge[0][1] as u32 as u64);
+            fnv1a_feed(&mut hash, edge[1][0] as u32 as u64);
+            fnv1a_feed(&mut hash, edge[1][1] as u32 as u64);
+            for byte in tier.as_str().bytes() {
+                fnv1a_feed(&mut hash, u64::from(byte));
             }
         }
         hash
@@ -1883,6 +2009,39 @@ impl RoadGraph {
         None
     }
 
+    /// Tier-weighted shortest path in quarter-metre travel-time units.
+    fn shortest_travel_time_units(&self, start: RoadNode, goal: RoadNode) -> Option<u64> {
+        if start == goal {
+            return Some(0);
+        }
+        let mut distances: BTreeMap<RoadNode, u64> = BTreeMap::new();
+        distances.insert(start, 0);
+        let mut heap: BinaryHeap<Reverse<(u64, RoadNode)>> = BinaryHeap::new();
+        heap.push(Reverse((0, start)));
+        while let Some(Reverse((distance, node))) = heap.pop() {
+            if node == goal {
+                return Some(distance);
+            }
+            if distances.get(&node).is_some_and(|&known| distance > known) {
+                continue;
+            }
+            let Some(neighbors) = self.adjacency.get(&node) else {
+                continue;
+            };
+            for &(next, length) in neighbors {
+                let tier = self.edge_tier_or_dirt(node, next);
+                let weight = u64::from(length) * travel_time_quarter_units(tier);
+                let candidate = distance.saturating_add(weight);
+                let known = distances.get(&next).copied();
+                if known.is_none_or(|value| candidate < value) {
+                    distances.insert(next, candidate);
+                    heap.push(Reverse((candidate, next)));
+                }
+            }
+        }
+        None
+    }
+
     /// Shortest-path node sequence from `start` to `goal`.
     ///
     /// Runs the full Dijkstra pass instead of stopping at the goal so equal
@@ -1948,6 +2107,7 @@ mod tests {
             end,
             width_m: 8,
             one_way: false,
+            tier: RoadTier::Dirt,
         }
     }
 
@@ -3113,7 +3273,7 @@ mod tests {
                 left[0].cmp(&right[0]).then(left[1].cmp(&right[1]))
             });
             points.dedup();
-            graph.connect_points(&points, None);
+            graph.connect_points(&points, None, RoadTier::Dirt);
         }
         graph.base_version = graph.checksum();
         graph
@@ -3457,5 +3617,150 @@ mod tests {
         assert_eq!(graph.distance_m([20.0, 0.0], [0.0, 0.0]), None);
         // Re-appending the same directed segment is a no-op.
         assert!(!graph.add_segment(&directed).expect("no-op"));
+    }
+
+    fn tiered_road(id: u64, start: [i32; 2], end: [i32; 2], tier: RoadTier) -> RoadSegment {
+        let mut segment = road(id, start, end);
+        segment.tier = tier;
+        segment
+    }
+
+    #[test]
+    fn tier_travel_time_orders_dirt_paved_avenue() {
+        let expected = [
+            (RoadTier::Dirt, 20.0 * 1.25 / 8.0),
+            (RoadTier::Paved, 20.0 / 8.0),
+            (RoadTier::Avenue, 20.0 * 0.75 / 8.0),
+        ];
+        let mut times = Vec::new();
+        for (tier, expected_seconds) in expected {
+            let segment = tiered_road(1, [0, 0], [20, 0], tier);
+            let graph = RoadGraph::build(std::slice::from_ref(&segment)).expect("build");
+            assert_eq!(graph.edge_tier([0, 0], [20, 0]), Some(tier));
+            // Distance stays in metres regardless of surface tier.
+            assert!(
+                (graph.distance_m([0.0, 0.0], [20.0, 0.0]).expect("distance") - 20.0).abs() < 1e-3
+            );
+            let seconds = graph
+                .travel_time_seconds([0.0, 0.0], [20.0, 0.0], DEFAULT_TRAVEL_SPEED_MPS)
+                .expect("travel time");
+            assert!(
+                (seconds - expected_seconds).abs() < 1e-4,
+                "{tier}: {seconds} vs {expected_seconds}"
+            );
+            times.push(seconds);
+        }
+        assert!(times[0] > times[1]);
+        assert!(times[1] > times[2]);
+    }
+
+    #[test]
+    fn tier_capacity_and_congestion_ordering() {
+        let flows = [CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 400)];
+        let mut capacities = Vec::new();
+        let mut factors = Vec::new();
+        for tier in RoadTier::ALL {
+            let graph = RoadGraph::build(&[tiered_road(1, [0, 0], [20, 0], tier)]).expect("build");
+            let report = graph.congestion(&flows, 8).expect("report");
+            let edge = report.peak_edge.expect("peak edge");
+            assert_eq!(edge.tier, tier);
+            assert_eq!(edge.capacity, edge_daily_capacity(tier));
+            assert_eq!(edge.travel_time_multiplier(), tier.travel_time_multiplier());
+            capacities.push(edge.capacity);
+            factors.push(edge.factor);
+        }
+        assert_eq!(
+            capacities,
+            [
+                DEFAULT_EDGE_DAILY_CAPACITY,
+                DEFAULT_EDGE_DAILY_CAPACITY * 2,
+                DEFAULT_EDGE_DAILY_CAPACITY * 4,
+            ]
+        );
+        assert!(capacities[0] < capacities[1]);
+        assert!(capacities[1] < capacities[2]);
+        assert!(factors[0] > factors[1]);
+        assert!(factors[1] > factors[2]);
+        assert!((factors[0] - 1.4).abs() < 1e-4);
+        assert!((factors[1] - 1.2).abs() < 1e-4);
+        assert!((factors[2] - 1.1).abs() < 1e-4);
+
+        // A load beyond dirt capacity overloads only the dirt edge.
+        let heavy = [CommuteFlow::new([0.0, 0.0], [20.0, 0.0], 1_500)];
+        for (tier, expected_overloaded) in [
+            (RoadTier::Dirt, 1),
+            (RoadTier::Paved, 0),
+            (RoadTier::Avenue, 0),
+        ] {
+            let graph = RoadGraph::build(&[tiered_road(1, [0, 0], [20, 0], tier)]).expect("build");
+            let report = graph.congestion(&heavy, 8).expect("report");
+            assert_eq!(report.overloaded_edges, expected_overloaded, "{tier}");
+        }
+    }
+
+    #[test]
+    fn tiered_route_choice_prefers_the_faster_surface() {
+        let roads = [
+            tiered_road(1, [0, 0], [40, 0], RoadTier::Dirt),
+            tiered_road(2, [0, 0], [0, 10], RoadTier::Avenue),
+            tiered_road(3, [0, 10], [40, 10], RoadTier::Avenue),
+            tiered_road(4, [40, 10], [40, 0], RoadTier::Avenue),
+        ];
+        let graph = RoadGraph::build(&roads).expect("build");
+        // The dirt road is the shortest distance (40 m) ...
+        assert!((graph.distance_m([0.0, 0.0], [40.0, 0.0]).expect("distance") - 40.0).abs() < 1e-3);
+        // ... but the 60 m avenue detour is faster: 60 * 0.75 = 45 m equivalent.
+        let seconds = graph
+            .travel_time_seconds([0.0, 0.0], [40.0, 0.0], 8.0)
+            .expect("travel time");
+        assert!((seconds - 45.0 / 8.0).abs() < 1e-4, "{seconds}");
+        // Invalid speed and disconnected points are rejected.
+        assert_eq!(
+            graph.travel_time_seconds([0.0, 0.0], [40.0, 0.0], 0.0),
+            None
+        );
+        assert_eq!(
+            graph.travel_time_seconds([0.0, 0.0], [f32::NAN, 0.0], 8.0),
+            None
+        );
+    }
+
+    #[test]
+    fn tiered_one_way_and_split_edges_preserve_tier() {
+        let mut directed = tiered_road(1, [0, 0], [20, 0], RoadTier::Avenue);
+        directed.one_way = true;
+        let crossing = road(2, [10, -10], [10, 10]);
+        let graph = RoadGraph::build(&[directed, crossing]).expect("build");
+        assert_eq!(graph.edge_tier([0, 0], [10, 0]), Some(RoadTier::Avenue));
+        assert_eq!(graph.edge_tier([10, 0], [20, 0]), Some(RoadTier::Avenue));
+        assert_eq!(graph.edge_tier([10, 0], [10, 10]), Some(RoadTier::Dirt));
+        assert!(graph.distance_m([0.0, 0.0], [20.0, 0.0]).is_some());
+        assert_eq!(graph.distance_m([20.0, 0.0], [0.0, 0.0]), None);
+        let seconds = graph
+            .travel_time_seconds([0.0, 0.0], [20.0, 0.0], DEFAULT_TRAVEL_SPEED_MPS)
+            .expect("travel time");
+        assert!((seconds - 20.0 * 0.75 / DEFAULT_TRAVEL_SPEED_MPS).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tier_change_append_rebuilds_and_updates_graph_travel_time() {
+        let plain = road(1, [0, 0], [20, 0]);
+        let mut graph = RoadGraph::build(std::slice::from_ref(&plain)).expect("build");
+        let dirt_time = graph
+            .travel_time_seconds([0.0, 0.0], [20.0, 0.0], DEFAULT_TRAVEL_SPEED_MPS)
+            .expect("dirt time");
+        let paved = tiered_road(1, [0, 0], [20, 0], RoadTier::Paved);
+        assert!(graph.add_segment(&paved).expect("tier update"));
+        assert_eq!(graph.edge_tier([0, 0], [20, 0]), Some(RoadTier::Paved));
+        let paved_time = graph
+            .travel_time_seconds([0.0, 0.0], [20.0, 0.0], DEFAULT_TRAVEL_SPEED_MPS)
+            .expect("paved time");
+        assert!(paved_time < dirt_time);
+        assert_eq!(
+            graph.checksum(),
+            RoadGraph::build(std::slice::from_ref(&paved))
+                .expect("fresh")
+                .checksum()
+        );
     }
 }

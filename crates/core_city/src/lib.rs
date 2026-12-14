@@ -254,9 +254,10 @@ pub use research::{
     TECH_TREE_FORMAT_VERSION,
 };
 pub use road::{
-    road_cost, RoadError, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, MAX_ROADS,
-    MAX_ROAD_LENGTH_M, MAX_ROAD_SLOPE_M, MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M, ROAD_COST_PER_METRE,
-    ROAD_FORMAT_VERSION,
+    road_cost, road_tier_change_delta, road_tier_cost, RoadError, RoadRequest, RoadRunPreview,
+    RoadSegment, RoadStore, RoadTier, RoadTierChange, MAX_ROADS, MAX_ROAD_LENGTH_M,
+    MAX_ROAD_SLOPE_M, MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M, ROAD_COST_PER_METRE, ROAD_FORMAT_VERSION,
+    TIER_DOWNGRADE_REFUND_SHARE,
 };
 pub use route_cache::{
     CachedRoute, RouteCache, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_ROUTE_CACHE_CAPACITY,
@@ -292,9 +293,9 @@ pub use tourism::{
 };
 pub use trades::{Trade, TradeError, TradePool};
 pub use traffic::{
-    travel_time_seconds, travel_time_seconds_congested, CommuteFlow, CongestionEdge,
-    CongestionReport, FlowField, FlowFieldCache, RoadGraph, RoadNode, TrafficError, TrafficStats,
-    CONGESTION_TOP_EDGES, DEFAULT_EDGE_DAILY_CAPACITY, DEFAULT_TRAVEL_SPEED_MPS,
+    edge_daily_capacity, travel_time_seconds, travel_time_seconds_congested, CommuteFlow,
+    CongestionEdge, CongestionReport, FlowField, FlowFieldCache, RoadGraph, RoadNode, TrafficError,
+    TrafficStats, CONGESTION_TOP_EDGES, DEFAULT_EDGE_DAILY_CAPACITY, DEFAULT_TRAVEL_SPEED_MPS,
     MAX_CONGESTION_EDGES, MAX_CONGESTION_FACTOR, MAX_CONGESTION_FLOWS,
     MAX_CONGESTION_TRIPS_PER_FLOW, MAX_TRAFFIC_NODES, MAX_TRAFFIC_ROADS,
 };

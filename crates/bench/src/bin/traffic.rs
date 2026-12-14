@@ -54,6 +54,7 @@ fn main() {
             end: [extent, index as i32 * SPACING_M + 8],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
     }
     let mut appended = RoadGraph::build(&roads).expect("traffic graph append base");
@@ -221,6 +222,7 @@ fn main() {
             end: [64, 0],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         },
         RoadSegment {
             id: 2,
@@ -228,6 +230,7 @@ fn main() {
             end: [64, 64],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         },
         RoadSegment {
             id: 3,
@@ -235,6 +238,7 @@ fn main() {
             end: [192, 0],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         },
     ])
     .expect("edit graph");
@@ -256,6 +260,7 @@ fn main() {
             end: [128, 0],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         })
         .expect("append edit road"));
     let edited_version = edit_graph.change_version();
@@ -445,6 +450,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             end: [extent, offset],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         id += 1;
         roads.push(RoadSegment {
@@ -453,6 +459,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             end: [offset, extent],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         id += 1;
     }
@@ -570,6 +577,7 @@ mod tests {
                 end: [64, 0],
                 width_m: 8,
                 one_way: false,
+                tier: core_city::RoadTier::Dirt,
             },
             RoadSegment {
                 id: 2,
@@ -577,6 +585,7 @@ mod tests {
                 end: [64, 64],
                 width_m: 8,
                 one_way: false,
+                tier: core_city::RoadTier::Dirt,
             },
             RoadSegment {
                 id: 3,
@@ -584,6 +593,7 @@ mod tests {
                 end: [192, 0],
                 width_m: 8,
                 one_way: false,
+                tier: core_city::RoadTier::Dirt,
             },
         ];
         let connector = RoadSegment {
@@ -592,6 +602,7 @@ mod tests {
             end: [128, 0],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         };
         let goal = [64.0, 64.0];
         let mut graph = RoadGraph::build(&roads).expect("graph");
