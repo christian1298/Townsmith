@@ -52,28 +52,30 @@ use core_city::{
     service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
     summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
     AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime,
-    CitySummary, CityTier, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
-    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
-    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
-    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
-    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
-    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
-    RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
-    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
+    CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite,
+    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore,
+    DistrictHeatmap, DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest,
+    DistrictPolicyStore, DistrictSummary, Economy, EconomyTick, EditBatchError, EventError,
+    EventKind, EventRequest, EventStatus, EventStore, FireBuilding, FireState, FireStation,
+    FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind, IndustryStore,
+    InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput, LandValueStore,
+    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
+    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, ResearchStore,
+    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier,
+    Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
     SettlementTaxSite, TaxLocation, TechTree, TourismAttraction, TourismAttractionKind,
-    TourismInput, TourismState, TourismStore, Trade, TradePool, TutorialInput, UtilityConsumer,
-    UtilityKind, UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer,
-    WasteReport, WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore,
-    ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
-    FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
-    MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M,
-    MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    TourismInput, TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine,
+    TransitLineRequest, TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
+    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
+    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
+    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
+    LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS,
+    MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
     MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
     RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
@@ -110,6 +112,11 @@ const MAX_TERRAIN_WORKERS: usize = 4;
 
 /// Neighborhood radius for park-zone share and nearby industry/road noise.
 const LAND_VALUE_NEIGHBORHOOD_RADIUS_M: f32 = 64.0;
+/// Fixed build cost charged when adding one bus line, in treasury units.
+const TRANSIT_LINE_BUILD_COST: f64 = 5_000.0;
+
+/// Fixed share of the build cost refunded when removing a bus line.
+const TRANSIT_LINE_REMOVE_REFUND_SHARE: f64 = 0.5;
 
 /// Material ids used by the Phase 1 editor palette and room detector.
 const EDITOR_WALL: u16 = 1;
@@ -1411,6 +1418,9 @@ struct TownsmithCore {
     /// Bridge-local day counter for tourism. Process state, never serialized:
     /// each `tourism_tick` derives one day and advances it.
     tourism_day: Mutex<u64>,
+    /// Bus lines and ridership. An empty store adds no `transit` key, so
+    /// legacy saves stay byte-identical.
+    transit: Mutex<Option<TransitStore>>,
     research: Mutex<Option<ResearchStore>>,
     /// Scheduled festivals, markets, and fairs. Created by `event_schedule`;
     /// a save attaches the store only when it is non-empty, so a base city
@@ -1469,6 +1479,7 @@ impl Default for TownsmithCore {
             crime: Mutex::new(None),
             tourism: Mutex::new(None),
             tourism_day: Mutex::new(0),
+            transit: Mutex::new(None),
             research: Mutex::new(None),
             events: Mutex::new(None),
             route_preview: Mutex::new(None),
@@ -6241,6 +6252,10 @@ impl TownsmithCore {
             .land_values
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut summary = match placements.as_ref() {
             Some(placements) => {
                 let empty_runtime = CityRuntime::new(placements.seed);
@@ -6304,6 +6319,28 @@ impl TownsmithCore {
                     .is_none_or(|placements| placements.seed == store.seed)
             })
             .map_or((0.0, 0.0), |store| land_value_totals(Some(store)));
+        let (transit_riders, transit_coverage) = match transit.as_ref().filter(|store| {
+            placements
+                .as_ref()
+                .is_none_or(|placements| placements.seed == store.seed)
+        }) {
+            Some(store) => {
+                let seed = store.seed;
+                let workplaces = match placements.as_ref() {
+                    Some(placements) => completed_workplaces(placements, &construction),
+                    None => Vec::new(),
+                };
+                let empty_runtime = CityRuntime::new(seed);
+                let runtime = population
+                    .as_ref()
+                    .filter(|runtime| runtime.seed == seed)
+                    .unwrap_or(&empty_runtime);
+                let flows = runtime.commute_flows(&workplaces);
+                let report = store.advance(1.0, &flows);
+                (report.riders, report.coverage_share)
+            }
+            None => (0, 0.0),
+        };
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("festival_happiness", festival_happiness);
@@ -6333,6 +6370,11 @@ impl TownsmithCore {
         result.set("school_covered", summary.school_covered);
         result.set("land_value_total", land_value_total);
         result.set("rent_total", rent_total);
+        result.set(
+            "transit_riders",
+            i64::try_from(transit_riders).unwrap_or(i64::MAX),
+        );
+        result.set("transit_coverage", transit_coverage);
         result
     }
 
@@ -10607,6 +10649,471 @@ impl TownsmithCore {
         self.crime_state()
     }
 
+    /// Read-only bus line and ridership summary.
+    ///
+    /// Returns `{ ok, open, seed, lines, stops, riders, capacity,
+    /// coverage_share, wait_s, fare_revenue, checksum }`. Ridership is derived
+    /// from the current commute flows for a one-day window; the neutral
+    /// (closed or empty) store reports zeros and writes no save key.
+    #[func]
+    fn transit_state(&self) -> VarDictionary {
+        let seed = {
+            let guard = self
+                .transit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(store) = guard.as_ref() else {
+                return transit_closed_payload();
+            };
+            store.seed
+        };
+        let flows = self.transit_commute_flows(seed).unwrap_or_default();
+        let guard = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref().filter(|store| store.seed == seed) {
+            Some(store) => {
+                let report = store.advance(1.0, &flows);
+                transit_payload(store, &report)
+            }
+            None => transit_closed_payload(),
+        }
+    }
+
+    /// Add one bus line and charge its fixed build cost.
+    ///
+    /// `stops_packed` is a flat `[x, z, ...]` array in metres; every stop
+    /// snaps to the nearest road cell and the road network must be open for
+    /// the same seed. The treasury is checked before the line is appended and
+    /// a rejected add rolls back both the line and any treasury opened for the
+    /// call. Returns `{ ok, seed, id, lines, stops, cost, charged, balance,
+    /// checksum }` or a placement-style error dictionary.
+    #[func]
+    fn transit_add_line(
+        &self,
+        seed: i64,
+        stops_packed: PackedFloat32Array,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let stops = match transit_stops_from_packed(&stops_packed) {
+            Ok(stops) => stops,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        match self.transit_add_line_impl(seed, stops, capacity, headway_s, fare) {
+            Ok((line, balance)) => {
+                let (lines, checksum) = {
+                    let guard = self
+                        .transit
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    guard
+                        .as_ref()
+                        .map_or((0, 0), |store| (store.line_count(), store.checksum()))
+                };
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("seed", seed as i64);
+                result.set("id", line.id as i64);
+                result.set("lines", lines as i64);
+                result.set("stops", line.stops.len() as i64);
+                result.set("cost", TRANSIT_LINE_BUILD_COST);
+                result.set("charged", TRANSIT_LINE_BUILD_COST);
+                result.set("balance", balance);
+                result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+                result
+            }
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    /// Remove one bus line and refund its fixed share of the build cost.
+    ///
+    /// The refund is credited only to a treasury for the same seed. An unknown
+    /// id, a closed or foreign-seeded store, or no open world leaves the state
+    /// unchanged and returns a placement-style error.
+    #[func]
+    fn transit_remove_line(&self, seed: i64, id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(id) = u64::try_from(id) else {
+            return placement_simple_error("invalid_id", "transit line id must be non-negative");
+        };
+        match self.transit_remove_line_impl(seed, id) {
+            Ok((refund, balance)) => {
+                let (lines, stops, checksum) = {
+                    let guard = self
+                        .transit
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    guard
+                        .as_ref()
+                        .filter(|store| store.seed == seed)
+                        .map_or((0, 0, 0), |store| {
+                            let stops = store.lines.iter().map(|line| line.stops.len()).sum();
+                            (store.line_count(), stops, store.checksum())
+                        })
+                };
+                let mut result = VarDictionary::new();
+                result.set("ok", true);
+                result.set("seed", seed as i64);
+                result.set("id", id as i64);
+                result.set("lines", lines as i64);
+                result.set("stops", stops as i64);
+                result.set("refund", refund);
+                result.set("balance", balance);
+                result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+                result
+            }
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    /// Advance bus ridership by `days` and credit fare revenue to the treasury.
+    ///
+    /// Commute flows come from the current household jobs and completed
+    /// workplaces. The report is the same deterministic ridership calculation
+    /// as [`core_city::TransitStore::advance`]; fare revenue is credited once
+    /// per call through the seed treasury. With no lines the call is neutral
+    /// and does not open a treasury.
+    #[func]
+    fn transit_tick(&self, seed: i64, days: f64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.transit_tick_impl(seed, days) {
+            Ok((report, credited, balance, open)) => {
+                let mut result = if open {
+                    let guard = self
+                        .transit
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    match guard.as_ref().filter(|store| store.seed == seed) {
+                        Some(store) => transit_payload(store, &report),
+                        None => transit_closed_payload(),
+                    }
+                } else {
+                    let mut closed = transit_closed_payload();
+                    closed.set("lines", report.lines as i64);
+                    closed
+                };
+                result.set("credited", credited);
+                result.set("balance", balance);
+                result
+            }
+            Err((code, message)) => placement_simple_error(&code, message),
+        }
+    }
+
+    /// Close the transit store and clear all bus lines.
+    #[func]
+    fn transit_clear(&self) -> bool {
+        *self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        true
+    }
+
+    fn transit_add_line_impl(
+        &self,
+        seed: u64,
+        stops: Vec<[f32; 2]>,
+        capacity: i64,
+        headway_s: i64,
+        fare: f64,
+    ) -> Result<(TransitLine, f64), (String, String)> {
+        if stops.len() < core_city::MIN_STOPS_PER_LINE {
+            return Err((
+                "invalid_transit".to_string(),
+                format!(
+                    "a bus line needs at least {} stops",
+                    core_city::MIN_STOPS_PER_LINE
+                ),
+            ));
+        }
+        if stops.len() > core_city::MAX_STOPS_PER_LINE {
+            return Err((
+                "invalid_transit".to_string(),
+                format!(
+                    "a bus line supports at most {} stops",
+                    core_city::MAX_STOPS_PER_LINE
+                ),
+            ));
+        }
+        if stops.iter().flatten().any(|value| !value.is_finite()) {
+            return Err((
+                "invalid_position".to_string(),
+                "transit stop positions must be finite".to_string(),
+            ));
+        }
+        let capacity = u32::try_from(capacity)
+            .ok()
+            .filter(|value| (1..=core_city::MAX_TRANSIT_VEHICLE_CAPACITY).contains(value))
+            .ok_or_else(|| {
+                (
+                    "invalid_capacity".to_string(),
+                    format!(
+                        "vehicle capacity must be in 1..={}",
+                        core_city::MAX_TRANSIT_VEHICLE_CAPACITY
+                    ),
+                )
+            })?;
+        let headway_s = u32::try_from(headway_s)
+            .ok()
+            .filter(|value| {
+                (core_city::MIN_TRANSIT_HEADWAY_S..=core_city::MAX_TRANSIT_HEADWAY_S)
+                    .contains(value)
+            })
+            .ok_or_else(|| {
+                (
+                    "invalid_headway".to_string(),
+                    format!(
+                        "headway must be in {}..={} s",
+                        core_city::MIN_TRANSIT_HEADWAY_S,
+                        core_city::MAX_TRANSIT_HEADWAY_S
+                    ),
+                )
+            })?;
+        if !fare.is_finite() || !(0.0..=core_city::MAX_TRANSIT_FARE).contains(&fare) {
+            return Err((
+                "invalid_fare".to_string(),
+                format!(
+                    "fare must be finite and within 0..={}",
+                    core_city::MAX_TRANSIT_FARE
+                ),
+            ));
+        }
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return Err((
+                        "seed_mismatch".to_string(),
+                        "the world belongs to a different seed".to_string(),
+                    ));
+                }
+            }
+        }
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(roads) = roads.as_ref() else {
+            return Err(("no_roads".to_string(), "no road store is open".to_string()));
+        };
+        if roads.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the road store belongs to a different seed".to_string(),
+            ));
+        }
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (treasury, created_economy) = economy_for_seed(&mut economy, seed)
+            .map_err(|(code, message)| (code.to_string(), message))?;
+        if !treasury.can_afford(TRANSIT_LINE_BUILD_COST) {
+            let balance = treasury.balance;
+            rollback_created_treasury(&mut economy, created_economy);
+            return Err((
+                "unaffordable".to_string(),
+                format!(
+                    "bus line needs {TRANSIT_LINE_BUILD_COST} now and the treasury has {balance}"
+                ),
+            ));
+        }
+        let mut transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if transit.as_ref().is_some_and(|store| store.seed != seed) {
+            rollback_created_treasury(&mut economy, created_economy);
+            return Err((
+                "seed_mismatch".to_string(),
+                "the transit store belongs to a different seed".to_string(),
+            ));
+        }
+        let created_transit = transit.is_none();
+        let store = transit.get_or_insert_with(|| TransitStore::new(seed));
+        let request = TransitLineRequest::new(stops, capacity, headway_s, fare);
+        let line = match store.add(&request, roads) {
+            Ok(line) => line,
+            Err(error) => {
+                if created_transit {
+                    *transit = None;
+                }
+                rollback_created_treasury(&mut economy, created_economy);
+                return Err((transit_error_code(&error).to_string(), error.to_string()));
+            }
+        };
+        let treasury = economy
+            .as_mut()
+            .expect("a successful add keeps the treasury");
+        treasury.charge_road(TRANSIT_LINE_BUILD_COST);
+        let balance = treasury.balance;
+        Ok((line, balance))
+    }
+
+    fn transit_remove_line_impl(&self, seed: u64, id: u64) -> Result<(f64, f64), (String, String)> {
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return Err((
+                        "seed_mismatch".to_string(),
+                        "the world belongs to a different seed".to_string(),
+                    ));
+                }
+            }
+        }
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if economy
+            .as_ref()
+            .is_some_and(|treasury| treasury.seed != seed)
+        {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the treasury belongs to a different seed".to_string(),
+            ));
+        }
+        let mut transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(store) = transit.as_mut() else {
+            return Err((
+                "no_transit".to_string(),
+                "no transit store is open".to_string(),
+            ));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch".to_string(),
+                "the transit store belongs to a different seed".to_string(),
+            ));
+        }
+        if !store.remove(id) {
+            return Err((
+                "unknown_id".to_string(),
+                format!("no transit line has id {id}"),
+            ));
+        }
+        let refund = TRANSIT_LINE_BUILD_COST * TRANSIT_LINE_REMOVE_REFUND_SHARE;
+        let balance = if let Some(treasury) = economy.as_mut() {
+            treasury.refund_road(refund);
+            treasury.balance
+        } else {
+            0.0
+        };
+        Ok((refund, balance))
+    }
+
+    fn transit_tick_impl(
+        &self,
+        seed: u64,
+        days: f64,
+    ) -> Result<(TransitReport, f64, f64, bool), (String, String)> {
+        if !days.is_finite() || days < 0.0 {
+            return Err((
+                "invalid_days".to_string(),
+                "transit days must be finite and non-negative".to_string(),
+            ));
+        }
+        let open = {
+            let transit = self
+                .transit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = transit.as_ref() {
+                if store.seed != seed {
+                    return Err((
+                        "seed_mismatch".to_string(),
+                        "the transit store belongs to a different seed".to_string(),
+                    ));
+                }
+                true
+            } else {
+                false
+            }
+        };
+        let flows = self.transit_commute_flows(seed)?;
+        let report = {
+            let transit = self
+                .transit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match transit.as_ref().filter(|store| store.seed == seed) {
+                Some(store) => store.advance(days, &flows),
+                None => TransitReport::default(),
+            }
+        };
+        let mut credited = 0.0;
+        let mut balance = 0.0;
+        if report.fare_revenue > 0.0 {
+            let mut economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let (treasury, _created) = economy_for_seed(&mut economy, seed)
+                .map_err(|(code, message)| (code.to_string(), message))?;
+            treasury.grant_funds(report.fare_revenue);
+            credited = report.fare_revenue;
+            balance = treasury.balance;
+        } else {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(treasury) = economy.as_ref().filter(|treasury| treasury.seed == seed) {
+                balance = treasury.balance;
+            }
+        }
+        Ok((report, credited, balance, open))
+    }
+
+    fn transit_commute_flows(&self, seed: u64) -> Result<Vec<CommuteFlow>, (String, String)> {
+        let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = placements.as_ref() {
+            if store.seed != seed {
+                return Err((
+                    "seed_mismatch".to_string(),
+                    "the placement store belongs to a different seed".to_string(),
+                ));
+            }
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(runtime) = population.as_ref() {
+            if runtime.seed != seed {
+                return Err((
+                    "seed_mismatch".to_string(),
+                    "the household runtime belongs to a different seed".to_string(),
+                ));
+            }
+        }
+        let workplaces = match placements.as_ref() {
+            Some(store) => completed_workplaces(store, &construction),
+            None => Vec::new(),
+        };
+        let empty_runtime = CityRuntime::new(seed);
+        let runtime = population.as_ref().unwrap_or(&empty_runtime);
+        Ok(runtime.commute_flows(&workplaces))
+    }
+
     /// Advance the sickness model by `days`.
     ///
     /// Consumers come from completed homes and workplaces. A consumer is
@@ -11856,6 +12363,14 @@ impl TownsmithCore {
             .as_ref()
             .filter(|store| !store.is_empty())
             .map_or_else(String::new, |store| format!(":{:016x}", store.checksum()));
+        let transit = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let transit_checksum = transit
+            .as_ref()
+            .filter(|store| !store.is_empty())
+            .map(TransitStore::checksum);
         let signature = format!(
             "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}{}",
             world.as_ref().map_or(0, PlacementStore::checksum),
@@ -11880,10 +12395,13 @@ impl TownsmithCore {
         // Tourism is append-only in the signature: a base city keeps the
         // sixteen-field string byte for byte, and a city with attractions
         // extends it by one field.
-        let signature = match tourism {
+        let mut signature = match tourism {
             Some(checksum) => format!("{signature}:{checksum:016x}"),
             None => signature,
         };
+        if let Some(checksum) = transit_checksum {
+            signature.push_str(&format!(":{checksum:016x}"));
+        }
         GString::from(&signature)
     }
 
@@ -11963,6 +12481,7 @@ impl TownsmithCore {
             fire,
             health,
             tourism,
+            transit,
             industry,
             research,
             policies,
@@ -12009,6 +12528,10 @@ impl TownsmithCore {
                 .tourism
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let transit = self
+                .transit
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let industry = self
                 .industry
                 .lock()
@@ -12046,6 +12569,7 @@ impl TownsmithCore {
                 fire.as_ref().cloned(),
                 health.as_ref().cloned(),
                 tourism.as_ref().cloned(),
+                transit.as_ref().cloned(),
                 industry.as_ref().cloned(),
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
@@ -12415,6 +12939,24 @@ impl TownsmithCore {
         let json = match attach_optional_land_values(&json, land_values.as_ref(), store.seed) {
             Ok(json) => json,
             Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let json = match transit.as_ref() {
+            Some(transit) => {
+                if transit.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the transit store belongs to a different seed",
+                    );
+                }
+                if let Err(error) = transit.validate() {
+                    return placement_simple_error("invalid_transit", error.to_string());
+                }
+                match attach_transit_if_needed(&json, transit) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
+            None => json,
         };
         // D-034: decide the content identity before the file is written. A
         // base-only world returns the assembled JSON untouched; a bound world
@@ -13190,6 +13732,24 @@ impl TownsmithCore {
                 return placement_simple_error("invalid_tourism", error.to_string());
             }
         }
+        let transit = match transit_from_world_json(&json) {
+            Ok(transit) => transit,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(transit) = transit.as_ref() {
+            if transit.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the transit store uses seed {} but this world is {expected_seed}",
+                        transit.seed
+                    ),
+                );
+            }
+            if let Err(error) = transit.validate() {
+                return placement_simple_error("invalid_transit", error.to_string());
+            }
+        }
         let research = match research_from_world_json(&json) {
             Ok(Some(research)) => research,
             Ok(None) => ResearchStore::new(expected_seed),
@@ -13473,6 +14033,10 @@ impl TownsmithCore {
             .tourism
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut transit_guard = self
+            .transit
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut industry_guard = self
             .industry
             .lock()
@@ -13545,6 +14109,7 @@ impl TownsmithCore {
             .tourism_day
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = 0;
+        *transit_guard = transit;
         *industry_guard = industry;
         *research_guard = Some(research);
         *policies_guard = policies;
@@ -18584,6 +19149,95 @@ fn fire_payload(
         &GString::from(&format!("{:016x}", store.checksum())),
     );
     result
+}
+
+fn transit_stops_from_packed(
+    stops: &PackedFloat32Array,
+) -> Result<Vec<[f32; 2]>, (&'static str, String)> {
+    let values = stops.as_slice();
+    if !values.len().is_multiple_of(2) {
+        return Err((
+            "invalid_stops",
+            "transit stops must be a flat [x, z, ...] array".to_string(),
+        ));
+    }
+    Ok(values
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| [pair[0], pair[1]])
+        .collect())
+}
+
+fn transit_error_code(error: &TransitError) -> &'static str {
+    match error {
+        TransitError::StopNotOnRoad { .. } => "stop_not_on_road",
+        TransitError::SeedMismatch { .. } => "seed_mismatch",
+        _ => "invalid_transit",
+    }
+}
+
+fn transit_closed_payload() -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", false);
+    result.set("seed", 0);
+    result.set("lines", 0);
+    result.set("stops", 0);
+    result.set("riders", 0);
+    result.set("capacity", 0);
+    result.set("coverage_share", 0.0);
+    result.set("wait_s", 0.0);
+    result.set("fare_revenue", 0.0);
+    result.set("checksum", &GString::from("0000000000000000"));
+    result
+}
+
+fn transit_payload(store: &TransitStore, report: &TransitReport) -> VarDictionary {
+    let stops: usize = store.lines.iter().map(|line| line.stops.len()).sum();
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", true);
+    result.set("seed", store.seed as i64);
+    result.set("lines", store.line_count() as i64);
+    result.set("stops", stops as i64);
+    result.set("riders", i64::try_from(report.riders).unwrap_or(i64::MAX));
+    result.set(
+        "capacity",
+        i64::try_from(report.capacity).unwrap_or(i64::MAX),
+    );
+    result.set("coverage_share", report.coverage_share);
+    result.set("wait_s", report.wait_s);
+    result.set("fare_revenue", report.fare_revenue);
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
+fn attach_transit_if_needed(json: &str, store: &TransitStore) -> Result<String, String> {
+    if store.is_empty() {
+        return Ok(json.to_string());
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["transit"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+fn transit_from_world_json(json: &str) -> Result<Option<TransitStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("transit") else {
+        return Ok(None);
+    };
+    let store: TransitStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_transit", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_transit", error.to_string()))?;
+    Ok(Some(store))
 }
 
 fn health_closed_payload() -> VarDictionary {
