@@ -17,7 +17,7 @@
 //! `#[serde(default, skip_serializing_if = "AchievementState::is_empty")]`
 //! leaves a legacy save byte-identical until the first achievement is earned.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
@@ -217,7 +217,8 @@ pub fn evaluate(stats: &AchievementStats) -> Vec<AchievementId> {
 
 /// Persisted achievement unlocks for a world and its settlements.
 ///
-/// Both maps store the first game day each achievement was earned. Empty maps
+/// Both maps store the first game day each achievement was earned, and
+/// `claimed` records world achievements the player has claimed. Empty fields
 /// are omitted from JSON, so a fresh state serializes as `{}` and leaves a
 /// legacy save byte-identical. Settlement ids are keyed with `0` free for an
 /// unassigned scope.
@@ -226,6 +227,9 @@ pub struct AchievementState {
     /// World-level unlocked achievements and their first unlock day.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unlocked: BTreeMap<AchievementId, u32>,
+    /// World-level achievements the player has claimed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub claimed: BTreeSet<AchievementId>,
     /// Per-settlement unlocked achievements keyed by settlement id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settlements: BTreeMap<u64, BTreeMap<AchievementId, u32>>,
@@ -241,7 +245,7 @@ impl AchievementState {
     /// Whether no world or settlement achievement is unlocked.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.unlocked.is_empty() && self.settlements.is_empty()
+        self.unlocked.is_empty() && self.claimed.is_empty() && self.settlements.is_empty()
     }
 
     /// Whether the world has unlocked `id`.
@@ -277,6 +281,29 @@ impl AchievementState {
     #[must_use]
     pub fn unlocked_count(&self) -> usize {
         self.unlocked.len()
+    }
+
+    /// Whether the world has claimed `id`.
+    #[must_use]
+    pub fn is_claimed(&self, id: AchievementId) -> bool {
+        self.claimed.contains(&id)
+    }
+
+    /// Number of world-level achievements claimed.
+    #[must_use]
+    pub fn claimed_count(&self) -> usize {
+        self.claimed.len()
+    }
+
+    /// Claim an already unlocked world achievement.
+    ///
+    /// Returns `true` only when `id` is unlocked and not yet claimed. Claiming
+    /// a locked or already claimed achievement changes nothing.
+    pub fn claim(&mut self, id: AchievementId) -> bool {
+        if !self.unlocked.contains_key(&id) || self.claimed.contains(&id) {
+            return false;
+        }
+        self.claimed.insert(id)
     }
 
     /// Unlock a world achievement on `day`.
@@ -358,6 +385,7 @@ impl AchievementState {
     /// Remove every world and settlement achievement.
     pub fn clear(&mut self) {
         self.unlocked.clear();
+        self.claimed.clear();
         self.settlements.clear();
     }
 
@@ -378,6 +406,13 @@ impl AchievementState {
         for &day in self.unlocked.values() {
             if day > MAX_ACHIEVEMENT_DAY {
                 return Err(AchievementError::Invalid("achievement day is out of range"));
+            }
+        }
+        for id in &self.claimed {
+            if !self.unlocked.contains_key(id) {
+                return Err(AchievementError::Invalid(
+                    "claimed achievement is not unlocked",
+                ));
             }
         }
         for (&settlement_id, set) in &self.settlements {
@@ -804,6 +839,35 @@ mod tests {
                 .to_json_pretty()
                 .expect("reserialize")
         );
+    }
+
+    #[test]
+    fn claim_requires_unlock_is_one_time_and_round_trips() {
+        let mut state = AchievementState::new();
+        assert!(!state.claim(AchievementId::FirstRoad));
+        assert!(state.claim(AchievementId::FirstRoad) == false);
+        assert!(state.unlock(AchievementId::FirstRoad, 3));
+        assert!(state.claim(AchievementId::FirstRoad));
+        assert!(!state.claim(AchievementId::FirstRoad));
+        assert!(state.is_claimed(AchievementId::FirstRoad));
+        assert!(!state.is_claimed(AchievementId::FirstHome));
+        assert_eq!(state.claimed_count(), 1);
+        assert!(!state.is_empty());
+
+        let json = state.to_json_pretty().expect("json");
+        assert!(json.contains("\"claimed\""));
+        let decoded = AchievementState::from_json(&json).expect("decode");
+        assert_eq!(decoded, state);
+        assert_eq!(decoded.checksum(), state.checksum());
+        assert!(decoded.is_claimed(AchievementId::FirstRoad));
+
+        let mut claimed_only = AchievementState::new();
+        claimed_only.claimed.insert(AchievementId::FirstHome);
+        assert!(claimed_only.validate().is_err());
+
+        state.clear();
+        assert!(state.is_empty());
+        assert_eq!(state.claimed_count(), 0);
     }
 
     #[test]
