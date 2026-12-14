@@ -1865,6 +1865,7 @@ mod tests {
                 end,
                 width_m: 8,
                 one_way: false,
+                tier: crate::road::RoadTier::Dirt,
             }
         }
         let graph = RoadGraph::build(&[
@@ -1914,6 +1915,7 @@ mod tests {
                 end,
                 width_m: 8,
                 one_way: false,
+                tier: crate::road::RoadTier::Dirt,
             }
         }
         let homes = [
@@ -2644,6 +2646,7 @@ mod tests {
                 end,
                 width_m: 8,
                 one_way: false,
+                tier: crate::road::RoadTier::Dirt,
             }
         }
         let mut roads = Vec::new();

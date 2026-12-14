@@ -342,6 +342,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             end: [extent, offset],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         id += 1;
         roads.push(RoadSegment {
@@ -350,6 +351,7 @@ fn grid_roads(grid: usize) -> Vec<RoadSegment> {
             end: [offset, extent],
             width_m: 8,
             one_way: false,
+            tier: core_city::RoadTier::Dirt,
         });
         id += 1;
     }
