@@ -44,9 +44,9 @@ pub mod content_validate;
 pub mod crime;
 pub mod district;
 pub mod economy;
+pub mod events;
 pub mod fire;
 pub mod health;
-pub mod events;
 pub mod industry;
 pub mod journal;
 pub mod library;
@@ -154,6 +154,11 @@ pub use economy::{
     MAX_LOAN_TERM_DAYS, MAX_POLICY_SERVICE_WEIGHT, MAX_POLICY_TAX_WEIGHT, MAX_TOTAL_DEBT,
     MIN_POLICY_SERVICE_WEIGHT, MIN_POLICY_TAX_WEIGHT, STARTING_BALANCE,
 };
+pub use events::{
+    CityEvent, EventError, EventKind, EventQuote, EventRequest, EventStatus, EventStore, EventTick,
+    EVENTS_FORMAT_VERSION, MAX_ATTENDANCE_PER_DAY, MAX_EVENTS, MAX_EVENT_ADVANCE_DAYS,
+    MAX_EVENT_DAY,
+};
 pub use fire::{
     daily_risk, risk_roll, ActiveFire, FireBuilding, FireError, FireState, FireStation, FireStore,
     FireTick, FIRE_BASE_RISK_PER_DAY, FIRE_CONDITION_RISK_WEIGHT, FIRE_DENSITY_CELL_M,
@@ -166,10 +171,6 @@ pub use health::{
     COVERED_SICK_SHARE, HEALTH_DECAY_PER_DAY, HEALTH_FORMAT_VERSION, HEALTH_RECOVERY_PER_DAY,
     MAX_ADVANCE_DAYS, MAX_ELAPSED_DAYS, MAX_HEALTH_SETTLEMENTS, MAX_OUTBREAK_FACTOR,
     MIN_OUTBREAK_FACTOR, SICKNESS_RESPONSE_PER_DAY, UNASSIGNED_SETTLEMENT, UNCOVERED_SICK_SHARE,
-};
-pub use events::{
-    CityEvent, EventError, EventKind, EventQuote, EventRequest, EventStatus, EventStore, EventTick,
-    EVENTS_FORMAT_VERSION, MAX_ATTENDANCE_PER_DAY, MAX_EVENTS, MAX_EVENT_ADVANCE_DAYS, MAX_EVENT_DAY,
 };
 pub use industry::{
     IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile,
