@@ -758,7 +758,6 @@ func _refresh_education(city: Dictionary) -> void:
 		)
 	)
 
-
 func _refresh_health(health: Dictionary) -> void:
 	var open := bool(health.get("ok", false)) and bool(health.get("open", false))
 	if not open:
