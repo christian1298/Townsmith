@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Headless material upgrade contract (docs/100 B-53, docs/101).
+# Headless material upgrade contract (docs/100 B-54, docs/101).
 #
 # Boots the real world scene and drives Shift+G -> detail card Upgrade section
 # -> inline confirm -> bridge upgrade_apply: preview rows and predicted

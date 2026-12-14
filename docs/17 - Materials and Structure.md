@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-12-12
+updated: 2026-12-22
 tags:
   - townsmith
   - building
@@ -189,6 +189,7 @@ These are **site/building** requirements, not utility connections.
 - **Height meter:** “3 / 3 stories (timber frame)” or “4 / 4 (stone ground floor + timber).”
 - **Material comparison:** cost, max stories, fire risk, insulation, maintenance, construction trades.
 - **Upgrade preview:** “Replace timber frame with reinforced concrete: +17 stories, +cost, +construction time, +steel/cement demand.”
+  - **In-game (v0):** the selected-building card's Upgrade section previews the next D-024 material tier from `core_city::tier_system` (tent/shed → timber → stone → half-timber → brick → concrete → steel/glass): tier name, previewed cost, and the predicted max stories/height change (`from_max_stories`/`from_max_height_m` → `to_max_stories`/`to_max_height_m`), with an explicit confirm that cannot be undone. `Shift+G` opens it. The v0 bridge applies the tier change immediately and charges the full cost; phased construction sites, temporary closure, and crew work are not modeled by the upgrade call yet.
 - **Clear failure reasons:** “Remove this wall or add a beam: 8 m span exceeds timber's 6 m limit.”
 - **Sandbox override:** allow invalid blueprints in sandbox/testing, clearly marked and not placeable in normal play.
 

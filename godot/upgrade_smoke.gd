@@ -1,6 +1,6 @@
 extends Node3D
 
-## Headless contract for the material upgrade tool (docs/100 B-53, docs/101).
+## Headless contract for the material upgrade tool (docs/100 B-54, docs/101).
 ##
 ## Boots the real world scene and drives Shift+G -> detail card Upgrade section
 ## -> inline confirm -> authoritative bridge `upgrade_apply`. Covered:
