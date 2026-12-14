@@ -46,6 +46,7 @@ pub mod district;
 pub mod economy;
 pub mod fire;
 pub mod health;
+pub mod events;
 pub mod industry;
 pub mod journal;
 pub mod library;
@@ -165,6 +166,10 @@ pub use health::{
     COVERED_SICK_SHARE, HEALTH_DECAY_PER_DAY, HEALTH_FORMAT_VERSION, HEALTH_RECOVERY_PER_DAY,
     MAX_ADVANCE_DAYS, MAX_ELAPSED_DAYS, MAX_HEALTH_SETTLEMENTS, MAX_OUTBREAK_FACTOR,
     MIN_OUTBREAK_FACTOR, SICKNESS_RESPONSE_PER_DAY, UNASSIGNED_SETTLEMENT, UNCOVERED_SICK_SHARE,
+};
+pub use events::{
+    CityEvent, EventError, EventKind, EventQuote, EventRequest, EventStatus, EventStore, EventTick,
+    EVENTS_FORMAT_VERSION, MAX_ATTENDANCE_PER_DAY, MAX_EVENTS, MAX_EVENT_ADVANCE_DAYS, MAX_EVENT_DAY,
 };
 pub use industry::{
     IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile,
