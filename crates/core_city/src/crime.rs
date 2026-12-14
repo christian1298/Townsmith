@@ -99,6 +99,10 @@ const fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+fn quantize(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
 fn clamp_unit(value: f64) -> f64 {
     if value.is_nan() {
         0.0
@@ -312,12 +316,12 @@ impl CrimeStore {
 
             let rate_step = (f64::from(days) / CRIME_RATE_ADJUST_DAYS).clamp(0.0, 1.0);
             state.rate += (target - state.rate) * rate_step;
-            state.rate = clamp_unit(state.rate);
+            state.rate = quantize(clamp_unit(state.rate));
 
             let safety_target = clamp_unit(1.0 - state.rate * CRIME_SAFETY_RATE_PENALTY);
             let safety_step = (f64::from(days) / CRIME_SAFETY_ADJUST_DAYS).clamp(0.0, 1.0);
             state.safety += (safety_target - state.safety) * safety_step;
-            state.safety = clamp_unit(state.safety);
+            state.safety = quantize(clamp_unit(state.safety));
 
             let expected = state.rate
                 * population as f64
