@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-19
+updated: 2026-12-20
 tags:
   - townsmith
   - qa
@@ -258,6 +258,7 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-49 | Build three homes and a workshop, attach a fire station to the workshop, then trigger a fire and wait. | The F1/HUD fire line names active and stalled buildings; a covered fire charges the response fee with no condition loss, while an uncovered one burns out after the response window, damages the structure, and stalls residents. A new fire raises one warning toast with a fly-to anchor; repeating reads stay silent. Values persist through save/load, and EN/DE labels differ. Headless contract: `FIRE_SERVICE status=ok checks=55 cover=1 risk=1 extinguish=1 uncovered=1 persist=1 i18n=1`. |
 
 | B-50 | Place homes and a clinic, let the sim run, then remove the clinic and let it run again. | The F1 **Health** row shows sick residents, sick percent, health percent, and absent workers; with no clinic it reads — and nothing decays. A clinic lowers sickness and recovers health; removing it lets sickness rise (capped) and health decay. A sick share above 10% raises one polite warning. Values persist through save/load, pad focus reaches the row, and EN/DE labels differ. Headless contract: `HEALTH status=ok checks=46 clinic=1 sick=1 recover=1 neutral=1 persist=1 i18n=1`. |
+| B-51 | Place two homes and two workshops in one large settlement, then attach one police station near the first home and let 30 game days pass. Add a second station near the other home and let 30 more pass. Open `F1` and read the **Safety** row. | With only one station the row reports a crime rate around the partial-coverage target, safety below full, and a tax multiplier below 100%; the second station lowers the rate and raises safety. The HUD raises one polite warning while the rate is high or police coverage is low, and never repeats it while the condition lasts. A world with no police stays neutral: the row reads `—`, no `crime` object is written, and the tax multiplier is exactly 1.0. Values persist through save/load, pad focus reaches the row, and EN/DE labels differ. Headless contract: `POLICE status=ok checks=<n> cover=1 crime=1 tax=1 neutral=1 persist=1 i18n=1`. |
 
 **Pass / Fail / Notes:**
 

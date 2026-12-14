@@ -33,7 +33,8 @@ const ROW_JOBS := "jobs"
 const ROW_UTILITIES := "utilities"
 const ROW_EDUCATION := "education"
 const ROW_HEALTH := "health"
-const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES, ROW_EDUCATION, ROW_HEALTH]
+const ROW_SAFETY := "safety"
+const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES, ROW_EDUCATION, ROW_HEALTH, ROW_SAFETY]
 
 const STATE_SHORT := "short"
 const STATE_BALANCED := "balanced"
@@ -42,9 +43,15 @@ const STATE_UNAVAILABLE := "unavailable"
 const STATE_HEALTHY := "healthy"
 const STATE_STABLE := "stable"
 const STATE_AT_RISK := "at_risk"
+const STATE_SAFE := "safe"
+const STATE_WATCH := "watch"
 
 ## Sick share that turns the health row's status to "At risk".
 const HEALTH_AT_RISK_SHARE := 0.10
+
+## Crime rate that turns the safety row to Watch and At risk.
+const CRIME_WATCH_RATE := 0.05
+const CRIME_AT_RISK_RATE := 0.15
 
 const ROW_WASTE_FILL := "waste_fill"
 const ROW_WASTE_HYGIENE := "waste_hygiene"
@@ -96,6 +103,7 @@ var _hints_a11y_description := ""
 var _waste_state: Dictionary = {}
 var _waste_warning := ""
 var _waste_texts: Dictionary = {}
+var _crime_state: Dictionary = {}
 
 
 func _init() -> void:
@@ -266,6 +274,12 @@ func set_waste_state(state: Dictionary) -> void:
 	_refresh_waste()
 
 
+## Feed the live `crime_state()` dictionary. The row only formats it.
+func set_crime_state(state: Dictionary) -> void:
+	_crime_state = state.duplicate()
+	_refresh_safety()
+
+
 ## Warning line for the HUD, or `""` when waste is closed or healthy. A full
 ## landfill takes priority over low hygiene.
 func waste_warning_text() -> String:
@@ -302,6 +316,7 @@ func configure(i18n) -> void:
 	_refresh_titles()
 	_refresh_hints()
 	_refresh_waste()
+	_refresh_safety()
 
 
 ## Feed the overlay state `demand_hints.gd` returns. The section stores a copy
@@ -313,13 +328,15 @@ func set_hints_state(state: Dictionary) -> void:
 
 ## Rewrite the rows from live bridge dictionaries. Returns the status of each
 ## row for callers and the smoke. Unknown or zeroed data stays `—`.
-func refresh(city: Dictionary, utilities: Dictionary, health := {}) -> Dictionary:
+func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {}) -> Dictionary:
 	_refresh_titles()
 	_refresh_housing(city)
 	_refresh_jobs(city)
 	_refresh_utilities(utilities)
 	_refresh_education(city)
 	_refresh_health(health)
+	_crime_state = crime.duplicate()
+	_refresh_safety()
 	_refresh_hints()
 	_refresh_waste()
 	return {
@@ -329,6 +346,7 @@ func refresh(city: Dictionary, utilities: Dictionary, health := {}) -> Dictionar
 		ROW_UTILITIES: _statuses[ROW_UTILITIES],
 		ROW_EDUCATION: _statuses[ROW_EDUCATION],
 		ROW_HEALTH: _statuses[ROW_HEALTH],
+		ROW_SAFETY: _statuses[ROW_SAFETY],
 	}
 
 
@@ -793,6 +811,39 @@ func _refresh_health(health: Dictionary) -> void:
 		)
 	)
 
+func _refresh_safety() -> void:
+	var open := bool(_crime_state.get("ok", false)) and bool(_crime_state.get("open", false))
+	if not open:
+		_set_unavailable(ROW_SAFETY, "Safety", "Crime and police coverage")
+		return
+	var rate := clampf(_float(_crime_state, "rate"), 0.0, 1.0)
+	var safety := clampf(_float(_crime_state, "safety"), 0.0, 1.0)
+	var tax := clampf(_float(_crime_state, "tax_penalty"), 0.0, 1.0)
+	var state := STATE_SAFE
+	if rate >= CRIME_AT_RISK_RATE:
+		state = STATE_AT_RISK
+	elif rate >= CRIME_WATCH_RATE:
+		state = STATE_WATCH
+	var detail := _t(
+		"base.ui.demand.safety.line",
+		"{crime}% crime · {safety}% safety · {tax}% tax",
+		{
+			"crime": _fmt_float(rate * 100.0),
+			"safety": _fmt_float(safety * 100.0),
+			"tax": _fmt_float(tax * 100.0),
+		}
+	)
+	_set_row(
+		ROW_SAFETY,
+		_t("base.ui.demand.row.safety", "Safety"),
+		state,
+		detail,
+		_t(
+			"base.ui.demand.unit.safety",
+			"Unit: crime rate, safety stat, and tax-income multiplier under police coverage."
+		)
+	)
+
 func _waste_title(key: String) -> String:
 	if key == ROW_WASTE_HYGIENE:
 		return _t("base.ui.demand.row.waste_hygiene", "Hygiene")
@@ -980,6 +1031,8 @@ func _empty_a11y_name(key: String) -> String:
 		fallback = _waste_a11y(key)
 	elif key == ROW_HEALTH:
 		fallback = "Health and sickness"
+	elif key == ROW_SAFETY:
+		fallback = "Crime and police coverage"
 	return _t("base.ui.demand.a11y.%s" % key, fallback)
 
 
@@ -1003,6 +1056,8 @@ func _unit_short(key: String) -> String:
 		fallback = "blocked sites"
 	elif key == ROW_HEALTH:
 		fallback = "sick share vs health"
+	elif key == ROW_SAFETY:
+		fallback = "crime vs coverage"
 	return _t("base.ui.demand.unit_short.%s" % key, fallback)
 
 
@@ -1034,6 +1089,10 @@ func _status_label(state: String) -> String:
 			return _t("base.ui.demand.health.status.stable", "Stable")
 		STATE_AT_RISK:
 			return _t("base.ui.demand.health.status.at_risk", "At risk")
+		STATE_SAFE:
+			return _t("base.ui.demand.safety.status.safe", "Safe")
+		STATE_WATCH:
+			return _t("base.ui.demand.safety.status.watch", "Watch")
 	return "—"
 
 

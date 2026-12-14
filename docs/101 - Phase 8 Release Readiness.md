@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-19
+updated: 2026-12-20
 tags:
   - townsmith
   - release
@@ -63,7 +63,8 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 |---|---|---|---|
 | District policy presets | **Ready** | The policy editor offers Residential, Commercial, Industrial, and Balanced templates that fill tax, funding percent, construction, and zone rates as pending form values only; a status line names the preset, manual edits flip to **Custom values**, Cancel restores the pre-preset form, and values clamp to the bridge bounds (`POLICY_PRESETS status=ok checks=55 residential=1 commercial=1 industrial=1 balanced=1 custom=1 cancel=1 pad=1 i18n=1`; `scripts/smoke_policy_editor.sh`) | Presets are editor-side templates, not saved named policies |
 | District per-zone tax rates | **Ready** | Three residential/commercial/industrial rows in the district policy editor, bounded `50–150%` of the base rate with pending old → new display, explicit Confirm/Cancel, a live monthly-income projection using the treasury arithmetic, and a visible clamp reason. Rates scale the resident and business tax sides separately and round-trip through the world save; neutral policies omit `zone_rates` so base saves stay byte-identical (`TAX_SLIDERS status=ok checks=38 res=1 com=1 ind=1 clamp=1 cancel=1 persist=1 projection=1 pad=1`; `scripts/smoke_tax_sliders.sh`); docs/02 §5, docs/100 B-11a | In-game dashboard rows (the standalone developer editor is the only UI today); recorded human pass |
-| Population milestone rewards | **Ready** | Six automatic one-time grants at 100 / 500 / 2k / 10k / 50k / 250k residents, paid once through `Economy::grant_funds` and persisted in `CityRuntime::milestones`; empty state is omitted so pre-milestone saves remain byte-identical. A newly paid id is toasted once and recorded in pause history (`MILESTONES status=ok checks=<n> once=1 empty=1 toast=1 i18n=1`; `scripts/smoke_milestones.sh`); EN/DE names and toast copy | Recorded human pass; reward amounts are first-pass balance tuning |
+| Population milestone rewards | **Ready** | Six automatic one-time grants at 100 / 500 / 2k / 10k / 50k / 250k residents, paid once through [`Economy::grant_funds`] and persisted in `CityRuntime::milestones`; empty state is omitted so pre-milestone saves remain byte-identical. A newly paid id is toasted once and recorded in pause history (`MILESTONES status=ok checks=<n> once=1 empty=1 toast=1 i18n=1`; `scripts/smoke_milestones.sh`); EN/DE names and toast copy | Recorded human pass; reward amounts are first-pass balance tuning |
+| Crime and police coverage | **Ready** | Aggregate per-settlement `CrimeStore` rises with density and an unemployment proxy and falls with police coverage; a stored state is omitted when no police site exists, so no-police saves stay byte-identical. The F1 demand panel adds a **Safety** row (crime percent, safety, tax multiplier) and a 1 Hz HUD warning when the rate is high or coverage is low. `resolve_settlement_tax` scales the settlement surcharge by the per-settlement `tax_penalty`, exactly 1.0 when neutral (`POLICE status=ok checks=<n> cover=1 crime=1 tax=1 neutral=1 persist=1 i18n=1`; `scripts/smoke_police.sh`); docs/02 §5, docs/100 B-49 | Recorded human pass; land-value effects and per-settlement UI breakdown remain follow-ups |
 
 ### Onboarding and tutorial
 

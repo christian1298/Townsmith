@@ -143,12 +143,35 @@ func _ready() -> void:
 		_utilities(300.0, 300.0, 300.0, 45.0, 300.0, 45.0)
 	)
 
+	# 6b. Safety row: high crime reads At risk with the three live values;
+	# closed crime state stays `—` and never fabricates a zero.
+	var safety := panel.refresh(
+		_city(120, 100, 100, 100, 0),
+		_utilities(300.0, 300.0, 300.0, 45.0, 300.0, 45.0),
+		{},
+		{"ok": true, "open": true, "rate": 0.2, "safety": 0.7, "tax_penalty": 0.98}
+	)
+	_expect(str(safety.get("safety", "")) == "at_risk", "safety.at_risk")
+	_expect(panel.row_detail_text("safety").contains("20%"), "safety.rate_value")
+	_expect(panel.row_detail_text("safety").contains("70%"), "safety.safety_value")
+	_expect(panel.row_detail_text("safety").contains("98%"), "safety.tax_value")
+	_expect(panel.row_text("safety").contains("At risk"), "safety.status_label")
+	panel.refresh(
+		_city(120, 100, 100, 100, 0),
+		_utilities(300.0, 300.0, 300.0, 45.0, 300.0, 45.0),
+		{},
+		{}
+	)
+	_expect(panel.row_text("safety").contains("—"), "safety.closed_dash")
+	_expect(panel.row_detail_text("safety") == "—", "safety.closed_detail")
+	_expect(panel.status_for("safety") == "unavailable", "safety.closed_state")
+
 	# 7. Pad reachability and the shared focus ring.
 	pad_ok = _expect(panel.focused_index() == -1, "pad.no_focus_initially") and pad_ok
 	pad_ok = _expect(panel.focus_first(), "pad.focus_first") and pad_ok
 	pad_ok = _expect(panel.focused_index() == 0, "pad.focus_index_zero") and pad_ok
 	var count := panel.rows().size()
-	var down_ok := count == 9
+	var down_ok := count == 10
 	for index in range(1, count):
 		down_ok = panel.handle_pad("ui_down") and panel.focused_index() == index and down_ok
 	pad_ok = _expect(down_ok, "pad.down_all") and pad_ok
