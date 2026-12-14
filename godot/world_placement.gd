@@ -23,6 +23,7 @@ const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
+const UpgradeSmoke = preload("res://upgrade_smoke.gd")
 const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const CitizenDetail = preload("res://citizen_detail.gd")
 const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
@@ -1122,6 +1123,9 @@ func _ready() -> void:
 	if user_args.has("--building-detail-smoke"):
 		BuildingDetailSmoke.new().run(self)
 		return
+	if user_args.has("--upgrade-smoke"):
+		UpgradeSmoke.new().run(self)
+		return
 	if user_args.has("--milestones-smoke"):
 		MilestonesSmoke.new().run(self)
 	if user_args.has("--citizen-detail-smoke"):
@@ -1590,6 +1594,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_close_citizen_detail()
 				return
 			if building_detail != null and building_detail.is_open():
+				# Esc closes an open upgrade confirmation before the card.
+				if building_detail.cancel_upgrade_confirm():
+					return
 				_close_building_detail()
 				return
 			if _cancel_building_move():
@@ -1841,7 +1848,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					core.construction_add_materials(10000)
 					_update_hud()
 				KEY_G:
-					_toggle_road_mode()
+					# Shift+G opens the selected building's upgrade section;
+					# plain G stays the road tool.
+					if event.shift_pressed:
+						_trigger_selected_upgrade()
+					else:
+						_toggle_road_mode()
 				KEY_Q:
 					# Road-tool direction cycle. Q is otherwise unused in Mayor
 					# mode (the Architect camera owns it). Outside the road tool
@@ -2544,6 +2556,7 @@ func _setup_ui() -> void:
 	building_detail.name = "BuildingDetail"
 	building_detail.configure(i18n)
 	building_detail.repair_requested.connect(_on_building_repair_requested)
+	building_detail.upgrade_requested.connect(_on_building_upgrade_requested)
 	layer.add_child(building_detail)
 	citizen_detail = CitizenDetail.new()
 	citizen_detail.name = "CitizenDetail"
@@ -3402,6 +3415,9 @@ func _dispatch_gamepad(action: String) -> bool:
 	if citizen_detail != null and citizen_detail.is_open() and action == "ui_cancel":
 		return _close_citizen_detail()
 	if building_detail != null and building_detail.is_open() and action == "ui_cancel":
+		# An open upgrade confirmation consumes B first; the card stays open.
+		if building_detail.cancel_upgrade_confirm():
+			return true
 		return _close_building_detail()
 	# B dismisses the coverage overlay first, mirroring the Esc chain.
 	if service_coverage_visible and action == "ui_cancel":
@@ -7833,6 +7849,79 @@ func _on_building_repair_requested(placement_id: int) -> void:
 	_update_hud()
 
 
+## Material upgrade (D-024) from the detail card's confirm. The bridge is the
+## only authority: it charges the previewed cost, preserves id/condition, and
+## refuses with `insufficient_funds` without touching the tier.
+func _on_building_upgrade_requested(placement_id: int, target_tier: int) -> void:
+	if placement_id < 0 or target_tier < 0:
+		return
+	var result: Dictionary = core.upgrade_apply(SEED, placement_id, target_tier)
+	if bool(result.get("ok", false)):
+		var updated: Dictionary = result.get("placement", {})
+		var tier_label := _localized_tier_name(str(result.get("to_tier_name", "")))
+		var building_name := str(updated.get("name", ""))
+		if building_name.strip_edges() == "":
+			building_name = str(_selected_placement().get("name", ""))
+		_show_campaign_toast(i18n.t("base.ui.upgrade.done", {
+			"name": building_name,
+			"tier": tier_label,
+			"cost": i18n.format_float(float(result.get("charged", 0.0)), 2),
+		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+		_refresh_placement_node(placement_id)
+	else:
+		var code := str(result.get("error_code", result.get("code", "unknown")))
+		_show_campaign_toast(i18n.t("base.ui.upgrade.failed", {"code": code}),
+			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_update_building_detail()
+	_update_hud()
+
+
+## Shift+G: open the detail card for the selected building and focus its
+## Upgrade button. Never applies a tier by itself.
+func _trigger_selected_upgrade() -> bool:
+	if selected_id < 0 or building_detail == null:
+		return false
+	if not building_detail.is_open():
+		if not _show_building_detail():
+			return false
+	else:
+		_update_building_detail()
+	if building_detail.upgrade_button_enabled():
+		building_detail.focus_upgrade()
+	return building_detail.is_open() and building_detail.upgrade_section_visible()
+
+
+## Rebuild one placement's render node so a tier change refreshes the scene
+## (the pivot carries the current tier metadata) without touching the mesh
+## cache or any other node.
+func _refresh_placement_node(placement_id: int) -> void:
+	if placed_root == null or placement_id < 0:
+		return
+	var placement := _placement_by_id(placement_id)
+	if placement.is_empty():
+		return
+	if placed_nodes.has(placement_id):
+		var old = placed_nodes[placement_id]
+		if is_instance_valid(old):
+			old.free()
+		placed_nodes.erase(placement_id)
+	if construction_nodes.has(placement_id):
+		return
+	_add_placement_node(placement)
+
+
+## Canonical bridge tier name ("half-timber") to the active locale's label,
+## falling back to the canonical name when the key is absent.
+func _localized_tier_name(tier_name: String) -> String:
+	var slug := tier_name.strip_edges().to_lower().replace("/", "_").replace("-", "_").replace(" ", "_")
+	if slug == "":
+		return tier_name
+	var value := str(i18n.t("base.ui.tier.%s" % slug))
+	if value.begins_with("!") and value.ends_with("!"):
+		return tier_name
+	return value
+
+
 func _close_building_detail() -> bool:
 	if building_detail == null or not building_detail.is_open():
 		return false
@@ -7881,6 +7970,28 @@ func _building_detail_state() -> Dictionary:
 		state["repair_code"] = str(repair.get("code", ""))
 	else:
 		missing["condition"] = "base.ui.building_detail.missing.condition_unknown"
+
+	var current_tier := clampi(int(placement.get("upgrade_tier", 0)), 0, 6)
+	var target_tier := current_tier + 1
+	var upgrade: Dictionary = core.upgrade_preview(SEED, placement_id, target_tier)
+	if upgrade.is_empty():
+		missing["upgrade"] = "base.ui.building_detail.upgrade.missing.no_preview"
+	else:
+		state["upgrade"] = {
+			"tier": int(upgrade.get("from_tier", current_tier)),
+			"tier_name": str(upgrade.get("from_tier_name", placement.get("tier_name", ""))),
+			"next_tier": int(upgrade.get("to_tier", target_tier)),
+			"next_tier_name": str(upgrade.get("to_tier_name", "")),
+			"cost": float(upgrade.get("cost", 0.0)),
+			"days": float(upgrade.get("days", 0.0)),
+			"from_max_stories": int(upgrade.get("from_max_stories", 0)),
+			"to_max_stories": int(upgrade.get("to_max_stories", 0)),
+			"from_max_height_m": float(upgrade.get("from_max_height_m", 0.0)),
+			"to_max_height_m": float(upgrade.get("to_max_height_m", 0.0)),
+			"available": bool(upgrade.get("ok", false)),
+			"code": str(upgrade.get("error_code", "")),
+			"reason": str(upgrade.get("reason", "")),
+		}
 
 	var category := _starter_category(str(state["blueprint_id"]))
 	if category != "":
@@ -12264,6 +12375,8 @@ func _create_placement_pivot(
 	var pivot := Node3D.new()
 	pivot.position = Vector3(center[0], center[1], center[2])
 	pivot.rotation_degrees = Vector3(0.0, float(placement.get("rotation_deg", 0)), 0.0)
+	pivot.set_meta("placement_id", id)
+	pivot.set_meta("upgrade_tier", int(placement.get("upgrade_tier", 0)))
 	var mesh_node := MeshInstance3D.new()
 	mesh_node.mesh = mesh
 	mesh_node.position = Vector3(-bounds[0] * 0.5, 0.0, -bounds[2] * 0.5)
