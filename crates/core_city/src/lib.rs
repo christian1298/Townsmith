@@ -43,6 +43,7 @@ pub mod content_registry;
 pub mod content_validate;
 pub mod district;
 pub mod economy;
+pub mod fire;
 pub mod industry;
 pub mod journal;
 pub mod library;
@@ -140,6 +141,13 @@ pub use economy::{
     MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY, MAX_LOAN, MAX_LOANS, MAX_LOAN_RATE_PER_DAY,
     MAX_LOAN_TERM_DAYS, MAX_POLICY_SERVICE_WEIGHT, MAX_POLICY_TAX_WEIGHT, MAX_TOTAL_DEBT,
     MIN_POLICY_SERVICE_WEIGHT, MIN_POLICY_TAX_WEIGHT, STARTING_BALANCE,
+};
+pub use fire::{
+    daily_risk, risk_roll, ActiveFire, FireBuilding, FireError, FireState, FireStation, FireStore,
+    FireTick, FIRE_BASE_RISK_PER_DAY, FIRE_CONDITION_RISK_WEIGHT, FIRE_DENSITY_CELL_M,
+    FIRE_DENSITY_RISK_WEIGHT, FIRE_DENSITY_SATURATION, FIRE_FORMAT_VERSION, FIRE_MAX_RISK_PER_DAY,
+    FIRE_RESPONSE_FEE, FIRE_RESPONSE_TICKS, FIRE_STALL_DAYS, FIRE_UNCOVERED_DAMAGE,
+    MAX_FIRE_CATCHUP_DAYS, MAX_FIRE_INCIDENTS,
 };
 pub use industry::{
     IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile,
