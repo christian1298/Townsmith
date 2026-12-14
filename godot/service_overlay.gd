@@ -1,9 +1,9 @@
 class_name ServiceOverlay
 extends Node3D
 
-## Read-only service and utility coverage overlay (docs/100 B-18).
+## Read-only service/utility coverage and tourism overlay (docs/100 B-18, B-53).
 ##
-## Two ground layers plus a legend:
+## Service mode — two ground layers plus a legend:
 ##   - one flat disc per operational water/power utility site and per
 ##     operational civic service site (school, clinic, fire, police), scaled to
 ##     that site's `radius_m`;
@@ -12,12 +12,18 @@ extends Node3D
 ##     coverage network exists but misses it, grey when the city has no
 ##     operational coverage site at all.
 ##
+## Tourism mode — one flat marker per completed landmark, park, civic attraction,
+## or lodging building, classified from the placement name/id with the same
+## whole-word tokens the bridge uses, plus a legend naming the counts, overnight
+## beds versus capacity, and visitors. `set_mode("tourism")` switches in place.
+##
 ## Everything is read through the existing bridge calls (`world_placements`,
-## `utilities_state`, `services_state`) and classified with the same radius test
-## the first-hour guide uses. Nothing here writes the stores, the treasury, the
-## save, or a checksum; a refresh is a pure projection of the current state.
-## The legend carries screen-reader names and a bounded description per row.
-## There is no animation, so the reduced-motion preference needs no branch.
+## `utilities_state`, `services_state`, `tourism_state`) and classified with the
+## same radius/token tests the bridge uses. Nothing here writes the stores, the
+## treasury, the save, or a checksum; a refresh is a pure projection of the
+## current state. The legend carries screen-reader names and a bounded
+## description per row. There is no animation, so the reduced-motion preference
+## needs no branch.
 
 ## Coverage networks in draw order. Utilities first, then civic services.
 const NETWORK_ORDER: Array[String] = [
@@ -31,6 +37,25 @@ const NETWORK_COLORS := {
 	"fire": Color(1.0, 0.40, 0.30, 0.30),
 	"police": Color(0.55, 0.60, 1.0, 0.30),
 }
+const MODE_SERVICE := "service"
+const MODE_TOURISM := "tourism"
+const TOURISM_LANDMARK_TOKENS := [
+	"landmark", "monument", "cathedral", "memorial", "obelisk", "castle",
+]
+const TOURISM_PARK_TOKENS := ["park", "garden", "green", "playground", "plaza", "square"]
+const TOURISM_CIVIC_TOKENS := [
+	"museum", "stadium", "theatre", "theater", "gallery", "library", "arena",
+	"zoo", "aquarium", "cinema",
+]
+const TOURISM_LODGING_TOKENS := ["hotel", "inn", "motel", "hostel", "lodge", "guesthouse"]
+const TOURISM_BEDS_PER_LODGING := 20
+const TOURISM_COLORS := {
+	"landmark": Color(1.0, 0.84, 0.28, 0.85),
+	"park": Color(0.36, 0.88, 0.48, 0.85),
+	"civic": Color(0.72, 0.55, 1.0, 0.85),
+	"lodging": Color(0.24, 0.60, 1.0, 0.85),
+}
+const MAX_TOURISM_MARKERS := 4096
 const HOME_COLORS := {
 	"served": Color(0.36, 0.88, 0.48, 0.85),
 	"unserved": Color(0.95, 0.28, 0.28, 0.90),
@@ -44,6 +69,7 @@ const LIFT_M := 0.07
 
 var _coverage_instance: MultiMeshInstance3D
 var _home_instance: MultiMeshInstance3D
+var _tourism_instance: MultiMeshInstance3D
 var _legend_layer: CanvasLayer
 var _legend_panel: PanelContainer
 var _title: Label
@@ -62,6 +88,18 @@ var _unserved := 0
 var _none := 0
 var _fire_sites := 0
 var _fire_coverage := 0.0
+var _mode := MODE_SERVICE
+var _tourism_markers: Array[Dictionary] = []
+var _tourism_count := 0
+var _tourism_attractions := 0
+var _tourism_landmarks := 0
+var _tourism_parks := 0
+var _tourism_civic := 0
+var _tourism_lodging := 0
+var _tourism_beds := 0
+var _tourism_visitors := 0.0
+var _tourism_overnight := 0.0
+var _tourism_capacity := 0
 
 
 func _init() -> void:
@@ -69,6 +107,8 @@ func _init() -> void:
 	add_child(_coverage_instance)
 	_home_instance = _make_layer("ServiceCoverageHomes", HOME_MARKER_M)
 	add_child(_home_instance)
+	_tourism_instance = _make_layer("TourismHighlightLayer", 1.0)
+	add_child(_tourism_instance)
 	_build_legend()
 	_apply_labels()
 	_refresh_visible()
@@ -163,40 +203,92 @@ func _bounded(text: String) -> String:
 func _apply_labels() -> void:
 	if _legend_panel == null:
 		return
-	_legend_panel.accessibility_name = _t(
-		"base.ui.world.service_coverage_a11y", "Service coverage overlay"
-	)
-	_title.text = _t("base.ui.world.service_coverage_legend", "Service coverage")
+	if _mode == MODE_TOURISM:
+		_legend_panel.accessibility_name = _t(
+			"base.ui.world.tourism_overlay_a11y", "Tourism overlay"
+		)
+		_title.text = _t("base.ui.world.tourism_overlay_legend", "Tourism overlay")
+		_hint.text = _t("base.ui.world.tourism_overlay_hint", "Shift+T or Esc to close")
+		_set_label_color(_sites_label, Color(0.78, 0.84, 0.92))
+		_set_label_color(_served_label, TOURISM_COLORS["landmark"])
+		_set_label_color(_unserved_label, TOURISM_COLORS["park"])
+		_set_label_color(_none_label, TOURISM_COLORS["civic"])
+		_set_label_color(_fire_label, TOURISM_COLORS["lodging"])
+	else:
+		_legend_panel.accessibility_name = _t(
+			"base.ui.world.service_coverage_a11y", "Service coverage overlay"
+		)
+		_title.text = _t("base.ui.world.service_coverage_legend", "Service coverage")
+		_hint.text = _t("base.ui.world.service_coverage_hint", "F or Esc to close")
+		_set_label_color(_sites_label, Color(0.78, 0.84, 0.92))
+		_set_label_color(_served_label, HOME_COLORS["served"])
+		_set_label_color(_unserved_label, HOME_COLORS["unserved"])
+		_set_label_color(_none_label, HOME_COLORS["no_coverage"])
+		_set_label_color(_fire_label, NETWORK_COLORS["fire"])
 	_title.accessibility_name = _legend_panel.accessibility_name
 	_title.accessibility_description = _bounded(_legend_panel.accessibility_name)
-	_hint.text = _t("base.ui.world.service_coverage_hint", "F or Esc to close")
 	_hint.accessibility_name = _bounded(_hint.text)
 	_hint.accessibility_description = _bounded(_hint.text)
 	_refresh_counts()
 
 
+func _set_label_color(label: Label, color: Color) -> void:
+	label.add_theme_color_override("font_color", color)
+
+
 func _refresh_counts() -> void:
 	if _sites_label == null:
 		return
-	_sites_label.text = _t(
-		"base.ui.world.service_coverage_sites",
-		"Coverage sites: {count}",
-		{"count": _number(_site_count)}
-	)
-	_served_label.text = _t(
-		"base.ui.world.service_coverage_served", "Served: {count}", {"count": _number(_served)}
-	)
-	_unserved_label.text = _t(
-		"base.ui.world.service_coverage_unserved", "Unserved: {count}", {"count": _number(_unserved)}
-	)
-	_none_label.text = _t(
-		"base.ui.world.service_coverage_none", "No coverage: {count}", {"count": _number(_none)}
-	)
-	_fire_label.text = _t(
-		"base.ui.world.service_coverage_fire",
-		"Fire coverage: {percent}% · {sites} stations",
-		{"percent": _number(roundi(_fire_coverage * 100.0)), "sites": _number(_fire_sites)}
-	)
+	if _mode == MODE_TOURISM:
+		_sites_label.text = _t(
+			"base.ui.world.tourism_overlay_sites",
+			"Attractions {attractions} · lodging {lodging}",
+			{
+				"attractions": _number(_tourism_attractions),
+				"lodging": _number(_tourism_lodging),
+			}
+		)
+		_served_label.text = _t(
+			"base.ui.world.tourism_overlay_landmarks", "Landmarks: {count}",
+			{"count": _number(_tourism_landmarks)}
+		)
+		_unserved_label.text = _t(
+			"base.ui.world.tourism_overlay_parks", "Parks: {count}",
+			{"count": _number(_tourism_parks)}
+		)
+		_none_label.text = _t(
+			"base.ui.world.tourism_overlay_civic", "Civic: {count}",
+			{"count": _number(_tourism_civic)}
+		)
+		_fire_label.text = _t(
+			"base.ui.world.tourism_overlay_beds",
+			"Beds {overnight}/{capacity} · visitors {visitors}",
+			{
+				"overnight": _number_float(_tourism_overnight),
+				"capacity": _number(_tourism_capacity),
+				"visitors": _number_float(_tourism_visitors),
+			}
+		)
+	else:
+		_sites_label.text = _t(
+			"base.ui.world.service_coverage_sites",
+			"Coverage sites: {count}",
+			{"count": _number(_site_count)}
+		)
+		_served_label.text = _t(
+			"base.ui.world.service_coverage_served", "Served: {count}", {"count": _number(_served)}
+		)
+		_unserved_label.text = _t(
+			"base.ui.world.service_coverage_unserved", "Unserved: {count}", {"count": _number(_unserved)}
+		)
+		_none_label.text = _t(
+			"base.ui.world.service_coverage_none", "No coverage: {count}", {"count": _number(_none)}
+		)
+		_fire_label.text = _t(
+			"base.ui.world.service_coverage_fire",
+			"Fire coverage: {percent}% · {sites} stations",
+			{"percent": _number(roundi(_fire_coverage * 100.0)), "sites": _number(_fire_sites)}
+		)
 	for label in [_sites_label, _served_label, _unserved_label, _none_label, _fire_label]:
 		label.accessibility_name = _bounded(label.text)
 		label.accessibility_description = _bounded(label.text)
@@ -206,10 +298,33 @@ func _number(value: int) -> String:
 	return _i18n.format_int(value) if _i18n != null else str(value)
 
 
+func _number_float(value: float) -> String:
+	var rounded := absf(value - roundf(value)) <= 0.05
+	if rounded:
+		return _number(roundi(value))
+	if _i18n != null:
+		return _i18n.format_float(value, 1)
+	return "%.1f" % value
+
+
 # --- visibility ------------------------------------------------------------
 
 func overlay_visible() -> bool:
 	return _visible
+
+
+func mode() -> String:
+	return _mode
+
+
+func set_mode(value: String) -> bool:
+	if value != MODE_SERVICE and value != MODE_TOURISM:
+		return false
+	if _mode != value:
+		_mode = value
+		_apply_labels()
+		_refresh_visible()
+	return true
 
 
 func set_overlay_visible(visible: bool) -> bool:
@@ -219,9 +334,17 @@ func set_overlay_visible(visible: bool) -> bool:
 
 
 func _refresh_visible() -> void:
+	if _mode == MODE_TOURISM:
+		var tourism_on := _visible and _tourism_count > 0
+		_coverage_instance.visible = false
+		_home_instance.visible = false
+		_tourism_instance.visible = tourism_on
+		_legend_panel.visible = tourism_on
+		return
 	var on := _visible and (_site_count > 0 or _home_count > 0)
 	_coverage_instance.visible = on and _site_count > 0
 	_home_instance.visible = on and _home_count > 0
+	_tourism_instance.visible = false
 	_legend_panel.visible = on
 
 
@@ -238,8 +361,28 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	_none = 0
 	_fire_sites = 0
 	_fire_coverage = 0.0
+	_tourism_markers.clear()
+	_tourism_count = 0
+	_tourism_attractions = 0
+	_tourism_landmarks = 0
+	_tourism_parks = 0
+	_tourism_civic = 0
+	_tourism_lodging = 0
+	_tourism_beds = 0
+	_tourism_visitors = 0.0
+	_tourism_overnight = 0.0
+	_tourism_capacity = 0
+	if _mode == MODE_TOURISM:
+		if core != null:
+			_collect_tourism(core, construction)
+		_apply_geometry(core, seed, [], [])
+		_refresh_counts()
+		_refresh_visible()
+		return counts()
 	if core == null:
 		_apply_geometry(core, seed, [], [])
+		_refresh_counts()
+		_refresh_visible()
 		return counts()
 	var live: Array = []
 	var utilities: Dictionary = core.utilities_state()
@@ -301,6 +444,80 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	return counts()
 
 
+## Classify completed placements with the bridge's whole-word tokens and read
+## the current tourism projection for the legend. Read-only.
+func _collect_tourism(core, construction: Dictionary) -> void:
+	var placements: Dictionary = core.world_placements()
+	for placement in placements.get("placements", []):
+		var id := int(placement.get("id", -1))
+		var site: Dictionary = construction.get(id, {})
+		if not site.is_empty() and not bool(site.get("complete", false)):
+			continue
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		if center.size() != 3:
+			continue
+		var words := _tokens(
+			str(placement.get("name", "")) + " " + str(placement.get("blueprint_id", ""))
+		)
+		var marker := {
+			"x": float(center[0]), "y": float(center[1]), "z": float(center[2]),
+		}
+		if _matches_tokens(words, TOURISM_LODGING_TOKENS):
+			_tourism_lodging += 1
+			_tourism_beds += TOURISM_BEDS_PER_LODGING
+			var lodging_marker := marker.duplicate()
+			lodging_marker["kind"] = "lodging"
+			_tourism_markers.append(lodging_marker)
+		var kind := ""
+		if _matches_tokens(words, TOURISM_LANDMARK_TOKENS):
+			kind = "landmark"
+		elif _matches_tokens(words, TOURISM_PARK_TOKENS):
+			kind = "park"
+		elif _matches_tokens(words, TOURISM_CIVIC_TOKENS):
+			kind = "civic"
+		if kind != "":
+			_tourism_attractions += 1
+			if kind == "landmark":
+				_tourism_landmarks += 1
+			elif kind == "park":
+				_tourism_parks += 1
+			else:
+				_tourism_civic += 1
+			var attraction_marker := marker.duplicate()
+			attraction_marker["kind"] = kind
+			_tourism_markers.append(attraction_marker)
+	_tourism_count = _tourism_markers.size()
+	var state: Dictionary = core.tourism_state()
+	_tourism_visitors = float(state.get("visitors", 0.0))
+	_tourism_overnight = float(state.get("overnight", 0.0))
+	_tourism_capacity = int(state.get("capacity", _tourism_beds))
+
+
+func _tokens(text: String) -> Dictionary:
+	var words := {}
+	var current := ""
+	for index in text.length():
+		var ch := text[index]
+		var code := ch.unicode_at(0)
+		var alnum := (code >= 48 and code <= 57) or (code >= 65 and code <= 90) \
+			or (code >= 97 and code <= 122)
+		if alnum:
+			current += ch.to_lower()
+		elif current != "":
+			words[current] = true
+			current = ""
+	if current != "":
+		words[current] = true
+	return words
+
+
+func _matches_tokens(words: Dictionary, tokens: Array) -> bool:
+	for token in tokens:
+		if words.has(token):
+			return true
+	return false
+
+
 func _covers(sites: Array, kind: String, home: Dictionary) -> bool:
 	for site in sites:
 		if str(site.get("kind", "")) != kind:
@@ -316,6 +533,7 @@ func _covers(sites: Array, kind: String, home: Dictionary) -> bool:
 func _apply_geometry(core, seed: int, sites: Array, homes: Array) -> void:
 	_write_coverage(core, seed, sites)
 	_write_homes(core, seed, homes)
+	_write_tourism(core, seed, _tourism_markers)
 
 
 func _write_coverage(core, seed: int, sites: Array) -> void:
@@ -353,6 +571,25 @@ func _write_homes(core, seed: int, homes: Array) -> void:
 		mesh.set_instance_color(index, HOME_COLORS[str(home.get("state", "no_coverage"))])
 
 
+func _write_tourism(core, seed: int, markers: Array) -> void:
+	var mesh: MultiMesh = _tourism_instance.multimesh
+	var count := mini(markers.size(), MAX_TOURISM_MARKERS)
+	mesh.instance_count = count
+	for index in count:
+		var marker: Dictionary = markers[index]
+		var x := float(marker.get("x", 0.0))
+		var z := float(marker.get("z", 0.0))
+		var ground := _ground(core, seed, x, z, float(marker.get("y", 0.0)))
+		mesh.set_instance_transform(
+			index,
+			Transform3D(
+				Basis.IDENTITY.scaled(Vector3(5.0, 1.0, 5.0)),
+				Vector3(x, ground + LIFT_M, z)
+			)
+		)
+		mesh.set_instance_color(index, TOURISM_COLORS[str(marker.get("kind", "civic"))])
+
+
 func _ground(core, seed: int, x: float, z: float, fallback: float) -> float:
 	var height := fallback
 	if core != null:
@@ -371,6 +608,16 @@ func counts() -> Dictionary:
 		"served": _served,
 		"unserved": _unserved,
 		"none": _none,
+		"attractions": _tourism_attractions,
+		"landmarks": _tourism_landmarks,
+		"parks": _tourism_parks,
+		"civic": _tourism_civic,
+		"lodging": _tourism_lodging,
+		"beds": _tourism_beds,
+		"markers": _tourism_count,
+		"visitors": _tourism_visitors,
+		"overnight": _tourism_overnight,
+		"capacity": _tourism_capacity,
 	}
 
 

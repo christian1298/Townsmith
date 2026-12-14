@@ -45,6 +45,7 @@ const STATE_STABLE := "stable"
 const STATE_AT_RISK := "at_risk"
 const STATE_SAFE := "safe"
 const STATE_WATCH := "watch"
+const STATE_ACTIVE := "active"
 
 ## Sick share that turns the health row's status to "At risk".
 const HEALTH_AT_RISK_SHARE := 0.10
@@ -53,6 +54,7 @@ const HEALTH_AT_RISK_SHARE := 0.10
 const CRIME_WATCH_RATE := 0.05
 const CRIME_AT_RISK_RATE := 0.15
 
+const ROW_TOURISM := "tourism"
 const ROW_WASTE_FILL := "waste_fill"
 const ROW_WASTE_HYGIENE := "waste_hygiene"
 const ROW_WASTE_BLOCKED := "waste_blocked"
@@ -104,6 +106,7 @@ var _waste_state: Dictionary = {}
 var _waste_warning := ""
 var _waste_texts: Dictionary = {}
 var _crime_state: Dictionary = {}
+var _tourism_state: Dictionary = {}
 
 
 func _init() -> void:
@@ -161,7 +164,61 @@ func _init() -> void:
 		_a11y_descriptions[key] = ""
 
 	_build_waste_section()
+	_build_tourism_section()
 	_build_hints_section()
+
+
+## The Tourism section is appended after Waste and before the hints row, so
+## the original rows and the hints focus index stay stable. One plain row
+## reports visitors, overnight beds used versus capacity, and daily spend from
+## `tourism_state()`. A closed store with no attractions renders `—`.
+func _build_tourism_section() -> void:
+	var section := VBoxContainer.new()
+	section.name = "TourismSection"
+	section.add_theme_constant_override("separation", 0)
+	add_child(section)
+
+	var row := VBoxContainer.new()
+	row.name = "TourismRow"
+	row.add_theme_constant_override("separation", 0)
+	section.add_child(row)
+
+	var header := Button.new()
+	header.name = "TourismHeader"
+	header.focus_mode = Control.FOCUS_ALL
+	header.flat = true
+	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.custom_minimum_size = Vector2(0.0, 22.0)
+	header.add_theme_font_size_override("font_size", 13)
+	header.add_theme_color_override("font_color", TEXT_COLOR)
+	header.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	header.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	header.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	header.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	header.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	header.add_theme_stylebox_override("focus", _make_focus_ring())
+	header.pressed.connect(_on_row_pressed.bind(ROW_TOURISM))
+	row.add_child(header)
+
+	var detail := Label.new()
+	detail.name = "TourismDetail"
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	detail.add_theme_font_size_override("font_size", 12)
+	detail.add_theme_color_override("font_color", DETAIL_COLOR)
+	detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	detail.focus_mode = Control.FOCUS_NONE
+	row.add_child(detail)
+
+	_rows.append(header)
+	_by_key[ROW_TOURISM] = {
+		"row": row, "header": header, "detail": detail,
+		"button_index": _rows.size() - 1,
+	}
+	_statuses[ROW_TOURISM] = STATE_UNAVAILABLE
+	_texts[ROW_TOURISM] = ""
+	_a11y_names[ROW_TOURISM] = ""
+	_a11y_descriptions[ROW_TOURISM] = ""
 
 
 ## The hints section is appended after the three density rows so their indices,
@@ -280,6 +337,12 @@ func set_crime_state(state: Dictionary) -> void:
 	_refresh_safety()
 
 
+## Feed the live `tourism_state()` dictionary. The row only formats it.
+func set_tourism_state(state: Dictionary) -> void:
+	_tourism_state = state.duplicate()
+	_refresh_tourism()
+
+
 ## Warning line for the HUD, or `""` when waste is closed or healthy. A full
 ## landfill takes priority over low hygiene.
 func waste_warning_text() -> String:
@@ -317,6 +380,7 @@ func configure(i18n) -> void:
 	_refresh_hints()
 	_refresh_waste()
 	_refresh_safety()
+	_refresh_tourism()
 
 
 ## Feed the overlay state `demand_hints.gd` returns. The section stores a copy
@@ -328,7 +392,9 @@ func set_hints_state(state: Dictionary) -> void:
 
 ## Rewrite the rows from live bridge dictionaries. Returns the status of each
 ## row for callers and the smoke. Unknown or zeroed data stays `—`.
-func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {}) -> Dictionary:
+func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {}, tourism = null) -> Dictionary:
+	if tourism is Dictionary:
+		_tourism_state = (tourism as Dictionary).duplicate()
 	_refresh_titles()
 	_refresh_housing(city)
 	_refresh_jobs(city)
@@ -339,6 +405,7 @@ func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {})
 	_refresh_safety()
 	_refresh_hints()
 	_refresh_waste()
+	_refresh_tourism()
 	return {
 		"ok": true,
 		ROW_HOUSING: _statuses[ROW_HOUSING],
@@ -347,6 +414,7 @@ func refresh(city: Dictionary, utilities: Dictionary, health := {}, crime := {})
 		ROW_EDUCATION: _statuses[ROW_EDUCATION],
 		ROW_HEALTH: _statuses[ROW_HEALTH],
 		ROW_SAFETY: _statuses[ROW_SAFETY],
+		ROW_TOURISM: _statuses[ROW_TOURISM],
 	}
 
 
@@ -961,6 +1029,43 @@ func _refresh_waste() -> void:
 		)
 
 
+## Format the tourism projection. A closed store with no attractions renders
+## `—`; a city with completed attractions shows visitors, overnight beds used
+## versus capacity, and the daily spend, never a fabricated zero.
+func _refresh_tourism() -> void:
+	var open := bool(_tourism_state.get("ok", false)) \
+		and (bool(_tourism_state.get("open", false)) \
+			or int(_tourism_state.get("attractions", 0)) > 0)
+	if not open:
+		_set_unavailable(ROW_TOURISM, "Tourism", "Tourism")
+		return
+	var visitors := _float(_tourism_state, "visitors")
+	var overnight := _float(_tourism_state, "overnight")
+	var capacity := _float(_tourism_state, "capacity")
+	var spend := _float(_tourism_state, "spend_per_day")
+	var state := STATE_ACTIVE
+	var detail := _t(
+		"base.ui.demand.tourism.line",
+		"{visitors} visitors/day · {overnight} / {capacity} beds · {spend}/day",
+		{
+			"visitors": _fmt_float(visitors),
+			"overnight": _fmt_float(overnight),
+			"capacity": _fmt_float(capacity),
+			"spend": _fmt_float(spend),
+		}
+	)
+	_set_row(
+		ROW_TOURISM,
+		_t("base.ui.demand.row.tourism", "Tourism"),
+		state,
+		detail,
+		_t(
+			"base.ui.demand.unit.tourism",
+			"Unit: visitors, overnight beds used versus capacity, and daily spend."
+		)
+	)
+
+
 func _set_row(key: String, title: String, state: String, detail: String, unit: String) -> void:
 	var entry: Dictionary = _by_key[key]
 	var header: Button = entry["header"]
@@ -1033,6 +1138,8 @@ func _empty_a11y_name(key: String) -> String:
 		fallback = "Health and sickness"
 	elif key == ROW_SAFETY:
 		fallback = "Crime and police coverage"
+	elif key == ROW_TOURISM:
+		fallback = "Tourism"
 	return _t("base.ui.demand.a11y.%s" % key, fallback)
 
 
@@ -1058,6 +1165,8 @@ func _unit_short(key: String) -> String:
 		fallback = "sick share vs health"
 	elif key == ROW_SAFETY:
 		fallback = "crime vs coverage"
+	elif key == ROW_TOURISM:
+		fallback = "visitors/beds/spend"
 	return _t("base.ui.demand.unit_short.%s" % key, fallback)
 
 
@@ -1093,6 +1202,8 @@ func _status_label(state: String) -> String:
 			return _t("base.ui.demand.safety.status.safe", "Safe")
 		STATE_WATCH:
 			return _t("base.ui.demand.safety.status.watch", "Watch")
+		STATE_ACTIVE:
+			return _t("base.ui.demand.status.active", "Active")
 	return "—"
 
 

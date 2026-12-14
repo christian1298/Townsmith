@@ -789,9 +789,12 @@ var dashboard_refresh_accum := 0.0
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
 const WASTE_REFRESH_SECONDS := 1.0
+const TOURISM_REFRESH_SECONDS := 1.0
 var waste_last_state: Dictionary = {}
 var waste_refresh_accum := 0.0
 var _waste_warning_last := ""
+var tourism_last_state: Dictionary = {}
+var tourism_refresh_accum := 0.0
 var health_refresh_accum := 0.0
 var health_state_cache: Dictionary = {}
 var _health_warned := false
@@ -1043,6 +1046,7 @@ func _ready() -> void:
 	_setup_heatmap()
 	_setup_demand_hints()
 	_refresh_health_state()
+	_refresh_tourism_state()
 	_setup_minimap()
 	_setup_utility_lines()
 	_autosave_interval = MenuSettings.autosave_interval()
@@ -1222,6 +1226,12 @@ func _process(delta: float) -> void:
 	if waste_refresh_accum >= WASTE_REFRESH_SECONDS:
 		waste_refresh_accum = 0.0
 		_refresh_waste_state()
+	# Tourism refreshes once a second even while the dashboard is closed, so the
+	# F1 row, summary, and overlay all read the same projection.
+	tourism_refresh_accum += delta
+	if tourism_refresh_accum >= TOURISM_REFRESH_SECONDS:
+		tourism_refresh_accum = 0.0
+		_refresh_tourism_state()
 	# Health refreshes once a second even while the dashboard is closed, so the
 	# warning sees the same value the next panel refresh will draw.
 	health_refresh_accum += delta
@@ -1803,6 +1813,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_cycle_selected_settlement_tax()
+						elif not dashboard_visible:
+							_toggle_tourism_overlay()
 					else:
 						_cycle_tax_policy()
 				KEY_L:
@@ -7606,6 +7618,17 @@ func _refresh_waste_state() -> Dictionary:
 	return waste_last_state
 
 
+## One bounded tourism read per second. The panel and F1 summary format the
+## same dictionary; no store is created and no day advances here.
+func _refresh_tourism_state() -> Dictionary:
+	if core == null:
+		return {}
+	tourism_last_state = core.tourism_state()
+	if demand_panel != null:
+		demand_panel.set_tourism_state(tourism_last_state)
+	return tourism_last_state
+
+
 ## Push the authoritative local time state and clock into the visible cluster.
 ## The world owns `time_paused` / `time_rate`; the cluster only presents them.
 func _refresh_time_controls() -> void:
@@ -8791,6 +8814,7 @@ func _update_dashboard() -> void:
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	_refresh_demand_hints()
 	_refresh_waste_state()
+	_refresh_tourism_state()
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities, health_state_cache, crime_last_state)
 	if budget_panel != null:
@@ -8840,6 +8864,17 @@ func _update_dashboard() -> void:
 			"edges": i18n.format_int(int(traffic.get("edges", 0))),
 			"length": i18n.format_float(float(traffic.get("total_length_m", 0.0)), 0),
 			"components": i18n.format_int(int(traffic.get("components", 0))),
+		})
+	var tourism_line: String = i18n.NOT_AVAILABLE
+	var tourism_available := bool(tourism_last_state.get("ok", false)) \
+		and (bool(tourism_last_state.get("open", false)) \
+			or int(tourism_last_state.get("attractions", 0)) > 0)
+	if tourism_available:
+		tourism_line = i18n.t("base.ui.dashboard.body.tourism", {
+			"visitors": i18n.format_float(float(tourism_last_state.get("visitors", 0.0)), 1),
+			"overnight": i18n.format_float(float(tourism_last_state.get("overnight", 0.0)), 1),
+			"capacity": i18n.format_int(int(tourism_last_state.get("capacity", 0))),
+			"spend": i18n.format_float(float(tourism_last_state.get("spend_per_day", 0.0)), 1),
 		})
 	var text := "[b]%s[/b]\n%s\n" % [
 		i18n.t("base.ui.dashboard.section.population"),
@@ -8934,6 +8969,10 @@ func _update_dashboard() -> void:
 			"stalled": i18n.format_int(int(construction.get("stalled", 0))),
 			"completed": i18n.format_int(int(city.get("completed_buildings", 0))),
 		}),
+	]
+	text += "[b]%s[/b]\n%s\n" % [
+		i18n.t("base.ui.dashboard.section.tourism"),
+		tourism_line,
 	]
 	text += "\n[b]%s[/b]\n" % i18n.t("base.ui.dashboard.section.advisor")
 	var messages: Array = advice.get("messages", [])
@@ -11382,6 +11421,7 @@ func _setup_service_coverage() -> void:
 	service_coverage_overlay = ServiceOverlay.new()
 	service_coverage_overlay.name = "ServiceCoverageOverlay"
 	service_coverage_overlay.configure(i18n)
+	service_coverage_overlay.set_mode("service")
 	add_child(service_coverage_overlay)
 	service_coverage_overlay.set_overlay_visible(service_coverage_visible)
 
@@ -11391,12 +11431,32 @@ func _refresh_service_coverage() -> void:
 	service_coverage_overlay.refresh(core, SEED, _construction_index())
 
 func _toggle_service_coverage() -> bool:
-	service_coverage_visible = not service_coverage_visible
+	if service_coverage_visible:
+		_dismiss_service_coverage()
+		return false
+	service_coverage_visible = true
 	service_coverage_refresh_accum = 0.0
 	if service_coverage_overlay != null:
-		service_coverage_overlay.set_overlay_visible(service_coverage_visible)
-	if service_coverage_visible:
-		_refresh_service_coverage()
+		service_coverage_overlay.set_mode("service")
+		service_coverage_overlay.set_overlay_visible(true)
+	_refresh_service_coverage()
+	_announce_service_coverage()
+	return service_coverage_visible
+
+## Shift+T in Mayor view switches the coverage overlay to its read-only tourism
+## mode: completed landmark/park/civic/lodging placements highlighted with a
+## legend naming the counts, visitors, and overnight beds. Pressing Shift+T
+## again (or Shift+F/Esc/B) closes it.
+func _toggle_tourism_overlay() -> bool:
+	if service_coverage_visible and service_coverage_overlay != null \
+			and service_coverage_overlay.mode() == "tourism":
+		return _dismiss_service_coverage()
+	service_coverage_visible = true
+	service_coverage_refresh_accum = 0.0
+	if service_coverage_overlay != null:
+		service_coverage_overlay.set_mode("tourism")
+		service_coverage_overlay.set_overlay_visible(true)
+	_refresh_service_coverage()
 	_announce_service_coverage()
 	return service_coverage_visible
 
@@ -11410,17 +11470,28 @@ func _dismiss_service_coverage() -> bool:
 	_announce_service_coverage()
 	return true
 
-## One HUD toast on open: the served/unserved/no-coverage counts, or the OFF
-## line on close. The overlay repeats the counts in its own legend.
+## One HUD toast on open: the mode's counts, or the OFF line on close. The
+## overlay repeats the counts in its own legend.
 func _announce_service_coverage() -> void:
-	var text := str(i18n.t("base.ui.world.service_coverage_off"))
+	var tourism: bool = service_coverage_overlay != null \
+		and service_coverage_overlay.mode() == "tourism"
+	var text := str(i18n.t(
+		"base.ui.world.tourism_overlay_off" if tourism else "base.ui.world.service_coverage_off"
+	))
 	if service_coverage_visible and service_coverage_overlay != null:
 		var counts: Dictionary = service_coverage_overlay.counts()
-		text = str(i18n.t("base.ui.world.service_coverage_counts", {
-			"served": int(counts.get("served", 0)),
-			"unserved": int(counts.get("unserved", 0)),
-			"none": int(counts.get("none", 0)),
-		}))
+		if tourism:
+			text = str(i18n.t("base.ui.world.tourism_overlay_counts", {
+				"attractions": i18n.format_int(int(counts.get("attractions", 0))),
+				"visitors": i18n.format_float(float(counts.get("visitors", 0.0)), 1),
+				"beds": i18n.format_int(int(counts.get("capacity", 0))),
+			}))
+		else:
+			text = str(i18n.t("base.ui.world.service_coverage_counts", {
+				"served": int(counts.get("served", 0)),
+				"unserved": int(counts.get("unserved", 0)),
+				"none": int(counts.get("none", 0)),
+			}))
 	_show_campaign_toast(text, CAMPAIGN_TOAST_SECONDS, "info", "system")
 	_update_hud()
 
