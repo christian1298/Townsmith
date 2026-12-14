@@ -77,6 +77,7 @@ pub mod services;
 pub mod settlement;
 pub mod settlement_tax;
 pub mod tax_composition;
+pub mod tourism;
 pub mod trades;
 pub mod traffic;
 pub mod tutorial;
@@ -280,6 +281,14 @@ pub use settlement_tax::{
 pub use tax_composition::{
     compose_tax_multiplier, TaxCompositionError, TaxLocation, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
     TAX_COMPOSITION_CAP,
+};
+pub use tourism::{
+    quantize_2dp, quantize_weight, TourismAttraction, TourismAttractionKind, TourismError,
+    TourismInput, TourismSite, TourismState, TourismStore, BASE_VISITORS_PER_DAY,
+    CIVIC_VISITORS_PER_DAY, DAY_VARIATION_PERMILLE, LANDMARK_VISITORS_PER_DAY,
+    MAX_ATTRACTION_WEIGHT, MAX_LODGING_CAPACITY, MAX_SPEND_PER_DAY, MAX_TOURISM_ATTRACTIONS,
+    MAX_VISITORS_PER_DAY, MIN_BEAUTY_FACTOR, MIN_ROAD_ACCESS_FACTOR, MONEY_SCALE, OVERNIGHT_SHARE,
+    PARK_VISITORS_PER_DAY, TOURISM_FORMAT_VERSION, VISITOR_SPEND_PER_DAY,
 };
 pub use trades::{Trade, TradeError, TradePool};
 pub use traffic::{
