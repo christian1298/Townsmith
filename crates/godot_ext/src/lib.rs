@@ -29884,6 +29884,179 @@ mod tests {
         );
     }
 
+    fn transit_test_store(
+        seed: u64,
+        stops: &[[i32; 2]],
+        capacity: u32,
+        headway_s: u32,
+        fare: f64,
+    ) -> TransitStore {
+        let mut store = TransitStore::new(seed);
+        store
+            .add_stops(
+                stops
+                    .iter()
+                    .map(|&cell| core_city::TransitStop::new(cell))
+                    .collect(),
+                capacity,
+                headway_s,
+                fare,
+            )
+            .expect("transit line");
+        store
+    }
+
+    fn transit_flat(_x: i64, _z: i64) -> u16 {
+        40
+    }
+
+    #[test]
+    fn transit_empty_store_writes_no_key() {
+        let json = "{\n  \"format_version\": 1\n}";
+        let store = TransitStore::new(2026);
+        assert_eq!(
+            attach_transit_if_needed(json, &store).expect("neutral attach"),
+            json
+        );
+        assert!(transit_from_world_json(json).expect("old save").is_none());
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn transit_add_charges_and_remove_refunds() {
+        let seed = 2026;
+        let core = TownsmithCore::default();
+        let mut roads = RoadStore::new(seed);
+        roads
+            .add(
+                &RoadRequest {
+                    start: [0, 0],
+                    end: [50, 0],
+                    width_m: 8,
+                    one_way: false,
+                },
+                transit_flat,
+            )
+            .expect("road");
+        *core.roads.lock().expect("roads") = Some(roads);
+        let (line, balance_after_add) = core
+            .transit_add_line_impl(seed, vec![[10.4, 5.2], [40.2, -5.0]], 40, 600, 2.0)
+            .expect("add line");
+        assert_eq!(line.id, 1);
+        assert_eq!(
+            line.stops.iter().map(|stop| stop.cell).collect::<Vec<_>>(),
+            vec![[10, 0], [40, 0]]
+        );
+        assert!((balance_after_add - (STARTING_BALANCE - TRANSIT_LINE_BUILD_COST)).abs() < 1e-9);
+        let (refund, balance_after_remove) = core
+            .transit_remove_line_impl(seed, line.id)
+            .expect("remove line");
+        assert!((refund - TRANSIT_LINE_BUILD_COST * TRANSIT_LINE_REMOVE_REFUND_SHARE).abs() < 1e-9);
+        assert!(
+            (balance_after_remove - (STARTING_BALANCE - TRANSIT_LINE_BUILD_COST + refund)).abs()
+                < 1e-9
+        );
+        assert!(core
+            .transit
+            .lock()
+            .expect("transit")
+            .as_ref()
+            .is_some_and(TransitStore::is_empty));
+    }
+
+    #[test]
+    fn transit_tick_caps_riders_at_daily_capacity() {
+        let seed = 2026;
+        let core = TownsmithCore::default();
+        let mut placements = PlacementStore::new(seed);
+        let mut request = PlacementRequest {
+            blueprint_id: "test:home".to_string(),
+            blueprint_hash: "blake3:test".to_string(),
+            blueprint_path: "/tmp/test.tsbp".to_string(),
+            name: "Home".to_string(),
+            bounds_m: [8.0, 6.0, 8.0],
+            center_x: 0.0,
+            center_z: 0.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 1_000,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        let home = placements
+            .place(&request, |_, _| 40)
+            .expect("home placement");
+        request.blueprint_id = "test:work".to_string();
+        request.name = "Work".to_string();
+        request.center_x = 100.0;
+        request.resident_capacity = 0;
+        request.job_slots = 1_000;
+        let work = placements
+            .place(&request, |_, _| 40)
+            .expect("work placement");
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        for id in [home.id, work.id] {
+            construction.add_site(id, 100).expect("construction site");
+            let site = construction.site_mut(id).expect("site");
+            site.phase = core_city::ConstructionPhase::Complete;
+            site.completed_at_s = Some(0.0);
+        }
+        let mut runtime = CityRuntime::new(seed);
+        let mut household = test_household(1_000, 1_000);
+        household.home = [0.0, 0.0];
+        household.workplace_id = Some(work.id);
+        runtime.households.insert(home.id, household);
+        *core.world.lock().expect("world") = Some(placements);
+        *core.construction.lock().expect("construction") = construction;
+        *core.population.lock().expect("population") = Some(runtime);
+        *core.transit.lock().expect("transit") = Some(transit_test_store(
+            seed,
+            &[[0, 0], [100, 0]],
+            1,
+            86_400,
+            2.5,
+        ));
+
+        let (report, credited, balance, open) = core.transit_tick_impl(seed, 1.0).expect("tick");
+        assert!(open);
+        assert_eq!(report.riders, 1);
+        assert_eq!(report.capacity, 1);
+        assert!((report.coverage_share - 1.0).abs() < 1e-9);
+        assert!((credited - 2.5).abs() < 1e-9);
+        assert!((balance - (STARTING_BALANCE + 2.5)).abs() < 1e-9);
+        assert_eq!(
+            core.economy
+                .lock()
+                .expect("economy")
+                .as_ref()
+                .map_or(0.0, |treasury| treasury.balance),
+            balance
+        );
+    }
+
+    #[test]
+    fn transit_json_round_trips_and_rejects_invalid_records() {
+        let store = transit_test_store(2026, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let json =
+            attach_transit_if_needed("{\n  \"format_version\": 1\n}", &store).expect("attach");
+        let decoded = transit_from_world_json(&json)
+            .expect("decode")
+            .expect("store");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(
+            attach_transit_if_needed(&json, &store).expect("idempotent"),
+            json
+        );
+
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("json value");
+        value["transit"]["lines"][0]["headway_s"] = serde_json::json!(1);
+        let invalid = serde_json::to_string(&value).expect("invalid json");
+        let (code, _) = transit_from_world_json(&invalid).expect_err("invalid transit");
+        assert_eq!(code, "invalid_transit");
+    }
+
     #[test]
     fn waste_tier_multipliers_and_site_ids_are_stable() {
         assert_eq!(waste_tier_multiplier(0), 1.0);
