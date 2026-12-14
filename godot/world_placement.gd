@@ -176,6 +176,13 @@ const DASHBOARD_REFRESH_SECONDS := 0.5
 const HEALTH_REFRESH_SECONDS := 1.0
 ## Sick share that raises the one-shot citizens warning.
 const HEALTH_WARNING_SICK_SHARE := 0.10
+## Crime is a read-only HUD cache: one bridge read per second feeds the demand
+## panel and the safety warning.
+const CRIME_REFRESH_SECONDS := 1.0
+## Crime rate that raises the one-shot citizens warning.
+const CRIME_WARNING_RATE := 0.15
+## Police coverage below this share raises the warning while crime is covered.
+const CRIME_WARNING_COVERAGE := 0.5
 # A construction tick runs at 4 Hz and ends with a full HUD rebuild (blueprint,
 # selected placement/owner, advisor, city, economy, industry, utilities,
 # services, construction, traffic, progression, and research bridge queries).
@@ -777,6 +784,9 @@ var _waste_warning_last := ""
 var health_refresh_accum := 0.0
 var health_state_cache: Dictionary = {}
 var _health_warned := false
+var crime_refresh_accum := 0.0
+var crime_last_state: Dictionary = {}
+var _crime_warned := false
 ## Upper bound on a proxy description; the visible dashboard keeps the full
 ## text and the semantic copy only announces the start of the block.
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -1207,6 +1217,10 @@ func _process(delta: float) -> void:
 	if health_refresh_accum >= HEALTH_REFRESH_SECONDS:
 		health_refresh_accum = 0.0
 		_refresh_health_state()
+	crime_refresh_accum += delta
+	if crime_refresh_accum >= CRIME_REFRESH_SECONDS:
+		crime_refresh_accum = 0.0
+		_refresh_crime_state()
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -8559,6 +8573,43 @@ func _health_warning_wanted(state: Dictionary) -> bool:
 		and float(state.get("sick_share", 0.0)) > HEALTH_WARNING_SICK_SHARE
 
 
+## Cache the bridge crime summary and raise one citizens warning when the rate
+## crosses the threshold or police coverage is low. The flag clears when the
+## condition clears, so a later rise warns again; repeated reads do not repeat.
+func _refresh_crime_state() -> void:
+	crime_last_state = core.crime_state()
+	var services: Dictionary = core.services_state()
+	if bool(services.get("open", false)):
+		crime_last_state["police_coverage"] = float(services.get("police_coverage", 1.0))
+	if demand_panel != null:
+		demand_panel.set_crime_state(crime_last_state)
+	var wanted := _crime_warning_wanted(crime_last_state)
+	if wanted and not _crime_warned:
+		_crime_warned = true
+		_show_campaign_toast(
+			i18n.t("base.ui.crime.warning", {
+				"percent": i18n.format_float(
+					float(crime_last_state.get("rate", 0.0)) * 100.0, 1
+				),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"warning",
+			"citizens"
+		)
+	elif not wanted:
+		_crime_warned = false
+
+
+## Pure threshold predicate, exposed for the smoke. A closed store never warns.
+func _crime_warning_wanted(state: Dictionary) -> bool:
+	if not bool(state.get("ok", false)) or not bool(state.get("open", false)):
+		return false
+	if float(state.get("rate", 0.0)) >= CRIME_WARNING_RATE:
+		return true
+	return bool(state.get("covered", false)) \
+		and float(state.get("police_coverage", 1.0)) < CRIME_WARNING_COVERAGE
+
+
 func _update_dashboard() -> void:
 	if dashboard_text == null:
 		return
@@ -8577,6 +8628,11 @@ func _update_dashboard() -> void:
 	var industry: Dictionary = core.industry_state()
 	var utilities: Dictionary = core.utilities_state()
 	var services: Dictionary = core.services_state()
+	crime_last_state = core.crime_state()
+	if bool(services.get("open", false)):
+		crime_last_state["police_coverage"] = float(services.get("police_coverage", 1.0))
+	if demand_panel != null:
+		demand_panel.set_crime_state(crime_last_state)
 	var construction: Dictionary = core.construction_summary()
 	var traffic: Dictionary = core.traffic_state(SEED)
 	var progression: Dictionary = core.progression_state(SEED)
@@ -8594,7 +8650,7 @@ func _update_dashboard() -> void:
 	_refresh_demand_hints()
 	_refresh_waste_state()
 	if demand_panel != null:
-		demand_panel.refresh(city, utilities, health_state_cache)
+		demand_panel.refresh(city, utilities, health_state_cache, crime_last_state)
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
 	var population := int(city.get("population", 0))

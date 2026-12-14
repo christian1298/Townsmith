@@ -429,7 +429,8 @@ jobs:
             smoke_weather_sim \
             smoke_waste \
             smoke_fire_service \
-            smoke_health; do
+            smoke_health \
+            smoke_police; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

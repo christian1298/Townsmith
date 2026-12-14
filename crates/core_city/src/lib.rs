@@ -41,6 +41,7 @@ pub mod content_loader;
 pub mod content_merge;
 pub mod content_registry;
 pub mod content_validate;
+pub mod crime;
 pub mod district;
 pub mod economy;
 pub mod fire;
@@ -129,6 +130,14 @@ pub use content_validate::{
     validate_content_tree, ContentPackSummary, ContentTree, ContentTreeError,
 };
 pub use core_structure::{StructuralSystem, StructureError, StructureSpec, StructureSummary};
+pub use crime::{
+    CrimeError, CrimeState, CrimeStore, CRIME_BASE_RATE, CRIME_COVERAGE_REDUCTION,
+    CRIME_DENSITY_FLOOR, CRIME_DENSITY_REFERENCE, CRIME_FORMAT_VERSION,
+    CRIME_INCIDENTS_PER_PERSON_PER_DAY, CRIME_LAND_VALUE_PENALTY_RATE, CRIME_RATE_ADJUST_DAYS,
+    CRIME_SAFETY_ADJUST_DAYS, CRIME_SAFETY_RATE_PENALTY, CRIME_TAX_PENALTY_RATE,
+    CRIME_UNEMPLOYMENT_FLOOR, MAX_CRIME_ADVANCE_DAYS, MAX_CRIME_DAYS, MAX_CRIME_INCIDENTS,
+    MAX_CRIME_SETTLEMENTS,
+};
 pub use district::{
     heatmap_grid, summarize_district, summarize_heatmap, DistrictCell, DistrictHeatmap,
     DistrictSummary, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MIN_HEATMAP_CELL_M,

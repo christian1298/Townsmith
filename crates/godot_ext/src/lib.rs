@@ -52,27 +52,28 @@ use core_city::{
     summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
     AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary,
     CityTier, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
-    ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy,
-    DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy,
-    EconomyTick, EditBatchError, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick,
-    Lot, LotError, LotRequest, LotStore, MaterializationBudget, MaterializationSelection,
-    MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit,
-    Placement, PlacementError, PlacementRequest, PlacementStore, PolicyPlacementDenial,
-    PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError, RoadGraph, RoadRequest,
-    RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer, ServiceKind,
-    ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest,
-    SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree, Trade, TradePool,
-    TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
-    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
-    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
-    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
+    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, FireBuilding, FireState, FireStation,
+    FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind, IndustryStore,
+    InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
+    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore, RoadError,
+    RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache, ServiceConsumer,
+    ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement,
+    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
+    TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
+    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
+    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
+    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
     MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
     MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
     MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
     MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
+
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
     count_materials, demo as room_demo, detect_rooms, PropInput, PropKind, RoomBounds,
@@ -1391,6 +1392,8 @@ struct TownsmithCore {
     /// Per-settlement sickness and clinic recovery. An empty/neutral store
     /// adds no `health` key, so legacy saves stay byte-identical.
     health: Mutex<Option<HealthStore>>,
+    /// Aggregate crime and police coverage. Always locked last.
+    crime: Mutex<Option<CrimeStore>>,
     research: Mutex<Option<ResearchStore>>,
     route_preview: Mutex<Option<RoutePreviewState>>,
     graph_cache: Mutex<Option<RoadGraphCache>>,
@@ -1441,6 +1444,7 @@ impl Default for TownsmithCore {
             waste: Mutex::new(None),
             fire: Mutex::new(None),
             health: Mutex::new(None),
+            crime: Mutex::new(None),
             research: Mutex::new(None),
             route_preview: Mutex::new(None),
             graph_cache: Mutex::new(None),
@@ -4562,6 +4566,7 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .map(FireStore::clear);
+        *self.crime.lock().unwrap_or_else(|error| error.into_inner()) = None;
         *self
             .health
             .lock()
@@ -7812,6 +7817,15 @@ impl TownsmithCore {
                 self.advance_health(seed, f64::from(days))?;
             }
         }
+        // Crime runs last: it reads services and settlements, then takes the
+        // crime lock. A foreign-seed store is left alone.
+        let same_seed = {
+            let guard = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+            guard.as_ref().is_none_or(|store| store.seed == seed)
+        };
+        if same_seed {
+            self.advance_crime(seed, days)?;
+        }
         Ok(())
     }
 
@@ -7876,6 +7890,11 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         let mut result = VarDictionary::new();
         result.set("ok", true);
+        let crime_penalty = {
+            let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+            crime_tax_penalty(crime.as_ref())
+        };
+        result.set("crime_tax_penalty", crime_penalty);
         match guard.as_ref() {
             Some(economy) => {
                 result.set("open", true);
@@ -7943,6 +7962,7 @@ impl TownsmithCore {
                 result.set("loan_payment_per_day", 0.0);
                 result.set("can_borrow", false);
                 result.set("daily_net", 0.0);
+                result.set("crime_tax_penalty", crime_penalty);
                 result.set("checksum", &GString::from("0000000000000000"));
             }
         }
@@ -8367,6 +8387,7 @@ impl TownsmithCore {
                 .settlements
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
             let (homes, workplaces) = match placements.as_ref() {
                 Some(placements) => (
                     completed_homes(placements, &construction)
@@ -8409,6 +8430,7 @@ impl TownsmithCore {
             let settlement_basis = settlement_tax_basis(
                 settlements.as_ref(),
                 policies.as_ref(),
+                crime.as_ref(),
                 seed,
                 population,
                 employed,
@@ -9797,6 +9819,38 @@ impl TownsmithCore {
         }
         self.health_state()
     }
+    /// Return aggregate crime state across covered settlements.
+    #[func]
+    fn crime_state(&self) -> VarDictionary {
+        let guard = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref() {
+            Some(store) => crime_payload(store),
+            None => crime_closed_payload(),
+        }
+    }
+
+    /// Advance crime by one game day for `seed`.
+    #[func]
+    fn crime_tick(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the placement store belongs to a different seed",
+                    );
+                }
+            }
+        }
+        if let Err(error) = self.advance_crime(seed, 1.0) {
+            return placement_simple_error("invalid_crime", error);
+        }
+        self.crime_state()
+    }
 
     /// Advance the sickness model by `days`.
     ///
@@ -9909,6 +9963,75 @@ impl TownsmithCore {
             }
         }
         0.0
+    }
+
+    /// Advance crime from completed consumers and operational police sites.
+    ///
+    /// Coverage is the civic-demand share of a settlement covered by at least
+    /// one operational police site. Lock order is services -> settlements ->
+    /// crime, with crime last.
+    fn advance_crime(&self, seed: u64, days: f32) -> Result<(), String> {
+        let consumers = self.collect_service_consumers();
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(services) = services.as_ref().filter(|store| store.seed == seed) else {
+            return Ok(());
+        };
+        let police_sites: Vec<&ServiceSite> = services
+            .sites
+            .values()
+            .filter(|site| site.kind == ServiceKind::Police && site.is_operational())
+            .collect();
+        if police_sites.is_empty() {
+            return Ok(());
+        }
+        let settlements = settlements.as_ref().filter(|store| store.seed == seed);
+
+        let mut demand: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
+        for consumer in &consumers {
+            let Some(settlement) = settlement_for_consumer(settlements, consumer) else {
+                continue;
+            };
+            let weight = consumer.civic_demand();
+            let entry = demand.entry(settlement).or_insert((0.0, 0.0));
+            entry.0 += weight;
+            if police_sites
+                .iter()
+                .any(|site| police_site_covers(site, consumer))
+            {
+                entry.1 += weight;
+            }
+        }
+        let coverage: BTreeMap<u64, f32> = demand
+            .into_iter()
+            .map(|(settlement, (total, covered))| {
+                let share = if total > 0.0 {
+                    (covered / total).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                (settlement, share)
+            })
+            .collect();
+
+        let mut crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+        if crime.as_ref().is_some_and(|store| store.seed != seed) {
+            return Ok(());
+        }
+        let store = crime.get_or_insert_with(|| CrimeStore::new(seed));
+        store.advance(
+            days,
+            &consumers,
+            |settlement| coverage.get(&settlement).copied().unwrap_or(0.0),
+            |consumer| settlement_for_consumer(settlements, consumer),
+        );
+        store.validate().map_err(|error| error.to_string())
     }
 
     fn collect_service_consumers(&self) -> Vec<ServiceConsumer> {
@@ -10744,6 +10867,7 @@ impl TownsmithCore {
             research,
             policies,
             zones,
+            crime,
         ) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
@@ -10792,6 +10916,7 @@ impl TownsmithCore {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
             (
                 world.as_ref().cloned(),
                 construction.clone(),
@@ -10810,6 +10935,7 @@ impl TownsmithCore {
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
                 zones.as_ref().cloned(),
+                crime.as_ref().cloned(),
             )
         };
         let Some(mut store) = store else {
@@ -11068,6 +11194,21 @@ impl TownsmithCore {
                     return placement_simple_error("invalid_health", error.to_string());
                 }
                 match attach_health(&json, health) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
+            None => json,
+        };
+        let json = match crime.as_ref().filter(|store| !store.is_neutral()) {
+            Some(crime) => {
+                if crime.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the crime store belongs to a different seed",
+                    );
+                }
+                match attach_crime(&json, crime) {
                     Ok(json) => json,
                     Err(error) => return placement_simple_error("save_failed", error),
                 }
@@ -11856,6 +11997,24 @@ impl TownsmithCore {
                 return placement_simple_error("invalid_health", error.to_string());
             }
         }
+        let crime = match crime_from_world_json(&json) {
+            Ok(crime) => crime,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(crime) = crime.as_ref() {
+            if crime.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the crime store uses seed {} but this world is {expected_seed}",
+                        crime.seed
+                    ),
+                );
+            }
+            if let Err(error) = crime.validate() {
+                return placement_simple_error("invalid_crime", error.to_string());
+            }
+        }
         let research = match research_from_world_json(&json) {
             Ok(Some(research)) => research,
             Ok(None) => ResearchStore::new(expected_seed),
@@ -12126,6 +12285,7 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut zones_guard = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let mut crime_guard = self.crime.lock().unwrap_or_else(|error| error.into_inner());
         let mut deltas_guard = self
             .terrain_deltas
             .write()
@@ -12175,6 +12335,7 @@ impl TownsmithCore {
         *research_guard = Some(research);
         *policies_guard = policies;
         *zones_guard = zones;
+        *crime_guard = crime;
         *deltas_guard = deltas;
         *self
             .terrain_seed
@@ -16258,6 +16419,7 @@ impl SettlementTaxBasis {
 fn settlement_tax_basis(
     settlements: Option<&SettlementStore>,
     policies: Option<&DistrictPolicyStore>,
+    crime: Option<&CrimeStore>,
     seed: u64,
     population: u64,
     employed: u64,
@@ -16300,10 +16462,15 @@ fn settlement_tax_basis(
     let Ok(resolution) = resolve_settlement_tax(Some(store), seed, &sites) else {
         return SettlementTaxBasis::ZERO;
     };
-    let home_delta =
-        population as f64 * (resolution.home.combined_multiplier - resolution.home.base_multiplier);
+    // Apply the per-settlement crime penalty to the surcharge delta. A neutral
+    // or missing crime store returns exactly 1.0, so no-police goldens hold.
+    let crime_penalty = |settlement: u64| crime.map_or(1.0, |crime| crime.tax_penalty(settlement));
+    let home_delta = population as f64
+        * (resolution.home.combined_multiplier - resolution.home.base_multiplier)
+        * crime_penalty(home.id);
     let work_delta = employed as f64
-        * (resolution.workplace.combined_multiplier - resolution.workplace.base_multiplier);
+        * (resolution.workplace.combined_multiplier - resolution.workplace.base_multiplier)
+        * crime_penalty(work.id);
     if home_delta.is_finite() && work_delta.is_finite() {
         SettlementTaxBasis {
             home_delta,
@@ -16544,6 +16711,96 @@ fn completed_service_consumers(
                 .unwrap_or(0),
         })
         .collect()
+}
+
+fn crime_closed_payload() -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", false);
+    result.set("seed", 0);
+    result.set("covered", false);
+    result.set("rate", 0.0);
+    result.set("safety", 1.0);
+    result.set("incidents", 0);
+    result.set("tax_penalty", 1.0);
+    result.set("land_value_penalty", 1.0);
+    result.set("checksum", &GString::from("0000000000000000"));
+    result
+}
+
+fn crime_payload(store: &CrimeStore) -> VarDictionary {
+    let count = store.settlements.len();
+    let mut rate = 0.0;
+    let mut safety = 0.0;
+    let mut incidents = 0_u64;
+    for state in store.settlements.values() {
+        rate += state.rate;
+        safety += state.safety;
+        incidents = incidents.saturating_add(state.incidents);
+    }
+    let divisor = count as f64;
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", true);
+    result.set("seed", store.seed as i64);
+    result.set("covered", count > 0);
+    result.set("rate", if count > 0 { rate / divisor } else { 0.0 });
+    result.set("safety", if count > 0 { safety / divisor } else { 1.0 });
+    result.set("incidents", incidents as i64);
+    result.set("tax_penalty", crime_tax_penalty(Some(store)));
+    result.set("land_value_penalty", crime_land_value_penalty(Some(store)));
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", store.checksum())),
+    );
+    result
+}
+
+fn crime_tax_penalty(store: Option<&CrimeStore>) -> f64 {
+    let Some(store) = store.filter(|store| !store.is_neutral()) else {
+        return 1.0;
+    };
+    let sum: f64 = store
+        .settlements
+        .values()
+        .map(CrimeState::tax_penalty)
+        .sum();
+    (sum / store.settlements.len() as f64).clamp(0.0, 1.0)
+}
+
+fn crime_land_value_penalty(store: Option<&CrimeStore>) -> f64 {
+    let Some(store) = store.filter(|store| !store.is_neutral()) else {
+        return 1.0;
+    };
+    let sum: f64 = store
+        .settlements
+        .values()
+        .map(CrimeState::land_value_penalty)
+        .sum();
+    (sum / store.settlements.len() as f64).clamp(0.0, 1.0)
+}
+
+fn settlement_for_consumer(
+    settlements: Option<&SettlementStore>,
+    consumer: &ServiceConsumer,
+) -> Option<u64> {
+    let settlements = settlements?;
+    settlements
+        .owner_at(
+            consumer.center[0].round() as i32,
+            consumer.center[1].round() as i32,
+        )
+        .map(|settlement| settlement.id)
+}
+
+fn police_site_covers(site: &ServiceSite, consumer: &ServiceConsumer) -> bool {
+    if site.kind != ServiceKind::Police || !site.is_operational() {
+        return false;
+    }
+    let dx = f64::from(site.center[0]) - f64::from(consumer.center[0]);
+    let dz = f64::from(site.center[2]) - f64::from(consumer.center[1]);
+    let radius = f64::from(site.radius_m);
+    dx * dx + dz * dz <= radius * radius
 }
 
 fn service_closed_payload(consumers: usize) -> VarDictionary {
@@ -18632,6 +18889,30 @@ fn health_from_world_json(json: &str) -> Result<Option<HealthStore>, (&'static s
     store
         .validate()
         .map_err(|error| ("invalid_health", error.to_string()))?;
+    Ok(Some(store))
+}
+
+fn attach_crime(json: &str, store: &CrimeStore) -> Result<String, String> {
+    if store.is_neutral() {
+        return Ok(json.to_string());
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["crime"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+fn crime_from_world_json(json: &str) -> Result<Option<CrimeStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("crime") else {
+        return Ok(None);
+    };
+    let store: CrimeStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_crime", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_crime", error.to_string()))?;
     Ok(Some(store))
 }
 
@@ -22968,15 +23249,15 @@ mod tests {
             .set_tax_rate(player, work.id, 10)
             .expect("work rate");
         let policies = test_policy(2026, "district", [0.0, 0.0], 500.0, 2.0);
-        let basis = settlement_tax_basis(Some(&settlements), Some(&policies), 2026, 10, 4);
+        let basis = settlement_tax_basis(Some(&settlements), Some(&policies), None, 2026, 10, 4);
         assert!((basis.home_delta - 1.0).abs() < 1e-9, "{basis:?}");
         assert!((basis.work_delta - 0.8).abs() < 1e-9, "{basis:?}");
         assert_eq!(
-            settlement_tax_basis(Some(&settlements), Some(&policies), 2027, 10, 4),
+            settlement_tax_basis(Some(&settlements), Some(&policies), None, 2027, 10, 4),
             SettlementTaxBasis::ZERO
         );
         assert_eq!(
-            settlement_tax_basis(None, Some(&policies), 2026, 10, 4),
+            settlement_tax_basis(None, Some(&policies), None, 2026, 10, 4),
             SettlementTaxBasis::ZERO
         );
     }
@@ -26835,5 +27116,52 @@ mod tests {
             waste_site_id(2026, WasteSiteKind::Recycling, 12.5, -4.0)
         );
         assert_ne!(first, waste_site_id(7, WasteSiteKind::Landfill, 12.5, -4.0));
+    }
+
+    #[test]
+    fn crime_bridge_keeps_a_neutral_store_out_of_saves() {
+        let store = CrimeStore::new(2026);
+        assert!(store.is_neutral());
+        assert_eq!(attach_crime("{}", &store).expect("attach"), "{}");
+        assert!(crime_from_world_json("{}").expect("old save").is_none());
+        assert_eq!(crime_tax_penalty(None), 1.0);
+        assert_eq!(crime_tax_penalty(Some(&store)), 1.0);
+        assert_eq!(crime_land_value_penalty(Some(&store)), 1.0);
+    }
+
+    #[test]
+    fn crime_bridge_round_trips_a_covered_store() {
+        let mut store = CrimeStore::new(2026);
+        let consumers = vec![core_city::ServiceConsumer {
+            id: 1,
+            center: [0.0, 0.0],
+            residents: 120,
+            workers: 90,
+        }];
+        store.advance(10.0, &consumers, |_| 1.0, |_| Some(7));
+        for _ in 0..10 {
+            store.advance(1.0, &consumers, |_| 1.0, |_| Some(7));
+        }
+        assert!(!store.is_neutral());
+        let json = attach_crime("{}", &store).expect("attach");
+        let decoded = crime_from_world_json(&json).expect("load").expect("store");
+        assert_eq!(
+            decoded.to_json_pretty().expect("decoded json"),
+            store.to_json_pretty().expect("source json")
+        );
+        assert!(crime_tax_penalty(Some(&store)) < 1.0);
+    }
+
+    #[test]
+    fn crime_bridge_ignores_worlds_without_police() {
+        let consumers = vec![core_city::ServiceConsumer {
+            id: 2,
+            center: [0.0, 0.0],
+            residents: 40,
+            workers: 20,
+        }];
+        let mut store = CrimeStore::new(2026);
+        store.advance(30.0, &consumers, |_| 0.0, |_| Some(1));
+        assert!(store.is_neutral());
     }
 }
