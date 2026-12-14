@@ -207,6 +207,13 @@ const HEATMAP_LIFT_M := 0.15
 # projection of the placement/utility/service stores, so it only needs to follow
 # a completion or a new site, not the frame rate.
 const SERVICE_COVERAGE_REFRESH_SECONDS := 0.5
+# Fire risk/incident refresh cadence (docs/100 B-47). One read-only
+# `fire_state()` query per second; the store only changes on an economy tick
+# (daily roll, response, burnout), so the HUD cannot miss an incident between
+# construction ticks. The banner is deduped by placement id, so a repeated
+# refresh is silent.
+const FIRE_REFRESH_SECONDS := 1.0
+const FIRE_TOAST_SECONDS := 6.0
 # Colorblind-safe, perceptually ordered ramp for the F7 overlay. The six stops
 # run dark purple -> blue -> teal -> green -> yellow, and sRGB luminance
 # (0.2126 R + 0.7152 G + 0.0722 B) rises monotonically from the first stop to
@@ -430,6 +437,17 @@ var zone_brush = null
 var service_coverage_overlay
 var service_coverage_visible := false
 var service_coverage_refresh_accum := 0.0
+# Fire risk/incident presentation (docs/100 B-47). `fire_state_cache` is the
+# last 1 Hz read-only projection; `_fire_announced` dedupes the incident banner
+# by placement id so each new fire is announced once and a reload is silent.
+var fire_state_cache: Dictionary = {}
+var fire_refresh_accum := 0.0
+var _fire_announced: Dictionary = {}
+var fire_last_toast_id := -1
+var fire_active_count := 0
+var fire_stalled_count := 0
+var fire_covered_homes := 0
+var fire_risk := 0.0
 var traffic_root: Node3D
 var traffic_cars: Dictionary = {}
 var traffic_materials: Array[StandardMaterial3D] = []
@@ -1059,6 +1077,9 @@ func _ready() -> void:
 		and not headless:
 		AppState.resume_requested = false
 		_load_world(true)
+	# One initial read-only fire projection so the first HUD line is real; the
+	# 1 Hz refresh in `_process` owns every later update.
+	_refresh_fire_state()
 	_update_hud()
 	if user_args.has("--time-controls-smoke"):
 		_run_time_controls_smoke()
@@ -1256,6 +1277,13 @@ func _process(delta: float) -> void:
 			_refresh_service_coverage()
 	else:
 		service_coverage_refresh_accum = 0.0
+	# Fire risk and incidents stay live with the overlay closed: the HUD line
+	# and the incident banner are the primary signal. The refresh is a pure
+	# projection of the store, so a paused or photo-mode frame can run it too.
+	fire_refresh_accum += delta
+	if fire_refresh_accum >= FIRE_REFRESH_SECONDS:
+		fire_refresh_accum = 0.0
+		_refresh_fire_state()
 	# Photo mode is a design freeze like D-021 pause: the sim does not tick.
 	# Outside both, the HUD rate multiplies the frame delta.
 	var sim_delta := 0.0
@@ -7282,6 +7310,17 @@ func _update_hud() -> void:
 			"police": i18n.format_float(float(services.get("police_supply", 0.0)) * 100.0, 0),
 			"research": i18n.format_float(float(services.get("research_per_day", 0.0)), 1),
 		})
+	if fire_state_cache.is_empty() and core != null:
+		fire_state_cache = core.fire_state()
+	var fire_text := "—"
+	if bool(fire_state_cache.get("open", false)):
+		fire_text = i18n.t("base.ui.hud.fire_value", {
+			"active": i18n.format_int(int(fire_state_cache.get("active", 0))),
+			"stalled": i18n.format_int(int(fire_state_cache.get("stalled_homes", 0))),
+			"covered": i18n.format_int(int(fire_state_cache.get("covered_homes", 0))),
+			"stations": i18n.format_int(int(fire_state_cache.get("stations", 0))),
+			"risk": i18n.format_float(float(fire_state_cache.get("risk", 0.0)) * 100.0, 1),
+		})
 	var traffic: Dictionary = traffic_stats
 	if traffic.is_empty():
 		traffic = core.traffic_state(SEED)
@@ -7337,6 +7376,7 @@ func _update_hud() -> void:
 		i18n.t("base.ui.hud.industry", {"value": industry_text}),
 		i18n.t("base.ui.hud.utilities", {"value": utilities_text}),
 		i18n.t("base.ui.hud.civic", {"value": service_text}),
+		i18n.t("base.ui.hud.fire", {"value": fire_text}),
 		i18n.t("base.ui.hud.traffic", {"value": traffic_text}),
 		i18n.t("base.ui.hud.construction", {
 			"active": i18n.format_int(int(construction.get("active", 0))),
@@ -11182,6 +11222,60 @@ func _announce_service_coverage() -> void:
 		}))
 	_show_campaign_toast(text, CAMPAIGN_TOAST_SECONDS, "info", "system")
 	_update_hud()
+
+# --- Fire risk and incidents ---------------------------------------------
+
+## Project the fire store onto the HUD line and the incident banner.
+##
+## Read-only: one `fire_state()` query, no tick, charge, or save. A newly
+## burning placement is announced once per session with its own camera anchor,
+## so the pause overlay's Notifications row can fly there. A reload or a
+## repeated 1 Hz refresh is silent, and a fire that burns out can announce
+## again if it reignites. Photo mode hides the HUD, so its banner is recorded
+## to the anchored history only and never shown over the frame.
+func _refresh_fire_state() -> Dictionary:
+	if core == null:
+		return {}
+	var state: Dictionary = core.fire_state()
+	fire_state_cache = state
+	fire_active_count = int(state.get("active", 0))
+	fire_stalled_count = int(state.get("stalled_homes", 0))
+	fire_covered_homes = int(state.get("covered_homes", 0))
+	fire_risk = float(state.get("risk", 0.0))
+	if not bool(state.get("open", false)):
+		return state
+	var burning: Dictionary = {}
+	for row in state.get("fires", []):
+		if not (row is Dictionary):
+			continue
+		var id := int(row.get("placement_id", -1))
+		if id < 0:
+			continue
+		burning[id] = true
+		if _fire_announced.has(id):
+			continue
+		_fire_announced[id] = true
+		_announce_fire_incident(id)
+	for id in _fire_announced.keys():
+		if not burning.has(id):
+			_fire_announced.erase(id)
+	hud_dirty = true
+	return state
+
+
+func _announce_fire_incident(id: int) -> void:
+	var placement := _placement_by_id(id)
+	var name_text := str(placement.get("name", i18n.t("base.ui.fire.unknown")))
+	if name_text.is_empty():
+		name_text = str(i18n.t("base.ui.fire.unknown"))
+	var text: String = i18n.t("base.ui.fire.incident", {"name": name_text})
+	fire_last_toast_id = id
+	var focus := _placement_toast_focus(placement)
+	if photo_mode != null and photo_mode.is_active():
+		toast_center.record(text, "warning", _game_seconds, focus)
+		return
+	_show_campaign_toast(text, FIRE_TOAST_SECONDS, "warning", "system", focus)
+
 
 func _toggle_zone_mode() -> void:
 	zone_mode = not zone_mode

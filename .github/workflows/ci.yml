@@ -428,6 +428,7 @@ jobs:
             smoke_one_way_roads \
             smoke_weather_sim \
             smoke_waste \
+            smoke_fire_service \
             smoke_health; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then

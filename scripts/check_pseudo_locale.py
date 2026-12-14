@@ -112,6 +112,7 @@ LONG_ALLOWLIST: Dict[str, str] = {
     "base.ui.hud.city": "composite city summary",
     "base.ui.hud.construction": "composite construction summary",
     "base.ui.hud.civic_value": "composite civic summary",
+    "base.ui.hud.fire_value": "composite fire risk summary with five parameters",
     "base.ui.modal.saved": "save summary with six counts and a path",
     "base.ui.modal.architect_view": "explanatory hint for the read-only view",
     "base.ui.dashboard.body.civic": "composite civic body line for the dashboard",

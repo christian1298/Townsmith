@@ -51,6 +51,7 @@ var _sites_label: Label
 var _served_label: Label
 var _unserved_label: Label
 var _none_label: Label
+var _fire_label: Label
 var _hint: Label
 var _i18n = null
 var _visible := false
@@ -59,6 +60,8 @@ var _home_count := 0
 var _served := 0
 var _unserved := 0
 var _none := 0
+var _fire_sites := 0
+var _fire_coverage := 0.0
 
 
 func _init() -> void:
@@ -124,6 +127,7 @@ func _build_legend() -> void:
 	_served_label = _make_label(box, "Served", 12, HOME_COLORS["served"])
 	_unserved_label = _make_label(box, "Unserved", 12, HOME_COLORS["unserved"])
 	_none_label = _make_label(box, "NoCoverage", 12, HOME_COLORS["no_coverage"])
+	_fire_label = _make_label(box, "Fire", 12, NETWORK_COLORS["fire"])
 	_hint = _make_label(box, "Hint", 11, Color(0.62, 0.68, 0.76))
 	_legend_layer.add_child(_legend_panel)
 	_legend_panel.visible = false
@@ -188,7 +192,12 @@ func _refresh_counts() -> void:
 	_none_label.text = _t(
 		"base.ui.world.service_coverage_none", "No coverage: {count}", {"count": _number(_none)}
 	)
-	for label in [_sites_label, _served_label, _unserved_label, _none_label]:
+	_fire_label.text = _t(
+		"base.ui.world.service_coverage_fire",
+		"Fire coverage: {percent}% · {sites} stations",
+		{"percent": _number(roundi(_fire_coverage * 100.0)), "sites": _number(_fire_sites)}
+	)
+	for label in [_sites_label, _served_label, _unserved_label, _none_label, _fire_label]:
 		label.accessibility_name = _bounded(label.text)
 		label.accessibility_description = _bounded(label.text)
 
@@ -227,6 +236,8 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	_served = 0
 	_unserved = 0
 	_none = 0
+	_fire_sites = 0
+	_fire_coverage = 0.0
 	if core == null:
 		_apply_geometry(core, seed, [], [])
 		return counts()
@@ -238,6 +249,11 @@ func refresh(core, seed: int, construction: Dictionary = {}) -> Dictionary:
 	var services: Dictionary = core.services_state()
 	for site in services.get("sites", []):
 		live.append(site)
+	# Fire coverage is the same fire-service share the HUD civic line reads; the
+	# legend repeats it so an opened overlay carries the numeric answer next to
+	# the red discs. Missing or closed stores report zero, never a guess.
+	_fire_sites = int(services.get("fire_sites", 0))
+	_fire_coverage = float(services.get("fire_coverage", 0.0))
 	var operational: Array = []
 	for site in live:
 		if float(site.get("build_days_remaining", 0.0)) > 0.0:
@@ -381,13 +397,16 @@ func none_count() -> int:
 func legend_text() -> String:
 	return "\n".join([
 		_title.text, _sites_label.text, _served_label.text, _unserved_label.text,
-		_none_label.text, _hint.text,
+		_none_label.text, _fire_label.text, _hint.text,
 	])
 
 
 func accessibility_snapshot() -> Dictionary:
 	var rows: Array = []
-	for label in [_title, _sites_label, _served_label, _unserved_label, _none_label, _hint]:
+	for label in [
+		_title, _sites_label, _served_label, _unserved_label, _none_label, _fire_label,
+		_hint,
+	]:
 		rows.append({
 			"name": label.accessibility_name,
 			"description": label.accessibility_description,
