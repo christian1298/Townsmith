@@ -49,38 +49,39 @@ use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_tax_multipliers};
 use core_city::{
-    advise, bulldoze_refund, clamp_condition, compose_tax_multiplier, diff_selection,
-    evaluate_tutorial, first_construction_payment, heatmap_grid, normalize_rotation,
-    policy_placement_denial, projected_monthly_income, resolve_settlement_tax, road_cost,
-    service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
-    summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
-    AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime,
-    CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite,
-    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore,
-    DistrictHeatmap, DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest,
-    DistrictPolicyStore, DistrictSummary, Economy, EconomyTick, EditBatchError, EventError,
-    EventKind, EventRequest, EventStatus, EventStore, FireBuilding, FireState, FireStation,
-    FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind, IndustryStore,
-    InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput, LandValueStore,
-    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier,
-    Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
-    SettlementTaxSite, TaxLocation, TechTree, TourismAttraction, TourismAttractionKind,
-    TourismInput, TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine,
-    TransitLineRequest, TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
-    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
-    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
-    LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS,
-    MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
-    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
-    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
-    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
+    diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
+    normalize_rotation, plan_terraform, policy_placement_denial, projected_monthly_income,
+    resolve_settlement_tax, road_cost, service_funding_percent_to_multiplier,
+    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
+    summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath,
+    CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary, CityTier,
+    CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
+    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
+    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
+    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
+    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
+    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
+    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
+    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
+    RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
+    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
+    SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
+    TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
+    TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport,
+    TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
+    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
+    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
+    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
+    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
+    STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -1434,6 +1435,12 @@ struct TownsmithCore {
     movement_cache: Mutex<MovementCacheSlot>,
     terrain_deltas: Arc<RwLock<DeltaStore>>,
     terrain_seed: Mutex<Option<u64>>,
+    /// Last applied terraform brush inverse. Bridge-only process state: never
+    /// serialized and superseded by the next apply or world load/clear.
+    terraform_undo: Mutex<Option<TerraformUndo>>,
+    /// Token that owns [`Self::terraform_undo`], or `None` when absent.
+    terraform_undo_token: Mutex<Option<u64>>,
+    next_terraform_token: AtomicU64,
     /// Serialized saves waiting for an asynchronous durable write.
     prepared_saves: Mutex<BTreeMap<u64, PreparedSave>>,
     /// Worker write results keyed by prepared save token.
@@ -1490,6 +1497,9 @@ impl Default for TownsmithCore {
             movement_cache: Mutex::new(MovementCacheSlot::default()),
             terrain_deltas: Arc::new(RwLock::new(DeltaStore::new())),
             terrain_seed: Mutex::new(None),
+            terraform_undo: Mutex::new(None),
+            terraform_undo_token: Mutex::new(None),
+            next_terraform_token: AtomicU64::new(0),
             prepared_saves: Mutex::new(BTreeMap::new()),
             async_writes: Mutex::new(BTreeMap::new()),
             next_prepared_save: AtomicU64::new(0),
@@ -4575,6 +4585,7 @@ impl TownsmithCore {
             .bulldoze_snapshot
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.clear_terraform_undo();
         self.population
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -14079,6 +14090,7 @@ impl TownsmithCore {
             .bulldoze_snapshot
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.clear_terraform_undo();
         *lots_guard = lots;
         *settlements_guard = settlements;
         *guard = Some(store);
@@ -14384,7 +14396,371 @@ impl TownsmithCore {
             .terrain_seed
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
+        self.clear_terraform_undo();
         true
+    }
+
+    /// Plan a costed flatten or level terrain brush without mutating state.
+    ///
+    /// `mode` is `"flatten"` or `"level"`. Returns the plan fields `ok`,
+    /// `cells` (`PackedInt64Array`, flat `[x, z, ...]` sorted by `(z, x)`),
+    /// `cut_m3`, `fill_m3`, `cost`, and `reason` (stable code, empty on
+    /// success). A refused plan adds `error_code`/`error`. Bridge validation
+    /// failures use the standard `{ ok: false, error_code, error }` shape with
+    /// `invalid_seed`, `seed_mismatch`, `invalid_mode`, or
+    /// `coordinate_out_of_range`.
+    #[func]
+    fn terraform_preview(
+        &self,
+        seed: i64,
+        x: f64,
+        z: f64,
+        radius: f64,
+        target: f64,
+        mode: GString,
+    ) -> VarDictionary {
+        let (seed, request) =
+            match terraform_request_from_args(seed, x, z, radius, target, &mode.to_string()) {
+                Ok(value) => value,
+                Err((code, message)) => return placement_simple_error(code, message),
+            };
+        if let Some(error) = self.terraform_seed_error(seed) {
+            return error;
+        }
+        let completed = match self.terraform_completed_placements(seed) {
+            Ok(completed) => completed,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        match self.terraform_plan_for_seed(seed, &request, &completed) {
+            Ok(plan) => terraform_plan_dictionary(&plan),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Apply a terraform brush, charging the treasury before writing deltas.
+    ///
+    /// The plan is validated first; a refused plan leaves the treasury and
+    /// deltas untouched. A successful apply charges `plan.cost` through
+    /// [`charge_seed_treasury`], writes the changed heights through the
+    /// existing [`DeltaStore`], and stores the exact inverse for one
+    /// [`Self::terraform_undo`]. A write failure rolls the charge back and
+    /// leaves no undo token. The result is the plan payload plus `token`
+    /// (`0` when no cell changed), `charged`, `balance_before`,
+    /// `balance_after`, `delta_checksum`, and `edits`.
+    #[func]
+    fn terraform_apply(
+        &self,
+        seed: i64,
+        x: f64,
+        z: f64,
+        radius: f64,
+        target: f64,
+        mode: GString,
+    ) -> VarDictionary {
+        let (seed, request) =
+            match terraform_request_from_args(seed, x, z, radius, target, &mode.to_string()) {
+                Ok(value) => value,
+                Err((code, message)) => return placement_simple_error(code, message),
+            };
+        if let Some(error) = self.terraform_seed_error(seed) {
+            return error;
+        }
+        let completed = match self.terraform_completed_placements(seed) {
+            Ok(completed) => completed,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let plan = match self.terraform_plan_for_seed(seed, &request, &completed) {
+            Ok(plan) => plan,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        if !plan.ok {
+            return terraform_plan_dictionary(&plan);
+        }
+        let cost = plan.cost;
+
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (created, balance_before) = match economy_for_seed(&mut economy, seed) {
+            Ok((treasury, created)) => (created, treasury.balance),
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        if let Err((code, message)) = charge_seed_treasury(&mut economy, created, cost, "terraform")
+        {
+            return placement_simple_error(code, message);
+        }
+        let generator = WorldGenerator::new(seed);
+        let (written, checksum, edits) = {
+            let mut deltas = self
+                .terrain_deltas
+                .write()
+                .unwrap_or_else(|error| error.into_inner());
+            let outcome = apply_terraform(&request, &generator, &completed, &mut deltas);
+            let checksum = deltas.checksum();
+            let edits = deltas.edit_count();
+            (outcome, checksum, edits)
+        };
+        let outcome = match written {
+            Ok(outcome) if outcome.plan.ok => outcome,
+            Ok(outcome) => {
+                rollback_seed_charge(&mut economy, created, cost);
+                return terraform_plan_dictionary(&outcome.plan);
+            }
+            Err(error) => {
+                rollback_seed_charge(&mut economy, created, cost);
+                return placement_simple_error("edit_failed", error.to_string());
+            }
+        };
+        let balance_after = economy.as_ref().map_or(0.0, |treasury| treasury.balance);
+        drop(economy);
+
+        let token = match outcome.undo {
+            Some(undo) => {
+                let token = self.next_terraform_token.fetch_add(1, Ordering::SeqCst) + 1;
+                {
+                    let mut undo_slot = self
+                        .terraform_undo
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let mut token_slot = self
+                        .terraform_undo_token
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    *undo_slot = Some(undo);
+                    *token_slot = Some(token);
+                }
+                *self
+                    .terrain_seed
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(seed);
+                token
+            }
+            None => {
+                self.clear_terraform_undo();
+                0
+            }
+        };
+
+        let mut result = terraform_plan_dictionary(&outcome.plan);
+        result.set("token", token as i64);
+        result.set("charged", cost);
+        result.set("balance_before", balance_before);
+        result.set("balance_after", balance_after);
+        result.set(
+            "delta_checksum",
+            &GString::from(&format!("{checksum:016x}")),
+        );
+        result.set("edits", edits as i64);
+        result
+    }
+
+    /// Restore the delta store to the state captured by the last apply.
+    ///
+    /// `token` must be the token returned by that apply. The undo is
+    /// single-use: a second call or an unknown/superseded token reports
+    /// `unknown_token` and changes nothing. A negative token reports
+    /// `invalid_token`. Returns `{ ok, restored, edits, delta_checksum }`.
+    #[func]
+    fn terraform_undo(&self, token: i64) -> VarDictionary {
+        let Ok(token) = u64::try_from(token) else {
+            return placement_simple_error(
+                "invalid_token",
+                "terraform undo token must be non-negative",
+            );
+        };
+        let undo = {
+            let mut undo_slot = self
+                .terraform_undo
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut token_slot = self
+                .terraform_undo_token
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if token == 0 || *token_slot != Some(token) {
+                return placement_simple_error(
+                    "unknown_token",
+                    "no terraform undo is available for this token",
+                );
+            }
+            let Some(undo) = undo_slot.take() else {
+                *token_slot = None;
+                return placement_simple_error(
+                    "unknown_token",
+                    "no terraform undo is available for this token",
+                );
+            };
+            *token_slot = None;
+            undo
+        };
+        let restored = undo.cell_count();
+        let (result, checksum, edits, empty) = {
+            let mut deltas = self
+                .terrain_deltas
+                .write()
+                .unwrap_or_else(|error| error.into_inner());
+            match undo.undo(&mut deltas) {
+                Ok(()) => (
+                    Ok(()),
+                    deltas.checksum(),
+                    deltas.edit_count(),
+                    deltas.is_empty(),
+                ),
+                Err(error) => (Err(error), 0, 0, false),
+            }
+        };
+        match result {
+            Ok(()) => {
+                if empty {
+                    *self
+                        .terrain_seed
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = None;
+                }
+                let mut output = VarDictionary::new();
+                output.set("ok", true);
+                output.set("restored", restored as i64);
+                output.set("edits", edits as i64);
+                output.set(
+                    "delta_checksum",
+                    &GString::from(&format!("{checksum:016x}")),
+                );
+                output
+            }
+            Err(error) => {
+                let mut undo_slot = self
+                    .terraform_undo
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let mut token_slot = self
+                    .terraform_undo_token
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                *undo_slot = Some(undo);
+                *token_slot = Some(token);
+                placement_simple_error("edit_failed", error.to_string())
+            }
+        }
+    }
+
+    fn clear_terraform_undo(&self) {
+        let mut undo_slot = self
+            .terraform_undo
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut token_slot = self
+            .terraform_undo_token
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *undo_slot = None;
+        *token_slot = None;
+    }
+
+    fn terraform_seed_error(&self, seed: u64) -> Option<VarDictionary> {
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return Some(placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let active = *self
+                .terrain_seed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if active.is_some_and(|active| active != seed) {
+                return Some(placement_simple_error(
+                    "seed_mismatch",
+                    "terrain deltas belong to a different seed",
+                ));
+            }
+        }
+        {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if economy
+                .as_ref()
+                .is_some_and(|treasury| treasury.seed != seed)
+            {
+                return Some(placement_simple_error(
+                    "seed_mismatch",
+                    "the treasury belongs to a different seed",
+                ));
+            }
+        }
+        None
+    }
+
+    fn terraform_completed_placements(
+        &self,
+        seed: u64,
+    ) -> Result<Vec<Placement>, (&'static str, String)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed".to_string(),
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Ok(store
+            .placements
+            .iter()
+            .filter(|placement| {
+                construction
+                    .site(placement.id)
+                    .is_none_or(ConstructionSite::is_complete)
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn terraform_plan_for_seed(
+        &self,
+        seed: u64,
+        request: &TerraformRequest,
+        completed: &[Placement],
+    ) -> Result<TerraformPlan, (&'static str, String)> {
+        let active = *self
+            .terrain_seed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if active.is_some_and(|active| active != seed) {
+            return Err((
+                "seed_mismatch",
+                "terrain deltas belong to a different seed".to_string(),
+            ));
+        }
+        let generator = WorldGenerator::new(seed);
+        let deltas = self
+            .terrain_deltas
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let use_deltas = active == Some(seed);
+        Ok(plan_terraform(
+            request,
+            |cell_x, cell_z| {
+                let pos = TerrainPos::new(cell_x, cell_z);
+                if use_deltas {
+                    deltas.height_at(&generator, pos)
+                } else {
+                    generator.height_at(pos)
+                }
+            },
+            completed,
+        ))
     }
 
     /// Sample one terrain height for the placement preview.
@@ -17696,6 +18072,93 @@ fn charge_seed_treasury(
         ));
     }
     Ok(())
+}
+
+/// Reverse a terraform charge after the delta write fails.
+///
+/// A treasury opened by the failed call is removed so the failure cannot pin
+/// the seed; a pre-existing treasury gets the exact construction charge back.
+fn rollback_seed_charge(economy: &mut Option<Economy>, created: bool, amount: f64) {
+    if created {
+        *economy = None;
+    } else if let Some(treasury) = economy.as_mut() {
+        treasury.refund_construction(amount);
+    }
+}
+
+/// Parse the bridge terraform mode: `flatten` or `level`, case-insensitive.
+fn parse_terraform_mode(mode: &str) -> Result<TerraformMode, (&'static str, &'static str)> {
+    let trimmed = mode.trim();
+    if trimmed.eq_ignore_ascii_case("flatten") {
+        Ok(TerraformMode::Flatten)
+    } else if trimmed.eq_ignore_ascii_case("level") {
+        Ok(TerraformMode::Level)
+    } else {
+        Err(("invalid_mode", "terraform mode must be flatten or level"))
+    }
+}
+
+/// Validate and convert bridge terraform arguments into a core request.
+fn terraform_request_from_args(
+    seed: i64,
+    x: f64,
+    z: f64,
+    radius: f64,
+    target: f64,
+    mode: &str,
+) -> Result<(u64, TerraformRequest), (&'static str, String)> {
+    let seed = u64::try_from(seed).map_err(|_| {
+        (
+            "invalid_seed",
+            "world seed must be non-negative".to_string(),
+        )
+    })?;
+    let mode = parse_terraform_mode(mode).map_err(|(code, message)| (code, message.to_string()))?;
+    if !x.is_finite()
+        || !z.is_finite()
+        || x.abs() > f64::from(MAX_WORLD_COORD_M)
+        || z.abs() > f64::from(MAX_WORLD_COORD_M)
+    {
+        return Err((
+            "coordinate_out_of_range",
+            "terraform center must be finite and within ±1,000,000 m".to_string(),
+        ));
+    }
+    Ok((
+        seed,
+        TerraformRequest {
+            center: [x as f32, z as f32],
+            radius_m: radius as f32,
+            target_height_m: target as f32,
+            mode,
+        },
+    ))
+}
+
+/// Bridge dictionary for one terraform plan.
+fn terraform_plan_dictionary(plan: &TerraformPlan) -> VarDictionary {
+    let mut flat_cells = Vec::with_capacity(plan.cells.len() * 2);
+    for [x, z] in &plan.cells {
+        flat_cells.push(*x);
+        flat_cells.push(*z);
+    }
+    let mut result = VarDictionary::new();
+    result.set("ok", plan.ok);
+    result.set("cells", &PackedInt64Array::from(flat_cells).to_variant());
+    result.set("cell_count", plan.cells.len() as i64);
+    result.set("cut_m3", plan.cut_m3);
+    result.set("fill_m3", plan.fill_m3);
+    result.set("cost", plan.cost);
+    let reason = plan.reason.as_deref().unwrap_or("");
+    result.set("reason", &GString::from(reason));
+    if !plan.ok {
+        result.set("error_code", &GString::from(reason));
+        result.set(
+            "error",
+            &GString::from(format!("terraform plan refused: {reason}").as_str()),
+        );
+    }
+    result
 }
 
 /// Parse the bridge construction-clock mode.
@@ -30377,6 +30840,31 @@ mod tests {
     }
 
     #[test]
+    fn terraform_mode_parsing_is_stable() {
+        assert_eq!(
+            parse_terraform_mode("flatten").expect("flatten"),
+            TerraformMode::Flatten
+        );
+        assert_eq!(
+            parse_terraform_mode(" FLATTEN ").expect("case-insensitive"),
+            TerraformMode::Flatten
+        );
+        assert_eq!(
+            parse_terraform_mode("level").expect("level"),
+            TerraformMode::Level
+        );
+        assert_eq!(
+            parse_terraform_mode("Level").expect("case-insensitive"),
+            TerraformMode::Level
+        );
+        for invalid in ["", "smooth", "flatten_terrain", "raise"] {
+            let (code, message) = parse_terraform_mode(invalid).expect_err("invalid mode");
+            assert_eq!(code, "invalid_mode");
+            assert!(message.contains("flatten or level"));
+        }
+    }
+
+    #[test]
     fn upgrade_plan_enforces_the_maximum_tier() {
         let store = upgrade_test_store();
         let construction = upgrade_test_construction();
@@ -30442,5 +30930,31 @@ mod tests {
         assert_eq!(placement.id, 1);
         assert_eq!(placement.resident_capacity, 4);
         assert_eq!(placement.condition_at_s, Some(400.0));
+    }
+
+    #[test]
+    fn rollback_seed_charge_restores_created_and_preexisting_treasuries() {
+        let mut created = None;
+        let created_flag = {
+            let (_, created_flag) = economy_for_seed(&mut created, 2026).expect("open");
+            created_flag
+        };
+        assert!(created_flag);
+        charge_seed_treasury(&mut created, created_flag, 25.0, "terraform").expect("charge");
+        rollback_seed_charge(&mut created, created_flag, 25.0);
+        assert!(created.is_none());
+
+        let mut existing = Some(Economy::new(2026));
+        existing.as_mut().expect("treasury").balance = 500.0;
+        let created_flag = {
+            let (_, created_flag) = economy_for_seed(&mut existing, 2026).expect("treasury");
+            created_flag
+        };
+        assert!(!created_flag);
+        charge_seed_treasury(&mut existing, created_flag, 25.0, "terraform").expect("charge");
+        rollback_seed_charge(&mut existing, created_flag, 25.0);
+        let treasury = existing.as_ref().expect("pre-existing treasury stays open");
+        assert!((treasury.balance - 500.0).abs() < 1e-9);
+        assert!((treasury.construction_spent).abs() < 1e-9);
     }
 }
