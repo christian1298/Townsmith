@@ -145,7 +145,7 @@ func _ready() -> void:
 	pad_ok = _expect(panel.hints_button().has_focus(), "pad.hints_focus") and pad_ok
 	pad_ok = _expect(panel.handle_pad("ui_accept"), "pad.accept") and pad_ok
 	pad_ok = _expect(_toggle_signals == 1, "pad.signal_once") and pad_ok
-	pad_ok = _expect(panel.rows().size() == 8, "pad.row_count") and pad_ok
+	pad_ok = _expect(panel.rows().size() == 9, "pad.row_count") and pad_ok
 
 	# 9. EN/DE parity for the row, the legend, the reason, and the `—` state.
 	i18n.set_locale("de")
