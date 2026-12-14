@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-19
+updated: 2026-12-20
 tags:
   - townsmith
   - qa
@@ -258,6 +258,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-49 | Build three homes and a workshop, attach a fire station to the workshop, then trigger a fire and wait. | The F1/HUD fire line names active and stalled buildings; a covered fire charges the response fee with no condition loss, while an uncovered one burns out after the response window, damages the structure, and stalls residents. A new fire raises one warning toast with a fly-to anchor; repeating reads stay silent. Values persist through save/load, and EN/DE labels differ. Headless contract: `FIRE_SERVICE status=ok checks=55 cover=1 risk=1 extinguish=1 uncovered=1 persist=1 i18n=1`. |
 
 | B-50 | Place homes and a clinic, let the sim run, then remove the clinic and let it run again. | The F1 **Health** row shows sick residents, sick percent, health percent, and absent workers; with no clinic it reads — and nothing decays. A clinic lowers sickness and recovers health; removing it lets sickness rise (capped) and health decay. A sick share above 10% raises one polite warning. Values persist through save/load, pad focus reaches the row, and EN/DE labels differ. Headless contract: `HEALTH status=ok checks=46 clinic=1 sick=1 recover=1 neutral=1 persist=1 i18n=1`. |
+
+| B-49 | Run `cargo run -p townsmith-content -- save inspect <save.json>`, then `save migrate <save.json> /tmp/out.json`, then inspect the output; try migrating to the input path and to an existing file. | Inspect prints the version, day, population, section list, and checksum without modifying the input; migrate writes a new file with the registered versions applied and a diff summary; same-path and existing-output are refused with stable codes; a save newer than this build is refused; the input file is byte-identical afterwards. |
 
 **Pass / Fail / Notes:**
 

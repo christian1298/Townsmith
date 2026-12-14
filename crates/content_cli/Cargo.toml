@@ -12,3 +12,7 @@ path = "src/main.rs"
 [dependencies]
 core_city.workspace = true
 serde_json.workspace = true
+# The offline save commands reuse the authoritative loader/writer in
+# `townsmith_server::save` instead of duplicating the envelope and its
+# validation rules.
+townsmith-server = { path = "../server" }
