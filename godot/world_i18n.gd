@@ -1030,6 +1030,7 @@ const TABLES := {
 		"base.ui.help.architect": "First-person view at the selected door · M / Esc returns to Mayor",
 		"base.ui.help.views": "Ctrl+1–4 save a view · Shift+1–4 recall · LB/RB + D-pad on a gamepad",
 		"base.ui.camera.view_saved": "View {view} saved",
+		"base.ui.camera.view_recalled": "View {view} recalled",
 
 		# Controls reference (docs/94 §23). Keys mirror the world bindings.
 		"base.ui.controls.title": "Controls",
@@ -1779,6 +1780,10 @@ const TABLES := {
 		"base.ui.menu.settings.announcements.off": "Off",
 		"base.ui.menu.settings.announcements.polite": "Polite",
 		"base.ui.menu.settings.announcements.assertive": "Assertive",
+		"base.ui.menu.settings.verbosity": "Announcement verbosity",
+		"base.ui.menu.settings.verbosity.minimal": "Minimal",
+		"base.ui.menu.settings.verbosity.normal": "Normal",
+		"base.ui.menu.settings.verbosity.verbose": "Verbose",
 		"base.ui.menu.settings.notifications.section": "Notification categories",
 		"base.ui.menu.settings.notifications.construction": "Construction",
 		"base.ui.menu.settings.notifications.economy": "Economy",
@@ -1811,6 +1816,7 @@ const TABLES := {
 		"base.ui.menu.a11y.camera_zoom_to_cursor_hint": "Zooming keeps the ground point under the pointer fixed; Off zooms toward the screen centre",
 		"base.ui.menu.a11y.privacy_hint": "Chooses whether crash reports are written locally; nothing is uploaded",
 		"base.ui.menu.a11y.announcements_hint": "Announces toasts to a screen reader: Off, Polite, or Assertive",
+		"base.ui.menu.a11y.verbosity_hint": "Minimal keeps errors, Normal the usual lines, Verbose adds routine confirmations",
 		"base.ui.menu.a11y.notifications_hint": "Shows this category as Off, Banner, or Banner plus history",
 		"base.ui.menu.a11y.notifications_system_hint": "System and error toasts; errors always stay in history even when banners are off",
 		"base.ui.menu.a11y.privacy_notice": "Crash report consent",
@@ -2854,6 +2860,7 @@ const TABLES := {
 		"base.ui.help.architect": "Ego-Ansicht an der ausgewählten Tür · M / Esc kehrt zum Bürgermeistermodus zurück",
 		"base.ui.help.views": "Strg+1–4: Ansicht speichern · Umschalt+1–4: abrufen · LB/RB + Steuerkreuz am Gamepad",
 		"base.ui.camera.view_saved": "Ansicht {view} gespeichert",
+		"base.ui.camera.view_recalled": "Ansicht {view} abgerufen",
 
 		# Steuerungsübersicht (docs/94 §23). Tasten entsprechen den Weltbelegungen.
 		"base.ui.controls.title": "Steuerung",
@@ -3600,6 +3607,10 @@ const TABLES := {
 		"base.ui.menu.settings.announcements.off": "Aus",
 		"base.ui.menu.settings.announcements.polite": "Höflich",
 		"base.ui.menu.settings.announcements.assertive": "Bestimmend",
+		"base.ui.menu.settings.verbosity": "Ansage-Ausführlichkeit",
+		"base.ui.menu.settings.verbosity.minimal": "Minimal",
+		"base.ui.menu.settings.verbosity.normal": "Normal",
+		"base.ui.menu.settings.verbosity.verbose": "Ausführlich",
 		"base.ui.menu.settings.notifications.section": "Benachrichtigungskategorien",
 		"base.ui.menu.settings.notifications.construction": "Bau",
 		"base.ui.menu.settings.notifications.economy": "Wirtschaft",
@@ -3632,6 +3643,7 @@ const TABLES := {
 		"base.ui.menu.a11y.camera_zoom_to_cursor_hint": "Beim Zoomen bleibt der Geländepunkt unter dem Zeiger stehen; Aus zoomt zur Bildschirmmitte",
 		"base.ui.menu.a11y.privacy_hint": "Legt fest, ob Absturzberichte lokal geschrieben werden; nichts wird hochgeladen",
 		"base.ui.menu.a11y.announcements_hint": "Sagt Benachrichtigungen über einen Bildschirmleser an: Aus, Höflich oder Bestimmend",
+		"base.ui.menu.a11y.verbosity_hint": "Wie viel angesagt wird: Minimal behält Fehler, Normal den heutigen Umfang, Ausführlich auch Routinebestätigungen",
 		"base.ui.menu.a11y.notifications_hint": "Zeigt diese Kategorie als Aus, Einblendung oder Einblendung plus Verlauf",
 		"base.ui.menu.a11y.notifications_system_hint": "System- und Fehlerbenachrichtigungen; Fehler bleiben immer im Verlauf, auch wenn Einblendungen aus sind",
 		"base.ui.menu.a11y.privacy_notice": "Einwilligung zu Absturzberichten",

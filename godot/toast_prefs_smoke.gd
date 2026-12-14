@@ -240,8 +240,13 @@ func _run() -> void:
 	if controls.size() == MenuSettings.NOTIFICATION_CATEGORIES.size():
 		_check(
 			_menu._settings_announcements.focus_neighbor_bottom
-				== controls[0].get_path(),
+				== _menu._settings_verbosity.get_path(),
 			"pad.announcements_out"
+		)
+		_check(
+			_menu._settings_verbosity.focus_neighbor_bottom
+				== controls[0].get_path(),
+			"pad.verbosity_out"
 		)
 		for index in controls.size() - 1:
 			_check(

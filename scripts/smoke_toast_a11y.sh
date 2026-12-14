@@ -5,6 +5,7 @@
 # queue, and pause overlay, then the real main menu Accessibility row:
 #
 #   TOAST_A11Y status=ok checks=<n> polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1
+#   A11Y_VERBOSITY status=ok checks=<n> minimal=1 normal=1 verbose=1 persist=1 off=1 pad=1 i18n=1
 #
 # It proves severity mapping (polite info, assertive error), queued delivery
 # without drops or interruption, the 2 s dedupe while history keeps counting,
@@ -39,4 +40,10 @@ if [[ ! "$LINE" =~ ^TOAST_A11Y\ status=ok\ checks=[0-9]+\ polite=1\ assertive=1\
 	echo "Toast a11y contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi
+VERBOSITY_LINE="$(grep "A11Y_VERBOSITY " <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$VERBOSITY_LINE" =~ ^A11Y_VERBOSITY\ status=ok\ checks=[0-9]+\ minimal=1\ normal=1\ verbose=1\ persist=1\ off=1\ pad=1\ i18n=1$ ]]; then
+	echo "Verbosity contract mismatch: ${VERBOSITY_LINE:-no marker}" >&2
+	exit 1
+fi
 echo "TOAST_A11Y_SMOKE status=ok"
+echo "A11Y_VERBOSITY_SMOKE status=ok"

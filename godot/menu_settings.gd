@@ -25,6 +25,7 @@ extends RefCounted
 ##     color_mode = "off"
 ##     reduced_motion = false
 ##     toast_announcements = "polite"
+##     toast_verbosity = "normal"
 ##
 ##     [gameplay]
 ##     autosave_seconds = 30
@@ -108,6 +109,15 @@ extends RefCounted
 ## world reads the live value at setup; it lives in `[accessibility]`, is per
 ## profile like every other setting, and unknown/wrong-typed values fall back
 ## to `polite`.
+##
+## `toast_verbosity` is one of `TOAST_VERBOSITY_LEVELS` (`minimal`, `normal`,
+## `verbose`) and defaults to `normal`, so an old file keeps today's chatter.
+## It only classifies announcements, never rewrites them: `minimal` keeps
+## errors and focus-critical lines, `normal` keeps everything that shipped
+## before this setting, and `verbose` also announces routine confirmations
+## (camera presets, filter changes). `off` always wins over every level. It
+## lives in `[accessibility]` beside `toast_announcements` and is read by
+## `toast_a11y.gd`; unknown or wrong-typed values fall back to `normal`.
 ##
 ## `notification_prefs` maps the five toast categories (`construction`,
 ## `economy`, `citizens`, `multiplayer`, `system`) to `off`, `banner`, or
@@ -209,6 +219,11 @@ const DEFAULT_REDUCED_MOTION := false
 ## default and still makes errors assertive; see `toast_a11y.gd`.
 const TOAST_ANNOUNCEMENT_MODES := ["off", "polite", "assertive"]
 const DEFAULT_TOAST_ANNOUNCEMENTS := "polite"
+## Announcement verbosity: minimal (errors and focus-critical lines only),
+## normal (everything that shipped before this setting, the default), verbose
+## (also routine confirmations). See `toast_a11y.gd` for the class rules.
+const TOAST_VERBOSITY_LEVELS := ["minimal", "normal", "verbose"]
+const DEFAULT_TOAST_VERBOSITY := "normal"
 ## Per-category notification preferences (docs/102). Every category defaults to
 ## `banner_history`, matching the shipped behaviour before the setting existed.
 const NOTIFICATION_CATEGORIES := [
@@ -240,6 +255,10 @@ static var _reduced_motion_loaded := false
 ## `apply_toast_announcements` and `load_toast_announcements`.
 static var toast_announcements := DEFAULT_TOAST_ANNOUNCEMENTS
 static var _toast_announcements_loaded := false
+## Live announcement verbosity read by the world. Updated by
+## `apply_toast_verbosity` and `load_toast_verbosity`.
+static var toast_verbosity := DEFAULT_TOAST_VERBOSITY
+static var _toast_verbosity_loaded := false
 ## Live per-category notification preferences read by the world's toast sink.
 ## Updated by `apply_notification_pref(s)`/`load_notification_prefs`.
 static var notification_prefs: Dictionary = DEFAULT_NOTIFICATION_PREFS.duplicate()
@@ -531,6 +550,39 @@ static func ensure_toast_announcements_loaded(path: String = ACTIVE_PATH) -> Str
 
 static func toast_announcements_index(raw) -> int:
 	return TOAST_ANNOUNCEMENT_MODES.find(sanitize_toast_announcements(raw))
+
+
+## One of `TOAST_VERBOSITY_LEVELS`; anything else (including null and the wrong
+## type) falls back to `normal`.
+static func sanitize_toast_verbosity(raw) -> String:
+	var value := str(raw).strip_edges().to_lower() if raw != null else ""
+	return value if TOAST_VERBOSITY_LEVELS.has(value) else DEFAULT_TOAST_VERBOSITY
+
+
+## Set the live verbosity and mark it loaded. Returns the applied level.
+static func apply_toast_verbosity(raw) -> String:
+	toast_verbosity = sanitize_toast_verbosity(raw)
+	_toast_verbosity_loaded = true
+	return toast_verbosity
+
+
+## Read `[accessibility] toast_verbosity` from `path` into the live value.
+static func load_toast_verbosity(path: String = ACTIVE_PATH) -> String:
+	var state := load_from(path)
+	return apply_toast_verbosity(
+		state.get("toast_verbosity", DEFAULT_TOAST_VERBOSITY)
+	)
+
+
+## Load the level once per process; a world opened directly calls this at setup.
+static func ensure_toast_verbosity_loaded(path: String = ACTIVE_PATH) -> String:
+	if _toast_verbosity_loaded:
+		return toast_verbosity
+	return load_toast_verbosity(path)
+
+
+static func toast_verbosity_index(raw) -> int:
+	return TOAST_VERBOSITY_LEVELS.find(sanitize_toast_verbosity(raw))
 
 
 ## One of `NOTIFICATION_MODES`; null, wrong types, and unknown tokens fall back
@@ -973,6 +1025,7 @@ static func defaults() -> Dictionary:
 		"language": DEFAULT_LANGUAGE,
 		"reduced_motion": DEFAULT_REDUCED_MOTION,
 		"toast_announcements": DEFAULT_TOAST_ANNOUNCEMENTS,
+		"toast_verbosity": DEFAULT_TOAST_VERBOSITY,
 		"notification_prefs": DEFAULT_NOTIFICATION_PREFS.duplicate(),
 		"autosave_seconds": DEFAULT_AUTOSAVE_SECONDS,
 		"slot_sort": DEFAULT_SLOT_SORT,
@@ -988,7 +1041,7 @@ static func defaults() -> Dictionary:
 ## Read `path` and return
 ## `{version, volume, muted, window_mode, vsync, fps_cap, ui_scale,
 ## sensitivity, invert_y, color_mode, language, reduced_motion,
-## toast_announcements, autosave_seconds, day_night, weather_visuals,
+## toast_announcements, toast_verbosity, autosave_seconds, day_night, weather_visuals,
 ## crash_reports, loaded}`. `loaded` is
 ## toast_announcements, autosave_seconds, day_night, camera_edge_scroll,
 ## camera_zoom_to_cursor, crash_reports, loaded}`. `loaded` is
@@ -1041,6 +1094,11 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 	result["toast_announcements"] = sanitize_toast_announcements(
 		config.get_value(
 			"accessibility", "toast_announcements", DEFAULT_TOAST_ANNOUNCEMENTS
+		)
+	)
+	result["toast_verbosity"] = sanitize_toast_verbosity(
+		config.get_value(
+			"accessibility", "toast_verbosity", DEFAULT_TOAST_VERBOSITY
 		)
 	)
 	var notification_values := {}
@@ -1106,7 +1164,8 @@ static func save_to(
 	day_night_value = null,
 	weather_visuals_value = null,
 	camera_edge_scroll_value = null,
-	camera_zoom_to_cursor_value = null
+	camera_zoom_to_cursor_value = null,
+	toast_verbosity_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1160,6 +1219,11 @@ static func save_to(
 		if toast_announcements_value == null
 		else toast_announcements_value
 	)
+	var toast_verbosity_level = (
+		existing["toast_verbosity"]
+		if toast_verbosity_value == null
+		else toast_verbosity_value
+	)
 	var notification_values = (
 		existing["notification_prefs"]
 		if notification_prefs_value == null
@@ -1187,6 +1251,11 @@ static func save_to(
 		"accessibility",
 		"toast_announcements",
 		sanitize_toast_announcements(toast_announcements_mode)
+	)
+	config.set_value(
+		"accessibility",
+		"toast_verbosity",
+		sanitize_toast_verbosity(toast_verbosity_level)
 	)
 	for category in NOTIFICATION_CATEGORIES:
 		config.set_value(
