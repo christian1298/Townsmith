@@ -32,7 +32,8 @@ const WorldI18n = preload("res://world_i18n.gd")
 const ROW_HOUSING := "housing"
 const ROW_JOBS := "jobs"
 const ROW_UTILITIES := "utilities"
-const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES]
+const ROW_EDUCATION := "education"
+const ROW_KEYS := [ROW_HOUSING, ROW_JOBS, ROW_UTILITIES, ROW_EDUCATION]
 
 const STATE_SHORT := "short"
 const STATE_BALANCED := "balanced"
@@ -207,12 +208,14 @@ func refresh(city: Dictionary, utilities: Dictionary) -> Dictionary:
 	_refresh_housing(city)
 	_refresh_jobs(city)
 	_refresh_utilities(utilities)
+	_refresh_education(city)
 	_refresh_hints()
 	return {
 		"ok": true,
 		ROW_HOUSING: _statuses[ROW_HOUSING],
 		ROW_JOBS: _statuses[ROW_JOBS],
 		ROW_UTILITIES: _statuses[ROW_UTILITIES],
+		ROW_EDUCATION: _statuses[ROW_EDUCATION],
 	}
 
 
@@ -613,6 +616,36 @@ func _refresh_utilities(utilities: Dictionary) -> void:
 	)
 
 
+func _refresh_education(city: Dictionary) -> void:
+	var students := _float(city, "school_covered")
+	var seats := _float(city, "school_capacity")
+	var qualified := _float(city, "qualified_share")
+	var available := bool(city.get("ok", false)) and seats > 0.0
+	if not available:
+		_set_unavailable(ROW_EDUCATION, "Education", "Education coverage")
+		return
+	var state := _classify(students, seats)
+	var detail := _t(
+		"base.ui.demand.education.line",
+		"{students} students / {capacity} seats · {qualified}% qualified",
+		{
+			"students": _fmt_float(students),
+			"capacity": _fmt_float(seats),
+			"qualified": _fmt_float(clampf(qualified, 0.0, 1.0) * 100.0),
+		}
+	)
+	_set_row(
+		ROW_EDUCATION,
+		_t("base.ui.demand.row.education", "Education"),
+		state,
+		detail,
+		_t(
+			"base.ui.demand.unit.education",
+			"Unit: students taught versus school seats; qualified is the workforce share."
+		)
+	)
+
+
 func _set_row(key: String, title: String, state: String, detail: String, unit: String) -> void:
 	var entry: Dictionary = _by_key[key]
 	var header: Button = entry["header"]
@@ -677,6 +710,8 @@ func _empty_a11y_name(key: String) -> String:
 		fallback = "Jobs demand"
 	elif key == ROW_UTILITIES:
 		fallback = "Utility capacity"
+	elif key == ROW_EDUCATION:
+		fallback = "Education coverage"
 	return _t("base.ui.demand.a11y.%s" % key, fallback)
 
 
@@ -690,6 +725,8 @@ func _unit_short(key: String) -> String:
 		fallback = "residents vs homes"
 	elif key == ROW_JOBS:
 		fallback = "workers vs jobs"
+	elif key == ROW_EDUCATION:
+		fallback = "students vs seats"
 	return _t("base.ui.demand.unit_short.%s" % key, fallback)
 
 

@@ -5893,9 +5893,10 @@ impl TownsmithCore {
     /// completed construction sites contribute population or jobs.
     #[func]
     fn city_summary(&self) -> VarDictionary {
-        // Hold the three stores in the established world -> construction ->
-        // settlement order so the HUD cannot read a torn placement/site
-        // snapshot. `summarize` only needs references, so no clone is needed.
+        // Hold the stores in the established world -> construction ->
+        // settlement -> population -> services order so the HUD cannot read a
+        // torn placement/site snapshot. `summarize` only needs references, so
+        // no clone is needed.
         let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
         let construction = self
             .construction
@@ -5910,7 +5911,11 @@ impl TownsmithCore {
             .population
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let summary = match placements.as_ref() {
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut summary = match placements.as_ref() {
             Some(placements) => {
                 let empty_runtime = CityRuntime::new(placements.seed);
                 let runtime = population
@@ -5924,6 +5929,14 @@ impl TownsmithCore {
                 ..CitySummary::default()
             },
         };
+        if let Some(store) = services
+            .as_ref()
+            .filter(|store| placements.as_ref().is_some_and(|p| p.seed == store.seed))
+        {
+            summary.qualified_share = store.mean_qualified_share();
+            summary.school_capacity = store.school_capacity;
+            summary.school_covered = store.school_covered;
+        }
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("population", summary.population as i64);
@@ -5945,6 +5958,9 @@ impl TownsmithCore {
         result.set("completed_buildings", summary.completed_buildings as i64);
         result.set("construction_sites", summary.construction_sites as i64);
         result.set("settlements", summary.settlements as i64);
+        result.set("qualified_share", f64::from(summary.qualified_share));
+        result.set("school_capacity", summary.school_capacity);
+        result.set("school_covered", summary.school_covered);
         result
     }
 
@@ -7690,6 +7706,12 @@ impl TownsmithCore {
     /// Only existing stores for the matching seed are touched, so a closed or
     /// foreign store is left alone. Errors come from invalid day steps.
     fn advance_infrastructure_lead(&self, seed: u64, days: f32) -> Result<(), String> {
+        // Qualification follows the same simulated day clock. Collect the
+        // consumers and their settlement before taking the service lock so the
+        // documented world -> construction -> settlement -> population ->
+        // services order is preserved.
+        let consumers = self.collect_service_consumers();
+        let settlement_of = self.service_settlement_map();
         {
             let mut guard = self
                 .utilities
@@ -7706,6 +7728,9 @@ impl TownsmithCore {
                 .unwrap_or_else(|error| error.into_inner());
             if let Some(store) = guard.as_mut().filter(|store| store.seed == seed) {
                 store.tick(days).map_err(|error| error.to_string())?;
+                store
+                    .advance_qualification(days, &consumers, &settlement_of)
+                    .map_err(|error| error.to_string())?;
             }
         }
         Ok(())
@@ -9271,6 +9296,33 @@ impl TownsmithCore {
                 .is_some_and(|store| store.seed == runtime.seed)
         });
         completed_service_consumers(world.as_ref(), &construction, runtime)
+    }
+
+    /// Map placement ids to the settlement that owns their centre.
+    ///
+    /// Unclaimed placements are omitted, so [`ServiceStore::advance_qualification`]
+    /// falls back to its `0` bucket for them.
+    fn service_settlement_map(&self) -> BTreeMap<u64, u64> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (Some(world), Some(settlements)) = (world.as_ref(), settlements.as_ref()) else {
+            return BTreeMap::new();
+        };
+        if settlements.seed != world.seed {
+            return BTreeMap::new();
+        }
+        let mut map = BTreeMap::new();
+        for placement in &world.placements {
+            let x = placement.center[0].round() as i32;
+            let z = placement.center[2].round() as i32;
+            if let Some(settlement) = settlements.owner_at(x, z) {
+                map.insert(placement.id, settlement.id);
+            }
+        }
+        map
     }
 
     fn civic_research_per_day(&self, seed: u64) -> f64 {
@@ -15763,6 +15815,8 @@ fn service_closed_payload(consumers: usize) -> VarDictionary {
     result.set("clinic_capacity", 0.0);
     result.set("fire_capacity", 0.0);
     result.set("police_capacity", 0.0);
+    result.set("school_covered", 0.0);
+    result.set("qualified_share", 0.0);
     result.set("school_coverage", 0.0);
     result.set("clinic_coverage", 0.0);
     result.set("fire_coverage", 0.0);
@@ -15811,6 +15865,8 @@ fn service_payload(store: &ServiceStore, report: &ServiceReport) -> VarDictionar
     result.set("clinic_capacity", report.clinic_capacity);
     result.set("fire_capacity", report.fire_capacity);
     result.set("police_capacity", report.police_capacity);
+    result.set("school_covered", report.school_served);
+    result.set("qualified_share", f64::from(store.mean_qualified_share()));
     result.set("school_coverage", f64::from(report.school_coverage));
     result.set("clinic_coverage", f64::from(report.clinic_coverage));
     result.set("fire_coverage", f64::from(report.fire_coverage));
@@ -20332,7 +20388,12 @@ mod tests {
         let decoded = services_from_world_json(&json)
             .expect("parse")
             .expect("present");
-        assert_eq!(decoded, store);
+        // Derived coverage totals are not persisted; the payload stays equal.
+        assert_eq!(
+            decoded.to_json_pretty().expect("decoded json"),
+            store.to_json_pretty().expect("source json")
+        );
+        assert_eq!(decoded.checksum(), store.checksum());
         assert!(services_from_world_json("{}").expect("old save").is_none());
     }
 
