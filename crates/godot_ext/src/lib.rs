@@ -49,24 +49,24 @@ use core_city::{
     evaluate_tutorial, first_construction_payment, heatmap_grid, normalize_rotation,
     policy_placement_denial, projected_monthly_income, resolve_settlement_tax, road_cost,
     service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
-    summarize, summarize_district, summarize_heatmap, AdvisorInput, AdvisorReport, Age, AgeState,
-    CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary, CityTier,
-    CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale,
-    ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
-    EditBatchError, FireBuilding, FireState, FireStation, FireStore, Home, Household, IndustryKind,
-    IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest, LotStore,
-    MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens,
-    NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest,
-    PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
+    summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
+    AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityLayout, CityRuntime, CitySummary,
+    CityTier, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
+    ConstructionTimeScale, ContentPack, ContentRegistry, DistrictHeatmap, DistrictPolicy,
+    DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy,
+    EconomyTick, EditBatchError, FireBuilding, FireState, FireStation, FireStore, Home, Household,
+    IndustryKind, IndustryStore, InfrastructureCosts, LifecycleTick, Lot, LotError, LotRequest,
+    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
+    NamedCitizens, NamedSave, PackError, PlacedBlueprintEdit, Placement, PlacementError,
+    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
+    ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore,
+    RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement,
     SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
     TaxLocation, TechTree, Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind,
     UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
     WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
     ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FULL_CONDITION,
+    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
     MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
     MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
     MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
@@ -9525,6 +9525,77 @@ impl TownsmithCore {
         self.advance_fire(seed)
     }
 
+    /// Force a fire at one placement for a scripted scenario or a smoke.
+    ///
+    /// The same path a natural roll takes is used afterwards: `fire_tick`
+    /// resolves coverage, fees, damage, and stalls. Returns the refreshed
+    /// summary; `already_burning` and `unknown_placement` are refused without
+    /// changing the store.
+    #[func]
+    fn fire_ignite(&self, seed: i64, placement_id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(placement_id) = u64::try_from(placement_id) else {
+            return placement_simple_error(
+                "invalid_placement",
+                "placement id must be non-negative",
+            );
+        };
+        let center = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_ref() else {
+                return placement_simple_error("no_world", "no world placement store is open");
+            };
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+            let Some(placement) = store
+                .placements
+                .iter()
+                .find(|placement| placement.id == placement_id)
+            else {
+                return placement_simple_error(
+                    "unknown_placement",
+                    format!("placement {placement_id} is not in this world"),
+                );
+            };
+            [placement.center[0], placement.center[2]]
+        };
+        let day = self.fire_day(seed);
+        {
+            let mut guard = self.fire.lock().unwrap_or_else(|error| error.into_inner());
+            let store = match guard.as_mut() {
+                Some(store) if store.seed == seed => store,
+                Some(_) => {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the fire store belongs to a different seed",
+                    );
+                }
+                None => guard.get_or_insert_with(|| FireStore::new(seed)),
+            };
+            if store.active.contains_key(&placement_id) {
+                return placement_simple_error(
+                    "already_burning",
+                    format!("placement {placement_id} is already burning"),
+                );
+            }
+            store.active.insert(
+                placement_id,
+                ActiveFire {
+                    center,
+                    started_day: day,
+                    ticks_left: FIRE_RESPONSE_TICKS,
+                },
+            );
+        }
+        self.fire_state()
+    }
+
     fn advance_fire(&self, seed: u64) -> VarDictionary {
         let day = self.fire_day(seed);
         let (stations, buildings) = self.fire_inputs(seed);
@@ -16469,6 +16540,8 @@ fn fire_payload(
         row.set("placement_id", id as i64);
         row.set("ticks_left", i64::from(fire.ticks_left));
         row.set("started_day", i64::from(fire.started_day));
+        row.set("x", f64::from(fire.center[0]));
+        row.set("z", f64::from(fire.center[1]));
         row.set(
             "covered",
             stations
