@@ -32,6 +32,7 @@
 //! save written before upgrades existed loads as tier `0` and re-serializes
 //! byte-identically.
 
+use core_structure::StructuralSystem;
 use serde::{Deserialize, Serialize};
 
 use crate::construction::ConstructionStore;
@@ -116,6 +117,56 @@ impl UpgradePlan {
 #[must_use]
 pub fn tier_name(tier: u8) -> Option<&'static str> {
     MATERIAL_TIER_NAMES.get(usize::from(tier)).copied()
+}
+
+/// Structural system whose D-024 limits a material tier unlocks.
+///
+/// The mapping follows the readable material ladder rather than a
+/// per-blueprint override:
+///
+/// | Tier | Material stage | Structural system |
+/// |---:|---|---|
+/// | 0 | tent/shed | [`StructuralSystem::Tent`] |
+/// | 1 | timber | [`StructuralSystem::TimberFrame`] |
+/// | 2 | stone | [`StructuralSystem::LoadBearingStone`] |
+/// | 3 | half-timber | [`StructuralSystem::HalfTimber`] |
+/// | 4 | brick | [`StructuralSystem::LoadBearingBrick`] |
+/// | 5 | concrete | [`StructuralSystem::ReinforcedConcrete`] |
+/// | 6 | steel/glass | [`StructuralSystem::SteelFrame`] |
+///
+/// Tier `0` is the temporary as-built stage, so it carries the tent limits
+/// even when the record was placed as a shed. `None` is returned outside
+/// `0..=MAX_UPGRADE_TIER`.
+#[must_use]
+pub fn tier_system(tier: u8) -> Option<StructuralSystem> {
+    match tier {
+        0 => Some(StructuralSystem::Tent),
+        1 => Some(StructuralSystem::TimberFrame),
+        2 => Some(StructuralSystem::LoadBearingStone),
+        3 => Some(StructuralSystem::HalfTimber),
+        4 => Some(StructuralSystem::LoadBearingBrick),
+        5 => Some(StructuralSystem::ReinforcedConcrete),
+        6 => Some(StructuralSystem::SteelFrame),
+        _ => None,
+    }
+}
+
+/// Predicted maximum above-ground story count at a material tier.
+///
+/// Pure and funds-free, like [`upgrade_plan`]. `None` outside
+/// `0..=MAX_UPGRADE_TIER`.
+#[must_use]
+pub fn tier_max_stories(tier: u8) -> Option<u16> {
+    tier_system(tier).map(StructuralSystem::max_stories)
+}
+
+/// Predicted maximum above-ground height in metres at a material tier.
+///
+/// Pure and funds-free, like [`upgrade_plan`]. `None` outside
+/// `0..=MAX_UPGRADE_TIER`.
+#[must_use]
+pub fn tier_max_height_m(tier: u8) -> Option<f32> {
+    tier_system(tier).map(StructuralSystem::max_height_m)
 }
 
 /// Incremental upgrade price for moving from `from_tier` to `to_tier`.
@@ -756,5 +807,40 @@ mod tests {
         assert_eq!(tier_name(0), Some("tent/shed"));
         assert_eq!(tier_name(MAX_UPGRADE_TIER), Some("steel/glass"));
         assert_eq!(tier_name(MAX_UPGRADE_TIER + 1), None);
+    }
+
+    #[test]
+    fn tiers_map_to_readable_structure_limits() {
+        // Every supported tier resolves and the limits never shrink upward.
+        let mut previous_stories = 0;
+        let mut previous_height = 0.0;
+        for tier in 0..=MAX_UPGRADE_TIER {
+            let system = tier_system(tier).expect("system");
+            let stories = tier_max_stories(tier).expect("stories");
+            let height = tier_max_height_m(tier).expect("height");
+            assert_eq!(stories, system.max_stories());
+            assert_eq!(height, system.max_height_m());
+            assert!(stories >= previous_stories, "tier {tier} stories shrink");
+            assert!(height >= previous_height, "tier {tier} height shrinks");
+            previous_stories = stories;
+            previous_height = height;
+        }
+        assert_eq!(tier_system(0), Some(StructuralSystem::Tent));
+        assert_eq!(tier_system(1), Some(StructuralSystem::TimberFrame));
+        assert_eq!(tier_system(2), Some(StructuralSystem::LoadBearingStone));
+        assert_eq!(tier_system(6), Some(StructuralSystem::SteelFrame));
+
+        // A tier step is a readable, non-zero gain; the top tier has no next.
+        let stone_to_brick = (
+            tier_max_stories(2).expect("stone"),
+            tier_max_stories(4).expect("brick"),
+        );
+        assert!(stone_to_brick.1 > stone_to_brick.0);
+        assert!(tier_max_height_m(4).expect("brick") > tier_max_height_m(2).expect("stone"));
+        assert_eq!(MAX_UPGRADE_TIER, 6);
+
+        assert_eq!(tier_system(MAX_UPGRADE_TIER + 1), None);
+        assert_eq!(tier_max_stories(MAX_UPGRADE_TIER + 1), None);
+        assert_eq!(tier_max_height_m(MAX_UPGRADE_TIER + 1), None);
     }
 }

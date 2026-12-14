@@ -17,7 +17,10 @@ use std::time::Instant;
 
 use core_city::player::{Player, PlayerError, PlayerId, PlayerRegistry};
 use core_city::traffic::FlowFieldCache;
-use core_city::upgrade::{apply_upgrade, tier_name, UpgradePlan, UpgradeRequest, MAX_UPGRADE_TIER};
+use core_city::upgrade::{
+    apply_upgrade, tier_max_height_m, tier_max_stories, tier_name, UpgradePlan, UpgradeRequest,
+    MAX_UPGRADE_TIER,
+};
 use godot::builtin::{
     PackedByteArray, PackedColorArray, PackedFloat32Array, PackedInt32Array, PackedInt64Array,
     PackedVector2Array, PackedVector3Array, VarArray, Variant,
@@ -5539,6 +5542,9 @@ impl TownsmithCore {
     /// modified. The payload carries the core plan's `ok`, `from_tier`,
     /// `to_tier`, `cost`, `days`, and `reason`, plus `from_tier_name`,
     /// `to_tier_name` (and `from_name`/`to_name`/`tier_name` aliases). The
+    /// predicted D-024 structure limits `from_max_stories`,
+    /// `from_max_height_m`, `to_max_stories`, and `to_max_height_m` let the
+    /// shell show the story/height gain without duplicating the ladder. The
     /// upgrade cost is never checked or charged by the preview.
     ///
     /// A placement with no construction site is treated as complete, matching
@@ -16721,18 +16727,32 @@ fn upgrade_plan_code(plan: &UpgradePlan) -> &'static str {
 /// Exposes the plan's `ok`, `from_tier`, `to_tier`, `cost`, `days`, and
 /// `reason`, plus both tier names. The tier name is empty for an out-of-range
 /// target tier.
+///
+/// The predicted structure limits are additive: `from_max_stories`,
+/// `from_max_height_m`, `to_max_stories`, and `to_max_height_m` come from the
+/// D-024 material ladder (`core_city::tier_system`) so a caller can show the
+/// story/height gain of an upgrade without duplicating the table. They are `0`
+/// for an out-of-range tier.
 fn upgrade_plan_payload(id: u64, plan: &UpgradePlan) -> VarDictionary {
     let from_name = tier_name(plan.from_tier).unwrap_or("");
     let to_name = tier_name(plan.to_tier).unwrap_or("");
+    let from_stories = i64::from(tier_max_stories(plan.from_tier).unwrap_or(0));
+    let to_stories = i64::from(tier_max_stories(plan.to_tier).unwrap_or(0));
+    let from_height = f64::from(tier_max_height_m(plan.from_tier).unwrap_or(0.0));
+    let to_height = f64::from(tier_max_height_m(plan.to_tier).unwrap_or(0.0));
     let mut result = VarDictionary::new();
     result.set("ok", plan.ok);
     result.set("id", id as i64);
     result.set("from_tier", i64::from(plan.from_tier));
     result.set("from_tier_name", &GString::from(from_name));
     result.set("from_name", &GString::from(from_name));
+    result.set("from_max_stories", from_stories);
+    result.set("from_max_height_m", from_height);
     result.set("to_tier", i64::from(plan.to_tier));
     result.set("to_tier_name", &GString::from(to_name));
     result.set("to_name", &GString::from(to_name));
+    result.set("to_max_stories", to_stories);
+    result.set("to_max_height_m", to_height);
     result.set("tier_name", &GString::from(to_name));
     result.set("cost", plan.cost);
     result.set("days", plan.days);
