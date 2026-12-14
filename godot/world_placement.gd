@@ -744,6 +744,13 @@ var _pause_smoke_save_slot_target := 0
 var _pause_smoke_quit_calls := 0
 var _pause_smoke_new_city_calls := 0
 var dashboard_refresh_accum := 0.0
+## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
+## is closed, so a full landfill or low hygiene reaches the HUD and the polite
+## announcement without a full dashboard rebuild.
+const WASTE_REFRESH_SECONDS := 1.0
+var waste_last_state: Dictionary = {}
+var waste_refresh_accum := 0.0
+var _waste_warning_last := ""
 ## Upper bound on a proxy description; the visible dashboard keeps the full
 ## text and the semantic copy only announces the start of the block.
 const A11Y_DESCRIPTION_LIMIT := 240
@@ -1160,6 +1167,10 @@ func _process(delta: float) -> void:
 			_update_dashboard()
 	else:
 		dashboard_refresh_accum = 0.0
+	waste_refresh_accum += delta
+	if waste_refresh_accum >= WASTE_REFRESH_SECONDS:
+		waste_refresh_accum = 0.0
+		_refresh_waste_state()
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -7361,8 +7372,29 @@ func _update_hud() -> void:
 		status_label.text += "\n" + demand_panel.hints_text()
 		status_label.text += "\n" + demand_panel.hints_legend_text()
 		status_label.text += "\n" + demand_panel.hints_reason_text()
+	if demand_panel != null:
+		var waste_warning: String = demand_panel.waste_warning_text()
+		if waste_warning != "":
+			status_label.text += "\n" + waste_warning
 	_refresh_time_controls()
 	_refresh_first_hour_guide()
+
+
+## One bounded waste read per second. The panel formats the same dictionary,
+## and a changed warning travels through the campaign toast path so the
+## existing severity, history, preference, and polite live-region rules apply.
+func _refresh_waste_state() -> Dictionary:
+	if core == null:
+		return {}
+	waste_last_state = core.waste_state()
+	if demand_panel != null:
+		demand_panel.set_waste_state(waste_last_state)
+	var warning: String = demand_panel.waste_warning_text() if demand_panel != null else ""
+	if warning != _waste_warning_last:
+		_waste_warning_last = warning
+		if warning != "":
+			_show_campaign_toast(warning, CAMPAIGN_TOAST_SECONDS, "warning", "citizens")
+	return waste_last_state
 
 
 ## Push the authoritative local time state and clock into the visible cluster.
@@ -8477,6 +8509,7 @@ func _update_dashboard() -> void:
 	var policy_state: Dictionary = core.district_policies_state(SEED)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	_refresh_demand_hints()
+	_refresh_waste_state()
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities)
 	if budget_panel != null:

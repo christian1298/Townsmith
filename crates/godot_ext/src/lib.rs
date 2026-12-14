@@ -63,13 +63,14 @@ use core_city::{
     ServiceKind, ServiceReport, ServiceStore, ServiceTier, Settlement, SettlementError,
     SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
     Trade, TradePool, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
-    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FULL_CONDITION,
-    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS,
-    MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT,
-    MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE,
-    MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
+    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FULL_CONDITION, MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MAX_DISTRICT_ZONE_TAX_RATE, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -1381,6 +1382,10 @@ struct TownsmithCore {
     industry: Mutex<Option<IndustryStore>>,
     utilities: Mutex<Option<UtilityStore>>,
     services: Mutex<Option<ServiceStore>>,
+    /// Household and workplace waste. Created by `waste_set_policy` or
+    /// `waste_add_site`; a save attaches the store only when it carries state,
+    /// so a base city keeps its exact save bytes.
+    waste: Mutex<Option<WasteStore>>,
     research: Mutex<Option<ResearchStore>>,
     route_preview: Mutex<Option<RoutePreviewState>>,
     graph_cache: Mutex<Option<RoadGraphCache>>,
@@ -1428,6 +1433,7 @@ impl Default for TownsmithCore {
             industry: Mutex::new(None),
             utilities: Mutex::new(None),
             services: Mutex::new(None),
+            waste: Mutex::new(None),
             research: Mutex::new(None),
             route_preview: Mutex::new(None),
             graph_cache: Mutex::new(None),
@@ -4539,6 +4545,11 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .as_mut()
             .map(ServiceStore::clear);
+        self.waste
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_mut()
+            .map(WasteStore::clear);
         *self
             .world_content
             .lock()
@@ -4598,6 +4609,14 @@ impl TownsmithCore {
                 .as_mut()
             {
                 services.remove_placement(id);
+            }
+            if let Some(waste) = self
+                .waste
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_mut()
+            {
+                waste.remove_placement(id);
             }
             if let Some(store) = guard.as_ref() {
                 self.resolved_blueprint_paths
@@ -6070,6 +6089,29 @@ impl TownsmithCore {
             traffic.as_ref(),
             population_flows.for_seed(seed),
         );
+        // Waste shares the population tick: generation follows the residents
+        // and workers the runtime just assigned. The store is advanced only
+        // when waste infrastructure or a policy already exists, so a base city
+        // never gains a `waste` save key. Lock order stays
+        // world -> construction -> population -> waste.
+        let waste_report = {
+            let consumers: Vec<WasteConsumer> =
+                completed_utility_consumers(placements.as_ref(), &construction, Some(runtime))
+                    .into_iter()
+                    .map(|consumer| WasteConsumer {
+                        id: consumer.id,
+                        center: consumer.center,
+                        residents: consumer.residents,
+                        workers: consumer.workers,
+                    })
+                    .collect();
+            let days = (seconds / DAY_SECONDS) as f32;
+            let mut guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+            guard
+                .as_mut()
+                .filter(|store| store.seed == seed)
+                .and_then(|store| store.advance(&consumers, days).ok())
+        };
         let completed = claim_new_milestones(&mut runtime.milestones, report.population);
         let milestone_reward: f64 = completed.iter().map(|milestone| milestone.funds).sum();
         let checksum = runtime.checksum();
@@ -6114,6 +6156,14 @@ impl TownsmithCore {
         result.set("daily_wages", runtime.daily_wages());
         result.set("water_supply", water_supply);
         result.set("power_supply", power_supply);
+        if let Some(waste) = waste_report {
+            result.set("waste_generated", waste.generated);
+            result.set("waste_collected", waste.collected);
+            result.set("waste_diverted", waste.diverted);
+            result.set("waste_fill_share", f64::from(waste.landfill_fill_share));
+            result.set("waste_hygiene_average", f64::from(waste.hygiene_average));
+            result.set("waste_blocked_sites", waste.blocked_sites as i64);
+        }
         result.set("checksum", &GString::from(&format!("{checksum:016x}")));
         result
     }
@@ -9040,6 +9090,128 @@ impl TownsmithCore {
         true
     }
 
+    /// Current waste summary and one-game-day projection.
+    ///
+    /// Read-only: a missing store returns a closed payload with neutral
+    /// hygiene, and the live store is never created here. Generation is
+    /// derived from completed homes and workplaces, exactly like the utility
+    /// consumer list.
+    #[func]
+    fn waste_state(&self) -> VarDictionary {
+        let consumers = self.collect_waste_consumers();
+        let guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref() {
+            Some(store) => waste_payload(store, &store.report(&consumers), consumers.len()),
+            None => waste_closed_payload(consumers.len()),
+        }
+    }
+
+    /// Set the city recycling share and return the updated summary.
+    ///
+    /// `recycling_share` is clamped into `0.0..=MAX_RECYCLING_SHARE`; a
+    /// non-finite value is refused. The store is created on first use keyed by
+    /// `seed`, matching the utility and service stores.
+    #[func]
+    fn waste_set_policy(&self, seed: i64, recycling_share: f64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        if !recycling_share.is_finite() {
+            return placement_simple_error("invalid_share", "recycling share must be finite");
+        }
+        let share = (recycling_share as f32).clamp(0.0, core_city::MAX_RECYCLING_SHARE);
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        {
+            let mut guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+            if guard.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the waste store belongs to a different seed",
+                );
+            }
+            let store = guard.get_or_insert_with(|| WasteStore::new(seed));
+            if let Err(error) = store.set_policy(share) {
+                return placement_simple_error("waste_failed", error.to_string());
+            }
+        }
+        self.waste_state()
+    }
+
+    /// Add one waste site at a world position and return the updated summary.
+    ///
+    /// Waste sites are bridge-level infrastructure, not placements: the id is
+    /// a deterministic FNV hash of the seed, kind, and position, so repeating
+    /// the same call is refused instead of silently duplicating a site. `tier`
+    /// scales capacity (`0` basic, `1` improved, `2` advanced, `3` highest) and
+    /// is clamped to that range. The site starts empty and operational.
+    #[func]
+    fn waste_add_site(&self, seed: i64, kind: GString, x: f64, z: f64, tier: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Some(kind) = WasteSiteKind::parse(&kind.to_string()) else {
+            return placement_simple_error(
+                "invalid_waste",
+                "waste kind must be landfill or recycling",
+            );
+        };
+        if !x.is_finite() || !z.is_finite() {
+            return placement_simple_error(
+                "invalid_position",
+                "waste site position must be finite",
+            );
+        }
+        if x.abs() > f64::from(MAX_WORLD_COORD_M) || z.abs() > f64::from(MAX_WORLD_COORD_M) {
+            return placement_simple_error(
+                "coordinate_out_of_range",
+                "waste site position is outside the world limit",
+            );
+        }
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let placement_id = waste_site_id(seed, kind, x, z);
+        let capacity = kind.default_capacity() * waste_tier_multiplier(tier);
+        {
+            let mut guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+            if guard.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the waste store belongs to a different seed",
+                );
+            }
+            let store = guard.get_or_insert_with(|| WasteStore::new(seed));
+            if let Err(error) = store.add_site_with(
+                placement_id,
+                kind,
+                [x as f32, 0.0, z as f32],
+                kind.default_radius_m(),
+                capacity,
+            ) {
+                return placement_simple_error("waste_failed", error.to_string());
+            }
+        }
+        let mut result = self.waste_state();
+        result.set("placement_id", placement_id as i64);
+        result.set("kind", &GString::from(kind.as_str()));
+        result.set("capacity", capacity);
+        result
+    }
+
     /// Add or replace a civic service site on a completed job building.
     ///
     /// The tier is derived from the city's current age: Wood is basic,
@@ -9353,6 +9525,20 @@ impl TownsmithCore {
                 .is_some_and(|store| store.seed == runtime.seed)
         });
         completed_utility_consumers(world.as_ref(), &construction, runtime)
+    }
+
+    /// Completed buildings that produce waste, using the same resident and
+    /// worker counts as the utility refresh.
+    fn collect_waste_consumers(&self) -> Vec<WasteConsumer> {
+        self.collect_utility_consumers()
+            .into_iter()
+            .map(|consumer| WasteConsumer {
+                id: consumer.id,
+                center: consumer.center,
+                residents: consumer.residents,
+                workers: consumer.workers,
+            })
+            .collect()
     }
 
     /// Deterministic dashboard advice from the current city snapshot.
@@ -9979,6 +10165,7 @@ impl TownsmithCore {
             .services
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
         let industry = self
             .industry
             .lock()
@@ -9998,7 +10185,7 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner())
             .unwrap_or(0);
         let signature = format!(
-            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
+            "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}",
             world.as_ref().map_or(0, PlacementStore::checksum),
             construction.checksum(),
             roads.as_ref().map_or(0, RoadStore::checksum),
@@ -10010,6 +10197,7 @@ impl TownsmithCore {
             economy.as_ref().map_or(0, Economy::checksum),
             utilities.as_ref().map_or(0, UtilityStore::checksum),
             services.as_ref().map_or(0, ServiceStore::checksum),
+            waste.as_ref().map_or(0, WasteStore::checksum),
             industry.as_ref().map_or(0, IndustryStore::checksum),
             research.as_ref().map_or(0, ResearchStore::checksum),
             terrain_checksum,
@@ -10090,6 +10278,7 @@ impl TownsmithCore {
             economy,
             mut utilities,
             mut services,
+            waste,
             industry,
             research,
             policies,
@@ -10123,6 +10312,7 @@ impl TownsmithCore {
                 .services
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
             let industry = self
                 .industry
                 .lock()
@@ -10147,6 +10337,7 @@ impl TownsmithCore {
                 economy.as_ref().cloned(),
                 utilities.as_ref().cloned(),
                 services.as_ref().cloned(),
+                waste.as_ref().cloned(),
                 industry.as_ref().cloned(),
                 research.as_ref().cloned(),
                 policies.as_ref().cloned(),
@@ -10369,6 +10560,24 @@ impl TownsmithCore {
                     );
                 }
                 match attach_services(&json, services) {
+                    Ok(json) => json,
+                    Err(error) => return placement_simple_error("save_failed", error),
+                }
+            }
+            None => json,
+        };
+        let json = match waste.as_ref() {
+            Some(waste) => {
+                if waste.seed != store.seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the waste store belongs to a different seed",
+                    );
+                }
+                if let Err(error) = waste.validate() {
+                    return placement_simple_error("invalid_waste", error.to_string());
+                }
+                match attach_waste_if_needed(&json, waste) {
                     Ok(json) => json,
                     Err(error) => return placement_simple_error("save_failed", error),
                 }
@@ -11103,6 +11312,24 @@ impl TownsmithCore {
                 );
             }
         }
+        let waste = match waste_from_world_json(&json) {
+            Ok(waste) => waste,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
+        if let Some(waste) = waste.as_ref() {
+            if waste.seed != expected_seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    format!(
+                        "the waste store uses seed {} but this world is {expected_seed}",
+                        waste.seed
+                    ),
+                );
+            }
+            if let Err(error) = waste.validate() {
+                return placement_simple_error("invalid_waste", error.to_string());
+            }
+        }
         let research = match research_from_world_json(&json) {
             Ok(Some(research)) => research,
             Ok(None) => ResearchStore::new(expected_seed),
@@ -11354,6 +11581,7 @@ impl TownsmithCore {
             .services
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut waste_guard = self.waste.lock().unwrap_or_else(|error| error.into_inner());
         let mut industry_guard = self
             .industry
             .lock()
@@ -11409,6 +11637,7 @@ impl TownsmithCore {
         *economy_guard = economy;
         *utilities_guard = utilities;
         *services_guard = services;
+        *waste_guard = waste;
         *industry_guard = industry;
         *research_guard = Some(research);
         *policies_guard = policies;
@@ -17508,6 +17737,146 @@ fn services_from_world_json(json: &str) -> Result<Option<ServiceStore>, (&'stati
     store
         .validate()
         .map_err(|error| ("invalid_services", error.to_string()))?;
+    Ok(Some(store))
+}
+
+fn waste_tier_multiplier(tier: i64) -> f64 {
+    match tier {
+        0 => 1.0,
+        1 => 2.0,
+        2 => 4.0,
+        _ => 1.0,
+    }
+}
+
+fn waste_site_id(seed: u64, kind: WasteSiteKind, x: f64, z: f64) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in seed
+        .to_le_bytes()
+        .iter()
+        .chain(kind.as_str().as_bytes())
+        .chain(x.to_bits().to_le_bytes().iter())
+        .chain(z.to_bits().to_le_bytes().iter())
+    {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash & (i64::MAX as u64)).max(1)
+}
+
+fn waste_site_rows(store: &WasteStore) -> VarArray {
+    let mut rows = VarArray::new();
+    for (kind, sites) in [
+        (WasteSiteKind::Landfill, &store.landfills),
+        (WasteSiteKind::Recycling, &store.recycling),
+    ] {
+        for (id, site) in sites {
+            let mut row = VarDictionary::new();
+            row.set("id", *id as i64);
+            row.set("kind", &GString::from(kind.as_str()));
+            row.set("x", f64::from(site.center[0]));
+            row.set("z", f64::from(site.center[2]));
+            row.set("radius_m", f64::from(site.radius_m));
+            row.set("capacity", site.capacity);
+            row.set("fill", site.fill);
+            row.set("room", site.room());
+            row.set("full", site.is_full());
+            rows.push(&row);
+        }
+    }
+    rows
+}
+
+fn waste_payload(store: &WasteStore, report: &WasteReport, consumers: usize) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", store.has_state());
+    result.set("seed", store.seed as i64);
+    result.set(
+        "site_count",
+        (store.landfills.len() + store.recycling.len()) as i64,
+    );
+    result.set("landfill_sites", store.landfills.len() as i64);
+    result.set("recycling_sites", store.recycling.len() as i64);
+    result.set("generated", report.generated);
+    result.set("collected", report.collected);
+    result.set("diverted", report.diverted);
+    result.set("landfilled", report.landfilled);
+    result.set("uncollected", report.uncollected);
+    result.set("landfill_fill", report.landfill_fill);
+    result.set("landfill_capacity", report.landfill_capacity);
+    result.set(
+        "landfill_fill_percent",
+        f64::from(report.landfill_fill_share) * 100.0,
+    );
+    result.set("recycling_capacity", report.recycling_capacity);
+    result.set("recycling_share", f64::from(report.recycling_share));
+    result.set("hygiene_average", f64::from(report.hygiene_average));
+    result.set("homes", report.homes as i64);
+    result.set("covered_homes", report.covered_homes as i64);
+    result.set("low_hygiene_homes", report.low_hygiene_homes as i64);
+    result.set("blocked_sites", report.blocked_sites as i64);
+    result.set("consumers", consumers as i64);
+    result.set("sites", &waste_site_rows(store));
+    result.set("checksum", store.checksum() as i64);
+    result
+}
+
+fn waste_closed_payload(consumers: usize) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("open", false);
+    result.set("seed", 0);
+    result.set("site_count", 0);
+    result.set("landfill_sites", 0);
+    result.set("recycling_sites", 0);
+    result.set("generated", 0.0);
+    result.set("collected", 0.0);
+    result.set("diverted", 0.0);
+    result.set("landfilled", 0.0);
+    result.set("uncollected", 0.0);
+    result.set("landfill_fill", 0.0);
+    result.set("landfill_capacity", 0.0);
+    result.set("landfill_fill_percent", 0.0);
+    result.set("recycling_capacity", 0.0);
+    result.set("recycling_share", 0.0);
+    result.set("hygiene_average", 1.0);
+    result.set("homes", 0);
+    result.set("covered_homes", 0);
+    result.set("low_hygiene_homes", 0);
+    result.set("blocked_sites", 0);
+    result.set("consumers", consumers as i64);
+    result.set("sites", &VarArray::new());
+    result.set("checksum", 0);
+    result
+}
+
+fn attach_waste(json: &str, store: &WasteStore) -> Result<String, String> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| error.to_string())?;
+    value["waste"] = serde_json::to_value(store).map_err(|error| error.to_string())?;
+    serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
+}
+
+fn attach_waste_if_needed(json: &str, store: &WasteStore) -> Result<String, String> {
+    if store.has_state() {
+        attach_waste(json, store)
+    } else {
+        Ok(json.to_string())
+    }
+}
+
+fn waste_from_world_json(json: &str) -> Result<Option<WasteStore>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    let Some(raw) = value.get("waste") else {
+        return Ok(None);
+    };
+    let store: WasteStore = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_waste", error.to_string()))?;
+    store
+        .validate()
+        .map_err(|error| ("invalid_waste", error.to_string()))?;
     Ok(Some(store))
 }
 
@@ -25545,5 +25914,46 @@ mod tests {
         let winter = WeatherSummary::from_modifiers(&weather_model::modifiers_for(90, 2026, true));
         assert_eq!(winter.season, "winter");
         assert_eq!(winter.heating_demand, 1.35);
+    }
+    #[test]
+    fn waste_bridge_keeps_an_empty_store_out_of_saves() {
+        let json = "{\n  \"format_version\": 1\n}";
+        let store = WasteStore::new(2026);
+        assert_eq!(attach_waste_if_needed(json, &store).expect("attach"), json);
+        assert!(waste_from_world_json(json).expect("load").is_none());
+        assert!(!store.has_state());
+    }
+
+    #[test]
+    fn waste_bridge_round_trips_a_seeded_store() {
+        let mut store = WasteStore::new(2026);
+        store
+            .add_site_with(1, WasteSiteKind::Landfill, [0.0, 0.0, 0.0], 120.0, 500.0)
+            .expect("landfill");
+        store.set_policy(0.25).expect("policy");
+        let json = attach_waste("{\n  \"format_version\": 1\n}", &store).expect("attach");
+        let decoded = waste_from_world_json(&json).expect("load").expect("store");
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(decoded.seed, 2026);
+        assert_eq!(
+            attach_waste_if_needed(&json, &store).expect("idempotent"),
+            json
+        );
+    }
+
+    #[test]
+    fn waste_tier_multipliers_and_site_ids_are_stable() {
+        assert_eq!(waste_tier_multiplier(0), 1.0);
+        assert_eq!(waste_tier_multiplier(2), 4.0);
+        let first = waste_site_id(2026, WasteSiteKind::Landfill, 12.5, -4.0);
+        assert_eq!(
+            first,
+            waste_site_id(2026, WasteSiteKind::Landfill, 12.5, -4.0)
+        );
+        assert_ne!(
+            first,
+            waste_site_id(2026, WasteSiteKind::Recycling, 12.5, -4.0)
+        );
+        assert_ne!(first, waste_site_id(7, WasteSiteKind::Landfill, 12.5, -4.0));
     }
 }

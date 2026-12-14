@@ -147,10 +147,23 @@ func _ready() -> void:
 	pad_ok = _expect(panel.focused_index() == -1, "pad.no_focus_initially") and pad_ok
 	pad_ok = _expect(panel.focus_first(), "pad.focus_first") and pad_ok
 	pad_ok = _expect(panel.focused_index() == 0, "pad.focus_index_zero") and pad_ok
-	pad_ok = _expect(panel.handle_pad("ui_down") and panel.focused_index() == 1, "pad.down") and pad_ok
-	pad_ok = _expect(panel.handle_pad("ui_down") and panel.focused_index() == 2, "pad.down_wrap") and pad_ok
-	pad_ok = _expect(panel.handle_pad("ui_down") and panel.focused_index() == 3, "pad.down_education") and pad_ok
-	pad_ok = _expect(panel.handle_pad("ui_up") and panel.focused_index() == 2, "pad.up") and pad_ok
+	var count := panel.rows().size()
+	var down_ok := count == 8
+	for index in range(1, count):
+		down_ok = panel.handle_pad("ui_down") and panel.focused_index() == index and down_ok
+	pad_ok = _expect(down_ok, "pad.down_all") and pad_ok
+	pad_ok = _expect(
+		panel.handle_pad("ui_down") and panel.focused_index() == 0,
+		"pad.down_wrap"
+	) and pad_ok
+	pad_ok = _expect(
+		panel.handle_pad("ui_up") and panel.focused_index() == count - 1,
+		"pad.up_wrap"
+	) and pad_ok
+	var up_ok := true
+	for index in range(count - 2, -1, -1):
+		up_ok = panel.handle_pad("ui_up") and panel.focused_index() == index and up_ok
+	pad_ok = _expect(up_ok, "pad.up_all") and pad_ok
 	pad_ok = _expect(panel.handle_pad("ui_accept"), "pad.accept") and pad_ok
 	pad_ok = _expect(panel.focus_style_present(), "pad.focus_style") and pad_ok
 	pad_ok = _expect(panel.focus_neighbors_ok(), "pad.focus_neighbors") and pad_ok
