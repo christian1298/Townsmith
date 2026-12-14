@@ -124,6 +124,10 @@ pub struct Placement {
     /// `None` before the first one. Omitted from the save while absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition_at_s: Option<f64>,
+    /// Material tier applied by an upgrade, `0` for the tier it was built at.
+    /// Omitted at zero so a save written before upgrades keeps its exact bytes.
+    #[serde(default, skip_serializing_if = "is_zero_tier")]
+    pub upgrade_tier: u8,
 }
 
 impl Placement {
@@ -149,6 +153,7 @@ impl Placement {
             structure: request.structure,
             condition: crate::repair::FULL_CONDITION,
             condition_at_s: None,
+            upgrade_tier: 0,
         }
     }
 
@@ -1088,6 +1093,10 @@ impl PlacementStore {
     }
 }
 
+fn is_zero_tier(tier: &u8) -> bool {
+    *tier == 0
+}
+
 fn validate_record(placement: &Placement, next_id: u64) -> Result<(), PlacementError> {
     if placement.id == 0 || placement.id >= next_id {
         return Err(PlacementError::InvalidRecord {
@@ -1121,6 +1130,12 @@ fn validate_record(placement: &Placement, next_id: u64) -> Result<(), PlacementE
         return Err(PlacementError::InvalidRecord {
             id: placement.id,
             reason: "invalid condition",
+        });
+    }
+    if placement.upgrade_tier > crate::upgrade::MAX_UPGRADE_TIER {
+        return Err(PlacementError::InvalidRecord {
+            id: placement.id,
+            reason: "upgrade tier is above the material maximum",
         });
     }
     if placement

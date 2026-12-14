@@ -82,6 +82,7 @@ pub mod tourism;
 pub mod trades;
 pub mod traffic;
 pub mod tutorial;
+pub mod upgrade;
 pub mod utilities;
 pub mod voxel_edit;
 pub mod waste;
@@ -306,6 +307,12 @@ pub use traffic::{
 };
 pub use tutorial::{
     evaluate as evaluate_tutorial, TutorialInput, TutorialReport, TutorialStep, TutorialStepState,
+};
+pub use upgrade::{
+    apply_upgrade, tier_name, upgrade_cost, upgrade_days, upgrade_placement, upgrade_plan,
+    UpgradeApply, UpgradePlan, UpgradeRequest, UpgradeSource, UpgradeTarget, MATERIAL_TIER_NAMES,
+    MAX_UPGRADE_TIER, UPGRADE_COST_PER_M2_PER_TIER, UPGRADE_DAYS_PER_M2_PER_TIER,
+    UPGRADE_DAYS_PER_TIER,
 };
 pub use utilities::{
     UtilityConsumer, UtilityError, UtilityKind, UtilityReport, UtilitySite, UtilityStore,
