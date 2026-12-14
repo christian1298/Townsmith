@@ -82,6 +82,7 @@ pub mod tax_composition;
 pub mod tourism;
 pub mod trades;
 pub mod traffic;
+pub mod transit;
 pub mod tutorial;
 pub mod upgrade;
 pub mod utilities;
@@ -312,6 +313,14 @@ pub use traffic::{
     TrafficStats, CONGESTION_TOP_EDGES, DEFAULT_EDGE_DAILY_CAPACITY, DEFAULT_TRAVEL_SPEED_MPS,
     MAX_CONGESTION_EDGES, MAX_CONGESTION_FACTOR, MAX_CONGESTION_FLOWS,
     MAX_CONGESTION_TRIPS_PER_FLOW, MAX_TRAFFIC_NODES, MAX_TRAFFIC_ROADS,
+};
+pub use transit::{
+    snap_to_road, TransitError, TransitLine, TransitLineRequest, TransitReport, TransitStop,
+    TransitStore, DEFAULT_BUS_CAPACITY, DEFAULT_BUS_FARE, DEFAULT_BUS_HEADWAY_S,
+    MAX_STOPS_PER_LINE, MAX_TRANSIT_ADVANCE_DAYS, MAX_TRANSIT_FARE, MAX_TRANSIT_HEADWAY_S,
+    MAX_TRANSIT_LINES, MAX_TRANSIT_LINE_ID, MAX_TRANSIT_VEHICLE_CAPACITY, MIN_STOPS_PER_LINE,
+    MIN_TRANSIT_HEADWAY_S, RIDERSHIP_SHARE_DENOMINATOR, RIDERSHIP_SHARE_NUMERATOR,
+    STOP_SNAP_RADIUS_M, STOP_WALK_RADIUS_M, TRANSIT_FORMAT_VERSION, TRANSIT_SECONDS_PER_DAY,
 };
 pub use tutorial::{
     evaluate as evaluate_tutorial, TutorialInput, TutorialReport, TutorialStep, TutorialStepState,

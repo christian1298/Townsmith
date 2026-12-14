@@ -1,0 +1,1053 @@
+//! Bus transit lines and deterministic ridership.
+//!
+//! A transit line is a seed-bound list of stops on the 1 m road grid plus a
+//! vehicle capacity, headway, and fare. Stops snap to road cells, and the
+//! store is deliberately aggregate: it does not simulate individual buses or
+//! passengers, only a deterministic share of commute trips that start and end
+//! near a line's stops, capped by daily line capacity.
+//!
+//! The transit store is neutral when it has no lines: ridership is all zero
+//! and an empty store serializes to a small, stable JSON document. Adding the
+//! store to a world save therefore leaves a city without buses byte-identical.
+
+use std::collections::HashSet;
+use std::error::Error;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::placement::MAX_WORLD_COORD_M;
+use crate::road::{RoadSegment, RoadStore};
+use crate::traffic::CommuteFlow;
+
+/// Current transit save format version.
+pub const TRANSIT_FORMAT_VERSION: u16 = 1;
+
+/// Maximum transit lines in one save.
+pub const MAX_TRANSIT_LINES: usize = 10_000;
+
+/// Maximum stops on one line.
+pub const MAX_STOPS_PER_LINE: usize = 256;
+
+/// Minimum stops on a line.
+pub const MIN_STOPS_PER_LINE: usize = 2;
+
+/// Largest per-vehicle capacity accepted from a save.
+pub const MAX_TRANSIT_VEHICLE_CAPACITY: u32 = 1_000;
+
+/// Shortest accepted headway between buses.
+pub const MIN_TRANSIT_HEADWAY_S: u32 = 30;
+
+/// Longest accepted headway between buses.
+pub const MAX_TRANSIT_HEADWAY_S: u32 = 86_400;
+
+/// Largest fare accepted from a save, in treasury units per rider.
+pub const MAX_TRANSIT_FARE: f64 = 1_000.0;
+
+/// Maximum walking distance from a commute endpoint to a stop, in metres.
+pub const STOP_WALK_RADIUS_M: f64 = 250.0;
+
+/// Maximum distance from a requested stop position to a road cell, in metres.
+pub const STOP_SNAP_RADIUS_M: f32 = 64.0;
+
+/// Seconds in one service day used to derive trips per day from headway.
+pub const TRANSIT_SECONDS_PER_DAY: u64 = 86_400;
+
+/// Numerator of the deterministic commuter mode share.
+pub const RIDERSHIP_SHARE_NUMERATOR: u64 = 1;
+
+/// Denominator of the deterministic commuter mode share.
+pub const RIDERSHIP_SHARE_DENOMINATOR: u64 = 4;
+
+/// Largest id representable by the GDScript bridge.
+pub const MAX_TRANSIT_LINE_ID: u64 = i64::MAX as u64;
+
+/// Largest period accepted by [`TransitStore::advance`], in game days.
+pub const MAX_TRANSIT_ADVANCE_DAYS: f64 = 1_000_000.0;
+
+/// Default single-deck bus capacity.
+pub const DEFAULT_BUS_CAPACITY: u32 = 40;
+
+/// Default bus headway in seconds (10 minutes).
+pub const DEFAULT_BUS_HEADWAY_S: u32 = 600;
+
+/// Default bus fare.
+pub const DEFAULT_BUS_FARE: f64 = 2.0;
+
+fn default_next_id() -> u64 {
+    1
+}
+
+fn is_one(value: &u64) -> bool {
+    *value == 1
+}
+
+/// One bus stop snapped to a road-grid cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TransitStop {
+    /// Road-grid cell `[x, z]` in metres.
+    pub cell: [i32; 2],
+}
+
+impl TransitStop {
+    /// Create a stop from an already snapped road cell.
+    #[must_use]
+    pub const fn new(cell: [i32; 2]) -> Self {
+        Self { cell }
+    }
+
+    /// Snap a horizontal position to the nearest 1 m road-grid cell.
+    ///
+    /// Returns `None` when a coordinate is non-finite or outside the world
+    /// range.
+    #[must_use]
+    pub fn snapped(position: [f32; 2]) -> Option<Self> {
+        if !position[0].is_finite() || !position[1].is_finite() {
+            return None;
+        }
+        let limit = MAX_WORLD_COORD_M;
+        if position[0].abs() > limit || position[1].abs() > limit {
+            return None;
+        }
+        Some(Self {
+            cell: [position[0].round() as i32, position[1].round() as i32],
+        })
+    }
+
+    /// Stop centre in metres on the horizontal plane.
+    #[must_use]
+    pub fn position(self) -> [f32; 2] {
+        [self.cell[0] as f32, self.cell[1] as f32]
+    }
+}
+
+/// One bus line: ordered stops plus service parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitLine {
+    /// Stable id within the world.
+    pub id: u64,
+    /// Stops snapped to road-grid cells.
+    pub stops: Vec<TransitStop>,
+    /// Passenger capacity of one vehicle.
+    pub vehicle_capacity: u32,
+    /// Headway between vehicles in seconds.
+    pub headway_s: u32,
+    /// Fare per rider in treasury units.
+    pub fare: f64,
+}
+
+impl TransitLine {
+    /// Service trips per day derived from the headway.
+    #[must_use]
+    pub fn trips_per_day(&self) -> u64 {
+        (TRANSIT_SECONDS_PER_DAY / u64::from(self.headway_s.max(1))).max(1)
+    }
+
+    /// Daily rider capacity (`vehicle_capacity * trips_per_day`).
+    #[must_use]
+    pub fn daily_capacity(&self) -> u64 {
+        u64::from(self.vehicle_capacity).saturating_mul(self.trips_per_day())
+    }
+
+    /// Average wait for a rider arriving uniformly between vehicles.
+    #[must_use]
+    pub fn average_wait_s(&self) -> f64 {
+        f64::from(self.headway_s) * 0.5
+    }
+}
+
+/// Request to add a line; stop positions are snapped to road cells.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransitLineRequest {
+    /// Requested stop positions `[x, z]` in metres.
+    pub stops: Vec<[f32; 2]>,
+    /// Passenger capacity of one vehicle.
+    pub vehicle_capacity: u32,
+    /// Headway between vehicles in seconds.
+    pub headway_s: u32,
+    /// Fare per rider in treasury units.
+    pub fare: f64,
+}
+
+impl TransitLineRequest {
+    /// Create a line request.
+    #[must_use]
+    pub fn new(stops: Vec<[f32; 2]>, vehicle_capacity: u32, headway_s: u32, fare: f64) -> Self {
+        Self {
+            stops,
+            vehicle_capacity,
+            headway_s,
+            fare,
+        }
+    }
+}
+
+/// Aggregate ridership for one advance period.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TransitReport {
+    /// Number of lines in the store.
+    pub lines: usize,
+    /// Riders carried over the period.
+    pub riders: u64,
+    /// Total rider capacity over the period.
+    pub capacity: u64,
+    /// Fare revenue collected over the period.
+    pub fare_revenue: f64,
+    /// Rider-weighted average wait in seconds; zero with no riders.
+    pub wait_s: f64,
+    /// Share of commute trips whose origin and destination are near a line's
+    /// stops, in `0.0..=1.0`.
+    pub coverage_share: f64,
+}
+
+/// Transit validation and persistence errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransitError {
+    /// JSON could not be parsed.
+    InvalidJson(String),
+    /// The save format version is not supported.
+    UnsupportedVersion {
+        /// Found version.
+        version: u16,
+    },
+    /// The store is full.
+    TooManyLines,
+    /// A line has too many stops.
+    TooManyStops,
+    /// A line has fewer than two stops.
+    TooFewStops,
+    /// A stop is duplicated within a line.
+    DuplicateStop,
+    /// Two lines share an id.
+    DuplicateId {
+        /// Duplicate id.
+        id: u64,
+    },
+    /// `next_id` is zero, above the id cap, or not greater than every id.
+    InvalidNextId {
+        /// Found next id.
+        next_id: u64,
+        /// Largest stored id, or the id cap when `next_id` itself is invalid.
+        max_id: u64,
+    },
+    /// Id space exhausted.
+    IdExhausted,
+    /// No line carries the requested id.
+    UnknownId {
+        /// Requested id.
+        id: u64,
+    },
+    /// Vehicle capacity is outside the allowed range.
+    InvalidCapacity {
+        /// Requested capacity.
+        capacity: u32,
+    },
+    /// Headway is outside the allowed range.
+    InvalidHeadway {
+        /// Requested headway.
+        headway_s: u32,
+    },
+    /// Fare is non-finite or outside the allowed range.
+    InvalidFare,
+    /// A stop cell is outside the world range.
+    StopOutOfRange,
+    /// A requested stop position could not be snapped to a road cell.
+    StopNotOnRoad {
+        /// Index of the stop in the request.
+        index: usize,
+    },
+    /// The road network belongs to a different world seed.
+    SeedMismatch {
+        /// Seed of this transit store.
+        expected: u64,
+        /// Seed of the road network.
+        found: u64,
+    },
+    /// A loaded line is inconsistent.
+    InvalidRecord {
+        /// Line id.
+        id: u64,
+        /// Short reason.
+        reason: &'static str,
+    },
+}
+
+impl TransitError {
+    /// Stable machine-readable code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidJson(_) => "invalid_json",
+            Self::UnsupportedVersion { .. } => "unsupported_version",
+            Self::TooManyLines => "too_many_lines",
+            Self::TooManyStops => "too_many_stops",
+            Self::TooFewStops => "too_few_stops",
+            Self::DuplicateStop => "duplicate_stop",
+            Self::DuplicateId { .. } => "duplicate_id",
+            Self::InvalidNextId { .. } => "invalid_next_id",
+            Self::IdExhausted => "id_exhausted",
+            Self::UnknownId { .. } => "unknown_id",
+            Self::InvalidCapacity { .. } => "invalid_capacity",
+            Self::InvalidHeadway { .. } => "invalid_headway",
+            Self::InvalidFare => "invalid_fare",
+            Self::StopOutOfRange => "stop_out_of_range",
+            Self::StopNotOnRoad { .. } => "stop_not_on_road",
+            Self::SeedMismatch { .. } => "seed_mismatch",
+            Self::InvalidRecord { .. } => "invalid_record",
+        }
+    }
+}
+
+impl fmt::Display for TransitError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidJson(error) => write!(formatter, "invalid transit JSON: {error}"),
+            Self::UnsupportedVersion { version } => {
+                write!(formatter, "unsupported transit format version {version}")
+            }
+            Self::TooManyLines => write!(formatter, "transit line limit is {MAX_TRANSIT_LINES}"),
+            Self::TooManyStops => write!(formatter, "line stop limit is {MAX_STOPS_PER_LINE}"),
+            Self::TooFewStops => write!(
+                formatter,
+                "a line needs at least {MIN_STOPS_PER_LINE} stops"
+            ),
+            Self::DuplicateStop => write!(formatter, "line contains a duplicate stop"),
+            Self::DuplicateId { id } => write!(formatter, "duplicate transit line id {id}"),
+            Self::InvalidNextId { next_id, max_id } => write!(
+                formatter,
+                "next transit line id {next_id} is not greater than {max_id}"
+            ),
+            Self::IdExhausted => write!(formatter, "transit line id space exhausted"),
+            Self::UnknownId { id } => write!(formatter, "no transit line has id {id}"),
+            Self::InvalidCapacity { capacity } => write!(
+                formatter,
+                "vehicle capacity {capacity} is outside 1..={MAX_TRANSIT_VEHICLE_CAPACITY}"
+            ),
+            Self::InvalidHeadway { headway_s } => write!(
+                formatter,
+                "headway {headway_s} s is outside {MIN_TRANSIT_HEADWAY_S}..={MAX_TRANSIT_HEADWAY_S} s"
+            ),
+            Self::InvalidFare => write!(
+                formatter,
+                "fare must be finite and within 0..={MAX_TRANSIT_FARE}"
+            ),
+            Self::StopOutOfRange => write!(formatter, "transit stop cell is out of world range"),
+            Self::StopNotOnRoad { index } => {
+                write!(formatter, "stop {index} is not within {STOP_SNAP_RADIUS_M} m of a road")
+            }
+            Self::SeedMismatch { expected, found } => write!(
+                formatter,
+                "road seed {found} does not match transit seed {expected}"
+            ),
+            Self::InvalidRecord { id, reason } => {
+                write!(formatter, "transit line {id}: {reason}")
+            }
+        }
+    }
+}
+
+impl Error for TransitError {}
+
+/// Bus lines plus the seed and id counter for one world.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitStore {
+    /// Save format version.
+    pub format_version: u16,
+    /// World seed this store belongs to.
+    pub seed: u64,
+    /// Next unused line id. Omitted while one so an empty store stays minimal.
+    #[serde(default = "default_next_id", skip_serializing_if = "is_one")]
+    pub next_id: u64,
+    /// Lines, in id order. Omitted while empty so neutral saves are compact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<TransitLine>,
+}
+
+impl TransitStore {
+    /// Create an empty store bound to a world seed.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self {
+            format_version: TRANSIT_FORMAT_VERSION,
+            seed,
+            next_id: 1,
+            lines: Vec::new(),
+        }
+    }
+
+    /// Number of lines.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Whether the store has no lines.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    /// One line by id.
+    #[must_use]
+    pub fn line(&self, id: u64) -> Option<&TransitLine> {
+        self.lines.iter().find(|line| line.id == id)
+    }
+
+    /// Add a line, snapping each requested stop to the nearest road cell.
+    ///
+    /// The road network must belong to the same world seed as this store.
+    /// Each stop position must be within [`STOP_SNAP_RADIUS_M`] of a road
+    /// centreline cell.
+    pub fn add(
+        &mut self,
+        request: &TransitLineRequest,
+        roads: &RoadStore,
+    ) -> Result<TransitLine, TransitError> {
+        if roads.seed != self.seed {
+            return Err(TransitError::SeedMismatch {
+                expected: self.seed,
+                found: roads.seed,
+            });
+        }
+        let mut stops = Vec::with_capacity(request.stops.len());
+        for (index, position) in request.stops.iter().enumerate() {
+            let stop =
+                snap_to_road(*position, roads).ok_or(TransitError::StopNotOnRoad { index })?;
+            stops.push(stop);
+        }
+        self.add_stops(
+            stops,
+            request.vehicle_capacity,
+            request.headway_s,
+            request.fare,
+        )
+    }
+
+    /// Add a line from stop cells that are already on the road grid.
+    ///
+    /// This is the path for saves, tests, and callers that already hold
+    /// snapped cells. It validates stops, capacity, headway, fare, and limits
+    /// before assigning the next id.
+    pub fn add_stops(
+        &mut self,
+        stops: Vec<TransitStop>,
+        vehicle_capacity: u32,
+        headway_s: u32,
+        fare: f64,
+    ) -> Result<TransitLine, TransitError> {
+        if self.lines.len() >= MAX_TRANSIT_LINES {
+            return Err(TransitError::TooManyLines);
+        }
+        let candidate = TransitLine {
+            id: self.next_id,
+            stops,
+            vehicle_capacity,
+            headway_s,
+            fare,
+        };
+        validate_line(&candidate)?;
+        if candidate.id == 0 || candidate.id > MAX_TRANSIT_LINE_ID {
+            return Err(TransitError::InvalidNextId {
+                next_id: candidate.id,
+                max_id: MAX_TRANSIT_LINE_ID,
+            });
+        }
+        let next_id = candidate
+            .id
+            .checked_add(1)
+            .filter(|next| *next <= MAX_TRANSIT_LINE_ID)
+            .ok_or(TransitError::IdExhausted)?;
+        self.next_id = next_id;
+        self.lines.push(candidate.clone());
+        Ok(candidate)
+    }
+
+    /// Remove one line by id.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let before = self.lines.len();
+        self.lines.retain(|line| line.id != id);
+        self.lines.len() != before
+    }
+
+    /// Remove every line and reset the id counter.
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.next_id = 1;
+    }
+
+    /// Serialize as pretty JSON.
+    pub fn to_json_pretty(&self) -> Result<String, TransitError> {
+        serde_json::to_string_pretty(self)
+            .map_err(|error| TransitError::InvalidJson(error.to_string()))
+    }
+
+    /// Parse and validate a transit save.
+    pub fn from_json(json: &str) -> Result<Self, TransitError> {
+        let store: Self = serde_json::from_str(json)
+            .map_err(|error| TransitError::InvalidJson(error.to_string()))?;
+        store.validate()?;
+        Ok(store)
+    }
+
+    /// Validate all ranges, ids, and line invariants.
+    pub fn validate(&self) -> Result<(), TransitError> {
+        if self.format_version != TRANSIT_FORMAT_VERSION {
+            return Err(TransitError::UnsupportedVersion {
+                version: self.format_version,
+            });
+        }
+        if self.next_id == 0 || self.next_id > MAX_TRANSIT_LINE_ID {
+            return Err(TransitError::InvalidNextId {
+                next_id: self.next_id,
+                max_id: MAX_TRANSIT_LINE_ID,
+            });
+        }
+        if self.lines.len() > MAX_TRANSIT_LINES {
+            return Err(TransitError::TooManyLines);
+        }
+        let mut ids = HashSet::with_capacity(self.lines.len());
+        let mut max_id = 0;
+        for line in &self.lines {
+            if !ids.insert(line.id) {
+                return Err(TransitError::DuplicateId { id: line.id });
+            }
+            max_id = max_id.max(line.id);
+        }
+        if self.next_id <= max_id {
+            return Err(TransitError::InvalidNextId {
+                next_id: self.next_id,
+                max_id,
+            });
+        }
+        for line in &self.lines {
+            if line.id == 0 || line.id > MAX_TRANSIT_LINE_ID || line.id >= self.next_id {
+                return Err(TransitError::InvalidRecord {
+                    id: line.id,
+                    reason: "id is outside the JSON-safe next_id range",
+                });
+            }
+            validate_line(line)?;
+        }
+        Ok(())
+    }
+
+    /// FNV-1a checksum over the compact JSON.
+    #[must_use]
+    pub fn checksum(&self) -> u64 {
+        let json = serde_json::to_vec(self).expect("transit store serialization cannot fail");
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in json {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// Compute deterministic ridership for `days` of commute flows.
+    ///
+    /// A commute flow is covered by a line when both its origin and
+    /// destination lie within [`STOP_WALK_RADIUS_M`] of one of that line's
+    /// stops. A fixed deterministic share ([`RIDERSHIP_SHARE_NUMERATOR`] /
+    /// [`RIDERSHIP_SHARE_DENOMINATOR`]) of covered trips is assigned to the
+    /// first covering line by id that still has daily capacity, capped at
+    /// `vehicle_capacity * trips_per_day * days`. The neutral store (no lines)
+    /// returns an all-zero report and does not mutate the store.
+    #[must_use]
+    pub fn advance(&self, days: f64, commute_flows: &[CommuteFlow]) -> TransitReport {
+        if self.lines.is_empty() {
+            return TransitReport::default();
+        }
+        let days = if days.is_finite() && days > 0.0 {
+            days.min(MAX_TRANSIT_ADVANCE_DAYS)
+        } else {
+            0.0
+        };
+
+        let order = line_order(&self.lines);
+        let mut remaining: Vec<u64> = self.lines.iter().map(TransitLine::daily_capacity).collect();
+        let mut daily_riders = vec![0_u64; self.lines.len()];
+
+        let total_trips: u64 = commute_flows.iter().map(|flow| u64::from(flow.trips)).sum();
+        let mut covered_trips = 0_u64;
+
+        for flow in commute_flows {
+            if flow.trips == 0 {
+                continue;
+            }
+            let eligible: Vec<usize> = order
+                .iter()
+                .copied()
+                .filter(|&index| line_covers(&self.lines[index], flow))
+                .collect();
+            if eligible.is_empty() {
+                continue;
+            }
+            covered_trips = covered_trips.saturating_add(u64::from(flow.trips));
+            let mut demand = ridership_share(flow.trips);
+            for index in eligible {
+                if demand == 0 {
+                    break;
+                }
+                let take = demand.min(remaining[index]);
+                daily_riders[index] = daily_riders[index].saturating_add(take);
+                remaining[index] -= take;
+                demand -= take;
+            }
+        }
+
+        let mut riders = 0_u64;
+        let mut capacity = 0_u64;
+        let mut fare_revenue = 0.0_f64;
+        let mut wait_weighted = 0.0_f64;
+        for (index, line) in self.lines.iter().enumerate() {
+            capacity = capacity.saturating_add(scale_count(line.daily_capacity(), days));
+            let line_riders = scale_count(daily_riders[index], days);
+            riders = riders.saturating_add(line_riders);
+            fare_revenue += line_riders as f64 * line.fare;
+            wait_weighted += line_riders as f64 * line.average_wait_s();
+        }
+        let wait_s = if riders == 0 {
+            0.0
+        } else {
+            wait_weighted / riders as f64
+        };
+        let coverage_share = if total_trips == 0 {
+            0.0
+        } else {
+            (covered_trips as f64 / total_trips as f64).clamp(0.0, 1.0)
+        };
+
+        TransitReport {
+            lines: self.lines.len(),
+            riders,
+            capacity,
+            fare_revenue,
+            wait_s,
+            coverage_share,
+        }
+    }
+}
+
+fn line_order(lines: &[TransitLine]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by_key(|&index| lines[index].id);
+    order
+}
+
+fn ridership_share(trips: u32) -> u64 {
+    let trips = u64::from(trips);
+    (trips
+        .saturating_mul(RIDERSHIP_SHARE_NUMERATOR)
+        .saturating_add(RIDERSHIP_SHARE_DENOMINATOR / 2))
+        / RIDERSHIP_SHARE_DENOMINATOR
+}
+
+fn line_covers(line: &TransitLine, flow: &CommuteFlow) -> bool {
+    if flow
+        .from
+        .iter()
+        .chain(flow.to.iter())
+        .any(|value| !value.is_finite())
+    {
+        return false;
+    }
+    let radius_sq = STOP_WALK_RADIUS_M * STOP_WALK_RADIUS_M;
+    let near = |point: [f32; 2]| {
+        line.stops.iter().any(|stop| {
+            let stop = stop.position();
+            let dx = f64::from(point[0]) - f64::from(stop[0]);
+            let dz = f64::from(point[1]) - f64::from(stop[1]);
+            dx * dx + dz * dz <= radius_sq
+        })
+    };
+    near(flow.from) && near(flow.to)
+}
+
+fn scale_count(value: u64, days: f64) -> u64 {
+    let scaled = value as f64 * days;
+    if !scaled.is_finite() || scaled >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        scaled.round() as u64
+    }
+}
+
+fn validate_line(line: &TransitLine) -> Result<(), TransitError> {
+    if line.stops.len() < MIN_STOPS_PER_LINE {
+        return Err(TransitError::TooFewStops);
+    }
+    if line.stops.len() > MAX_STOPS_PER_LINE {
+        return Err(TransitError::TooManyStops);
+    }
+    if !(1..=MAX_TRANSIT_VEHICLE_CAPACITY).contains(&line.vehicle_capacity) {
+        return Err(TransitError::InvalidCapacity {
+            capacity: line.vehicle_capacity,
+        });
+    }
+    if !(MIN_TRANSIT_HEADWAY_S..=MAX_TRANSIT_HEADWAY_S).contains(&line.headway_s) {
+        return Err(TransitError::InvalidHeadway {
+            headway_s: line.headway_s,
+        });
+    }
+    if !line.fare.is_finite() || !(0.0..=MAX_TRANSIT_FARE).contains(&line.fare) {
+        return Err(TransitError::InvalidFare);
+    }
+    let mut seen = HashSet::with_capacity(line.stops.len());
+    let limit = MAX_WORLD_COORD_M as i64;
+    for stop in &line.stops {
+        if stop
+            .cell
+            .iter()
+            .any(|value| u64::from(value.unsigned_abs()) > limit as u64)
+        {
+            return Err(TransitError::StopOutOfRange);
+        }
+        if !seen.insert(stop.cell) {
+            return Err(TransitError::DuplicateStop);
+        }
+    }
+    Ok(())
+}
+
+/// Snap a horizontal position to the nearest road centreline cell.
+///
+/// Searches every road segment, skipping segments whose expanded bounding box
+/// cannot contain a cell within [`STOP_SNAP_RADIUS_M`]. Ties break on the
+/// lexicographically smaller cell so the result is deterministic.
+#[must_use]
+pub fn snap_to_road(position: [f32; 2], roads: &RoadStore) -> Option<TransitStop> {
+    if !position[0].is_finite() || !position[1].is_finite() {
+        return None;
+    }
+    let px = f64::from(position[0]);
+    let pz = f64::from(position[1]);
+    let radius = f64::from(STOP_SNAP_RADIUS_M);
+    let radius_sq = radius * radius;
+    let mut best: Option<(f64, [i32; 2])> = None;
+
+    for road in &roads.roads {
+        if !road_near_point(road, px, pz, radius) {
+            continue;
+        }
+        for cell in road_cells(road) {
+            let dx = px - f64::from(cell[0]);
+            let dz = pz - f64::from(cell[1]);
+            let distance_sq = dx * dx + dz * dz;
+            if distance_sq > radius_sq {
+                continue;
+            }
+            match best {
+                Some((best_distance, best_cell))
+                    if distance_sq > best_distance
+                        || (distance_sq == best_distance && cell >= best_cell) => {}
+                _ => best = Some((distance_sq, cell)),
+            }
+        }
+    }
+    best.map(|(_, cell)| TransitStop::new(cell))
+}
+
+fn road_near_point(road: &RoadSegment, px: f64, pz: f64, radius: f64) -> bool {
+    let min_x = f64::from(road.start[0].min(road.end[0])) - radius;
+    let max_x = f64::from(road.start[0].max(road.end[0])) + radius;
+    let min_z = f64::from(road.start[1].min(road.end[1])) - radius;
+    let max_z = f64::from(road.start[1].max(road.end[1])) + radius;
+    px >= min_x && px <= max_x && pz >= min_z && pz <= max_z
+}
+
+fn road_cells(road: &RoadSegment) -> impl Iterator<Item = [i32; 2]> + '_ {
+    let dx = (road.end[0] - road.start[0]).signum();
+    let dz = (road.end[1] - road.start[1]).signum();
+    let length = (road.end[0] - road.start[0]).abs() + (road.end[1] - road.start[1]).abs();
+    (0..=length).map(move |step| [road.start[0] + dx * step, road.start[1] + dz * step])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::road::{RoadRequest, RoadStore};
+
+    const SEED: u64 = 0x5EED_0000_0000_00B5;
+
+    fn flat(_x: i64, _z: i64) -> u16 {
+        40
+    }
+
+    fn road_store(seed: u64, segments: &[([i32; 2], [i32; 2])]) -> RoadStore {
+        let mut roads = RoadStore::new(seed);
+        for &(start, end) in segments {
+            roads
+                .add(
+                    &RoadRequest {
+                        start,
+                        end,
+                        width_m: 8,
+                        one_way: false,
+                    },
+                    flat,
+                )
+                .expect("road adds");
+        }
+        roads
+    }
+
+    fn line_store(
+        seed: u64,
+        stops: &[[i32; 2]],
+        capacity: u32,
+        headway_s: u32,
+        fare: f64,
+    ) -> TransitStore {
+        let mut store = TransitStore::new(seed);
+        store
+            .add_stops(
+                stops.iter().map(|&cell| TransitStop::new(cell)).collect(),
+                capacity,
+                headway_s,
+                fare,
+            )
+            .expect("line adds");
+        store
+    }
+
+    #[test]
+    fn stops_snap_to_road_cells_and_bind_seed() {
+        let roads = road_store(SEED, &[([0, 0], [50, 0])]);
+        let mut store = TransitStore::new(SEED);
+        let line = store
+            .add(
+                &TransitLineRequest::new(
+                    vec![[10.4, 5.2], [40.2, -5.0]],
+                    DEFAULT_BUS_CAPACITY,
+                    DEFAULT_BUS_HEADWAY_S,
+                    DEFAULT_BUS_FARE,
+                ),
+                &roads,
+            )
+            .expect("line adds");
+        assert_eq!(
+            line.stops.iter().map(|stop| stop.cell).collect::<Vec<_>>(),
+            vec![[10, 0], [40, 0]]
+        );
+        assert_eq!(line.id, 1);
+        assert_eq!(store.line_count(), 1);
+
+        // A stop far from any road is rejected.
+        let mut far = TransitStore::new(SEED);
+        let error = far
+            .add(
+                &TransitLineRequest::new(
+                    vec![[10.0, 500.0], [40.0, 500.0]],
+                    DEFAULT_BUS_CAPACITY,
+                    DEFAULT_BUS_HEADWAY_S,
+                    DEFAULT_BUS_FARE,
+                ),
+                &roads,
+            )
+            .expect_err("far stop");
+        assert_eq!(error, TransitError::StopNotOnRoad { index: 0 });
+
+        // The store is seed-bound to the road network.
+        let mut other = TransitStore::new(SEED.wrapping_add(1));
+        let error = other
+            .add(
+                &TransitLineRequest::new(
+                    vec![[10.0, 0.0], [40.0, 0.0]],
+                    DEFAULT_BUS_CAPACITY,
+                    DEFAULT_BUS_HEADWAY_S,
+                    DEFAULT_BUS_FARE,
+                ),
+                &roads,
+            )
+            .expect_err("seed mismatch");
+        assert_eq!(
+            error,
+            TransitError::SeedMismatch {
+                expected: SEED.wrapping_add(1),
+                found: SEED,
+            }
+        );
+    }
+
+    #[test]
+    fn neutral_empty_store_has_zero_ridership_and_byte_identical_save() {
+        let store = TransitStore::new(SEED);
+        let flows = vec![CommuteFlow::new([0.0, 0.0], [100.0, 0.0], 1_000)];
+        let before = store.to_json_pretty().expect("json");
+        assert!(!before.contains("lines"));
+        let report = store.advance(30.0, &flows);
+        assert_eq!(report, TransitReport::default());
+        assert_eq!(report.lines, 0);
+        assert_eq!(report.riders, 0);
+        assert_eq!(report.capacity, 0);
+        assert_eq!(report.fare_revenue, 0.0);
+        assert_eq!(report.wait_s, 0.0);
+        assert_eq!(report.coverage_share, 0.0);
+        let after = store.to_json_pretty().expect("json");
+        assert_eq!(before, after);
+        assert_eq!(TransitStore::from_json(&before).expect("decode"), store);
+        store.validate().expect("empty store valid");
+    }
+
+    #[test]
+    fn capacity_caps_riders() {
+        let store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let line = &store.lines[0];
+        assert_eq!(line.trips_per_day(), 144);
+        assert_eq!(line.daily_capacity(), 40 * 144);
+        let flows = vec![CommuteFlow::new([0.0, 0.0], [100.0, 0.0], 100_000)];
+        let report = store.advance(1.0, &flows);
+        assert_eq!(report.riders, 5_760);
+        assert_eq!(report.capacity, 5_760);
+        assert!(report.riders <= report.capacity);
+        // Over 30 days the daily cap scales linearly.
+        let month = store.advance(30.0, &flows);
+        assert_eq!(month.riders, 5_760 * 30);
+        assert_eq!(month.capacity, 5_760 * 30);
+    }
+
+    #[test]
+    fn coverage_share_rises_with_more_stops() {
+        let flows = vec![
+            CommuteFlow::new([0.0, 0.0], [1_000.0, 0.0], 400),
+            CommuteFlow::new([500.0, 0.0], [500.0, 0.0], 400),
+        ];
+        let sparse = line_store(SEED, &[[0, 0], [1_000, 0]], 200, 300, 1.0);
+        let dense = line_store(SEED, &[[0, 0], [500, 0], [1_000, 0]], 200, 300, 1.0);
+        let sparse_report = sparse.advance(1.0, &flows);
+        let dense_report = dense.advance(1.0, &flows);
+        assert!((sparse_report.coverage_share - 0.5).abs() < 1e-9);
+        assert!((dense_report.coverage_share - 1.0).abs() < 1e-9);
+        assert!(dense_report.coverage_share > sparse_report.coverage_share);
+    }
+
+    #[test]
+    fn fare_revenue_is_riders_times_fare() {
+        let store = line_store(SEED, &[[0, 0], [100, 0]], 200, 600, 1.5);
+        let flows = vec![CommuteFlow::new([0.0, 0.0], [100.0, 0.0], 400)];
+        let report = store.advance(1.0, &flows);
+        assert_eq!(report.riders, 100);
+        assert!((report.fare_revenue - 150.0).abs() < 1e-9);
+        assert!((report.wait_s - 300.0).abs() < 1e-9);
+        let month = store.advance(30.0, &flows);
+        assert_eq!(month.riders, 3_000);
+        assert!((month.fare_revenue - 4_500.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn thirty_day_advance_is_deterministic() {
+        let store = line_store(SEED, &[[0, 0], [100, 0], [200, 100]], 40, 600, 2.25);
+        let flows = vec![
+            CommuteFlow::new([0.0, 0.0], [100.0, 0.0], 500),
+            CommuteFlow::new([100.0, 0.0], [200.0, 100.0], 300),
+            CommuteFlow::new([900.0, 900.0], [1_000.0, 900.0], 100),
+        ];
+        let first = store.advance(30.0, &flows);
+        let second = store.advance(30.0, &flows);
+        assert_eq!(first, second);
+        assert_eq!(first.riders, store.advance(1.0, &flows).riders * 30);
+        assert!((first.coverage_share - 800.0 / 900.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn validate_rejects_empty_lines_and_duplicate_stops() {
+        let mut store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let mut empty = store.clone();
+        empty.lines[0].stops.clear();
+        assert_eq!(
+            empty.validate().expect_err("empty"),
+            TransitError::TooFewStops
+        );
+
+        let mut duplicate = store.clone();
+        duplicate.lines[0].stops = vec![TransitStop::new([5, 5]), TransitStop::new([5, 5])];
+        assert_eq!(
+            duplicate.validate().expect_err("duplicate"),
+            TransitError::DuplicateStop
+        );
+
+        let error = store
+            .add_stops(
+                vec![TransitStop::new([0, 0]), TransitStop::new([0, 0])],
+                40,
+                600,
+                2.0,
+            )
+            .expect_err("duplicate stops rejected on add");
+        assert_eq!(error, TransitError::DuplicateStop);
+        assert_eq!(store.line_count(), 1);
+
+        let error = store
+            .add_stops(vec![TransitStop::new([0, 0])], 40, 600, 2.0)
+            .expect_err("single stop rejected");
+        assert_eq!(error, TransitError::TooFewStops);
+
+        assert_eq!(
+            store
+                .add_stops(
+                    vec![TransitStop::new([0, 0]), TransitStop::new([1, 0])],
+                    0,
+                    600,
+                    2.0
+                )
+                .expect_err("capacity"),
+            TransitError::InvalidCapacity { capacity: 0 }
+        );
+        assert_eq!(
+            store
+                .add_stops(
+                    vec![TransitStop::new([0, 0]), TransitStop::new([1, 0])],
+                    40,
+                    1,
+                    2.0
+                )
+                .expect_err("headway"),
+            TransitError::InvalidHeadway { headway_s: 1 }
+        );
+        assert_eq!(
+            store
+                .add_stops(
+                    vec![TransitStop::new([0, 0]), TransitStop::new([1, 0])],
+                    40,
+                    600,
+                    f64::NAN
+                )
+                .expect_err("fare"),
+            TransitError::InvalidFare
+        );
+
+        let mut removal = store.clone();
+        assert!(removal.remove(1));
+        assert!(!removal.remove(1));
+        assert!(removal.is_empty());
+    }
+
+    #[test]
+    fn json_round_trip_keeps_lines_and_checksum() {
+        let mut store = line_store(SEED, &[[0, 0], [100, 0]], 40, 600, 2.0);
+        let second = store
+            .add_stops(
+                vec![TransitStop::new([10, 20]), TransitStop::new([110, 20])],
+                55,
+                300,
+                2.5,
+            )
+            .expect("second line");
+        assert_eq!(second.id, 2);
+        let json = store.to_json_pretty().expect("json");
+        let decoded = TransitStore::from_json(&json).expect("decode");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+
+        let mut tampered = store.clone();
+        tampered.next_id = 2;
+        assert_eq!(
+            TransitStore::from_json(&tampered.to_json_pretty().expect("json"))
+                .expect_err("next id below max"),
+            TransitError::InvalidNextId {
+                next_id: 2,
+                max_id: 2,
+            }
+        );
+    }
+}
