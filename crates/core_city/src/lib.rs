@@ -49,6 +49,7 @@ pub mod fire;
 pub mod health;
 pub mod industry;
 pub mod journal;
+pub mod land_value;
 pub mod library;
 pub mod lot;
 pub mod manifest;
@@ -181,6 +182,12 @@ pub use industry::{
 pub use journal::{
     Journal, JournalEntry, JournalError, DEFAULT_MAX_JOURNAL_ENTRIES, JOURNAL_FORMAT_VERSION,
     MAX_JOURNAL_RESULT_CODE_BYTES, MAX_JOURNAL_TAG_BYTES,
+};
+pub use land_value::{
+    clamp_land_value, land_value, monthly_rent, LandValueEntry, LandValueError, LandValueInput,
+    LandValueStore, RentKind, BUSINESS_RENT_PER_M2_MONTH, LAND_VALUE_FORMAT_VERSION,
+    MAX_ADVANCE_DAYS as MAX_LAND_VALUE_ADVANCE_DAYS, MAX_AREA_M2, MAX_LAND_VALUE,
+    MAX_LAND_VALUE_ENTRIES, MIN_LAND_VALUE, NEUTRAL_LAND_VALUE, RESIDENTIAL_RENT_PER_M2_MONTH,
 };
 pub use library::{
     available as available_starters, starter, starters, StarterBuilding, StarterCategory,
