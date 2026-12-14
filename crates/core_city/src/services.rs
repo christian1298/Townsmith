@@ -9,7 +9,7 @@
 //! This is deliberately aggregate: no individual students, patients, staff,
 //! response times, or service vehicles yet. The core layer is engine-agnostic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,18 @@ pub const MAX_SERVICE_RESEARCH_PER_DAY: f64 = 1_000_000.0;
 
 /// Share of residents counted as school demand.
 pub const SCHOOL_DEMAND_PER_RESIDENT: f64 = 0.25;
+
+/// Baseline workforce qualification for a settlement without school coverage.
+///
+/// A tracked settlement starts here and decays back toward it when its schools
+/// stop covering residents.
+pub const QUALIFICATION_BASELINE: f32 = 0.5;
+
+/// Slow per-day rise of qualification toward school capacity coverage.
+pub const QUALIFICATION_RISE_PER_DAY: f32 = 0.02;
+
+/// Slow per-day decay of qualification toward [`QUALIFICATION_BASELINE`].
+pub const QUALIFICATION_DECAY_PER_DAY: f32 = 0.01;
 
 /// Workers count as half a resident for clinic, fire, and police demand.
 pub const WORKER_SERVICE_DEMAND: f64 = 0.5;
@@ -464,6 +476,23 @@ pub struct ServiceStore {
     /// Research produced per game day by covered schools.
     #[serde(default)]
     pub research_per_day: f64,
+    /// Per-settlement workforce qualification from school coverage, 0..=1.
+    ///
+    /// Keyed by settlement id. Placement ids that no settlement claims fall
+    /// back to key `0`. Absent on saves without education data, keeping old
+    /// checksums pinned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub qualified_share: BTreeMap<u64, f32>,
+    /// School capacity installed by the last refresh.
+    ///
+    /// Omitted while zero so legacy saves stay byte-identical.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub school_capacity: f64,
+    /// School demand served by the last refresh.
+    ///
+    /// Omitted while zero so legacy saves stay byte-identical.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub school_covered: f64,
 }
 
 impl ServiceStore {
@@ -479,6 +508,9 @@ impl ServiceStore {
             fire_supply: 0.0,
             police_supply: 0.0,
             research_per_day: 0.0,
+            qualified_share: BTreeMap::new(),
+            school_capacity: 0.0,
+            school_covered: 0.0,
         }
     }
 
@@ -699,6 +731,110 @@ impl ServiceStore {
         self.remove_site(placement_id)
     }
 
+    /// Mean tracked workforce qualification, 0..=1.
+    ///
+    /// Returns `0.0` when no settlement has been tracked yet; the dashboard
+    /// treats that as unavailable rather than a fabricated baseline.
+    #[must_use]
+    pub fn mean_qualified_share(&self) -> f32 {
+        if self.qualified_share.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = self.qualified_share.values().copied().sum();
+        sum / self.qualified_share.len() as f32
+    }
+
+    /// Research multiplier from workforce qualification.
+    ///
+    /// Exactly `1.0` while no school site exists or no settlement is tracked,
+    /// so a city without education keeps its existing research rate. Otherwise
+    /// the rate is scaled by `0.5 + 0.5 * mean_qualified_share`.
+    #[must_use]
+    pub fn research_multiplier(&self) -> f64 {
+        if self.count_of(ServiceKind::School) == 0 || self.qualified_share.is_empty() {
+            return 1.0;
+        }
+        f64::from(0.5 + 0.5 * self.mean_qualified_share().clamp(0.0, 1.0))
+    }
+
+    /// Advance per-settlement workforce qualification by `days`.
+    ///
+    /// `settlement_of` maps a placement id to its settlement id; an unmapped
+    /// placement falls back to key `0`. Each tracked settlement rises slowly
+    /// toward its school capacity coverage (`covered / capacity`) and decays
+    /// slowly back toward [`QUALIFICATION_BASELINE`] without coverage. The
+    /// step is linear in `days`, so repeating the same daily steps yields the
+    /// same state.
+    ///
+    /// # Errors
+    ///
+    /// Rejects negative or non-finite `days`, matching [`Self::tick`].
+    pub fn advance_qualification(
+        &mut self,
+        days: f32,
+        consumers: &[ServiceConsumer],
+        settlement_of: &BTreeMap<u64, u64>,
+    ) -> Result<(), ServiceError> {
+        if !days.is_finite() || days < 0.0 {
+            return Err(ServiceError::Invalid("qualification days"));
+        }
+        if days == 0.0 {
+            return Ok(());
+        }
+        let schools: Vec<&ServiceSite> = self
+            .sites
+            .iter()
+            .filter(|(_, site)| site.kind == ServiceKind::School && site.is_operational())
+            .map(|(_, site)| site)
+            .collect();
+        if schools.is_empty() && self.qualified_share.is_empty() {
+            return Ok(());
+        }
+
+        let mut capacity: BTreeMap<u64, f64> = BTreeMap::new();
+        for (id, site) in &self.sites {
+            if site.kind == ServiceKind::School && site.is_operational() {
+                let settlement = settlement_of.get(id).copied().unwrap_or(0);
+                *capacity.entry(settlement).or_insert(0.0) += site.capacity;
+            }
+        }
+        let grid = SiteGrid::new(schools);
+        let mut covered: BTreeMap<u64, f64> = BTreeMap::new();
+        for consumer in consumers {
+            let demand = consumer.school_demand();
+            if demand <= 0.0 || !grid.covers(consumer) {
+                continue;
+            }
+            let settlement = settlement_of.get(&consumer.id).copied().unwrap_or(0);
+            *covered.entry(settlement).or_insert(0.0) += demand;
+        }
+
+        let mut settlements: BTreeSet<u64> = self.qualified_share.keys().copied().collect();
+        settlements.extend(capacity.keys().copied());
+        settlements.extend(covered.keys().copied());
+        for settlement in settlements {
+            let installed = capacity.get(&settlement).copied().unwrap_or(0.0);
+            let target = if installed > 0.0 {
+                (covered.get(&settlement).copied().unwrap_or(0.0) / installed).clamp(0.0, 1.0)
+                    as f32
+            } else {
+                QUALIFICATION_BASELINE
+            };
+            let current = self
+                .qualified_share
+                .get(&settlement)
+                .copied()
+                .unwrap_or(QUALIFICATION_BASELINE);
+            let next = if target > current {
+                (current + QUALIFICATION_RISE_PER_DAY * days).min(target)
+            } else {
+                (current - QUALIFICATION_DECAY_PER_DAY * days).max(target)
+            };
+            self.qualified_share.insert(settlement, next);
+        }
+        Ok(())
+    }
+
     /// Remove every site and reset service.
     pub fn clear(&mut self) {
         self.sites.clear();
@@ -707,6 +843,9 @@ impl ServiceStore {
         self.fire_supply = 0.0;
         self.police_supply = 0.0;
         self.research_per_day = 0.0;
+        self.qualified_share.clear();
+        self.school_capacity = 0.0;
+        self.school_covered = 0.0;
     }
 
     /// Recompute service coverage from completed consumers.
@@ -833,7 +972,12 @@ impl ServiceStore {
         self.clinic_supply = supplies[ServiceKind::Clinic as usize];
         self.fire_supply = supplies[ServiceKind::Fire as usize];
         self.police_supply = supplies[ServiceKind::Police as usize];
-        self.research_per_day = research.min(MAX_SERVICE_RESEARCH_PER_DAY);
+        self.school_capacity = report.school_capacity;
+        self.school_covered = report.school_served;
+        // The workforce multiplier is exactly 1.0 while no school exists, so
+        // cities without education keep their pinned research numbers.
+        self.research_per_day =
+            (research * self.research_multiplier()).min(MAX_SERVICE_RESEARCH_PER_DAY);
         report.research_per_day = self.research_per_day;
         report
     }
@@ -872,6 +1016,22 @@ impl ServiceStore {
             || !(0.0..=MAX_SERVICE_RESEARCH_PER_DAY).contains(&self.research_per_day)
         {
             return Err(ServiceError::Invalid("research output"));
+        }
+        for (&settlement, &share) in &self.qualified_share {
+            if settlement > i64::MAX as u64 {
+                return Err(ServiceError::Invalid("qualification settlement id"));
+            }
+            if !share.is_finite() || !(0.0..=1.0).contains(&share) {
+                return Err(ServiceError::Invalid("workforce qualification"));
+            }
+        }
+        for (name, value) in [
+            ("school capacity", self.school_capacity),
+            ("school covered", self.school_covered),
+        ] {
+            if !value.is_finite() || !(0.0..=MAX_SERVICE_CAPACITY).contains(&value) {
+                return Err(ServiceError::Invalid(name));
+            }
         }
         for (&id, site) in &self.sites {
             if id > i64::MAX as u64 {
@@ -1923,7 +2083,8 @@ mod tests {
                 remaining -= allocated;
             }
         }
-        report.research_per_day = research.min(MAX_SERVICE_RESEARCH_PER_DAY);
+        report.research_per_day =
+            (research * store.research_multiplier()).min(MAX_SERVICE_RESEARCH_PER_DAY);
         report
     }
 
@@ -1964,6 +2125,8 @@ mod tests {
             reference_store.fire_supply = reference_report.fire_supply;
             reference_store.police_supply = reference_report.police_supply;
             reference_store.research_per_day = reference_report.research_per_day;
+            reference_store.school_capacity = reference_report.school_capacity;
+            reference_store.school_covered = reference_report.school_served;
             assert_eq!(
                 indexed.checksum(),
                 reference_store.checksum(),
@@ -2085,6 +2248,156 @@ mod tests {
             }
         }
         (store, consumers)
+    }
+
+    #[test]
+    fn qualification_rises_toward_school_coverage() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(1, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("school");
+        let consumers = [consumer(1, 0.0, 800, 0)];
+        let mut settlement_of = BTreeMap::new();
+        settlement_of.insert(1, 7);
+        store
+            .advance_qualification(1.0, &consumers, &settlement_of)
+            .expect("qualification");
+        assert!((store.qualified_share[&7] - 0.52).abs() < 0.000_1);
+        for _ in 0..24 {
+            store
+                .advance_qualification(1.0, &consumers, &settlement_of)
+                .expect("qualification");
+        }
+        assert!((store.qualified_share[&7] - 1.0).abs() < 0.000_1);
+        assert!((store.mean_qualified_share() - 1.0).abs() < 0.000_1);
+
+        let report = store.refresh(&consumers);
+        assert!((report.research_per_day - 8.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn qualification_decays_slowly_without_coverage() {
+        let mut store = ServiceStore::new(2026);
+        store.qualified_share.insert(7, 1.0);
+        let consumers = [consumer(1, 0.0, 800, 0)];
+        let settlement_of = BTreeMap::new();
+        store
+            .advance_qualification(30.0, &consumers, &settlement_of)
+            .expect("qualification");
+        assert!((store.qualified_share[&7] - 0.7).abs() < 0.000_1);
+        for _ in 0..30 {
+            store
+                .advance_qualification(1.0, &consumers, &settlement_of)
+                .expect("qualification");
+        }
+        assert!((store.qualified_share[&7] - QUALIFICATION_BASELINE).abs() < 0.000_1);
+    }
+
+    #[test]
+    fn qualification_is_deterministic_over_thirty_days() {
+        let fixture = || {
+            let mut store = ServiceStore::new(2026);
+            store
+                .add_site(1, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+                .expect("school");
+            // Full school capacity: settlement 7 rises toward 1.0.
+            let consumers = [consumer(1, 10.0, 1600, 0), consumer(2, 500.0, 400, 0)];
+            let mut settlement_of = BTreeMap::new();
+            settlement_of.insert(1, 7);
+            settlement_of.insert(2, 9);
+            // Settlement 9 has no school, so it is tracked at baseline.
+            store.qualified_share.insert(9, QUALIFICATION_BASELINE);
+            (store, consumers, settlement_of)
+        };
+        let (mut first, consumers, settlement_of) = fixture();
+        let (mut second, _, _) = fixture();
+        for _ in 0..30 {
+            first
+                .advance_qualification(1.0, &consumers, &settlement_of)
+                .expect("qualification");
+            second
+                .advance_qualification(1.0, &consumers, &settlement_of)
+                .expect("qualification");
+        }
+        assert_eq!(first.qualified_share, second.qualified_share);
+        assert_eq!(first.checksum(), second.checksum());
+        assert!(first.qualified_share[&7] > QUALIFICATION_BASELINE);
+        // Settlement 9 is outside the school radius, so it stays at baseline.
+        assert!((first.qualified_share[&9] - QUALIFICATION_BASELINE).abs() < 0.000_1);
+    }
+
+    #[test]
+    fn a_city_without_schools_is_neutral() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(1, ServiceKind::Clinic, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("clinic");
+        let consumers = [consumer(1, 10.0, 400, 100)];
+        let before = store.checksum();
+        assert_eq!(store.research_multiplier(), 1.0);
+        store
+            .advance_qualification(30.0, &consumers, &BTreeMap::new())
+            .expect("qualification");
+        assert!(store.qualified_share.is_empty());
+        assert_eq!(store.mean_qualified_share(), 0.0);
+        assert_eq!(store.research_multiplier(), 1.0);
+        assert_eq!(store.checksum(), before);
+        let report = store.refresh(&consumers);
+        assert_eq!(report.research_per_day, 0.0);
+    }
+
+    #[test]
+    fn school_research_is_gated_by_workforce_qualification() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(1, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("school");
+        let consumers = [consumer(1, 0.0, 800, 0)];
+        // Empty qualification data keeps the legacy rate, so old saves do not
+        // change until the education tick runs.
+        assert_eq!(store.refresh(&consumers).research_per_day, 8.0);
+        store.qualified_share.insert(0, 0.5);
+        assert!((store.refresh(&consumers).research_per_day - 6.0).abs() < 0.001);
+        store.qualified_share.insert(0, 0.0);
+        assert!((store.refresh(&consumers).research_per_day - 4.0).abs() < 0.001);
+        store.qualified_share.insert(0, 1.0);
+        assert!((store.refresh(&consumers).research_per_day - 8.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn qualification_and_school_coverage_round_trip() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(1, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("school");
+        let consumers = [consumer(1, 0.0, 400, 0)];
+        let mut settlement_of = BTreeMap::new();
+        settlement_of.insert(1, 7);
+        store
+            .advance_qualification(5.0, &consumers, &settlement_of)
+            .expect("qualification");
+        store.refresh(&consumers);
+        let json = store.to_json_pretty().expect("json");
+        let decoded = ServiceStore::from_json(&json).expect("decode");
+        assert_eq!(decoded, store);
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(decoded.qualified_share, store.qualified_share);
+        assert_eq!(decoded.school_capacity, 200.0);
+        assert_eq!(decoded.school_covered, 100.0);
+    }
+
+    #[test]
+    fn a_legacy_save_omits_education_fields() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(1, ServiceKind::Clinic, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("clinic");
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("qualified_share"));
+        assert!(!json.contains("school_capacity"));
+        assert!(!json.contains("school_covered"));
+        let decoded = ServiceStore::from_json(&json).expect("decode");
+        assert_eq!(decoded, store);
     }
 
     #[test]
