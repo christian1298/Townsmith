@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-22
 tags:
   - townsmith
   - qa
@@ -263,6 +263,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-53 | Complete a Cottage and a Workshop, start a second Cottage site and leave it under construction, then watch the view at noon, dusk, midnight, and dawn. Turn **Day/night cycle** off in Settings and set rain/snow weather; enter photo mode and cycle the colour filters. | Completed homes and workplaces show warm lit windows that fade in from dusk to midnight and out toward dawn; the construction site stays dark. A completed home with no residents yet is visibly dimmer than an occupied one. Turning the day/night cycle off hides every window, rain and snow dim the lit windows, and photo-mode filters still render and tint them. Nothing changes placement, construction, population, or save checksums. Headless contract: `NIGHT_LIGHTS status=ok checks=<n> noon=1 midnight=1 construction=1 dim=1 off=1 stable=1` via `scripts/smoke_night_lights.sh` (two identical runs). |
 
 | B-49 | Run `cargo run -p townsmith-content -- save inspect <save.json>`, then `save migrate <save.json> /tmp/out.json`, then inspect the output; try migrating to the input path and to an existing file. | Inspect prints the version, day, population, section list, and checksum without modifying the input; migrate writes a new file with the registered versions applied and a diff summary; same-path and existing-output are refused with stable codes; a save newer than this build is refused; the input file is byte-identical afterwards. |
+
+| B-53 | Complete a park, a landmark, and a hotel, then press `Shift+T` (or open `F1` and read the Tourism row). Run a few days and save/reload. | The overlay highlights attractions with a legend naming visitors/day, overnight beds vs capacity, and spend; the F1 **Tourism** row shows the same numbers and `—` with no attractions; the dashboard section and economy keys add spend without changing happiness; `Shift+T` again or Esc closes the read-only layer; values persist after reload and EN/DE labels differ. Headless contract: `TOURISM status=ok checks=76 visitors=1 overnight=1 spend=1 empty=1 persist=1 i18n=1`. |
 
 **Pass / Fail / Notes:**
 
