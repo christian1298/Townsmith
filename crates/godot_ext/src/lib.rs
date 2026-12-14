@@ -20388,7 +20388,12 @@ mod tests {
         let decoded = services_from_world_json(&json)
             .expect("parse")
             .expect("present");
-        assert_eq!(decoded, store);
+        // Derived coverage totals are not persisted; the payload stays equal.
+        assert_eq!(
+            decoded.to_json_pretty().expect("decoded json"),
+            store.to_json_pretty().expect("source json")
+        );
+        assert_eq!(decoded.checksum(), store.checksum());
         assert!(services_from_world_json("{}").expect("old save").is_none());
     }
 

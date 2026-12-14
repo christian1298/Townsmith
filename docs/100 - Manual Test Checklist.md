@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-18
+updated: 2026-12-19
 tags:
   - townsmith
   - qa
@@ -252,6 +252,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 
 | B-46 | Press `G`, drag a road, press `Q` to switch to one-way and `Q` again to reverse it, then commit. Save and reload. | The hint names the direction and the committed run draws amber arrows pointing along travel; arrows hide when the road tool closes; cost equals a two-way run of the same length; the direction survives save/reload; `Q` cycles two-way → forward → reverse → two-way. Headless contract: `ONE_WAY_ROADS status=ok checks=10 set=1 reverse_blocked=1 two_way=1 arrow=1 persist=1 pad=1 i18n=1` (two identical runs). |
 | B-47 | Play through several simulated days with rain and winter, then open a construction site and the HUD weather line. Turn **Weather affects simulation** off. | Rain reads `build 75%` and snow `60%`, winter heating reads `135%`; ongoing sites show the modified speed, finished ones do not; clear days say no effect; turning the setting off returns every value to 100% without changing the save. Headless contract: `WEATHER_SIM status=ok checks=10 rain=1 winter=1 neutral=1 determinism=1 toggle=1 i18n=1 summary=1` (two identical runs). |
+
+| B-47 | Open `F1` and read the **Demand & capacity** section: place a school and enough homes, let the sim run a few days, then remove the school. | An **Education** row shows students vs seats and a qualified percentage; the status reads Short / Balanced / Over capacity against seats; with no school it reads `—` rather than a fabricated 0; qualified share rises slowly with coverage and decays back toward the 50% baseline without it; the research rate is gated by `0.5 + 0.5 × qualified share` and is exactly neutral when no school exists. Pad focus reaches the row and EN/DE labels differ. Headless contract: `EDUCATION status=ok checks=23 cover=1 capacity=1 qualify=1 decay=1 neutral=1 i18n=1`. |
 
 **Pass / Fail / Notes:**
 
