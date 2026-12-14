@@ -36,7 +36,7 @@ EDITOR_FILE="$ROOT/godot/editor_i18n.gd"
 WORLD_FILE="$ROOT/godot/world_i18n.gd"
 CONTENT_FILE="$ROOT/godot/content_i18n.gd"
 EDITOR_MIN_KEYS=335
-WORLD_MIN_KEYS=17594802314 (feat(ui): surface sickness and clinic recovery)
+WORLD_MIN_KEYS=1784
 CONTENT_MIN_KEYS=34
 LOCALES=(en de)
 
