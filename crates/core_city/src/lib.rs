@@ -43,6 +43,7 @@ pub mod content_registry;
 pub mod content_validate;
 pub mod district;
 pub mod economy;
+pub mod health;
 pub mod industry;
 pub mod journal;
 pub mod library;
@@ -140,6 +141,12 @@ pub use economy::{
     MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY, MAX_LOAN, MAX_LOANS, MAX_LOAN_RATE_PER_DAY,
     MAX_LOAN_TERM_DAYS, MAX_POLICY_SERVICE_WEIGHT, MAX_POLICY_TAX_WEIGHT, MAX_TOTAL_DEBT,
     MIN_POLICY_SERVICE_WEIGHT, MIN_POLICY_TAX_WEIGHT, STARTING_BALANCE,
+};
+pub use health::{
+    HealthConsumer, HealthError, HealthReport, HealthState, HealthStore, SettlementHealth,
+    COVERED_SICK_SHARE, HEALTH_DECAY_PER_DAY, HEALTH_FORMAT_VERSION, HEALTH_RECOVERY_PER_DAY,
+    MAX_ADVANCE_DAYS, MAX_ELAPSED_DAYS, MAX_HEALTH_SETTLEMENTS, MAX_OUTBREAK_FACTOR,
+    MIN_OUTBREAK_FACTOR, SICKNESS_RESPONSE_PER_DAY, UNASSIGNED_SETTLEMENT, UNCOVERED_SICK_SHARE,
 };
 pub use industry::{
     IndustryError, IndustryKind, IndustrySite, IndustryStore, IndustryTick, Stockpile,
