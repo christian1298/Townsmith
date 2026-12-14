@@ -35,6 +35,7 @@ const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
+const TerraformTool = preload("res://terraform_tool.gd")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
 const PhotoGallery = preload("res://photo_gallery.gd")
@@ -963,6 +964,11 @@ var stamp_button: Button
 var building_move
 var move_chip: PanelContainer
 var move_chip_label: Label
+## Costed terrain brush (`Shift+T`, docs/101). The tool owns its plan/undo
+## token and the chip names the live cost, cut/fill, or refusal reason.
+var terraform_tool
+var terraform_chip: PanelContainer
+var terraform_chip_label: Label
 
 ## Stalled-site hints (docs/100 B-35). Presentation only: `stalled_sites` turns
 ## a long stall into one toast per site and drives the passive count chip.
@@ -1440,6 +1446,7 @@ func _process(delta: float) -> void:
 	_refresh_preview(false)
 	_refresh_bulldoze_target(false)
 	_refresh_building_move_cell()
+	_refresh_terraform_cell()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
@@ -1601,6 +1608,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _cancel_building_move():
 				return
+			if _cancel_terraform():
+				return
 			if _dismiss_service_coverage():
 				return
 			if follow_active:
@@ -1667,6 +1676,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			# run. Zone undo restores the pre-stroke kind of every touched
 			# cell; both are bridge state, so a loaded world clears them.
 			if event.ctrl_pressed and event.physical_keycode == KEY_Z:
+				if _undo_terraform():
+					return
 				if _undo_building_move():
 					return
 				if _undo_zone_brush():
@@ -1675,6 +1686,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				if _undo_bulldoze_drag():
 					return
+			if _handle_terraform_key(event):
+				return
 			# Rebindable build/rotate/delete keys. Defaults match the shipped
 			# Enter/R/Delete shortcuts, so existing players see no change.
 			var build_key := bound_key("build")
@@ -1698,6 +1711,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					or (build_key == KEY_ENTER and event.physical_keycode == KEY_KP_ENTER):
 				# An armed move owns the primary action: confirm it and keep the
 				# mode armed for a second relocation.
+				if terraform_tool != null and terraform_tool.is_armed():
+					_confirm_terraform()
+					return
 				if building_move != null and building_move.is_armed():
 					_confirm_building_move()
 					return
@@ -1820,8 +1836,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_cycle_selected_settlement_tax()
-						elif not dashboard_visible:
-							_toggle_tourism_overlay()
+						elif not (dashboard_visible and selected_settlement_id >= 0):
+							_toggle_terraform()
 					else:
 						_cycle_tax_policy()
 				KEY_L:
@@ -1923,7 +1939,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					_load_world()
 	elif event is InputEventMouseButton and event.pressed:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_RIGHT:
-			if stamp_mode:
+			if terraform_tool != null and terraform_tool.is_armed():
+				_cancel_terraform()
+			elif stamp_mode:
 				_exit_stamp_mode()
 			elif zone_mode:
 				if zone_drag_active:
@@ -1938,7 +1956,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if first_click_guard:
 				first_click_guard = false
 				return
-			if building_move != null and building_move.is_armed():
+			if terraform_tool != null and terraform_tool.is_armed():
+				_confirm_terraform()
+			elif building_move != null and building_move.is_armed():
 				_confirm_building_move()
 			elif zone_mode:
 				_zone_pointer_down(event.position)
@@ -2676,6 +2696,7 @@ func _setup_ui() -> void:
 	_setup_stamp_ui(layer)
 	_setup_stalled_ui(layer)
 	_setup_building_move(layer)
+	_setup_terraform(layer)
 	_setup_library_picker(layer)
 
 	pause_menu = PauseMenuScene.instantiate()
@@ -2849,12 +2870,13 @@ func _photo_hud_items() -> Array:
 		stamp_button,
 		stalled_chip,
 		move_chip,
+		terraform_chip,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
 ## box, and the bulldoze outline.
 func _photo_world_items() -> Array:
-	return [ghost, ghost_foundation, selection_box, bulldoze_outline, building_move]
+	return [ghost, ghost_foundation, selection_box, bulldoze_outline, building_move, terraform_tool]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -3111,6 +3133,201 @@ func _refresh_building_move() -> void:
 		"hint": line,
 	})
 	move_chip_label.accessibility_description = move_chip_label.accessibility_name
+
+
+## Costed terrain brush tool (docs/101). `Shift+T` arms it when the dashboard
+## does not own settlement-tax cycling; the chip mirrors the move chip shape.
+func _setup_terraform(layer: CanvasLayer) -> void:
+	terraform_tool = TerraformTool.new()
+	terraform_tool.name = "TerraformTool"
+	add_child(terraform_tool)
+	terraform_tool.configure(self, i18n, SEED)
+
+	terraform_chip = PanelContainer.new()
+	terraform_chip.name = "TerraformChip"
+	terraform_chip.anchor_top = 1.0
+	terraform_chip.anchor_bottom = 1.0
+	terraform_chip.offset_left = 16.0
+	terraform_chip.offset_right = 520.0
+	terraform_chip.offset_top = -256.0
+	terraform_chip.offset_bottom = -212.0
+	terraform_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	terraform_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.10, 0.09, 0.05, 0.92)
+	chip_style.border_color = Color(0.88, 0.72, 0.4, 0.88)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	terraform_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(terraform_chip)
+	terraform_chip_label = Label.new()
+	terraform_chip_label.name = "TerraformChipLabel"
+	terraform_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	terraform_chip_label.add_theme_font_size_override("font_size", 14)
+	terraform_chip_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
+	terraform_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	terraform_chip.add_child(terraform_chip_label)
+
+
+func _terraform_mode_text(mode: String) -> String:
+	return str(i18n.t(
+		"base.ui.terraform.level" if mode == "level" else "base.ui.terraform.flatten"
+	))
+
+
+func _terraform_reason_text(reason: String) -> String:
+	var key := "base.ui.terraform.reason.%s" % reason
+	if i18n.has_key(key):
+		return str(i18n.t(key))
+	return str(i18n.t("base.ui.terraform.reason.unknown"))
+
+
+func _toggle_terraform() -> bool:
+	if mode != "mayor" or _editing_blocked() or terraform_tool == null:
+		return false
+	if terraform_tool.is_armed():
+		return _cancel_terraform()
+	if building_move != null and building_move.is_armed():
+		_cancel_building_move()
+	if bulldoze_mode:
+		_cancel_bulldoze()
+	if stamp_mode:
+		_exit_stamp_mode()
+	if zone_mode:
+		_exit_zone_mode()
+	if road_mode:
+		_exit_road_mode()
+	if lot_mode:
+		lot_mode = false
+		lot_start = Vector2i(-999999, -999999)
+	target_x = float(floori(target_x))
+	target_z = float(floori(target_z))
+	if not terraform_tool.arm():
+		_set_modal(i18n.t("base.ui.terraform.unavailable"), true)
+		return false
+	_set_modal(i18n.t("base.ui.terraform.enter"), false)
+	_refresh_terraform()
+	_update_hud()
+	return true
+
+
+func _cancel_terraform() -> bool:
+	if terraform_tool == null or not terraform_tool.is_armed():
+		return false
+	terraform_tool.cancel()
+	_set_modal(i18n.t("base.ui.terraform.cancelled"), false)
+	_refresh_terraform()
+	_update_hud()
+	return true
+
+
+func _confirm_terraform() -> bool:
+	if terraform_tool == null or not terraform_tool.is_armed():
+		return false
+	var result: Dictionary = terraform_tool.confirm()
+	if not bool(result.get("ok", false)):
+		var reason := str(result.get("reason", result.get("error_code", "blocked")))
+		_set_modal(i18n.t("base.ui.terraform.failed", {
+			"error": _terraform_reason_text(reason),
+		}), true)
+		_refresh_terraform()
+		return false
+	if streamer != null:
+		streamer.invalidate_all()
+	_refresh_preview(true)
+	var cost := float(result.get("charged", result.get("cost", 0.0)))
+	_set_modal(i18n.t("base.ui.terraform.done", {
+		"cost": i18n.format_int(roundi(cost)),
+	}), false)
+	_refresh_terraform()
+	_update_hud()
+	return true
+
+
+func _undo_terraform() -> bool:
+	if terraform_tool == null or not terraform_tool.has_undo():
+		return false
+	if not terraform_tool.undo():
+		_set_modal(i18n.t("base.ui.terraform.undo_failed", {
+			"error": _terraform_reason_text(str(terraform_tool.last_error())),
+		}), true)
+		_refresh_terraform()
+		return true
+	if streamer != null:
+		streamer.invalidate_all()
+	_refresh_preview(true)
+	_set_modal(i18n.t("base.ui.terraform.undone"), false)
+	_refresh_terraform()
+	_update_hud()
+	return true
+
+
+## Follow the world's cell cursor while armed. Only a settled cell change
+## triggers a bridge preview.
+func _refresh_terraform_cell() -> void:
+	if terraform_tool == null or not terraform_tool.is_armed():
+		return
+	if terraform_tool.set_center(floori(target_x), floori(target_z)):
+		_refresh_terraform()
+
+
+## Chip and screen-reader sync. Presentation only; safe before the UI exists.
+func _refresh_terraform() -> void:
+	if terraform_chip == null or terraform_tool == null:
+		return
+	var state: Dictionary = terraform_tool.state()
+	terraform_chip.visible = bool(state.get("armed", false))
+	if not terraform_chip.visible:
+		terraform_chip_label.text = ""
+		return
+	var mode_text := _terraform_mode_text(str(state.get("mode", "flatten")))
+	var radius_text := i18n.format_float(float(state.get("radius_m", 0.0)), 0)
+	var target_text := i18n.format_float(float(state.get("target_height_m", 0.0)), 0)
+	var line := ""
+	if bool(state.get("valid", false)):
+		line = i18n.t("base.ui.terraform.chip_ready", {
+			"mode": mode_text,
+			"radius": radius_text,
+			"target": target_text,
+			"cost": i18n.format_float(float(state.get("cost", 0.0)), 0),
+			"cut": i18n.format_float(float(state.get("cut_m3", 0.0)), 0),
+			"fill": i18n.format_float(float(state.get("fill_m3", 0.0)), 0),
+		})
+	else:
+		line = i18n.t("base.ui.terraform.chip_blocked", {
+			"mode": mode_text,
+			"reason": _terraform_reason_text(str(state.get("reason", "unknown"))),
+		})
+	terraform_chip_label.text = line
+	terraform_chip_label.accessibility_name = _a11y_clip(i18n.t(
+		"base.ui.terraform.a11y",
+		{"mode": mode_text, "hint": line}
+	))
+	terraform_chip_label.accessibility_description = terraform_chip_label.accessibility_name
+
+
+## Keys owned while the brush is armed: radius, target height, and mode. The
+## primary confirm key stays in the shared build branch, Esc in the cancel chain.
+func _handle_terraform_key(event: InputEventKey) -> bool:
+	if terraform_tool == null or not terraform_tool.is_armed():
+		return false
+	if event.physical_keycode == bound_key("rotate"):
+		terraform_tool.toggle_mode()
+		_refresh_terraform()
+		return true
+	match event.physical_keycode:
+		KEY_BRACKETLEFT:
+			terraform_tool.adjust_radius(-TerraformTool.RADIUS_STEP_M)
+		KEY_BRACKETRIGHT:
+			terraform_tool.adjust_radius(TerraformTool.RADIUS_STEP_M)
+		KEY_COMMA:
+			terraform_tool.adjust_target(-TerraformTool.TARGET_STEP_M)
+		KEY_PERIOD:
+			terraform_tool.adjust_target(TerraformTool.TARGET_STEP_M)
+		_:
+			return false
+	_refresh_terraform()
+	return true
 
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
@@ -3419,6 +3636,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		if building_detail.cancel_upgrade_confirm():
 			return true
 		return _close_building_detail()
+	if terraform_tool != null and terraform_tool.is_armed() and action == "ui_cancel":
+		return _cancel_terraform()
 	# B dismisses the coverage overlay first, mirroring the Esc chain.
 	if service_coverage_visible and action == "ui_cancel":
 		return _dismiss_service_coverage()
@@ -3501,7 +3720,9 @@ func _dispatch_gamepad(action: String) -> bool:
 				if handled and bulldoze_mode and bulldoze_drag_active:
 					handled = _bulldoze_drag_pad_stroke()
 			"ui_accept":
-				if building_move != null and building_move.is_armed():
+				if terraform_tool != null and terraform_tool.is_armed():
+					handled = _confirm_terraform()
+				elif building_move != null and building_move.is_armed():
 					handled = _confirm_building_move()
 				elif zone_mode:
 					handled = _zone_pad_accept()
@@ -3514,7 +3735,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			"ui_cancel":
 				# B exits stamp first, then cancels an armed tool, then opens
 				# the pause overlay. One arm per intent; no duplicate match.
-				if building_move != null and building_move.is_armed():
+				if terraform_tool != null and terraform_tool.is_armed():
+					handled = _cancel_terraform()
+				elif building_move != null and building_move.is_armed():
 					handled = _cancel_building_move()
 				elif stamp_mode:
 					handled = _exit_stamp_mode()
@@ -3525,23 +3748,47 @@ func _dispatch_gamepad(action: String) -> bool:
 				else:
 					handled = _open_pause_menu()
 			"rotate":
-				if building_move != null and building_move.is_armed():
+				if terraform_tool != null and terraform_tool.is_armed():
+					terraform_tool.toggle_mode()
+					_refresh_terraform()
+					handled = true
+				elif building_move != null and building_move.is_armed():
 					handled = building_move.rotate_ghost()
 					_refresh_building_move()
 				else:
 					handled = _rotate_placement()
 			"library":
-				handled = _open_library_picker()
+				if terraform_tool != null and terraform_tool.is_armed():
+					terraform_tool.cycle_radius()
+					_refresh_terraform()
+					handled = true
+				else:
+					handled = _open_library_picker()
 			"save":
 				handled = _open_pause_menu()
 			"bulldoze":
-				handled = _toggle_bulldoze_mode()
+				if terraform_tool != null and terraform_tool.is_armed():
+					terraform_tool.adjust_radius(-TerraformTool.RADIUS_STEP_M)
+					_refresh_terraform()
+					handled = true
+				else:
+					handled = _toggle_bulldoze_mode()
 			"time_focus":
 				handled = time_controls != null and time_controls.focus_first()
 			"guide":
-				handled = _focus_first_hour_guide()
+				if terraform_tool != null and terraform_tool.is_armed():
+					terraform_tool.adjust_target(-TerraformTool.TARGET_STEP_M)
+					_refresh_terraform()
+					handled = true
+				else:
+					handled = _focus_first_hour_guide()
 			"detail":
-				handled = _focus_detail_card()
+				if terraform_tool != null and terraform_tool.is_armed():
+					terraform_tool.adjust_target(TerraformTool.TARGET_STEP_M)
+					_refresh_terraform()
+					handled = true
+				else:
+					handled = _focus_detail_card()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -3590,6 +3837,7 @@ func _move_ghost(dx: float, dz: float) -> bool:
 	if bulldoze_mode:
 		_refresh_bulldoze_target(true)
 	_refresh_building_move_cell()
+	_refresh_terraform_cell()
 	return true
 
 
@@ -13665,6 +13913,11 @@ func _load_world(from_menu := false) -> bool:
 		zone_brush.clear()
 	else:
 		_cancel_zone_drag_state()
+	# The bridge drops the terraform undo token on load, so the local mirror
+	# must forget it too and leave the armed brush.
+	if terraform_tool != null:
+		terraform_tool.clear()
+		_refresh_terraform()
 	# A loaded city is not a fresh founding: retire a guide left open by an
 	# earlier New City and clear its placement cache for the new store.
 	if first_hour_guide != null:

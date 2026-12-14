@@ -101,8 +101,23 @@ impl ChunkEdits {
             .map(|&position| self.order[position].height)
     }
 
+    fn remove(&mut self, x: u8, z: u8) -> Option<u16> {
+        let position = self.index.remove(&(x, z))?;
+        let removed = self.order.remove(position);
+        for indexed in self.index.values_mut() {
+            if *indexed > position {
+                *indexed -= 1;
+            }
+        }
+        Some(removed.height)
+    }
+
     fn contains(&self, x: u8, z: u8) -> bool {
         self.index.contains_key(&(x, z))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.order.is_empty()
     }
 
     fn iter(&self) -> std::slice::Iter<'_, TerrainEdit> {
@@ -130,6 +145,30 @@ impl DeltaStore {
         }
         self.chunks.entry(coord).or_default().set(x, z, height);
         Ok(())
+    }
+
+    /// Remove a recorded height edit, returning its previous height.
+    ///
+    /// Removing the last edit of a chunk drops the chunk record, so an undo
+    /// leaves no empty chunks behind.
+    pub fn remove_height(&mut self, coord: WorldChunkCoord, x: u8, z: u8) -> Option<u16> {
+        let edits = self.chunks.get_mut(&coord)?;
+        let removed = edits.remove(x, z);
+        if edits.is_empty() {
+            self.chunks.remove(&coord);
+        }
+        removed
+    }
+
+    /// Recorded edit height at a world position, without the generated
+    /// fallback.
+    #[must_use]
+    pub fn delta_at(&self, pos: TerrainPos) -> Option<u16> {
+        let coord = WorldChunkCoord::from_terrain_pos(pos);
+        let (x, z) = coord.local_from_world(pos)?;
+        self.chunks
+            .get(&coord)
+            .and_then(|edits| edits.height(x as u8, z as u8))
     }
 
     /// Height at a world position, using an edit when one exists.
@@ -418,6 +457,47 @@ mod tests {
         store.set_height(coord, 7, 7, 50).expect("edit");
         assert_eq!(store.edit_count(), 1);
         assert_eq!(store.edits_for(coord), &[TerrainEdit::new(7, 7, 50)]);
+    }
+
+    #[test]
+    fn removing_edits_drops_the_chunk_and_restores_the_empty_blob() {
+        let mut store = DeltaStore::new();
+        let coord = WorldChunkCoord::new(0, 0);
+        store.set_height(coord, 1, 1, 30).expect("edit");
+        store.set_height(coord, 2, 2, 40).expect("edit");
+        assert_eq!(store.remove_height(coord, 1, 1), Some(30));
+        assert_eq!(store.remove_height(coord, 9, 9), None);
+        assert_eq!(store.edit_count(), 1);
+        store.remove_height(coord, 2, 2).expect("present");
+        assert_eq!(store.edit_count(), 0);
+        assert_eq!(store.chunk_count(), 0);
+        assert_eq!(store.checksum(), DeltaStore::new().checksum());
+        assert_eq!(
+            store.delta_at(TerrainPos::new(1, 1)),
+            None,
+            "removed cells fall back to generated terrain"
+        );
+    }
+
+    #[test]
+    fn removing_one_edit_keeps_the_rest_in_order() {
+        let mut store = DeltaStore::new();
+        let coord = WorldChunkCoord::new(0, 0);
+        store.set_height(coord, 10, 10, 30).expect("edit");
+        store.set_height(coord, 20, 20, 40).expect("edit");
+        store.set_height(coord, 30, 30, 50).expect("edit");
+        assert_eq!(store.remove_height(coord, 20, 20), Some(40));
+        let edits = store.edits_for(coord);
+        assert_eq!(edits.len(), 2);
+        assert_eq!((edits[0].x, edits[0].z, edits[0].height), (10, 10, 30));
+        assert_eq!((edits[1].x, edits[1].z, edits[1].height), (30, 30, 50));
+        assert_eq!(store.delta_at(TerrainPos::new(10, 10)), Some(30));
+        assert_eq!(store.delta_at(TerrainPos::new(30, 30)), Some(50));
+        assert_eq!(store.delta_at(TerrainPos::new(20, 20)), None);
+
+        let mut restored = store.clone();
+        restored.set_height(coord, 20, 20, 40).expect("reinsert");
+        assert_eq!(restored.delta_at(TerrainPos::new(20, 20)), Some(40));
     }
 
     #[test]

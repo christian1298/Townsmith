@@ -80,6 +80,7 @@ pub mod services;
 pub mod settlement;
 pub mod settlement_tax;
 pub mod tax_composition;
+pub mod terraform;
 pub mod tourism;
 pub mod trades;
 pub mod traffic;
@@ -302,6 +303,13 @@ pub use settlement_tax::{
 pub use tax_composition::{
     compose_tax_multiplier, TaxCompositionError, TaxLocation, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
     TAX_COMPOSITION_CAP,
+};
+pub use terraform::{
+    apply_terraform, level_heights, plan_terraform, TerraformMode, TerraformPlan, TerraformRequest,
+    TerraformResult, TerraformUndo, LEVEL_BLEND, MAX_TERRAFORM_RADIUS_M, MAX_TERRAFORM_SLOPE_M,
+    REASON_HEIGHT_LIMIT, REASON_INVALID_CENTER, REASON_INVALID_RADIUS, REASON_INVALID_TARGET,
+    REASON_NO_CELLS, REASON_PLACEMENT_BLOCKED, REASON_SLOPE_BUDGET, REASON_WATER,
+    TERRAFORM_COST_PER_M3,
 };
 pub use tourism::{
     quantize_2dp, quantize_weight, TourismAttraction, TourismAttractionKind, TourismError,
