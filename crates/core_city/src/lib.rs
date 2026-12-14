@@ -79,6 +79,7 @@ pub mod traffic;
 pub mod tutorial;
 pub mod utilities;
 pub mod voxel_edit;
+pub mod waste;
 pub mod weather;
 pub mod zone;
 
@@ -277,6 +278,14 @@ pub use voxel_edit::{
     in_bounds, is_canonical_blueprint_hash, validate_batch, EditBatchError, PlacedBlueprintEdit,
     VoxelEdit, VoxelEditError, BLUEPRINT_HASH_HEX_LEN, BLUEPRINT_HASH_PREFIX, MATERIAL_EMPTY,
     MATERIAL_RESERVED, MAX_EDITS_PER_BATCH, MAX_EDIT_LOG,
+};
+pub use waste::{
+    WasteBuilding, WasteConsumer, WasteError, WastePolicy, WasteReport, WasteSite, WasteSiteKind,
+    WasteStore, DEFAULT_LANDFILL_RADIUS_M, DEFAULT_RECYCLING_RADIUS_M, HYGIENE_DECAY_PER_DAY,
+    HYGIENE_RECOVERY_PER_DAY, LANDFILL_CAPACITY_PER_SITE, LOW_HYGIENE_THRESHOLD,
+    MAX_ADVANCE_DAYS as MAX_WASTE_ADVANCE_DAYS, MAX_RECYCLING_SHARE, MAX_WASTE_BUILDINGS,
+    MAX_WASTE_CAPACITY, MAX_WASTE_RADIUS_M, MAX_WASTE_SITES, RECYCLING_CAPACITY_PER_SITE,
+    WASTE_FORMAT_VERSION, WASTE_PER_RESIDENT_PER_DAY, WASTE_PER_WORKER_PER_DAY,
 };
 pub use weather::{
     construction_speed_for, day_for_seconds, forecast_for, heating_demand_for, modifiers_for,
