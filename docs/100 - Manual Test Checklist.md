@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-22
+updated: 2026-12-23
 tags:
   - townsmith
   - qa
@@ -266,6 +266,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-49 | Run `cargo run -p townsmith-content -- save inspect <save.json>`, then `save migrate <save.json> /tmp/out.json`, then inspect the output; try migrating to the input path and to an existing file. | Inspect prints the version, day, population, section list, and checksum without modifying the input; migrate writes a new file with the registered versions applied and a diff summary; same-path and existing-output are refused with stable codes; a save newer than this build is refused; the input file is byte-identical afterwards. |
 
 | B-53 | Complete a park, a landmark, and a hotel, then press `Shift+T` (or open `F1` and read the Tourism row). Run a few days and save/reload. | The overlay highlights attractions with a legend naming visitors/day, overnight beds vs capacity, and spend; the F1 **Tourism** row shows the same numbers and `—` with no attractions; the dashboard section and economy keys add spend without changing happiness; `Shift+T` again or Esc closes the read-only layer; values persist after reload and EN/DE labels differ. Headless contract: `TOURISM status=ok checks=76 visitors=1 overnight=1 spend=1 empty=1 persist=1 i18n=1`. |
+
+| B-57 | Close the dashboard, press `Shift+T`, then confirm with Enter/A. Set a target height, place the brush on flat grass, and confirm; then press `Ctrl+Z`/Undo. Repeat over water and over a completed building. | The overlay tints green when the plan is valid and red with a named reason (`water`, `placement_blocked`, `slope_budget`, `height_limit`) when not; the HUD names cells, cut/fill, and cost before committing; confirming charges exactly the quoted cost and flattens (or levels, preserving the height sum) inside the radius; undo restores the exact terrain-delta checksum once and never refunds; a refused plan changes nothing. Pad: D-pad adjusts radius/target, X toggles mode, A confirms, B cancels. Headless contract: `TERRAFORM status=ok checks=57 preview=1 flatten=1 level=1 water=1 charge=1 undo=1 pad=1 i18n=1`. |
 
 **Pass / Fail / Notes:**
 
