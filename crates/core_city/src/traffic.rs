@@ -1579,6 +1579,23 @@ impl RoadGraph {
         self.nodes.is_empty()
     }
 
+    /// Sorted road-graph nodes for derived networks that extend the road graph.
+    pub(crate) fn road_nodes(&self) -> &[RoadNode] {
+        &self.nodes
+    }
+
+    /// Directed road arcs as `(from, to, length_m)` for derived walking graphs.
+    ///
+    /// The order is deterministic: nodes ascending, then each sorted neighbor
+    /// list. One-way roads yield only their forward arc.
+    pub(crate) fn road_arcs(&self) -> impl Iterator<Item = (RoadNode, RoadNode, u32)> + '_ {
+        self.adjacency.iter().flat_map(|(&from, neighbors)| {
+            neighbors
+                .iter()
+                .map(move |&(to, length)| (from, to, length))
+        })
+    }
+
     /// Distance along the road network between two world points.
     ///
     /// Each point walks to its nearest graph node, then follows the shortest

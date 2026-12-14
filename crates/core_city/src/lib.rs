@@ -61,6 +61,7 @@ pub mod mod_sandbox;
 pub mod movement;
 pub mod named;
 pub mod pack;
+pub mod pedestrian;
 pub mod placement;
 pub mod placement_rule;
 pub mod player;
@@ -226,6 +227,12 @@ pub use named::{
     NAMED_FORMAT_VERSION,
 };
 pub use pack::{ContentPack, PackError};
+pub use pedestrian::{
+    road_only_report, walk_time_seconds, PathKind, PathRequest, PathSegment, PedestrianError,
+    PedestrianFlow, PedestrianReport, PedestrianStore, DEFAULT_WALK_SPEED_MPS, MAX_PATHS,
+    MAX_PATH_ID, MAX_PATH_LENGTH_M, MAX_PATH_SLOPE_M, MAX_PATH_WIDTH_M, MIN_PATH_WIDTH_M,
+    PEDESTRIAN_FORMAT_VERSION,
+};
 pub use placement::{
     footprint_for, normalize_rotation, validate_placement, Placement, PlacementError,
     PlacementIndex, PlacementPlan, PlacementRequest, PlacementStore, MAX_BUILDING_HEIGHT_M,
