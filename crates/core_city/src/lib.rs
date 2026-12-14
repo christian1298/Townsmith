@@ -33,6 +33,7 @@
 
 mod bounded_read;
 
+pub mod achievements;
 pub mod advisor;
 pub mod budget;
 pub mod construction;
@@ -94,6 +95,10 @@ pub mod zone;
 use std::error::Error;
 use std::fmt;
 
+pub use achievements::{
+    evaluate as evaluate_achievements, AchievementError, AchievementId, AchievementState,
+    AchievementStats,
+};
 pub use advisor::{
     advise, AdvisorInput, AdvisorMessage, AdvisorReport, Severity, MAX_ADVISOR_MESSAGES,
 };
