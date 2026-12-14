@@ -78,8 +78,16 @@ const ROWS := [
 	{"id": "services", "key": "base.ui.building_detail.row.services", "fallback": "Service connections"},
 ]
 
+const UPGRADE_ROWS := [
+	{"id": "tier", "key": "base.ui.building_detail.upgrade.row.tier", "fallback": "Material tier"},
+	{"id": "next", "key": "base.ui.building_detail.upgrade.row.next", "fallback": "Next tier"},
+	{"id": "cost", "key": "base.ui.building_detail.upgrade.row.cost", "fallback": "Upgrade cost"},
+	{"id": "limits", "key": "base.ui.building_detail.upgrade.row.limits", "fallback": "Structure limits"},
+]
+
 signal closed
 signal repair_requested(id: int)
+signal upgrade_requested(id: int, target_tier: int)
 
 var _i18n
 var _open := false
@@ -88,12 +96,23 @@ var _state: Dictionary = {}
 var _row_widgets: Dictionary = {}
 var _row_values: Dictionary = {}
 var _row_missing: Dictionary = {}
+var _upgrade_widgets: Dictionary = {}
+var _upgrade_values: Dictionary = {}
+var _upgrade_missing: Dictionary = {}
+var _upgrade_confirm_open := false
 
 var _panel: PanelContainer
 var _title: Label
 var _heading: Label
 var _phase_strip: Label
 var _rows_box: VBoxContainer
+var _upgrade_section: VBoxContainer
+var _upgrade_title: Label
+var _upgrade_button: Button
+var _upgrade_confirm_box: VBoxContainer
+var _upgrade_confirm_label: Label
+var _upgrade_confirm_button: Button
+var _upgrade_cancel_button: Button
 var _repair_button: Button
 var _close_button: Button
 var _hint: Label
@@ -235,6 +254,8 @@ func _build_ui() -> void:
 	_repair_button.pressed.connect(_on_repair_pressed)
 	column.add_child(_repair_button)
 
+	_build_upgrade_section(column)
+
 	_close_button = Button.new()
 	_close_button.name = "Close"
 	_close_button.focus_mode = Control.FOCUS_ALL
@@ -251,6 +272,111 @@ func _build_ui() -> void:
 
 	accessibility_name = "Building details"
 	_panel.accessibility_name = "Building details"
+
+
+## Material upgrade section (D-024 tiers). It sits outside the read-only
+## scroll: the rows preview the next tier, its cost, and the predicted
+## max-story/height change; the Upgrade button opens an inline confirmation
+## (cost + "cannot undo") that defaults focus to Cancel. Confirm emits
+## `upgrade_requested`; the world owns the bridge call and the state refresh.
+func _build_upgrade_section(column: VBoxContainer) -> void:
+	_upgrade_section = VBoxContainer.new()
+	_upgrade_section.name = "UpgradeSection"
+	_upgrade_section.visible = false
+	_upgrade_section.add_theme_constant_override("separation", 4)
+	column.add_child(_upgrade_section)
+
+	_upgrade_title = Label.new()
+	_upgrade_title.name = "UpgradeTitle"
+	_upgrade_title.add_theme_font_size_override("font_size", 13)
+	_upgrade_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_upgrade_section.add_child(_upgrade_title)
+
+	for row_def in UPGRADE_ROWS:
+		var field := str(row_def["id"])
+		var row := VBoxContainer.new()
+		row.name = "UpgradeRow_%s" % field
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 0)
+		row.focus_mode = Control.FOCUS_NONE
+		_upgrade_section.add_child(row)
+
+		var line := HBoxContainer.new()
+		line.name = "Line"
+		line.add_theme_constant_override("separation", 8)
+		row.add_child(line)
+
+		var label := Label.new()
+		label.name = "Label"
+		label.custom_minimum_size = Vector2(118.0, 0.0)
+		label.add_theme_font_size_override("font_size", 12)
+		label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		line.add_child(label)
+
+		var value := Label.new()
+		value.name = "Value"
+		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		value.add_theme_font_size_override("font_size", 13)
+		line.add_child(value)
+
+		var reason := Label.new()
+		reason.name = "Reason"
+		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		reason.add_theme_font_size_override("font_size", 11)
+		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.visible = false
+		row.add_child(reason)
+
+		_upgrade_widgets[field] = {
+			"row": row,
+			"label": label,
+			"value": value,
+			"reason": reason,
+		}
+		_upgrade_values[field] = NOT_AVAILABLE
+		_upgrade_missing[field] = false
+
+	_upgrade_button = Button.new()
+	_upgrade_button.name = "Upgrade"
+	_upgrade_button.focus_mode = Control.FOCUS_ALL
+	_upgrade_button.custom_minimum_size = Vector2(0.0, 32.0)
+	_upgrade_button.visible = false
+	_upgrade_button.pressed.connect(_on_upgrade_pressed)
+	_upgrade_section.add_child(_upgrade_button)
+
+	_upgrade_confirm_box = VBoxContainer.new()
+	_upgrade_confirm_box.name = "UpgradeConfirm"
+	_upgrade_confirm_box.visible = false
+	_upgrade_confirm_box.add_theme_constant_override("separation", 4)
+	_upgrade_section.add_child(_upgrade_confirm_box)
+
+	_upgrade_confirm_label = Label.new()
+	_upgrade_confirm_label.name = "ConfirmLabel"
+	_upgrade_confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_upgrade_confirm_label.add_theme_font_size_override("font_size", 12)
+	_upgrade_confirm_box.add_child(_upgrade_confirm_label)
+
+	var confirm_row := HBoxContainer.new()
+	confirm_row.name = "ConfirmButtons"
+	confirm_row.add_theme_constant_override("separation", 6)
+	_upgrade_confirm_box.add_child(confirm_row)
+
+	_upgrade_confirm_button = Button.new()
+	_upgrade_confirm_button.name = "ConfirmUpgrade"
+	_upgrade_confirm_button.focus_mode = Control.FOCUS_ALL
+	_upgrade_confirm_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_upgrade_confirm_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_upgrade_confirm_button.pressed.connect(_on_upgrade_confirm_pressed)
+	confirm_row.add_child(_upgrade_confirm_button)
+
+	_upgrade_cancel_button = Button.new()
+	_upgrade_cancel_button.name = "CancelUpgrade"
+	_upgrade_cancel_button.focus_mode = Control.FOCUS_ALL
+	_upgrade_cancel_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_upgrade_cancel_button.custom_minimum_size = Vector2(0.0, 30.0)
+	_upgrade_cancel_button.pressed.connect(_on_upgrade_cancel_pressed)
+	confirm_row.add_child(_upgrade_cancel_button)
 
 
 func _apply_labels() -> void:
@@ -353,6 +479,7 @@ func _apply_state() -> void:
 		reason_label.accessibility_description = _bounded(reason)
 
 	_apply_repair_button()
+	_apply_upgrade_section()
 
 
 func _apply_repair_button() -> void:
@@ -392,6 +519,230 @@ func repair_button_enabled() -> bool:
 
 func repair_button_text() -> String:
 	return _repair_button.text if _repair_button != null else ""
+
+
+# --- material upgrade section ---------------------------------------------
+
+func _apply_upgrade_section() -> void:
+	if _upgrade_section == null:
+		return
+	var upgrade: Dictionary = _state.get("upgrade", {})
+	if not _state.has("upgrade") or upgrade.is_empty():
+		_upgrade_section.visible = false
+		_upgrade_button.visible = false
+		_reset_upgrade_confirm()
+		return
+	_upgrade_section.visible = true
+	var available := bool(upgrade.get("available", false))
+	var reason_text := _upgrade_unavailable_text(upgrade, available)
+
+	_upgrade_title.text = _t("base.ui.building_detail.upgrade.title", "Upgrade")
+	_upgrade_title.accessibility_name = _t(
+		"base.ui.building_detail.upgrade.a11y.title", "Material upgrade")
+	_upgrade_title.accessibility_description = _bounded(_upgrade_title.accessibility_name)
+
+	for row_def in UPGRADE_ROWS:
+		var field := str(row_def["id"])
+		var widgets: Dictionary = _upgrade_widgets[field]
+		var label: Label = widgets["label"]
+		var value_label: Label = widgets["value"]
+		var reason_label: Label = widgets["reason"]
+		var row: VBoxContainer = widgets["row"]
+		var value := _upgrade_row_text(field, upgrade)
+		var missing := value == NOT_AVAILABLE or value.strip_edges().is_empty()
+		if value.strip_edges().is_empty():
+			value = NOT_AVAILABLE
+		var reason := reason_text if missing else ""
+		_upgrade_values[field] = value
+		_upgrade_missing[field] = missing
+		label.text = _t(str(row_def["key"]), str(row_def["fallback"]))
+		value_label.text = value
+		reason_label.text = reason
+		reason_label.visible = missing and reason != ""
+		row.accessibility_name = _bounded("%s: %s" % [label.text, value])
+		row.accessibility_description = _bounded(
+			reason if missing and reason != "" else row.accessibility_name)
+		label.accessibility_name = label.text
+		label.accessibility_description = row.accessibility_description
+		value_label.accessibility_name = value
+		value_label.accessibility_description = row.accessibility_description
+		reason_label.accessibility_name = _t(
+			"base.ui.building_detail.a11y.reason", "Reason")
+		reason_label.accessibility_description = _bounded(reason)
+
+	_apply_upgrade_button(upgrade, available, reason_text)
+
+
+func _apply_upgrade_button(upgrade: Dictionary, available: bool, reason_text: String) -> void:
+	if _upgrade_button == null:
+		return
+	_upgrade_button.visible = true
+	_upgrade_button.disabled = not available
+	var next_name := _upgrade_tier_label(str(upgrade.get("next_tier_name", "")))
+	var next_tier := int(upgrade.get("next_tier", -1))
+	var cost := float(upgrade.get("cost", 0.0))
+	var cost_text := _format_cost(cost)
+	var has_next := available and next_tier >= 0 \
+		and str(upgrade.get("next_tier_name", "")).strip_edges() != ""
+	if has_next:
+		_upgrade_button.text = _t(
+			"base.ui.building_detail.upgrade.button",
+			"Upgrade to {tier} · {cost}",
+			{"tier": next_name, "cost": cost_text})
+		_upgrade_button.accessibility_name = _upgrade_button.text
+		_upgrade_button.accessibility_description = _bounded(_t(
+			"base.ui.building_detail.upgrade.a11y",
+			"Upgrade this building to {tier} for {cost}. This cannot be undone.",
+			{"tier": next_name, "cost": cost_text}))
+	else:
+		_upgrade_button.text = _t("base.ui.building_detail.upgrade.title", "Upgrade")
+		_upgrade_button.accessibility_name = _upgrade_button.text
+		_upgrade_button.accessibility_description = _bounded(reason_text)
+
+	var confirm_description := ""
+	if has_next:
+		confirm_description = _t(
+			"base.ui.building_detail.upgrade.confirm",
+			"Upgrade to {tier} for {cost}. This cannot be undone.",
+			{"tier": next_name, "cost": cost_text})
+	_upgrade_confirm_label.text = confirm_description
+	_upgrade_confirm_label.accessibility_name = _bounded(confirm_description)
+	_upgrade_confirm_label.accessibility_description = _bounded(confirm_description)
+	_upgrade_confirm_button.text = _t(
+		"base.ui.building_detail.upgrade.confirm_button", "Confirm upgrade")
+	_upgrade_confirm_button.accessibility_name = _upgrade_confirm_button.text
+	_upgrade_confirm_button.accessibility_description = _bounded(_t(
+		"base.ui.building_detail.upgrade.a11y",
+		"Upgrade this building to {tier} for {cost}. This cannot be undone.",
+		{"tier": next_name, "cost": cost_text}))
+	_upgrade_cancel_button.text = _t(
+		"base.ui.building_detail.upgrade.cancel_button", "Cancel")
+	_upgrade_cancel_button.accessibility_name = _upgrade_cancel_button.text
+	_upgrade_cancel_button.accessibility_description = _bounded(_upgrade_cancel_button.text)
+	if not has_next:
+		_reset_upgrade_confirm()
+
+
+func _reset_upgrade_confirm() -> void:
+	_upgrade_confirm_open = false
+	if _upgrade_confirm_box != null:
+		_upgrade_confirm_box.visible = false
+
+
+func _on_upgrade_pressed() -> void:
+	var upgrade: Dictionary = _state.get("upgrade", {})
+	if upgrade.is_empty() or not bool(upgrade.get("available", false)):
+		return
+	if str(upgrade.get("next_tier_name", "")).strip_edges() == "":
+		return
+	_upgrade_confirm_open = true
+	_upgrade_confirm_box.visible = true
+	# Safe default: focus Cancel so a stray A/Enter cannot confirm a one-way
+	# cost. Confirm is one Tab / D-pad Right away.
+	_upgrade_cancel_button.grab_focus()
+
+
+func _on_upgrade_cancel_pressed() -> void:
+	_reset_upgrade_confirm()
+	if _upgrade_button != null and _upgrade_button.visible and not _upgrade_button.disabled:
+		_upgrade_button.grab_focus()
+
+
+func _on_upgrade_confirm_pressed() -> void:
+	var upgrade: Dictionary = _state.get("upgrade", {})
+	if upgrade.is_empty() or not bool(upgrade.get("available", false)):
+		_reset_upgrade_confirm()
+		return
+	var id := int(_state.get("id", -1))
+	var target := int(upgrade.get("next_tier", -1))
+	_reset_upgrade_confirm()
+	if id >= 0 and target >= 0:
+		upgrade_requested.emit(id, target)
+
+
+## Cancel an open confirmation without closing the card. Returns true when a
+## confirmation owned the Esc/B press.
+func cancel_upgrade_confirm() -> bool:
+	if not _upgrade_confirm_open:
+		return false
+	_on_upgrade_cancel_pressed()
+	return true
+
+
+func _upgrade_row_text(field: String, upgrade: Dictionary) -> String:
+	var available := bool(upgrade.get("available", false))
+	if field == "tier":
+		var tier_name := str(upgrade.get("tier_name", "")).strip_edges()
+		if tier_name == "":
+			return NOT_AVAILABLE
+		return _t(
+			"base.ui.building_detail.upgrade.next_line",
+			"{tier} · {name}",
+			{
+				"tier": _int(int(upgrade.get("tier", -1))),
+				"name": _upgrade_tier_label(tier_name),
+			})
+	if not available:
+		return NOT_AVAILABLE
+	match field:
+		"next":
+			var next_name := str(upgrade.get("next_tier_name", "")).strip_edges()
+			if next_name == "":
+				return NOT_AVAILABLE
+			return _t(
+				"base.ui.building_detail.upgrade.next_line",
+				"{tier} · {name}",
+				{
+					"tier": _int(int(upgrade.get("next_tier", -1))),
+					"name": _upgrade_tier_label(next_name),
+				})
+		"cost":
+			return _format_cost(float(upgrade.get("cost", 0.0)))
+		"limits":
+			return _t(
+				"base.ui.building_detail.upgrade.limits_line",
+				"{from_stories} → {to_stories} stories · {from_height} → {to_height} m",
+				{
+					"from_stories": _int(int(upgrade.get("from_max_stories", 0))),
+					"to_stories": _int(int(upgrade.get("to_max_stories", 0))),
+					"from_height": _float(float(upgrade.get("from_max_height_m", 0.0)), 1),
+					"to_height": _float(float(upgrade.get("to_max_height_m", 0.0)), 1),
+				})
+	return NOT_AVAILABLE
+
+
+## Canonical bridge tier name ("half-timber", "steel/glass") to its localized
+## label. Unknown names pass through unchanged.
+func _upgrade_tier_label(name: String) -> String:
+	var slug := name.strip_edges().to_lower().replace("/", "_").replace("-", "_").replace(" ", "_")
+	if slug == "":
+		return name
+	var key := "base.ui.tier.%s" % slug
+	var label := _t(key, name)
+	return label
+
+
+func _upgrade_unavailable_text(upgrade: Dictionary, _available: bool) -> String:
+	var code := str(upgrade.get("code", ""))
+	if code == "max_tier" or code == "not_higher_tier":
+		return _bounded(_t(
+			"base.ui.building_detail.upgrade.max_tier",
+			"Already at the highest material tier."))
+	if code == "not_complete":
+		return _bounded(_t(
+			"base.ui.building_detail.upgrade.not_complete",
+			"The building is still under construction."))
+	if not upgrade.has("from_tier"):
+		return _bounded(_t(
+			"base.ui.building_detail.upgrade.missing.no_preview",
+			"No upgrade preview is reported for this building."))
+	return _bounded(_t(
+		"base.ui.building_detail.upgrade.unavailable",
+		"No upgrade is available for this building."))
+
+
+func _format_cost(cost: float) -> String:
+	return _i18n.format_float(cost, 2) if _i18n != null else "%.2f" % cost
 
 
 func _row_text(field: String) -> String:
@@ -608,6 +959,7 @@ func close() -> bool:
 		return false
 	_open = false
 	visible = false
+	_reset_upgrade_confirm()
 	release_focus()
 	closed.emit()
 	return true
@@ -641,10 +993,30 @@ func focus_owner_path() -> String:
 func handle_action(action: String) -> bool:
 	if not _open:
 		return false
+	if action == "ui_cancel" and _upgrade_confirm_open:
+		_on_upgrade_cancel_pressed()
+		return true
 	if action == "ui_cancel" and focus_inside():
 		release_focus()
 		return true
 	return false
+
+
+## Move focus to the Upgrade button when the section is shown and enabled.
+func focus_upgrade() -> bool:
+	if not _open or not visible or _upgrade_button == null:
+		return false
+	if not _upgrade_button.visible or _upgrade_button.disabled:
+		return false
+	_upgrade_button.grab_focus()
+	return _upgrade_button.has_focus()
+
+
+func upgrade_focus_inside() -> bool:
+	return _upgrade_button != null and (
+		_upgrade_button.has_focus()
+		or _upgrade_confirm_button.has_focus()
+		or _upgrade_cancel_button.has_focus())
 
 
 # --- smoke interface -------------------------------------------------------
@@ -690,6 +1062,97 @@ func row_order() -> PackedStringArray:
 	return fields
 
 
+# --- upgrade smoke interface ----------------------------------------------
+
+func upgrade_section_visible() -> bool:
+	return _upgrade_section != null and _upgrade_section.visible
+
+
+func upgrade_title_text() -> String:
+	return _upgrade_title.text if _upgrade_title != null else ""
+
+
+func upgrade_row_order() -> PackedStringArray:
+	var fields := PackedStringArray()
+	for row_def in UPGRADE_ROWS:
+		fields.append(str(row_def["id"]))
+	return fields
+
+
+func upgrade_row_value(field: String) -> String:
+	return str(_upgrade_values.get(field, NOT_AVAILABLE))
+
+
+func upgrade_row_reason(field: String) -> String:
+	var widgets: Dictionary = _upgrade_widgets.get(field, {})
+	var reason: Label = widgets.get("reason", null)
+	return str(reason.text) if reason != null else ""
+
+
+func upgrade_row_missing(field: String) -> bool:
+	return bool(_upgrade_missing.get(field, false))
+
+
+func upgrade_button_visible() -> bool:
+	return _upgrade_button != null and _upgrade_button.visible
+
+
+func upgrade_button_enabled() -> bool:
+	return _upgrade_button != null and _upgrade_button.visible and not _upgrade_button.disabled
+
+
+func upgrade_button_text() -> String:
+	return _upgrade_button.text if _upgrade_button != null else ""
+
+
+func upgrade_button_a11y() -> Dictionary:
+	if _upgrade_button == null:
+		return {"name": "", "description": ""}
+	return {
+		"name": str(_upgrade_button.accessibility_name),
+		"description": str(_upgrade_button.accessibility_description),
+	}
+
+
+func upgrade_confirm_open() -> bool:
+	return _upgrade_confirm_open and _upgrade_confirm_box != null and _upgrade_confirm_box.visible
+
+
+func upgrade_confirm_text() -> String:
+	return _upgrade_confirm_label.text if _upgrade_confirm_label != null else ""
+
+
+func upgrade_confirm_button_text() -> String:
+	return _upgrade_confirm_button.text if _upgrade_confirm_button != null else ""
+
+
+func upgrade_cancel_button_text() -> String:
+	return _upgrade_cancel_button.text if _upgrade_cancel_button != null else ""
+
+
+## Simulate the player pressing the Upgrade button. A disabled button opens
+## nothing and returns false.
+func press_upgrade() -> bool:
+	if _upgrade_button == null or not _upgrade_button.visible or _upgrade_button.disabled:
+		return false
+	_on_upgrade_pressed()
+	return _upgrade_confirm_open
+
+
+func confirm_upgrade() -> bool:
+	if not _upgrade_confirm_open:
+		return false
+	_on_upgrade_confirm_pressed()
+	return true
+
+
+func cancel_upgrade() -> bool:
+	if not _upgrade_confirm_open:
+		return false
+	_on_upgrade_cancel_pressed()
+	return not _upgrade_confirm_open
+
+
 func accessibility_snapshot() -> Dictionary:
 	var rows: Array = []
 	for row_def in ROWS:
@@ -701,6 +1164,19 @@ func accessibility_snapshot() -> Dictionary:
 			"value": row_value(field),
 			"missing": row_missing(field),
 			"reason": row_reason(field),
+			"name": row.accessibility_name if row != null else "",
+			"description": row.accessibility_description if row != null else "",
+		})
+	var upgrade_rows: Array = []
+	for row_def in UPGRADE_ROWS:
+		var field := str(row_def["id"])
+		var widgets: Dictionary = _upgrade_widgets.get(field, {})
+		var row: VBoxContainer = widgets.get("row", null)
+		upgrade_rows.append({
+			"id": field,
+			"value": upgrade_row_value(field),
+			"missing": upgrade_row_missing(field),
+			"reason": upgrade_row_reason(field),
 			"name": row.accessibility_name if row != null else "",
 			"description": row.accessibility_description if row != null else "",
 		})
@@ -718,6 +1194,30 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _close_button.accessibility_description if _close_button != null else "",
 		},
 		"rows": rows,
+		"upgrade": {
+			"visible": upgrade_section_visible(),
+			"title": {
+				"name": _upgrade_title.accessibility_name if _upgrade_title != null else "",
+				"description": (
+					_upgrade_title.accessibility_description if _upgrade_title != null else ""),
+			},
+			"rows": upgrade_rows,
+			"button": upgrade_button_a11y(),
+			"confirm": {
+				"name": (
+					_upgrade_confirm_label.accessibility_name
+					if _upgrade_confirm_label != null else ""),
+				"description": (
+					_upgrade_confirm_label.accessibility_description
+					if _upgrade_confirm_label != null else ""),
+				"confirm_button": (
+					_upgrade_confirm_button.accessibility_name
+					if _upgrade_confirm_button != null else ""),
+				"cancel_button": (
+					_upgrade_cancel_button.accessibility_name
+					if _upgrade_cancel_button != null else ""),
+			},
+		},
 	}
 
 

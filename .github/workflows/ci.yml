@@ -433,7 +433,9 @@ jobs:
             smoke_police \
             smoke_data_table \
             smoke_night_lights \
-            smoke_tourism; do
+            smoke_tourism \
+            smoke_upgrade; do
+>>>>>>> 5b47b49 (docs(upgrade): document the upgrade tool (B-54, docs/101, docs/17))
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
