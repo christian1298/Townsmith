@@ -7,6 +7,13 @@ extends Node3D
 ## tiled legend that names each colour in text. The layer and the legend toggle
 ## together. `refresh(core, seed)` reads `zone_state`; nothing here mutates the
 ## store or the save.
+##
+## Demand heat tint: while the paint tool is active, `refresh_heat` adds one
+## subtle flat tint per painted cell with road frontage, coloured by the
+## matching demand gap from `demand_hints.gd` (green in demand, amber balanced,
+## red over-supplied); no city data draws nothing. Static, read-only, no motion.
+
+const DemandHints = preload("res://demand_hints.gd")
 
 const ZONE_CELL_M := 4.0
 const ZONE_ORDER: Array[String] = [
@@ -30,8 +37,23 @@ const ZONE_NAMES := {
 	"industrial": "Industrial",
 	"park": "Park",
 }
+const HEAT_DEMAND := "demand"
+const HEAT_BALANCED := "balanced"
+const HEAT_OVER := "over"
+const HEAT_COLORS := {
+	"demand": Color(0.30, 0.90, 0.45, 0.26),
+	"balanced": Color(1.0, 0.78, 0.25, 0.24),
+	"over": Color(0.95, 0.28, 0.24, 0.26),
+}
+const HEAT_CELL_M := 4.0
+const HEAT_LIFT_M := 0.08
+const MAX_HEAT_CELLS := 2048
 
 var _mesh_instance: MultiMeshInstance3D
+var _heat_instance: MultiMeshInstance3D
+var _heat_cells: Array[Dictionary] = []
+var _heat_state: Dictionary = {}
+var _heat_active := false
 var _preview_instance: MultiMeshInstance3D
 var _preview_visible := false
 var _cursor: MeshInstance3D
@@ -39,6 +61,7 @@ var _cursor_material: StandardMaterial3D
 var _legend_layer: CanvasLayer
 var _legend_panel: PanelContainer
 var _legend_labels: Array[Label] = []
+var _heat_legend_label: Label
 var _i18n = null
 var _overlay_visible := true
 var _count := 0
@@ -63,10 +86,32 @@ func _init() -> void:
 	_mesh_instance.multimesh = mesh
 	_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_mesh_instance)
+	_build_heat()
 	_build_preview()
 	_build_cursor()
 	_build_legend()
 	_refresh_legend()
+
+func _build_heat() -> void:
+	_heat_instance = MultiMeshInstance3D.new()
+	_heat_instance.name = "ZoneHeatLayer"
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(HEAT_CELL_M, HEAT_CELL_M)
+	var material := StandardMaterial3D.new()
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.vertex_color_use_as_albedo = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	plane.material = material
+	var mesh := MultiMesh.new()
+	mesh.transform_format = MultiMesh.TRANSFORM_3D
+	mesh.use_colors = true
+	mesh.mesh = plane
+	mesh.instance_count = 0
+	_heat_instance.multimesh = mesh
+	_heat_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_heat_instance.visible = false
+	add_child(_heat_instance)
 
 func _build_preview() -> void:
 	_preview_instance = MultiMeshInstance3D.new()
@@ -116,7 +161,7 @@ func _build_legend() -> void:
 	_legend_panel.anchor_bottom = 1.0
 	_legend_panel.offset_left = 16.0
 	_legend_panel.offset_right = 272.0
-	_legend_panel.offset_top = -148.0
+	_legend_panel.offset_top = -184.0
 	_legend_panel.offset_bottom = -16.0
 	_legend_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
@@ -141,10 +186,19 @@ func _build_legend() -> void:
 		var row := Label.new()
 		row.name = "ZoneLegend_" + kind
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.focus_mode = Control.FOCUS_NONE
 		row.add_theme_font_size_override("font_size", 12)
 		row.add_theme_color_override("font_color", ZONE_COLORS[kind])
 		box.add_child(row)
 		_legend_labels.append(row)
+	_heat_legend_label = Label.new()
+	_heat_legend_label.name = "ZoneHeatLegend"
+	_heat_legend_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_heat_legend_label.focus_mode = Control.FOCUS_NONE
+	_heat_legend_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_heat_legend_label.add_theme_font_size_override("font_size", 11)
+	_heat_legend_label.add_theme_color_override("font_color", Color(0.82, 0.86, 0.88))
+	box.add_child(_heat_legend_label)
 	_legend_layer.add_child(_legend_panel)
 	_legend_panel.visible = false
 
@@ -152,11 +206,16 @@ func configure(translator) -> void:
 	_i18n = translator
 	_refresh_legend()
 
-func _localized(key: String, fallback: String) -> String:
+func _localized(key: String, fallback: String, values: Dictionary = {}) -> String:
 	if _i18n == null:
-		return fallback
-	var text := str(_i18n.t(key))
+		return fallback.format(values) if not values.is_empty() else fallback
+	var text := str(_i18n.t(key, values))
 	return fallback if text.is_empty() or text.begins_with("!") else text
+
+func _format_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
 
 func zone_name(kind: String) -> String:
 	return _localized(
@@ -175,7 +234,22 @@ func legend_text() -> String:
 	var lines: Array[String] = []
 	for kind in ZONE_ORDER:
 		lines.append("%s: %s" % [zone_name(kind), color_name(kind)])
+	lines.append(heat_legend_text())
 	return "\n".join(lines)
+
+func heat_legend_text() -> String:
+	var gaps: Dictionary = _heat_state.get("gaps", {})
+	var housing_text := "—"
+	if bool(gaps.get("housing_known", false)):
+		housing_text = _format_int(int(gaps.get("housing_gap", 0)))
+	var jobs_text := "—"
+	if bool(gaps.get("jobs_known", false)):
+		jobs_text = _format_int(int(gaps.get("jobs_gap", 0)))
+	return _localized(
+		"base.ui.world.zone_heat_legend",
+		"Heat: green in demand · amber balanced · red over-supplied · gaps {housing_gap}/{jobs_gap}",
+		{"housing_gap": housing_text, "jobs_gap": jobs_text}
+	)
 
 func _refresh_legend() -> void:
 	if _legend_panel == null:
@@ -190,6 +264,9 @@ func _refresh_legend() -> void:
 		var row := _legend_labels[index]
 		row.text = "%s: %s" % [zone_name(kind), color_name(kind)]
 		row.accessibility_name = row.text
+	if _heat_legend_label != null:
+		_heat_legend_label.text = heat_legend_text()
+		_heat_legend_label.accessibility_name = _heat_legend_label.text
 
 func zone_count() -> int:
 	return _count
@@ -203,10 +280,193 @@ func set_overlay_visible(visible: bool) -> bool:
 	return _overlay_visible
 
 func _refresh_visible() -> void:
+	var heat_visible: bool = _heat_active and not _heat_cells.is_empty()
 	_mesh_instance.visible = _overlay_visible and _count > 0
-	_legend_panel.visible = _overlay_visible and _count > 0
+	_heat_instance.visible = _overlay_visible and heat_visible
+	_legend_panel.visible = _overlay_visible and (_count > 0 or heat_visible)
 	_cursor.visible = _overlay_visible and _cursor_visible
 	_preview_instance.visible = _overlay_visible and _preview_visible
+
+func heat_active() -> bool:
+	return _heat_active
+
+func set_heat_active(active: bool) -> bool:
+	_heat_active = active
+	if not active:
+		_heat_cells.clear()
+		_heat_instance.multimesh.instance_count = 0
+	_refresh_visible()
+	return _heat_active
+
+func heat_count() -> int:
+	return _heat_cells.size()
+
+func heat_cells() -> Array[Dictionary]:
+	return _heat_cells.duplicate()
+
+func heat_state() -> Dictionary:
+	return _heat_state.duplicate()
+
+func heat_color(heat: String) -> Color:
+	return HEAT_COLORS.get(heat, Color(0.7, 0.7, 0.7, 0.0))
+
+func heat_legend_label() -> Label:
+	return _heat_legend_label
+
+## Map a painted zone kind to its matching demand heat label:
+## residential -> housing gap, commercial/industrial -> jobs gap, park -> none.
+static func heat_for_kind(kind: String, gaps: Dictionary) -> String:
+	var known := false
+	var gap := 0
+	var over := 0
+	if kind == "residential":
+		known = bool(gaps.get("housing_known", false))
+		gap = int(gaps.get("housing_gap", 0))
+		over = int(gaps.get("housing_over", 0))
+	elif kind == "commercial" or kind == "industrial":
+		known = bool(gaps.get("jobs_known", false))
+		gap = int(gaps.get("jobs_gap", 0))
+		over = int(gaps.get("jobs_over", 0))
+	else:
+		return ""
+	if not known:
+		return ""
+	if gap > 0:
+		return HEAT_DEMAND
+	if over > 0:
+		return HEAT_OVER
+	return HEAT_BALANCED
+
+func _frontage_cells(core) -> Dictionary:
+	var out: Dictionary = {}
+	if core == null or not core.has_method("roads"):
+		return out
+	var roads_state: Dictionary = core.roads()
+	if not bool(roads_state.get("ok", false)):
+		return out
+	for road in roads_state.get("roads", []):
+		if out.size() >= MAX_HEAT_CELLS:
+			break
+		var start: PackedInt32Array = road.get("start", PackedInt32Array())
+		var end: PackedInt32Array = road.get("end", PackedInt32Array())
+		if start.size() != 2 or end.size() != 2:
+			continue
+		var width := float(int(road.get("width_m", 8)))
+		var offset := width * 0.5 + HEAT_CELL_M * 0.5
+		var length := absf(float(end[0] - start[0])) + absf(float(end[1] - start[1]))
+		if length <= 0.0:
+			continue
+		var run_x := start[0] != end[0]
+		var steps := maxi(floori(length / HEAT_CELL_M) + 1, 1)
+		for step in steps:
+			if out.size() >= MAX_HEAT_CELLS:
+				break
+			var t := float(step) / float(maxi(steps - 1, 1))
+			var cx := lerpf(float(start[0]), float(end[0]), t)
+			var cz := lerpf(float(start[1]), float(end[1]), t)
+			for side in [-1.0, 1.0]:
+				var x := cx
+				var z := cz
+				if run_x:
+					z = cz + offset * side
+				else:
+					x = cx + offset * side
+				var cell := Vector2i(
+					floori(x / HEAT_CELL_M), floori(z / HEAT_CELL_M)
+				)
+				out[cell] = true
+	return out
+
+## Recompute the subtle demand heat tint for painted cells with road frontage.
+## Read-only: one `zone_state` + `roads` read (plus terrain height) and no
+## bridge mutator. `city` is the same `city_summary()` dictionary the F1 panel
+## and demand hints read; empty/unavailable data clears every tint.
+func refresh_heat(core, seed: int, city: Dictionary) -> Dictionary:
+	var gaps: Dictionary = DemandHints.gaps_from_city(
+		city if city is Dictionary else {}
+	)
+	var available := bool(gaps.get("available", false))
+	var by_heat := {HEAT_DEMAND: 0, HEAT_BALANCED: 0, HEAT_OVER: 0}
+	var state := {
+		"ok": true,
+		"available": available,
+		"active": _heat_active,
+		"cells": 0,
+		"by_heat": by_heat,
+		"gaps": gaps,
+	}
+	_heat_cells.clear()
+	var mesh: MultiMesh = _heat_instance.multimesh
+	mesh.instance_count = 0
+	if core == null or not available:
+		_heat_state = state
+		_refresh_legend()
+		_refresh_visible()
+		return _heat_state.duplicate()
+
+	var zone_state: Dictionary = core.zone_state(seed)
+	var painted: Dictionary = {}
+	for cell in zone_state.get("cells", []):
+		if not (cell is Dictionary):
+			continue
+		var key := Vector2i(
+			int((cell as Dictionary).get("x", 0)),
+			int((cell as Dictionary).get("z", 0))
+		)
+		painted[key] = str((cell as Dictionary).get("kind", ""))
+	var frontage := _frontage_cells(core)
+	var keys: Array = []
+	for key in frontage.keys():
+		if painted.has(key):
+			keys.append(key)
+	keys.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		if a.x != b.x:
+			return a.x < b.x
+		return a.y < b.y)
+	var half := HEAT_CELL_M * 0.5
+	var entries: Array[Dictionary] = []
+	for key in keys:
+		if entries.size() >= MAX_HEAT_CELLS:
+			break
+		var kind := str(painted.get(key, ""))
+		var heat := heat_for_kind(kind, gaps)
+		if heat.is_empty():
+			continue
+		var x := float(key.x) * HEAT_CELL_M + half
+		var z := float(key.y) * HEAT_CELL_M + half
+		var ground: float = core.world_height_at(seed, x, z)
+		if ground < 0.0:
+			ground = 0.0
+		var color: Color = heat_color(heat)
+		entries.append({
+			"x": key.x,
+			"z": key.y,
+			"kind": kind,
+			"heat": heat,
+			"color": color,
+			"transform": Transform3D(
+				Basis.IDENTITY, Vector3(x, ground + HEAT_LIFT_M, z)
+			),
+		})
+		by_heat[heat] = int(by_heat.get(heat, 0)) + 1
+	mesh.instance_count = entries.size()
+	for index in range(entries.size()):
+		var entry: Dictionary = entries[index]
+		var entry_color: Color = entry["color"]
+		mesh.set_instance_transform(index, entry["transform"])
+		mesh.set_instance_color(index, entry_color)
+		_heat_cells.append({
+			"x": entry["x"],
+			"z": entry["z"],
+			"kind": entry["kind"],
+			"heat": entry["heat"],
+			"color": entry_color,
+		})
+	state["cells"] = _heat_cells.size()
+	_heat_state = state
+	_refresh_legend()
+	_refresh_visible()
+	return _heat_state.duplicate()
 
 func refresh(core, seed: int) -> int:
 	if core == null:
