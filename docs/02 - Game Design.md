@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-15
+updated: 2026-12-25
 tags:
   - townsmith
   - design
