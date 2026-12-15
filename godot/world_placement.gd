@@ -797,7 +797,6 @@ var events_clock_accum := 0.0
 var _events_completed_history: Array = []
 var _events_started_announced: Dictionary = {}
 var _events_active_ids: Dictionary = {}
-AD
 ## Ctrl+A achievements panel (docs/100 B-58). Ctrl+A is free in the world:
 ## camera presets use Ctrl+1..4 and the build keys have no Ctrl chords.
 var achievements_panel
