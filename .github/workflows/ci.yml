@@ -335,7 +335,8 @@ jobs:
             smoke_pack_hot_reload \
             smoke_demand_hints \
             smoke_service_overlay \
-            smoke_weather; do
+            smoke_weather \
+            smoke_zone_heat; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done

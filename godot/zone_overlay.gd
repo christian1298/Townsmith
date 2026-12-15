@@ -247,7 +247,7 @@ func heat_legend_text() -> String:
 		jobs_text = _format_int(int(gaps.get("jobs_gap", 0)))
 	return _localized(
 		"base.ui.world.zone_heat_legend",
-		"Heat: green = in demand · amber = balanced · red = over-supplied · housing short {housing_gap} · jobs short {jobs_gap}",
+		"Heat: green in demand · amber balanced · red over-supplied · gaps {housing_gap}/{jobs_gap}",
 		{"housing_gap": housing_text, "jobs_gap": jobs_text}
 	)
 
