@@ -43,6 +43,7 @@ const PhotoGallery = preload("res://photo_gallery.gd")
 const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
+const EventMarkers = preload("res://event_markers.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -788,6 +789,8 @@ var data_table
 ## cancelling refunds it. The calendar advances one game day per 60 simulated
 ## seconds, announces happiness deltas, and toasts event starts/finishes.
 var events_panel
+var events_countdown_a11y: Label
+var event_markers
 var events_state_cache: Dictionary = {}
 var events_refresh_accum := 0.0
 var events_clock_accum := 0.0
@@ -957,6 +960,7 @@ var mesh_cache: Dictionary = {}
 var placed_nodes: Dictionary = {}
 var construction_nodes: Dictionary = {}
 var construction_visual_root
+var event_markers_root
 var construction_tick_accum := 0.0
 var hud_refresh_accum := 0.0
 var _campaign_founded_shown := false
@@ -1339,6 +1343,7 @@ func _process(delta: float) -> void:
 	if events_refresh_accum >= EVENTS_REFRESH_SECONDS:
 		events_refresh_accum = 0.0
 		_refresh_events_state()
+	_tick_event_markers(delta)
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -2606,6 +2611,14 @@ func _setup_world() -> void:
 	construction_visual_root.name = "ConstructionVisuals"
 	add_child(construction_visual_root)
 
+	# Procedural banner/beacon markers for upcoming and active city events.
+	# Dedicated parent so a save/load rebuild never touches placement meshes.
+	event_markers_root = EventMarkers.new()
+	event_markers_root.name = "EventMarkers"
+	add_child(event_markers_root)
+	event_markers_root.bind(core, SEED)
+	event_markers = event_markers_root
+
 func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
@@ -2979,6 +2992,15 @@ func _setup_events_panel(layer: CanvasLayer) -> void:
 	events_panel.closed.connect(_on_events_panel_closed)
 	events_panel.schedule_requested.connect(_on_events_schedule_requested)
 	events_panel.cancel_requested.connect(_on_events_cancel_requested)
+	events_countdown_a11y = _make_a11y_proxy("EventsCountdownA11y")
+	events_countdown_a11y.accessibility_live = A11Y_LIVE_POLITE
+	events_countdown_a11y.accessibility_name = i18n.t(
+		"base.ui.events.countdown_a11y_name"
+	)
+	events_countdown_a11y.accessibility_description = _a11y_clip(
+		events_countdown_line()
+	)
+	layer.add_child(events_countdown_a11y)
 	_refresh_events_state(true)
 
 
@@ -3097,6 +3119,7 @@ func _apply_events_state(state: Dictionary, seed_only := false) -> void:
 				text, CAMPAIGN_TOAST_SECONDS, "info", "citizens"
 			)
 	_events_active_ids = active_ids
+	_sync_event_markers()
 	if events_panel != null:
 		events_panel.refresh(_events_panel_state())
 	if seed_only or str(state.get("checksum", "")) != previous_checksum:
@@ -3165,6 +3188,8 @@ func _reset_events_state() -> void:
 	events_clock_accum = 0.0
 	events_refresh_accum = 0.0
 	events_state_cache = {}
+	if event_markers != null:
+		event_markers.clear()
 
 
 func _events_kind_name(kind: String) -> String:
@@ -3221,11 +3246,100 @@ func events_hud_line() -> String:
 	return i18n.t("base.ui.events.hud_none")
 
 
+## Countdown HUD line: upcoming "next event in N days" or active
+## "name · N days left". Read-only; derived from the same cached calendar the
+## calendar panel and 1 Hz refresh use.
+func events_countdown_line() -> String:
+	var state := events_state_cache
+	if state.is_empty() or not bool(state.get("open", false)):
+		return i18n.t("base.ui.events.countdown_none")
+	var day := int(state.get("day", 0))
+	var active_list = state.get("active", [])
+	if active_list is Array and not (active_list as Array).is_empty():
+		var active_row: Dictionary = {}
+		var active_id := int(state.get("active_event_id", 0))
+		for candidate in active_list:
+			if candidate is Dictionary \
+					and int(candidate.get("id", -1)) == active_id:
+				active_row = candidate
+				break
+		if active_row.is_empty():
+			for candidate in active_list:
+				if candidate is Dictionary:
+					active_row = candidate
+					break
+		if not active_row.is_empty():
+			var kind := str(active_row.get("kind", ""))
+			var end_day := int(active_row.get("end_day", day + 1))
+			var days_left := maxi(1, end_day - day)
+			if days_left == 1:
+				return i18n.t("base.ui.events.countdown_active_one", {
+					"kind": _events_kind_name(kind),
+				})
+			return i18n.t("base.ui.events.countdown_active", {
+				"kind": _events_kind_name(kind),
+				"days": i18n.format_int(days_left),
+			})
+	var upcoming = state.get("upcoming", [])
+	if upcoming is Array:
+		var next_row: Dictionary = {}
+		var next_start := 0
+		for candidate in upcoming:
+			if not (candidate is Dictionary):
+				continue
+			var start_day := int(candidate.get("start_day", 0))
+			if next_row.is_empty() or start_day < next_start \
+					or (start_day == next_start \
+					and int(candidate.get("id", -1)) < int(next_row.get("id", -1))):
+				next_row = candidate
+				next_start = start_day
+		if not next_row.is_empty():
+			var kind := str(next_row.get("kind", ""))
+			var days := maxi(1, next_start - day)
+			if days == 1:
+				return i18n.t("base.ui.events.countdown_upcoming_one", {
+					"kind": _events_kind_name(kind),
+				})
+			return i18n.t("base.ui.events.countdown_upcoming", {
+				"kind": _events_kind_name(kind),
+				"days": i18n.format_int(days),
+			})
+	return i18n.t("base.ui.events.countdown_none")
+
+
+func _event_marker_rows(state: Dictionary) -> Array:
+	var rows: Array = []
+	for status in ["upcoming", "active"]:
+		var list = state.get(status, [])
+		if not (list is Array):
+			continue
+		for row in list:
+			if row is Dictionary:
+				var copy: Dictionary = (row as Dictionary).duplicate()
+				copy["status"] = status
+				rows.append(copy)
+	return rows
+
+
+func _sync_event_markers() -> void:
+	if event_markers == null:
+		return
+	event_markers.sync(_event_marker_rows(events_state_cache))
+
+
+func _tick_event_markers(delta: float) -> void:
+	if event_markers == null:
+		return
+	event_markers.tick(delta)
+
+
 func events_snapshot() -> Dictionary:
 	return {
 		"state": events_state_cache.duplicate(true),
 		"completed": _events_completed_history.duplicate(true),
 		"hud": events_hud_line(),
+		"countdown": events_countdown_line(),
+		"markers": event_markers.marker_state() if event_markers != null else [],
 		"panel_open": events_panel != null and events_panel.is_open(),
 		"clock_accum": events_clock_accum,
 		"refresh_accum": events_refresh_accum,
@@ -3513,6 +3627,7 @@ func _photo_world_items() -> Array:
 		building_move,
 		terraform_tool,
 		pedestrian_tool,
+		event_markers_root,
 	]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
@@ -8826,6 +8941,7 @@ func _update_hud() -> void:
 		i18n.t("base.ui.hud.fire", {"value": fire_text}),
 		i18n.t("base.ui.hud.traffic", {"value": traffic_text}),
 		events_hud_line(),
+		events_countdown_line(),
 		i18n.t("base.ui.hud.construction", {
 			"active": i18n.format_int(int(construction.get("active", 0))),
 			"stalled": i18n.format_int(int(construction.get("stalled", 0))),
@@ -8844,6 +8960,13 @@ func _update_hud() -> void:
 			"died": i18n.format_int(lifecycle_deaths_total),
 		}))
 	status_label.text = "\n".join(status_lines)
+	if events_countdown_a11y != null:
+		events_countdown_a11y.accessibility_name = i18n.t(
+			"base.ui.events.countdown_a11y_name"
+		)
+		events_countdown_a11y.accessibility_description = _a11y_clip(
+			events_countdown_line()
+		)
 	if materialization_visible:
 		status_label.text += "\n" + i18n.t("base.ui.hud.citizens_near", {
 			"active": i18n.format_int(materialization_counts.x),

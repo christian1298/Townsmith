@@ -43,6 +43,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 > [!note] Footpaths and shortcuts
 > In Mayor view, `Shift+P` arms a 2 m-wide path tool: click-drag (or pad A twice) previews a straight start-to-end path with its quoted cost, and confirming charges the treasury per metre while drawing a thin ribbon (footpaths beige, shortcuts amber). `X` or pad Y switches Footpath ↔ Shortcut; shortcuts must join two public cells (roads, lots, or existing paths). `Delete` toggles remove mode, focuses an existing path, and refunds the 50% share. Esc closes the tool, photo mode hides its chip and ribbons, and paths persist through save/load. See [[100 - Manual Test Checklist]] B-58.
 
+> [!note] City events and world markers
+> Upcoming and active festivals, markets, and fairs place a warm pole + banner + beacon over their event cell, color-coded by kind; the beacon pulses only while Reduced motion is off. The world HUD shows a countdown line — the next event in N days, or the active event with days left — mirrored to a polite screen-reader proxy. Completed events remove their marker, loading a save rebuilds markers from `events_state()`, and photo mode hides the dedicated marker parent with the other 3D overlays. Markers are presentation-only and never change save or simulation state. See [[100 - Manual Test Checklist]] B-63.
+
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.
 - **Roads (two-way or one-way with a direction arrow, and Dirt / Paved / Avenue surface tiers):** draw with `Alt+R` cycling the pending tier, then aim or right-click a committed segment and press `Alt+R` to upgrade or downgrade it in place. Tiers cost ×1/×2/×4, cap traffic at 1/2/4, and move at 1.25/1.0/0.75× travel time; upgrades charge the difference, downgrades refund half. Ribbons are tier-colored (avenue adds a centre line). Intersections, sidewalks, bridges/tunnels later.

@@ -12448,10 +12448,22 @@ impl TownsmithCore {
     /// charges it through the treasury with [`Economy::try_charge_road`], and
     /// only then adds the event. A failed schedule refunds the charge (and
     /// removes a treasury this call opened), so a refused request leaves no
-    /// money or calendar state behind. `[0, 0]` is the only cell until the
-    /// shell gains a placement picker; the day is chosen deterministically.
+    /// money or calendar state behind. Delegates to [`Self::event_schedule_at`]
+    /// with the legacy `[0, 0]` centre cell; the day is chosen deterministically.
     #[func]
     fn event_schedule(&self, seed: i64, kind: GString) -> VarDictionary {
+        self.event_schedule_at(seed, kind, 0.0, 0.0)
+    }
+
+    /// Schedule the next festival, market, or fair at a chosen world cell.
+    ///
+    /// Same charging, rollback, and day-selection contract as
+    /// [`Self::event_schedule`], but the event's quantized XZ cell is the
+    /// requested one so the shell can put a marker over that spot. `x` and `z`
+    /// must be finite and within [`MAX_WORLD_COORD_M`]; quantization happens in
+    /// [`EventRequest::new`].
+    #[func]
+    fn event_schedule_at(&self, seed: i64, kind: GString, x: f64, z: f64) -> VarDictionary {
         let Ok(seed) = u64::try_from(seed) else {
             return placement_simple_error("invalid_seed", "world seed must be non-negative");
         };
@@ -12460,6 +12472,10 @@ impl TownsmithCore {
                 "invalid_kind",
                 "event kind must be festival, market, or fair",
             );
+        };
+        let cell = match validate_event_schedule_cell(x, z) {
+            Ok(cell) => cell,
+            Err((code, message)) => return placement_simple_error(code, message),
         };
         {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
@@ -12482,7 +12498,7 @@ impl TownsmithCore {
                 );
             }
             let store = guard.get_or_insert_with(|| EventStore::new(seed));
-            let request = match earliest_event_request(store, kind) {
+            let request = match earliest_event_request(store, kind, cell) {
                 Some(request) => request,
                 None => {
                     return placement_simple_error(
@@ -22688,13 +22704,28 @@ fn advisor_payload(seed: u64, report: &AdvisorReport) -> VarDictionary {
 /// rule. Duplicate-day and cooldown refusals move the candidate forward; any
 /// other refusal ends the search. The loop is bounded by the event cap, so a
 /// corrupt calendar cannot spin here.
-fn earliest_event_request(store: &EventStore, kind: EventKind) -> Option<EventRequest> {
+fn validate_event_schedule_cell(x: f64, z: f64) -> Result<[f32; 2], (&'static str, &'static str)> {
+    if !x.is_finite() || !z.is_finite() {
+        return Err(("invalid_cell", "event cell must be finite"));
+    }
+    let limit = f64::from(MAX_WORLD_COORD_M);
+    if x.abs() > limit || z.abs() > limit {
+        return Err(("invalid_cell", "event cell is outside the world bounds"));
+    }
+    Ok([x as f32, z as f32])
+}
+
+fn earliest_event_request(
+    store: &EventStore,
+    kind: EventKind,
+    cell: [f32; 2],
+) -> Option<EventRequest> {
     let mut candidate = store.day.saturating_add(1);
     for _ in 0..=MAX_EVENTS {
         if candidate > MAX_EVENT_DAY {
             return None;
         }
-        let request = EventRequest::new(kind, [0.0, 0.0], candidate);
+        let request = EventRequest::new(kind, cell, candidate);
         match store.quote(&request) {
             Ok(_) => return Some(request),
             Err(EventError::DuplicateDay(day)) => candidate = day.saturating_add(1),
@@ -22756,8 +22787,8 @@ fn event_status_row(event: &EventStatus) -> VarDictionary {
 fn event_kind_rows(store: &EventStore) -> Array<VarDictionary> {
     let mut rows: Array<VarDictionary> = Array::new();
     for kind in EventKind::ALL {
-        let quote =
-            earliest_event_request(store, kind).and_then(|request| store.quote(&request).ok());
+        let quote = earliest_event_request(store, kind, [0.0, 0.0])
+            .and_then(|request| store.quote(&request).ok());
         let (start_day, cost) =
             quote.map_or((0_u32, kind.cost()), |quote| (quote.start_day, quote.cost));
         let mut row = VarDictionary::new();
@@ -32676,6 +32707,23 @@ mod tests {
         assert!(raised.visitors > neutral.visitors);
         assert!(raised.spend_per_day > 0.0);
         assert_eq!(raised.attractions, 1);
+    }
+
+    #[test]
+    fn event_schedule_cell_validates_and_keeps_its_cell() {
+        assert!(validate_event_schedule_cell(f64::NAN, 1.0).is_err());
+        assert!(validate_event_schedule_cell(1.0, f64::INFINITY).is_err());
+        let limit = f64::from(MAX_WORLD_COORD_M);
+        assert!(validate_event_schedule_cell(limit + 1.0, 0.0).is_err());
+        assert!(validate_event_schedule_cell(0.0, -limit - 1.0).is_err());
+        let cell = validate_event_schedule_cell(169.25, -42.5).expect("valid cell");
+        assert!((cell[0] - 169.25).abs() < 1.0e-4);
+        assert!((cell[1] + 42.5).abs() < 1.0e-4);
+        let store = EventStore::new(2026);
+        let request = earliest_event_request(&store, EventKind::Market, cell).expect("request");
+        assert!((request.cell[0] - 169.25).abs() < 1.0e-4);
+        assert!((request.cell[1] + 42.5).abs() < 1.0e-4);
+        assert_eq!(request.start_day, 1);
     }
 
     #[test]
