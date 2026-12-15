@@ -26920,8 +26920,7 @@ mod tests {
 
         let placements = [(7_u64, "Home"), (42_u64, "Workshop")];
         let named = |id: i64| {
-            resolve_workplace_name(id, placements.iter().map(|&(id, name)| (id, name)))
-                .to_string()
+            resolve_workplace_name(id, placements.iter().map(|&(id, name)| (id, name))).to_string()
         };
         assert_eq!(named(42), "Workshop");
         assert_eq!(named(-1), "");
