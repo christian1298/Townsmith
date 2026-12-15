@@ -23,7 +23,8 @@ const InputBindings = preload("res://input_bindings.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
-const GROUPS := ["camera", "build", "time", "ui"]
+const GROUPS := ["camera", "build", "time", "ui", "world", "photo"]
+const EXPECTED_ACTIONS := 89
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -63,7 +64,7 @@ func _run() -> void:
 
 	# --- rows, grouping, and live bindings ------------------------------
 	await get_tree().process_frame
-	_check(overlay.action_count() == 16, "rows.count")
+	_check(overlay.action_count() == EXPECTED_ACTIONS, "rows.count")
 	for action in InputBindings.REBIND_ACTIONS:
 		_check(overlay.displayed_key(action) != "", "row." + action)
 	_check(overlay.group_ids() == GROUPS, "groups.order")
@@ -71,7 +72,38 @@ func _run() -> void:
 	_check(overlay.group_title("build") != "", "groups.build")
 	_check(overlay.group_title("time") != "", "groups.time")
 	_check(overlay.group_title("ui") != "", "groups.ui")
+	_check(overlay.group_title("world") != "", "groups.world")
+	_check(overlay.group_title("photo") != "", "groups.photo")
 	_check(overlay.displayed_key("time_pause") == "Space", "row.time_pause")
+
+	# --- fixed world/photo rows resolve from the conflict catalog ----------
+	var world_keys := {
+		"building_move": "Shift+M",
+		"blueprint_stamp": "Shift+B",
+		"utility_lines": "Shift+U",
+		"building_upgrade": "Shift+G",
+		"terraform": "Shift+T",
+		"photo_mode": "P",
+		"events_panel": "Ctrl+E",
+		"data_table": "Ctrl+T",
+		"perf_hud": "F3",
+		"perf_hud_page": "Ctrl+F3",
+		"dashboard": "F1",
+		"citizen_panel": "F2",
+		"settlement_member_remove": "Shift+Delete",
+		"photo_gallery": "L",
+		"photo_screenshot": "F12",
+		"photo_exit": "P",
+	}
+	for action in world_keys:
+		_check(
+			overlay.displayed_key(str(action)) == str(world_keys[action]),
+			"row.world." + str(action)
+		)
+	for action in overlay.action_ids():
+		if action in world_keys:
+			continue
+		_check(overlay.displayed_key(str(action)) != "", "row.fixed." + str(action))
 
 	var original_build: String = overlay.displayed_key("build")
 	_check(InputBindings.begin_capture("build"), "rebind.begin")

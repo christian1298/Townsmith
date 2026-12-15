@@ -42,9 +42,9 @@ const InputBindings = preload("res://input_bindings.gd")
 
 ## Groups only label the catalog for docs and the audit; conflict checks use
 ## contexts. Every table entry belongs to exactly one group.
-const GROUPS := ["camera", "build", "editor", "ui", "system"]
+const GROUPS := ["camera", "build", "editor", "ui", "system", "world", "photo"]
 ## Runtime contexts. Two actions can share an input only when these intersect.
-const CONTEXTS := ["menu", "world", "editor"]
+const CONTEXTS := ["menu", "world", "editor", "photo"]
 ## Prefix of the single headless startup line.
 const MARKER := "KEYBIND_CONFLICTS"
 
@@ -174,6 +174,251 @@ const TABLE := [
 	{"id": "load", "group": "system", "contexts": ["world", "editor"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F9, "mod": "none"},
 	]},
+	{"id": "editor_line", "group": "editor", "contexts": ["editor"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_L, "mod": "shift"},
+	]},
+	{"id": "editor_mirror_z", "group": "editor", "contexts": ["editor"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_M, "mod": "shift"},
+	]},
+
+	# World: fixed Mayor/Architect tools, overlays, panels, and dashboard
+	# chords read from `world_placement.gd` `_unhandled_input`. Same-chord
+	# dashboard variants are listed separately and allowed by ALLOWED_PAIRS
+	# because only one branch can be active at a time.
+	{"id": "road_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_G, "mod": "none"},
+	]},
+	{"id": "lot_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_H, "mod": "none"},
+	]},
+	{"id": "zone_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_O, "mod": "none"},
+	]},
+	{"id": "zone_overlay", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_O, "mod": "shift"},
+	]},
+	{"id": "bulldoze", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_X, "mod": "none"},
+	]},
+	{"id": "raise_terrain", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_X, "mod": "ctrl"},
+	]},
+	{"id": "lower_terrain", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_Z, "mod": "none"},
+	]},
+	{"id": "world_undo", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_Z, "mod": "ctrl"},
+	]},
+	{"id": "building_move", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_M, "mod": "shift"},
+	]},
+	{"id": "blueprint_stamp", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_B, "mod": "shift"},
+	]},
+	{"id": "utility_lines", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_U, "mod": "shift"},
+	]},
+	{"id": "building_upgrade", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_G, "mod": "shift"},
+	]},
+	{"id": "terraform", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_T, "mod": "shift"},
+	]},
+	{"id": "road_direction", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_Q, "mod": "none"},
+	]},
+	{"id": "zone_residential", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_1, "mod": "none"},
+	]},
+	{"id": "zone_commercial", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_2, "mod": "none"},
+	]},
+	{"id": "zone_industrial", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_3, "mod": "none"},
+	]},
+	{"id": "zone_park", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_4, "mod": "none"},
+	]},
+	{"id": "zone_erase", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_0, "mod": "none"},
+	]},
+	{"id": "crew", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_C, "mod": "none"},
+	]},
+	{"id": "industry", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_I, "mod": "none"},
+	]},
+	{"id": "utility", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_U, "mod": "none"},
+	]},
+	{"id": "services", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_K, "mod": "none"},
+	]},
+	{"id": "starter_cycle", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_B, "mod": "none"},
+	]},
+	{"id": "tax_policy", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_T, "mod": "none"},
+	]},
+	{"id": "loan", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_L, "mod": "none"},
+	]},
+	{"id": "research", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_Y, "mod": "none"},
+	]},
+	{"id": "founder", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_N, "mod": "none"},
+	]},
+	{"id": "clear_settlements", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_N, "mod": "shift"},
+	]},
+	{"id": "materials_boost", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_V, "mod": "none"},
+	]},
+	{"id": "demand_hints", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F, "mod": "none"},
+	]},
+	{"id": "service_coverage", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F, "mod": "shift"},
+	]},
+	{"id": "heatmap", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F7, "mod": "none"},
+	]},
+	{"id": "heatmap_metric", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F7, "mod": "shift"},
+	]},
+	{"id": "materialization", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F4, "mod": "none"},
+	]},
+	{"id": "district_focus", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F6, "mod": "none"},
+	]},
+	{"id": "construction_clock", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F8, "mod": "none"},
+	]},
+	{"id": "follow", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F3, "mod": "shift"},
+	]},
+	{"id": "minimap", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_M, "mod": "none"},
+	]},
+	{"id": "photo_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_P, "mod": "none"},
+	]},
+	{"id": "events_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_E, "mod": "ctrl"},
+	]},
+	{"id": "data_table", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_T, "mod": "ctrl"},
+	]},
+	{"id": "perf_hud", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F3, "mod": "none"},
+	]},
+	{"id": "perf_hud_page", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F3, "mod": "ctrl"},
+	]},
+	{"id": "dashboard", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F1, "mod": "none"},
+	]},
+	{"id": "citizen_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F2, "mod": "none"},
+	]},
+	{"id": "first_hour", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F11, "mod": "none"},
+	]},
+	{"id": "settlement_screen", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F10, "mod": "none"},
+	]},
+	{"id": "time_pause", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_SPACE, "mod": "none"},
+	]},
+	{"id": "time_1x", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_1, "mod": "none"},
+	]},
+	{"id": "time_2x", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_2, "mod": "none"},
+	]},
+	{"id": "time_4x", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_4, "mod": "none"},
+	]},
+	{"id": "policy_create", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_P, "mod": "none"},
+	]},
+	{"id": "policy_remove", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_P, "mod": "shift"},
+	]},
+	{"id": "policy_construction", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_J, "mod": "none"},
+	]},
+	{"id": "policy_tax_down", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_BRACKETLEFT, "mod": "none"},
+	]},
+	{"id": "policy_tax_up", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_BRACKETRIGHT, "mod": "none"},
+	]},
+	{"id": "policy_funding_down", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_COMMA, "mod": "none"},
+	]},
+	{"id": "policy_funding_up", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_PERIOD, "mod": "none"},
+	]},
+	{"id": "settlement_cycle_prev", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_PAGEUP, "mod": "none"},
+	]},
+	{"id": "settlement_cycle_next", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_PAGEDOWN, "mod": "none"},
+	]},
+	{"id": "settlement_rename", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_R, "mod": "shift"},
+	]},
+	{"id": "settlement_tax", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_T, "mod": "shift"},
+	]},
+	{"id": "settlement_member_role", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_M, "mod": "shift"},
+	]},
+	{"id": "settlement_claim", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_C, "mod": "shift"},
+	]},
+	{"id": "settlement_transfer", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_Y, "mod": "shift"},
+	]},
+	{"id": "settlement_release", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_X, "mod": "shift"},
+	]},
+	{"id": "settlement_invite", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_I, "mod": "shift"},
+	]},
+	{"id": "settlement_member_remove", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_DELETE, "mod": "shift"},
+	]},
+
+	# Photo mode owns the keyboard while active, so its keys live in their own
+	# context and never collide with the world tools they replace.
+	{"id": "photo_filter", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_G, "mod": "none"},
+	]},
+	{"id": "photo_fov_decrease", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_BRACKETLEFT, "mod": "none"},
+	]},
+	{"id": "photo_fov_increase", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_BRACKETRIGHT, "mod": "none"},
+	]},
+	{"id": "photo_tilt_down", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_COMMA, "mod": "none"},
+	]},
+	{"id": "photo_tilt_up", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_PERIOD, "mod": "none"},
+	]},
+	{"id": "photo_gallery", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_L, "mod": "none"},
+	]},
+	{"id": "photo_screenshot", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_F12, "mod": "none"},
+	]},
+	{"id": "photo_exit", "group": "photo", "contexts": ["photo"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_P, "mod": "none"},
+	]},
 ]
 
 ## Deliberate existing shares, one explicit pair at a time. Every entry names
@@ -183,6 +428,14 @@ const ALLOWED_PAIRS := [
 	{"a": "camera_view_store_2", "b": "camera_view_recall_2", "why": "D-pad Down: LB stores, RB recalls"},
 	{"a": "camera_view_store_3", "b": "camera_view_recall_3", "why": "D-pad Left: LB stores, RB recalls"},
 	{"a": "camera_view_store_4", "b": "camera_view_recall_4", "why": "D-pad Right: LB stores, RB recalls"},
+	{"a": "camera_preset_1", "b": "dashboard", "why": "F1 slots are placeholders; the world opens the dashboard"},
+	{"a": "camera_preset_2", "b": "citizen_panel", "why": "F2 slots are placeholders; the world opens the citizens panel"},
+	{"a": "photo_mode", "b": "policy_create", "why": "P enters photo mode only while the dashboard is closed"},
+	{"a": "building_move", "b": "settlement_member_role", "why": "Shift+M moves a building only without a selected settlement"},
+	{"a": "terraform", "b": "settlement_tax", "why": "Shift+T opens terraform only without a selected settlement"},
+	{"a": "time_1x", "b": "zone_residential", "why": "1 sets the rate except while lot zone painting is active"},
+	{"a": "time_2x", "b": "zone_commercial", "why": "2 sets the rate except while lot zone painting is active"},
+	{"a": "time_4x", "b": "zone_park", "why": "4 sets the rate except while lot zone painting is active"},
 ]
 
 ## i18n key for one action label. Shared by the Settings rows and the

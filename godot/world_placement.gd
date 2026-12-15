@@ -837,11 +837,23 @@ const CONTROLS_HELP_KEYS := [
 	"R",
 	"X",
 	"Shift+B",
+	"Shift+M",
+	"Shift+U",
+	"Shift+G",
+	"Shift+T",
 	"I / U / K",
+	"F",
+	"Shift+F",
+	"O / Shift+O",
 	"1 / 2 / 3",
 	"F1",
 	"F2",
-	"Shift+F3 / F6 / F7 / F8",
+	"Shift+F3 / F6 / F8",
+	"F7 / Shift+F7",
+	"F3 / Ctrl+F3",
+	"Ctrl+E",
+	"Ctrl+T",
+	"P",
 	"Space / 1 / 2 / 4",
 	"N",
 	"F5 / F9",
@@ -15567,7 +15579,10 @@ func _run_controls_help_smoke() -> void:
 	checks += 1
 	var tokens: Array = controls_help.key_tokens()
 	for required in ["WASD · Shift", "Q / E", "Mouse wheel", "Enter", "Esc",
-			"I / U / K", "F1", "F5 / F9", "F10", "? / F12"]:
+			"I / U / K", "F1", "F5 / F9", "F10", "? / F12",
+			"Shift+M", "Shift+U", "Shift+G", "Shift+T", "F", "Shift+F",
+			"O / Shift+O", "F7 / Shift+F7", "F3 / Ctrl+F3", "Ctrl+E",
+			"Ctrl+T", "P"]:
 		if not tokens.has(required):
 			status = "missing:" + required
 			break
