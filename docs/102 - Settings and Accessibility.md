@@ -389,6 +389,8 @@ The main menu itself is not animated, and benchmark camera routes remain measure
 
 **Screen readers:** while off, the root and every label are hidden, so the overlay is absent from the accessibility tree. Turning it on reveals a single polite status region that announces “Performance HUD shown.” once; the changing values are ordinary labels outside any live region, so they are not re-announced every tick. Hiding it clears the status text and returns the live region to `off`. `PERF_HUD status=ok checks=<n> toggle=1 persist=1 throttle=1 noninteractive=1 bench=1` and `PERF_HUD_DETAIL status=ok checks=<n> page=1 cycle=1 render=1 world=1 city=1 dash=1 i18n=1` (`scripts/smoke_perf_hud.sh`) pin hidden-by-default, F3 toggle, the Basic/Detail cycle and its `—` fallbacks, reload persistence, the 4 Hz throttle, non-interactivity, the once-per-enable announcement, and an unchanged deterministic render checksum while off. This is a developer convenience readout, not benchmark evidence ([[15 - Benchmarks]]).
 
+A deterministic headless guard (`scripts/smoke_ui_perf.sh`, `UI_PERF status=ok checks=<n> closed=1 throttle=1 stable=1 render=1 pad=1 i18n=1`) covers the per-second UI panels and overlays around that overlay: it pumps `world_placement.tscn` in fixed 0.5 s steps (no wall-clock timings), confirms the events refresh stays at ≤ 1/s both closed and open, leaves placement/road/construction/economy/population checksums unchanged, restores deterministic off-state marker/layer signatures for the service coverage, demand hint, and utility line overlays, keeps the terrain render checksum stable while overlays are off, relays the pad pause menu through `gamepad_action`, and checks EN/DE on the events title. Existing HUD cadence feeds stay unconditional (`docs/100` B-64).
+
 ### Photo mode
 
 Photo mode is a **view-only** state for taking screenshots. It hides the HUD and freezes the simulation clock exactly like a pause (D-021 pause semantics: the simulation stops, there is no auto-resume, and leaving is an explicit action). It does **not** pause the scene tree: the camera keeps its own `_process`, so orbit, pan, and zoom stay live while every build/edit path is refused.
@@ -564,6 +566,7 @@ GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
+GODOT=/path/to/godot ./scripts/smoke_ui_perf.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```
