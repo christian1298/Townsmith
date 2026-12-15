@@ -10491,7 +10491,7 @@ impl TownsmithCore {
     /// tourism store exists; a neutral city has none.
     #[func]
     fn tourism_state(&self) -> VarDictionary {
-        let (attractions, seed, road_access, lodging) = self.collect_tourism_attractions();
+        let (attractions, rows, seed, road_access, lodging) = self.collect_tourism_attractions();
         let park_coverage = self.tourism_park_coverage();
         let input = TourismInput::new(road_access, park_coverage);
         let day = *self
@@ -10512,7 +10512,7 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .is_some();
-        tourism_payload(seed, &state, day, checksum, open, 0.0)
+        tourism_payload(seed, &state, day, checksum, open, 0.0, &rows)
     }
 
     /// Derive one tourism day, charge the treasury, and advance the day.
@@ -10540,7 +10540,7 @@ impl TownsmithCore {
                 }
             }
         }
-        let (attractions, seed, road_access, lodging) = self.collect_tourism_attractions();
+        let (attractions, rows, seed, road_access, lodging) = self.collect_tourism_attractions();
         if attractions.is_empty() {
             // Neutral: no store, no charge, no day.
             return self.tourism_state();
@@ -10600,7 +10600,7 @@ impl TownsmithCore {
             .unwrap_or_else(|error| error.into_inner());
         let checksum = guard.as_ref().map_or(0, TourismStore::checksum);
         let open = guard.as_ref().is_some_and(TourismStore::has_state);
-        tourism_payload(seed, &state, day, checksum, open, charged)
+        tourism_payload(seed, &state, day, checksum, open, charged, &rows)
     }
 
     /// Remove the tourism store and reset the day counter.
@@ -10619,20 +10619,24 @@ impl TownsmithCore {
 
     /// Classify completed placements into an attraction set.
     ///
-    /// Returns the attractions in placement order, the world seed (zero with
-    /// no world), the share of attractions with road frontage, and the lodging
-    /// bed count. Lock order stays world -> construction -> roads.
-    fn collect_tourism_attractions(&self) -> (Vec<TourismAttraction>, u64, f32, u32) {
+    /// Returns the attractions in placement order, the additive marker rows
+    /// (attractions and lodging with world x/z and kind), the world seed (zero
+    /// with no world), the share of attractions with road frontage, and the
+    /// lodging bed count. Lock order stays world -> construction -> roads.
+    fn collect_tourism_attractions(
+        &self,
+    ) -> (Vec<TourismAttraction>, Vec<TourismMarkerRow>, u64, f32, u32) {
         let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
         let construction = self
             .construction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let Some(store) = world.as_ref() else {
-            return (Vec::new(), 0, 0.0, 0);
+            return (Vec::new(), Vec::new(), 0, 0.0, 0);
         };
         let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
         let mut attractions = Vec::new();
+        let mut rows = Vec::new();
         let mut with_road = 0_usize;
         let mut lodging_beds = 0_u32;
         for placement in &store.placements {
@@ -10644,6 +10648,7 @@ impl TownsmithCore {
             }
             if tourism_is_lodging(placement) {
                 lodging_beds = lodging_beds.saturating_add(TOURISM_BEDS_PER_LODGING);
+                rows.push(tourism_marker_row(placement, "lodging", 1.0));
             }
             let Some(kind) = tourism_attraction_kind(placement) else {
                 continue;
@@ -10653,6 +10658,7 @@ impl TownsmithCore {
                 kind,
                 weight: 1.0,
             });
+            rows.push(tourism_marker_row(placement, kind.as_str(), 1.0));
             let frontage = roads.as_ref().is_some_and(|roads| {
                 roads.has_frontage(tourism_frontage_bounds(placement), LOT_ROAD_GAP_M)
             });
@@ -10665,7 +10671,7 @@ impl TownsmithCore {
         } else {
             with_road as f32 / attractions.len() as f32
         };
-        (attractions, store.seed, road_access, lodging_beds)
+        (attractions, rows, store.seed, road_access, lodging_beds)
     }
 
     /// Painted park share of the city zone mix, `0.0..=1.0`.
@@ -23540,6 +23546,26 @@ fn tourism_store_from(attractions: &[TourismAttraction], seed: u64) -> TourismSt
     store
 }
 
+/// One additive shell marker row for a completed tourism attraction or
+/// lodging building. `x`/`z` are placement centre metres.
+struct TourismMarkerRow {
+    id: u64,
+    x: f32,
+    z: f32,
+    kind: &'static str,
+    weight: f32,
+}
+
+fn tourism_marker_row(placement: &Placement, kind: &'static str, weight: f32) -> TourismMarkerRow {
+    TourismMarkerRow {
+        id: placement.id,
+        x: placement.center[0],
+        z: placement.center[2],
+        kind,
+        weight,
+    }
+}
+
 fn tourism_payload(
     seed: u64,
     state: &TourismState,
@@ -23547,6 +23573,7 @@ fn tourism_payload(
     checksum: u64,
     open: bool,
     charged: f64,
+    rows: &[TourismMarkerRow],
 ) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -23560,6 +23587,20 @@ fn tourism_payload(
     result.set("due", (state.spend_per_day - charged).max(0.0));
     result.set("capacity", state.capacity as i64);
     result.set("attractions", state.attractions as i64);
+    // Additive rows keep the legacy `attractions` integer count for existing
+    // callers while giving the shell marker positions and kinds (including
+    // lodging, which is not a TourismAttractionKind in the core).
+    let mut row_array: Array<VarDictionary> = Array::new();
+    for row in rows {
+        let mut item = VarDictionary::new();
+        item.set("id", row.id as i64);
+        item.set("x", row.x);
+        item.set("z", row.z);
+        item.set("kind", &GString::from(row.kind));
+        item.set("weight", row.weight);
+        row_array.push(&item);
+    }
+    result.set("attraction_rows", &row_array.to_variant());
     result.set("checksum", checksum as i64);
     result
 }
@@ -32616,6 +32657,43 @@ mod tests {
             attach_tourism_if_needed(&json, &store).expect("idempotent"),
             json
         );
+    }
+
+    #[test]
+    fn tourism_marker_rows_carry_location_and_kind() {
+        let mut store = PlacementStore::new(2026);
+        let park = place_world_house(
+            &mut store,
+            Path::new("/tmp/park.tsbp"),
+            "blake3:test",
+            "town_park",
+            "Town Park",
+            24.5,
+        );
+        let hotel = place_world_house(
+            &mut store,
+            Path::new("/tmp/hotel.tsbp"),
+            "blake3:test",
+            "grand_hotel",
+            "Grand Hotel",
+            -8.0,
+        );
+        let park_row = tourism_marker_row(&park, "park", 1.0);
+        assert_eq!(park_row.id, park.id);
+        assert_eq!(park_row.x, 24.5);
+        assert_eq!(park_row.z, 100.0);
+        assert_eq!(park_row.kind, "park");
+        assert_eq!(park_row.weight, 1.0);
+        let hotel_row = tourism_marker_row(&hotel, "lodging", 1.0);
+        assert_eq!(hotel_row.id, hotel.id);
+        assert_eq!(hotel_row.x, -8.0);
+        assert_eq!(hotel_row.z, 100.0);
+        assert_eq!(hotel_row.kind, "lodging");
+        assert_eq!(
+            tourism_attraction_kind(&park),
+            Some(TourismAttractionKind::Park)
+        );
+        assert!(tourism_is_lodging(&hotel));
     }
 
     #[test]
