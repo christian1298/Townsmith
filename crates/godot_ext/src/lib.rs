@@ -44,7 +44,7 @@ use core_city::content_loader::{
     discover_packs, resolve_load_order, ContentPack as LoaderPack, LoadError,
 };
 use core_city::content_merge::merge_content_documents;
-use core_city::named::{age_years_from_days, slot_is_employed, MAX_AGE_DAYS};
+use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_tax_multipliers};
@@ -7919,6 +7919,12 @@ impl TownsmithCore {
                     item.set("rest", f64::from(household.rest));
                     item.set("commute_m", f64::from(household.commute_m));
                     item.set("commute_time_s", f64::from(household.commute_time_s));
+                    item.set(
+                        "workplace_id",
+                        household
+                            .workplace_id
+                            .map_or(-1, |id| i64::try_from(id).unwrap_or(-1)),
+                    );
                     item.set("income_per_day", household.income_per_day);
                     item.set("happiness", f64::from(household.happiness()));
                     households.push(&item);
@@ -8028,10 +8034,12 @@ impl TownsmithCore {
     /// Named residents of one home, sorted by slot.
     ///
     /// Each citizen carries `id`, `name`, `slot`, persisted `age_days`, derived
-    /// `age_years` (`age_days / 365`), and `employed` (the first
-    /// `household.workers` slots). The household lookup is read-only; the age is
-    /// a view over the synced pool and is not written back. A missing household
-    /// reports `employed = false`.
+    /// `age_years` (`age_days / 365`), `employed` (the first
+    /// `household.workers` slots), `workplace_id`/`workplace_name` (the
+    /// household's assigned workplace, or `-1`/empty when unassigned), and
+    /// `job_slot` (the resident slot when employed, `-1` otherwise). The
+    /// household lookup is read-only; the age is a view over the synced pool
+    /// and is not written back. A missing household reports `employed = false`.
     #[func]
     fn named_citizens_for(&self, seed: i64, placement_id: i64) -> VarDictionary {
         let Ok(seed) = u64::try_from(seed) else {
@@ -8047,33 +8055,61 @@ impl TownsmithCore {
         if !variant_bool(&state, "ok") {
             return state;
         }
-        let population = self
-            .population
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let household = population
-            .as_ref()
-            .filter(|runtime| runtime.seed == seed)
-            .and_then(|runtime| runtime.households.get(&placement_id));
-        let named = self.named.lock().unwrap_or_else(|error| error.into_inner());
-        let mut citizens: Array<VarDictionary> = Array::new();
-        if let Some(pool) = named.as_ref() {
-            for citizen in pool.citizens_of(placement_id) {
-                let mut item = VarDictionary::new();
-                item.set("id", citizen.id as i64);
-                item.set("name", &GString::from(citizen.name.as_str()));
-                item.set("slot", i64::from(citizen.slot));
-                item.set("age_days", i64::from(citizen.age_days));
-                item.set(
-                    "age_years",
-                    i64::from(age_years_from_days(citizen.age_days)),
-                );
-                item.set(
-                    "employed",
-                    household.is_some_and(|household| slot_is_employed(household, citizen.slot)),
-                );
-                citizens.push(&item);
+        let household = {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            population
+                .as_ref()
+                .filter(|runtime| runtime.seed == seed)
+                .and_then(|runtime| runtime.households.get(&placement_id))
+                .map(|household| (household.workers, household.workplace_id))
+        };
+        let mut records: Vec<(u64, String, u32, u32, CitizenJobSlot)> = Vec::new();
+        {
+            let named = self.named.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(pool) = named.as_ref() {
+                for citizen in pool.citizens_of(placement_id) {
+                    records.push((
+                        citizen.id,
+                        citizen.name.clone(),
+                        citizen.slot,
+                        citizen.age_days,
+                        citizen_job_slot(citizen.slot, household),
+                    ));
+                }
             }
+        }
+        let workplace_name = {
+            let workplace_id = records
+                .iter()
+                .find_map(|record| (record.4.workplace_id >= 0).then_some(record.4.workplace_id));
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            world.as_ref().map_or_else(String::new, |store| {
+                resolve_workplace_name(
+                    workplace_id.unwrap_or(-1),
+                    store
+                        .placements
+                        .iter()
+                        .map(|placement| (placement.id, placement.name.as_str())),
+                )
+                .to_string()
+            })
+        };
+        let mut citizens: Array<VarDictionary> = Array::new();
+        for (id, name, slot, age_days, job) in records {
+            let mut item = VarDictionary::new();
+            item.set("id", id as i64);
+            item.set("name", &GString::from(name.as_str()));
+            item.set("slot", i64::from(slot));
+            item.set("age_days", i64::from(age_days));
+            item.set("age_years", i64::from(age_years_from_days(age_days)));
+            item.set("employed", job.employed);
+            item.set("workplace_id", job.workplace_id);
+            item.set("workplace_name", &GString::from(workplace_name.as_str()));
+            item.set("job_slot", job.job_slot);
+            citizens.push(&item);
         }
         let mut result = VarDictionary::new();
         result.set("ok", true);
@@ -23758,6 +23794,48 @@ mod settlement_parity_faults;
 #[cfg(test)]
 mod save_roster_faults;
 
+/// Job-slot assignment for one named resident, derived from its household.
+///
+/// The household stores a worker count, not per-slot jobs: slots below the
+/// count are employed. `workplace_id` and `job_slot` are `-1` when unassigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CitizenJobSlot {
+    employed: bool,
+    workplace_id: i64,
+    job_slot: i64,
+}
+
+fn citizen_job_slot(slot: u32, household: Option<(u32, Option<u64>)>) -> CitizenJobSlot {
+    let employed = household.is_some_and(|(workers, _)| slot < workers);
+    let workplace_id = household
+        .filter(|_| employed)
+        .and_then(|(_, workplace_id)| workplace_id)
+        .map_or(-1, |id| i64::try_from(id).unwrap_or(-1));
+    let job_slot = if employed { i64::from(slot) } else { -1 };
+    CitizenJobSlot {
+        employed,
+        workplace_id,
+        job_slot,
+    }
+}
+
+/// Resolve a placement name for a household workplace id.
+fn resolve_workplace_name<'a, I>(workplace_id: i64, placements: I) -> &'a str
+where
+    I: IntoIterator<Item = (u64, &'a str)>,
+{
+    if workplace_id < 0 {
+        return "";
+    }
+    let Ok(workplace_id) = u64::try_from(workplace_id) else {
+        return "";
+    };
+    placements
+        .into_iter()
+        .find(|(id, _)| *id == workplace_id)
+        .map_or("", |(_, name)| name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -26794,6 +26872,60 @@ mod tests {
             .expect("old save")
             .is_none());
         assert!(named_from_world_json(&json, 2027).is_err());
+    }
+
+    #[test]
+    fn citizen_job_assignment_fields_cover_employed_and_unassigned_slots() {
+        let household = Some((2, Some(42)));
+        let first = citizen_job_slot(0, household);
+        assert_eq!(
+            first,
+            CitizenJobSlot {
+                employed: true,
+                workplace_id: 42,
+                job_slot: 0,
+            }
+        );
+        let second = citizen_job_slot(1, household);
+        assert!(second.employed);
+        assert_eq!(second.workplace_id, 42);
+        assert_eq!(second.job_slot, 1);
+        let beyond = citizen_job_slot(2, household);
+        assert_eq!(
+            beyond,
+            CitizenJobSlot {
+                employed: false,
+                workplace_id: -1,
+                job_slot: -1,
+            }
+        );
+        let no_household = citizen_job_slot(0, None);
+        assert_eq!(
+            no_household,
+            CitizenJobSlot {
+                employed: false,
+                workplace_id: -1,
+                job_slot: -1,
+            }
+        );
+        let no_workplace = citizen_job_slot(0, Some((1, None)));
+        assert_eq!(
+            no_workplace,
+            CitizenJobSlot {
+                employed: true,
+                workplace_id: -1,
+                job_slot: 0,
+            }
+        );
+
+        let placements = [(7_u64, "Home"), (42_u64, "Workshop")];
+        let named = |id: i64| {
+            resolve_workplace_name(id, placements.iter().map(|&(id, name)| (id, name)))
+                .to_string()
+        };
+        assert_eq!(named(42), "Workshop");
+        assert_eq!(named(-1), "");
+        assert_eq!(named(99), "");
     }
 
     #[test]
