@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-12-22
+updated: 2026-12-24
 tags:
   - townsmith
   - building
@@ -46,6 +46,9 @@ These are **initial targets**, not final numbers. They should be tuned in the Ph
 
 > [!important] Maximums, not minimums
 > A material never forces a minimum height. A one-story concrete house is structurally valid, even if concrete is economically overkill. A one-story stone house is fine. Service gates are triggered by height, occupancy, and building systems — not by the material itself.
+
+> [!note] Road surface tiers
+> Road infrastructure has three surface tiers — **Dirt** (×1 cost, 1 lane, 1.25× travel time), **Paved** (×2 cost, 2 lanes, 1.0×), and **Avenue** (×4 cost, 4 lanes, 0.75×) — chosen with `Alt+R` while drawing or edited on an aimed/selected committed segment. Upgrades charge the difference and downgrades refund 50%. See [[100 - Manual Test Checklist]] B-58.
 
 ## 3. Material vs structural system
 

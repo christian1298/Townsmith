@@ -52,30 +52,31 @@ use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
     diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
     normalize_rotation, plan_terraform, policy_placement_denial, projected_monthly_income,
-    resolve_settlement_tax, road_cost, service_funding_percent_to_multiplier,
-    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
-    summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath,
-    CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary, CityTier,
-    CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
-    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
-    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
-    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
-    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
-    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
-    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
-    RoadStore, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
-    ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
-    SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
-    TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
-    TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport,
-    TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
-    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    resolve_settlement_tax, road_cost, road_tier_change_delta, road_tier_cost,
+    service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
+    summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
+    AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime,
+    CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite,
+    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore,
+    DistrictHeatmap, DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest,
+    DistrictPolicyStore, DistrictSummary, Economy, EconomyTick, EditBatchError, EventError,
+    EventKind, EventRequest, EventStatus, EventStore, FireBuilding, FireState, FireStation,
+    FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind, IndustryStore,
+    InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput, LandValueStore,
+    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
+    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
+    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, ResearchStore,
+    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier,
+    RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite,
+    ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole,
+    SettlementStore, SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan,
+    TerraformRequest, TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput,
+    TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest,
+    TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport,
+    UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore,
+    Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
     DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
     DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
     MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
@@ -3754,7 +3755,31 @@ impl TownsmithCore {
     /// recorded charge.
     #[func]
     fn road_add(&self, seed: i64, x1: i64, z1: i64, x2: i64, z2: i64, width: i64) -> VarDictionary {
-        self.road_add_with_direction(seed, x1, z1, x2, z2, width, false)
+        self.road_add_with_direction(seed, x1, z1, x2, z2, width, false, RoadTier::Dirt)
+    }
+
+    /// Add one straight two-way road at an explicit surface tier.
+    ///
+    /// Keeps the six-argument [`Self::road_add`] signature intact. Cost is
+    /// `road_tier_cost` (dirt ×1, paved ×2, avenue ×4), charged through the
+    /// same treasury and recorded per segment as `road_add`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn road_add_tiered(
+        &self,
+        seed: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        width: i64,
+        tier: GString,
+    ) -> VarDictionary {
+        let tier = match parse_road_tier(tier.to_string().as_str()) {
+            Ok(tier) => tier,
+            Err(message) => return placement_simple_error("invalid_tier", message),
+        };
+        self.road_add_with_direction(seed, x1, z1, x2, z2, width, false, tier)
     }
 
     /// Add one straight one-way road from `(x1, z1)` to `(x2, z2)`.
@@ -3772,10 +3797,10 @@ impl TownsmithCore {
         z2: i64,
         width: i64,
     ) -> VarDictionary {
-        self.road_add_with_direction(seed, x1, z1, x2, z2, width, true)
+        self.road_add_with_direction(seed, x1, z1, x2, z2, width, true, RoadTier::Dirt)
     }
 
-    /// Shared road-add path for two-way and one-way segments.
+    /// Shared road-add path for two-way, one-way, and tiered segments.
     #[allow(clippy::too_many_arguments)]
     fn road_add_with_direction(
         &self,
@@ -3786,6 +3811,7 @@ impl TownsmithCore {
         z2: i64,
         width: i64,
         one_way: bool,
+        tier: RoadTier,
     ) -> VarDictionary {
         let seed = match u64::try_from(seed) {
             Ok(seed) => seed,
@@ -3835,7 +3861,7 @@ impl TownsmithCore {
             return road_error_result(&error);
         }
         let length = road_length(&request);
-        let cost = road_cost(length);
+        let cost = road_tier_cost(length, tier);
         let mut economy = self
             .economy
             .lock()
@@ -3872,6 +3898,19 @@ impl TownsmithCore {
             })
         };
         let road = match result {
+            Ok(road) => road,
+            Err(error) => {
+                rollback_created_treasury(&mut economy, created_economy);
+                if created_roads {
+                    *roads = None;
+                }
+                if created_world {
+                    *world = None;
+                }
+                return road_error_result(&error);
+            }
+        };
+        let road = match apply_road_tier_to_new_segment(&mut roads, road, tier) {
             Ok(road) => road,
             Err(error) => {
                 rollback_created_treasury(&mut economy, created_economy);
@@ -4075,6 +4114,75 @@ impl TownsmithCore {
             }
             Err(error) => road_error_result(&error),
         }
+    }
+
+    /// Change one committed road's surface tier.
+    ///
+    /// Upgrading charges the exact [`core_city::road_tier_change_delta`]
+    /// through [`Economy::try_charge_road`]; downgrading refunds the same
+    /// delta's magnitude through [`Economy::refund_road`], and a no-op keeps
+    /// the treasury untouched. A refusal leaves the segment, tier, charges,
+    /// and treasury unchanged. Returns the updated segment payload plus the
+    /// new road checksum so a shell can refresh in place.
+    #[func]
+    fn road_set_tier(&self, seed: i64, id: i64, tier: GString) -> VarDictionary {
+        let seed = match u64::try_from(seed) {
+            Ok(seed) => seed,
+            Err(_) => {
+                return placement_simple_error("invalid_seed", "road seed must be non-negative")
+            }
+        };
+        let tier = match parse_road_tier(tier.to_string().as_str()) {
+            Ok(tier) => tier,
+            Err(message) => return placement_simple_error("invalid_tier", message),
+        };
+        let mut roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = roads.as_mut() else {
+            return road_error_result(&RoadError::UnknownId {
+                id: id.max(0) as u64,
+            });
+        };
+        if store.seed != seed {
+            return placement_simple_error(
+                "seed_mismatch",
+                "the road store belongs to a different seed",
+            );
+        }
+        let mut economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (treasury, created_economy) = match economy_for_seed(&mut economy, seed) {
+            Ok(pair) => pair,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let mut charges = self
+            .road_charges
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let outcome = match apply_road_tier(store, treasury, &mut charges, id, tier) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                rollback_created_treasury(&mut economy, created_economy);
+                return placement_simple_error(error.code, error.message);
+            }
+        };
+        let balance = outcome.balance;
+        let checksum = store.checksum();
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("id", outcome.road.id as i64);
+        result.set("from", &GString::from(outcome.from.as_str()));
+        result.set("to", &GString::from(outcome.to.as_str()));
+        result.set("charge", outcome.charge);
+        result.set("refund", outcome.refund);
+        result.set("benefit", outcome.delta);
+        result.set("balance", balance);
+        result.set("tier", &GString::from(outcome.road.tier.as_str()));
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result.set("road", &road_to_dictionary(&outcome.road).to_variant());
+        result
     }
 
     /// Validate a zoned lot without mutating the store.
@@ -17383,11 +17491,158 @@ fn set_road_direction(
     store.set_one_way(id, one_way)
 }
 
+/// Parse a road tier save code. Empty/unknown values are refused so a typo
+/// never silently creates dirt.
+fn parse_road_tier(raw: &str) -> Result<RoadTier, String> {
+    let trimmed = raw.trim();
+    RoadTier::ALL
+        .into_iter()
+        .find(|tier| tier.as_str() == trimmed)
+        .ok_or_else(|| {
+            format!(
+                "road tier must be one of {}",
+                RoadTier::ALL
+                    .iter()
+                    .map(|tier| tier.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+}
+
+/// Human-readable fallback name for one road tier.
+const fn road_tier_name(tier: RoadTier) -> &'static str {
+    match tier {
+        RoadTier::Dirt => "Dirt",
+        RoadTier::Paved => "Paved",
+        RoadTier::Avenue => "Avenue",
+    }
+}
+
+/// Apply the requested tier to a freshly added segment, rolling the segment
+/// back when the tier assignment is refused.
+fn apply_road_tier_to_new_segment(
+    roads: &mut Option<RoadStore>,
+    road: RoadSegment,
+    tier: RoadTier,
+) -> Result<RoadSegment, RoadError> {
+    if road.tier == tier {
+        return Ok(road);
+    }
+    let store = roads
+        .as_mut()
+        .expect("a successful add keeps the road store");
+    match store.set_tier(road.id, tier) {
+        Ok(change) => Ok(change.road),
+        Err(error) => {
+            store.remove(road.id);
+            Err(error)
+        }
+    }
+}
+
+/// Engine-free outcome of one road tier edit.
+struct RoadTierEditOutcome {
+    road: RoadSegment,
+    from: RoadTier,
+    to: RoadTier,
+    /// Positive when charged, negative when refunded, zero on a no-op.
+    delta: f64,
+    charge: f64,
+    refund: f64,
+    balance: f64,
+}
+
+/// Engine-free failure from one road tier edit.
+#[derive(Debug)]
+struct RoadTierEditError {
+    code: &'static str,
+    message: String,
+}
+
+impl From<RoadError> for RoadTierEditError {
+    fn from(error: RoadError) -> Self {
+        Self {
+            code: error.code(),
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Validate and apply one segment tier change against the treasury.
+///
+/// The store, treasury, and recorded per-segment charge map are mutated
+/// atomically: an unaffordable upgrade refuses before the tier changes, a
+/// store failure reverses the charge, and a downgrade refunds
+/// `-road_tier_change_delta` through `refund_road`.
+fn apply_road_tier(
+    store: &mut RoadStore,
+    treasury: &mut Economy,
+    charges: &mut BTreeMap<u64, (f64, f64)>,
+    id: i64,
+    tier: RoadTier,
+) -> Result<RoadTierEditOutcome, RoadTierEditError> {
+    let Ok(id) = u64::try_from(id) else {
+        return Err(RoadError::UnknownId { id: 0 }.into());
+    };
+    let Some(existing) = store.roads.iter().find(|road| road.id == id) else {
+        return Err(RoadError::UnknownId { id }.into());
+    };
+    let from = existing.tier;
+    let length = existing.length_m();
+    let delta = road_tier_change_delta(length, from, tier);
+    if delta > 0.0 && !treasury.try_charge_road(delta) {
+        return Err(RoadTierEditError {
+            code: "unaffordable",
+            message: format!(
+                "road tier upgrade needs {delta} now and the treasury cannot cover it"
+            ),
+        });
+    }
+    let change: RoadTierChange = match store.set_tier(id, tier) {
+        Ok(change) => change,
+        Err(error) => {
+            if delta > 0.0 {
+                treasury.refund_road(delta);
+            }
+            return Err(error.into());
+        }
+    };
+    let (charge, refund) = if delta > 0.0 {
+        let now_s = treasury.days_elapsed * DAY_SECONDS;
+        match charges.get_mut(&id) {
+            Some(entry) => entry.0 += delta,
+            None => {
+                charges.insert(id, (delta, now_s));
+            }
+        }
+        (delta, 0.0)
+    } else if delta < 0.0 {
+        let refund = -delta;
+        treasury.refund_road(refund);
+        if let Some(entry) = charges.get_mut(&id) {
+            entry.0 = (entry.0 - refund).max(0.0);
+        }
+        (0.0, refund)
+    } else {
+        (0.0, 0.0)
+    };
+    Ok(RoadTierEditOutcome {
+        road: change.road,
+        from,
+        to: tier,
+        delta,
+        charge,
+        refund,
+        balance: treasury.balance,
+    })
+}
+
 /// Engine-free projection of one road's shell payload.
 ///
 /// Keeping the fields in a plain struct lets unit tests pin the `one_way`
-/// contract without constructing a Godot `Dictionary` (which needs a live
-/// engine). [`road_to_dictionary`] is the only consumer.
+/// and tier contracts without constructing a Godot `Dictionary` (which needs
+/// a live engine). [`road_to_dictionary`] is the only consumer.
 struct RoadPayload {
     id: i64,
     start: [i32; 2],
@@ -17397,6 +17652,7 @@ struct RoadPayload {
     center: [f32; 2],
     runs_along_x: bool,
     one_way: bool,
+    tier: RoadTier,
 }
 
 fn road_payload(road: &RoadSegment) -> RoadPayload {
@@ -17409,6 +17665,7 @@ fn road_payload(road: &RoadSegment) -> RoadPayload {
         center: road.center(),
         runs_along_x: road.runs_along_x(),
         one_way: road.one_way,
+        tier: road.tier,
     }
 }
 
@@ -17432,6 +17689,13 @@ fn road_to_dictionary(road: &RoadSegment) -> VarDictionary {
     );
     result.set("runs_along_x", payload.runs_along_x);
     result.set("one_way", payload.one_way);
+    // Dirt is the legacy default: omit the tier keys so pre-tier payload
+    // consumers and tests stay byte-identical. The shell defaults a missing
+    // tier to "dirt".
+    if !payload.tier.is_default() {
+        result.set("tier", &GString::from(payload.tier.as_str()));
+        result.set("tier_name", &GString::from(road_tier_name(payload.tier)));
+    }
     result
 }
 
@@ -24903,6 +25167,177 @@ mod tests {
             "direction_conflict"
         );
         assert!(set_road_direction(&mut store, 2, false).is_ok());
+    }
+
+    fn road_tier_test_store() -> (RoadStore, RoadSegment) {
+        let mut store = RoadStore::new(7);
+        let request = road_request_from_args(180, 125, 200, 125, 8).expect("request");
+        let road = store.add(&request, |_, _| 40).expect("road");
+        (store, road)
+    }
+
+    fn road_tier_test_treasury() -> Economy {
+        let mut treasury = Economy::new(7);
+        treasury.balance = 100_000.0;
+        treasury.bankrupt = false;
+        treasury
+    }
+
+    #[test]
+    fn bridge_two_way_dirt_add_is_unchanged() {
+        let (store, road) = road_tier_test_store();
+        assert_eq!(road.tier, RoadTier::Dirt);
+        assert!(!road.one_way);
+        assert_eq!(
+            road_tier_cost(road.length_m(), RoadTier::Dirt),
+            road_cost(road.length_m())
+        );
+        let payload = road_payload(&road);
+        assert!(payload.tier.is_default());
+        assert_eq!(parse_road_tier("dirt"), Ok(RoadTier::Dirt));
+        assert_eq!(parse_road_tier("paved"), Ok(RoadTier::Paved));
+        assert_eq!(parse_road_tier("avenue"), Ok(RoadTier::Avenue));
+        assert_eq!(
+            parse_road_tier("lava").expect_err("invalid"),
+            "road tier must be one of dirt, paved, avenue"
+        );
+        let json = store.to_json_pretty().expect("json");
+        assert!(!json.contains("\"tier\""));
+    }
+
+    #[test]
+    fn bridge_road_tier_upgrade_charges_exact_delta() {
+        let (mut store, road) = road_tier_test_store();
+        let mut treasury = road_tier_test_treasury();
+        let mut charges = BTreeMap::new();
+        let before = treasury.balance;
+        let outcome = apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            road.id as i64,
+            RoadTier::Paved,
+        )
+        .expect("paved");
+        let expected = road_tier_change_delta(20, RoadTier::Dirt, RoadTier::Paved);
+        assert_eq!(expected, 20.0 * core_city::ROAD_COST_PER_METRE);
+        assert_eq!(outcome.from, RoadTier::Dirt);
+        assert_eq!(outcome.to, RoadTier::Paved);
+        assert_eq!(outcome.charge, expected);
+        assert_eq!(outcome.refund, 0.0);
+        assert!((treasury.balance - (before - expected)).abs() < 1e-9);
+        assert_eq!(outcome.road.tier, RoadTier::Paved);
+        assert_eq!(charges.get(&road.id).map(|entry| entry.0), Some(expected));
+
+        // Two-way dirt behavior is unchanged when the new add helper gets dirt.
+        let (dirt_store, dirt_road) = road_tier_test_store();
+        let mut dirt_roads = Some(dirt_store);
+        let unchanged =
+            apply_road_tier_to_new_segment(&mut dirt_roads, dirt_road.clone(), RoadTier::Dirt)
+                .expect("dirt no-op");
+        assert_eq!(unchanged, dirt_road);
+    }
+
+    #[test]
+    fn bridge_road_tier_downgrade_refunds_half_the_difference() {
+        let (mut store, road) = road_tier_test_store();
+        let mut treasury = road_tier_test_treasury();
+        let mut charges = BTreeMap::new();
+        apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            road.id as i64,
+            RoadTier::Avenue,
+        )
+        .expect("avenue");
+        let before = treasury.balance;
+        let outcome = apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            road.id as i64,
+            RoadTier::Paved,
+        )
+        .expect("downgrade");
+        let expected_refund = -road_tier_change_delta(20, RoadTier::Avenue, RoadTier::Paved);
+        assert!(expected_refund > 0.0);
+        assert_eq!(outcome.charge, 0.0);
+        assert_eq!(outcome.refund, expected_refund);
+        assert!((outcome.delta + expected_refund).abs() < 1e-9);
+        assert!((treasury.balance - (before + expected_refund)).abs() < 1e-9);
+        assert_eq!(outcome.road.tier, RoadTier::Paved);
+    }
+
+    #[test]
+    fn bridge_road_tier_refuses_unaffordable_and_unknown_without_change() {
+        let (mut store, road) = road_tier_test_store();
+        let mut treasury = road_tier_test_treasury();
+        treasury.balance = 1.0;
+        let mut charges = BTreeMap::new();
+        let checksum = store.checksum();
+        let error = apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            road.id as i64,
+            RoadTier::Avenue,
+        )
+        .err()
+        .expect("unaffordable");
+        assert_eq!(error.code, "unaffordable");
+        assert_eq!(store.roads[0].tier, RoadTier::Dirt);
+        assert_eq!(store.checksum(), checksum);
+        assert_eq!(treasury.balance, 1.0);
+        assert!(charges.is_empty());
+
+        let error = apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            999,
+            RoadTier::Paved,
+        )
+        .err()
+        .expect("unknown");
+        assert_eq!(error.code, "unknown_id");
+        let error = apply_road_tier(&mut store, &mut treasury, &mut charges, -1, RoadTier::Paved)
+            .err()
+            .expect("negative");
+        assert_eq!(error.code, "unknown_id");
+    }
+
+    #[test]
+    fn bridge_road_tier_round_trips_through_save() {
+        let (mut store, road) = road_tier_test_store();
+        let mut treasury = road_tier_test_treasury();
+        let mut charges = BTreeMap::new();
+        apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            road.id as i64,
+            RoadTier::Paved,
+        )
+        .expect("paved");
+        let payload = road_payload(&store.roads[0]);
+        assert_eq!(payload.tier, RoadTier::Paved);
+        let json = store.to_json_pretty().expect("json");
+        assert!(json.contains("\"tier\": \"paved\""), "{json}");
+        let decoded = RoadStore::from_json(&json).expect("roundtrip");
+        assert_eq!(decoded.checksum(), store.checksum());
+        assert_eq!(decoded.roads[0].tier, RoadTier::Paved);
+        let tick = apply_road_tier(
+            &mut store,
+            &mut treasury,
+            &mut charges,
+            road.id as i64,
+            RoadTier::Paved,
+        )
+        .expect("no-op");
+        assert_eq!(tick.delta, 0.0);
+        assert_eq!(tick.charge, 0.0);
+        assert_eq!(tick.refund, 0.0);
     }
 
     #[test]
