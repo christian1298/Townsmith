@@ -1173,7 +1173,6 @@ func _ready() -> void:
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
-	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
 	_setup_zoning()
 	_setup_service_coverage()
@@ -1191,6 +1190,7 @@ func _ready() -> void:
 	_setup_minimap()
 	_setup_utility_lines()
 	_setup_bus_lines()
+	photo_mode.set_world_items(_photo_world_items())
 	_refresh_bus_overlay(true)
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \

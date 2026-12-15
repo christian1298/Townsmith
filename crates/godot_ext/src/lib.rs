@@ -11510,7 +11510,11 @@ impl TownsmithCore {
         for row in &rows {
             let mut entry = VarDictionary::new();
             entry.set("id", row.id as i64);
-            let flat: Vec<i32> = row.stops.iter().flat_map(|cell| [cell[0], cell[1]]).collect();
+            let flat: Vec<i32> = row
+                .stops
+                .iter()
+                .flat_map(|cell| [cell[0], cell[1]])
+                .collect();
             entry.set("stops", &PackedInt32Array::from(flat).to_variant());
             entry.set("capacity", row.capacity as i64);
             entry.set("headway_s", row.headway_s as i64);
