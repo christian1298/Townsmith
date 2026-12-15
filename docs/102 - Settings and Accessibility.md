@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-21
+updated: 2026-12-24
 tags:
   - townsmith
   - settings
@@ -170,16 +170,18 @@ Headless contract: `scripts/smoke_menu_settings.sh` runs with `--profile menu_se
 ### 2.2 Pause controls reference
 
 The pause overlay's **Controls** row opens a read-only reference inside the
-same modal. It is generated from the live binding model rather than a copied
-key table: Camera and Build rows call `input_bindings.gd` (`key_for`,
-`key_for_action`), Time rows call `InputBindings.time_key`, and UI rows read
-the engine `InputMap`. The four groups are **Camera**, **Build**, **Time**, and
-**UI**; every rebindable action (`forward`/`back`/`left`/`right`, `build`,
-`rotate`, `delete`, `snap`, `camera_preset_1`, `camera_preset_2`) therefore
-appears with its current key, and a rebind shows up on the next open. With a
-gamepad connected, a **Gamepad** column adds the pad hint (`Left stick`, `A`,
-`X`, the time rows, or `—` when the action has no pad binding); the column is
-absent otherwise.
+same modal. It is generated from the live binding model and the global catalog
+rather than a copied key table: Camera and Build rows call `input_bindings.gd`
+(`key_for`, `key_for_action`), Time rows call `InputBindings.time_key`, UI rows
+read the engine `InputMap`, and the fixed **World** and **Photo mode** rows
+resolve their keys through `keybind_conflicts.gd` slots. The six groups are
+**Camera**, **Build**, **Time**, **UI**, **World**, and **Photo mode**; every
+rebindable action (`forward`/`back`/`left`/`right`, `build`, `rotate`,
+`delete`, `snap`, `camera_preset_1`, `camera_preset_2`) therefore appears with
+its current key, and a rebind shows up on the next open. With a gamepad
+connected, a **Gamepad** column adds the pad hint (`Left stick`, `A`, `X`, the
+time rows, or `—` when the action has no pad binding); the column is absent
+otherwise.
 
 The list scrolls with Up/Down, Page Up/Page Down, Home/End, the mouse wheel,
 the D-pad, or the left stick and clamps at both ends. It never changes the tree
@@ -191,12 +193,14 @@ localized EN/DE and every heading/row carries a bounded screen-reader
 description.
 
 Headless contract: `scripts/smoke_controls_overlay.sh` prints
-`CONTROLS_OVERLAY status=ok checks=<n> actions=16 rebind=1 groups=4 pad=1
+`CONTROLS_OVERLAY status=ok checks=175 actions=89 rebind=1 groups=6 pad=1
 scroll=1 focus=1`. It drives the real pause menu, asserts every rebindable row,
-a simulated Build→`B` rebind, the four groups, pad labels only while the pad
-column is forced on, scroll clamps at both ends, Esc/B focus restoration, an
-unchanged pause state, closed-panel input passthrough, Reduced-motion
-instant-open, and EN/DE a11y bounds.
+a simulated Build→`B` rebind, the six groups, fixed world/photo keys such as
+`Shift+M`, `Shift+B`, `Shift+U`, `Shift+G`, `Shift+T`, `Ctrl+E`, `Ctrl+T`,
+`Ctrl+F3`, and `P`, pad labels only while the pad column is forced on, scroll
+clamps at both ends, Esc/B focus restoration, an unchanged pause state,
+closed-panel input passthrough, Reduced-motion instant-open, and EN/DE a11y
+bounds.
 
 ## 3. Audio settings
 
@@ -219,7 +223,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
 | First-hour guide | `FIRST_HOUR status=ok checks=28 steps=5 road=1 hut=1 commit=1 finish=1 residents=1 skip=1 pad=1`; `FIRST_HOUR_SERVICE status=ok checks=23 steps=8 water=1 service=1 budget=1 persist=1 reset=1 pad=1` | Live road/placement/construction/population, utility-coverage, civic-coverage, and treasury completion; New-City-only gate; per-profile Skip persistence; per-slot sticky completion with Reset; Show me only where a stable target exists; EN/DE copy; bounded per-step screen-reader labels plus a live progress region; F11/pad Back focus; collapse; and Reduced-motion instant reveal |
-| Controls help | `CONTROLS_HELP checks=19 rows=22` | Full keyboard reference and focus trap |
+| Controls help | `CONTROLS_HELP checks=19 rows=37` | Full keyboard reference (movement, build tools, overlays, time, settlements, camera presets) and focus trap |
 | Camera view presets | `CAMERA_PRESETS status=ok checks=94 save=1 recall=1 empty=1 persist=1 pad=1 instant=1` | Four saved views per slot, disk round-trip, empty no-op, ~250 ms ease, Reduced-motion snap, and pad recall with focus outside the camera |
 | Camera pointer settings | `CAMERA_SETTINGS status=ok checks=70 edge=1 zoom=1 deadzone=1 persist=1 menu=1 i18n=1` | Defaults off, edge scroll toward both tested edges with a capped step and a dead zone, modal/text/drag blocking, zoom-to-cursor ground point fixed within 5 cm plus the 10 m/420 m clamp, `[gameplay]` round-trip and preservation by an unrelated save, both menu rows with a bounded a11y pair and the focus ring, Cancel/Reset restore, EN/DE labels |
 | Time controls | `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` | Clock is a status label (not a live region, so it does not spam every tick); the pause banner and authority hint are polite live regions; rate changes announce `Simulation speed N×`; the pause reason is stated; a non-admin server cluster is read-only with the vote affordance only when allowed; keyboard Space/1/2/4 and pad Back/A/D-pad reach every control |
@@ -230,7 +234,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Save slot picker | `THUMB_REPAIR status=ok checks=41 slots=3 repaired=2 skipped=1 corrupt=1 stable=1` | Focusable **Repair previews** action: missing images generated, corrupt images preserved as `.corrupt` and regenerated, valid bytes untouched, saves unchanged |
 | Library browser | `BLUEPRINT_BROWSER checks=107` | List, filter, sort, copy, preview and no-preview states |
 | Pause menu | `PAUSE_MENU checks=46 a11y=1 focus=1 pad=1` | Resume focus on open, polite open announcement, forward/reverse Tab ring, closed D-pad cycle, labelled panel/rows, EN/DE parity, save slot, restart confirmation, live autosave cadence |
-| Pause controls reference | `CONTROLS_OVERLAY status=ok checks=<n> actions=16 rebind=1 groups=4 pad=1 scroll=1 focus=1` | Every rebindable row is generated from the live binding model, a simulated rebind changes the displayed key, Camera/Build/Time/UI grouping, pad labels only with a pad, scroll clamps at both ends, Esc/B returns focus to the Controls row, pause state unchanged, closed panel consumes no input, Reduced-motion instant open, EN/DE a11y bounds |
+| Pause controls reference | `CONTROLS_OVERLAY status=ok checks=175 actions=89 rebind=1 groups=6 pad=1 scroll=1 focus=1` | Every rebindable row is generated from the live binding model, fixed world/photo rows resolve from the conflict catalog, a simulated rebind changes the displayed key, Camera/Build/Time/UI/World/Photo grouping, pad labels only with a pad, scroll clamps at both ends, Esc/B returns focus to the Controls row, pause state unchanged, closed panel consumes no input, Reduced-motion instant open, EN/DE a11y bounds |
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | Notification camera focus | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` | Anchored row eases the camera onto its recorded cell, read-only row is a no-op, D-pad/A activation, gameplay focus restored, serialized/restored payload focuses the same cell with bounded size, Reduced-motion snap |
 | Toast announcements | `TOAST_A11Y status=ok checks=97 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
@@ -427,11 +431,17 @@ rows plus the fixed shortcuts a captured key could otherwise shadow:
 |---|---|
 | Camera | Forward/Back/Left/Right, Camera preset 1–2, Store/Recall camera view 1–4 (`Ctrl+1–4` / `Shift+1–4`, pad D-pad) |
 | Build | Build, Rotate, Delete, Snap |
-| Editor | Undo (`Ctrl+Z`), Redo (`Ctrl+Y`), Brush (`X`), Door (`E`), Door options (`Y`), Language (`L`), Mirror (`M`), Room overlay (`R`), Grid (`G`), Structure (`H`) |
+| Editor | Undo (`Ctrl+Z`), Redo (`Ctrl+Y`), Brush (`X`), Door (`E`), Door options (`Y`), Language (`L`), Line tool (`Shift+L`), Mirror (`M` / `Shift+M`), Room overlay (`R`), Grid (`G`), Structure (`H`) |
 | UI | Accept (`Enter`, pad A), Cancel (`Esc`, pad B), Focus up/down/left/right (arrows, D-pad) |
 | System | Controls help (`F12`, `Shift+/`), Save (`F5`), Load (`F9`) |
+| World | Tools and overlays from `world_placement.gd`: Move (`Shift+M`), Stamp (`Shift+B`), Utility lines (`Shift+U`), Upgrade (`Shift+G`), Terraform (`Shift+T`), road/lot/zone/bulldoze/terrain (`G`, `H`, `O`, `Shift+O`, `X`, `Ctrl+X`, `Z`, `Ctrl+Z`), trades (`C`, `I`, `U`, `K`, `B`, `T`, `L`, `Y`, `N`, `Shift+N`, `V`), demand/coverage (`F`, `Shift+F`), heatmap (`F7` / `Shift+F7`), overlays (`F4`, `F6`, `F8`, `Shift+F3`, `M`), panels (`F1`, `F2`, `F3`, `Ctrl+F3`, `F10`, `F11`), photo mode entry (`P`), events/table (`Ctrl+E`, `Ctrl+T`), time (`Space`, `1`, `2`, `4`), zones (`1`–`4`, `0`), and dashboard policy/settlement chords (`P`/`Shift+P`, `J`, `[`, `]`, `,`, `.`, `PageUp`/`PageDown`, `Shift+R`, `Shift+T`, `Shift+M`, `Shift+C`, `Shift+Y`, `Shift+X`, `Shift+I`, `Shift+Delete`) |
+| Photo | While photo mode is active: filter (`G`), lens FOV (`[`/`]`), tilt (`,`/`.`), gallery (`L`), screenshot (`F12`), exit (`P`/`Esc`, pad **L3**) |
 
-Photo mode is a fixed world shortcut: `P` (outside the dashboard) toggles it, `Esc` or pad **L3** leaves it, and `F12` inside it captures a screenshot. None of these are rebindable, and the catalog does not own them, so a captured movement/build key cannot shadow them.
+Photo mode keys live in the separate `photo` context, so `P` entry in `world`
+and `P` exit in `photo` do not conflict, and photo `L`/`G`/`[`/`]`/`,`/`.`
+never collide with the world tools they replace. None of these fixed rows are
+rebindable, and a captured movement/build key that would shadow them in the
+shared context is refused with the action named.
 
 A **conflict** is two different actions resolving to the same keycode with the
 same modifiers, or the same pad button with the same chord modifier, **inside
@@ -440,8 +450,9 @@ a shared context**. Contexts are sets:
 | Context | What runs there |
 |---|---|
 | `menu` | The front-end shell, Settings, pause, modals, and their focus navigation |
-| `world` | The placement scene: Mayor camera, build loop, camera views |
+| `world` | The placement scene: Mayor camera, build loop, world tools, overlays, dashboard, camera views |
 | `editor` | The blueprint editor: camera plus voxel tools |
+| `photo` | Active photo mode: filter, lens FOV/tilt, gallery, screenshot, exit |
 
 Contexts never run at the same time, so a menu-only `Enter` (`ui_accept`) and
 the world/editor `Enter` (`build`) are not a conflict, and the arrow scheme's
@@ -451,12 +462,16 @@ because those contexts are disjoint, while `Ctrl+1` (store view) and `Shift+1`
 (recall view) differ by modifier.
 
 Shares that the shipped code makes on purpose are listed one pair at a time in
-`ALLOWED_PAIRS`; there are no blanket rules. The only shipped pair is the
-camera-view D-pad: `camera_view_store_N` and `camera_view_recall_N` register
-the same D-pad button and the world distinguishes them by the shoulder held
-(`LB` store, `RB` recall). `snap` models the editor chord too: its default `G`
-requires `Shift`, while any other captured key is plain, so the editor grid's
-plain `G` does not collide.
+`ALLOWED_PAIRS`; there are no blanket rules. Shipped shares are the camera-view
+D-pad (`camera_view_store_N` / `camera_view_recall_N`, distinguished by `LB`
+store vs `RB` recall), the F1/F2 preset placeholders (`camera_preset_1` /
+`dashboard`, `camera_preset_2` / `citizen_panel`), dashboard-gated chords
+(`photo_mode` / `policy_create` on `P`, `building_move` /
+`settlement_member_role` on `Shift+M`, `terraform` / `settlement_tax` on
+`Shift+T`), and time/zone shares (`time_1x` / `zone_residential` on `1`,
+`time_2x` / `zone_commercial` on `2`, `time_4x` / `zone_park` on `4`). `snap`
+models the editor chord too: its default `G` requires `Shift`, while any other
+captured key is plain, so the editor grid's plain `G` does not collide.
 
 Behavior:
 
@@ -477,15 +492,17 @@ Behavior:
 
 Headless contract: `scripts/smoke_keybind_conflicts.sh` runs with the isolated
 `--profile keybind_conflicts_smoke` profile and prints
-`KEYBIND_CONFLICTS status=ok checks=107 detect=1 refuse=1 list=1 reset=1
-context=1 pad=1 boot=1`. It asserts catalog completeness, a saved duplicate
-(Build on `Up` under the arrow scheme), the row and its single reset, a refused
-UI assignment that names Rotate, menu/world/editor context separation, pad
-duplicate detection, the allowed D-pad pair, and the boot line.
+`KEYBIND_CONFLICTS status=ok checks=613 detect=1 refuse=1 list=1 reset=1
+context=1 pad=1 boot=1`. It asserts catalog completeness including every fixed
+world/photo action (ID, context, group, slot, EN/DE labels that differ), a
+saved duplicate (Build on `Up` under the arrow scheme), the row and its single
+reset, a refused UI assignment that names Rotate, menu/world/editor/photo
+context separation, pad duplicate detection, the allowed pairs, that
+`base.ui.help.tools` names the new chords in EN/DE, and the boot line.
 
 ## 6. What is not shipped yet
 
-- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, and two camera preset slots are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and dashboard/simulation/save hotkeys stay fixed.
+- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, and two camera preset slots are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and world/tool/overlay/dashboard/photo/save hotkeys are catalogued as fixed rows so captures cannot shadow them.
 - The server-mode time cluster is a complete host contract (read-only non-admin, vote affordance, admin `time_control` signals), but the shipped multiplayer debug client is a short-lived deterministic exchange and does not mount the cluster yet. A long-lived multiplayer gameplay client still needs to attach `time_controls.gd` and feed it `snapshot.paused`, the online roster, and `time_vote_status`.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
