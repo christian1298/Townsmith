@@ -7364,7 +7364,8 @@ impl TownsmithCore {
                 _ => 0.0,
             }
         };
-        let (attractions, tourism_seed, road_access, lodging) = self.collect_tourism_attractions();
+        let (attractions, _rows, tourism_seed, road_access, lodging) =
+            self.collect_tourism_attractions();
         let input = TourismInput::new(road_access, self.tourism_park_coverage());
         let day = *self
             .tourism_day
