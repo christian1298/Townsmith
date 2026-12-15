@@ -613,10 +613,18 @@ static func conflict_for_capture(action_id: String, key: int, bindings = null) -
 	for conflict in scan(map):
 		var a := str(conflict["a"])
 		var b := str(conflict["b"])
+		var other := ""
 		if a == action_id:
-			return b
-		if b == action_id:
-			return a
+			other = b
+		elif b == action_id:
+			other = a
+		else:
+			continue
+		# Fixed world/editor chords are contextual hard bindings, not rebindable
+		# actions: they do not block capturing a movement or build key.
+		if not is_rebindable(other):
+			continue
+		return other
 	return ""
 
 
