@@ -1613,6 +1613,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.shift_pressed,
 					event.ctrl_pressed
 				)
+		return
 	# Achievements modal: Ctrl+A was verified free (camera presets are Ctrl+1..4
 	# and no build action uses Ctrl+A). Photo mode hides the panel and refuses
 	# to open it.
