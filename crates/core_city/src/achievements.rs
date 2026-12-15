@@ -845,7 +845,7 @@ mod tests {
     fn claim_requires_unlock_is_one_time_and_round_trips() {
         let mut state = AchievementState::new();
         assert!(!state.claim(AchievementId::FirstRoad));
-        assert!(state.claim(AchievementId::FirstRoad) == false);
+        assert!(!state.claim(AchievementId::FirstRoad));
         assert!(state.unlock(AchievementId::FirstRoad, 3));
         assert!(state.claim(AchievementId::FirstRoad));
         assert!(!state.claim(AchievementId::FirstRoad));
