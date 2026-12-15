@@ -7158,15 +7158,12 @@ impl TownsmithCore {
     ///
     /// Evaluation runs first so a threshold met since the last poll is claimable
     /// immediately. A locked id returns `not_earned`; an already claimed id
-    /// returns `already_claimed`; an unknown id returns `unknown_achievement`.
+    /// returns `already_claimed`; an unknown id returns `unknown_id`.
     #[func]
     fn achievement_claim(&self, id: GString) -> VarDictionary {
         let raw = id.to_string();
         let Some(achievement) = AchievementId::parse(&raw) else {
-            return placement_simple_error(
-                "unknown_achievement",
-                format!("unknown achievement `{raw}`"),
-            );
+            return placement_simple_error("unknown_id", format!("unknown achievement `{raw}`"));
         };
         let seed = self.achievement_seed();
         let stats = self.achievement_stats(seed);

@@ -42,6 +42,7 @@ const PhotoMode = preload("res://photo_mode.gd")
 const PhotoGallery = preload("res://photo_gallery.gd")
 const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
+const AchievementsPanel = preload("res://achievements_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -793,6 +794,15 @@ var events_clock_accum := 0.0
 var _events_completed_history: Array = []
 var _events_started_announced: Dictionary = {}
 var _events_active_ids: Dictionary = {}
+## Ctrl+A achievements panel (docs/100 B-58). Ctrl+A is free in the world:
+## camera presets use Ctrl+1..4 and the build keys have no Ctrl chords.
+var achievements_panel
+var achievements_last_state: Dictionary = {}
+var achievements_refresh_accum := 0.0
+var achievements_toast_count := 0
+var _achievements_seen := {}
+var _achievements_seeded := false
+var _achievements_panel_signature := ""
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -853,6 +863,7 @@ const EVENTS_REFRESH_SECONDS := 1.0
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
 const WASTE_REFRESH_SECONDS := 1.0
+const ACHIEVEMENTS_REFRESH_SECONDS := 1.0
 const TOURISM_REFRESH_SECONDS := 1.0
 var waste_last_state: Dictionary = {}
 var waste_refresh_accum := 0.0
@@ -1095,6 +1106,7 @@ func _ready() -> void:
 	# on saved state announces only genuinely new completions.
 	_reset_construction_announcements()
 	_reset_stalled_sites()
+	_reset_achievement_announcements()
 	if campaign_active:
 		_setup_campaign_marker()
 	_setup_ui()
@@ -1105,6 +1117,7 @@ func _ready() -> void:
 		reset_notification_history()
 		_reset_construction_announcements()
 		_reset_stalled_sites()
+		_reset_achievement_announcements()
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
@@ -1282,6 +1295,7 @@ func _process(delta: float) -> void:
 	_tick_async_save()
 	_tick_save_indicator(delta)
 	_tick_milestones(delta)
+	_tick_achievements(delta)
 	_refresh_free_play_hint()
 	if settlement_screen_visible:
 		return
@@ -1552,6 +1566,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
 		return
+	# The achievements panel is modal. Ctrl+A toggles it, Esc/B closes it, and
+	# every other key is consumed by the panel.
+	if achievements_panel != null and achievements_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_A:
+				_toggle_achievements()
+			else:
+				achievements_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
 	# The overlay data table is modal in Mayor and photo modes. Ctrl+T toggles
 	# it, Esc closes it, and every other key is consumed by the panel.
 	if data_table != null and data_table.is_open():
@@ -1585,6 +1613,15 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.shift_pressed,
 					event.ctrl_pressed
 				)
+	# Achievements modal: Ctrl+A was verified free (camera presets are Ctrl+1..4
+	# and no build action uses Ctrl+A). Photo mode hides the panel and refuses
+	# to open it.
+	if event is InputEventKey and event.pressed and not event.echo \
+			and event.ctrl_pressed and not event.shift_pressed \
+			and event.physical_keycode == KEY_A \
+			and not settlement_screen_visible and not settlement_rename_visible \
+			and not (photo_mode != null and photo_mode.is_active()):
+		_toggle_achievements()
 		return
 	# Photo mode owns its keys and swallows every build/edit path. Camera
 	# movement is polled by the camera node, so falling through here (without
@@ -2869,6 +2906,7 @@ func _setup_ui() -> void:
 	add_child(perf_hud)
 	perf_hud.configure(self)
 	_setup_events_panel(layer)
+	_setup_achievements(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3250,6 +3288,193 @@ func _toggle_data_table() -> bool:
 	return true
 
 
+## Achievements panel (Ctrl+A, docs/100 B-58). Presentation lives in
+## `achievements_panel.gd`; this node owns the bridge reads, claims, 1 Hz
+## polling, and the new-earned toast with per-id dedupe.
+func _setup_achievements(layer: CanvasLayer) -> void:
+	achievements_panel = AchievementsPanel.new()
+	achievements_panel.name = "Achievements"
+	layer.add_child(achievements_panel)
+	achievements_panel.configure(i18n)
+	achievements_panel.closed.connect(_on_achievements_closed)
+	achievements_panel.claim_requested.connect(_on_achievement_claim_requested)
+	achievements_panel.claim_all_requested.connect(_on_achievement_claim_all_requested)
+	_reset_achievement_announcements()
+
+
+func _on_achievements_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _reset_achievement_announcements() -> void:
+	_achievements_seen.clear()
+	_achievements_seeded = false
+	achievements_refresh_accum = 0.0
+	_achievements_panel_signature = ""
+	achievements_toast_count = 0
+
+
+func _achievement_rows(state: Dictionary) -> Array:
+	var rows = state.get("rows", [])
+	return rows if rows is Array else []
+
+
+func _achievement_name(row: Dictionary) -> String:
+	var key := str(row.get("name", ""))
+	if key.is_empty():
+		key = "base.ui.achievement.%s" % str(row.get("id", ""))
+	return i18n.t(key)
+
+
+## Public for the smoke: refresh the achievement projection immediately.
+func _refresh_achievements() -> Dictionary:
+	if core == null:
+		return achievements_last_state
+	var state: Dictionary = core.achievements_state()
+	if not bool(state.get("ok", false)):
+		return achievements_last_state
+	achievements_last_state = state
+	if not _achievements_seeded:
+		_achievements_seeded = true
+		for row in _achievement_rows(state):
+			if row is Dictionary and bool((row as Dictionary).get("earned", false)):
+				_achievements_seen[str((row as Dictionary).get("id", ""))] = true
+	else:
+		apply_achievements_state(state)
+	if achievements_panel != null and achievements_panel.is_open():
+		var signature := _achievements_signature(state)
+		if signature != _achievements_panel_signature:
+			_achievements_panel_signature = signature
+			achievements_panel.refresh(state)
+	return state
+
+
+func _tick_achievements(delta: float) -> void:
+	if core == null:
+		return
+	achievements_refresh_accum += delta
+	if achievements_refresh_accum < ACHIEVEMENTS_REFRESH_SECONDS:
+		return
+	achievements_refresh_accum = 0.0
+	_refresh_achievements()
+
+
+## Toast each newly earned achievement once. Synthetic states from the smoke
+## use the same path; the first poll only seeds the seen set so a loaded save
+## never replays old achievements.
+func apply_achievements_state(state: Dictionary) -> int:
+	var shown := 0
+	for row in _achievement_rows(state):
+		if not (row is Dictionary):
+			continue
+		var entry: Dictionary = row
+		if not bool(entry.get("earned", false)):
+			continue
+		var id := str(entry.get("id", ""))
+		if id.is_empty() or _achievements_seen.has(id):
+			continue
+		_achievements_seen[id] = true
+		var name_text := _achievement_name(entry)
+		_show_campaign_toast(
+			i18n.t("base.ui.achievements.toast", {"name": name_text}),
+			CAMPAIGN_TOAST_SECONDS,
+			"info",
+			"system"
+		)
+		achievements_toast_count += 1
+		shown += 1
+	return shown
+
+
+func _achievements_signature(state: Dictionary) -> String:
+	var parts := PackedStringArray()
+	parts.append(str(int(state.get("earned", 0))))
+	parts.append(str(int(state.get("claimed", 0))))
+	for row in _achievement_rows(state):
+		if not (row is Dictionary):
+			continue
+		var entry: Dictionary = row
+		parts.append("%s:%s:%s:%s:%s" % [
+			str(entry.get("id", "")),
+			str(bool(entry.get("earned", false))),
+			str(bool(entry.get("claimed", false))),
+			str(int(entry.get("progress", 0))),
+			str(int(entry.get("target", 0))),
+		])
+	return "|".join(parts)
+
+
+func _close_achievements_panel() -> bool:
+	if achievements_panel == null or not achievements_panel.is_open():
+		return false
+	return achievements_panel.close()
+
+
+func _toggle_achievements() -> bool:
+	if achievements_panel == null:
+		return false
+	if achievements_panel.is_open():
+		return _close_achievements_panel()
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	var state: Dictionary = _refresh_achievements()
+	if not bool(state.get("ok", false)):
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if not achievements_panel.open(state):
+		return false
+	_achievements_panel_signature = _achievements_signature(state)
+	_set_cameras_frozen(true)
+	return true
+
+
+func _on_achievement_claim_requested(id: String) -> void:
+	if core == null:
+		return
+	var result: Dictionary = core.achievement_claim(id)
+	var state: Dictionary = core.achievements_state()
+	if bool(state.get("ok", false)):
+		achievements_last_state = state
+		if bool(result.get("ok", false)):
+			_achievements_seen[id] = true
+		_achievements_seeded = true
+		_achievements_panel_signature = _achievements_signature(state)
+		if achievements_panel != null:
+			achievements_panel.refresh(state)
+	if achievements_panel != null:
+		achievements_panel.report_claim(result)
+
+
+func _on_achievement_claim_all_requested() -> void:
+	if core == null:
+		return
+	var state: Dictionary = core.achievements_state()
+	var claimed := 0
+	for row in _achievement_rows(state):
+		if not (row is Dictionary):
+			continue
+		var entry: Dictionary = row
+		if not bool(entry.get("earned", false)) or bool(entry.get("claimed", false)):
+			continue
+		var id := str(entry.get("id", ""))
+		var result: Dictionary = core.achievement_claim(id)
+		if bool(result.get("ok", false)):
+			claimed += 1
+			_achievements_seen[id] = true
+	var after: Dictionary = core.achievements_state()
+	if bool(after.get("ok", false)):
+		achievements_last_state = after
+		_achievements_seeded = true
+		_achievements_panel_signature = _achievements_signature(after)
+		if achievements_panel != null:
+			achievements_panel.refresh(after)
+	if achievements_panel != null:
+		achievements_panel.report_claim_all(claimed)
+
+
 ## The HUD surfaces photo mode hides and restores. The smoke reads the same
 ## list, so a newly added panel cannot silently stay visible.
 func _photo_hud_items() -> Array:
@@ -3273,6 +3498,7 @@ func _photo_hud_items() -> Array:
 		terraform_chip,
 		events_panel,
 		pedestrian_chip,
+		achievements_panel,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -4200,6 +4426,17 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	# The achievements panel is modal: pad navigation and B belong to its focus
+	# ring before GUI focus or the build dispatcher.
+	if achievements_panel != null and achievements_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var achievement_action := _gamepad_action_for_event(event)
+			if not achievement_action.is_empty():
+				achievements_panel.handle_pad(achievement_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The overlay data table is modal in Mayor and photo modes: pad navigation
 	# and B belong to its focus ring before GUI focus or the build dispatcher.
 	if data_table != null and data_table.is_open():
@@ -4372,6 +4609,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
+	if achievements_panel != null and achievements_panel.is_open():
+		return achievements_panel.handle_pad(action)
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
@@ -9424,6 +9663,8 @@ func _enter_photo_mode() -> bool:
 		_exit_stamp_mode()
 	if events_panel != null and events_panel.is_open():
 		_close_events_panel()
+	if achievements_panel != null and achievements_panel.is_open():
+		achievements_panel.close()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -9446,6 +9687,8 @@ func _exit_photo_mode() -> bool:
 		photo_gallery.close()
 	if data_table != null and data_table.is_open():
 		data_table.close()
+	if achievements_panel != null and achievements_panel.is_open():
+		achievements_panel.close()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
@@ -15117,6 +15360,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_stalled_sites()
 	_reset_events_state()
 	_refresh_events_state(true)
+	_reset_achievement_announcements()
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
