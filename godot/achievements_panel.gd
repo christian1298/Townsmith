@@ -1,0 +1,1425 @@
+extends Control
+
+## Achievements panel (docs/100 B-58, docs/101).
+##
+## A modal list of the 12 achievements the bridge reports through
+## `achievements_state()`. Rows are grouped into earned/claimed and locked,
+## show the localized name and `progress / target`, and earned-unclaimed rows
+## carry a **Claim** button. The world owns persistence: this panel only emits
+## `claim_requested` / `claim_all_requested`, and the world answers with
+## `refresh(state)` plus `report_claim(result)` / `report_claim_all(count)`.
+##
+## Interaction:
+##   - Up/Down or D-pad move between rows, Left/Right move between a row and
+##     its Claim button, Tab/Shift+Tab cycle the focus ring, Home/End jump to
+##     the ends, Enter/Space/A activates the focused control (row or Claim),
+##     and Esc/B closes.
+##   - Every focused control announces its localized name through a
+##     zero-alpha 1x1 polite live region. Open, close, claim, and refusal
+##     announce politely too.
+##   - Accessibility names and descriptions are bounded to 120 characters.
+##
+## The UI is built once on the host UI layer and reused; `refresh()` rebuilds
+## only the achievement rows while preserving focus. The headless smoke drives
+## the real world panel.
+
+signal closed
+signal claim_requested(id: String)
+signal claim_all_requested
+
+const A11Y_LIVE_POLITE := 1
+const A11Y_MAX := 120
+const PANEL_MIN_W := 720.0
+const SCROLL_MIN_H := 300.0
+const ROW_MIN_H := 30.0
+const ACTION_MIN_W := 92.0
+const EPSILON := 0.000_001
+const NOT_AVAILABLE := "—"
+
+const GROUP_EARNED := "earned"
+const GROUP_LOCKED := "locked"
+
+const NAME_FALLBACKS := {
+	"first_road": "First road",
+	"first_home": "First home",
+	"first_job": "First job",
+	"population_100": "100 residents",
+	"population_1000": "1,000 residents",
+	"budget_positive": "Positive budget",
+	"transit_rider": "Transit rider",
+	"fire_rescued": "Fire rescued",
+	"school_grad": "School graduates",
+	"park_built": "First park",
+	"landmark_built": "First landmark",
+	"clean_city": "Clean city",
+}
+
+var _i18n
+var _open := false
+var _content: Control
+var _panel: PanelContainer
+var _title: Label
+var _subtitle: Label
+var _scroll: ScrollContainer
+var _rows_box: VBoxContainer
+var _empty_label: Label
+var _status: Label
+var _hint: Label
+var _claim_all_button: Button
+var _close_button: Button
+var _a11y: Label
+
+var _state: Dictionary = {}
+var _rows_by_id: Dictionary = {}
+var _row_order: Array[String] = []
+var _group_nodes: Array = []
+var _row_widgets: Dictionary = {}
+var _row_controls: Dictionary = {}
+var _focused_kind := ""
+var _focused_id := ""
+var _suppress_focus_announce := false
+var _claim_requests := 0
+var _claim_all_requests := 0
+var _last_claim_result: Dictionary = {}
+var _last_announcement := ""
+var _last_announcement_kind := ""
+var _announce_count := 0
+
+
+func _ready() -> void:
+	if _i18n == null:
+		_i18n = preload("res://world_i18n.gd").new()
+	_build_ui()
+	_apply_labels()
+
+
+func configure(p_i18n = null) -> void:
+	if p_i18n != null:
+		_i18n = p_i18n
+	if _panel == null:
+		return
+	_apply_labels()
+	if _open:
+		refresh(_state)
+
+
+func dispose() -> void:
+	if _panel != null and is_instance_valid(_panel):
+		_content.visible = false
+	_open = false
+
+
+func is_open() -> bool:
+	return _open
+
+
+func live_region() -> Label:
+	return _a11y
+
+
+func panel_node() -> PanelContainer:
+	return _panel
+
+
+func title_text() -> String:
+	return _title.text if _title != null else ""
+
+
+func subtitle_text() -> String:
+	return _subtitle.text if _subtitle != null else ""
+
+
+func status_text() -> String:
+	return _status.text if _status != null else ""
+
+
+func hint_text() -> String:
+	return _hint.text if _hint != null else ""
+
+
+func empty_text() -> String:
+	return _empty_label.text if _empty_label != null else ""
+
+
+func empty_visible() -> bool:
+	return _empty_label != null and _empty_label.visible
+
+
+func rows_visible() -> bool:
+	return _scroll != null and _scroll.visible
+
+
+func claim_all_button() -> Button:
+	return _claim_all_button
+
+
+func close_button() -> Button:
+	return _close_button
+
+
+func row_count() -> int:
+	return _row_order.size()
+
+
+func row_ids() -> Array:
+	return _row_order.duplicate()
+
+
+func row_group(id: String) -> String:
+	if not _rows_by_id.has(id):
+		return ""
+	var row: Dictionary = _rows_by_id[id]
+	return GROUP_EARNED if bool(row.get("earned", false)) else GROUP_LOCKED
+
+
+func group_labels() -> Array:
+	var labels: Array = []
+	for entry in _group_nodes:
+		var dict: Dictionary = entry
+		var label = dict.get("label", null)
+		if label != null and is_instance_valid(label):
+			labels.append((label as Label).text)
+	return labels
+
+
+func row_name(id: String) -> String:
+	if not _rows_by_id.has(id):
+		return ""
+	return _localized_name(_rows_by_id[id])
+
+
+func row_progress_text(id: String) -> String:
+	if not _rows_by_id.has(id):
+		return ""
+	return _progress_text(_rows_by_id[id])
+
+
+func row_status(id: String) -> String:
+	if not _rows_by_id.has(id):
+		return ""
+	return _status_text(_rows_by_id[id])
+
+
+func row_value(id: String, field: String):
+	if not _rows_by_id.has(id):
+		return null
+	return _rows_by_id[id].get(field, null)
+
+
+func has_claim_button(id: String) -> bool:
+	var button = claim_button(id)
+	return button != null and is_instance_valid(button) and button.visible
+
+
+func claim_button(id: String) -> Button:
+	if not _row_widgets.has(id):
+		return null
+	var widget: Dictionary = _row_widgets[id]
+	var button = widget.get("claim", null)
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func claim_button_text(id: String) -> String:
+	var button := claim_button(id)
+	return button.text if button != null else ""
+
+
+func row_button(id: String) -> Button:
+	if not _row_widgets.has(id):
+		return null
+	var widget: Dictionary = _row_widgets[id]
+	var button = widget.get("row", null)
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func focused_kind() -> String:
+	return _focused_kind if _open else ""
+
+
+func focused_id() -> String:
+	return _focused_id if _open else ""
+
+
+func focus_owner_path() -> String:
+	if not is_inside_tree() or get_viewport() == null:
+		return ""
+	var owner := get_viewport().gui_get_focus_owner()
+	return str(owner.get_path()) if owner != null else ""
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func last_announcement_kind() -> String:
+	return _last_announcement_kind
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func claim_requests() -> int:
+	return _claim_requests
+
+
+func claim_all_requests() -> int:
+	return _claim_all_requests
+
+
+func last_claim_result() -> Dictionary:
+	return _last_claim_result.duplicate(true)
+
+
+func focus_ring_style_ok() -> bool:
+	for key in ["close", "claim_all"]:
+		var button: Button = _close_button if key == "close" else _claim_all_button
+		if button != null and not button.has_theme_stylebox_override("focus"):
+			return false
+	if _claim_all_button != null and not _claimable_ids().is_empty():
+		if not _claim_all_button.has_theme_stylebox_override("focus"):
+			return false
+	for id in _row_order:
+		var row_button_node := row_button(id)
+		if row_button_node == null or not row_button_node.has_theme_stylebox_override("focus"):
+			return false
+		var claim_node := claim_button(id)
+		if claim_node != null and not claim_node.has_theme_stylebox_override("focus"):
+			return false
+	return true
+
+
+## Open the modal with a fresh state snapshot. Returns false when the UI was
+## not built or the modal is already open.
+func open(state: Dictionary = {}) -> bool:
+	if _panel == null or _open:
+		return false
+	_open = true
+	_content.visible = true
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	_state = state.duplicate(true)
+	_last_claim_result = {}
+	_focused_kind = ""
+	_focused_id = ""
+	_set_status("")
+	_rebuild_rows()
+	_apply_labels()
+	_focus_initial(false)
+	_announce_open()
+	return true
+
+
+func close() -> bool:
+	if not _open:
+		return false
+	_open = false
+	_content.visible = false
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if is_inside_tree() and get_viewport() != null:
+		var owner := get_viewport().gui_get_focus_owner()
+		if owner != null and is_ancestor_of(owner):
+			owner.release_focus()
+	_set_status("")
+	_announce(_t("base.ui.achievements.closed", "Achievements closed."), "close")
+	closed.emit()
+	return true
+
+
+## Rebuild the rows from new state. Keeps the modal open/closed state and
+## refocuses the same row/action without announcing over an open/claim line.
+func refresh(state: Dictionary = {}) -> int:
+	if _panel == null:
+		return 0
+	_state = state.duplicate(true)
+	_rebuild_rows()
+	_apply_labels()
+	if _open:
+		_restore_focus()
+	return _row_order.size()
+
+
+## Ask to claim one row. Locked and already-claimed rows refuse locally and
+## announce the reason; an eligible row emits `claim_requested` for the world.
+func request_claim(id: String) -> bool:
+	var profile := _row_profile(id)
+	if profile.is_empty():
+		report_claim({"ok": false, "error_code": "unknown_id"})
+		return false
+	if not bool(profile.get("earned", false)):
+		report_claim({"ok": false, "error_code": "not_earned"})
+		return false
+	if bool(profile.get("claimed", false)):
+		report_claim({"ok": false, "error_code": "already_claimed"})
+		return false
+	_claim_requests += 1
+	claim_requested.emit(id)
+	return true
+
+
+func request_claim_all() -> bool:
+	if _claimable_ids().is_empty():
+		report_claim({"ok": false, "error_code": "none_to_claim"})
+		return false
+	_claim_all_requests += 1
+	claim_all_requested.emit()
+	return true
+
+
+## Announce the world's answer to a claim and record it for the smoke.
+func report_claim(result: Dictionary) -> void:
+	_last_claim_result = result.duplicate(true)
+	if bool(result.get("ok", false)):
+		var name_text := _result_name(result)
+		var msg := _t(
+			"base.ui.achievements.claimed",
+			"Claimed: {name}",
+			{"name": name_text}
+		)
+		_set_status(msg)
+		_announce(msg, "claim")
+		return
+	var code := str(result.get("error_code", result.get("error", "unknown_id")))
+	if code.is_empty():
+		code = "unknown_id"
+	var msg := _refusal_text(code)
+	_set_status(msg)
+	_announce(msg, "refused")
+
+
+func report_claim_all(count: int) -> void:
+	if count <= 0:
+		report_claim({"ok": false, "error_code": "none_to_claim"})
+		return
+	var msg := _t(
+		"base.ui.achievements.claimed_all",
+		"Claimed {count} achievements.",
+		{"count": _fmt_int(count)}
+	)
+	_set_status(msg)
+	_announce(msg, "claim_all")
+
+
+# --- input -----------------------------------------------------------------
+
+func handle_key(code: int, shift: bool = false, ctrl: bool = false) -> bool:
+	if not _open:
+		return false
+	match code:
+		KEY_ESCAPE:
+			close()
+			return true
+		KEY_B:
+			close()
+			return true
+		KEY_TAB:
+			_cycle_focus(-1 if shift else 1)
+			return true
+		KEY_UP:
+			_move_rows(-1)
+			return true
+		KEY_DOWN:
+			_move_rows(1)
+			return true
+		KEY_LEFT:
+			_move_horizontal(-1)
+			return true
+		KEY_RIGHT:
+			_move_horizontal(1)
+			return true
+		KEY_HOME:
+			_focus_edge(true)
+			return true
+		KEY_END:
+			_focus_edge(false)
+			return true
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			_activate_focused()
+			return true
+	return false
+
+
+func handle_pad(action: String) -> bool:
+	if not _open:
+		return false
+	match action:
+		"ui_up":
+			_move_rows(-1)
+			return true
+		"ui_down":
+			_move_rows(1)
+			return true
+		"ui_left":
+			_move_horizontal(-1)
+			return true
+		"ui_right":
+			_move_horizontal(1)
+			return true
+		"ui_accept":
+			_activate_focused()
+			return true
+		"ui_cancel":
+			close()
+			return true
+	return false
+
+
+func handle_joy_button(button: int) -> bool:
+	match button:
+		JOY_BUTTON_DPAD_LEFT:
+			return handle_pad("ui_left")
+		JOY_BUTTON_DPAD_RIGHT:
+			return handle_pad("ui_right")
+		JOY_BUTTON_DPAD_UP:
+			return handle_pad("ui_up")
+		JOY_BUTTON_DPAD_DOWN:
+			return handle_pad("ui_down")
+		JOY_BUTTON_A:
+			return handle_pad("ui_accept")
+		JOY_BUTTON_B:
+			return handle_pad("ui_cancel")
+	return false
+
+
+func _claimable_ids() -> Array[String]:
+	var result: Array[String] = []
+	for id in _row_order:
+		var row: Dictionary = _rows_by_id[id]
+		if bool(row.get("earned", false)) and not bool(row.get("claimed", false)):
+			result.append(id)
+	return result
+
+
+func _first_claimable_id() -> String:
+	var ids := _claimable_ids()
+	return ids[0] if not ids.is_empty() else ""
+
+
+func _row_profile(id: String) -> Dictionary:
+	return _rows_by_id.get(id, {})
+
+
+func _focus_initial(announce: bool) -> void:
+	var first_claim := _first_claimable_id()
+	if not first_claim.is_empty() and claim_button(first_claim) != null:
+		_focus_target("claim", first_claim, announce)
+		return
+	if not _row_order.is_empty() and row_button(_row_order[0]) != null:
+		_focus_target("row", _row_order[0], announce)
+		return
+	_focus_target("close", "", announce)
+
+
+func _restore_focus() -> void:
+	var target := _resolve_focus_target(_focused_kind, _focused_id)
+	if target.is_empty():
+		_focus_initial(false)
+		return
+	_focus_target(str(target.get("kind", "close")), str(target.get("id", "")), false)
+
+
+func _resolve_focus_target(kind: String, id: String) -> Dictionary:
+	if kind == "claim":
+		if claim_button(id) != null:
+			return {"kind": "claim", "id": id}
+		if row_button(id) != null:
+			return {"kind": "row", "id": id}
+	elif kind == "row":
+		if row_button(id) != null:
+			return {"kind": "row", "id": id}
+	elif kind == "claim_all":
+		if _claim_all_button != null and not _claim_all_button.disabled:
+			return {"kind": "claim_all", "id": ""}
+		if _close_button != null:
+			return {"kind": "close", "id": ""}
+	elif kind == "close":
+		if _close_button != null:
+			return {"kind": "close", "id": ""}
+	if not _row_order.is_empty():
+		var first := _first_claimable_id()
+		if not first.is_empty() and claim_button(first) != null:
+			return {"kind": "claim", "id": first}
+		return {"kind": "row", "id": _row_order[0]}
+	if _close_button != null:
+		return {"kind": "close", "id": ""}
+	return {}
+
+
+func _focus_target(kind: String, id: String, announce: bool = true) -> void:
+	var button := _button_for(kind, id)
+	if button == null or not is_instance_valid(button) or button.disabled:
+		return
+	if button.focus_mode == Control.FOCUS_NONE:
+		return
+	_focused_kind = kind
+	_focused_id = id
+	_suppress_focus_announce = true
+	button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(button.accessibility_name), "focus")
+
+
+func _button_for(kind: String, id: String) -> Button:
+	match kind:
+		"claim":
+			return claim_button(id)
+		"row":
+			return row_button(id)
+		"claim_all":
+			return _claim_all_button
+		"close":
+			return _close_button
+	return null
+
+
+func _flat_targets() -> Array:
+	var targets: Array = []
+	for id in _row_order:
+		if row_button(id) != null:
+			targets.append({"kind": "row", "id": id})
+		if claim_button(id) != null:
+			targets.append({"kind": "claim", "id": id})
+	if _claim_all_button != null and not _claim_all_button.disabled:
+		targets.append({"kind": "claim_all", "id": ""})
+	if _close_button != null:
+		targets.append({"kind": "close", "id": ""})
+	return targets
+
+
+func _cycle_focus(step: int) -> void:
+	var targets := _flat_targets()
+	if targets.is_empty():
+		return
+	var index := -1
+	for i in targets.size():
+		var entry: Dictionary = targets[i]
+		if str(entry.get("kind", "")) == _focused_kind \
+				and str(entry.get("id", "")) == _focused_id:
+			index = i
+			break
+	if index < 0:
+		index = 0 if step >= 0 else targets.size() - 1
+	else:
+		index = posmod(index + step, targets.size())
+	var target: Dictionary = targets[index]
+	_focus_target(str(target.get("kind", "row")), str(target.get("id", "")), true)
+
+
+func _move_rows(step: int) -> void:
+	if _row_order.is_empty():
+		_focus_target("close", "", true)
+		return
+	if _focused_kind == "claim_all" or _focused_kind == "close":
+		if step < 0:
+			_focus_target("row", _row_order[_row_order.size() - 1], true)
+		elif _focused_kind == "claim_all":
+			_focus_target("close", "", true)
+		return
+	var index := _row_order.find(_focused_id)
+	if index < 0:
+		index = 0
+	var next := clampi(index + step, 0, _row_order.size() - 1)
+	if step > 0 and next == index and index == _row_order.size() - 1:
+		if _claim_all_button != null and not _claim_all_button.disabled:
+			_focus_target("claim_all", "", true)
+		else:
+			_focus_target("close", "", true)
+		return
+	_focus_target("row", _row_order[next], true)
+
+
+func _move_horizontal(step: int) -> void:
+	match _focused_kind:
+		"row":
+			if step > 0 and claim_button(_focused_id) != null:
+				_focus_target("claim", _focused_id, true)
+		"claim":
+			if step < 0:
+				_focus_target("row", _focused_id, true)
+		"claim_all":
+			if step > 0:
+				_focus_target("close", "", true)
+			elif step < 0 and not _row_order.is_empty():
+				_focus_target("row", _row_order[_row_order.size() - 1], true)
+		"close":
+			if step < 0:
+				if _claim_all_button != null and not _claim_all_button.disabled:
+					_focus_target("claim_all", "", true)
+				elif not _row_order.is_empty():
+					_focus_target("row", _row_order[_row_order.size() - 1], true)
+
+
+func _focus_edge(first: bool) -> void:
+	if first:
+		if not _row_order.is_empty():
+			_focus_target("row", _row_order[0], true)
+		else:
+			_focus_target("close", "", true)
+	else:
+		if _close_button != null:
+			_focus_target("close", "", true)
+		elif not _row_order.is_empty():
+			_focus_target("row", _row_order[_row_order.size() - 1], true)
+
+
+func _activate_focused() -> void:
+	match _focused_kind:
+		"claim":
+			request_claim(_focused_id)
+		"claim_all":
+			request_claim_all()
+		"close":
+			close()
+		"row":
+			var profile := _row_profile(_focused_id)
+			if profile.is_empty():
+				return
+			if bool(profile.get("earned", false)) and not bool(profile.get("claimed", false)):
+				request_claim(_focused_id)
+			else:
+				_announce_row(_focused_id, true)
+
+
+func _on_row_button_pressed(id: String) -> void:
+	if not _open:
+		return
+	_focus_target("row", id, false)
+	var profile := _row_profile(id)
+	if bool(profile.get("earned", false)) and not bool(profile.get("claimed", false)):
+		request_claim(id)
+	else:
+		_announce_row(id, true)
+
+
+func _on_claim_button_pressed(id: String) -> void:
+	if not _open:
+		return
+	_focus_target("claim", id, false)
+	request_claim(id)
+
+
+func _on_claim_all_pressed() -> void:
+	if not _open:
+		return
+	request_claim_all()
+
+
+func _on_button_focus_entered(kind: String, id: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = kind
+	_focused_id = id
+	var button := _button_for(kind, id)
+	if button != null:
+		_announce(_bounded(button.accessibility_name), "focus")
+
+
+func _on_action_focus_entered(kind: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = kind
+	_focused_id = ""
+	var button := _button_for(kind, "")
+	if button != null:
+		_announce(_bounded(button.accessibility_name), "focus")
+
+
+# --- ui --------------------------------------------------------------------
+
+func _build_ui() -> void:
+	name = "Achievements"
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+	visible = true
+
+	_content = Control.new()
+	_content.name = "Content"
+	_content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_content.mouse_filter = Control.MOUSE_FILTER_STOP
+	_content.focus_mode = Control.FOCUS_NONE
+	_content.visible = false
+	add_child(_content)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0.0, 0.0, 0.0, 0.62)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_content.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.name = "Center"
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_content.add_child(center)
+
+	_panel = PanelContainer.new()
+	_panel.name = "Panel"
+	_panel.custom_minimum_size = Vector2(PANEL_MIN_W, 0.0)
+	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_panel.focus_mode = Control.FOCUS_NONE
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.09, 0.12, 0.97)
+	style.border_color = Color(0.98, 0.78, 0.25, 0.55)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+	style.set_content_margin_all(20)
+	_panel.add_theme_stylebox_override("panel", style)
+	center.add_child(_panel)
+
+	var column := VBoxContainer.new()
+	column.name = "Column"
+	column.add_theme_constant_override("separation", 8)
+	_panel.add_child(column)
+
+	_title = Label.new()
+	_title.name = "Title"
+	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title.add_theme_font_size_override("font_size", 24)
+	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	column.add_child(_title)
+
+	_subtitle = Label.new()
+	_subtitle.name = "Subtitle"
+	_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_subtitle.add_theme_font_size_override("font_size", 13)
+	_subtitle.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80))
+	column.add_child(_subtitle)
+
+	_scroll = ScrollContainer.new()
+	_scroll.name = "RowsScroll"
+	_scroll.custom_minimum_size = Vector2(0.0, SCROLL_MIN_H)
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.focus_mode = Control.FOCUS_NONE
+	column.add_child(_scroll)
+
+	_rows_box = VBoxContainer.new()
+	_rows_box.name = "Rows"
+	_rows_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_rows_box.add_theme_constant_override("separation", 4)
+	_scroll.add_child(_rows_box)
+
+	_empty_label = Label.new()
+	_empty_label.name = "Empty"
+	_empty_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_label.custom_minimum_size = Vector2(0.0, 72.0)
+	_empty_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_empty_label.add_theme_font_size_override("font_size", 16)
+	_empty_label.add_theme_color_override("font_color", Color(0.72, 0.78, 0.86))
+	_empty_label.visible = false
+	column.add_child(_empty_label)
+
+	_status = Label.new()
+	_status.name = "Status"
+	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_font_size_override("font_size", 13)
+	_status.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	_status.custom_minimum_size = Vector2(0.0, 18.0)
+	column.add_child(_status)
+
+	_hint = Label.new()
+	_hint.name = "Hint"
+	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint.add_theme_font_size_override("font_size", 12)
+	_hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.76))
+	column.add_child(_hint)
+
+	var actions := HBoxContainer.new()
+	actions.name = "Actions"
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	actions.add_theme_constant_override("separation", 12)
+	column.add_child(actions)
+
+	_claim_all_button = Button.new()
+	_claim_all_button.name = "ClaimAll"
+	_claim_all_button.custom_minimum_size = Vector2(140.0, 36.0)
+	_claim_all_button.focus_mode = Control.FOCUS_ALL
+	_style_button(_claim_all_button, true)
+	_claim_all_button.pressed.connect(_on_claim_all_pressed)
+	_claim_all_button.focus_entered.connect(_on_action_focus_entered.bind("claim_all"))
+	actions.add_child(_claim_all_button)
+
+	_close_button = Button.new()
+	_close_button.name = "Close"
+	_close_button.custom_minimum_size = Vector2(140.0, 36.0)
+	_close_button.focus_mode = Control.FOCUS_ALL
+	_style_button(_close_button, false)
+	_close_button.pressed.connect(close)
+	_close_button.focus_entered.connect(_on_action_focus_entered.bind("close"))
+	actions.add_child(_close_button)
+
+	# Zero-alpha polite live region on the always-visible root, so the close
+	# announcement still reaches a screen reader after the content hides.
+	_a11y = Label.new()
+	_a11y.name = "AchievementsA11y"
+	_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_a11y.focus_mode = Control.FOCUS_NONE
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_a11y)
+
+
+func _style_button(button: Button, accent: bool) -> void:
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	normal.border_color = Color(0.98, 0.78, 0.25, 0.70) if accent \
+		else Color(0.30, 0.36, 0.44, 0.7)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.set_content_margin_all(5)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	var disabled := normal.duplicate() as StyleBoxFlat
+	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
+	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
+	button.add_theme_stylebox_override("disabled", disabled)
+	button.add_theme_stylebox_override("focus", _focus_style())
+
+
+func _focus_style() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.16, 0.20, 0.24, 0.98)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.95)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	ring.set_content_margin_all(4)
+	return ring
+
+
+func _rebuild_rows() -> void:
+	if _rows_box == null:
+		return
+	for child in _rows_box.get_children():
+		_rows_box.remove_child(child)
+		child.queue_free()
+	_rows_by_id.clear()
+	_row_order.clear()
+	_group_nodes.clear()
+	_row_widgets.clear()
+	_row_controls.clear()
+	var rows := _normalized_rows()
+	var earned_rows: Array = []
+	var locked_rows: Array = []
+	for row in rows:
+		if bool(row.get("earned", false)):
+			earned_rows.append(row)
+		else:
+			locked_rows.append(row)
+	_scroll.visible = not rows.is_empty()
+	_empty_label.visible = rows.is_empty()
+	if rows.is_empty():
+		if _claim_all_button != null:
+			_claim_all_button.disabled = true
+			_claim_all_button.focus_mode = Control.FOCUS_NONE
+		return
+	if not earned_rows.is_empty():
+		_add_group_header(GROUP_EARNED, earned_rows.size())
+		for row in earned_rows:
+			_add_row(row)
+	if not locked_rows.is_empty():
+		_add_group_header(GROUP_LOCKED, locked_rows.size())
+		for row in locked_rows:
+			_add_row(row)
+	if _claim_all_button != null:
+		var has_claimable := not _claimable_ids().is_empty()
+		_claim_all_button.disabled = not has_claimable
+		_claim_all_button.focus_mode = Control.FOCUS_ALL if has_claimable else Control.FOCUS_NONE
+	_apply_row_labels()
+
+
+func _normalized_rows() -> Array:
+	var result: Array = []
+	var raw = _state.get("rows", [])
+	if not (raw is Array):
+		return result
+	for entry in raw:
+		if not (entry is Dictionary):
+			continue
+		var source: Dictionary = entry
+		var row := {
+			"id": str(source.get("id", "")),
+			"name": str(source.get("name", "")),
+			"earned": bool(source.get("earned", false)),
+			"claimed": bool(source.get("claimed", false)),
+			"progress": _int(source, "progress"),
+			"target": _int(source, "target"),
+		}
+		if str(row["id"]).is_empty():
+			continue
+		if bool(row["claimed"]):
+			row["earned"] = true
+		result.append(row)
+		_rows_by_id[str(row["id"])] = row
+	return result
+
+
+func _add_group_header(group: String, count: int) -> void:
+	var label := Label.new()
+	label.name = "Group_%s" % group
+	label.text = _group_text(group, count)
+	label.add_theme_font_size_override("font_size", 14)
+	label.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50))
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.focus_mode = Control.FOCUS_NONE
+	label.accessibility_name = _bounded(label.text)
+	label.accessibility_description = _bounded(label.text)
+	_rows_box.add_child(label)
+	_group_nodes.append({"group": group, "label": label})
+
+
+func _add_row(row: Dictionary) -> void:
+	var id := str(row.get("id", ""))
+	if not _row_order.has(id):
+		_row_order.append(id)
+	var container := HBoxContainer.new()
+	container.name = "Row_%s" % id
+	container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	container.add_theme_constant_override("separation", 8)
+	container.focus_mode = Control.FOCUS_NONE
+	_rows_box.add_child(container)
+
+	var row_button_node := Button.new()
+	row_button_node.name = "RowButton_%s" % id
+	row_button_node.text = _localized_name(row)
+	row_button_node.tooltip_text = row_button_node.text
+	row_button_node.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	row_button_node.clip_text = true
+	row_button_node.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row_button_node.focus_mode = Control.FOCUS_ALL
+	row_button_node.custom_minimum_size = Vector2(0.0, ROW_MIN_H)
+	row_button_node.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(row_button_node, false)
+	row_button_node.pressed.connect(_on_row_button_pressed.bind(id))
+	row_button_node.focus_entered.connect(_on_button_focus_entered.bind("row", id))
+	container.add_child(row_button_node)
+
+	var progress := Label.new()
+	progress.name = "Progress_%s" % id
+	progress.text = _progress_text(row)
+	progress.custom_minimum_size = Vector2(96.0, 0.0)
+	progress.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	progress.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	progress.add_theme_font_size_override("font_size", 12)
+	progress.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
+	progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	progress.focus_mode = Control.FOCUS_NONE
+	container.add_child(progress)
+
+	var claim_node: Button = null
+	var state_label: Label = null
+	if bool(row.get("earned", false)) and not bool(row.get("claimed", false)):
+		claim_node = Button.new()
+		claim_node.name = "Claim_%s" % id
+		claim_node.text = _t("base.ui.achievements.claim", "Claim")
+		claim_node.focus_mode = Control.FOCUS_ALL
+		claim_node.custom_minimum_size = Vector2(ACTION_MIN_W, ROW_MIN_H)
+		_style_button(claim_node, true)
+		claim_node.pressed.connect(_on_claim_button_pressed.bind(id))
+		claim_node.focus_entered.connect(_on_button_focus_entered.bind("claim", id))
+		container.add_child(claim_node)
+	else:
+		state_label = Label.new()
+		state_label.name = "Status_%s" % id
+		state_label.text = _status_text(row)
+		state_label.custom_minimum_size = Vector2(ACTION_MIN_W, 0.0)
+		state_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		state_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		state_label.add_theme_font_size_override("font_size", 12)
+		state_label.add_theme_color_override(
+			"font_color",
+			Color(0.62, 0.86, 0.66) if bool(row.get("claimed", false)) \
+				else Color(0.62, 0.68, 0.76)
+		)
+		state_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		state_label.focus_mode = Control.FOCUS_NONE
+		container.add_child(state_label)
+
+	_row_widgets[id] = {
+		"container": container,
+		"row": row_button_node,
+		"progress": progress,
+		"claim": claim_node,
+		"state": state_label,
+	}
+	_row_controls[id] = row_button_node
+
+
+func _apply_labels() -> void:
+	if _panel == null:
+		return
+	var title := _t("base.ui.achievements.title", "Achievements")
+	_title.text = title
+	_title.accessibility_name = _bounded(title)
+	_title.accessibility_description = _bounded(_t(
+		"base.ui.achievements.a11y.title",
+		"Achievements title"
+	))
+	accessibility_name = _bounded(title)
+	accessibility_description = _bounded(_t(
+		"base.ui.achievements.a11y.desc",
+		"Achievement list. Arrows move; Enter claims; Escape closes."
+	))
+	_panel.accessibility_name = _bounded(title)
+	_panel.accessibility_description = _bounded(_t(
+		"base.ui.achievements.a11y.desc",
+		"Achievement list. Arrows move; Enter claims; Escape closes."
+	))
+	_subtitle.text = _subtitle_text()
+	_subtitle.accessibility_name = _bounded(_subtitle.text)
+	_subtitle.accessibility_description = _bounded(_subtitle.text)
+	_empty_label.text = _t(
+		"base.ui.achievements.empty",
+		"No achievements available."
+	)
+	_empty_label.accessibility_name = _bounded(_empty_label.text)
+	_empty_label.accessibility_description = _bounded(_empty_label.text)
+	_hint.text = _t(
+		"base.ui.achievements.hint",
+		"Arrows: move · Enter/A: claim · Esc/B: close"
+	)
+	_hint.accessibility_name = _bounded(_t(
+		"base.ui.achievements.a11y.hint",
+		"Achievement controls"
+	))
+	_hint.accessibility_description = _bounded(_hint.text)
+	_claim_all_button.text = _t("base.ui.achievements.claim_all", "Claim all")
+	_claim_all_button.accessibility_name = _bounded(
+		_t("base.ui.achievements.claim_all", "Claim all")
+	)
+	_claim_all_button.accessibility_description = _bounded(_t(
+		"base.ui.achievements.claim_all_desc",
+		"Claim every earned achievement."
+	))
+	_close_button.text = _t("base.ui.achievements.close", "Close")
+	_close_button.accessibility_name = _bounded(
+		_t("base.ui.achievements.close", "Close")
+	)
+	_close_button.accessibility_description = _bounded(_t(
+		"base.ui.achievements.close_desc",
+		"Close achievements and return to the world."
+	))
+	_a11y.accessibility_name = _bounded(_t(
+		"base.ui.achievements.a11y.live",
+		"Achievement announcements"
+	))
+	_a11y.accessibility_description = _bounded(_t(
+		"base.ui.achievements.a11y.live_desc",
+		"Announcements for the achievements panel."
+	))
+	_a11y.accessibility_live = A11Y_LIVE_POLITE
+	_set_status(_status.text)
+
+
+func _apply_row_labels() -> void:
+	for group_entry in _group_nodes:
+		var entry: Dictionary = group_entry
+		var label = entry.get("label", null)
+		if label == null or not is_instance_valid(label):
+			continue
+		var group := str(entry.get("group", ""))
+		var count := 0
+		for id in _row_order:
+			if row_group(id) == group:
+				count += 1
+		var label_node: Label = label
+		label_node.text = _group_text(group, count)
+		label_node.accessibility_name = _bounded(label_node.text)
+		label_node.accessibility_description = _bounded(label_node.text)
+	for id in _row_order:
+		var row: Dictionary = _rows_by_id[id]
+		var widget: Dictionary = _row_widgets.get(id, {})
+		if widget.is_empty():
+			continue
+		var row_button_node: Button = widget.get("row")
+		if row_button_node != null and is_instance_valid(row_button_node):
+			row_button_node.text = _localized_name(row)
+			row_button_node.tooltip_text = row_button_node.text
+			row_button_node.accessibility_name = _row_a11y_name(row)
+			row_button_node.accessibility_description = _row_a11y_description(row)
+		var progress: Label = widget.get("progress")
+		if progress != null and is_instance_valid(progress):
+			progress.text = _progress_text(row)
+			progress.accessibility_name = _bounded(progress.text)
+			progress.accessibility_description = _bounded(progress.text)
+		var claim_node: Button = widget.get("claim")
+		if claim_node != null and is_instance_valid(claim_node):
+			claim_node.text = _t("base.ui.achievements.claim", "Claim")
+			claim_node.accessibility_name = _bounded(_t(
+				"base.ui.achievements.claim_a11y",
+				"Claim {name}",
+				{"name": _localized_name(row)}
+			))
+			claim_node.accessibility_description = _bounded(_t(
+				"base.ui.achievements.claim_desc",
+				"Claim this earned achievement."
+			))
+		var state_label: Label = widget.get("state")
+		if state_label != null and is_instance_valid(state_label):
+			state_label.text = _status_text(row)
+			state_label.accessibility_name = _bounded(state_label.text)
+			state_label.accessibility_description = _bounded(state_label.text)
+
+
+func _subtitle_text() -> String:
+	var earned := _int(_state, "earned")
+	var claimed := _int(_state, "claimed")
+	var total := _int(_state, "total", maxi(_row_order.size(), 12))
+	return _t(
+		"base.ui.achievements.subtitle",
+		"{earned} / {total} earned · {claimed} claimed",
+		{
+			"earned": _fmt_int(earned),
+			"total": _fmt_int(total),
+			"claimed": _fmt_int(claimed),
+		}
+	)
+
+
+func _group_text(group: String, count: int) -> String:
+	if group == GROUP_LOCKED:
+		return _t(
+			"base.ui.achievements.group.locked",
+			"Locked ({count})",
+			{"count": _fmt_int(count)}
+		)
+	return _t(
+		"base.ui.achievements.group.earned",
+		"Earned & claimed ({count})",
+		{"count": _fmt_int(count)}
+	)
+
+
+func _localized_name(row: Dictionary) -> String:
+	var id := str(row.get("id", ""))
+	var key := str(row.get("name", ""))
+	var fallback := str(NAME_FALLBACKS.get(id, id.capitalize()))
+	if key.is_empty():
+		key = "base.ui.achievement.%s" % id
+	return _t(key, fallback)
+
+
+func _result_name(result: Dictionary) -> String:
+	var name_key := str(result.get("name", ""))
+	var id := str(result.get("id", ""))
+	var row := _row_profile(id)
+	if not row.is_empty():
+		return _localized_name(row)
+	var fallback := str(NAME_FALLBACKS.get(id, id.capitalize()))
+	if name_key.is_empty():
+		return fallback
+	return _t(name_key, fallback)
+
+
+func _progress_text(row: Dictionary) -> String:
+	return _t(
+		"base.ui.achievements.progress",
+		"{progress} / {target}",
+		{
+			"progress": _fmt_int(_int(row, "progress")),
+			"target": _fmt_int(_int(row, "target")),
+		}
+	)
+
+
+func _status_text(row: Dictionary) -> String:
+	if bool(row.get("claimed", false)):
+		return _t("base.ui.achievements.status.claimed", "Claimed")
+	if bool(row.get("earned", false)):
+		return _t("base.ui.achievements.status.earned", "Earned")
+	return _t("base.ui.achievements.status.locked", "Locked")
+
+
+func _row_a11y_name(row: Dictionary) -> String:
+	return _bounded(_t(
+		"base.ui.achievements.row_a11y",
+		"{name}, {status}, {progress} / {target}",
+		{
+			"name": _localized_name(row),
+			"status": _status_text(row),
+			"progress": _fmt_int(_int(row, "progress")),
+			"target": _fmt_int(_int(row, "target")),
+		}
+	))
+
+
+func _row_a11y_description(row: Dictionary) -> String:
+	if bool(row.get("earned", false)) and not bool(row.get("claimed", false)):
+		return _bounded(_t(
+			"base.ui.achievements.row_desc_claim",
+			"Earned. Press Enter or A to claim."
+		))
+	if bool(row.get("claimed", false)):
+		return _bounded(_t(
+			"base.ui.achievements.row_desc_claimed",
+			"Already claimed."
+		))
+	return _bounded(_t(
+		"base.ui.achievements.row_desc_locked",
+		"Locked. Keep playing to earn it."
+	))
+
+
+func _refusal_text(code: String) -> String:
+	match code:
+		"not_earned":
+			return _t("base.ui.achievements.refused.not_earned", "Not earned yet.")
+		"already_claimed":
+			return _t(
+				"base.ui.achievements.refused.already_claimed",
+				"Already claimed."
+			)
+		"none_to_claim":
+			return _t("base.ui.achievements.refused.none", "Nothing to claim.")
+	return _t(
+		"base.ui.achievements.refused.unknown",
+		"Unknown achievement."
+	)
+
+
+func _announce_open() -> void:
+	var earned := _int(_state, "earned")
+	var total := _int(_state, "total", maxi(_row_order.size(), 12))
+	_announce(_t(
+		"base.ui.achievements.opened",
+		"Achievements. {earned} of {total} earned.",
+		{"earned": _fmt_int(earned), "total": _fmt_int(total)}
+	), "open")
+
+
+func _announce_row(id: String, force: bool) -> void:
+	var row := _row_profile(id)
+	if row.is_empty():
+		return
+	var text := _row_a11y_name(row)
+	if not force and text == _last_announcement and _last_announcement_kind == "row":
+		return
+	_announce(text, "row")
+
+
+func _announce(text: String, kind: String) -> void:
+	var message := _bounded(text)
+	if _a11y != null:
+		_a11y.accessibility_live = A11Y_LIVE_POLITE
+		_a11y.text = message
+	_last_announcement = message
+	_last_announcement_kind = kind
+	_announce_count += 1
+
+
+func _set_status(text: String) -> void:
+	if _status == null:
+		return
+	_status.text = text
+	_status.accessibility_name = _bounded(text)
+	_status.accessibility_description = _bounded(text)
+
+
+## Accessibility snapshot for the smoke.
+func accessibility_snapshot() -> Dictionary:
+	var rows: Array = []
+	for id in _row_order:
+		var row: Dictionary = _rows_by_id[id]
+		var widget: Dictionary = _row_widgets.get(id, {})
+		var row_button_node: Button = widget.get("row")
+		var claim_node: Button = widget.get("claim")
+		rows.append({
+			"id": id,
+			"group": row_group(id),
+			"name": _localized_name(row),
+			"progress": _progress_text(row),
+			"status": _status_text(row),
+			"row_name": row_button_node.accessibility_name if row_button_node != null else "",
+			"row_description": row_button_node.accessibility_description \
+				if row_button_node != null else "",
+			"claim_name": claim_node.accessibility_name if claim_node != null else "",
+			"claim_description": claim_node.accessibility_description \
+				if claim_node != null else "",
+		})
+	return {
+		"panel": _panel.accessibility_name if _panel != null else "",
+		"description": _panel.accessibility_description if _panel != null else "",
+		"title": _title.accessibility_name if _title != null else "",
+		"subtitle": _subtitle.accessibility_name if _subtitle != null else "",
+		"hint": _hint.accessibility_name if _hint != null else "",
+		"empty": _empty_label.accessibility_name if _empty_label != null else "",
+		"live": _a11y.accessibility_name if _a11y != null else "",
+		"live_text": _a11y.text if _a11y != null else "",
+		"live_level": _a11y.accessibility_live if _a11y != null else 0,
+		"rows": rows,
+		"claim_all": _claim_all_button.accessibility_name if _claim_all_button != null else "",
+		"close": _close_button.accessibility_name if _close_button != null else "",
+	}
+
+
+func layout_snapshot() -> Dictionary:
+	var viewport_size := Vector2.ZERO
+	if is_inside_tree():
+		viewport_size = get_viewport_rect().size
+	return {
+		"panel_min": _panel.get_combined_minimum_size() if _panel != null else Vector2.ZERO,
+		"panel_size": _panel.size if _panel != null else Vector2.ZERO,
+		"viewport": viewport_size,
+		"rows": _row_order.size(),
+	}
+
+
+# --- helpers ---------------------------------------------------------------
+
+func _as_dict(value) -> Dictionary:
+	if value is Dictionary:
+		return value
+	return {}
+
+
+func _int(source: Dictionary, key: String, fallback: int = 0) -> int:
+	var value = source.get(key, fallback)
+	if value is int:
+		return value
+	if value is float and is_finite(value):
+		return int(value)
+	return fallback
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null:
+		return _i18n.format_int(value)
+	return str(value)
+
+
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_MAX:
+		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
+
+
+func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
+	if _i18n != null:
+		var text := str(_i18n.t(key, params))
+		if not text.is_empty() and not text.begins_with("!"):
+			return text
+	if params.is_empty():
+		return fallback
+	var result := fallback
+	for name in params:
+		result = result.replace("{" + str(name) + "}", str(params[name]))
+	return result

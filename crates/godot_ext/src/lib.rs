@@ -54,36 +54,36 @@ use core_city::{
     normalize_rotation, plan_terraform, policy_placement_denial, projected_monthly_income,
     resolve_settlement_tax, road_cost, road_tier_change_delta, road_tier_cost,
     service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
-    summarize, summarize_district, summarize_heatmap, ActiveFire, AdvisorInput, AdvisorReport, Age,
-    AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime,
-    CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite,
-    ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore,
-    DistrictHeatmap, DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest,
-    DistrictPolicyStore, DistrictSummary, Economy, EconomyTick, EditBatchError, EventError,
-    EventKind, EventRequest, EventStatus, EventStore, FireBuilding, FireState, FireStation,
-    FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind, IndustryStore,
-    InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput, LandValueStore,
-    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, ResearchStore,
-    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier,
-    RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite,
-    ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest, SettlementRole,
-    SettlementStore, SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan,
-    TerraformRequest, TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput,
-    TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest,
-    TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport,
-    UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore,
-    Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
-    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
-    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
-    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
-    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
-    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    summarize, summarize_district, summarize_heatmap, AchievementId, AchievementState,
+    AchievementStats, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath,
+    CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary, CityTier,
+    CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
+    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
+    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
+    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
+    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
+    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
+    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
+    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
+    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
+    RoadStore, RoadTier, RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport,
+    ServiceSite, ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest,
+    SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree, TerraformMode,
+    TerraformPlan, TerraformRequest, TerraformUndo, TourismAttraction, TourismAttractionKind,
+    TourismInput, TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine,
+    TransitLineRequest, TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind,
+    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
+    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
+    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
+    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
+    LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS,
+    MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
+    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -1434,6 +1434,8 @@ struct TownsmithCore {
     health: Mutex<Option<HealthStore>>,
     /// Aggregate crime and police coverage. Always locked last.
     crime: Mutex<Option<CrimeStore>>,
+    /// World achievements and claimed ids. Always locked last.
+    achievements: Mutex<Option<AchievementState>>,
     /// Derived tourism. Created by `tourism_tick` only when a completed
     /// attraction exists; a save attaches the store only when it carries
     /// state, so a base city keeps its exact save bytes.
@@ -1507,6 +1509,7 @@ impl Default for TownsmithCore {
             fire: Mutex::new(None),
             health: Mutex::new(None),
             crime: Mutex::new(None),
+            achievements: Mutex::new(None),
             tourism: Mutex::new(None),
             tourism_day: Mutex::new(0),
             transit: Mutex::new(None),
@@ -5063,6 +5066,10 @@ impl TownsmithCore {
             .map(FireStore::clear);
         *self.crime.lock().unwrap_or_else(|error| error.into_inner()) = None;
         *self
+            .achievements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        *self
             .health
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
@@ -7124,6 +7131,263 @@ impl TownsmithCore {
             &GString::from(&format!("{:016x}", state.checksum())),
         );
         result
+    }
+
+    /// Evaluate all 12 achievements against the live city stores.
+    ///
+    /// Newly met world thresholds are recorded once with the current game day.
+    /// Returns `{ ok, seed, day, total, earned, claimed, checksum, rows }`;
+    /// each row has `{ id, name, earned, claimed, progress, target }`, where
+    /// `name` is the stable localization key. Evaluation is idempotent and
+    /// changes no simulation store or checksum.
+    #[func]
+    fn achievements_state(&self) -> VarDictionary {
+        let seed = self.achievement_seed();
+        let stats = self.achievement_stats(seed);
+        let day = self.fire_day(seed);
+        let mut guard = self
+            .achievements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let state = guard.get_or_insert_with(AchievementState::new);
+        state.evaluate(&stats, day);
+        achievements_payload(seed, day, state, &stats)
+    }
+
+    /// Claim one earned achievement and return its row plus the claimed count.
+    ///
+    /// Evaluation runs first so a threshold met since the last poll is claimable
+    /// immediately. A locked id returns `not_earned`; an already claimed id
+    /// returns `already_claimed`; an unknown id returns `unknown_id`.
+    #[func]
+    fn achievement_claim(&self, id: GString) -> VarDictionary {
+        let raw = id.to_string();
+        let Some(achievement) = AchievementId::parse(&raw) else {
+            return placement_simple_error("unknown_id", format!("unknown achievement `{raw}`"));
+        };
+        let seed = self.achievement_seed();
+        let stats = self.achievement_stats(seed);
+        let day = self.fire_day(seed);
+        let mut guard = self
+            .achievements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let state = guard.get_or_insert_with(AchievementState::new);
+        if let Err(code) = claim_achievement(state, achievement, &stats, day) {
+            let message = match code {
+                "not_earned" => format!("achievement `{}` is not earned", achievement.as_str()),
+                "already_claimed" => {
+                    format!("achievement `{}` is already claimed", achievement.as_str())
+                }
+                _ => format!("achievement `{}` cannot be claimed", achievement.as_str()),
+            };
+            return placement_simple_error(code, message);
+        }
+        let row = achievement_row(achievement, state, &stats);
+        let row_dictionary = achievement_row_dictionary(&row);
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("id", &GString::from(achievement.as_str()));
+        result.set("name", &GString::from(achievement.name_key()));
+        result.set("earned", true);
+        result.set("claimed", true);
+        result.set("progress", row.progress);
+        result.set("target", row.target);
+        result.set("row", &row_dictionary.to_variant());
+        result.set("done", state.claimed_count() as i64);
+        result.set("earned_count", state.unlocked_count() as i64);
+        result.set("total", AchievementId::ALL.len() as i64);
+        result.set(
+            "checksum",
+            &GString::from(&format!("{:016x}", state.checksum())),
+        );
+        result
+    }
+
+    /// Seed used to scope achievement evaluation (`world -> population -> economy`).
+    fn achievement_seed(&self) -> u64 {
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                return store.seed;
+            }
+        }
+        {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(runtime) = population.as_ref() {
+                return runtime.seed;
+            }
+        }
+        self.economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map_or(0, |economy| economy.seed)
+    }
+
+    /// Read the live stores into one plain achievement statistics snapshot.
+    ///
+    /// Locks are acquired one group at a time (never nested across stat
+    /// families) so this read cannot invert the bridge lock order.
+    fn achievement_stats(&self, seed: u64) -> AchievementStats {
+        let (population, jobs, homes, parks, landmarks, qualified_share, transit_riders) = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlements = self
+                .settlements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlement_count = settlements.as_ref().map_or(0, SettlementStore::count);
+            let population_guard = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let placements = world.as_ref().filter(|store| store.seed == seed);
+            let summary = match placements {
+                Some(placements) => {
+                    let empty_runtime = CityRuntime::new(placements.seed);
+                    let runtime = population_guard
+                        .as_ref()
+                        .filter(|runtime| runtime.seed == placements.seed)
+                        .unwrap_or(&empty_runtime);
+                    summarize(placements, &construction, runtime, settlement_count)
+                }
+                None => CitySummary {
+                    settlements: settlement_count,
+                    ..CitySummary::default()
+                },
+            };
+            let qualified_share = services
+                .as_ref()
+                .filter(|store| placements.is_some_and(|placements| placements.seed == store.seed))
+                .map_or(0.0, |store| store.mean_qualified_share());
+            let (homes, parks, landmarks) = match placements {
+                Some(store) => {
+                    let homes = completed_homes(store, &construction).len() as u64;
+                    let mut parks = 0_u64;
+                    let mut landmarks = 0_u64;
+                    for placement in &store.placements {
+                        if !construction
+                            .site(placement.id)
+                            .is_some_and(|site| site.is_complete())
+                        {
+                            continue;
+                        }
+                        match tourism_attraction_kind(placement) {
+                            Some(TourismAttractionKind::Park) => parks += 1,
+                            Some(TourismAttractionKind::Landmark) => landmarks += 1,
+                            _ => {}
+                        }
+                    }
+                    (homes, parks, landmarks)
+                }
+                None => (0, 0, 0),
+            };
+            let transit_riders = match placements {
+                Some(placements) => {
+                    let transit = self
+                        .transit
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    match transit
+                        .as_ref()
+                        .filter(|store| store.seed == placements.seed)
+                    {
+                        Some(store) => {
+                            let workplaces = completed_workplaces(placements, &construction);
+                            let empty_runtime = CityRuntime::new(placements.seed);
+                            let runtime = population_guard
+                                .as_ref()
+                                .filter(|runtime| runtime.seed == placements.seed)
+                                .unwrap_or(&empty_runtime);
+                            let flows = runtime.commute_flows(&workplaces);
+                            store.advance(1.0, &flows).riders
+                        }
+                        None => 0,
+                    }
+                }
+                None => 0,
+            };
+            (
+                summary.population,
+                summary.jobs,
+                homes,
+                parks,
+                landmarks,
+                qualified_share,
+                transit_riders,
+            )
+        };
+        let roads = self
+            .roads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|store| store.seed == seed)
+            .map_or(0, |store| store.roads.len() as u64);
+        let balance = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.balance);
+        let fires_extinguished = self
+            .fire
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|store| store.seed == seed)
+            .map_or(0, |store| store.extinguished);
+        let waste_consumers = self.collect_waste_consumers();
+        let hygiene = {
+            let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+            match waste.as_ref().filter(|store| store.seed == seed) {
+                Some(store) if store.has_state() => {
+                    let report = store.report(&waste_consumers);
+                    if report.homes > 0 {
+                        report.hygiene_average
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            }
+        };
+        let (attractions, tourism_seed, road_access, lodging) = self.collect_tourism_attractions();
+        let input = TourismInput::new(road_access, self.tourism_park_coverage());
+        let day = *self
+            .tourism_day
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let tourists = tourism_store_from(&attractions, tourism_seed)
+            .derive_state(&input, day, lodging)
+            .map_or(0.0, |state| state.visitors)
+            .max(0.0) as u64;
+        AchievementStats {
+            population,
+            jobs,
+            homes,
+            roads,
+            balance,
+            tourists,
+            transit_riders,
+            fires_extinguished,
+            qualified_share,
+            parks,
+            landmarks,
+            hygiene,
+        }
     }
 
     /// Aggregate metrics for one circular district query.
@@ -12836,6 +13100,11 @@ impl TownsmithCore {
 
     /// Plain-string form of [`Self::world_state_signature`] used by unit tests.
     fn world_state_signature_string(&self) -> String {
+        self.world_state_signature_str()
+    }
+
+    /// Pure-Rust body of [`Self::world_state_signature`] (engine-free tests).
+    fn world_state_signature_str(&self) -> String {
         let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
         let construction = self
             .construction
@@ -12918,6 +13187,14 @@ impl TownsmithCore {
             .as_ref()
             .filter(|store| !store.is_empty())
             .map(TransitStore::checksum);
+        let achievements = self
+            .achievements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let achievements_checksum = achievements
+            .as_ref()
+            .filter(|state| !state.claimed.is_empty())
+            .map(AchievementState::checksum);
         let signature = format!(
             "{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}:{:016x}{}",
             world.as_ref().map_or(0, PlacementStore::checksum),
@@ -12952,9 +13229,11 @@ impl TownsmithCore {
         if let Some(store) = (*pedestrians).as_ref().filter(|store| !store.is_empty()) {
             signature.push_str(&format!(":{:016x}", store.checksum()));
         }
+        if let Some(checksum) = achievements_checksum {
+            signature.push_str(&format!(":{checksum:016x}"));
+        }
         signature
     }
-
     /// Write the placement store as JSON.
     ///
     /// With no live content pack the output keeps outer `format_version: 1`,
@@ -13040,6 +13319,7 @@ impl TownsmithCore {
             events,
             land_values,
             pedestrians,
+            achievements,
         ) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
@@ -13109,6 +13389,10 @@ impl TownsmithCore {
                 .pedestrians
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let achievements = self
+                .achievements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             (
                 world.as_ref().cloned(),
                 construction.clone(),
@@ -13133,6 +13417,7 @@ impl TownsmithCore {
                 events.as_ref().cloned(),
                 land_values.as_ref().cloned(),
                 pedestrians.as_ref().cloned(),
+                achievements.as_ref().cloned(),
             )
         };
         let Some(mut store) = store else {
@@ -13493,6 +13778,10 @@ impl TownsmithCore {
             None => json,
         };
         let json = match attach_optional_land_values(&json, land_values.as_ref(), store.seed) {
+            Ok(json) => json,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let json = match attach_achievements_if_needed(&json, achievements.as_ref(), store.seed) {
             Ok(json) => json,
             Err((code, message)) => return placement_simple_error(code, message),
         };
@@ -14397,6 +14686,10 @@ impl TownsmithCore {
                 );
             }
         }
+        let achievements = match achievements_from_world_json(&json, expected_seed) {
+            Ok(achievements) => achievements,
+            Err((code, error)) => return placement_simple_error(code, error),
+        };
         let store = match PlacementStore::from_json(&json) {
             Ok(store) => store,
             Err(error) => return placement_error_result(&error),
@@ -14665,6 +14958,10 @@ impl TownsmithCore {
             .pedestrians
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut achievements_guard = self
+            .achievements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut deltas_guard = self
             .terrain_deltas
             .write()
@@ -14725,6 +15022,7 @@ impl TownsmithCore {
         *events_guard = events;
         *land_values_guard = land_values;
         *pedestrians_guard = pedestrians;
+        *achievements_guard = achievements;
         *deltas_guard = deltas;
         *self
             .terrain_seed
@@ -20643,6 +20941,209 @@ fn placement_rent_kind(placement: &Placement) -> RentKind {
     } else {
         RentKind::Residential
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct AchievementSaveEnvelope {
+    seed: u64,
+    #[serde(flatten)]
+    state: AchievementState,
+}
+
+fn achievement_progress(id: AchievementId, stats: &AchievementStats) -> (i64, i64) {
+    fn count(value: u64, target: u64) -> (i64, i64) {
+        (
+            i64::try_from(value).unwrap_or(i64::MAX),
+            i64::try_from(target).unwrap_or(i64::MAX),
+        )
+    }
+    fn percent(share: f32, target: f32) -> (i64, i64) {
+        let progress = if share.is_finite() {
+            (f64::from(share.clamp(0.0, 1.0)) * 100.0).round() as i64
+        } else {
+            0
+        };
+        let target = (f64::from(target) * 100.0).round() as i64;
+        (progress, target)
+    }
+    match id {
+        AchievementId::FirstRoad => count(stats.roads, 1),
+        AchievementId::FirstHome => count(stats.homes, 1),
+        AchievementId::FirstJob => count(stats.jobs, 1),
+        AchievementId::Population100 => count(stats.population, 100),
+        AchievementId::Population1000 => count(stats.population, 1_000),
+        AchievementId::BudgetPositive => (
+            i64::from(stats.balance.is_finite() && stats.balance > 0.0),
+            1,
+        ),
+        AchievementId::TransitRider => count(stats.transit_riders, 1),
+        AchievementId::FireRescued => count(stats.fires_extinguished, 1),
+        AchievementId::SchoolGrad => percent(
+            stats.qualified_share,
+            core_city::achievements::SCHOOL_GRAD_THRESHOLD,
+        ),
+        AchievementId::ParkBuilt => count(stats.parks, 1),
+        AchievementId::LandmarkBuilt => count(stats.landmarks, 1),
+        AchievementId::CleanCity => percent(
+            stats.hygiene,
+            core_city::achievements::CLEAN_CITY_HYGIENE_THRESHOLD,
+        ),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AchievementRow {
+    id: AchievementId,
+    earned: bool,
+    claimed: bool,
+    progress: i64,
+    target: i64,
+}
+
+impl AchievementRow {
+    fn name_key(&self) -> &'static str {
+        self.id.name_key()
+    }
+}
+
+fn achievement_row(
+    id: AchievementId,
+    state: &AchievementState,
+    stats: &AchievementStats,
+) -> AchievementRow {
+    let (progress, target) = achievement_progress(id, stats);
+    AchievementRow {
+        id,
+        earned: state.is_unlocked(id),
+        claimed: state.is_claimed(id),
+        progress,
+        target,
+    }
+}
+
+fn achievement_rows(state: &AchievementState, stats: &AchievementStats) -> Vec<AchievementRow> {
+    AchievementId::ALL
+        .into_iter()
+        .map(|id| achievement_row(id, state, stats))
+        .collect()
+}
+
+fn achievement_row_dictionary(row: &AchievementRow) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("id", &GString::from(row.id.as_str()));
+    result.set("name", &GString::from(row.name_key()));
+    result.set("earned", row.earned);
+    result.set("claimed", row.claimed);
+    result.set("progress", row.progress);
+    result.set("target", row.target);
+    result
+}
+
+fn claim_achievement(
+    state: &mut AchievementState,
+    id: AchievementId,
+    stats: &AchievementStats,
+    day: u32,
+) -> Result<(), &'static str> {
+    state.evaluate(stats, day);
+    if !state.is_unlocked(id) {
+        return Err("not_earned");
+    }
+    if state.is_claimed(id) {
+        return Err("already_claimed");
+    }
+    state.claim(id);
+    Ok(())
+}
+
+fn achievements_payload(
+    seed: u64,
+    day: u32,
+    state: &AchievementState,
+    stats: &AchievementStats,
+) -> VarDictionary {
+    let rows: Array<VarDictionary> = achievement_rows(state, stats)
+        .iter()
+        .map(achievement_row_dictionary)
+        .collect();
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("day", i64::from(day));
+    result.set("total", AchievementId::ALL.len() as i64);
+    result.set("earned", state.unlocked_count() as i64);
+    result.set("claimed", state.claimed_count() as i64);
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", state.checksum())),
+    );
+    result.set("rows", &rows.to_variant());
+    result
+}
+
+/// Attach the achievements envelope only when at least one id is claimed.
+///
+/// An untouched or earned-but-unclaimed state writes no key, keeping base and
+/// pre-claim saves byte-identical.
+fn attach_achievements_if_needed(
+    json: &str,
+    state: Option<&AchievementState>,
+    seed: u64,
+) -> Result<String, (&'static str, String)> {
+    let Some(state) = state.filter(|state| !state.claimed.is_empty()) else {
+        return Ok(json.to_string());
+    };
+    state
+        .validate()
+        .map_err(|error| ("invalid_achievements", error.to_string()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    if !value.is_object() {
+        return Err((
+            "invalid_json",
+            "the world save is not a JSON object".to_string(),
+        ));
+    }
+    let envelope = AchievementSaveEnvelope {
+        seed,
+        state: state.clone(),
+    };
+    value["achievements"] = serde_json::to_value(envelope)
+        .map_err(|error| ("invalid_achievements", error.to_string()))?;
+    serde_json::to_string_pretty(&value).map_err(|error| ("save_failed", error.to_string()))
+}
+
+fn achievements_from_world_json(
+    json: &str,
+    expected_seed: u64,
+) -> Result<Option<AchievementState>, (&'static str, String)> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| ("invalid_json", error.to_string()))?;
+    if !value.is_object() {
+        return Err((
+            "invalid_json",
+            "the world save is not a JSON object".to_string(),
+        ));
+    }
+    let Some(raw) = value.get("achievements") else {
+        return Ok(None);
+    };
+    let envelope: AchievementSaveEnvelope = serde_json::from_value(raw.clone())
+        .map_err(|error| ("invalid_achievements", error.to_string()))?;
+    if envelope.seed != expected_seed {
+        return Err((
+            "seed_mismatch",
+            format!(
+                "achievements belong to seed {} but this world is {expected_seed}",
+                envelope.seed
+            ),
+        ));
+    }
+    envelope
+        .state
+        .validate()
+        .map_err(|error| ("invalid_achievements", error.to_string()))?;
+    Ok(Some(envelope.state))
 }
 
 fn attach_optional_land_values(
@@ -32614,5 +33115,233 @@ mod tests {
 
         assert!(core.pedestrian_clear());
         assert_eq!(core.world_state_signature_string(), baseline);
+    }
+
+    fn achievement_core_with_population(seed: u64, residents: u32) -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut placements = PlacementStore::new(seed);
+        let request = PlacementRequest {
+            blueprint_id: "test:achievement-home".to_string(),
+            blueprint_hash: "blake3:achievement-home".to_string(),
+            blueprint_path: "/tmp/achievement-home.tsbp".to_string(),
+            name: "Achievement Home".to_string(),
+            bounds_m: [8.0, 6.0, 8.0],
+            center_x: 0.0,
+            center_z: 0.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: residents,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        let home = placements
+            .place(&request, |_, _| 40)
+            .expect("achievement home placement");
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        construction
+            .add_site(home.id, 100)
+            .expect("achievement site");
+        let site = construction.site_mut(home.id).expect("achievement site");
+        site.phase = core_city::ConstructionPhase::Complete;
+        site.completed_at_s = Some(0.0);
+        let mut runtime = CityRuntime::new(seed);
+        let mut household = test_household(residents, 0);
+        household.home = [0.0, 0.0];
+        runtime.households.insert(home.id, household);
+        *core.world.lock().expect("world") = Some(placements);
+        *core.construction.lock().expect("construction") = construction;
+        *core.population.lock().expect("population") = Some(runtime);
+        core
+    }
+
+    fn pure_achievement_row<'a>(rows: &'a [AchievementRow], id: &str) -> &'a AchievementRow {
+        rows.iter()
+            .find(|row| row.id.as_str() == id)
+            .unwrap_or_else(|| panic!("achievement row `{id}` missing"))
+    }
+
+    #[test]
+    fn achievements_empty_and_unclaimed_states_write_no_key() {
+        let base = r#"{"format_version":1,"seed":2026,"next_id":1,"placements":[]}"#;
+        assert_eq!(
+            attach_achievements_if_needed(base, None, 2026).expect("none"),
+            base
+        );
+        let empty = AchievementState::new();
+        assert_eq!(
+            attach_achievements_if_needed(base, Some(&empty), 2026).expect("empty"),
+            base
+        );
+        let mut earned = AchievementState::new();
+        assert!(earned.unlock(AchievementId::FirstRoad, 0));
+        assert!(!attach_achievements_if_needed(base, Some(&earned), 2026)
+            .expect("earned only")
+            .contains("\"achievements\""));
+        assert_eq!(
+            achievements_from_world_json(base, 2026).expect("legacy load"),
+            None
+        );
+    }
+
+    #[test]
+    fn achievements_evaluate_population_thresholds_from_live_stores() {
+        let core = achievement_core_with_population(2026, 150);
+        let stats = core.achievement_stats(2026);
+        assert_eq!(stats.population, 150);
+        assert_eq!(stats.homes, 1);
+        assert_eq!(stats.jobs, 0);
+        let mut state = AchievementState::new();
+        state.evaluate(&stats, 0);
+        let rows = achievement_rows(&state, &stats);
+        assert_eq!(rows.len(), 12);
+        assert_eq!(state.unlocked_count(), 2);
+        assert_eq!(state.claimed_count(), 0);
+
+        let population_100 = pure_achievement_row(&rows, "population_100");
+        assert!(population_100.earned);
+        assert!(!population_100.claimed);
+        assert_eq!(population_100.progress, 150);
+        assert_eq!(population_100.target, 100);
+        assert_eq!(
+            population_100.name_key(),
+            "base.ui.achievement.population_100"
+        );
+
+        let population_1000 = pure_achievement_row(&rows, "population_1000");
+        assert!(!population_1000.earned);
+        assert_eq!(population_1000.progress, 150);
+        assert_eq!(population_1000.target, 1_000);
+
+        let first_home = pure_achievement_row(&rows, "first_home");
+        assert!(first_home.earned);
+        assert_eq!(first_home.progress, 1);
+        assert_eq!(first_home.target, 1);
+
+        let first_road = pure_achievement_row(&rows, "first_road");
+        assert!(!first_road.earned);
+        assert_eq!(first_road.progress, 0);
+        assert_eq!(first_road.target, 1);
+    }
+
+    #[test]
+    fn achievement_claim_claims_earned_and_refuses_locked_or_repeat() {
+        let core = achievement_core_with_population(2026, 150);
+        let stats = core.achievement_stats(2026);
+        let mut state = AchievementState::new();
+
+        assert_eq!(
+            claim_achievement(&mut state, AchievementId::Population1000, &stats, 0),
+            Err("not_earned")
+        );
+        assert_eq!(state.claimed_count(), 0);
+
+        assert_eq!(
+            claim_achievement(&mut state, AchievementId::Population100, &stats, 0),
+            Ok(())
+        );
+        assert_eq!(state.claimed_count(), 1);
+        let row = achievement_row(AchievementId::Population100, &state, &stats);
+        assert!(row.earned);
+        assert!(row.claimed);
+        assert_eq!(row.progress, 150);
+        assert_eq!(row.target, 100);
+        assert_eq!(
+            claim_achievement(&mut state, AchievementId::Population100, &stats, 0),
+            Err("already_claimed")
+        );
+        assert_eq!(state.claimed_count(), 1);
+        assert_eq!(AchievementId::parse("not_a_real_id"), None);
+        let rows = achievement_rows(&state, &stats);
+        assert!(pure_achievement_row(&rows, "population_100").claimed);
+        assert!(!pure_achievement_row(&rows, "population_1000").claimed);
+    }
+
+    #[test]
+    fn achievements_save_round_trip_and_rejections() {
+        let base = r#"{"format_version":1,"seed":2026,"next_id":1,"placements":[]}"#;
+        let mut state = AchievementState::new();
+        assert!(state.unlock(AchievementId::Population100, 4));
+        assert!(state.claim(AchievementId::Population100));
+
+        let json = attach_achievements_if_needed(base, Some(&state), 2026).expect("attach");
+        assert!(json.contains("\"achievements\""));
+        let decoded = achievements_from_world_json(&json, 2026)
+            .expect("load")
+            .expect("present");
+        assert_eq!(decoded, state);
+        assert_eq!(decoded.checksum(), state.checksum());
+
+        let (code, _) = achievements_from_world_json(&json, 2027).expect_err("seed check");
+        assert_eq!(code, "seed_mismatch");
+
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("save json");
+        value["achievements"]["claimed"] = serde_json::json!(["first_home"]);
+        let invalid_claim = value.to_string();
+        let (code, _) =
+            achievements_from_world_json(&invalid_claim, 2026).expect_err("claimed not unlocked");
+        assert_eq!(code, "invalid_achievements");
+
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("save json");
+        value["achievements"]["unlocked"] = serde_json::json!({"deleted_achievement": 1});
+        let invalid_id = value.to_string();
+        let (code, _) =
+            achievements_from_world_json(&invalid_id, 2026).expect_err("unknown achievement id");
+        assert_eq!(code, "invalid_achievements");
+
+        let mut only_claimed = AchievementState::new();
+        only_claimed.claimed.insert(AchievementId::FirstHome);
+        let (code, _) = attach_achievements_if_needed(base, Some(&only_claimed), 2026)
+            .expect_err("invalid state refused on attach");
+        assert_eq!(code, "invalid_achievements");
+    }
+
+    #[test]
+    fn world_clear_placements_clears_achievements_state() {
+        let core = achievement_core_with_population(2026, 150);
+        let stats = core.achievement_stats(2026);
+        let mut state = AchievementState::new();
+        assert_eq!(
+            claim_achievement(&mut state, AchievementId::Population100, &stats, 0),
+            Ok(())
+        );
+        *core.achievements.lock().expect("achievements") = Some(state);
+        assert!(core.achievements.lock().expect("achievements").is_some());
+        assert!(core.world_clear_placements());
+        assert!(core.achievements.lock().expect("achievements").is_none());
+
+        let cleared = core.achievement_stats(2026);
+        assert_eq!(cleared.population, 0);
+        let mut fresh = AchievementState::new();
+        fresh.evaluate(&cleared, 0);
+        assert_eq!(fresh.unlocked_count(), 0);
+        assert_eq!(fresh.claimed_count(), 0);
+    }
+
+    #[test]
+    fn world_state_signature_changes_only_when_achievements_are_claimed() {
+        let core = achievement_core_with_population(2026, 150);
+        let before = core.world_state_signature_str();
+        let stats = core.achievement_stats(2026);
+        let mut state = AchievementState::new();
+        state.evaluate(&stats, 0);
+        assert_eq!(state.unlocked_count(), 2);
+        *core.achievements.lock().expect("achievements") = Some(state);
+        assert_eq!(
+            core.world_state_signature_str(),
+            before,
+            "unclaimed achievements must not change the save signature"
+        );
+        let claimed = core
+            .achievements
+            .lock()
+            .expect("achievements")
+            .as_mut()
+            .expect("state")
+            .claim(AchievementId::Population100);
+        assert!(claimed);
+        let after = core.world_state_signature_str();
+        assert_ne!(after, before);
+        assert!(after.starts_with(&before));
     }
 }
