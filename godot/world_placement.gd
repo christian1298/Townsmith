@@ -189,6 +189,7 @@ const LOAN_AMOUNT := CampaignBalance.LOAN_AMOUNT
 # research summaries; traffic_state rebuilds the road graph. That is too much
 # work per HUD update, so the visible panel is refreshed on this cadence.
 const DASHBOARD_REFRESH_SECONDS := 0.5
+const ZONE_HEAT_REFRESH_SECONDS := 1.0
 ## Health is a read-only HUD cache: one bridge read per second feeds the
 ## demand panel and the sickness warning.
 const HEALTH_REFRESH_SECONDS := 1.0
@@ -472,6 +473,8 @@ var zone_cursor := Vector2i(-999999, -999999)
 var zone_overlay
 var zone_overlay_visible := true
 var zone_last_painted := 0
+var zone_heat_refresh_accum := 0.0
+var zone_heat_refresh_count := 0
 # Freehand brush state (docs/100 B-21). One stroke is one undo step.
 var zone_brush = null
 # F read-only service/utility coverage overlay. Off by default; a toggle
@@ -1353,6 +1356,14 @@ func _process(delta: float) -> void:
 			_refresh_demand_hints()
 	else:
 		demand_hints_refresh_accum = 0.0
+	# Zone demand heat follows the zone paint tool at ~1 Hz; hidden otherwise.
+	if zone_mode:
+		zone_heat_refresh_accum += delta
+		if zone_heat_refresh_accum >= ZONE_HEAT_REFRESH_SECONDS:
+			zone_heat_refresh_accum = 0.0
+			_refresh_zone_heat()
+	else:
+		zone_heat_refresh_accum = 0.0
 	# Utility lines share the dashboard cadence and only read while visible. A
 	# paused world still lets them refresh (their input is unchanged then, so the
 	# drawn set is identical), exactly like the other presentation layers.
@@ -9338,6 +9349,7 @@ func _enter_photo_mode() -> bool:
 	# The modal lives in the hidden HUD; clear its text so exiting photo mode
 	# never resurrects a stale message.
 	_set_modal("", false)
+	_refresh_zone_heat()
 	return true
 
 
@@ -9355,6 +9367,7 @@ func _exit_photo_mode() -> bool:
 	var restored := int(round(photo_mode.speed()))
 	if restored != time_rate:
 		_apply_time_rate(restored)
+	_refresh_zone_heat()
 	return true
 
 
@@ -12706,6 +12719,19 @@ func _refresh_zone_overlay() -> void:
 		return
 	zone_overlay.refresh(core, SEED)
 
+## Read-only zone demand tint. Active only while the paint tool is open and
+## photo mode is off; one `city_summary()` read drives the same gap math as the
+## demand hints overlay. Hides (clears) the tint on exit/photo.
+func _refresh_zone_heat() -> Dictionary:
+	zone_heat_refresh_count += 1
+	if zone_overlay == null or core == null:
+		return {}
+	var active: bool = zone_mode and not _editing_blocked()
+	zone_overlay.set_heat_active(active)
+	if not active:
+		return zone_overlay.heat_state()
+	return zone_overlay.refresh_heat(core, SEED, core.city_summary())
+
 # --- Service/utility coverage overlay -------------------------------------
 
 ## Build the coverage layers and legend once. The overlay reads the placement,
@@ -12857,19 +12883,37 @@ func _toggle_zone_mode() -> void:
 			_cancel_bulldoze()
 		zone_overlay_visible = true
 		zone_overlay.set_overlay_visible(true)
+		zone_heat_refresh_accum = 0.0
+		_refresh_zone_heat()
 		_set_modal(_zone_status_text(), false)
+		_announce_zone_mode()
 	else:
+		zone_heat_refresh_accum = 0.0
+		_refresh_zone_heat()
 		zone_overlay.hide_cursor()
 		_set_modal("", false)
 	_update_hud()
 
 func _exit_zone_mode() -> void:
 	zone_mode = false
+	zone_heat_refresh_accum = 0.0
 	_cancel_zone_drag_state()
 	if zone_overlay != null:
+		_refresh_zone_heat()
 		zone_overlay.hide_cursor()
 	_set_modal("", false)
 	_update_hud()
+
+## Polite screen-reader line once on entering zone mode; the 1 Hz heat refresh
+## and kind changes never call this again, so it cannot spam.
+func _announce_zone_mode() -> void:
+	if zone_overlay == null:
+		return
+	var legend: String = zone_overlay.heat_legend_text()
+	var text := str(i18n.t("base.ui.world.zone_heat_a11y", {
+		"legend": legend,
+	}))
+	toast_a11y.announce(text, "info", _game_seconds, "system")
 
 func _toggle_zone_overlay() -> void:
 	zone_overlay_visible = not zone_overlay_visible
@@ -12892,6 +12936,7 @@ func _set_zone_kind(kind: String) -> void:
 	if kind != "erase" and not ZONE_KINDS.has(kind):
 		return
 	zone_kind = kind
+	_refresh_zone_heat()
 	_set_modal(_zone_status_text(), false)
 	_update_zone_cursor()
 
@@ -12971,6 +13016,7 @@ func _zone_brush_begin(cell: Vector2i) -> bool:
 	zone_drag_hover = cell
 	zone_drag_cells = zone_brush.preview_cells()
 	_refresh_zone_preview()
+	_refresh_zone_heat()
 	_zone_stroke_status()
 	return true
 
@@ -12980,9 +13026,11 @@ func _zone_brush_stroke(cell: Vector2i) -> bool:
 	if cell == zone_drag_hover:
 		return false
 	zone_drag_hover = cell
-	zone_brush.stroke_to(cell)
+	var changed: int = zone_brush.stroke_to(cell)
 	zone_drag_cells = zone_brush.preview_cells()
 	_refresh_zone_preview()
+	if changed > 0:
+		_refresh_zone_heat()
 	if zone_brush.is_invalid():
 		return _zone_finish_zone_stroke()
 	_zone_stroke_status()
@@ -13002,6 +13050,7 @@ func _zone_finish_zone_stroke() -> bool:
 	zone_last_painted = changed
 	_clear_zone_drag_ui()
 	_refresh_zone_overlay()
+	_refresh_zone_heat()
 	if bad:
 		_set_modal(i18n.t("base.ui.world.zone_brush_invalid", {
 			"x": bad_cell.x,
@@ -13056,6 +13105,7 @@ func _undo_zone_brush() -> bool:
 	if restored <= 0:
 		return false
 	_refresh_zone_overlay()
+	_refresh_zone_heat()
 	_set_modal(i18n.t("base.ui.world.zone_brush_undone", {
 		"count": restored,
 	}), false)

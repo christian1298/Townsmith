@@ -128,13 +128,9 @@ func hint_cells() -> Array[Dictionary]:
 ## Rebuild the hint set from bridge dictionaries. Safe to call while the
 ## overlay is off: the gap numbers still flow to the panel, but no marker is
 ## generated and nothing is drawn.
-func refresh(
-	city: Dictionary,
-	roads: Dictionary,
-	placements: Dictionary,
-	lots := {},
-	industry := {}
-) -> Dictionary:
+## Shared housing/jobs gap math: the demand hints overlay, the F1 panel, and the
+## zone heat tint all read the same numbers from one `city_summary()` payload.
+static func gaps_from_city(city: Dictionary) -> Dictionary:
 	var population := int(city.get("population", 0))
 	var housing_capacity := int(city.get("housing_capacity", 0))
 	var jobs_capacity := int(city.get("jobs", 0))
@@ -142,10 +138,30 @@ func refresh(
 	var city_open := bool(city.get("ok", false))
 	var housing_known := city_open and (population > 0 or housing_capacity > 0)
 	var jobs_known := city_open and (jobs_capacity > 0 or workers > 0)
-	var housing_gap := maxi(population - housing_capacity, 0) if housing_known else 0
-	var jobs_gap := maxi(workers - jobs_capacity, 0) if jobs_known else 0
+	return {
+		"available": housing_known or jobs_known,
+		"housing_known": housing_known,
+		"jobs_known": jobs_known,
+		"housing_gap": maxi(population - housing_capacity, 0) if housing_known else 0,
+		"jobs_gap": maxi(workers - jobs_capacity, 0) if jobs_known else 0,
+		"housing_over": maxi(housing_capacity - population, 0) if housing_known else 0,
+		"jobs_over": maxi(jobs_capacity - workers, 0) if jobs_known else 0,
+	}
 
-	var available := housing_known or jobs_known
+
+func refresh(
+	city: Dictionary,
+	roads: Dictionary,
+	placements: Dictionary,
+	lots := {},
+	industry := {}
+) -> Dictionary:
+	var gaps := gaps_from_city(city)
+	var housing_known := bool(gaps["housing_known"])
+	var jobs_known := bool(gaps["jobs_known"])
+	var housing_gap := int(gaps["housing_gap"])
+	var jobs_gap := int(gaps["jobs_gap"])
+	var available := bool(gaps["available"])
 	var state := {
 		"ok": true,
 		"enabled": _enabled,
@@ -154,8 +170,8 @@ func refresh(
 		"jobs_known": jobs_known,
 		"housing_gap": housing_gap,
 		"jobs_gap": jobs_gap,
-		"housing_over": maxi(housing_capacity - population, 0) if housing_known else 0,
-		"jobs_over": maxi(jobs_capacity - workers, 0) if jobs_known else 0,
+		"housing_over": int(gaps["housing_over"]),
+		"jobs_over": int(gaps["jobs_over"]),
 		"housing_cells": 0,
 		"jobs_cells": 0,
 		"largest": LARGEST_NONE,
