@@ -21,6 +21,7 @@ const CampaignBalance = preload("res://campaign_balance.gd")
 const FirstHourGuide = preload("res://first_hour_guide.gd")
 const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
+const TutorialToolsSmoke = preload("res://tutorial_tools_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const UpgradeSmoke = preload("res://upgrade_smoke.gd")
@@ -721,6 +722,8 @@ var _first_hour_complete_toasted := false
 ## The treasury block has rendered at least once this session. The budget step
 ## has no separate monthly panel on this branch; opening F1 counts.
 var _first_hour_budget_seen := false
+## The services coverage overlay has been opened at least once this session.
+var _first_hour_coverage_seen := false
 ## Read-only selected-building detail card (docs/100, docs/101). The world
 ## assembles the state from bridge reads; the card never mutates anything.
 var building_detail
@@ -1261,6 +1264,11 @@ func _ready() -> void:
 		return
 	if user_args.has("--first-hour-service-smoke"):
 		FirstHourServiceSmoke.new().run(self)
+	if user_args.has("--tutorial-tools-smoke"):
+		var tools_smoke = TutorialToolsSmoke.new()
+		tools_smoke.run(self)
+		tools_smoke.free()
+		return
 	if user_args.has("--building-detail-smoke"):
 		BuildingDetailSmoke.new().run(self)
 		return
@@ -2273,6 +2281,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("first_hour_smoke")
 	elif args.has("--first-hour-service-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("first_hour_service_smoke")
+	elif args.has("--tutorial-tools-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("tutorial_tools_smoke")
 	elif args.has("--service-coverage-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_service_coverage_smoke")
 	elif args.has("--camera-presets-smoke"):
@@ -4078,6 +4088,7 @@ func _confirm_terraform() -> bool:
 	}), false)
 	_refresh_terraform()
 	_update_hud()
+	_refresh_first_hour_guide()
 	return true
 
 
@@ -6448,6 +6459,7 @@ func _bus_commit_line() -> bool:
 		"cost": i18n.format_float(float(result.get("cost", BUS_LINE_BUILD_COST)), 0),
 	}), false)
 	_update_hud()
+	_refresh_first_hour_guide()
 	return true
 
 
@@ -7904,6 +7916,7 @@ func _first_hour_state() -> Dictionary:
 			advice = _first_hour_funds_advice(selected_info)
 		else:
 			advice = _first_hour_cheapest_advice()
+	var next := _first_hour_next_state()
 	return {
 		"road": core.road_count() > 0,
 		"hut": selected_hut or commit,
@@ -7913,14 +7926,69 @@ func _first_hour_state() -> Dictionary:
 		"water": water,
 		"service": service,
 		"budget": _first_hour_budget_seen,
+		"services": bool(next.get("services", false)),
+		"upgrade": bool(next.get("upgrade", false)),
+		"one_way": bool(next.get("one_way", false)),
+		"terraform": bool(next.get("terraform", false)),
+		"bus": bool(next.get("bus", false)),
 		"population": population,
 		"advice": advice,
 		"targets": {
 			"water": water_target >= 0,
 			"service": service_target >= 0,
 			"budget": true,
+			"services": true,
+			"upgrade": not _first_hour_completed_buildings().is_empty(),
+			"one_way": true,
+			"terraform": true,
+			"bus": true,
 		},
 	}
+
+
+## Live truth for the optional next-steps page: overlay seen, a placement
+## upgraded above tier 0, a one-way road segment, a terrain delta, and a
+## committed transit line. All reads; sticky persistence lives in the card.
+func _first_hour_next_state() -> Dictionary:
+	var upgraded := false
+	var placements: Dictionary = core.world_placements()
+	for placement in placements.get("placements", []):
+		if int(placement.get("upgrade_tier", 0)) > 0:
+			upgraded = true
+			break
+	var one_way := false
+	var roads: Dictionary = core.roads()
+	if bool(roads.get("ok", false)):
+		for road in roads.get("roads", []):
+			if bool(road.get("one_way", false)):
+				one_way = true
+				break
+	var terraform := int(core.terrain_delta_count()) > 0
+	var transit: Dictionary = core.transit_state()
+	var bus := bool(transit.get("open", false)) and int(transit.get("lines", 0)) > 0
+	return {
+		"services": _first_hour_coverage_seen or service_coverage_visible,
+		"upgrade": upgraded,
+		"one_way": one_way,
+		"terraform": terraform,
+		"bus": bus,
+	}
+
+
+## Completed placements, used by the upgrade Show me target.
+func _first_hour_completed_buildings() -> Array:
+	var result: Array = []
+	var placements: Dictionary = core.world_placements()
+	var construction := _construction_index()
+	for placement in placements.get("placements", []):
+		var id := int(placement.get("id", -1))
+		if id < 0:
+			continue
+		var site: Dictionary = construction.get(id, {})
+		if not site.is_empty() and not bool(site.get("complete", false)):
+			continue
+		result.append(id)
+	return result
 
 
 ## Completed homes and job buildings plus utility/civic coverage. Everything is
@@ -8036,12 +8104,57 @@ func _on_first_hour_show_me(id: String) -> void:
 				return
 			_select_placement(target)
 			_show_campaign_toast(i18n.t("base.ui.first_hour.show.%s" % id))
+			return
+		"services":
+			if not service_coverage_visible:
+				_toggle_service_coverage()
+			elif service_coverage_overlay != null \
+					and service_coverage_overlay.mode() != "service":
+				service_coverage_overlay.set_mode("service")
+				_refresh_service_coverage()
+				_announce_service_coverage()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.services"))
+			_refresh_first_hour_guide()
+			return
+		"upgrade":
+			var buildings := _first_hour_completed_buildings()
+			if buildings.is_empty():
+				return
+			var target_id := selected_id if buildings.has(selected_id) \
+				else int(buildings[0])
+			if selected_id != target_id:
+				_select_placement(target_id)
+			_trigger_selected_upgrade()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.upgrade"))
+			_refresh_first_hour_guide()
+			return
+		"one_way":
+			if not road_mode:
+				_toggle_road_mode()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.one_way"))
+			_refresh_first_hour_guide()
+			return
+		"terraform":
+			if dashboard_visible:
+				_toggle_dashboard()
+			if terraform_tool != null and not terraform_tool.is_armed():
+				_toggle_terraform()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.terraform"))
+			_refresh_first_hour_guide()
+			return
+		"bus":
+			if not bus_mode:
+				_toggle_bus_mode()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.bus"))
+			_refresh_first_hour_guide()
+			return
 
 
-## Reset steps on the card also drops the session's treasury acknowledgement,
-## so the budget step is not instantly re-derived from stale UI state.
+## Reset steps on the card also drops the session's treasury acknowledgement
+## and the coverage-overlay seen flag, so live state re-derives cleanly.
 func _on_first_hour_reset() -> void:
 	_first_hour_budget_seen = false
+	_first_hour_coverage_seen = false
 	_refresh_first_hour_guide()
 
 
@@ -9951,6 +10064,7 @@ func _on_building_upgrade_requested(placement_id: int, target_tier: int) -> void
 			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
 	_update_building_detail()
 	_update_hud()
+	_refresh_first_hour_guide()
 
 
 ## Shift+G: open the detail card for the selected building and focus its
@@ -13900,12 +14014,14 @@ func _toggle_service_coverage() -> bool:
 		_dismiss_service_coverage()
 		return false
 	service_coverage_visible = true
+	_first_hour_coverage_seen = true
 	service_coverage_refresh_accum = 0.0
 	if service_coverage_overlay != null:
 		service_coverage_overlay.set_mode("service")
 		service_coverage_overlay.set_overlay_visible(true)
 	_refresh_service_coverage()
 	_announce_service_coverage()
+	_refresh_first_hour_guide()
 	return service_coverage_visible
 
 ## Shift+T in Mayor view switches the coverage overlay to its read-only tourism
@@ -14592,6 +14708,7 @@ func _add_road(
 	road_last_add_cost = float(result.get("cost", 0.0))
 	_rebuild_roads()
 	_update_hud()
+	_refresh_first_hour_guide()
 	return result
 
 func _rebuild_roads() -> void:
