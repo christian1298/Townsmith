@@ -167,6 +167,11 @@ jobs:
           set -euo pipefail
           ./scripts/smoke_package_manifest.sh | tee "$RUNNER_TEMP/package-manifest.txt"
           grep -q '^PACKAGE_MANIFEST_SMOKE status=ok stable=1 sorted=1 sha=1' "$RUNNER_TEMP/package-manifest.txt"
+      - name: Offline save inspect and migrate smoke
+        run: |
+          set -euo pipefail
+          ./scripts/smoke_save_migrate.sh | tee "$RUNNER_TEMP/save-migrate.txt"
+          grep -q '^SAVE_MIGRATE status=ok checks=[0-9]\+ inspect=1 migrate=1 diff=1 refuse=1 deterministic=1 load=1$' "$RUNNER_TEMP/save-migrate.txt"
       - name: Content CLI tests
         run: cargo test -q -p townsmith-content
 
