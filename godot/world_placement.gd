@@ -1836,7 +1836,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					if event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_cycle_selected_settlement_tax()
-						elif not (dashboard_visible and selected_settlement_id >= 0):
+						elif not dashboard_visible:
 							_toggle_terraform()
 					else:
 						_cycle_tax_policy()
@@ -3281,8 +3281,8 @@ func _refresh_terraform() -> void:
 		terraform_chip_label.text = ""
 		return
 	var mode_text := _terraform_mode_text(str(state.get("mode", "flatten")))
-	var radius_text := i18n.format_float(float(state.get("radius_m", 0.0)), 0)
-	var target_text := i18n.format_float(float(state.get("target_height_m", 0.0)), 0)
+	var radius_text: String = str(i18n.format_float(float(state.get("radius_m", 0.0)), 0))
+	var target_text: String = str(i18n.format_float(float(state.get("target_height_m", 0.0)), 0))
 	var line := ""
 	if bool(state.get("valid", false)):
 		line = i18n.t("base.ui.terraform.chip_ready", {
