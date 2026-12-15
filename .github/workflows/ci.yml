@@ -441,12 +441,16 @@ jobs:
             smoke_night_lights \
             smoke_tourism \
             smoke_upgrade \
+<<<<<<< HEAD
             smoke_terraform \
             smoke_events_panel \
             smoke_pedestrian_ui \
             smoke_road_tier \
             smoke_upgrade_visuals \
             smoke_achievements; do
+=======
+            smoke_terraform; do
+>>>>>>> 312b2f5 (fix(ci): drop the not-yet-written achievements smoke entry)
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
