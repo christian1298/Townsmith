@@ -1061,6 +1061,7 @@ var terraform_chip_label: Label
 ## Pedestrian path tool (`Shift+P`, free in Mayor with the dashboard closed).
 ## The chip shows live kind/length/cost plus the walking-network overlay line.
 var pedestrian_tool
+var pedestrian_overlay
 var pedestrian_chip: PanelContainer
 var pedestrian_chip_label: Label
 var pedestrian_refresh_accum := 0.0
@@ -1137,6 +1138,7 @@ func _ready() -> void:
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
+	_setup_pedestrian_overlay()
 	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
 	_setup_zoning()
@@ -3640,6 +3642,7 @@ func _photo_world_items() -> Array:
 		terraform_tool,
 		pedestrian_tool,
 		event_markers_root,
+		pedestrian_overlay,
 	]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
@@ -4356,6 +4359,7 @@ func _refresh_pedestrian_cell() -> void:
 	elif pedestrian_tool.remove_mode():
 		_set_modal(_pedestrian_status_text(), false)
 	_refresh_pedestrian()
+	_refresh_pedestrian_overlay()
 
 
 func _refresh_pedestrian_state() -> void:
@@ -4414,6 +4418,7 @@ func _refresh_pedestrian() -> void:
 	}))
 	pedestrian_chip_label.accessibility_name = a11y
 	pedestrian_chip_label.accessibility_description = a11y
+	_refresh_pedestrian_overlay()
 
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
@@ -9811,6 +9816,7 @@ func _enter_photo_mode() -> bool:
 	# never resurrects a stale message.
 	_set_modal("", false)
 	_refresh_zone_heat()
+	_refresh_pedestrian_overlay()
 	return true
 
 
@@ -9831,6 +9837,7 @@ func _exit_photo_mode() -> bool:
 	if restored != time_rate:
 		_apply_time_rate(restored)
 	_refresh_zone_heat()
+	_refresh_pedestrian_overlay()
 	return true
 
 
@@ -13212,6 +13219,25 @@ func _refresh_service_coverage() -> void:
 	if service_coverage_overlay == null or core == null:
 		return
 	service_coverage_overlay.refresh(core, SEED, _construction_index())
+	_refresh_pedestrian_overlay()
+
+## Build the read-only pedestrian path/shortcut overlay once. It shares the
+## coverage overlay's visibility flag and hides in photo mode; no path store or
+## save is written by a refresh.
+func _setup_pedestrian_overlay() -> void:
+	pedestrian_overlay = PedestrianOverlay.new()
+	pedestrian_overlay.name = "PedestrianOverlay"
+	pedestrian_overlay.configure(i18n)
+	add_child(pedestrian_overlay)
+	_refresh_pedestrian_overlay()
+
+func _refresh_pedestrian_overlay() -> Dictionary:
+	if pedestrian_overlay == null:
+		return {}
+	if not service_coverage_visible or _editing_blocked():
+		pedestrian_overlay.set_overlay_visible(false)
+		return pedestrian_overlay.counts()
+	return pedestrian_overlay.refresh(core, SEED, true)
 
 func _toggle_service_coverage() -> bool:
 	if service_coverage_visible:
@@ -13250,6 +13276,7 @@ func _dismiss_service_coverage() -> bool:
 	service_coverage_refresh_accum = 0.0
 	if service_coverage_overlay != null:
 		service_coverage_overlay.set_overlay_visible(false)
+	_refresh_pedestrian_overlay()
 	_announce_service_coverage()
 	return true
 
