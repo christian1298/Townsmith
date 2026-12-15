@@ -47,4 +47,10 @@ if [[ ! "$LINE" =~ ^CITIZEN_DETAIL\ status=ok\ checks=[0-9]+\ hidden=1\ select=1
 	exit 1
 fi
 
+ASSIGN_LINE="$(grep "CITIZEN_ASSIGN " <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$ASSIGN_LINE" =~ ^CITIZEN_ASSIGN\ status=ok\ checks=[0-9]+\ job=1\ commute=1\ unassigned=1\ pad=1\ i18n=1$ ]]; then
+	echo "Citizen-assign contract mismatch: ${ASSIGN_LINE:-no marker}" >&2
+	exit 1
+fi
+
 echo "CITIZEN_DETAIL_SMOKE status=ok"

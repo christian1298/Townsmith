@@ -66,6 +66,9 @@ const TABLES := {
 		"base.ui.citizen_detail.age_value": "{years} years",
 		"base.ui.citizen_detail.home_value": "{name} (#{id})",
 		"base.ui.citizen_detail.workplace_line": "{workplace} · {industry}",
+		"base.ui.citizen_detail.workplace_name_id": "{workplace} (#{id})",
+		"base.ui.citizen_detail.slot_value": "slot {slot}",
+		"base.ui.citizen_detail.absent": "Absent",
 		"base.ui.citizen_detail.leg.outbound": "To work",
 		"base.ui.citizen_detail.leg.return": "Going home",
 		"base.ui.citizen_detail.leg.unknown": "On route",
@@ -73,6 +76,7 @@ const TABLES := {
 		"base.ui.citizen_detail.needs_line": "Food {food}% · water {water}% · rest {rest}%",
 		"base.ui.citizen_detail.happiness_value": "{value}%",
 		"base.ui.citizen_detail.commute_value": "{distance} m",
+		"base.ui.citizen_detail.commute_time_value": "{distance} m · {time} s",
 		"base.ui.citizen_detail.missing.generic": "No value is reported for this field in the current state.",
 		"base.ui.citizen_detail.missing.no_name": "This resident has no named record in the current pool.",
 		"base.ui.citizen_detail.missing.no_age": "The named record carries no age for this resident.",
@@ -81,6 +85,7 @@ const TABLES := {
 		"base.ui.citizen_detail.missing.no_activity": "The movement layer has no sampled position for this resident.",
 		"base.ui.citizen_detail.missing.no_movement": "The movement layer is off or this household has no reachable workplace.",
 		"base.ui.citizen_detail.missing.no_household": "The household runtime is not available for this home.",
+		"base.ui.citizen_detail.missing.no_job": "This resident has no job assignment.",
 
 		# Selected-building detail panel (read-only).
 		"base.ui.building_detail.title": "Building details",
@@ -2211,6 +2216,9 @@ const TABLES := {
 		"base.ui.citizen_detail.age_value": "{years} Jahre",
 		"base.ui.citizen_detail.home_value": "{name} (#{id})",
 		"base.ui.citizen_detail.workplace_line": "{workplace} · {industry}",
+		"base.ui.citizen_detail.workplace_name_id": "{workplace} (#{id})",
+		"base.ui.citizen_detail.slot_value": "Platz {slot}",
+		"base.ui.citizen_detail.absent": "Abwesend",
 		"base.ui.citizen_detail.leg.outbound": "Zur Arbeit",
 		"base.ui.citizen_detail.leg.return": "Nach Hause",
 		"base.ui.citizen_detail.leg.unknown": "Unterwegs",
@@ -2218,6 +2226,7 @@ const TABLES := {
 		"base.ui.citizen_detail.needs_line": "Essen {food}% · Wasser {water}% · Ruhe {rest}%",
 		"base.ui.citizen_detail.happiness_value": "{value}%",
 		"base.ui.citizen_detail.commute_value": "{distance} m",
+		"base.ui.citizen_detail.commute_time_value": "{distance} m · {time} s",
 		"base.ui.citizen_detail.missing.generic": "Für dieses Feld liegt im aktuellen Zustand kein Wert vor.",
 		"base.ui.citizen_detail.missing.no_name": "Für diesen Bewohner gibt es keinen benannten Eintrag im aktuellen Pool.",
 		"base.ui.citizen_detail.missing.no_age": "Der benannte Eintrag enthält kein Alter für diesen Bewohner.",
@@ -2226,6 +2235,7 @@ const TABLES := {
 		"base.ui.citizen_detail.missing.no_activity": "Die Bewegungsschicht hat keine Position für diesen Bewohner.",
 		"base.ui.citizen_detail.missing.no_movement": "Die Bewegungsschicht ist aus oder dieser Haushalt hat keinen erreichbaren Arbeitsplatz.",
 		"base.ui.citizen_detail.missing.no_household": "Für dieses Zuhause sind keine Haushaltsdaten verfügbar.",
+		"base.ui.citizen_detail.missing.no_job": "Dieser Bewohner hat keine Arbeitszuweisung.",
 
 		# Detailpanel für das ausgewählte Gebäude (schreibgeschützt).
 		"base.ui.building_detail.title": "Gebäudedetails",

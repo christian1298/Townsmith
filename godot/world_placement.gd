@@ -9245,25 +9245,48 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 			})
 
 	var route := _movement_route_for(home_id)
-	if route.is_empty():
-		missing["workplace"] = "base.ui.citizen_detail.missing.no_movement"
-		missing["activity"] = "base.ui.citizen_detail.missing.no_movement"
-	else:
-		var workplace_id := int(route.get("workplace_id", -1))
-		var workplace := _placement_by_id(workplace_id)
-		if workplace.is_empty():
-			missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
-		else:
-			var workplace_name := _starter_display(
-				str(workplace.get("blueprint_id", "")), str(workplace.get("name", "")))
-			if workplace_name.strip_edges() == "":
-				missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
-			else:
-				state["workplace"] = workplace_name
+	var employed := bool(citizen.get("employed", false))
+	var workplace_id := -1
+	var workplace_name := ""
+	if employed:
+		workplace_id = int(citizen.get("workplace_id", -1))
+		workplace_name = str(citizen.get("workplace_name", "")).strip_edges()
+		if not route.is_empty():
+			var route_id := int(route.get("workplace_id", -1))
+			if workplace_id < 0:
+				workplace_id = route_id
+			if workplace_name == "" and route_id >= 0:
+				var route_workplace := _placement_by_id(route_id)
+				if not route_workplace.is_empty():
+					workplace_name = _starter_display(
+						str(route_workplace.get("blueprint_id", "")),
+						str(route_workplace.get("name", ""))).strip_edges()
+		if workplace_id >= 0 and workplace_name != "":
+			var workplace := _placement_by_id(workplace_id)
+			if not workplace.is_empty():
+				var display_name := _starter_display(
+					str(workplace.get("blueprint_id", "")),
+					str(workplace.get("name", ""))).strip_edges()
+				if display_name != "":
+					workplace_name = display_name
 				var industry_kind := str(industry_kinds.get(workplace_id, ""))
 				if industry_kind != "":
 					state["industry"] = _content_display(
 						"base.content.industry.%s" % industry_kind, industry_kind)
+			state["workplace"] = workplace_name
+			state["workplace_id"] = workplace_id
+			var job_slot := int(citizen.get("job_slot", -1))
+			if job_slot >= 0:
+				state["job_slot"] = job_slot
+		else:
+			missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
+	else:
+		missing["workplace"] = "base.ui.citizen_detail.missing.no_job"
+	if not employed:
+		missing["activity"] = "base.ui.citizen_detail.missing.no_job"
+	elif route.is_empty():
+		missing["activity"] = "base.ui.citizen_detail.missing.no_movement"
+	else:
 		var sample := _movement_sample_for(citizen_id)
 		var leg := str(sample.get("leg", ""))
 		if sample.is_empty() or leg == "":
@@ -9286,11 +9309,50 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 			"rest": float(household.get("rest", 0.0)),
 		}
 		state["happiness"] = float(household.get("happiness", 0.0))
-		state["commute_m"] = float(household.get("commute_m", 0.0))
-		state["employed"] = bool(citizen.get("employed", false))
-
+		state["employed"] = employed
+		if employed and workplace_id >= 0:
+			state["commute_m"] = float(household.get("commute_m", 0.0))
+			if household.has("commute_time_s"):
+				state["commute_s"] = float(household.get("commute_time_s", 0.0))
+		elif not employed:
+			missing["commute"] = "base.ui.citizen_detail.missing.no_job"
+		else:
+			missing["commute"] = "base.ui.citizen_detail.missing.no_workplace"
+	state["absent"] = _citizen_absent_for(citizen, home_id)
 	state["missing"] = missing
 	return state
+
+
+## Deterministic per-citizen absence approximation (docs/100 B-59).
+##
+## The health model records absent workers per settlement, but the shell
+## summary exposes only the aggregate `absent_workers` and named citizens do
+## not carry a settlement id. Mark the first N employed resident slots across
+## homes in ascending placement-id order absent, where N is the health summary
+## count. With one settlement this matches the settlement-level prefix rule;
+## with several it is a documented approximation that never mutates state.
+func _citizen_absent_for(citizen: Dictionary, home_id: int) -> bool:
+	if not bool(citizen.get("employed", false)):
+		return false
+	var health: Dictionary = health_state_cache
+	if health.is_empty():
+		health = core.health_state()
+	var absent_workers := int(health.get("absent_workers", 0))
+	if absent_workers <= 0:
+		return false
+	var households: Array = core.population_state().get("households", [])
+	var sorted: Array = households.duplicate()
+	sorted.sort_custom(func(a, b): return int(a.get("placement_id", 0)) < int(b.get("placement_id", 0)))
+	var before := 0
+	for household in sorted:
+		var pid := int(household.get("placement_id", -1))
+		if pid == home_id:
+			var slot := int(citizen.get("job_slot", citizen.get("slot", -1)))
+			return slot >= 0 and before + slot < absent_workers
+		if pid > home_id:
+			break
+		before += mini(int(household.get("residents", 0)), int(household.get("workers", 0)))
+	return false
 
 func _toggle_follow() -> bool:
 	if follow_active:

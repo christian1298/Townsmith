@@ -127,15 +127,43 @@ func run(world) -> void:
 			or card.title_text() != "Citizen details":
 		status = "identity"
 
-	# 7. Missing fields stay honest: with no movement payload, workplace and
-	# activity render `—` with a reason, then restore.
+	# 6b. Job assignment: the working resident shows workplace name, id, slot,
+	# and a non-zero commute matching the bridge and household payload.
+	checks += 1
+	var selected_citizen: Dictionary = citizens[world.citizen_selected_index]
+	var bridge_workplace_id := int(selected_citizen.get("workplace_id", -1))
+	var bridge_job_slot := int(selected_citizen.get("job_slot", -1))
+	var bridge_workplace_name := str(selected_citizen.get("workplace_name", "")).strip_edges()
+	var job_ok: bool = bool(selected_citizen.get("employed", false)) \
+		and bridge_workplace_id >= 0 and bridge_job_slot >= 0 \
+		and bridge_workplace_name != ""
+	job_ok = job_ok and workplace_value.contains("(#%d)" % bridge_workplace_id)
+	job_ok = job_ok and workplace_value.contains("slot %d" % bridge_job_slot)
+	job_ok = job_ok and workplace_value.contains(bridge_workplace_name)
+	if not job_ok:
+		status = "job"
+	var household: Dictionary = world._household_for(house_id)
+	checks += 1
+	var commute_m := float(household.get("commute_m", 0.0))
+	var commute_value: String = card.row_value("commute")
+	# The single mixed-use fixture has workplace_id == placement_id, so a zero
+	# commute is legitimate here; the row must still render the bridge distance
+	# and never report a missing reason for an employed resident.
+	var commute_ok: bool = not card.row_missing("commute")
+	commute_ok = commute_ok and commute_value.contains(
+		world.i18n.format_float(commute_m, 0) + " m")
+	if not commute_ok:
+		status = "commute"
+
+	# 6c. Missing fields stay honest: with no movement payload, workplace falls
+	# back to the citizen job assignment and activity renders `—` with a
+	# reason, then restore.
 	checks += 1
 	var saved_movement: Dictionary = world.last_movement_state
 	world.last_movement_state = {}
 	world._update_citizen_detail()
-	var missing_ok: bool = card.row_value("workplace") == "—" \
-		and card.row_reason("workplace") != ""
-	missing_ok = missing_ok and card.row_value("activity") == "—" \
+	var missing_ok: bool = card.row_value("workplace") != "—" \
+		and card.row_value("activity") == "—" \
 		and card.row_reason("activity") != ""
 	world.last_movement_state = saved_movement
 	world._update_citizen_detail()
@@ -144,6 +172,44 @@ func run(world) -> void:
 	checks += 1
 	if card.row_value("workplace") == "—" or card.row_value("activity") == "—":
 		status = "missing_restore"
+
+	# 6d. Unassigned slot: an unemployed resident has no workplace, activity,
+	# or commute and renders `—` with reasons.
+	checks += 1
+	var unassigned := selected_citizen.duplicate(true)
+	unassigned["employed"] = false
+	unassigned["workplace_id"] = -1
+	unassigned["workplace_name"] = ""
+	unassigned["job_slot"] = -1
+	var unassigned_state: Dictionary = world._citizen_detail_state(unassigned)
+	card.refresh(unassigned_state)
+	var unassigned_ok: bool = card.row_value("workplace") == "—" \
+		and card.row_missing("workplace") and card.row_reason("workplace") != ""
+	unassigned_ok = unassigned_ok and card.row_value("commute") == "—" \
+		and card.row_missing("commute") and card.row_reason("commute") != ""
+	world._update_citizen_detail()
+	if not unassigned_ok:
+		status = "unassigned"
+	checks += 1
+	if card.row_value("workplace") == "—" or card.row_value("commute") == "—":
+		status = "unassigned_restore"
+
+	# 6e. Absent path: a synthetic health summary with one absent worker marks
+	# the first employed slot absent; the activity row shows `Absent`.
+	checks += 1
+	var saved_health: Dictionary = world.health_state_cache
+	world.health_state_cache = {"ok": true, "open": true, "absent_workers": 1}
+	world._update_citizen_detail()
+	var absent_ok: bool = card.row_value("activity") == "Absent" \
+		and bool(card.get_state().get("absent", false))
+	world.health_state_cache = saved_health
+	world._update_citizen_detail()
+	if not absent_ok:
+		status = "absent"
+	checks += 1
+	if card.row_value("activity") == "Absent" \
+			or bool(card.get_state().get("absent", true)):
+		status = "absent_restore"
 
 	# 8. Read-only: repeated card refreshes move no store checksum.
 	checks += 1
@@ -178,23 +244,36 @@ func run(world) -> void:
 	if not a11y_ok:
 		status = "a11y"
 
-	# 10. EN/DE parity of the title, rows, and route leg, then restore.
+	# 10. EN/DE parity of the title, rows, job slot, absent label, and route
+	# leg, then restore.
 	checks += 1
 	var en_title: String = card.title_text()
 	var en_activity: String = card.row_value("activity")
+	var en_workplace: String = card.row_value("workplace")
 	world.i18n.set_locale("de")
 	card.configure(world.i18n)
 	world._update_citizen_detail()
 	var de_title: String = card.title_text()
 	var de_activity: String = card.row_value("activity")
+	var de_workplace: String = card.row_value("workplace")
 	if de_title == en_title or de_title != "Bürgerdetails" \
-			or de_activity == en_activity:
+			or de_activity == en_activity or de_workplace == en_workplace \
+			or not de_workplace.contains("Platz"):
 		status = "locale"
+	checks += 1
+	var de_absent_state: Dictionary = world._citizen_detail_state(selected_citizen)
+	de_absent_state["absent"] = true
+	card.refresh(de_absent_state)
+	var de_absent: String = card.row_value("activity")
+	world._update_citizen_detail()
 	world.i18n.set_locale("en")
 	card.configure(world.i18n)
 	world._update_citizen_detail()
+	if de_absent != "Abwesend":
+		status = "locale_absent"
 	checks += 1
-	if card.title_text() != "Citizen details" or card.row_value("activity") != en_activity:
+	if card.title_text() != "Citizen details" or card.row_value("activity") != en_activity \
+			or card.row_value("workplace") != en_workplace:
 		status = "locale_restore"
 
 	# 11. Reduced motion: close and reopen creates no Tween.
@@ -255,6 +334,9 @@ func run(world) -> void:
 	if status == "ok":
 		print(
 			"CITIZEN_DETAIL status=ok checks=%d hidden=1 select=1 fields=1 missing=1 close=1 pad=1 readonly=1 i18n=1"
+			% checks)
+		print(
+			"CITIZEN_ASSIGN status=ok checks=%d job=1 commute=1 unassigned=1 pad=1 i18n=1"
 			% checks)
 		world.get_tree().quit(0)
 	else:

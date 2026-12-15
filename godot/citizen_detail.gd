@@ -306,14 +306,27 @@ func _row_text(field: String) -> String:
 		var value := str(_state.get("workplace", "")).strip_edges()
 		if value == "":
 			return NOT_AVAILABLE
+		var parts: Array[String] = []
+		var workplace_id := int(_state.get("workplace_id", -1))
+		if workplace_id >= 0:
+			parts.append(_t("base.ui.citizen_detail.workplace_name_id", "{workplace} (#{id})", {
+				"workplace": value,
+				"id": _int(workplace_id),
+			}))
+		else:
+			parts.append(value)
+		var slot := int(_state.get("job_slot", -1))
+		if slot >= 0:
+			parts.append(_t("base.ui.citizen_detail.slot_value", "slot {slot}", {
+				"slot": _int(slot),
+			}))
 		var industry := str(_state.get("industry", "")).strip_edges()
 		if industry != "":
-			return _t("base.ui.citizen_detail.workplace_line", "{workplace} · {industry}", {
-				"workplace": value,
-				"industry": industry,
-			})
-		return value
+			parts.append(industry)
+		return " · ".join(parts)
 	if field == "activity":
+		if bool(_state.get("absent", false)):
+			return _t("base.ui.citizen_detail.absent", "Absent")
 		var activity = _state.get("activity", null)
 		if not (activity is Dictionary) or (activity as Dictionary).is_empty():
 			return NOT_AVAILABLE
@@ -353,8 +366,14 @@ func _row_text(field: String) -> String:
 	if field == "commute":
 		if not _state.has("commute_m"):
 			return NOT_AVAILABLE
+		var distance := _float(maxf(float(_state.get("commute_m", 0.0)), 0.0), 0)
+		if _state.has("commute_s"):
+			return _t("base.ui.citizen_detail.commute_time_value", "{distance} m · {time} s", {
+				"distance": distance,
+				"time": _float(maxf(float(_state.get("commute_s", 0.0)), 0.0), 0),
+			})
 		return _t("base.ui.citizen_detail.commute_value", "{distance} m", {
-			"distance": _float(maxf(float(_state.get("commute_m", 0.0)), 0.0), 0),
+			"distance": distance,
 		})
 	return NOT_AVAILABLE
 
