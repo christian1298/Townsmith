@@ -3275,6 +3275,116 @@ impl TownsmithCore {
         pedestrian_payload(store, &report)
     }
 
+    /// Quote one footpath or shortcut without mutating the world.
+    ///
+    /// Returns `{ ok, valid, reason, length_m, cost, kind, width_m,
+    /// affordable }`. Geometry, conflict, terrain, public-cell, and
+    /// affordability checks match `pedestrian_add_path`; an invalid request
+    /// reports `valid: false` with a stable `reason` code and zero cost.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn pedestrian_quote(
+        &self,
+        seed: i64,
+        x1: i64,
+        z1: i64,
+        x2: i64,
+        z2: i64,
+        kind: GString,
+        width: i64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "path seed must be non-negative");
+        };
+        let request = match path_request_from_args(x1, z1, x2, z2, &kind.to_string(), width) {
+            Ok(request) => request,
+            Err(error) => return error,
+        };
+        let quote = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            let lots = self.lots.lock().unwrap_or_else(|error| error.into_inner());
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let pedestrians = self
+                .pedestrians
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the world belongs to a different seed",
+                );
+            }
+            if roads.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the road store belongs to a different seed",
+                );
+            }
+            if lots.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the lot store belongs to a different seed",
+                );
+            }
+            if pedestrians.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the pedestrian store belongs to a different seed",
+                );
+            }
+            if economy
+                .as_ref()
+                .is_some_and(|treasury| treasury.seed != seed)
+            {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the treasury belongs to a different seed",
+                );
+            }
+            let road_store = roads.as_ref().filter(|store| store.seed == seed);
+            let lot_store = lots.as_ref().filter(|store| store.seed == seed);
+            let existing_paths: Vec<PathSegment> = pedestrians
+                .as_ref()
+                .filter(|store| store.seed == seed)
+                .map_or_else(Vec::new, |store| store.paths.clone());
+            let is_public = |x: i32, z: i32| {
+                pedestrian_public_cell(road_store, &[], lot_store, x, z)
+                    || existing_paths
+                        .iter()
+                        .any(|path| corridor_contains(path.start, path.end, path.width_m, x, z))
+            };
+            let height = |x: i64, z: i64| self.terrain_height_for_seed(seed, TerrainPos::new(x, z));
+            let store = pedestrians.as_ref().filter(|store| store.seed == seed);
+            let affordable = match economy.as_ref().filter(|treasury| treasury.seed == seed) {
+                Some(treasury) => treasury.can_afford(pedestrian_cost(
+                    i64::from((request.end[0] - request.start[0]).abs())
+                        + i64::from((request.end[1] - request.start[1]).abs()),
+                )),
+                None => {
+                    pedestrian_cost(
+                        i64::from((request.end[0] - request.start[0]).abs())
+                            + i64::from((request.end[1] - request.start[1]).abs()),
+                    ) <= STARTING_BALANCE
+                }
+            };
+            quote_pedestrian_path(&request, store, seed, &height, &is_public, affordable)
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("length_m", quote.length_m);
+        result.set("kind", &GString::from(request.kind.as_str()));
+        result.set("width_m", i64::from(request.width_m));
+        result.set("valid", quote.valid);
+        result.set("reason", &GString::from(quote.reason));
+        result.set("cost", quote.cost);
+        result.set("affordable", quote.affordable);
+        result
+    }
+
     /// Add one footpath or shortcut after terrain and public-cell validation.
     ///
     /// The call is atomic: geometry, terrain, duplicate/overlap, public-cell,
@@ -17539,6 +17649,56 @@ fn pedestrian_payload(store: &PedestrianStore, report: &PedestrianReport) -> Var
     result
 }
 
+/// Read-only quote for one path request, matching `add_pedestrian_path_to_stores`.
+struct PedestrianQuote {
+    valid: bool,
+    reason: &'static str,
+    length_m: i64,
+    cost: f64,
+    affordable: bool,
+}
+
+/// Validate and price one path request without mutating any store.
+fn quote_pedestrian_path(
+    request: &PathRequest,
+    store: Option<&PedestrianStore>,
+    seed: u64,
+    height_at: &impl Fn(i64, i64) -> u16,
+    is_public: &impl Fn(i32, i32) -> bool,
+    affordable: bool,
+) -> PedestrianQuote {
+    let length_m = i64::from((request.end[0] - request.start[0]).abs())
+        + i64::from((request.end[1] - request.start[1]).abs());
+    let cost = pedestrian_cost(length_m);
+    let validation = match store {
+        Some(store) => store.validate(request, height_at, is_public),
+        None => PedestrianStore::new(seed).validate(request, height_at, is_public),
+    };
+    match validation {
+        Err(error) => PedestrianQuote {
+            valid: false,
+            reason: error.code(),
+            length_m,
+            cost: 0.0,
+            affordable: false,
+        },
+        Ok(()) if !affordable => PedestrianQuote {
+            valid: false,
+            reason: "unaffordable",
+            length_m,
+            cost,
+            affordable: false,
+        },
+        Ok(()) => PedestrianQuote {
+            valid: true,
+            reason: "",
+            length_m,
+            cost,
+            affordable: true,
+        },
+    }
+}
+
 /// Shared store/treasury mutation for `pedestrian_add_path`.
 ///
 /// Validation, public checks, affordability, append, and rollback live here so
@@ -31661,6 +31821,65 @@ mod tests {
         let treasury = existing.as_ref().expect("pre-existing treasury stays open");
         assert!((treasury.balance - 500.0).abs() < 1e-9);
         assert!((treasury.construction_spent).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pedestrian_quote_matches_add_without_mutating() {
+        let seed = 2026;
+        let request = PathRequest {
+            start: [0, 0],
+            end: [10, 0],
+            width_m: 2,
+            kind: PathKind::Footpath,
+        };
+        let quote = quote_pedestrian_path(&request, None, seed, &|_, _| 40, &|_, _| true, true);
+        assert!(quote.valid);
+        assert_eq!(quote.reason, "");
+        assert_eq!(quote.length_m, 10);
+        assert!((quote.cost - PEDESTRIAN_COST_PER_METRE * 10.0).abs() < 1e-9);
+        assert!(quote.affordable);
+
+        let mut pedestrians = None;
+        let mut economy = None;
+        let (path, cost, _balance) = add_pedestrian_path_to_stores(
+            seed,
+            &request,
+            &|_, _| 40,
+            &|_, _| true,
+            &mut pedestrians,
+            &mut economy,
+        )
+        .expect("add");
+        assert!((cost - quote.cost).abs() < 1e-9);
+        assert_eq!(path.length_m(), quote.length_m);
+
+        let duplicate = quote_pedestrian_path(
+            &request,
+            pedestrians.as_ref(),
+            seed,
+            &|_, _| 40,
+            &|_, _| true,
+            true,
+        );
+        assert!(!duplicate.valid);
+        assert_eq!(duplicate.reason, "duplicate");
+        assert_eq!(duplicate.cost, 0.0);
+
+        let zero = PathRequest {
+            start: [4, 4],
+            end: [4, 4],
+            ..request
+        };
+        let zero_quote = quote_pedestrian_path(&zero, None, seed, &|_, _| 40, &|_, _| true, true);
+        assert!(!zero_quote.valid);
+        assert_eq!(zero_quote.reason, "zero_length");
+
+        let unaffordable =
+            quote_pedestrian_path(&request, None, seed, &|_, _| 40, &|_, _| true, false);
+        assert!(!unaffordable.valid);
+        assert_eq!(unaffordable.reason, "unaffordable");
+        assert_eq!(unaffordable.cost, 400.0);
+        assert!(!unaffordable.affordable);
     }
 
     #[test]
