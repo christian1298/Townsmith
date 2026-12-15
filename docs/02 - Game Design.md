@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-22
+updated: 2026-12-24
 tags:
   - townsmith
   - design
@@ -39,6 +39,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 
 > [!note] Night window lights
 > Presentation-only warm windows appear on completed residential and commercial/workplace buildings, fading in from dusk to midnight and out toward dawn on the same simulated clock as the day/night cycle. Construction sites stay dark and completed homes with no residents yet are dimmer; rain and snow dim the lights, disabling day/night hides them completely, and photo-mode filters still render them. They write no save data or checksum. See [[100 - Manual Test Checklist]] B-52.
+
+> [!note] Footpaths and shortcuts
+> In Mayor view, `Shift+P` arms a 2 m-wide path tool: click-drag (or pad A twice) previews a straight start-to-end path with its quoted cost, and confirming charges the treasury per metre while drawing a thin ribbon (footpaths beige, shortcuts amber). `X` or pad Y switches Footpath ↔ Shortcut; shortcuts must join two public cells (roads, lots, or existing paths). `Delete` toggles remove mode, focuses an existing path, and refunds the 50% share. Esc closes the tool, photo mode hides its chip and ribbons, and paths persist through save/load. See [[100 - Manual Test Checklist]] B-58.
 
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.

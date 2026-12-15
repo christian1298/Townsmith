@@ -2,7 +2,7 @@
 title: Manual Test Checklist
 project: Townsmith
 status: active
-updated: 2026-12-23
+updated: 2026-12-24
 tags:
   - townsmith
   - qa
@@ -269,6 +269,8 @@ Run them in order on one fresh campaign where possible. Mark each route independ
 | B-55 | Press `Ctrl+E` and schedule a Market for tomorrow, then cancel another event and let a scheduled one run. | The calendar lists upcoming, active, and completed events with kind, day range, status, and quote; scheduling charges the quoted cost and cancel refunds it; the active event appears on the HUD and start/finish toasts announce it; attendance and the happiness delta arrive after the day tick; pad focus reaches every button and EN/DE labels differ. Headless contract: `EVENTS_PANEL status=ok checks=100 schedule=1 cancel=1 active=1 pad=1 persist=1 i18n=1`. |
 
 | B-57 | Close the dashboard, press `Shift+T`, then confirm with Enter/A. Set a target height, place the brush on flat grass, and confirm; then press `Ctrl+Z`/Undo. Repeat over water and over a completed building. | The overlay tints green when the plan is valid and red with a named reason (`water`, `placement_blocked`, `slope_budget`, `height_limit`) when not; the HUD names cells, cut/fill, and cost before committing; confirming charges exactly the quoted cost and flattens (or levels, preserving the height sum) inside the radius; undo restores the exact terrain-delta checksum once and never refunds; a refused plan changes nothing. Pad: D-pad adjusts radius/target, X toggles mode, A confirms, B cancels. Headless contract: `TERRAFORM status=ok checks=57 preview=1 flatten=1 level=1 water=1 charge=1 undo=1 pad=1 i18n=1`. |
+| B-58 | Close the dashboard, press `Shift+P`, drag from one grass cell to another, then confirm with Enter/A. Press `X` (or pad **Y**) to switch to Shortcut and build one between two paths, then press `Delete` and remove a focused path. Save and reload, and switch to German. | A translucent preview line follows the drag (green when valid, red with a named reason when water, steep, duplicate, or non-public for a shortcut); the HUD chip names the kind, length, and quoted cost, and confirming charges exactly that cost while drawing a thin ribbon (footpath beige, shortcut amber). Shortcut kind is stored in the path store and drawn separately; remove mode focuses an existing path, shows the 50% refund, and removing credits exactly that share. Pad A starts/commits a run and B cancels; Esc closes the tool; photo mode hides chip and ribbons; EN/DE labels differ and a11y names are bounded. Headless contract: `PEDESTRIAN_UI status=ok checks=85 arm=1 preview=1 commit=1 shortcut=1 charge=1 remove=1 persist=1 pad=1 i18n=1`. |
+
 
 **Pass / Fail / Notes:**
 

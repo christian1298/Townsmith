@@ -36,6 +36,7 @@ const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
 const TerraformTool = preload("res://terraform_tool.gd")
+const PedestrianTool = preload("res://pedestrian_tool.gd")
 const TimeControlsScene = preload("res://time_controls.tscn")
 const PhotoMode = preload("res://photo_mode.gd")
 const PhotoGallery = preload("res://photo_gallery.gd")
@@ -983,6 +984,13 @@ var move_chip_label: Label
 var terraform_tool
 var terraform_chip: PanelContainer
 var terraform_chip_label: Label
+## Pedestrian path tool (`Shift+P`, free in Mayor with the dashboard closed).
+## The chip shows live kind/length/cost plus the walking-network overlay line.
+var pedestrian_tool
+var pedestrian_chip: PanelContainer
+var pedestrian_chip_label: Label
+var pedestrian_refresh_accum := 0.0
+const PEDESTRIAN_REFRESH_SECONDS := 1.0
 
 ## Stalled-site hints (docs/100 B-35). Presentation only: `stalled_sites` turns
 ## a long stall into one toast per site and drives the passive count chip.
@@ -1340,6 +1348,11 @@ func _process(delta: float) -> void:
 			_refresh_service_coverage()
 	else:
 		service_coverage_refresh_accum = 0.0
+	# Walking-network overlay refreshes once a second, and after every commit.
+	pedestrian_refresh_accum += delta
+	if pedestrian_refresh_accum >= PEDESTRIAN_REFRESH_SECONDS:
+		pedestrian_refresh_accum = 0.0
+		_refresh_pedestrian_state()
 	# Fire risk and incidents stay live with the overlay closed: the HUD line
 	# and the incident banner are the primary signal. The refresh is a pure
 	# projection of the store, so a paused or photo-mode frame can run it too.
@@ -1465,6 +1478,7 @@ func _process(delta: float) -> void:
 	_refresh_bulldoze_target(false)
 	_refresh_building_move_cell()
 	_refresh_terraform_cell()
+	_refresh_pedestrian_cell()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _save_failed and event is InputEventKey and event.pressed and not event.echo:
@@ -1649,6 +1663,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _cancel_terraform():
 				return
+			if _cancel_pedestrian():
+				return
 			if _dismiss_service_coverage():
 				return
 			if follow_active:
@@ -1743,6 +1759,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.physical_keycode == delete_key:
 				if event.shift_pressed and dashboard_visible and selected_settlement_id >= 0:
 					_remove_selected_member()
+				elif pedestrian_tool != null and pedestrian_tool.is_armed():
+					_toggle_pedestrian_remove_mode()
 				else:
 					_clear_placements()
 				return
@@ -1750,6 +1768,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					or (build_key == KEY_ENTER and event.physical_keycode == KEY_KP_ENTER):
 				# An armed move owns the primary action: confirm it and keep the
 				# mode armed for a second relocation.
+				if pedestrian_tool != null and pedestrian_tool.is_armed():
+					_pedestrian_pad_accept()
+					return
 				if terraform_tool != null and terraform_tool.is_armed():
 					_confirm_terraform()
 					return
@@ -1788,6 +1809,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					elif event.shift_pressed:
 						if dashboard_visible and selected_settlement_id >= 0:
 							_release_selected_settlement()
+					elif pedestrian_tool != null and pedestrian_tool.is_armed():
+						_toggle_pedestrian_kind()
 					else:
 						_toggle_bulldoze_mode()
 				KEY_Z:
@@ -1850,6 +1873,8 @@ func _unhandled_input(event: InputEvent) -> void:
 							_policy_remove_selected()
 						else:
 							_policy_create_default()
+					elif event.shift_pressed and not event.ctrl_pressed:
+						_toggle_pedestrian_tool()
 				KEY_J:
 					if dashboard_visible:
 						_policy_toggle_construction()
@@ -1978,7 +2003,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					_load_world()
 	elif event is InputEventMouseButton and event.pressed:
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_RIGHT:
-			if terraform_tool != null and terraform_tool.is_armed():
+			if pedestrian_tool != null and pedestrian_tool.is_armed():
+				_cancel_pedestrian()
+			elif terraform_tool != null and terraform_tool.is_armed():
 				_cancel_terraform()
 			elif stamp_mode:
 				_exit_stamp_mode()
@@ -1995,7 +2022,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if first_click_guard:
 				first_click_guard = false
 				return
-			if terraform_tool != null and terraform_tool.is_armed():
+			if pedestrian_tool != null and pedestrian_tool.is_armed():
+				_pedestrian_pointer_down_cell(_road_cell_at(event.position))
+			elif terraform_tool != null and terraform_tool.is_armed():
 				_confirm_terraform()
 			elif building_move != null and building_move.is_armed():
 				_confirm_building_move()
@@ -2020,6 +2049,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				and road_mode and road_drag_active:
 			_road_pointer_up(event.position)
 		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
+				and pedestrian_tool != null and pedestrian_tool.is_armed() \
+				and pedestrian_tool.has_run():
+			_pedestrian_pointer_up_cell(_road_cell_at(event.position))
+		elif mode == "mayor" and event.button_index == MOUSE_BUTTON_LEFT \
 				and bulldoze_mode and bulldoze_drag_active:
 			_bulldoze_drag_release()
 
@@ -2028,6 +2061,8 @@ func _resolve_paths() -> void:
 	var user_dir := OS.get_user_data_dir().path_join("world_placement")
 	if args.has("--scene-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_scene_smoke")
+	elif args.has("--pedestrian-ui-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("pedestrian_ui_smoke")
 	elif args.has("--road-drag-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_road_drag_smoke")
 	elif args.has("--bulldoze-smoke"):
@@ -2069,6 +2104,7 @@ func _resolve_paths() -> void:
 		if FileAccess.file_exists(settings):
 			DirAccess.remove_absolute(settings)
 	if args.has("--scene-smoke") or args.has("--resume-smoke") \
+			or args.has("--pedestrian-ui-smoke") \
 			or args.has("--road-drag-smoke") \
 			or args.has("--slot-smoke") or args.has("--save-as-smoke") \
 			or args.has("--bulldoze-smoke") or args.has("--traffic-overlay-smoke"):
@@ -2736,6 +2772,7 @@ func _setup_ui() -> void:
 	_setup_stalled_ui(layer)
 	_setup_building_move(layer)
 	_setup_terraform(layer)
+	_setup_pedestrian(layer)
 	_setup_library_picker(layer)
 
 	pause_menu = PauseMenuScene.instantiate()
@@ -3175,12 +3212,21 @@ func _photo_hud_items() -> Array:
 		move_chip,
 		terraform_chip,
 		events_panel,
+		pedestrian_chip,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
 ## box, and the bulldoze outline.
 func _photo_world_items() -> Array:
-	return [ghost, ghost_foundation, selection_box, bulldoze_outline, building_move, terraform_tool]
+	return [
+		ghost,
+		ghost_foundation,
+		selection_box,
+		bulldoze_outline,
+		building_move,
+		terraform_tool,
+		pedestrian_tool,
+	]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -3634,6 +3680,328 @@ func _handle_terraform_key(event: InputEventKey) -> bool:
 	return true
 
 
+## Pedestrian path tool (`Shift+P` when the dashboard is closed; the chord is
+## free in the Mayor KEY match — plain `P` stays photo mode and dashboard
+## `Shift+P` stays policy removal).
+func _setup_pedestrian(layer: CanvasLayer) -> void:
+	pedestrian_tool = PedestrianTool.new()
+	pedestrian_tool.name = "PedestrianTool"
+	add_child(pedestrian_tool)
+	pedestrian_tool.configure(self, i18n, SEED)
+
+	pedestrian_chip = PanelContainer.new()
+	pedestrian_chip.name = "PedestrianChip"
+	pedestrian_chip.anchor_top = 1.0
+	pedestrian_chip.anchor_bottom = 1.0
+	pedestrian_chip.offset_left = 16.0
+	pedestrian_chip.offset_right = 540.0
+	pedestrian_chip.offset_top = -348.0
+	pedestrian_chip.offset_bottom = -292.0
+	pedestrian_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pedestrian_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.08, 0.08, 0.06, 0.92)
+	chip_style.border_color = Color(0.92, 0.78, 0.45, 0.9)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	pedestrian_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(pedestrian_chip)
+	pedestrian_chip_label = Label.new()
+	pedestrian_chip_label.name = "PedestrianChipLabel"
+	pedestrian_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pedestrian_chip_label.add_theme_font_size_override("font_size", 14)
+	pedestrian_chip_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.8))
+	pedestrian_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pedestrian_chip.add_child(pedestrian_chip_label)
+	_refresh_pedestrian()
+
+
+func _pedestrian_kind_text(kind: String) -> String:
+	return str(i18n.t(
+		"base.ui.pedestrian.kind.shortcut" if kind == "shortcut"
+		else "base.ui.pedestrian.kind.footpath"
+	))
+
+
+func _pedestrian_reason_text(reason: String) -> String:
+	var key := "base.ui.pedestrian.reason.%s" % reason
+	if i18n.has_key(key) or i18n.has_key(key, "en"):
+		return str(i18n.t(key))
+	return reason
+
+
+func _pedestrian_ready_line(state: Dictionary) -> String:
+	return str(i18n.t("base.ui.pedestrian.chip_ready", {
+		"kind": _pedestrian_kind_text(str(state.get("kind", "footpath"))),
+		"length": i18n.format_int(int(state.get("length_m", 0))),
+		"cost": i18n.format_float(float(state.get("cost", 0.0)), 0),
+	}))
+
+
+func _pedestrian_status_text() -> String:
+	if pedestrian_tool == null:
+		return ""
+	var state: Dictionary = pedestrian_tool.state()
+	if bool(state.get("remove_mode", false)):
+		if bool(state.get("focus_valid", false)):
+			return str(i18n.t("base.ui.pedestrian.chip_remove_ready", {
+				"kind": _pedestrian_kind_text(str(state.get("focused_kind", "footpath"))),
+				"id": i18n.format_int(int(state.get("focused_id", 0))),
+				"refund": i18n.format_float(float(state.get("focused_refund", 0.0)), 0),
+			}))
+		return str(i18n.t("base.ui.pedestrian.chip_remove_none"))
+	if not bool(state.get("has_start", false)):
+		return str(i18n.t("base.ui.pedestrian.enter"))
+	if not bool(state.get("valid", false)):
+		return str(i18n.t("base.ui.pedestrian.failed", {
+			"reason": _pedestrian_reason_text(str(state.get("reason", "unknown"))),
+		}))
+	return _pedestrian_ready_line(state)
+
+
+func _pedestrian_done_text(result: Dictionary) -> String:
+	var path = result.get("path", {})
+	var kind := "footpath"
+	var length := 0
+	if path is Dictionary:
+		kind = str((path as Dictionary).get("kind", kind))
+		length = int((path as Dictionary).get("length_m", 0))
+	return str(i18n.t("base.ui.pedestrian.done", {
+		"kind": _pedestrian_kind_text(kind),
+		"length": i18n.format_int(length),
+		"cost": i18n.format_float(float(result.get("cost", 0.0)), 0),
+	}))
+
+
+func _toggle_pedestrian_tool() -> bool:
+	if mode != "mayor" or _editing_blocked() or pedestrian_tool == null:
+		return false
+	if pedestrian_tool.is_armed():
+		return _cancel_pedestrian()
+	if building_move != null and building_move.is_armed():
+		_cancel_building_move()
+	if terraform_tool != null and terraform_tool.is_armed():
+		_cancel_terraform()
+	if bulldoze_mode:
+		_cancel_bulldoze()
+	if stamp_mode:
+		_exit_stamp_mode()
+	if zone_mode:
+		_exit_zone_mode()
+	if road_mode:
+		_exit_road_mode()
+	if lot_mode:
+		lot_mode = false
+		lot_start = Vector2i(-999999, -999999)
+	target_x = float(floori(target_x))
+	target_z = float(floori(target_z))
+	if not pedestrian_tool.arm():
+		_set_modal(i18n.t("base.ui.pedestrian.unavailable"), true)
+		return false
+	_set_modal(i18n.t("base.ui.pedestrian.enter"), false)
+	_refresh_pedestrian()
+	_update_hud()
+	return true
+
+
+func _cancel_pedestrian() -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return false
+	if pedestrian_tool.has_run():
+		pedestrian_tool.cancel_run()
+	else:
+		pedestrian_tool.cancel()
+	_set_modal(i18n.t("base.ui.pedestrian.cancelled"), false)
+	_refresh_pedestrian()
+	_update_hud()
+	return true
+
+
+func _pedestrian_removed_text(result: Dictionary) -> String:
+	return str(i18n.t("base.ui.pedestrian.removed", {
+		"refund": i18n.format_float(float(result.get("refund", 0.0)), 0),
+	}))
+
+
+func _pedestrian_pad_accept() -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return false
+	var cell := Vector2i(floori(target_x), floori(target_z))
+	return _pedestrian_apply_at(cell)
+
+
+func _pedestrian_apply_at(cell: Vector2i) -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return false
+	var remove_mode: bool = pedestrian_tool.remove_mode()
+	var result: Dictionary = pedestrian_tool.accept_at(cell)
+	if bool(result.get("started", false)):
+		_set_modal(_pedestrian_status_text(), false)
+		_refresh_pedestrian()
+		return true
+	if not bool(result.get("ok", false)):
+		var reason := str(result.get("error_code", result.get("reason", "blocked")))
+		var key := "base.ui.pedestrian.remove_failed" if remove_mode \
+			else "base.ui.pedestrian.failed"
+		_set_modal(i18n.t(key, {
+			"reason": _pedestrian_reason_text(reason),
+		}), true)
+		_refresh_pedestrian()
+		return false
+	if bool(result.get("removed", false)) or remove_mode:
+		_set_modal(_pedestrian_removed_text(result), false)
+	else:
+		_set_modal(_pedestrian_done_text(result), false)
+	_refresh_pedestrian()
+	_update_hud()
+	return true
+
+
+func _toggle_pedestrian_remove_mode() -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return false
+	var remove_mode: bool = pedestrian_tool.toggle_remove_mode()
+	_set_modal(
+		i18n.t("base.ui.pedestrian.enter_remove") if remove_mode
+		else i18n.t("base.ui.pedestrian.enter"),
+		false
+	)
+	_refresh_pedestrian()
+	return remove_mode
+
+
+func _pedestrian_pointer_down_cell(cell: Vector2i) -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return false
+	if pedestrian_tool.remove_mode():
+		return _pedestrian_apply_at(cell)
+	if pedestrian_tool.has_run():
+		return _pedestrian_pointer_up_cell(cell)
+	pedestrian_tool.start_run(cell)
+	_set_modal(_pedestrian_status_text(), false)
+	_refresh_pedestrian()
+	return true
+
+
+func _pedestrian_pointer_move_cell(cell: Vector2i) -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return false
+	if pedestrian_tool.remove_mode():
+		if not pedestrian_tool.set_hover(cell):
+			return false
+		_set_modal(_pedestrian_status_text(), false)
+		_refresh_pedestrian()
+		return true
+	if not pedestrian_tool.has_run():
+		return false
+	if not pedestrian_tool.pointer_move(cell):
+		return false
+	_set_modal(_pedestrian_status_text(), not pedestrian_tool.preview_valid())
+	_refresh_pedestrian()
+	return true
+
+
+func _pedestrian_pointer_up_cell(cell: Vector2i) -> bool:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed() \
+			or not pedestrian_tool.has_run():
+		return false
+	var ok: bool = pedestrian_tool.pointer_up(cell)
+	if ok:
+		_set_modal(_pedestrian_done_text(pedestrian_tool.last_result()), false)
+	elif pedestrian_tool.has_run():
+		var state: Dictionary = pedestrian_tool.state()
+		var reason := str(state.get("last_error", state.get("reason", "blocked")))
+		if reason == "":
+			reason = str(state.get("reason", "blocked"))
+		_set_modal(i18n.t("base.ui.pedestrian.failed", {
+			"reason": _pedestrian_reason_text(reason),
+		}), true)
+	_refresh_pedestrian()
+	_update_hud()
+	return true
+
+
+func _toggle_pedestrian_kind() -> String:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return ""
+	var kind: String = pedestrian_tool.cycle_kind()
+	_set_modal(_pedestrian_status_text(), false)
+	_refresh_pedestrian()
+	return kind
+
+
+func _refresh_pedestrian_cell() -> void:
+	if pedestrian_tool == null or not pedestrian_tool.is_armed():
+		return
+	if pedestrian_tool.has_run() or pedestrian_tool.remove_mode():
+		pass
+	if not pedestrian_tool.set_hover(Vector2i(floori(target_x), floori(target_z))):
+		return
+	if pedestrian_tool.has_run():
+		_set_modal(_pedestrian_status_text(), not pedestrian_tool.preview_valid())
+	elif pedestrian_tool.remove_mode():
+		_set_modal(_pedestrian_status_text(), false)
+	_refresh_pedestrian()
+
+
+func _refresh_pedestrian_state() -> void:
+	if pedestrian_tool == null:
+		return
+	pedestrian_tool.refresh_network()
+	_refresh_pedestrian()
+
+
+func _refresh_pedestrian() -> void:
+	if pedestrian_chip == null or pedestrian_tool == null:
+		return
+	var state: Dictionary = pedestrian_tool.state()
+	var path_count := int(state.get("paths", 0))
+	var armed := bool(state.get("armed", false))
+	pedestrian_chip.visible = armed or path_count > 0
+	if not pedestrian_chip.visible:
+		pedestrian_chip_label.text = ""
+		return
+	var line := ""
+	if armed:
+		if bool(state.get("remove_mode", false)):
+			if bool(state.get("focus_valid", false)):
+				line = str(i18n.t("base.ui.pedestrian.chip_remove_ready", {
+					"kind": _pedestrian_kind_text(str(state.get("focused_kind", "footpath"))),
+					"id": i18n.format_int(int(state.get("focused_id", 0))),
+					"refund": i18n.format_float(float(state.get("focused_refund", 0.0)), 0),
+				}))
+			else:
+				line = str(i18n.t("base.ui.pedestrian.chip_remove_none"))
+		elif bool(state.get("has_start", false)) and int(state.get("length_m", 0)) > 0:
+			if bool(state.get("valid", false)):
+				line = _pedestrian_ready_line(state)
+			else:
+				line = str(i18n.t("base.ui.pedestrian.chip_blocked", {
+					"kind": _pedestrian_kind_text(str(state.get("kind", "footpath"))),
+					"reason": _pedestrian_reason_text(str(state.get("reason", "unknown"))),
+				}))
+		else:
+			line = str(i18n.t("base.ui.pedestrian.chip_armed", {
+				"kind": _pedestrian_kind_text(str(state.get("kind", "footpath"))),
+			}))
+	else:
+		line = str(i18n.t("base.ui.pedestrian.chip_idle", {
+			"paths": i18n.format_int(path_count),
+		}))
+	var network := str(i18n.t("base.ui.pedestrian.overlay_line", {
+		"time": i18n.format_float(float(state.get("walk_time_s", 0.0)), 1),
+		"share": i18n.format_float(float(state.get("shortcut_share", 0.0)) * 100.0, 0),
+		"paths": i18n.format_int(path_count),
+	}))
+	var text := "%s\n%s" % [line, network]
+	pedestrian_chip_label.text = text
+	var a11y := _a11y_clip(i18n.t("base.ui.pedestrian.a11y", {
+		"hint": text.replace("\n", " · "),
+	}))
+	pedestrian_chip_label.accessibility_name = a11y
+	pedestrian_chip_label.accessibility_description = a11y
+
+
 ## Modal blueprint picker. Rows are the editor's content-addressed library
 ## packages, so a pad player can choose a blueprint without leaving the world.
 func _setup_library_picker(layer: CanvasLayer) -> void:
@@ -3811,6 +4179,13 @@ func _input(event: InputEvent) -> void:
 			and not (controls_help != null and controls_help.is_open()):
 		_road_pointer_move(event.position)
 		return
+	if event is InputEventMouseMotion and pedestrian_tool != null \
+			and pedestrian_tool.is_armed() \
+			and (pedestrian_tool.has_run() or pedestrian_tool.remove_mode()) \
+			and not (pause_menu != null and pause_menu.is_open()) \
+			and not (controls_help != null and controls_help.is_open()):
+		_pedestrian_pointer_move_cell(_road_cell_at(event.position))
+		return
 	if event is InputEventMouseMotion and zone_mode and zone_drag_active \
 			and not (pause_menu != null and pause_menu.is_open()) \
 			and not (controls_help != null and controls_help.is_open()):
@@ -3949,6 +4324,11 @@ func _dispatch_gamepad(action: String) -> bool:
 		if building_detail.cancel_upgrade_confirm():
 			return true
 		return _close_building_detail()
+	if pedestrian_tool != null and pedestrian_tool.is_armed():
+		if action == "ui_cancel":
+			return _cancel_pedestrian()
+		if action == "ui_accept":
+			return _pedestrian_pad_accept()
 	if terraform_tool != null and terraform_tool.is_armed() and action == "ui_cancel":
 		return _cancel_terraform()
 	# B dismisses the coverage overlay first, mirroring the Esc chain.
@@ -4033,7 +4413,9 @@ func _dispatch_gamepad(action: String) -> bool:
 				if handled and bulldoze_mode and bulldoze_drag_active:
 					handled = _bulldoze_drag_pad_stroke()
 			"ui_accept":
-				if terraform_tool != null and terraform_tool.is_armed():
+				if pedestrian_tool != null and pedestrian_tool.is_armed():
+					handled = _pedestrian_pad_accept()
+				elif terraform_tool != null and terraform_tool.is_armed():
 					handled = _confirm_terraform()
 				elif building_move != null and building_move.is_armed():
 					handled = _confirm_building_move()
@@ -4048,7 +4430,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			"ui_cancel":
 				# B exits stamp first, then cancels an armed tool, then opens
 				# the pause overlay. One arm per intent; no duplicate match.
-				if terraform_tool != null and terraform_tool.is_armed():
+				if pedestrian_tool != null and pedestrian_tool.is_armed():
+					handled = _cancel_pedestrian()
+				elif terraform_tool != null and terraform_tool.is_armed():
 					handled = _cancel_terraform()
 				elif building_move != null and building_move.is_armed():
 					handled = _cancel_building_move()
@@ -4061,7 +4445,10 @@ func _dispatch_gamepad(action: String) -> bool:
 				else:
 					handled = _open_pause_menu()
 			"rotate":
-				if terraform_tool != null and terraform_tool.is_armed():
+				if pedestrian_tool != null and pedestrian_tool.is_armed():
+					# Paths are axis-aligned; rotate is unused while armed.
+					handled = true
+				elif terraform_tool != null and terraform_tool.is_armed():
 					terraform_tool.toggle_mode()
 					_refresh_terraform()
 					handled = true
@@ -4071,7 +4458,10 @@ func _dispatch_gamepad(action: String) -> bool:
 				else:
 					handled = _rotate_placement()
 			"library":
-				if terraform_tool != null and terraform_tool.is_armed():
+				if pedestrian_tool != null and pedestrian_tool.is_armed():
+					_toggle_pedestrian_kind()
+					handled = true
+				elif terraform_tool != null and terraform_tool.is_armed():
 					terraform_tool.cycle_radius()
 					_refresh_terraform()
 					handled = true
@@ -4080,7 +4470,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			"save":
 				handled = _open_pause_menu()
 			"bulldoze":
-				if terraform_tool != null and terraform_tool.is_armed():
+				if pedestrian_tool != null and pedestrian_tool.is_armed():
+					_toggle_pedestrian_remove_mode()
+					handled = true
+				elif terraform_tool != null and terraform_tool.is_armed():
 					terraform_tool.adjust_radius(-TerraformTool.RADIUS_STEP_M)
 					_refresh_terraform()
 					handled = true
@@ -14237,6 +14630,9 @@ func _load_world(from_menu := false) -> bool:
 	if terraform_tool != null:
 		terraform_tool.clear()
 		_refresh_terraform()
+	if pedestrian_tool != null:
+		pedestrian_tool.clear()
+		_refresh_pedestrian()
 	# A loaded city is not a fresh founding: retire a guide left open by an
 	# earlier New City and clear its placement cache for the new store.
 	if first_hour_guide != null:
