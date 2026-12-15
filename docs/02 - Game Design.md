@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-15
+updated: 2026-12-25
 tags:
   - townsmith
   - design
@@ -362,7 +362,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 
 - Police stations cover completed homes and workplaces within their radius. A settlement's **crime rate** rises with density and an unemployment proxy and falls as police coverage grows; **safety** follows the rate more slowly and recovers while coverage holds.
 - Crime is neutral without police: no crime state is written, the F1 **Safety** row reads `—`, and tax income is unchanged. With police, the per-settlement multiplier scales the settlement surcharge and feeds the demand panel.
-- The HUD raises one warning when the crime rate is high or coverage is low. Land-value effects are modeled but not yet applied to the economy.
+- The HUD raises one warning when the crime rate is high or coverage is low. Per-placement land value and monthly rent are modeled from coverage, parks, crime safety, industry and road proximity, and building condition; `Ctrl+V` opens a read-only panel with one row per settlement (average value and low/fair/high band, rent total, top drivers) and a deduped drop-band toast. Land-value effects are not yet applied to the economy.
 
 ### Traffic
 
