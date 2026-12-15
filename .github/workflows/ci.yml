@@ -436,7 +436,8 @@ jobs:
             smoke_tourism \
             smoke_upgrade \
             smoke_terraform \
-            smoke_events_panel; do
+            smoke_events_panel \
+            smoke_pedestrian_ui; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
