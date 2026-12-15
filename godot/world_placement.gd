@@ -108,6 +108,18 @@ const ROAD_PREVIEW_GREY := Color(0.55, 0.57, 0.58, 0.45)
 const ROAD_PREVIEW_EMISSION := 0.4
 const ROAD_PREVIEW_PULSE := 0.15
 const ROAD_PREVIEW_PULSE_HZ := 4.0
+## Surface tiers in ascending cost order. Alt+R cycles the pending run's tier
+## while drawing, or edits an aimed/selected committed road through the bridge.
+const ROAD_TIERS: Array[String] = ["dirt", "paved", "avenue"]
+const ROAD_TIER_MULTIPLIERS := {"dirt": 1.0, "paved": 2.0, "avenue": 4.0}
+const ROAD_TIER_COLORS := {
+	"dirt": Color(0.48, 0.36, 0.24),
+	"paved": Color(0.42, 0.44, 0.47),
+	"avenue": Color(0.12, 0.13, 0.15),
+}
+const ROAD_AVENUE_LINE_COLOR := Color(0.92, 0.78, 0.22)
+const ROAD_COST_PER_METRE := 250.0
+const ROAD_TIER_DOWNGRADE_REFUND_SHARE := 0.5
 ## Pending road direction. Q cycles two-way -> forward -> reverse.
 const ROAD_DIRECTION_TWO_WAY := 0
 const ROAD_DIRECTION_FORWARD := 1
@@ -423,6 +435,16 @@ var road_preview_pulse_time := 0.0
 ## Pending direction for the next committed run (`ROAD_DIRECTION_*`). Q cycles
 ## it while the road tool is active; the run's start cell is the upstream end.
 var road_direction := ROAD_DIRECTION_TWO_WAY
+## Pending surface tier for the next committed run (`ROAD_TIERS`). Alt+R
+## cycles it while drawing; an aimed/selected committed road edits in place.
+var road_tier := "dirt"
+## Shared tier materials plus the avenue centre-line material.
+var road_tier_materials: Dictionary = {}
+var road_avenue_line_material: StandardMaterial3D
+## Right-click-selected committed road id, or -1.
+var road_selected_id := -1
+## Last `road_set_tier` payload, for smoke assertions and UI refresh.
+var road_tier_last_result: Dictionary = {}
 ## Committed one-way markers: one fixed MultiMesh pool plus its node.
 var road_arrow_multimesh: MultiMesh
 var road_arrow_instance: MultiMeshInstance3D
@@ -1710,6 +1732,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# Alt+R cycles the pending road surface tier or edits the aimed /
+			# selected committed road. Checked before the rotate binding.
+			if event.physical_keycode == KEY_R and event.alt_pressed:
+				_cycle_road_tier()
+				return
 			# The selected-building card owns B (close) and E (focus) while it is
 			# open. B otherwise cycles the starter blueprint; that is unchanged
 			# when the card is closed.
@@ -3661,7 +3688,7 @@ func _refresh_terraform() -> void:
 func _handle_terraform_key(event: InputEventKey) -> bool:
 	if terraform_tool == null or not terraform_tool.is_armed():
 		return false
-	if event.physical_keycode == bound_key("rotate"):
+	if event.physical_keycode == bound_key("rotate") and not event.alt_pressed:
 		terraform_tool.toggle_mode()
 		_refresh_terraform()
 		return true
@@ -4465,6 +4492,9 @@ func _dispatch_gamepad(action: String) -> bool:
 					terraform_tool.cycle_radius()
 					_refresh_terraform()
 					handled = true
+				elif road_mode:
+					_cycle_road_tier()
+					handled = true
 				else:
 					handled = _open_library_picker()
 			"save":
@@ -4754,10 +4784,18 @@ func _setup_roads() -> void:
 	road_root = Node3D.new()
 	road_root.name = "Roads"
 	add_child(road_root)
-	road_material = StandardMaterial3D.new()
-	road_material.albedo_color = Color(0.22, 0.23, 0.24)
-	road_material.roughness = 1.0
-	road_material.metallic = 0.0
+	road_tier_materials.clear()
+	for tier in ROAD_TIERS:
+		var material := StandardMaterial3D.new()
+		material.albedo_color = ROAD_TIER_COLORS[tier]
+		material.roughness = 1.0
+		material.metallic = 0.0
+		road_tier_materials[tier] = material
+	road_material = road_tier_materials["dirt"]
+	road_avenue_line_material = StandardMaterial3D.new()
+	road_avenue_line_material.albedo_color = ROAD_AVENUE_LINE_COLOR
+	road_avenue_line_material.roughness = 0.8
+	road_avenue_line_material.metallic = 0.0
 	_setup_road_preview()
 	_setup_road_arrows()
 
@@ -11476,13 +11514,46 @@ func _selected_placement() -> Dictionary:
 func _select_at_screen(screen: Vector2) -> bool:
 	var id := _pick_placement_at(screen)
 	if id < 0:
+		var road_id := _pick_road_at_cell(_road_cell_at(screen))
+		if road_id >= 0:
+			return _select_road(road_id)
 		_clear_selection()
 		return false
 	return _select_placement(id)
 
+
+## Select one committed road for in-place surface tier edits (Alt+R). The
+## selection box mirrors the segment like the building selection does.
+func _select_road(id: int) -> bool:
+	var road := _road_segment_by_id(id)
+	if road.is_empty():
+		_clear_selection()
+		return false
+	_clear_selection()
+	road_selected_id = id
+	var center: PackedFloat32Array = road.get("center", PackedFloat32Array())
+	var length := float(road.get("length_m", 0))
+	var width := float(road.get("width_m", 8))
+	if selection_box != null and center.size() == 2:
+		var box := BoxMesh.new()
+		if bool(road.get("runs_along_x", false)):
+			box.size = Vector3(length + 0.6, 0.5, width + 0.6)
+		else:
+			box.size = Vector3(width + 0.6, 0.5, length + 0.6)
+		var ground: float = core.world_height_at(SEED, center[0], center[1])
+		if ground < 0.0:
+			ground = 0.0
+		selection_box.mesh = box
+		selection_box.position = Vector3(center[0], ground + 0.35, center[1])
+		selection_box.visible = not bulldoze_mode
+	_set_road_modal(_road_tool_hint(), false)
+	_update_hud()
+	return true
+
 func _select_placement(id: int) -> bool:
 	if id != selected_id:
 		_stop_follow()
+	road_selected_id = -1
 	selected_id = id
 	var placement := _selected_placement()
 	if placement.is_empty():
@@ -11513,6 +11584,7 @@ func _select_placement(id: int) -> bool:
 func _clear_selection() -> void:
 	_stop_follow()
 	selected_id = -1
+	road_selected_id = -1
 	district_focus_selection = false
 	if selection_box != null:
 		selection_box.visible = false
@@ -12401,7 +12473,7 @@ func _toggle_road_mode() -> void:
 			_exit_stamp_mode()
 		lot_mode = false
 		lot_start = Vector2i(-999999, -999999)
-		_set_modal(_road_tool_hint(), false)
+		_set_road_modal(_road_tool_hint(), false)
 	else:
 		_set_modal("", false)
 	_sync_road_arrow_visibility()
@@ -12416,7 +12488,7 @@ func _cycle_road_direction() -> int:
 	if road_drag_active:
 		_refresh_road_preview()
 	else:
-		_set_modal(_road_tool_hint(), false)
+		_set_road_modal(_road_tool_hint(), false)
 	_update_hud()
 	return road_direction
 
@@ -12451,10 +12523,164 @@ func _road_direction_hint() -> String:
 		"direction": _road_direction_name(),
 	})
 
+func _road_tier_name(tier: String) -> String:
+	return i18n.t("base.ui.road.tier.%s" % tier)
+
+
+func _road_tier_multiplier(tier: String) -> float:
+	return float(ROAD_TIER_MULTIPLIERS.get(tier, 1.0))
+
+
+func _road_next_tier(tier: String) -> String:
+	var index := ROAD_TIERS.find(tier)
+	if index < 0:
+		return ROAD_TIERS[0]
+	return ROAD_TIERS[(index + 1) % ROAD_TIERS.size()]
+
+
+func _road_tier_change_delta(length_m: int, from_tier: String, to_tier: String) -> float:
+	if from_tier == to_tier:
+		return 0.0
+	var base := float(length_m) * ROAD_COST_PER_METRE
+	var old_cost := base * _road_tier_multiplier(from_tier)
+	var new_cost := base * _road_tier_multiplier(to_tier)
+	if new_cost >= old_cost:
+		return new_cost - old_cost
+	return -(old_cost - new_cost) * ROAD_TIER_DOWNGRADE_REFUND_SHARE
+
+
+func _road_tier_hint() -> String:
+	return i18n.t("base.ui.modal.road_tier_hint", {
+		"tier": _road_tier_name(road_tier),
+		"multiplier": i18n.format_int(roundi(_road_tier_multiplier(road_tier))),
+	})
+
+
+func _road_segment_by_id(id: int) -> Dictionary:
+	if id < 0:
+		return {}
+	for road in core.roads().get("roads", []):
+		if int(road.get("id", -1)) == id:
+			return road
+	return {}
+
+
+func _aimed_road_id() -> int:
+	if road_selected_id >= 0:
+		return road_selected_id
+	if road_mode and not road_drag_active:
+		return _pick_road_at_cell(Vector2i(roundi(target_x), roundi(target_z)))
+	return -1
+
+
+func _road_tier_edit_hint() -> String:
+	var id := _aimed_road_id()
+	if id < 0:
+		return ""
+	var road := _road_segment_by_id(id)
+	if road.is_empty():
+		return ""
+	var from_tier := str(road.get("tier", "dirt"))
+	var to_tier := _road_next_tier(from_tier)
+	var delta := _road_tier_change_delta(int(road.get("length_m", 0)), from_tier, to_tier)
+	if delta >= 0.0:
+		return i18n.t("base.ui.modal.road_tier_edit_upgrade", {
+			"id": i18n.format_int(id),
+			"from": _road_tier_name(from_tier),
+			"to": _road_tier_name(to_tier),
+			"cost": i18n.format_float(delta, 0),
+		})
+	return i18n.t("base.ui.modal.road_tier_edit_downgrade", {
+		"id": i18n.format_int(id),
+		"from": _road_tier_name(from_tier),
+		"to": _road_tier_name(to_tier),
+		"refund": i18n.format_float(-delta, 0),
+	})
+
+
 func _road_tool_hint() -> String:
-	return "%s · %s" % [
+	var hint := "%s · %s · %s" % [
 		i18n.t("base.ui.modal.road_mode_help"), _road_direction_hint(),
+		_road_tier_hint(),
 	]
+	var edit_hint := _road_tier_edit_hint()
+	if edit_hint != "":
+		hint += " · " + edit_hint
+	return hint
+
+
+func _set_road_modal(message: String, is_error: bool) -> void:
+	_set_modal(message, is_error)
+	if modal_label != null:
+		modal_label.accessibility_name = i18n.t("base.ui.road.tier_a11y", {
+			"tier": _road_tier_name(road_tier),
+			"multiplier": i18n.format_int(roundi(_road_tier_multiplier(road_tier))),
+		})
+		modal_label.accessibility_description = _a11y_clip(message)
+
+
+## Cycle the pending run tier, or edit the aimed/selected committed road.
+## Optional pad `library` action and Alt+R both call this.
+func _cycle_road_tier() -> String:
+	var id := _aimed_road_id()
+	if id >= 0:
+		var road := _road_segment_by_id(id)
+		if not road.is_empty():
+			var target := _road_next_tier(str(road.get("tier", "dirt")))
+			_change_road_tier(id, target)
+			var updated := _road_segment_by_id(id)
+			return str(updated.get("tier", road_tier))
+	if not road_mode:
+		return road_tier
+	road_tier = _road_next_tier(road_tier)
+	if road_drag_active:
+		_refresh_road_preview()
+	elif road_mode:
+		_set_road_modal(_road_tool_hint(), false)
+	_update_hud()
+	return road_tier
+
+
+## Apply a committed-road tier edit through the bridge. Refusals show a toast
+## and leave the road, selection, and treasury untouched.
+func _change_road_tier(id: int, target_tier: String) -> Dictionary:
+	var result: Dictionary = core.road_set_tier(SEED, id, target_tier)
+	road_tier_last_result = result
+	if not bool(result.get("ok", false)):
+		var code := str(result.get("error_code", result.get("error", "unknown")))
+		_set_road_modal(i18n.t("base.ui.modal.road_tier_rejected", {"code": code}), true)
+		_show_campaign_toast(
+			i18n.t("base.ui.road.tier_failed", {"code": code}),
+			CAMPAIGN_TOAST_SECONDS,
+			"warning",
+			"system"
+		)
+		_update_hud()
+		return result
+	var tier := str(result.get("tier", target_tier))
+	var charge := float(result.get("charge", 0.0))
+	var refund := float(result.get("refund", 0.0))
+	var toast_text: String
+	if charge > 0.0:
+		toast_text = i18n.t("base.ui.road.tier_upgraded", {
+			"tier": _road_tier_name(tier),
+			"cost": i18n.format_float(charge, 0),
+		})
+	elif refund > 0.0:
+		toast_text = i18n.t("base.ui.road.tier_downgraded", {
+			"tier": _road_tier_name(tier),
+			"refund": i18n.format_float(refund, 0),
+		})
+	else:
+		toast_text = i18n.t("base.ui.road.tier_unchanged", {"tier": _road_tier_name(tier)})
+	_show_campaign_toast(toast_text, CAMPAIGN_TOAST_SECONDS, "info", "construction")
+	_rebuild_roads()
+	if road_selected_id == id:
+		_select_road(id)
+	else:
+		_set_road_modal(_road_tool_hint(), false)
+	_update_hud()
+	return result
 
 ## Arrows are part of the road tool: hidden while the tool is closed, so a
 ## normal city view stays unchanged.
@@ -13007,13 +13233,17 @@ func _refresh_road_preview() -> void:
 	if not bool(preview.get("ok", false)):
 		_hide_road_preview()
 		road_preview_error = str(preview.get("error_code", "preview_failed"))
-		_set_modal(_road_run_status_text(), true)
+		_set_road_modal(_road_run_status_text(), true)
 		return
 	var length := int(preview.get("length_m", 0))
 	road_preview_length = length
-	road_preview_cost = float(preview.get("cost", 0.0))
+	road_preview_cost = float(preview.get("cost", 0.0)) * _road_tier_multiplier(road_tier)
 	road_preview_valid = bool(preview.get("valid", false))
 	road_preview_error = str(preview.get("error_code", ""))
+	var balance := float(preview.get("balance", 0.0))
+	if road_preview_valid and road_preview_cost > balance + 0.000001:
+		road_preview_valid = false
+		road_preview_error = "unaffordable"
 	var flags: PackedByteArray = preview.get("cells_valid", PackedByteArray())
 	road_preview_cells_valid = flags
 	var direction := Vector2i(
@@ -13046,7 +13276,7 @@ func _refresh_road_preview() -> void:
 	road_preview_material.albedo_color = (
 		ROAD_PREVIEW_VALID if road_preview_valid else ROAD_PREVIEW_GREY
 	)
-	_set_modal(_road_run_status_text(), not road_preview_valid)
+	_set_road_modal(_road_run_status_text(), not road_preview_valid)
 
 func _road_run_status_text() -> String:
 	if not road_drag_active:
@@ -13063,13 +13293,14 @@ func _road_run_status_text() -> String:
 		state = i18n.t("base.ui.modal.road_run_invalid", {
 			"code": road_preview_error if road_preview_error != "" else "invalid",
 		})
-	return "%s · %s" % [
+	return "%s · %s · %s" % [
 		i18n.t("base.ui.modal.road_run_preview", {
 			"length": i18n.format_int(road_preview_length),
 			"cost": i18n.format_float(road_preview_cost, 0),
 			"state": state,
 		}),
 		_road_direction_hint(),
+		_road_tier_hint(),
 	]
 
 func _commit_road_run() -> bool:
@@ -13130,13 +13361,31 @@ func _undo_road_run() -> bool:
 	_update_hud()
 	return removed > 0 and absf(refunded - expected) < 0.01
 
-func _add_road(x1: int, z1: int, x2: int, z2: int, one_way := false) -> Dictionary:
+func _add_road(
+	x1: int, z1: int, x2: int, z2: int, one_way := false, tier := ""
+) -> Dictionary:
 	# A one-way run keeps the same validation, cost, and charge path; only the
-	# stored direction differs. `start` is the upstream end.
-	var result: Dictionary = (
-		core.road_add_one_way(SEED, x1, z1, x2, z2, 8) if one_way
-		else core.road_add(SEED, x1, z1, x2, z2, 8)
-	)
+	# stored direction differs. `start` is the upstream end. The chosen surface
+	# tier scales the charge and is stored on the segment.
+	var chosen := road_tier if tier == "" else tier
+	var result: Dictionary
+	if one_way:
+		result = core.road_add_one_way(SEED, x1, z1, x2, z2, 8)
+		if bool(result.get("ok", false)) and chosen != "dirt":
+			var added: Dictionary = result.get("road", {})
+			var added_id := int(added.get("id", -1))
+			var upgrade: Dictionary = core.road_set_tier(SEED, added_id, chosen)
+			if bool(upgrade.get("ok", false)):
+				result["cost"] = float(result.get("cost", 0.0)) \
+					+ float(upgrade.get("charge", 0.0))
+				result["balance"] = upgrade.get("balance", result.get("balance", 0.0))
+				result["road"] = upgrade.get("road", added)
+				result["tier"] = chosen
+			else:
+				core.road_remove(added_id)
+				result = upgrade
+	else:
+		result = core.road_add_tiered(SEED, x1, z1, x2, z2, 8, chosen)
 	if not bool(result.get("ok", false)):
 		road_last_add_cost = 0.0
 		_set_modal(i18n.t("base.ui.modal.road_run_rejected", {
@@ -13178,12 +13427,27 @@ func _add_road_node(road: Dictionary) -> void:
 		box.size = Vector3(length + 0.2, 0.2, width)
 	else:
 		box.size = Vector3(width, 0.2, length + 0.2)
+	var tier := str(road.get("tier", "dirt"))
 	var node := MeshInstance3D.new()
 	node.mesh = box
-	node.material_override = road_material
+	node.material_override = road_tier_materials.get(tier, road_material)
 	node.position = Vector3(center[0], ground + 0.12, center[1])
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.set_meta("tier", tier)
 	road_root.add_child(node)
+	if tier == "avenue":
+		var line := MeshInstance3D.new()
+		line.name = "CentreLine"
+		var line_mesh := BoxMesh.new()
+		if bool(road.get("runs_along_x", false)):
+			line_mesh.size = Vector3(length + 0.1, 0.04, 0.32)
+		else:
+			line_mesh.size = Vector3(0.32, 0.04, length + 0.1)
+		line.mesh = line_mesh
+		line.material_override = road_avenue_line_material
+		line.position = Vector3(0.0, 0.12, 0.0)
+		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		node.add_child(line)
 	road_nodes[id] = node
 
 func _road_ground_point(screen: Vector2) -> Vector2:
@@ -14716,10 +14980,11 @@ func _foundation_matches_bounds(node: Node) -> bool:
 
 ## Smoke-only: dispatch one synthetic key through the real input handler so the
 ## dashboard policy bindings are exercised, not just their action helpers.
-func _smoke_press_key(code: int, shift := false) -> void:
+func _smoke_press_key(code: int, shift := false, alt := false) -> void:
 	var event := InputEventKey.new()
 	event.physical_keycode = code
 	event.shift_pressed = shift
+	event.alt_pressed = alt
 	event.pressed = true
 	_unhandled_input(event)
 
