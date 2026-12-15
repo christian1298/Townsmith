@@ -1049,6 +1049,8 @@ const TABLES := {
 		"base.ui.world.tourism_overlay_off": "Tourism overlay OFF",
 		"base.ui.world.tourism_overlay_counts": "Tourism: {attractions} attractions · {visitors} visitors · {beds} beds",
 		"base.ui.world.tourism_overlay_a11y": "Tourism overlay",
+		"base.ui.world.tourism_markers_legend": "Tourism markers: {count} attractions · {visitors} visitors/day",
+		"base.ui.world.tourism_markers_a11y": "Tourism attraction markers",
 		# Overlay data table (Ctrl+T): read-only screen-reader table mode.
 		"base.ui.data_table.title": "Data table",
 		"base.ui.data_table.a11y.title": "Data table title",
@@ -3348,6 +3350,8 @@ const TABLES := {
 		"base.ui.world.tourism_overlay_off": "Tourismus-Overlay AUS",
 		"base.ui.world.tourism_overlay_counts": "Tourismus: {attractions} Attraktionen · {visitors} Besucher · {beds} Betten",
 		"base.ui.world.tourism_overlay_a11y": "Tourismus-Overlay",
+		"base.ui.world.tourism_markers_legend": "Tourismusmarker: {count} Attraktionen · {visitors} Besucher/Tag",
+		"base.ui.world.tourism_markers_a11y": "Tourismus-Attraktionsmarker",
 		# Overlay-Datentabelle (Strg+T): schreibgeschützter Screenreader-Modus.
 		"base.ui.data_table.title": "Datentabelle",
 		"base.ui.data_table.a11y.title": "Titel der Datentabelle",

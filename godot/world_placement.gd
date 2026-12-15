@@ -61,6 +61,7 @@ const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
 const NightLights = preload("res://night_lights.gd")
+const TourismMarkers = preload("res://tourism_markers.gd")
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
@@ -484,6 +485,7 @@ var zone_brush = null
 var service_coverage_overlay
 var service_coverage_visible := false
 var service_coverage_refresh_accum := 0.0
+var tourism_markers
 # Fire risk/incident presentation (docs/100 B-47). `fire_state_cache` is the
 # last 1 Hz read-only projection; `_fire_announced` dedupes the incident banner
 # by placement id so each new fire is announced once and a reload is silent.
@@ -3631,7 +3633,7 @@ func _photo_hud_items() -> Array:
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
 ## box, and the bulldoze outline.
 func _photo_world_items() -> Array:
-	return [
+	var items := [
 		ghost,
 		ghost_foundation,
 		selection_box,
@@ -3641,6 +3643,9 @@ func _photo_world_items() -> Array:
 		pedestrian_tool,
 		event_markers_root,
 	]
+	if tourism_markers != null:
+		items.append_array(tourism_markers.photo_items())
+	return items
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -9043,7 +9048,19 @@ func _refresh_tourism_state() -> Dictionary:
 	tourism_last_state = core.tourism_state()
 	if demand_panel != null:
 		demand_panel.set_tourism_state(tourism_last_state)
+	_update_tourism_markers()
 	return tourism_last_state
+
+## Refresh the pooled attraction markers from the current tourism payload.
+## Read-only; photo mode keeps them hidden even while the overlay stays open.
+func _update_tourism_markers() -> void:
+	if tourism_markers == null or core == null:
+		return
+	tourism_markers.configure(i18n)
+	if tourism_last_state.is_empty():
+		tourism_last_state = core.tourism_state()
+	tourism_markers.refresh(core, SEED, tourism_last_state)
+	tourism_markers.set_overlay_visible(service_coverage_visible and not _editing_blocked())
 
 
 ## Push the authoritative local time state and clock into the visible cluster.
@@ -9825,6 +9842,7 @@ func _exit_photo_mode() -> bool:
 		data_table.close()
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
+	_update_tourism_markers()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
@@ -13207,11 +13225,18 @@ func _setup_service_coverage() -> void:
 	service_coverage_overlay.set_mode("service")
 	add_child(service_coverage_overlay)
 	service_coverage_overlay.set_overlay_visible(service_coverage_visible)
+	tourism_markers = TourismMarkers.new()
+	tourism_markers.name = "TourismMarkers"
+	add_child(tourism_markers)
+	tourism_markers.configure(i18n)
+	if photo_mode != null:
+		photo_mode.set_world_items(_photo_world_items())
 
 func _refresh_service_coverage() -> void:
 	if service_coverage_overlay == null or core == null:
 		return
 	service_coverage_overlay.refresh(core, SEED, _construction_index())
+	_update_tourism_markers()
 
 func _toggle_service_coverage() -> bool:
 	if service_coverage_visible:
@@ -13250,6 +13275,7 @@ func _dismiss_service_coverage() -> bool:
 	service_coverage_refresh_accum = 0.0
 	if service_coverage_overlay != null:
 		service_coverage_overlay.set_overlay_visible(false)
+	_update_tourism_markers()
 	_announce_service_coverage()
 	return true
 
@@ -15497,6 +15523,9 @@ func _load_world(from_menu := false) -> bool:
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
+	if tourism_markers != null:
+		tourism_markers.clear()
+		tourism_markers.set_overlay_visible(false)
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
