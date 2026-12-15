@@ -670,6 +670,28 @@ var placed_material: StandardMaterial3D
 var foundation_material: StandardMaterial3D
 var construction_material: StandardMaterial3D
 
+## D-024 material-tier palette for completed buildings. Index 0 is unused so
+## tier 0 keeps the untouched vertex-colour material; 1..6 shift
+## timber -> stone -> half-timber -> brick -> concrete -> steel/glass.
+const UPGRADE_TIER_TINTS := [
+	Color(1.0, 1.0, 1.0),
+	Color(0.96, 0.78, 0.55),
+	Color(0.76, 0.78, 0.82),
+	Color(0.90, 0.68, 0.48),
+	Color(0.80, 0.45, 0.36),
+	Color(0.68, 0.70, 0.72),
+	Color(0.58, 0.74, 0.90),
+]
+const UPGRADE_TIER_ACCENTS := [
+	Color(1.0, 0.82, 0.25),
+	Color(1.0, 0.82, 0.25),
+	Color(0.92, 0.94, 0.98),
+	Color(1.0, 0.82, 0.25),
+	Color(1.0, 0.70, 0.45),
+	Color(0.88, 0.90, 0.94),
+	Color(0.82, 0.93, 1.0),
+]
+
 var hud: Label
 var hud_panel: PanelContainer
 var campaign_panel: PanelContainer
@@ -13668,7 +13690,110 @@ func _create_placement_pivot(
 		foundation_node.position = Vector3(0.0, 0.01 - foundation * 0.5, 0.0)
 		foundation_node.material_override = foundation_material
 		pivot.add_child(foundation_node)
+	# Tier 0 stays byte/geometry-identical: no extra children, no material
+	# duplicate, no y-scale change. An upgraded completed building adds a
+	# taller scaled body, storey bands proportional to the tier, a tinted
+	# material palette, and a subtle top-corner marker.
+	if material == placed_material and y_scale >= 0.999:
+		_apply_upgrade_visuals(pivot, placement, mesh_node, bounds)
 	return pivot
+
+func _apply_upgrade_visuals(
+	pivot: Node3D, placement: Dictionary, mesh_node: MeshInstance3D, bounds: PackedFloat32Array
+) -> void:
+	var tier := clampi(int(placement.get("upgrade_tier", 0)), 0, 6)
+	pivot.set_meta("upgrade_tier", tier)
+	if tier <= 0:
+		return
+	var tint: Color = UPGRADE_TIER_TINTS[tier]
+	var material := placed_material.duplicate() as StandardMaterial3D
+	material.albedo_color = tint
+	if tier >= 5:
+		material.metallic = 0.25 if tier == 5 else 0.5
+		material.roughness = 0.75 if tier == 5 else 0.45
+	mesh_node.material_override = material
+	mesh_node.set_meta("upgrade_tier", tier)
+	# Each tier raises the body and adds a proportional storey band above it.
+	var tier_height_scale := 1.0 + 0.12 * float(tier)
+	mesh_node.scale.y = tier_height_scale
+	var body_height := bounds[1] * tier_height_scale
+	var band_height := maxf(0.5, bounds[1] * 0.10 * float(tier))
+	var band_mesh := BoxMesh.new()
+	band_mesh.size = Vector3(bounds[0] * 0.88, band_height, bounds[2] * 0.88)
+	var band_node := MeshInstance3D.new()
+	band_node.name = "UpgradeStoreys"
+	band_node.mesh = band_mesh
+	band_node.position = Vector3(0.0, body_height + band_height * 0.5, 0.0)
+	band_node.material_override = material
+	band_node.set_meta("upgrade_tier", tier)
+	pivot.add_child(band_node)
+	var total_height := body_height + band_height
+	var marker_size := maxf(0.35, minf(bounds[0], bounds[2]) * 0.12)
+	var marker_mesh := BoxMesh.new()
+	marker_mesh.size = Vector3(marker_size, marker_size, marker_size)
+	var marker_material := StandardMaterial3D.new()
+	marker_material.albedo_color = UPGRADE_TIER_ACCENTS[tier]
+	marker_material.roughness = 0.8
+	marker_material.metallic = 0.15
+	var marker_node := MeshInstance3D.new()
+	marker_node.name = "CornerMarker"
+	marker_node.mesh = marker_mesh
+	marker_node.position = Vector3(
+		bounds[0] * 0.42, total_height + marker_size * 0.5, bounds[2] * 0.42
+	)
+	marker_node.material_override = marker_material
+	marker_node.set_meta("upgrade_tier", tier)
+	pivot.add_child(marker_node)
+	pivot.set_meta("upgrade_visual_tier", tier)
+	pivot.set_meta("upgrade_height_scale", tier_height_scale)
+
+
+## Presentation-only signature of one rendered placement (used by the upgrade
+## visuals smoke and read-only diagnostics). Empty when no node exists.
+func placement_visual_signature(placement_id: int) -> Dictionary:
+	var pivot: Node3D = placed_nodes.get(placement_id, null)
+	if pivot == null or not is_instance_valid(pivot):
+		return {}
+	var tier := int(pivot.get_meta("upgrade_tier", -1))
+	var main: MeshInstance3D = null
+	if pivot.get_child_count() > 0:
+		main = pivot.get_child(0) as MeshInstance3D
+	var mesh_scale_y := main.scale.y if main != null else 0.0
+	var tint := ""
+	if main != null and main.material_override is StandardMaterial3D:
+		tint = (main.material_override as StandardMaterial3D).albedo_color.to_html(false)
+	var top := 0.0
+	var marker := false
+	var storeys := false
+	for child in pivot.get_children():
+		var node := child as MeshInstance3D
+		if node == null or node.mesh == null:
+			continue
+		var aabb: AABB = node.mesh.get_aabb()
+		top = maxf(top, node.position.y + (aabb.position.y + aabb.size.y) * absf(node.scale.y))
+		if node.name == "CornerMarker":
+			marker = true
+		elif node.name == "UpgradeStoreys":
+			storeys = true
+	return {
+		"present": true,
+		"tier": tier,
+		"children": pivot.get_child_count(),
+		"mesh_scale_y": snappedf(mesh_scale_y, 0.0001),
+		"top": snappedf(top, 0.0001),
+		"tint": tint,
+		"storeys": storeys,
+		"marker": marker,
+		"signature": "%d|%d|%.4f|%.4f|%s|%d|%d" % [
+			tier,
+			pivot.get_child_count(),
+			snappedf(mesh_scale_y, 0.0001),
+			snappedf(top, 0.0001),
+			tint,
+			1 if storeys else 0,
+			1 if marker else 0,
+		],
+	}
 
 func _add_placement_node(placement: Dictionary) -> void:
 	var pivot := _create_placement_pivot(placement, placed_material, 1.0)
