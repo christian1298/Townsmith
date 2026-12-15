@@ -1117,6 +1117,7 @@ mod tests {
             end,
             width_m: 8,
             one_way: false,
+            tier: crate::RoadTier::Dirt,
         }
     }
 
