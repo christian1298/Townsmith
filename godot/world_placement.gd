@@ -853,6 +853,10 @@ var _land_value_group_map: Dictionary = {}
 var _land_value_settlements: Array = []
 var _land_value_band_last: Dictionary = {}
 var _land_value_band_announced: Dictionary = {}
+## Deterministic per-name refresh counters for the headless UI perf guard.
+## Counting calls only (never wall-clock timing) keeps the hot-path contract
+## testable without changing any cadence or simulation behavior.
+var _refresh_counts: Dictionary = {}
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -3205,9 +3209,20 @@ func _on_events_cancel_requested(id: int) -> void:
 	_update_hud()
 
 
+## Count one named refresh for the headless UI perf guard (calls only).
+func _count_refresh(name: String) -> void:
+	_refresh_counts[name] = int(_refresh_counts.get(name, 0)) + 1
+
+
+## Read-only accessor for `_refresh_counts`; used by `ui_perf_smoke.gd`.
+func refresh_count(name: String) -> int:
+	return int(_refresh_counts.get(name, 0))
+
+
 ## Poll the read-only calendar projection (1 Hz). The bridge owns the store;
 ## this only mirrors it for the HUD, panel, and change toasts.
 func _refresh_events_state(seed_only := false) -> Dictionary:
+	_count_refresh("events")
 	if core == null:
 		return {}
 	var state: Dictionary = core.events_state()
@@ -7719,6 +7734,7 @@ func _run_campaign_smoke() -> void:
 ## already claimed rewards does not replay every banner. Later polls toast each
 ## newly claimed id once.
 func _tick_milestones(delta: float) -> void:
+	_count_refresh("milestones")
 	if core == null:
 		return
 	_milestones_refresh_accum += delta
