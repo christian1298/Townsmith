@@ -429,6 +429,7 @@ jobs:
             smoke_utility_lines \
             smoke_citizen_detail \
             smoke_repair_tool \
+            smoke_repair_all \
             smoke_stalled_sites \
             smoke_building_move \
             smoke_one_way_roads \
