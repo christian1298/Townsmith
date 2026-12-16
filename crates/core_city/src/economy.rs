@@ -97,6 +97,64 @@ pub struct Loan {
     pub payment_per_day: f64,
 }
 
+/// One early-repayment outcome returned by [`Economy::repay_loan`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoanRepayment {
+    /// Amount actually debited from the treasury, capped at the loan balance.
+    pub charged: f64,
+    /// Principal still outstanding on the repaid loan (`0.0` when paid off).
+    pub remaining_principal: f64,
+    /// Whether the loan was removed from the active loan list.
+    pub paid_off: bool,
+    /// Number of active loans after the repayment.
+    pub loan_count: usize,
+    /// Treasury balance after the repayment.
+    pub balance: f64,
+    /// Total outstanding principal across all active loans after repayment.
+    pub debt: f64,
+}
+
+/// Stable refusal codes for [`Economy::repay_loan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoanRepaymentError {
+    /// The requested amount is zero, negative, non-finite, or unrepresentable.
+    InvalidAmount,
+    /// The requested loan index does not refer to an active loan.
+    NoActiveLoan,
+    /// A bankrupt city cannot repay early.
+    Bankrupt,
+    /// The treasury balance cannot cover the capped repayment charge.
+    InsufficientFunds,
+}
+
+impl LoanRepaymentError {
+    /// Stable bridge-facing error code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidAmount => "invalid_amount",
+            Self::NoActiveLoan => "no_active_loan",
+            Self::Bankrupt => "bankrupt",
+            Self::InsufficientFunds => "insufficient_funds",
+        }
+    }
+}
+
+impl std::fmt::Display for LoanRepaymentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidAmount => {
+                write!(formatter, "repayment amount must be positive and finite")
+            }
+            Self::NoActiveLoan => write!(formatter, "no active loan at that index"),
+            Self::Bankrupt => write!(formatter, "a bankrupt city cannot repay loans"),
+            Self::InsufficientFunds => write!(formatter, "the treasury cannot cover the repayment"),
+        }
+    }
+}
+
+impl std::error::Error for LoanRepaymentError {}
+
 /// One treasury record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Economy {
@@ -688,6 +746,66 @@ impl Economy {
             .iter()
             .map(|loan| loan.payment_per_day.min(loan.balance))
             .sum()
+    }
+
+    /// Repay part or all of one active loan early from the treasury balance.
+    ///
+    /// The `loan_index` is the loan's position in [`Self::loans`], the order
+    /// persisted in the save. A positive finite `amount` is charged against
+    /// the loan's outstanding principal only: there is no early-repayment
+    /// penalty or accrued-interest charge, and an overpayment is capped at the
+    /// outstanding balance instead of debiting extra cash. A partial payment
+    /// leaves the loan active with a smaller `balance` and the same scheduled
+    /// daily payment; a full payoff removes the loan immediately, so the next
+    /// tick charges no interest or principal for it.
+    ///
+    /// Refuses an invalid amount, a missing or already-paid loan, a bankrupt
+    /// city, and a balance that cannot cover the capped charge. Refusals leave
+    /// the treasury, loans, and checksum untouched.
+    pub fn repay_loan(
+        &mut self,
+        loan_index: usize,
+        amount: f64,
+    ) -> Result<LoanRepayment, LoanRepaymentError> {
+        if !amount.is_finite() || amount <= 0.0 {
+            return Err(LoanRepaymentError::InvalidAmount);
+        }
+        let Some(loan) = self.loans.get(loan_index) else {
+            return Err(LoanRepaymentError::NoActiveLoan);
+        };
+        let outstanding = loan.balance;
+        if !outstanding.is_finite() || outstanding <= 0.000_001 {
+            return Err(LoanRepaymentError::NoActiveLoan);
+        }
+        if self.bankrupt {
+            return Err(LoanRepaymentError::Bankrupt);
+        }
+        let paid_off = amount >= outstanding;
+        let charged = if paid_off { outstanding } else { amount };
+        if !charged.is_finite() || charged <= 0.0 {
+            return Err(LoanRepaymentError::InvalidAmount);
+        }
+        if !self.can_afford(charged) {
+            return Err(LoanRepaymentError::InsufficientFunds);
+        }
+        self.balance -= charged;
+        self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
+        let remaining_principal = if paid_off {
+            self.loans.remove(loan_index);
+            0.0
+        } else {
+            let loan = &mut self.loans[loan_index];
+            loan.balance -= charged;
+            loan.balance
+        };
+        Ok(LoanRepayment {
+            charged,
+            remaining_principal,
+            paid_off,
+            loan_count: self.loans.len(),
+            balance: self.balance,
+            debt: self.debt(),
+        })
     }
 
     /// Borrow `amount` with simple per-day interest and a fixed term.
@@ -1764,6 +1882,126 @@ mod tests {
         economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
         let net = economy.daily_net(100, 80, 20);
         assert!((net - (1120.0 - 1700.0 - 50.0 - 500.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn repaying_a_loan_in_full_removes_it_and_stops_next_tick_service() {
+        let mut economy = Economy::new(2026);
+        economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+        let before = economy.balance;
+        let result = economy.repay_loan(0, 50_000.0).expect("repay");
+        assert!((result.charged - 50_000.0).abs() < 0.001);
+        assert_eq!(result.remaining_principal, 0.0);
+        assert!(result.paid_off);
+        assert_eq!(result.loan_count, 0);
+        assert!((result.balance - (before - 50_000.0)).abs() < 0.001);
+        assert_eq!(result.debt, 0.0);
+        assert!(economy.loans.is_empty());
+        assert_eq!(economy.debt(), 0.0);
+        let tick = economy.tick(DAY_SECONDS, 0, 0, 0);
+        assert_eq!(tick.loan_interest, 0.0);
+        assert_eq!(tick.loan_principal, 0.0);
+        assert_eq!(tick.balance, economy.balance);
+        economy.validate().expect("valid after payoff");
+    }
+
+    #[test]
+    fn partial_repayment_reduces_principal_and_keeps_the_loan_active() {
+        let mut economy = Economy::new(2026);
+        economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+        let before = economy.balance;
+        let result = economy.repay_loan(0, 20_000.0).expect("repay");
+        assert!((result.charged - 20_000.0).abs() < 0.001);
+        assert!((result.remaining_principal - 30_000.0).abs() < 0.001);
+        assert!(!result.paid_off);
+        assert_eq!(result.loan_count, 1);
+        assert!((result.debt - 30_000.0).abs() < 0.001);
+        assert!((economy.balance - (before - 20_000.0)).abs() < 0.001);
+        assert_eq!(economy.loans.len(), 1);
+        assert!((economy.loans[0].balance - 30_000.0).abs() < 0.001);
+        assert!((economy.loans[0].payment_per_day - 500.0).abs() < 0.001);
+        let tick = economy.tick(DAY_SECONDS, 0, 0, 0);
+        assert!((tick.loan_principal - 500.0).abs() < 0.001);
+        assert!((tick.loan_interest - 30.0).abs() < 0.001);
+        assert!((economy.loans[0].balance - 29_500.0).abs() < 0.001);
+        economy.validate().expect("valid after partial repay");
+    }
+
+    #[test]
+    fn overpayment_is_capped_at_the_outstanding_principal() {
+        let mut economy = Economy::new(2026);
+        economy.take_loan(10_000.0, 0.001, 100.0).expect("loan");
+        economy.repay_loan(0, 4_000.0).expect("partial");
+        let before = economy.balance;
+        let result = economy.repay_loan(0, 99_000.0).expect("payoff");
+        assert!((result.charged - 6_000.0).abs() < 0.001);
+        assert_eq!(result.remaining_principal, 0.0);
+        assert!(result.paid_off);
+        assert_eq!(result.loan_count, 0);
+        assert_eq!(result.debt, 0.0);
+        assert!((economy.balance - (before - 6_000.0)).abs() < 0.001);
+        assert!(economy.loans.is_empty());
+    }
+
+    #[test]
+    fn repayment_refusals_leave_the_treasury_and_loans_untouched() {
+        let mut economy = Economy::new(2026);
+        // No active loan, including an out-of-range index.
+        for index in [0, 1] {
+            let error = economy.repay_loan(index, 100.0).expect_err("no loan");
+            assert_eq!(error.code(), "no_active_loan");
+            assert_eq!(economy.balance, STARTING_BALANCE);
+        }
+        economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+        let checksum = economy.checksum();
+        let balance = economy.balance;
+        for amount in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = economy.repay_loan(0, amount).expect_err("invalid amount");
+            assert_eq!(error.code(), "invalid_amount");
+            assert_eq!(economy.balance, balance);
+            assert_eq!(economy.loans[0].balance, 50_000.0);
+            assert_eq!(economy.checksum(), checksum);
+        }
+        let error = economy.repay_loan(1, 100.0).expect_err("out of range");
+        assert_eq!(error.code(), "no_active_loan");
+        economy.balance = 10_000.0;
+        let poor_checksum = economy.checksum();
+        let error = economy.repay_loan(0, 50_000.0).expect_err("insufficient");
+        assert_eq!(error.code(), "insufficient_funds");
+        assert_eq!(economy.balance, 10_000.0);
+        assert_eq!(economy.loans[0].balance, 50_000.0);
+        assert_eq!(economy.checksum(), poor_checksum);
+        economy.balance = BANKRUPTCY_THRESHOLD;
+        economy.bankrupt = true;
+        let bankrupt_checksum = economy.checksum();
+        let error = economy.repay_loan(0, 1.0).expect_err("bankrupt");
+        assert_eq!(error.code(), "bankrupt");
+        assert_eq!(economy.loans[0].balance, 50_000.0);
+        assert_eq!(economy.checksum(), bankrupt_checksum);
+    }
+
+    #[test]
+    fn repayment_is_deterministic_and_keeps_the_save_shape() {
+        let mut first = Economy::new(2026);
+        let mut second = Economy::new(2026);
+        for economy in [&mut first, &mut second] {
+            economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+            economy.take_loan(25_000.0, 0.0005, 200.0).expect("loan");
+            economy.repay_loan(0, 12_345.0).expect("partial");
+            economy.repay_loan(1, 25_000.0).expect("payoff");
+        }
+        assert_eq!(first.checksum(), second.checksum());
+        assert_eq!(
+            first.to_json_pretty().expect("json"),
+            second.to_json_pretty().expect("json")
+        );
+        let json = first.to_json_pretty().expect("json");
+        let decoded = Economy::from_json(&json).expect("decode");
+        assert_eq!(decoded.checksum(), first.checksum());
+        assert_eq!(decoded.loans.len(), 1);
+        assert!((decoded.loans[0].balance - 37_655.0).abs() < 0.001);
+        assert!(!json.contains("remaining_principal"));
+        assert!(!json.contains("paid_off"));
     }
 
     #[test]

@@ -42,6 +42,7 @@ const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const MaintenancePanel = preload("res://maintenance_panel.gd")
 const AdvisorPanel = preload("res://advisor_panel.gd")
+const LoansPanel = preload("res://loans_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -202,6 +203,9 @@ const ADVISOR_PLACEMENT_CODES := [
 	"city.no_residents",
 	"city.construction_stalled",
 	"city.construction_active",
+## Pad actions the dashboard's Loans & debt section owns while focused.
+const LOANS_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
@@ -898,6 +902,7 @@ var advisor_panel: VBoxContainer
 var _last_advisor_action: Dictionary = {}
 var _advisor_action_detail: Dictionary = {}
 var _advisor_return_row := -1
+var loans_panel: VBoxContainer
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -906,6 +911,9 @@ var last_repair_all_result: Dictionary = {}
 ## state only; it proves one confirmation reaches the placement bridge once.
 var _zone_grow_calls := 0
 var last_zone_growth_result: Dictionary = {}
+## Early loan repayment handler call counter for the debt panel smoke.
+var _loan_repay_calls := 0
+var last_loan_repay_result: Dictionary = {}
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 ## Focusable F1 dashboard row that launches the in-game district policy rate
@@ -2194,6 +2202,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if dashboard_visible and zone_growth_panel != null \
 					and zone_growth_panel.cancel_confirm():
+			if dashboard_visible and loans_panel != null \
+					and loans_panel.cancel_confirm():
 				return
 			if dashboard_visible and maintenance_panel != null \
 					and maintenance_panel.cancel_confirm():
@@ -2268,6 +2278,39 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if zone_growth_panel.handle_accept():
 					return
+			# The F1 Loans & debt section owns keyboard activation and arrow
+			# movement while its Repay/confirm controls have focus.
+			if dashboard_visible and loans_panel != null \
+					and loans_panel.has_control_focus():
+				if loans_panel.confirm_open():
+					if event.physical_keycode == KEY_B and not event.shift_pressed:
+						loans_panel.cancel_confirm()
+						return
+					if event.physical_keycode == KEY_LEFT:
+						loans_panel.focus_cancel()
+						return
+					if event.physical_keycode == KEY_RIGHT:
+						loans_panel.focus_confirm()
+						return
+					if (event.physical_keycode == KEY_ENTER
+							or event.physical_keycode == KEY_KP_ENTER) \
+							and not event.shift_pressed:
+						loans_panel.handle_accept()
+						return
+				else:
+					if event.physical_keycode == KEY_UP:
+						if not loans_panel.handle_pad("ui_up") \
+								and maintenance_panel != null:
+							maintenance_panel.focus_first()
+						return
+					if event.physical_keycode == KEY_DOWN:
+						loans_panel.handle_pad("ui_down")
+						return
+					if (event.physical_keycode == KEY_ENTER
+							or event.physical_keycode == KEY_KP_ENTER) \
+							and not event.shift_pressed:
+						loans_panel.handle_accept()
+						return
 			if dashboard_visible and maintenance_panel != null \
 					and maintenance_panel.confirm_open() \
 					and event.physical_keycode == KEY_B and not event.shift_pressed:
@@ -3374,6 +3417,11 @@ func _setup_ui() -> void:
 	advisor_panel.configure(i18n)
 	advisor_panel.action_requested.connect(_on_advisor_action_requested)
 	dashboard_box.add_child(advisor_panel)
+	loans_panel = LoansPanel.new()
+	loans_panel.name = "LoansPanel"
+	loans_panel.configure(i18n)
+	loans_panel.repay_requested.connect(_on_loan_repay_requested)
+	dashboard_box.add_child(loans_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -6467,6 +6515,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		elif action == "ui_down" and not maintenance_panel.confirm_open():
 			if advisor_panel != null and advisor_panel.count() > 0:
 				handled = advisor_panel.focus_first()
+			elif loans_panel != null and loans_panel.focus_first():
+				handled = true
 			else:
 				handled = maintenance_panel.focus_first()
 		else:
@@ -6480,10 +6530,29 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
+		elif action == "ui_down" and loans_panel != null \
+				and advisor_panel.focused_index() == advisor_panel.count() - 1:
+			handled = loans_panel.focus_first()
 		elif action == "ui_accept":
 			handled = advisor_panel.handle_accept()
 		else:
 			handled = advisor_panel.handle_pad(action)
+	elif dashboard_visible and loans_panel != null \
+			and loans_panel.has_control_focus() \
+			and LOANS_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel" and not loans_panel.confirm_open():
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and not loans_panel.confirm_open() \
+				and loans_panel.focused_row() == 0:
+			if advisor_panel != null and advisor_panel.count() > 0:
+				handled = advisor_panel.focus_last()
+			else:
+				handled = maintenance_panel != null and maintenance_panel.focus_first()
+		elif action in ["ui_left", "ui_right"] \
+				and not loans_panel.confirm_open():
+			handled = true
+		else:
+			handled = loans_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -12513,6 +12582,39 @@ func _same_zone_growth_candidate(left: Dictionary, right: Dictionary) -> bool:
 		and int(left.get("rotation_deg", -1)) == int(right.get("rotation_deg", -2)) \
 		and absf(float(left.get("center_x", 0.0)) - float(right.get("center_x", 999999.0))) < 0.001 \
 		and absf(float(left.get("center_z", 0.0)) - float(right.get("center_z", 999999.0))) < 0.001
+## Early loan repayment from the F1 Loans & debt confirmation. The bridge is
+## the only authority: it caps the charge at the outstanding principal and
+## removes the loan when paid off; the shell announces and refreshes.
+func _on_loan_repay_requested(index: int, amount: float) -> void:
+	if _editing_blocked():
+		return
+	_loan_repay_calls += 1
+	var result: Dictionary = core.economy_repay_loan(SEED, index, amount)
+	last_loan_repay_result = result
+	if bool(result.get("ok", false)):
+		var charged := float(result.get("charged", amount))
+		var loan_number := index + 1
+		_show_campaign_toast(i18n.t("base.ui.debt.done", {
+			"index": i18n.format_int(loan_number),
+			"amount": i18n.format_float(charged, 2),
+			"balance": i18n.format_float(float(result.get("balance", 0.0)), 2),
+		}), CAMPAIGN_TOAST_SECONDS, "info", "economy")
+		if loans_panel != null:
+			loans_panel.clear_refusal()
+		_update_dashboard()
+		_update_hud()
+		return
+	var code := str(result.get("error_code", result.get("code", "unknown")))
+	var reason := code
+	if loans_panel != null:
+		reason = loans_panel.refusal_text_for(code)
+	_show_campaign_toast(i18n.t("base.ui.debt.failed", {
+		"reason": reason,
+	}), CAMPAIGN_TOAST_SECONDS, "warning", "economy")
+	_update_dashboard()
+	if loans_panel != null:
+		loans_panel.set_refusal(code)
+	_update_hud()
 
 
 ## Material upgrade (D-024) from the detail card's confirm. The bridge is the
@@ -13410,6 +13512,8 @@ func _enter_photo_mode() -> bool:
 		_close_research_panel()
 	if district_policy_panel != null and district_policy_panel.is_open():
 		district_policy_panel.cancel()
+	if loans_panel != null:
+		loans_panel.dismiss_confirm()
 	if bus_mode:
 		_exit_bus_mode()
 	if land_value_panel != null and land_value_panel.is_open():
@@ -13808,6 +13912,8 @@ func _toggle_dashboard() -> bool:
 			zone_growth_panel.dismiss_confirm()
 		if maintenance_panel != null:
 			maintenance_panel.dismiss_confirm()
+		if loans_panel != null:
+			loans_panel.dismiss_confirm()
 	if dashboard_panel != null:
 		dashboard_panel.visible = dashboard_visible
 	dashboard_refresh_accum = 0.0
@@ -13817,6 +13923,8 @@ func _toggle_dashboard() -> bool:
 			zone_growth_panel.reveal()
 		if maintenance_panel != null:
 			maintenance_panel.reveal()
+		if loans_panel != null:
+			loans_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -14118,6 +14226,8 @@ func _update_dashboard() -> void:
 		zone_growth_panel.refresh(growth_readiness, growth_plan)
 	if maintenance_panel != null:
 		maintenance_panel.refresh(core.world_repair_all_preview(SEED))
+	if loans_panel != null:
+		loans_panel.refresh(economy)
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
