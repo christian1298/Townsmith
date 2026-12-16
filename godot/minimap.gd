@@ -3,7 +3,10 @@ extends Control
 ## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view.
 ##
 ## A small top-down view of the city: road segments, placement footprints
-## coloured by kind, and the Mayor camera's target plus a view cone. It reads
+## coloured by kind, and the Mayor camera's target plus a view cone. Placement
+## footprints are drawn as oriented quads: each corner is rotated about the
+## placement centre by its normalized `rotation_deg` in the same world-to-panel
+## transform as every other layer, then clipped to the map square. It reads
 ## the same bridge dictionaries the dashboard already queries, so no new bridge
 ## method exists, and nothing here mutates the world, the simulation, a save,
 ## or a checksum.
@@ -252,6 +255,14 @@ func pan_offset() -> Vector2:
 ## Panel-space rect the map itself is drawn into.
 func map_area() -> Rect2:
 	return _map_rect()
+
+
+## Clipped, panel-space oriented footprint polygon for a cached placement.
+## Empty for an out-of-range index or a fully clipped-away footprint.
+func footprint_polygon(index: int) -> PackedVector2Array:
+	if index < 0 or index >= _placements.size():
+		return PackedVector2Array()
+	return _placement_panel_polygon(_placements[index])
 
 
 ## Panel-space point for a world-space XZ point. Roads, footprints, the camera
@@ -510,23 +521,23 @@ func refresh() -> Dictionary:
 		var placement = placement_rows[i]
 		if typeof(placement) != TYPE_DICTIONARY:
 			continue
-		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
-		if center.size() < 3:
+		var center = placement.get("center", PackedFloat32Array())
+		if not _is_vec3(center):
 			continue
 		var point := Vector2(float(center[0]), float(center[2]))
-		var footprint: PackedFloat32Array = placement.get("footprint", PackedFloat32Array())
-		var extent := Vector2(4.0, 4.0)
-		if footprint.size() == 2:
-			extent = Vector2(maxf(2.0, float(footprint[0])), maxf(2.0, float(footprint[1])))
+		var extent := _placement_size(placement)
+		var rotation := _placement_rotation_deg(placement)
 		var kind := _placement_kind(placement)
 		_kind_counts[kind] = int(_kind_counts.get(kind, 0)) + 1
 		_placements.append({
 			"center": point,
 			"size": extent,
+			"rotation": rotation,
 			"kind": kind,
 		})
-		min_point = min_point.min(point - extent * 0.5).min(point + extent * 0.5)
-		max_point = max_point.max(point - extent * 0.5).max(point + extent * 0.5)
+		for corner in _world_corners(point, extent, rotation):
+			min_point = min_point.min(corner)
+			max_point = max_point.max(corner)
 
 	_camera = _call_source(_camera_source)
 	if not _camera.is_empty():
@@ -677,16 +688,10 @@ func _draw() -> void:
 		)
 
 	for placement in _placements:
-		var center: Vector2 = _to_panel(placement["center"])
-		var extent: Vector2 = placement["size"] * scale
-		var box := Rect2(
-			center - extent * 0.5,
-			Vector2(maxf(2.0, extent.x), maxf(2.0, extent.y))
-		)
-		var visible := box.intersection(map)
-		if visible.size.x <= 0.0 or visible.size.y <= 0.0:
+		var polygon := _placement_panel_polygon(placement)
+		if polygon.size() < 3 or _polygon_area(polygon) <= 0.0:
 			continue
-		draw_rect(visible, _kind_color(str(placement["kind"])), true)
+		draw_colored_polygon(polygon, _kind_color(str(placement["kind"])))
 
 	if not _camera.is_empty():
 		var marker := camera_marker()
@@ -728,6 +733,155 @@ func _clip_segment(a: Vector2, b: Vector2, rect: Rect2) -> PackedVector2Array:
 		if t0 > t1:
 			return PackedVector2Array()
 	return PackedVector2Array([a + d * t0, a + d * t1])
+
+
+func _is_vec3(value) -> bool:
+	if value is PackedFloat32Array:
+		return value.size() >= 3
+	if value is PackedFloat64Array:
+		return value.size() >= 3
+	if value is Array:
+		return value.size() >= 3
+	return false
+
+
+## Local width/depth of the placement footprint. The bridge supplies `bounds`
+## (unrotated) beside the already-rotated `footprint`; prefer `bounds` so the
+## minimap does not rotate a swapped footprint twice. Fixtures with only
+## `footprint` use it as the local size. Degenerate/negative edges clamp to
+## 2 m exactly as before.
+func _placement_size(placement: Dictionary) -> Vector2:
+	var bounds = placement.get("bounds", null)
+	if _is_vec3(bounds):
+		var bx := float(bounds[0])
+		var bz := float(bounds[2])
+		if is_finite(bx) and is_finite(bz):
+			return Vector2(maxf(2.0, bx), maxf(2.0, bz))
+	var footprint = placement.get("footprint", PackedFloat32Array())
+	if (footprint is PackedFloat32Array or footprint is PackedFloat64Array
+			or footprint is Array) and footprint.size() == 2:
+		var fx := float(footprint[0])
+		var fz := float(footprint[1])
+		if is_finite(fx) and is_finite(fz):
+			return Vector2(maxf(2.0, fx), maxf(2.0, fz))
+	return Vector2(4.0, 4.0)
+
+
+## Deterministic rotation normalization in degrees: finite values wrap into
+## [0, 360), so 450 -> 90 and -90 -> 270. Non-finite or non-numeric input falls
+## back to 0 (axis-aligned) without raising.
+func _placement_rotation_deg(placement: Dictionary) -> float:
+	var raw = placement.get("rotation_deg", 0.0)
+	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
+		return 0.0
+	var deg := float(raw)
+	if not is_finite(deg):
+		return 0.0
+	var normalized := fposmod(deg, 360.0)
+	if not is_finite(normalized):
+		return 0.0
+	return normalized
+
+
+func _world_corners(center: Vector2, size: Vector2, rotation_deg: float) -> PackedVector2Array:
+	var half := size * 0.5
+	var rot := deg_to_rad(rotation_deg)
+	return PackedVector2Array([
+		center + Vector2(-half.x, -half.y).rotated(rot),
+		center + Vector2(half.x, -half.y).rotated(rot),
+		center + Vector2(half.x, half.y).rotated(rot),
+		center + Vector2(-half.x, half.y).rotated(rot),
+	])
+
+
+func _placement_panel_polygon(placement: Dictionary) -> PackedVector2Array:
+	var map := _map_rect()
+	var world_size: Vector2 = placement["size"]
+	# Rotate the footprint corners in world XZ, then project every corner
+	# through the same world-to-panel transform as roads and the camera. Keep
+	# the old 2-pixel minimum edge before projecting so sub-pixel footprints
+	# remain visible and degenerate input cannot collapse the quad.
+	if _view.size.x > 0.0 and _view.size.y > 0.0:
+		var sx := map.size.x / _view.size.x
+		var sy := map.size.y / _view.size.y
+		if sx > 0.0:
+			world_size.x = maxf(world_size.x, 2.0 / sx)
+		if sy > 0.0:
+			world_size.y = maxf(world_size.y, 2.0 / sy)
+	var corners := _world_corners(placement["center"], world_size, float(placement["rotation"]))
+	var polygon := PackedVector2Array()
+	for corner in corners:
+		polygon.append(_to_panel(corner))
+	return _clip_polygon_to_rect(polygon, map)
+
+
+## Sutherland-Hodgman polygon clip against the map rect, so a zoomed/pan view
+## never draws a footprint over the title, footer, or outside the map square.
+func _clip_polygon_to_rect(polygon: PackedVector2Array, rect: Rect2) -> PackedVector2Array:
+	var output := polygon
+	for edge in 4:
+		if output.is_empty():
+			return output
+		var input := output
+		output = PackedVector2Array()
+		var prev := input[input.size() - 1]
+		var prev_inside := _point_inside_edge(prev, edge, rect)
+		for i in input.size():
+			var cur := input[i]
+			var cur_inside := _point_inside_edge(cur, edge, rect)
+			if cur_inside:
+				if not prev_inside:
+					output.append(_edge_intersection(prev, cur, edge, rect))
+				output.append(cur)
+			elif prev_inside:
+				output.append(_edge_intersection(prev, cur, edge, rect))
+			prev = cur
+			prev_inside = cur_inside
+	return output
+
+
+func _point_inside_edge(point: Vector2, edge: int, rect: Rect2) -> bool:
+	match edge:
+		0:
+			return point.x >= rect.position.x
+		1:
+			return point.x <= rect.end.x
+		2:
+			return point.y >= rect.position.y
+		_:
+			return point.y <= rect.end.y
+
+
+func _edge_intersection(a: Vector2, b: Vector2, edge: int, rect: Rect2) -> Vector2:
+	var d := b - a
+	match edge:
+		0:
+			if is_zero_approx(d.x):
+				return Vector2(rect.position.x, a.y)
+			return Vector2(rect.position.x, a.y + d.y * (rect.position.x - a.x) / d.x)
+		1:
+			if is_zero_approx(d.x):
+				return Vector2(rect.end.x, a.y)
+			return Vector2(rect.end.x, a.y + d.y * (rect.end.x - a.x) / d.x)
+		2:
+			if is_zero_approx(d.y):
+				return Vector2(a.x, rect.position.y)
+			return Vector2(a.x + d.x * (rect.position.y - a.y) / d.y, rect.position.y)
+		_:
+			if is_zero_approx(d.y):
+				return Vector2(a.x, rect.end.y)
+			return Vector2(a.x + d.x * (rect.end.y - a.y) / d.y, rect.end.y)
+
+
+func _polygon_area(points: PackedVector2Array) -> float:
+	if points.size() < 3:
+		return 0.0
+	var area := 0.0
+	for i in points.size():
+		var a := points[i]
+		var b := points[(i + 1) % points.size()]
+		area += a.x * b.y - b.x * a.y
+	return absf(area) * 0.5
 
 
 func _kind_color(kind: String) -> Color:
