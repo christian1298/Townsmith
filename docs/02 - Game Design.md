@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-26
+updated: 2026-12-27
 tags:
   - townsmith
   - design
@@ -48,6 +48,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 
 > [!note] City events and world markers
 > Upcoming and active festivals, markets, and fairs place a warm pole + banner + beacon over their event cell, color-coded by kind; the beacon pulses only while Reduced motion is off. The world HUD shows a countdown line — the next event in N days, or the active event with days left — mirrored to a polite screen-reader proxy. Completed events remove their marker, loading a save rebuilds markers from `events_state()`, and photo mode hides the dedicated marker parent with the other 3D overlays. Markers are presentation-only and never change save or simulation state. See [[100 - Manual Test Checklist]] B-63.
+
+> [!note] Season & weather summary (F1)
+> The F1 dashboard appends a read-only **Season & weather** section that explains the current season, day/progress, next-season countdown, weather type/intensity, and how the deterministic weather layer currently modifies the city: construction speed (rain 75%, snow 60%) and residential heating demand (winter 135%), with three forecast rows, neutral/off rows naming the **Weather affects simulation** toggle, and `—` + reason for missing data. It reuses the existing weather bridge payloads and calendar constants, adds no simulation rule, save field, or checksum change, and crop/growth modifiers remain outside the current weather contract. See [[57 - Dashboard and Advisor]] §5.14 and [[100 - Manual Test Checklist]] B-100.
 
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.
