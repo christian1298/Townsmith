@@ -214,6 +214,7 @@ const ADVISOR_PLACEMENT_CODES := [
 	"city.no_residents",
 	"city.construction_stalled",
 	"city.construction_active",
+]
 ## Pad actions the dashboard's Loans & debt section owns while focused.
 const LOANS_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
