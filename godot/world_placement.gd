@@ -31,6 +31,7 @@ const CitizenDetail = preload("res://citizen_detail.gd")
 const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
+const RadiusPreviewNode = preload("res://radius_preview.gd")
 const ZoneMixPanel = preload("res://zone_mix_panel.gd")
 const DistrictBudgetPanel = preload("res://district_budget_panel.gd")
 const Minimap = preload("res://minimap.gd")
@@ -569,6 +570,11 @@ var zone_brush = null
 var service_coverage_overlay
 var service_coverage_visible := false
 var service_coverage_refresh_accum := 0.0
+# Placement-time read-only coverage radius preview (docs/100 B-100). Draws
+# only while the ghost is armed; photo/modal/tool exit hides it.
+var radius_preview
+var radius_preview_was_armed := false
+var radius_preview_refresh_accum := 0.0
 var tourism_markers
 # Fire risk/incident presentation (docs/100 B-47). `fire_state_cache` is the
 # last 1 Hz read-only projection; `_fire_announced` dedupes the incident banner
@@ -1504,6 +1510,19 @@ func _process(delta: float) -> void:
 	# a direct call (the smoke checks construction and autosave do not advance).
 	if get_tree().paused:
 		return
+	# Placement preview follows armed-state changes (tool/modal/photo) and
+	# re-reads coverage once a second while visible so completions stay truthful.
+	if radius_preview != null:
+		var radius_armed := _radius_preview_armed()
+		if radius_armed != radius_preview_was_armed:
+			_refresh_radius_preview()
+		elif radius_armed:
+			radius_preview_refresh_accum += delta
+			if radius_preview_refresh_accum >= SERVICE_COVERAGE_REFRESH_SECONDS:
+				radius_preview_refresh_accum = 0.0
+				_refresh_radius_preview()
+		else:
+			radius_preview_refresh_accum = 0.0
 	# Photo mode freezes the simulation clock by not advancing any simulated
 	# delta. Presentation-only feedback (the hint, the screenshot toast) still
 	# ticks, and the camera keeps its own `_process`, so the view stays free.
@@ -3445,6 +3464,7 @@ func _setup_ui() -> void:
 	_setup_build_catalog(layer)
 	_setup_research_ui(layer)
 	_setup_district_policy_panel(layer)
+	_setup_radius_preview()
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -4940,7 +4960,7 @@ func _on_achievement_claim_all_requested() -> void:
 ## The HUD surfaces photo mode hides and restores. The smoke reads the same
 ## list, so a newly added panel cannot silently stay visible.
 func _photo_hud_items() -> Array:
-	return [
+	var items := [
 		hud_panel,
 		_build_pad,
 		bulldoze_button,
@@ -4975,6 +4995,9 @@ func _photo_hud_items() -> Array:
 		bus_markers_chip,
 		bus_markers_button,
 	]
+	if radius_preview != null:
+		items.append(radius_preview.hint_panel())
+	return items
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
 ## box, and the bulldoze outline.
@@ -4992,6 +5015,8 @@ func _photo_world_items() -> Array:
 		pedestrian_overlay,
 		bus_markers,
 	]
+	if radius_preview != null:
+		items.append(radius_preview)
 	if tourism_markers != null:
 		items.append_array(tourism_markers.photo_items())
 	if land_value_overlay != null:
@@ -6744,6 +6769,13 @@ func _on_library_row_pressed(path: String) -> void:
 		return
 	_refresh_preview(true)
 	_close_library_picker()
+
+
+func _setup_radius_preview() -> void:
+	radius_preview = RadiusPreviewNode.new()
+	radius_preview.name = "RadiusPreview"
+	radius_preview.configure(i18n)
+	add_child(radius_preview)
 
 
 func _setup_ghost() -> void:
@@ -11198,6 +11230,8 @@ func _ensure_blueprint() -> bool:
 
 func _refresh_preview(force: bool) -> void:
 	if blueprint_mesh == null:
+		if radius_preview != null:
+			radius_preview.hide_preview("hidden")
 		return
 	if force:
 		last_cell = Vector2i(floori(target_x), floori(target_z))
@@ -11239,6 +11273,80 @@ func _refresh_preview(force: bool) -> void:
 		ghost.visible = false
 		ghost_foundation.visible = false
 	_update_hud()
+	_refresh_radius_preview()
+
+## Placement-time radius preview is armed only while the Mayor ghost owns
+## placement input: no photo mode, pause/modal, architect view, or competing
+## tool. Commit keeps the ghost armed (the preview refreshes to the new
+## served set); cancel/mode exit hides it immediately.
+func _radius_preview_armed() -> bool:
+	if core == null or mode != "mayor" or _editing_blocked():
+		return false
+	if get_tree().paused:
+		return false
+	if ghost == null or not ghost.visible or blueprint_mesh == null:
+		return false
+	if blueprint_path.is_empty() or blueprint_info.is_empty():
+		return false
+	if pause_menu != null and pause_menu.is_open():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if build_catalog != null and build_catalog.is_open():
+		return false
+	if achievements_panel != null and achievements_panel.is_open():
+		return false
+	if events_panel != null and events_panel.is_open():
+		return false
+	if land_value_panel != null and land_value_panel.is_open():
+		return false
+	if district_policy_panel != null and district_policy_panel.is_open():
+		return false
+	if data_table != null and data_table.is_open():
+		return false
+	if _library_picker_open:
+		return false
+	if bulldoze_mode or road_mode or zone_mode or lot_mode or bus_mode:
+		return false
+	if building_move != null and building_move.is_armed():
+		return false
+	if terraform_tool != null and terraform_tool.is_armed():
+		return false
+	if pedestrian_tool != null and pedestrian_tool.is_armed():
+		return false
+	return true
+
+
+## Read-only projection of the selected blueprint's radius effect at the ghost.
+## The node hides itself for no-effect blueprints or unavailable data and never
+## invents a radius; this wrapper only remembers the armed transition.
+func _refresh_radius_preview() -> Dictionary:
+	if radius_preview == null:
+		return {}
+	var armed := _radius_preview_armed() and not get_tree().paused
+	radius_preview_was_armed = armed
+	radius_preview_refresh_accum = 0.0
+	if not armed:
+		return radius_preview.hide_preview("inactive")
+	if core == null or blueprint_info.is_empty():
+		return radius_preview.hide_preview("unavailable")
+	var blueprint_id := str(blueprint_info.get("id", ""))
+	var blueprint_name := str(blueprint_info.get("name", ""))
+	if blueprint_id.is_empty() and blueprint_name.is_empty():
+		return radius_preview.hide_preview("unavailable")
+	var center := ghost.position if ghost != null else Vector3(target_x, 0.0, target_z)
+	return radius_preview.refresh(
+		core,
+		SEED,
+		blueprint_id,
+		blueprint_name,
+		center,
+		rotation_deg,
+		preview_valid,
+		preview_error,
+		true
+	)
+
 
 func _update_ghost_color() -> void:
 	if ghost_material == null:
@@ -11746,6 +11854,11 @@ func _on_application_focus_lost() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_on_application_focus_lost()
+	elif what == NOTIFICATION_PAUSED:
+		# Modal pause hides the placement preview; return restores it.
+		if radius_preview != null:
+			radius_preview_was_armed = false
+			radius_preview.hide_preview("pause")
 
 
 ## Read-only contract used by `--time-controls-smoke`.
@@ -12941,6 +13054,7 @@ func _enter_photo_mode() -> bool:
 	_set_modal("", false)
 	_refresh_zone_heat()
 	_refresh_pedestrian_overlay()
+	_refresh_radius_preview()
 	return true
 
 
@@ -12975,6 +13089,7 @@ func _exit_photo_mode() -> bool:
 		_apply_time_rate(restored)
 	_refresh_zone_heat()
 	_refresh_pedestrian_overlay()
+	_refresh_radius_preview()
 	return true
 
 
@@ -18586,6 +18701,9 @@ func _open_pause_menu() -> bool:
 	if not pause_menu.open():
 		return false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if radius_preview != null:
+		radius_preview_was_armed = false
+		radius_preview.hide_preview("pause")
 	return true
 
 

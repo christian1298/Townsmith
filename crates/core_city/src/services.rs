@@ -362,6 +362,17 @@ impl ServiceSite {
         self.build_days_remaining <= 0.0
     }
 
+    /// Whether `point` (XZ metres) lies inside this site's inclusive radius.
+    ///
+    /// Uses the same squared-distance test as the service coverage refresh,
+    /// so placement previews and coverage reports cannot disagree.
+    #[must_use]
+    pub fn covers_point(&self, point: [f32; 2]) -> bool {
+        let dx = f64::from(self.center[0]) - f64::from(point[0]);
+        let dz = f64::from(self.center[2]) - f64::from(point[1]);
+        dx * dx + dz * dz <= f64::from(self.radius_m) * f64::from(self.radius_m)
+    }
+
     /// Cumulative construction price that should be paid by now.
     ///
     /// An operational site owes the full price; a site still inside its lead
@@ -1157,9 +1168,7 @@ struct ServiceShare {
 }
 
 fn site_covers(site: &ServiceSite, consumer: &ServiceConsumer) -> bool {
-    let dx = f64::from(site.center[0]) - f64::from(consumer.center[0]);
-    let dz = f64::from(site.center[2]) - f64::from(consumer.center[1]);
-    dx * dx + dz * dz <= f64::from(site.radius_m) * f64::from(site.radius_m)
+    site.covers_point(consumer.center)
 }
 
 /// Smallest service grid cell, in metres.

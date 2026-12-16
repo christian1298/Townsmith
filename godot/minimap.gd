@@ -1313,21 +1313,6 @@ func _draw() -> void:
 	draw_rect(map, MAP_BG, true)
 
 	var scale := _px_per_m()
-<<<<<<< HEAD
-	for road in _roads:
-		var segment := _clip_segment(_to_panel(road["a"]), _to_panel(road["b"]), map)
-		if segment.size() != 2:
-			continue
-		draw_line(
-			segment[0], segment[1], ROAD_COLOR, clampf(float(road["w"]) * scale, 2.0, 10.0)
-		)
-
-	for placement in _placements:
-		var polygon := _placement_panel_polygon(placement)
-		if polygon.size() < 3 or _polygon_area(polygon) <= 0.0:
-			continue
-		draw_colored_polygon(polygon, _kind_color(str(placement["kind"])))
-=======
 	match _layer:
 		LAYER_SERVICES:
 			_draw_services(map, scale)
@@ -1337,7 +1322,6 @@ func _draw() -> void:
 			_draw_zones(map, scale)
 		_:
 			_draw_base(map, scale)
->>>>>>> origin/feat/minimap-layers
 
 	if not _camera.is_empty():
 		var marker := camera_marker()

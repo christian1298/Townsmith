@@ -11718,6 +11718,180 @@ impl TownsmithCore {
         (mix.park as f64 / total as f64).clamp(0.0, 1.0) as f32
     }
 
+    /// Read-only placement-time radius preview for one blueprint.
+    ///
+    /// Classifies a blueprint id/name by whole-word tokens using the same
+    /// service/utility kinds the simulation attaches to completed job
+    /// buildings. Service radii/capacities/research come from
+    /// [`ServiceSite::default_for`] at the city's current age tier (the same
+    /// table `service_add_site` uses); utility defaults come from
+    /// [`UtilitySite::default_for`]. Coverage counts existing completed
+    /// buildings with the same construction predicate and `covers_point`
+    /// arithmetic as `services_state`/`utilities_state`.
+    ///
+    /// Pure and read-only: no store, treasury, site, placement, or save field
+    /// is created, changed, or refreshed, and no checksum moves. A blueprint
+    /// with no radius effect returns `has_effect=false` and zero rows.
+    #[func]
+    fn blueprint_effect_preview(
+        &self,
+        seed: i64,
+        blueprint_id: GString,
+        blueprint_name: GString,
+        center_x: f64,
+        center_z: f64,
+    ) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.blueprint_effect_preview_report(
+            seed,
+            &blueprint_id.to_string(),
+            &blueprint_name.to_string(),
+            center_x,
+            center_z,
+        ) {
+            Ok(preview) => blueprint_effect_preview_dictionary(&preview),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Engine-free body of [`Self::blueprint_effect_preview`].
+    fn blueprint_effect_preview_report(
+        &self,
+        seed: u64,
+        blueprint_id: &str,
+        blueprint_name: &str,
+        center_x: f64,
+        center_z: f64,
+    ) -> Result<BlueprintEffectPreview, (&'static str, &'static str)> {
+        if !center_x.is_finite() || !center_z.is_finite() {
+            return Err((
+                "invalid_position",
+                "coverage preview position must be finite",
+            ));
+        }
+        let max_coord = f64::from(MAX_WORLD_COORD_M);
+        if center_x.abs() > max_coord || center_z.abs() > max_coord {
+            return Err((
+                "coordinate_out_of_range",
+                "coverage preview position is outside the world limit",
+            ));
+        }
+        let effect = blueprint_effect_from_id_and_name(blueprint_id, blueprint_name);
+        let mut preview = BlueprintEffectPreview {
+            seed,
+            blueprint_id: blueprint_id.to_string(),
+            center: [center_x, center_z],
+            effect,
+            radius_m: 0.0,
+            capacity: 0.0,
+            tier: String::new(),
+            age: String::new(),
+            research_per_day: 0.0,
+            completed_total: 0,
+            covered_total: 0,
+            covered: Vec::new(),
+            truncated: false,
+        };
+        let Some(effect) = effect else {
+            return Ok(preview);
+        };
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return Err(("no_world", "no world placement store is open"));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut placements: Vec<&Placement> = store.placements.iter().collect();
+        placements.sort_unstable_by_key(|placement| placement.id);
+        let completed: Vec<&Placement> = placements
+            .into_iter()
+            .filter(|placement| {
+                construction
+                    .site(placement.id)
+                    .is_some_and(|site| site.is_complete())
+            })
+            .collect();
+        preview.completed_total = completed.len();
+        match effect {
+            BlueprintEffect::Service(kind) => {
+                let population = self.radius_preview_population(seed, store, &construction);
+                let age = AgeState::from_population(population).age;
+                let tier = ServiceTier::from_age(age);
+                let mut site = ServiceSite::default_for(kind, tier);
+                site.center = [center_x as f32, 0.0, center_z as f32];
+                preview.radius_m = f64::from(site.radius_m);
+                preview.capacity = site.capacity;
+                preview.tier = tier.as_str().to_string();
+                preview.age = age.name().to_string();
+                preview.research_per_day = site.research_per_day;
+                let mut covered = Vec::new();
+                let mut covered_total = 0_usize;
+                for placement in completed {
+                    if !site.covers_point([placement.center[0], placement.center[2]]) {
+                        continue;
+                    }
+                    covered_total += 1;
+                    if covered.len() < MAX_RADIUS_PREVIEW_COVERED {
+                        covered.push((placement.id, placement.center));
+                    }
+                }
+                preview.covered_total = covered_total;
+                preview.truncated = covered_total > covered.len();
+                preview.covered = covered;
+            }
+            BlueprintEffect::Utility(kind) => {
+                let mut site = core_city::UtilitySite::default_for(kind);
+                site.center = [center_x as f32, 0.0, center_z as f32];
+                preview.radius_m = f64::from(site.radius_m);
+                preview.capacity = site.capacity;
+                let mut covered = Vec::new();
+                let mut covered_total = 0_usize;
+                for placement in completed {
+                    if !site.covers_point([placement.center[0], placement.center[2]]) {
+                        continue;
+                    }
+                    covered_total += 1;
+                    if covered.len() < MAX_RADIUS_PREVIEW_COVERED {
+                        covered.push((placement.id, placement.center));
+                    }
+                }
+                preview.covered_total = covered_total;
+                preview.truncated = covered_total > covered.len();
+                preview.covered = covered;
+            }
+        }
+        Ok(preview)
+    }
+
+    /// Population used for the current service tier, matching `city_summary`.
+    fn radius_preview_population(
+        &self,
+        seed: u64,
+        world: &PlacementStore,
+        construction: &ConstructionStore,
+    ) -> u64 {
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let empty_runtime = CityRuntime::new(seed);
+        let runtime = population
+            .as_ref()
+            .filter(|runtime| runtime.seed == seed)
+            .unwrap_or(&empty_runtime);
+        summarize(world, construction, runtime, 0).population
+    }
+
     /// Add or replace a civic service site on a completed job building.
     ///
     /// The tier is derived from the city's current age: Wood is basic,
@@ -22057,6 +22231,150 @@ fn land_value_payload(store: &LandValueStore) -> VarDictionary {
         &GString::from(&format!("{:016x}", store.checksum())),
     );
     result
+}
+
+/// Engine-free result of a placement-time blueprint effect preview.
+#[derive(Debug, Clone, PartialEq)]
+struct BlueprintEffectPreview {
+    seed: u64,
+    blueprint_id: String,
+    center: [f64; 2],
+    effect: Option<BlueprintEffect>,
+    radius_m: f64,
+    capacity: f64,
+    tier: String,
+    age: String,
+    research_per_day: f64,
+    completed_total: usize,
+    covered_total: usize,
+    covered: Vec<(u64, [f32; 3])>,
+    truncated: bool,
+}
+
+fn blueprint_effect_preview_dictionary(preview: &BlueprintEffectPreview) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", preview.seed as i64);
+    result.set(
+        "blueprint_id",
+        &GString::from(preview.blueprint_id.as_str()),
+    );
+    result.set("center_x", preview.center[0]);
+    result.set("center_z", preview.center[1]);
+    result.set("has_effect", preview.effect.is_some());
+    result.set(
+        "effect",
+        preview.effect.map_or("", |effect| effect.kind_group()),
+    );
+    result.set(
+        "kind",
+        preview.effect.map_or("", |effect| effect.kind_str()),
+    );
+    result.set("radius_m", preview.radius_m);
+    result.set("capacity", preview.capacity);
+    result.set("tier", &GString::from(preview.tier.as_str()));
+    result.set("age", &GString::from(preview.age.as_str()));
+    result.set("research_per_day", preview.research_per_day);
+    result.set("completed_total", preview.completed_total as i64);
+    result.set("covered_total", preview.covered_total as i64);
+    result.set("truncated", preview.truncated);
+    let mut covered: Array<VarDictionary> = Array::new();
+    for &(placement_id, center) in &preview.covered {
+        let mut item = VarDictionary::new();
+        item.set("id", placement_id as i64);
+        item.set(
+            "center",
+            &PackedFloat32Array::from(center.to_vec()).to_variant(),
+        );
+        covered.push(&item);
+    }
+    result.set("covered", &covered.to_variant());
+    result
+}
+
+/// Maximum covered rows returned by `blueprint_effect_preview`.
+const MAX_RADIUS_PREVIEW_COVERED: usize = 512;
+
+/// Radius-based effect a starter or library blueprint advertises by name/id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlueprintEffect {
+    Service(ServiceKind),
+    Utility(UtilityKind),
+}
+
+impl BlueprintEffect {
+    fn kind_group(self) -> &'static str {
+        match self {
+            Self::Service(_) => "service",
+            Self::Utility(_) => "utility",
+        }
+    }
+
+    fn kind_str(self) -> &'static str {
+        match self {
+            Self::Service(kind) => kind.as_str(),
+            Self::Utility(kind) => kind.as_str(),
+        }
+    }
+}
+
+fn blueprint_tokens(text: &str) -> BTreeSet<String> {
+    let mut tokens = BTreeSet::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            current.push(ch.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            tokens.insert(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.insert(current);
+    }
+    tokens
+}
+
+/// Classify a blueprint by whole-word id/name tokens. Deliberately narrow:
+/// industries have no radius model in the core, so job/industry blueprints stay
+/// `None` instead of inventing a radius.
+fn blueprint_effect_from_id_and_name(id: &str, name: &str) -> Option<BlueprintEffect> {
+    let mut tokens = blueprint_tokens(id);
+    tokens.extend(blueprint_tokens(name));
+    let has = |candidates: &[&str]| candidates.iter().any(|token| tokens.contains(*token));
+    if has(&[
+        "school",
+        "education",
+        "academy",
+        "university",
+        "college",
+        "campus",
+    ]) {
+        return Some(BlueprintEffect::Service(ServiceKind::School));
+    }
+    if has(&["clinic", "health", "hospital", "medical", "infirmary"]) {
+        return Some(BlueprintEffect::Service(ServiceKind::Clinic));
+    }
+    if has(&["fire", "firehouse", "firestation"]) {
+        return Some(BlueprintEffect::Service(ServiceKind::Fire));
+    }
+    if has(&["police", "constabulary", "precinct"]) {
+        return Some(BlueprintEffect::Service(ServiceKind::Police));
+    }
+    if has(&["water", "well", "pump", "waterworks", "reservoir"]) {
+        return Some(BlueprintEffect::Utility(UtilityKind::Water));
+    }
+    if has(&[
+        "power",
+        "grid",
+        "substation",
+        "generator",
+        "turbine",
+        "electric",
+        "electricity",
+    ]) {
+        return Some(BlueprintEffect::Utility(UtilityKind::Power));
+    }
+    None
 }
 
 fn site_covers_point(center: [f32; 3], radius_m: f32, point: [f32; 2]) -> bool {
@@ -35888,5 +36206,161 @@ mod tests {
         assert!(!report.power.covered);
         assert!(!report.waste.tracked, "neutral waste has no state");
         assert!(!report.school.tracked, "foreign service store is ignored");
+    }
+
+    #[test]
+    fn blueprint_effect_classifies_whole_word_tokens_and_ignores_industry() {
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:school", "School"),
+            Some(BlueprintEffect::Service(ServiceKind::School))
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:hospital", "Hospital"),
+            Some(BlueprintEffect::Service(ServiceKind::Clinic))
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("local:fire_station", "Fire Station"),
+            Some(BlueprintEffect::Service(ServiceKind::Fire))
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:police", "Police"),
+            Some(BlueprintEffect::Service(ServiceKind::Police))
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:water_tower", "Water Tower"),
+            Some(BlueprintEffect::Utility(UtilityKind::Water))
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:power_plant", "Power Plant"),
+            Some(BlueprintEffect::Utility(UtilityKind::Power))
+        );
+        // Whole-word matching keeps a plain tower residential and leaves
+        // industries without a radius hidden instead of guessing one.
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:tower", "Tower"),
+            None
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:workshop", "Workshop"),
+            None
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:cottage", "Cottage"),
+            None
+        );
+        assert_eq!(
+            blueprint_effect_from_id_and_name("base:town_hall", "Town Hall"),
+            None
+        );
+    }
+
+    #[test]
+    fn blueprint_effect_preview_reuses_site_radius_and_is_read_only() {
+        let core = land_value_harness(
+            2026,
+            &[
+                (20.0, 20.0, 6.0, 6.0, 4, 0, "base:cottage"),
+                (60.0, 20.0, 8.0, 6.0, 0, 4, "base:workshop"),
+                (230.0, 20.0, 6.0, 6.0, 4, 0, "base:cottage"),
+            ],
+        );
+        let checksums = |core: &TownsmithCore| {
+            (
+                core.world
+                    .lock()
+                    .expect("world")
+                    .as_ref()
+                    .map_or(0, |store| store.checksum()),
+                core.construction.lock().expect("construction").checksum(),
+                core.economy
+                    .lock()
+                    .expect("economy")
+                    .as_ref()
+                    .map_or(0, Economy::checksum),
+                core.services
+                    .lock()
+                    .expect("services")
+                    .as_ref()
+                    .map_or(0, ServiceStore::checksum),
+                core.utilities
+                    .lock()
+                    .expect("utilities")
+                    .as_ref()
+                    .map_or(0, UtilityStore::checksum),
+                core.population
+                    .lock()
+                    .expect("population")
+                    .as_ref()
+                    .map_or(0, CityRuntime::checksum),
+            )
+        };
+        let before = checksums(&core);
+
+        let school = core
+            .blueprint_effect_preview_report(2026, "base:school", "School", 20.0, 20.0)
+            .expect("school preview");
+        assert_eq!(
+            school.effect,
+            Some(BlueprintEffect::Service(ServiceKind::School))
+        );
+        assert_eq!(school.tier, "basic");
+        assert_eq!(school.age, "wood");
+        assert!((school.radius_m - 180.0).abs() < 1e-6);
+        assert!((school.capacity - 200.0).abs() < 1e-6);
+        assert!((school.research_per_day - 8.0).abs() < 1e-6);
+        assert_eq!(school.completed_total, 3);
+        // 20 + 60 are inside 180 m; 230 is 210 m away and stays out.
+        assert_eq!(school.covered_total, 2);
+        assert_eq!(school.covered.len(), 2);
+        assert_eq!(school.covered[0].0, 1);
+        assert_eq!(school.covered[1].0, 2);
+        assert_eq!(checksums(&core), before);
+
+        // A Masonry-age city (population 250) upgrades the same blueprint to
+        // the improved service table row and now reaches the far cottage.
+        *core.population.lock().expect("population") =
+            Some(test_runtime(2026, &[(1, 250, 0)], &[]));
+        let before_improved = checksums(&core);
+        let improved = core
+            .blueprint_effect_preview_report(2026, "base:school", "School", 20.0, 20.0)
+            .expect("improved preview");
+        assert_eq!(improved.tier, "improved");
+        assert_eq!(improved.age, "masonry");
+        assert!((improved.radius_m - 240.0).abs() < 1e-6);
+        assert_eq!(improved.covered_total, 3);
+
+        let power = core
+            .blueprint_effect_preview_report(2026, "base:power_plant", "Power Plant", 60.0, 20.0)
+            .expect("power preview");
+        assert_eq!(
+            power.effect,
+            Some(BlueprintEffect::Utility(UtilityKind::Power))
+        );
+        assert_eq!(power.tier, "");
+        assert!((power.radius_m - 150.0).abs() < 1e-6);
+        assert!((power.capacity - 300.0).abs() < 1e-6);
+        assert_eq!(power.covered_total, 2);
+
+        let none = core
+            .blueprint_effect_preview_report(2026, "base:workshop", "Workshop", 20.0, 20.0)
+            .expect("none preview");
+        assert_eq!(none.effect, None);
+        assert_eq!(none.covered_total, 0);
+        assert_eq!(none.radius_m, 0.0);
+        assert!(none.covered.is_empty());
+
+        assert_eq!(
+            core.blueprint_effect_preview_report(2026, "base:school", "School", f64::NAN, 20.0)
+                .expect_err("non-finite")
+                .0,
+            "invalid_position"
+        );
+        assert_eq!(
+            core.blueprint_effect_preview_report(1999, "base:school", "School", 20.0, 20.0)
+                .expect_err("seed mismatch")
+                .0,
+            "seed_mismatch"
+        );
+        assert_eq!(checksums(&core), before_improved);
     }
 }

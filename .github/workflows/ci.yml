@@ -463,7 +463,8 @@ jobs:
             smoke_zone_growth \
             smoke_zone_grow \
             smoke_advisor_actions \
-            smoke_land_value_overlay; do
+            smoke_land_value_overlay \
+            smoke_radius_preview; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
