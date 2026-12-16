@@ -11760,6 +11760,7 @@ func _update_dashboard() -> void:
 	var traffic: Dictionary = core.traffic_state(SEED)
 	var progression: Dictionary = core.progression_state(SEED)
 	var research: Dictionary = core.research_state(SEED)
+	var milestone_state: Dictionary = core.milestones_state(SEED)
 	var advice: Dictionary = core.city_advisor(SEED)
 	var settlement_state: Dictionary = core.settlements()
 	_validate_settlement_selection(settlement_state)
@@ -11850,6 +11851,7 @@ func _update_dashboard() -> void:
 			"active": i18n.format_int(materialization_counts.x),
 			"detailed": i18n.format_int(materialization_counts.y),
 		}) + "\n"
+	text += _milestones_section(milestone_state)
 	text += _district_section(district, district_focus)
 	text += _settlements_section(settlement_state, district, policy_state)
 	text += _policies_section(policy_state)
@@ -12001,6 +12003,85 @@ func _toggle_district_focus() -> bool:
 	if dashboard_visible:
 		_update_dashboard()
 	return district_focus_selection
+
+## Read-only "Next milestone" dashboard row. Consumes one `milestones_state`
+## payload and never calls the bridge or writes a store. An absent, unloaded,
+## empty, or malformed payload renders `—` instead of a fabricated value.
+## Entries are ordered by threshold then stable id, matching the core's
+## automatic claim order.
+func _milestones_section(state: Dictionary) -> String:
+	var section := "[b]%s[/b]\n" % i18n.t("base.ui.dashboard.section.milestones")
+	if not bool(state.get("ok", false)) or not bool(state.get("open", false)):
+		section += i18n.NOT_AVAILABLE + "\n"
+		return section
+	var raw_population = state.get("population", null)
+	if not (raw_population is int or raw_population is float) \
+			or not is_finite(float(raw_population)) or float(raw_population) < 0.0:
+		section += i18n.NOT_AVAILABLE + "\n"
+		return section
+	var population := int(round(float(raw_population)))
+	var raw_entries = state.get("milestones", null)
+	if not (raw_entries is Array):
+		section += i18n.NOT_AVAILABLE + "\n"
+		return section
+	var entries: Array = []
+	for item in raw_entries:
+		if not (item is Dictionary):
+			continue
+		var id := str(item.get("id", ""))
+		var threshold := int(item.get("threshold", 0))
+		var reward_value = item.get("reward", null)
+		if id.is_empty() or threshold <= 0 \
+				or not (reward_value is int or reward_value is float) \
+				or not is_finite(float(reward_value)):
+			continue
+		entries.append({
+			"id": id,
+			"threshold": threshold,
+			"claimed": bool(item.get("claimed", false)),
+			"available": bool(item.get("available", false)),
+			"reward": float(reward_value),
+			"name_key": str(item.get("name_key", "base.ui.milestone.unknown")),
+		})
+	if entries.is_empty():
+		section += i18n.NOT_AVAILABLE + "\n"
+		return section
+	entries.sort_custom(func(a, b):
+		if int(a.get("threshold", 0)) == int(b.get("threshold", 0)):
+			return str(a.get("id", "")) < str(b.get("id", ""))
+		return int(a.get("threshold", 0)) < int(b.get("threshold", 0))
+	)
+	var claimed_count := 0
+	var next: Dictionary = {}
+	for entry in entries:
+		if bool(entry.get("claimed", false)):
+			claimed_count += 1
+		elif next.is_empty():
+			next = entry
+	section += i18n.t("base.ui.dashboard.body.milestones_summary", {
+		"residents": i18n.format_int(population),
+		"claimed": i18n.format_int(claimed_count),
+		"total": i18n.format_int(entries.size()),
+	}) + "\n"
+	if next.is_empty():
+		section += i18n.t("base.ui.dashboard.body.milestones_complete") + "\n"
+		return section
+	var threshold := int(next.get("threshold", 0))
+	var percent := clampf(float(population) / float(threshold) * 100.0, 0.0, 100.0)
+	var params := {
+		"name": i18n.t(str(next.get("name_key", "base.ui.milestone.unknown"))),
+		"threshold": i18n.format_int(threshold),
+		"percent": i18n.format_int(roundi(percent)),
+		"remaining": i18n.format_int(maxi(0, threshold - population)),
+		"reward": i18n.format_int(roundi(float(next.get("reward", 0.0)))),
+	}
+	var ready := bool(next.get("available", false)) or population >= threshold
+	section += i18n.t(
+		"base.ui.dashboard.body.milestones_ready" if ready else "base.ui.dashboard.body.milestones_next",
+		params
+	) + "\n"
+	return section
+
 
 func _district_section(district: Dictionary, focus_selected := false) -> String:
 	var section := "[b]%s[/b]\n" % i18n.t("base.ui.dashboard.section.district")
