@@ -45,6 +45,13 @@ extends Control
 ## `false` does not erase it, and only Reset clears it (a genuine New City
 ## clears that slot's list too). A live milestone still counts even before it
 ## is written. Reset keeps the Skip dismissal.
+##
+## Next steps (docs/100): after the eight first-hour rows are complete the card
+## offers an opt-in second page with five newer tools — the services overlay
+## (`Shift+F`), a material upgrade (`Shift+G`), a one-way road (`Q`), terrain
+## sculpting (`Shift+T`), and a bus line (`Shift+L`). It keeps the same
+## per-slot objective list, Show me signal, Reset, and a11y contract; the
+## first-hour rows and their indices are unchanged while that page is active.
 
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
@@ -120,6 +127,49 @@ const STEPS := [
 	},
 ]
 
+const PAGE_FIRST := "first_hour"
+const PAGE_NEXT := "next_steps"
+
+## Optional second page after the first eight rows. Each row also has a manual
+## checkbox fallback; live world state sets the same persisted objective ids.
+const NEXT_STEPS := [
+	{
+		"id": "services",
+		"title_key": "base.ui.first_hour.next.step.services",
+		"hint_key": "base.ui.first_hour.next.hint.services",
+		"title": "Try the services overlay",
+		"hint": "Press Shift+F to show water, power, and service coverage.",
+	},
+	{
+		"id": "upgrade",
+		"title_key": "base.ui.first_hour.next.step.upgrade",
+		"hint_key": "base.ui.first_hour.next.hint.upgrade",
+		"title": "Upgrade a building",
+		"hint": "Select a completed building and press Shift+G, then confirm the upgrade.",
+	},
+	{
+		"id": "one_way",
+		"title_key": "base.ui.first_hour.next.step.one_way",
+		"hint_key": "base.ui.first_hour.next.hint.one_way",
+		"title": "Draw a one-way road",
+		"hint": "Press G, then Q to choose a one-way direction and draw the road.",
+	},
+	{
+		"id": "terraform",
+		"title_key": "base.ui.first_hour.next.step.terraform",
+		"hint_key": "base.ui.first_hour.next.hint.terraform",
+		"title": "Sculpt terrain",
+		"hint": "Close the dashboard and press Shift+T to flatten or level the ground.",
+	},
+	{
+		"id": "bus",
+		"title_key": "base.ui.first_hour.next.step.bus",
+		"hint_key": "base.ui.first_hour.next.hint.bus",
+		"title": "Run a bus line",
+		"hint": "Press Shift+L, add two or more road stops, then confirm the line.",
+	},
+]
+
 signal step_completed(id: String, title: String)
 signal guide_completed
 signal dismissed
@@ -138,15 +188,20 @@ var _last_reveal_instant := true
 var _slot := 1
 var _completed: Dictionary = {}
 var _targets: Dictionary = {}
+var _page := PAGE_FIRST
 
 var _panel: PanelContainer
 var _title: Label
 var _progress: Label
 var _collapse: Button
 var _body: VBoxContainer
+var _next_body: VBoxContainer
+var _main_rows: Array = []
+var _next_rows: Array = []
 var _rows: Array = []
 var _advice_label: Label
 var _residents_label: Label
+var _page_button: Button
 var _reset: LinkButton
 var _skip: LinkButton
 
@@ -159,6 +214,11 @@ var _state := {
 	"water": false,
 	"service": false,
 	"budget": false,
+	"services": false,
+	"upgrade": false,
+	"one_way": false,
+	"terraform": false,
+	"bus": false,
 }
 
 
@@ -268,6 +328,10 @@ func set_slot(slot: int) -> void:
 
 func _load_persisted() -> void:
 	_completed.clear()
+	# Reset in-memory completion before applying the persisted set so switching
+	# slots or reopening after clear_stored never inherits the old slot.
+	for key in _state.keys():
+		_state[key] = false
 	for id in load_completed(_slot):
 		if _state.has(id):
 			_completed[str(id)] = true
@@ -276,7 +340,7 @@ func _load_persisted() -> void:
 
 func _save_progress() -> void:
 	var ids: Array = []
-	for step in STEPS:
+	for step in STEPS + NEXT_STEPS:
 		var id := str(step["id"])
 		if _completed.has(id):
 			ids.append(id)
@@ -358,57 +422,16 @@ func _build_ui() -> void:
 	column.add_child(_body)
 
 	for step in STEPS:
-		var row := VBoxContainer.new()
-		row.name = "Row_%s" % str(step["id"])
-		row.add_theme_constant_override("separation", 0)
-		row.focus_mode = Control.FOCUS_NONE
-		_body.add_child(row)
+		_main_rows.append(_build_step_row(step, _body, false))
 
-		var line := HBoxContainer.new()
-		line.name = "Line"
-		line.add_theme_constant_override("separation", 6)
-		row.add_child(line)
-
-		var mark := Label.new()
-		mark.name = "Mark"
-		mark.custom_minimum_size = Vector2(18.0, 0.0)
-		mark.add_theme_font_size_override("font_size", 14)
-		line.add_child(mark)
-
-		var text := Label.new()
-		text.name = "Text"
-		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		text.add_theme_font_size_override("font_size", 14)
-		line.add_child(text)
-
-		var hint := Label.new()
-		hint.name = "Hint"
-		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		hint.add_theme_font_size_override("font_size", 11)
-		hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
-		row.add_child(hint)
-
-		var action := LinkButton.new()
-		action.name = "ShowMe"
-		action.focus_mode = Control.FOCUS_ALL
-		action.visible = false
-		var step_id := str(step["id"])
-		action.pressed.connect(func() -> void: show_me_requested.emit(step_id))
-		row.add_child(action)
-
-		_rows.append({
-			"id": step_id,
-			"title_key": str(step["title_key"]),
-			"hint_key": str(step["hint_key"]),
-			"title": str(step["title"]),
-			"hint": str(step["hint"]),
-			"row": row,
-			"mark": mark,
-			"text": text,
-			"hint_label": hint,
-			"action": action,
-		})
+	_next_body = VBoxContainer.new()
+	_next_body.name = "NextBody"
+	_next_body.add_theme_constant_override("separation", 6)
+	_next_body.visible = false
+	column.add_child(_next_body)
+	for step in NEXT_STEPS:
+		_next_rows.append(_build_step_row(step, _next_body, true))
+	_rows = _main_rows
 
 	_advice_label = Label.new()
 	_advice_label.name = "FundsAdvice"
@@ -430,6 +453,13 @@ func _build_ui() -> void:
 	_residents_label.add_theme_color_override("font_color", Color(0.7, 0.76, 0.85))
 	footer.add_child(_residents_label)
 
+	_page_button = Button.new()
+	_page_button.name = "NextSteps"
+	_page_button.focus_mode = Control.FOCUS_ALL
+	_page_button.visible = false
+	_page_button.pressed.connect(_on_page_button_pressed)
+	footer.add_child(_page_button)
+
 	_reset = LinkButton.new()
 	_reset.name = "Reset"
 	_reset.focus_mode = Control.FOCUS_ALL
@@ -444,21 +474,97 @@ func _build_ui() -> void:
 
 	accessibility_name = "First-hour guide"
 	_panel.accessibility_name = "First-hour guide"
-	for entry in _rows:
+	for entry in _main_rows + _next_rows:
 		var row: VBoxContainer = entry["row"]
 		row.accessibility_name = str(entry["title"])
 		row.accessibility_description = str(entry["hint"])
 
 
+func _build_step_row(step: Dictionary, body: VBoxContainer, with_check: bool) -> Dictionary:
+	var row := VBoxContainer.new()
+	row.name = "Row_%s" % str(step["id"])
+	row.add_theme_constant_override("separation", 0)
+	row.focus_mode = Control.FOCUS_NONE
+	body.add_child(row)
+
+	var line := HBoxContainer.new()
+	line.name = "Line"
+	line.add_theme_constant_override("separation", 6)
+	row.add_child(line)
+
+	var mark := Label.new()
+	mark.name = "Mark"
+	mark.custom_minimum_size = Vector2(18.0, 0.0)
+	mark.add_theme_font_size_override("font_size", 14)
+	mark.visible = not with_check
+	line.add_child(mark)
+
+	var text := Label.new()
+	text.name = "Text"
+	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.add_theme_font_size_override("font_size", 14)
+	line.add_child(text)
+
+	var check: CheckBox = null
+	var step_id := str(step["id"])
+	if with_check:
+		check = CheckBox.new()
+		check.name = "Check"
+		check.text = ""
+		check.focus_mode = Control.FOCUS_ALL
+		check.custom_minimum_size = Vector2(26.0, 24.0)
+		check.tooltip_text = ""
+		check.toggled.connect(func(checked: bool) -> void:
+			_on_next_check_toggled(step_id, checked))
+		line.add_child(check)
+
+	var hint := Label.new()
+	hint.name = "Hint"
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+	row.add_child(hint)
+
+	var action := LinkButton.new()
+	action.name = "ShowMe"
+	action.focus_mode = Control.FOCUS_ALL
+	action.visible = false
+	action.pressed.connect(func() -> void: show_me_requested.emit(step_id))
+	row.add_child(action)
+
+	return {
+		"id": step_id,
+		"title_key": str(step["title_key"]),
+		"hint_key": str(step["hint_key"]),
+		"title": str(step["title"]),
+		"hint": str(step["hint"]),
+		"row": row,
+		"mark": mark,
+		"text": text,
+		"hint_label": hint,
+		"action": action,
+		"check": check,
+	}
+
+
 func _apply_labels() -> void:
 	if _panel == null:
 		return
-	_title.text = _t("base.ui.first_hour.title", "First hour")
-	accessibility_name = _t("base.ui.first_hour.a11y.title", "First-hour guide")
+	var next_page := _page == PAGE_NEXT
+	_title.text = _t(
+		"base.ui.first_hour.next.title" if next_page else "base.ui.first_hour.title",
+		"Next steps" if next_page else "First hour")
+	accessibility_name = _t(
+		"base.ui.first_hour.next.a11y.title" if next_page else "base.ui.first_hour.a11y.title",
+		"Next-steps guide" if next_page else "First-hour guide")
 	_panel.accessibility_name = accessibility_name
 	accessibility_description = _bounded(_t(
-		"base.ui.first_hour.a11y.description",
-		"Eight steps: build, then water and power, a school, and the budget. F11 focuses."))
+		"base.ui.first_hour.next.a11y.description" if next_page
+		else "base.ui.first_hour.a11y.description",
+		"Five optional tools: coverage, upgrade, one-way road, terrain, and bus lines. F11 focuses."
+		if next_page
+		else "Eight steps: build, then water and power, a school, and the budget. F11 focuses."))
 	_panel.accessibility_description = accessibility_description
 	_title.accessibility_name = accessibility_name
 	_title.accessibility_description = accessibility_description
@@ -480,26 +586,42 @@ func _apply_labels() -> void:
 	_skip.accessibility_description = _bounded(_t(
 		"base.ui.first_hour.a11y.skip", "Ends the first-hour guide for this profile"))
 
+	_page_button.text = _t(
+		"base.ui.first_hour.next.back" if next_page else "base.ui.first_hour.next.open",
+		"First hour" if next_page else "Next steps")
+	_page_button.accessibility_name = _page_button.text
+	_page_button.accessibility_description = _bounded(_t(
+		"base.ui.first_hour.next.a11y.toggle",
+		"Switch between the first-hour steps and the next-steps checklist"))
+
 	_advice_label.accessibility_name = _t(
 		"base.ui.first_hour.a11y.advice", "Funds warning")
-	for index in _rows.size():
-		var entry: Dictionary = _rows[index]
-		var title := _t(str(entry["title_key"]), str(entry["title"]))
-		var hint := _t(str(entry["hint_key"]), str(entry["hint"]))
-		(entry["text"] as Label).text = title
-		(entry["hint_label"] as Label).text = hint
-		var action: LinkButton = entry["action"]
+	for entry in _main_rows + _next_rows:
+		var row_entry: Dictionary = entry
+		var title := _t(str(row_entry["title_key"]), str(row_entry["title"]))
+		var hint := _t(str(row_entry["hint_key"]), str(row_entry["hint"]))
+		(row_entry["text"] as Label).text = title
+		(row_entry["hint_label"] as Label).text = hint
+		var action: LinkButton = row_entry["action"]
 		action.text = _t("base.ui.first_hour.show_me", "Show me")
 		action.accessibility_name = _bounded(_t(
 			"base.ui.first_hour.a11y.show_me", "Show me where: {title}", {"title": title}))
 		action.accessibility_description = _bounded(_t(
 			"base.ui.first_hour.a11y.show_me.hint", "Selects the target for this step"))
+		var check = row_entry.get("check")
+		if check is CheckBox:
+			var checkbox: CheckBox = check
+			checkbox.accessibility_name = _bounded(_t(
+				"base.ui.first_hour.next.a11y.check", "Mark done: {title}", {"title": title}))
+			checkbox.accessibility_description = _bounded(_t(
+				"base.ui.first_hour.next.a11y.check.hint", "Manually tick this step"))
 	_apply_state()
 
 
 func _apply_state() -> void:
 	if _title == null:
 		return
+	var next_page := _page == PAGE_NEXT
 	var done := 0
 	for index in _rows.size():
 		var entry: Dictionary = _rows[index]
@@ -546,6 +668,11 @@ func _apply_state() -> void:
 		text.accessibility_description = row.accessibility_name
 		hint_label.accessibility_name = hint
 		hint_label.accessibility_description = row.accessibility_name
+		var check = entry.get("check")
+		if check is CheckBox:
+			var checkbox: CheckBox = check
+			checkbox.set_pressed_no_signal(checked)
+			checkbox.accessibility_description = row.accessibility_name
 		var action: LinkButton = entry["action"]
 		var has_target := bool(_targets.get(key, false))
 		action.visible = (not checked) and has_target
@@ -564,19 +691,108 @@ func _apply_state() -> void:
 			"base.ui.first_hour.progress", "{done} of {total} done",
 			{"done": str(done), "total": str(total)})
 	_progress.accessibility_name = _t(
-		"base.ui.first_hour.a11y.progress", "First-hour progress")
+		"base.ui.first_hour.next.a11y.progress" if next_page
+		else "base.ui.first_hour.a11y.progress",
+		"Next-steps progress" if next_page else "First-hour progress")
 	_progress.accessibility_description = _bounded(_progress.text)
 
-	_body.visible = not _collapsed
+	_body.visible = (not _collapsed) and not next_page
+	_next_body.visible = (not _collapsed) and next_page
 	_advice_label.text = _advice
-	_advice_label.visible = (not _collapsed) and _advice != ""
+	_advice_label.visible = (not _collapsed) and not next_page and _advice != ""
 	_advice_label.accessibility_description = _bounded(_advice)
+
+	_page_button.visible = next_page or _main_complete()
+	_page_button.disabled = false
 
 	_residents_label.text = _t(
 		"base.ui.first_hour.residents", "Residents {current}/{target}",
 		{"current": str(_residents), "target": str(RESIDENT_TARGET)})
 	_residents_label.accessibility_name = _residents_label.text
 	_residents_label.accessibility_description = _bounded(_residents_label.text)
+
+
+func _main_complete() -> bool:
+	for entry in _main_rows:
+		if not bool(_state.get(str((entry as Dictionary)["id"]), false)):
+			return false
+	return not _main_rows.is_empty()
+
+
+func _recompute_active() -> void:
+	_active = _rows.size()
+	for index in _rows.size():
+		var id := str((_rows[index] as Dictionary)["id"])
+		if not bool(_state.get(id, false)):
+			_active = index
+			break
+
+
+func _set_page(next: String) -> bool:
+	var wanted := PAGE_NEXT if next == PAGE_NEXT else PAGE_FIRST
+	if wanted == PAGE_NEXT and not _main_complete():
+		return false
+	if wanted == _page:
+		return false
+	_page = wanted
+	_rows = _next_rows if wanted == PAGE_NEXT else _main_rows
+	_recompute_active()
+	if _panel != null:
+		_apply_labels()
+	return true
+
+
+func _on_page_button_pressed() -> void:
+	if _page == PAGE_NEXT:
+		show_first_hour()
+	else:
+		show_next_steps()
+
+
+func _on_next_check_toggled(id: String, checked: bool) -> void:
+	if not _state.has(id):
+		return
+	if _page != PAGE_NEXT:
+		return
+	if not _is_next_id(id):
+		return
+	set_step_done(id, checked)
+
+
+func _is_next_id(id: String) -> bool:
+	for step in NEXT_STEPS:
+		if str(step["id"]) == id:
+			return true
+	return false
+
+
+## Manual tick fallback used by the next-steps checkboxes (and smoke tests).
+## Returns false for an unknown id or when the value did not change.
+func set_step_done(id: String, done: bool) -> bool:
+	if not _state.has(id):
+		return false
+	var was := bool(_state.get(id, false))
+	if was == done:
+		return false
+	var entries: Array = _next_rows if _is_next_id(id) else _main_rows
+	_state[id] = done
+	if done:
+		_completed[id] = true
+	else:
+		_completed.erase(id)
+	_save_progress()
+	if done:
+		for entry in entries:
+			if str((entry as Dictionary)["id"]) == id:
+				step_completed.emit(id, _t(
+					str((entry as Dictionary)["title_key"]), str((entry as Dictionary)["title"])))
+				break
+	_recompute_active()
+	_apply_state()
+	if _main_complete() and not _complete_toasted:
+		_complete_toasted = true
+		guide_completed.emit()
+	return true
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:
@@ -615,23 +831,15 @@ func refresh(state: Dictionary) -> void:
 		_targets = (state["targets"] as Dictionary).duplicate()
 	var was_primed := _primed
 	_primed = true
-	var done_count := 0
 	for index in _rows.size():
 		var entry: Dictionary = _rows[index]
 		var id := str(entry["id"])
 		var checked := bool(_state.get(id, false))
-		if checked:
-			done_count += 1
 		if was_primed and checked and not bool(previous.get(id, false)):
 			step_completed.emit(id, _t(str(entry["title_key"]), str(entry["title"])))
-	_active = _rows.size()
-	for index in _rows.size():
-		var id := str((_rows[index] as Dictionary)["id"])
-		if not bool(_state.get(id, false)):
-			_active = index
-			break
+	_recompute_active()
 	_apply_state()
-	var complete := done_count >= _rows.size()
+	var complete := _main_complete()
 	if not was_primed and complete:
 		# A guide opened onto an already-finished city must not fire a fake
 		# completion toast.
@@ -656,8 +864,13 @@ func reset() -> void:
 	clear_stored(_slot)
 	_primed = true
 	_complete_toasted = false
+	_page = PAGE_FIRST
+	_rows = _main_rows
 	_active = 0
-	_apply_state()
+	if _panel != null:
+		_apply_labels()
+	else:
+		_apply_state()
 	reset_requested.emit()
 
 
@@ -732,9 +945,14 @@ func focus_inside() -> bool:
 		return true
 	if _reset != null and _reset.has_focus():
 		return true
+	if _page_button != null and _page_button.visible and _page_button.has_focus():
+		return true
 	for entry in _rows:
 		var action: LinkButton = entry["action"]
 		if action != null and action.visible and action.has_focus():
+			return true
+		var check = entry.get("check")
+		if check is CheckBox and (check as CheckBox).has_focus():
 			return true
 	return false
 
@@ -751,6 +969,84 @@ func focus_action(id: String) -> bool:
 		action.grab_focus()
 		return action.has_focus()
 	return false
+
+
+## Focus the page switch button (smoke/pad helper). Returns false while hidden.
+func focus_page_button() -> bool:
+	if _page_button == null or not _page_button.visible \
+			or _page_button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_page_button.grab_focus()
+	return _page_button.has_focus()
+
+
+## Focus one row's manual done checkbox (smoke/pad helper).
+func focus_check(id: String) -> bool:
+	for entry in _rows:
+		if str(entry["id"]) != id:
+			continue
+		var check = entry.get("check")
+		if not (check is CheckBox):
+			return false
+		var checkbox: CheckBox = check
+		if not checkbox.visible or checkbox.focus_mode == Control.FOCUS_NONE:
+			return false
+		checkbox.grab_focus()
+		return checkbox.has_focus()
+	return false
+
+
+func page() -> String:
+	return _page
+
+
+func is_next_steps() -> bool:
+	return _page == PAGE_NEXT
+
+
+## Switch to the opt-in next-steps page. Refused until all eight first-hour
+## rows are complete, so the second track cannot skip the first-hour guide.
+func show_next_steps() -> bool:
+	if not _main_complete():
+		return false
+	if _page == PAGE_NEXT:
+		return true
+	return _set_page(PAGE_NEXT)
+
+
+func show_first_hour() -> bool:
+	if _page == PAGE_FIRST:
+		return true
+	return _set_page(PAGE_FIRST)
+
+
+## Press the footer page button like a click/A. Returns false while hidden.
+func press_page_button() -> bool:
+	if _page_button == null or not _page_button.visible:
+		return false
+	_page_button.pressed.emit()
+	return true
+
+
+func page_button_visible() -> bool:
+	return _page_button != null and _page_button.visible
+
+
+func page_button_text() -> String:
+	return _page_button.text if _page_button != null else ""
+
+
+## Toggle one next-step checkbox like a click. Returns false when the row has
+## no manual check or the page is not active.
+func toggle_check(index: int) -> bool:
+	if index < 0 or index >= _rows.size() or _page != PAGE_NEXT:
+		return false
+	var check = (_rows[index] as Dictionary).get("check")
+	if not (check is CheckBox):
+		return false
+	var checkbox: CheckBox = check
+	checkbox.button_pressed = not checkbox.button_pressed
+	return true
 
 
 ## Shared Esc/B path: release focus but never dismiss. Returns true when the
@@ -880,6 +1176,7 @@ func accessibility_snapshot() -> Dictionary:
 	for index in _rows.size():
 		var entry: Dictionary = _rows[index]
 		var row: VBoxContainer = entry["row"]
+		var check = entry.get("check")
 		rows.append({
 			"index": index + 1,
 			"id": str(entry["id"]),
@@ -887,11 +1184,13 @@ func accessibility_snapshot() -> Dictionary:
 			"hint": str((entry["hint_label"] as Label).text),
 			"done": step_done(index),
 			"action": step_has_action(index),
+			"check": check is CheckBox and (check as CheckBox).accessibility_name != "",
 			"name": row.accessibility_name,
 			"description": row.accessibility_description,
 		})
 	return {
 		"locale": _i18n.locale() if _i18n != null else "",
+		"page": _page,
 		"title": {
 			"name": accessibility_name,
 			"description": accessibility_description,
@@ -908,6 +1207,12 @@ func accessibility_snapshot() -> Dictionary:
 		"residents": {
 			"name": _residents_label.accessibility_name,
 			"description": _residents_label.accessibility_description,
+		},
+		"page_button": {
+			"name": _page_button.accessibility_name,
+			"description": _page_button.accessibility_description,
+			"focus_mode": _page_button.focus_mode,
+			"visible": _page_button.visible,
 		},
 		"skip": {
 			"name": _skip.accessibility_name,
