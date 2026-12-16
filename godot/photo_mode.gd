@@ -34,6 +34,15 @@ extends RefCounted
 ##   Reduced motion needs no branch. The filter resets to None on every entry
 ##   and is never persisted. The `Environment` is snapshotted on entry and
 ##   restored exactly on exit, so no look change can leak past photo mode.
+## - `Z` / `X` (pad **LB** / **RB**) scrub the photo-only time of day in
+##   one-hour steps around the 24-hour clock, wrapping at midnight. The scrub
+##   stages the presentation clock on the day/night controller while the D-021
+##   simulation clock, save data, and checksums stay frozen and untouched; it
+##   works even when `[gameplay] day_night = false` pins noon. A localized
+##   readout caption shows the time and hint (EN/DE, own a11y label + polite
+##   live region), stays static so Reduced motion needs no branch, and is hidden
+##   for captures exactly like the lens/filter captions. Exit restores the
+##   normal day/night state, including after scene loads/cleanup.
 ## - Entry and exit each announce once through a zero-alpha polite live region.
 ##
 ## This module owns no input, no file naming policy beyond the slug and the
@@ -65,6 +74,12 @@ const FOV_DEFAULT := 75.0
 const TILT_MIN := -15.0
 const TILT_MAX := 15.0
 const TILT_STEP := 1.0
+## Photo-only time-of-day scrub: one hour per tap, wrapping around midnight.
+## Mirrors the fixed Z/X keys and pad LB/RB; nothing is persisted.
+const TIME_STEP_HOURS := 1.0
+const TIME_STEP := TIME_STEP_HOURS / 24.0
+const TIME_NOON := 0.5
+const A11Y_MAX := 120
 ## A never-overwrite name gets `-2`, `-3`, ... up to this many attempts, then
 ## the write fails instead of replacing anything.
 const MAX_NAME_ATTEMPTS := 1000
@@ -160,6 +175,11 @@ var _tilt := 0.0
 var _lens_base_fov := FOV_DEFAULT
 var _lens_base_pitch := 0.0
 var _lens_caption: Label
+var _time_caption: Label
+var _time_controller
+var _time_fraction := TIME_NOON
+var _time_base_fraction := TIME_NOON
+var _time_override_applied := false
 var _count_label: Label
 var _last_screenshot_path := ""
 var _screenshot_count := 0
@@ -293,6 +313,42 @@ func setup(
 	)
 	_lens_caption.visible = false
 	_root.add_child(_lens_caption)
+
+	# Time-of-day readout: names the photo-only clock and the scrub hint just
+	# above the lens caption. Static (no fade), so Reduced motion needs no
+	# branch, and its own polite live region like the filter/lens captions.
+	_time_caption = Label.new()
+	_time_caption.name = "PhotoModeTimeCaption"
+	_time_caption.anchor_left = 0.5
+	_time_caption.anchor_right = 0.5
+	_time_caption.anchor_top = 1.0
+	_time_caption.anchor_bottom = 1.0
+	_time_caption.offset_left = -260.0
+	_time_caption.offset_right = 260.0
+	_time_caption.offset_top = -216.0
+	_time_caption.offset_bottom = -184.0
+	_time_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_time_caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_time_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_time_caption.focus_mode = Control.FOCUS_NONE
+	_time_caption.add_theme_font_size_override("font_size", 14)
+	_time_caption.add_theme_color_override("font_color", Color(0.9, 0.95, 1.0))
+	_time_caption.add_theme_constant_override("outline_size", 5)
+	_time_caption.add_theme_color_override(
+		"font_outline_color", Color(0.04, 0.06, 0.09, 0.9)
+	)
+	_time_caption.accessibility_live = A11Y_LIVE_POLITE
+	_time_caption.accessibility_name = _bounded(
+		_t("base.ui.photo.time.a11y", "Photo time of day")
+	)
+	_time_caption.accessibility_description = _bounded(
+		_t(
+			"base.ui.photo.time.a11y_desc",
+			"Names the photo-mode time of day. Z and X or LB and RB scrub it."
+		)
+	)
+	_time_caption.visible = false
+	_root.add_child(_time_caption)
 	# Session capture counter. Its own label, hidden for every capture, so it
 	# can never appear in a screenshot.
 	_count_label = Label.new()
@@ -484,6 +540,138 @@ func _restore_environment() -> void:
 	_env_entries.clear()
 
 
+## --- Photo time-of-day scrub ----------------------------------------------
+## Presentation only: stages a time fraction on the day/night controller for
+## the active photo session. The D-021 simulation clock, save data, and core
+## checksums are never read or written; exit clears the override.
+
+## Give the module the day/night controller whose presentation clock to stage.
+## Passing null is legal: the readout still tracks and wraps, only the visible
+## sky/sun write is skipped.
+func set_time_controller(controller) -> void:
+	_time_controller = controller
+
+
+func time_fraction() -> float:
+	return _time_fraction
+
+
+func time_base_fraction() -> float:
+	return _time_base_fraction
+
+
+func time_dirty() -> bool:
+	return not is_equal_approx(_time_fraction, _time_base_fraction)
+
+
+## Always 0: the readout is static text, never a tween, so Reduced motion has
+## nothing to shorten. Exposed so the smoke can pin "instant".
+func time_fade_seconds() -> float:
+	return 0.0
+
+
+## Wrap any fraction into [0, 1); non-finite input falls back to noon instead
+## of poisoning the sky.
+static func wrap_fraction(fraction: float) -> float:
+	if not is_finite(fraction):
+		return TIME_NOON
+	return fposmod(fraction, 1.0)
+
+
+## `HH:MM` on the 24-hour clock for the current photo fraction. Whole-hour
+## steps land on exact hours; other values round to the nearest minute.
+func time_text() -> String:
+	var total_minutes := int(round(wrap_fraction(_time_fraction) * 24.0 * 60.0)) % (24 * 60)
+	return "%02d:%02d" % [total_minutes / 60, total_minutes % 60]
+
+
+## `Time · 12:00 · Z/X or LB/RB scrub` while active, empty when hidden.
+func time_caption_text() -> String:
+	if _time_caption == null or not _time_caption.visible:
+		return ""
+	return _time_caption.text
+
+
+func time_caption_visible() -> bool:
+	return _time_caption != null and _time_caption.visible
+
+
+func time_caption_node() -> Label:
+	return _time_caption
+
+
+## Move the photo-only clock by whole-hour `steps` (negative = earlier),
+## wrapping around midnight. Returns the new fraction. Zero is a no-op.
+func adjust_time(steps: int) -> float:
+	if steps == 0:
+		return _time_fraction
+	set_time_fraction(_time_fraction + float(steps) * TIME_STEP)
+	return _time_fraction
+
+
+## Set the photo-only time fraction, wrapping into [0, 1). Returns true when
+## the value changed. Staging the day/night presentation is skipped unless
+## active; nothing persists.
+func set_time_fraction(fraction: float) -> bool:
+	var next := wrap_fraction(fraction)
+	var changed := not is_equal_approx(next, _time_fraction)
+	_time_fraction = next
+	if _active:
+		_apply_time()
+	return changed
+
+
+func _capture_time() -> void:
+	_time_base_fraction = TIME_NOON
+	if _time_controller != null and is_instance_valid(_time_controller):
+		var current = _time_controller.get("day_fraction")
+		if current != null:
+			_time_base_fraction = wrap_fraction(float(current))
+	_time_fraction = _time_base_fraction
+	_time_override_applied = false
+
+
+func _apply_time() -> void:
+	_time_override_applied = true
+	if _time_controller != null and is_instance_valid(_time_controller) \
+			and _time_controller.has_method("apply_override"):
+		_time_controller.apply_override(_time_fraction)
+	_update_time_caption()
+
+
+func _restore_time() -> void:
+	if _time_override_applied and _time_controller != null \
+			and is_instance_valid(_time_controller) \
+			and _time_controller.has_method("restore_override"):
+		_time_controller.restore_override()
+	_time_override_applied = false
+	_time_fraction = TIME_NOON
+	_time_base_fraction = TIME_NOON
+
+
+func _update_time_caption() -> void:
+	if _time_caption == null:
+		return
+	var shown := _active
+	_time_caption.text = _t(
+		"base.ui.photo.time.caption",
+		"Time · {time} · Z/X or LB/RB scrub",
+		{"time": time_text()}
+	)
+	_time_caption.visible = shown
+	if shown:
+		_time_caption.accessibility_name = _bounded(
+			_t("base.ui.photo.time.a11y", "Photo time of day")
+		)
+		_time_caption.accessibility_description = _bounded(_time_caption.text)
+
+
+func _bounded(text: String) -> String:
+	if text.length() <= A11Y_MAX:
+		return text
+	return text.substr(0, A11Y_MAX)
+
+
 ## --- Lens (field of view + tilt) ------------------------------------------
 ## Presentation only: two writes to the live camera, `fov` and the orbit pitch,
 ## captured on entry and put back on exit. Nothing here reads or writes
@@ -669,6 +857,8 @@ func enter() -> bool:
 	_apply_filter(0, false)
 	_capture_lens()
 	_apply_lens()
+	_capture_time()
+	_update_time_caption()
 	_hint.text = _t("base.ui.photo.hint", "Photo mode · P to exit")
 	_hint.text = _t("base.ui.photo.hint", "Photo mode · P to exit · L gallery")
 	_hint.modulate.a = 1.0
@@ -699,11 +889,16 @@ func exit() -> bool:
 			_perf_hud.hide_hud(false)
 	_hud_entries.clear()
 	_world_entries.clear()
-	# Drop the look and put the Environment back exactly as it was on entry.
+	# Drop the look and put the Environment/day-night sky back exactly as it
+	# was on entry. The photo time override is cleared before the snapshot
+	# restore so the pinned/live day/night state wins.
 	_apply_filter_visuals(false)
 	_filter_index = 0
 	if _filter_caption != null:
 		_filter_caption.visible = false
+	_restore_time()
+	if _time_caption != null:
+		_time_caption.visible = false
 	_restore_environment()
 	# The lens is a borrow: hand the camera back exactly as it arrived.
 	_restore_lens()
@@ -808,6 +1003,12 @@ func begin_capture() -> void:
 			{"item": _lens_caption, "visible": _lens_caption.visible}
 		)
 		_lens_caption.visible = false
+	# And the time readout: HUD text only, never in the captured frame.
+	if _time_caption != null:
+		_capture_entries.append(
+			{"item": _time_caption, "visible": _time_caption.visible}
+		)
+		_time_caption.visible = false
 	_capture_hint_hidden = not _hint.visible
 
 
@@ -952,6 +1153,12 @@ func snapshot() -> Dictionary:
 		"lens_caption": lens_caption_text(),
 		"lens_base_fov": _lens_base_fov,
 		"lens_base_pitch": _lens_base_pitch,
+		"time_fraction": _time_fraction,
+		"time_base_fraction": _time_base_fraction,
+		"time_text": time_text(),
+		"time_caption": time_caption_text(),
+		"time_caption_visible": time_caption_visible(),
+		"time_fade": time_fade_seconds(),
 		"environment": environment_snapshot(),
 	}
 

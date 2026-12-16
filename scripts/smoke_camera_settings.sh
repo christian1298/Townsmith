@@ -5,6 +5,8 @@
 #   MENU_CAMERA       sensitivity + invert rows (existing)
 #   CAMERA_SETTINGS   edge scroll + zoom to cursor, defaults off, dead zone,
 #                     modal blocking, persistence, menu rows/a11y/focus, EN/DE
+#   SETTINGS_ROWS     the same rows in the main-menu Save/Cancel/Reset overlay
+#                     and the pause menu (pad/key toggle, live apply, persist)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GODOT_BIN="${GODOT:-godot}"
@@ -68,6 +70,17 @@ if ! grep -q '^CAMERA_SETTINGS_SMOKE status=ok$' <<<"$OUTPUT2"; then
 	echo "Camera settings smoke failed: no CAMERA_SETTINGS_SMOKE marker" >&2
 	exit 1
 fi
+LINE3="$(grep '^SETTINGS_ROWS ' <<<"$OUTPUT2" | tail -1 || true)"
+if [[ -z "$LINE3" ]]; then
+	echo "Camera settings smoke failed: no SETTINGS_ROWS marker" >&2
+	exit 1
+fi
+CONTRACT3='^SETTINGS_ROWS status=ok checks=[0-9]+ rows=1 live=1 persist=1 cancel=1 reset=1 pad=1 i18n=1 pause=1$'
+if [[ ! "$LINE3" =~ $CONTRACT3 ]]; then
+	echo "Camera settings contract mismatch: $LINE3" >&2
+	exit 1
+fi
 echo "$LINE2"
+echo "$LINE3"
 echo "MENU_CAMERA_SMOKE status=ok"
 echo "CAMERA_SETTINGS_SMOKE status=ok"

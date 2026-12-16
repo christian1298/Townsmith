@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - design
@@ -198,6 +198,7 @@ The world is not a fixed city tile. It is an **effectively infinite**, procedura
 - The player paints zone cells on the ground with the **Zone** tool (`O`): 4 m residential, commercial, industrial, or park cells, selected with `1`–`4` and erased with `0`. A drag paints a straight run; `Esc` cancels the run or leaves the tool. `Shift+O` toggles the semi-transparent colour layer and its legend, which names residential green, commercial blue, industrial amber, and park teal in text.
 - While the Zone tool is open, painted cells with road frontage carry a subtle static demand tint derived from the same housing/jobs gap math as the demand hints overlay: green when that zone kind is in demand, amber when balanced, red when over-supplied (park cells, off-road cells, and a city with no data stay untinted). The zone legend names the three colors and current gaps, the tint refreshes at ~1 Hz, hides on exit and in photo mode, and never mutates the zone store.
 - Painted cells are stored per cell in the world save and are the source of truth for a district's home/work mix (D-050). Residential cells weight the resident side of D-030's tax multiplier, commercial and industrial cells the business side, and park cells stay neutral. A world with no painted cells writes no `zones` object and keeps its previous save bytes.
+- The F1 dashboard's **Zone mix** section is a read-only readout of painted cells: with no settlement selected it shows the city-wide residential, commercial, industrial, and park counts and percentages, the total zoned cells, and the home/work mix; selecting a settlement switches to the counts attributed to that settlement by cell-centre containment (nearest containing settlement, lower id on a tie) and labels the attribution honestly. A settlement or city with no painted cells shows `No zoned cells yet` with `—` instead of fabricated zeros. It never runs simulation, charges, or writes a save.
 - Zoned growth consumes demand: citizens need housing, shops need customers, factories need workers and freight.
 - The player can steer growth with taxes, policies, district rules, and blueprint allowlists.
 - If the library has no suitable blueprint, the city can fall back to a small set of **starter blueprints** shipped with the game. Modders and players can replace them.
@@ -371,6 +372,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 
 - The Mayor bus tool (`Shift+L`) draws a polyline of stops along road cells: click/A adds a stop, dragging paints consecutive road cells, `Enter`/A commits a line with a fixed 5,000 build cost, and `Esc`/B cancels. Backspace removes the last pending stop; aiming at a committed stop or line and pressing the tool key or Backspace starts a removal confirmation that refunds 50% (2,500).
 - A committed line carries 40 passengers, a 600 s headway, and a 2.0 fare. The overlay draws deterministic per-line colored ribbons and named stop discs (`Line N · Stop K`); the HUD chip reads live lines, stops, riders/day, and coverage from `transit_state()`.
+- `Ctrl+M` (or the focusable **Bus markers** HUD button, or pad MISC1) toggles a read-only stop-post and rider overlay: one post per snapped stop cell coloured by line and one rider capsule per line moving deterministically by `game_seconds` modulo the line headway. Reduced motion pins the rider phase; the toggle never mutates the transit, placement, or economy stores, photo mode hides and restores the layer/chip/button, save/load clears it, and the localized legend names line/stop/rider counts. See [[100 - Manual Test Checklist]] B-76.
 - Ridership is aggregate: a deterministic share of commute trips whose home and workplace lie within 250 m of a line's stops, capped by daily line capacity. The store writes no `transit` save key while empty.
 
 ### Traffic

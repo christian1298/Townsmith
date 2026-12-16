@@ -30,9 +30,11 @@ const CitizenDetail = preload("res://citizen_detail.gd")
 const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
+const ZoneMixPanel = preload("res://zone_mix_panel.gd")
 const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
+const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
@@ -89,6 +91,7 @@ const GAMEPAD_ACTIONS := [
 	"time_focus",
 	"guide",
 	"detail",
+	"bus_markers",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -147,6 +150,7 @@ const BUS_DEFAULT_FARE := 2.0
 const BUS_MAX_STOPS := 256
 const BUS_AIM_RADIUS_M := 8.0
 const BUS_REFRESH_SECONDS := 1.0
+const BUS_MARKERS_REFRESH_SECONDS := 1.0
 ## Bulldoze outline. The fill is deliberately translucent so the red box reads
 ## as a target, not a replacement mesh. The pulse is skipped entirely under
 ## Reduced motion (docs/102); it never changes the target or the refund.
@@ -163,6 +167,8 @@ const BULLDOZE_DRAG_MAX := 64
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Budget breakdown rows own while focused.
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Zone mix rows own while focused.
+const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -771,6 +777,15 @@ var bus_refresh_accum := 0.0
 var _bus_hover_valid := false
 var _bus_hover_cell := Vector2i(-999999, -999999)
 var _bus_last_commit: Dictionary = {}
+var zone_mix_panel: VBoxContainer
+## Read-only bus stop/riders overlay (Ctrl+M). Draws one stop post per snapped
+## stop cell and one rider capsule per line; view only, never a bridge write.
+## Its chip and focusable button use distinct names from the bus line tool.
+var bus_markers
+var bus_markers_refresh_accum := 0.0
+var bus_markers_chip: PanelContainer
+var bus_markers_chip_label: Label
+var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -899,6 +914,7 @@ const CONTROLS_HELP_KEYS := [
 	"Shift+G",
 	"Shift+T",
 	"Shift+L",
+	"Ctrl+M",
 	"I / U / K",
 	"F",
 	"Shift+F",
@@ -1511,6 +1527,14 @@ func _process(delta: float) -> void:
 			_refresh_bus_overlay()
 	else:
 		bus_refresh_accum = 0.0
+	# Bus stop posts and rider markers refresh once a second while enabled.
+	if bus_markers != null and bus_markers.is_enabled():
+		bus_markers_refresh_accum += delta
+		if bus_markers_refresh_accum >= BUS_MARKERS_REFRESH_SECONDS:
+			bus_markers_refresh_accum = 0.0
+			_refresh_bus_markers()
+	else:
+		bus_markers_refresh_accum = 0.0
 	if service_coverage_visible:
 		service_coverage_refresh_accum += delta
 		if service_coverage_refresh_accum >= SERVICE_COVERAGE_REFRESH_SECONDS:
@@ -1626,6 +1650,12 @@ func _process(delta: float) -> void:
 	_update_bulldoze_pulse(delta)
 	_update_zone_cursor()
 	if mode == "mayor" and mayor_camera != null:
+		# Pointer-camera settings are live: a pause-menu or settings preview
+		# applies on the next running frame without reloading the world.
+		mayor_camera.set_edge_scroll(MenuSettings.ensure_camera_edge_scroll_loaded())
+		mayor_camera.set_zoom_to_cursor(
+			MenuSettings.ensure_camera_zoom_to_cursor_loaded()
+		)
 		_update_follow(delta)
 		var ground: float = core.world_height_at(
 			SEED, mayor_camera.target.x, mayor_camera.target.z
@@ -1768,6 +1798,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				photo_mode.adjust_tilt(-1)
 			elif event.physical_keycode == KEY_PERIOD:
 				photo_mode.adjust_tilt(1)
+			elif event.physical_keycode == KEY_Z:
+				photo_mode.adjust_time(-1)
+			elif event.physical_keycode == KEY_X:
+				photo_mode.adjust_time(1)
 			elif event.physical_keycode == KEY_L:
 				# Local photo gallery (docs/102 §4); browse only, no world write.
 				_open_photo_gallery()
@@ -2145,7 +2179,13 @@ func _unhandled_input(event: InputEvent) -> void:
 							# `Shift+M` is the move tool. Plain `M` is the
 							# minimap, so the chord is not free-standing.
 							_toggle_building_move()
-					elif not event.ctrl_pressed:
+					elif event.ctrl_pressed:
+						# `Ctrl+M` is the read-only bus stop/riders overlay.
+						# Plain `M` stays the minimap; the chord was free in
+						# Mayor mode (the minimap branch deliberately skipped
+						# Ctrl+modified presses).
+						_toggle_bus_markers()
+					else:
 						# Read-only view toggle. M is otherwise the Architect-mode
 						# "back to Mayor" key, which is handled before this match.
 						_toggle_minimap()
@@ -2941,6 +2981,10 @@ func _setup_ui() -> void:
 	dashboard_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	dashboard_text.custom_minimum_size = Vector2(0.0, 420.0)
 	dashboard_box.add_child(dashboard_text)
+	zone_mix_panel = ZoneMixPanel.new()
+	zone_mix_panel.name = "ZoneMixPanel"
+	zone_mix_panel.configure(i18n)
+	dashboard_box.add_child(zone_mix_panel)
 	budget_panel = BudgetBreakdown.new()
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
@@ -3022,6 +3066,7 @@ func _setup_ui() -> void:
 	_setup_stamp_ui(layer)
 	_setup_stalled_ui(layer)
 	_setup_bus_ui(layer)
+	_setup_bus_markers(layer)
 	_setup_building_move(layer)
 	_setup_terraform(layer)
 	_setup_pedestrian(layer)
@@ -3104,6 +3149,7 @@ func _setup_photo_mode() -> void:
 		day_night_environment
 	)
 	photo_mode.set_lens_camera(mayor_camera)
+	photo_mode.set_time_controller(day_night)
 	# Gallery: local thumbnails only, on its own layer above photo mode. It is
 	# created here so the world owns its lifetime and closes it on exit.
 	photo_gallery = PhotoGallery.new()
@@ -4021,6 +4067,8 @@ func _photo_hud_items() -> Array:
 		achievements_panel,
 		bus_chip,
 		bus_button,
+		bus_markers_chip,
+		bus_markers_button,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -4037,6 +4085,7 @@ func _photo_world_items() -> Array:
 		event_markers_root,
 		bus_overlay,
 		pedestrian_overlay,
+		bus_markers,
 	]
 	if tourism_markers != null:
 		items.append_array(tourism_markers.photo_items())
@@ -5075,6 +5124,10 @@ func _input(event: InputEvent) -> void:
 						photo_mode.adjust_tilt(1)
 					JOY_BUTTON_DPAD_DOWN:
 						photo_mode.adjust_tilt(-1)
+					JOY_BUTTON_LEFT_SHOULDER:
+						photo_mode.adjust_time(-1)
+					JOY_BUTTON_RIGHT_SHOULDER:
+						photo_mode.adjust_time(1)
 		return
 	# Read-only minimap zoom: pad LT/RT while the panel is open. Both trigger
 	# axes are unused elsewhere, and this runs after the modal gates above.
@@ -5122,6 +5175,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "guide"
 			JOY_BUTTON_RIGHT_SHOULDER:
 				return "detail"
+			JOY_BUTTON_MISC1:
+				return "bus_markers"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -5220,14 +5275,34 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and budget_panel.focused_index() == 0 \
+				and zone_mix_panel != null:
+			handled = zone_mix_panel.focus_last()
+		elif action == "ui_up" and budget_panel.focused_index() == 0 \
 				and demand_panel != null:
 			handled = demand_panel.focus_last()
 		else:
 			handled = budget_panel.handle_pad(action)
+	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
+			and ZONE_MIX_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and zone_mix_panel.focused_index() == 0 \
+				and demand_panel != null:
+			handled = demand_panel.focus_last()
+		elif action == "ui_down" \
+				and zone_mix_panel.focused_index() == zone_mix_panel.rows().size() - 1 \
+				and budget_panel != null:
+			handled = budget_panel.focus_first()
+		else:
+			handled = zone_mix_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_down" \
+				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
+				and zone_mix_panel != null:
+			handled = zone_mix_panel.focus_first()
 		elif action == "ui_down" \
 				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
 				and budget_panel != null:
@@ -5358,6 +5433,9 @@ func _dispatch_gamepad(action: String) -> bool:
 					handled = true
 				else:
 					handled = _focus_detail_card()
+			"bus_markers":
+				_toggle_bus_markers()
+				handled = true
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -6971,6 +7049,144 @@ func _refresh_bus_chip() -> void:
 		"hint": _bus_tool_hint() if bus_mode else i18n.t("base.ui.bus.chip_hint"),
 	})
 	bus_chip_label.accessibility_description = bus_chip_label.accessibility_name
+
+
+# --- Read-only bus stop markers (Ctrl+M, docs/100 B-76) --------------------
+
+## Bus stop posts and moving riders. Built once before photo mode captures the
+## HUD/world hide lists; the node owns no instance until enabled. The
+## focusable button sits between the bus line tool button and the build strip,
+## and the pad MISC1 action mirrors the keyboard chord.
+func _setup_bus_markers(layer: CanvasLayer) -> void:
+	bus_markers = BusMarkers.new()
+	bus_markers.name = "BusMarkers"
+	bus_markers.configure(i18n)
+	add_child(bus_markers)
+
+	bus_markers_chip = PanelContainer.new()
+	bus_markers_chip.name = "BusMarkersChip"
+	bus_markers_chip.anchor_top = 1.0
+	bus_markers_chip.anchor_bottom = 1.0
+	bus_markers_chip.offset_left = 16.0
+	bus_markers_chip.offset_right = 540.0
+	bus_markers_chip.offset_top = -396.0
+	bus_markers_chip.offset_bottom = -352.0
+	bus_markers_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bus_markers_chip.focus_mode = Control.FOCUS_NONE
+	bus_markers_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.06, 0.1, 0.12, 0.92)
+	chip_style.border_color = Color(0.4, 0.82, 0.95, 0.9)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	bus_markers_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(bus_markers_chip)
+	bus_markers_chip_label = Label.new()
+	bus_markers_chip_label.name = "BusMarkersChipLabel"
+	bus_markers_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bus_markers_chip_label.add_theme_font_size_override("font_size", 14)
+	bus_markers_chip_label.add_theme_color_override("font_color", Color(0.84, 0.96, 1.0))
+	bus_markers_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bus_markers_chip.add_child(bus_markers_chip_label)
+
+	bus_markers_button = Button.new()
+	bus_markers_button.name = "BusMarkersButton"
+	bus_markers_button.text = i18n.t("base.ui.bus_markers.button")
+	bus_markers_button.focus_mode = Control.FOCUS_ALL
+	bus_markers_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	bus_markers_button.anchor_left = 0.5
+	bus_markers_button.anchor_right = 0.5
+	bus_markers_button.anchor_top = 1.0
+	bus_markers_button.anchor_bottom = 1.0
+	bus_markers_button.offset_left = -572.0
+	bus_markers_button.offset_right = -428.0
+	bus_markers_button.offset_top = -54.0
+	bus_markers_button.offset_bottom = -14.0
+	bus_markers_button.add_theme_font_size_override("font_size", 14)
+	bus_markers_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
+	ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	bus_markers_button.add_theme_stylebox_override("focus", ring)
+	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
+	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
+	bus_markers_button.pressed.connect(_toggle_bus_markers)
+	layer.add_child(bus_markers_button)
+
+
+## Ctrl+M / pad MISC1 view toggle only: no bridge write, no simulation step,
+## no save change.
+func _toggle_bus_markers() -> bool:
+	if bus_markers == null:
+		return false
+	if _editing_blocked():
+		return false
+	var enabled: bool = bus_markers.toggle()
+	var state := _refresh_bus_markers()
+	if enabled:
+		_show_campaign_toast(bus_markers.legend_text(), CAMPAIGN_TOAST_SECONDS, "info", "system")
+	_update_hud()
+	return enabled
+
+
+## One bounded read per call. The overlay is a pure function of these payloads,
+## so the smoke feeds fixtures without a bridge or a world.
+func _refresh_bus_markers() -> Dictionary:
+	if bus_markers == null or core == null:
+		return {}
+	var state: Dictionary
+	if bus_markers.is_enabled():
+		state = bus_markers.refresh(
+			core.transit_state(),
+			core.transit_lines(),
+			_game_seconds,
+			MenuSettings.ensure_reduced_motion_loaded(),
+			Callable(self, "_bus_marker_height")
+		)
+	else:
+		state = bus_markers.refresh({}, {}, 0.0, true)
+	bus_markers_refresh_accum = 0.0
+	_refresh_bus_markers_chip()
+	return state
+
+
+func _bus_marker_height(x: float, z: float) -> float:
+	if core == null:
+		return 0.0
+	return float(core.world_height_at(SEED, x, z))
+
+
+func _refresh_bus_markers_chip() -> void:
+	if bus_markers_chip == null or bus_markers == null:
+		return
+	bus_markers_chip.visible = bus_markers.is_enabled()
+	if bus_markers_button != null:
+		bus_markers_button.text = (
+			i18n.t("base.ui.bus_markers.active")
+			if bus_markers.is_enabled()
+			else i18n.t("base.ui.bus_markers.button")
+		)
+	if not bus_markers_chip.visible:
+		if bus_markers_chip_label != null:
+			bus_markers_chip_label.text = ""
+		return
+	if bus_markers_chip_label != null:
+		var legend: String = bus_markers.legend_text()
+		bus_markers_chip_label.text = legend
+		bus_markers_chip_label.accessibility_name = bus_markers.legend_a11y_text()
+		bus_markers_chip_label.accessibility_description = legend
+
+
+## Forget the overlay on a world load: markers clear, the chip hides, and the
+## player can re-enable it against the loaded city.
+func _reset_bus_markers() -> void:
+	if bus_markers != null:
+		bus_markers.set_enabled(false)
+		bus_markers.refresh({}, {}, 0.0, true)
+	bus_markers_refresh_accum = 0.0
+	_refresh_bus_markers_chip()
 
 
 ## Shift+U utility lines. Built once in `_ready`; the node owns no instance
@@ -10619,7 +10835,22 @@ func _building_detail_state() -> Dictionary:
 				"job_slots": job_slots,
 			}
 
-	missing["services"] = "base.ui.building_detail.missing.services_not_tracked"
+	var connections: Dictionary = core.building_service_connections(SEED, placement_id)
+	var connection_ok := bool(connections.get("ok", false))
+	for network in ["water", "power", "waste", "school", "clinic", "police", "fire"]:
+		var field := "service_%s" % network
+		var raw = connections.get(network, {}) if connection_ok else {}
+		if not (raw is Dictionary) or not bool((raw as Dictionary).get("tracked", false)):
+			missing[field] = "base.ui.building_detail.missing.services_not_tracked"
+			continue
+		var entry: Dictionary = raw
+		state[field] = {
+			"tracked": true,
+			"covered": bool(entry.get("covered", false)),
+			"status": str(entry.get("status", "not_covered")),
+			"source_count": int(entry.get("source_count", 0)),
+			"source_name": str(entry.get("source_name", "")),
+		}
 	state["missing"] = missing
 	return state
 
@@ -10955,6 +11186,11 @@ func _exit_photo_mode() -> bool:
 		return false
 	if not photo_mode.exit():
 		return false
+	# Photo time scrub is presentation-only: replay the normal simulated clock
+	# and [gameplay] day_night setting so a pinned noon or live cycle is back
+	# exactly as before entry.
+	if day_night != null:
+		day_night.apply(_game_seconds, MenuSettings.ensure_day_night_loaded(), true)
 	if photo_gallery != null:
 		photo_gallery.close()
 	if data_table != null and data_table.is_open():
@@ -11017,7 +11253,7 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 			photo_gallery.back()
 		KEY_L:
 			photo_gallery.close()
-		KEY_F12, KEY_G:
+		KEY_F12, KEY_G, KEY_Z, KEY_X:
 			pass
 		_:
 			return false
@@ -11046,6 +11282,8 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 			photo_gallery.request_delete()
 		JOY_BUTTON_Y:
 			photo_gallery.close()
+		JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER:
+			pass
 		_:
 			return false
 	return true
@@ -11537,6 +11775,8 @@ func _update_dashboard() -> void:
 	_refresh_tourism_state()
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities, health_state_cache, crime_last_state)
+	if zone_mix_panel != null:
+		zone_mix_panel.refresh(core.zone_mix_state(SEED), selected_settlement_id)
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
 	var population := int(city.get("population", 0))
@@ -16148,6 +16388,12 @@ func _finish_save_failure(result: Dictionary) -> void:
 
 
 func _exit_tree() -> void:
+	# Scene cleanup clears photo mode and its presentation-only time override
+	# before the nodes and day/night environment go away.
+	if photo_mode != null and photo_mode.is_active():
+		photo_mode.exit()
+	if day_night != null:
+		day_night.restore_override()
 	if MenuSettings.autosave_bus.changed.is_connected(_on_autosave_setting_changed):
 		MenuSettings.autosave_bus.changed.disconnect(_on_autosave_setting_changed)
 	if _async_save_token != 0:
@@ -16641,6 +16887,10 @@ func _touch_slot_info() -> void:
 
 
 func _load_world(from_menu := false) -> bool:
+	# A scene/save load must never leave a photo time override or hidden HUD
+	# state behind; clear the view-only mode first.
+	if photo_mode != null and photo_mode.is_active():
+		_exit_photo_mode()
 	var source := _load_source_path()
 	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
@@ -16669,6 +16919,7 @@ func _load_world(from_menu := false) -> bool:
 	# old completion line.
 	_reset_construction_announcements()
 	_reset_stalled_sites()
+	_reset_bus_markers()
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
@@ -16784,11 +17035,12 @@ func _foundation_matches_bounds(node: Node) -> bool:
 
 ## Smoke-only: dispatch one synthetic key through the real input handler so the
 ## dashboard policy bindings are exercised, not just their action helpers.
-func _smoke_press_key(code: int, shift := false, alt := false) -> void:
+func _smoke_press_key(code: int, shift := false, alt := false, ctrl := false) -> void:
 	var event := InputEventKey.new()
 	event.physical_keycode = code
 	event.shift_pressed = shift
 	event.alt_pressed = alt
+	event.ctrl_pressed = ctrl
 	event.pressed = true
 	_unhandled_input(event)
 
@@ -17454,6 +17706,16 @@ func _run_photo_smoke() -> void:
 	var gallery_corrupt_ok := false
 	var gallery_pad_ok := false
 	var gallery_i18n_ok := true
+	# Time-of-day scrub contract (own marker, older lines stay byte-stable).
+	var time_checks := 0
+	var time_status := "ok"
+	var time_day_ok := false
+	var time_night_ok := false
+	var time_readonly_ok := false
+	var time_restore_ok := false
+	var time_capture_ok := false
+	var time_i18n_ok := false
+	var time_pad_ok := false
 
 	_clear_photo_screenshots()
 	# Make the perf HUD observable and leave one HUD surface deliberately hidden
@@ -17943,6 +18205,335 @@ func _run_photo_smoke() -> void:
 			or absf(photo_mode.tilt() - base_pitch) > 0.001:
 		lens_status = "restore"
 
+	# --- photo time-of-day scrub: wrap, gradient, readonly, restore --------
+	# Capture the live normal day/night + store state before entering. Time
+	# scrubbing must stage only the presentation clock on the day/night
+	# controller: sim clock, saves, core checksums and the [gameplay] setting
+	# stay untouched, and exit puts the exact normal state (or pinned noon)
+	# back.
+	var time_sim_before = _photo_sim_checksum()
+	var time_seconds_before = _game_seconds
+	var time_accum_before = construction_tick_accum
+	var time_day_setting: bool = MenuSettings.ensure_day_night_loaded()
+	var time_hud_before: Dictionary = perf_hud_values()
+	var time_normal_day: Dictionary = day_night.snapshot()
+	var time_normal_env: Dictionary = photo_mode.environment_snapshot()
+	var time_normal_day_text = var_to_str(time_normal_day)
+	var time_normal_env_text = var_to_str(time_normal_env)
+	# Keyboard P enters and starts on the current normal day/night fraction.
+	_unhandled_input(key)
+	time_checks += 1
+	var time_base_expected := float(time_normal_day["day_fraction"])
+	if not photo_mode.is_active() \
+			or not is_equal_approx(photo_mode.time_fraction(), time_base_expected) \
+			or not photo_mode.time_caption_visible() \
+			or photo_mode.time_dirty() \
+			or photo_mode.time_caption_text() != i18n.t(
+				"base.ui.photo.time.caption",
+				{"time": photo_mode.time_text()}
+			):
+		time_status = "entry"
+	# Z steps back one hour and wraps midnight; X steps forward and wraps too.
+	photo_mode.set_time_fraction(0.0)
+	var z_key := InputEventKey.new()
+	z_key.physical_keycode = KEY_Z
+	z_key.pressed = true
+	_unhandled_input(z_key)
+	var wrap_back_ok = is_equal_approx(photo_mode.time_fraction(), 23.0 / 24.0) \
+		and photo_mode.time_text() == "23:00"
+	var x_key := InputEventKey.new()
+	x_key.physical_keycode = KEY_X
+	x_key.pressed = true
+	_unhandled_input(x_key)
+	var wrap_forward_ok = is_equal_approx(photo_mode.time_fraction(), 0.0) \
+		and photo_mode.time_text() == "00:00"
+	var wrap_safe_ok = is_equal_approx(
+		PhotoMode.wrap_fraction(INF), PhotoMode.TIME_NOON
+	) and is_equal_approx(PhotoMode.wrap_fraction(-0.25), 0.75)
+	time_checks += 1
+	if not (wrap_back_ok and wrap_forward_ok and wrap_safe_ok):
+		time_status = "wrap"
+	# Noon: bright/warm sun, bright blue zenith and horizon; the procedural
+	# sky material follows the controller's gradient fields.
+	photo_mode.set_time_fraction(PhotoMode.TIME_NOON)
+	var day_snap: Dictionary = day_night.snapshot()
+	var day_zenith: Color = day_snap["sky_zenith_color"]
+	var day_horizon: Color = day_snap["sky_horizon_color"]
+	var day_light_energy := float(day_snap["light_energy"])
+	var day_ambient_energy := float(day_snap["ambient_energy"])
+	var day_light_rot: Vector3 = day_night.light.rotation_degrees
+	var sky_mat = day_night.environment.sky.sky_material if (
+		day_night.environment.sky != null
+	) else null
+	var sky_on_material_ok = day_night.environment.background_mode \
+		== Environment.BG_SKY and day_night.environment.sky != null \
+		and sky_mat is ProceduralSkyMaterial \
+		and (sky_mat as ProceduralSkyMaterial).sky_top_color.is_equal_approx(
+			day_night.sky_zenith_color
+		) and (sky_mat as ProceduralSkyMaterial).sky_horizon_color.is_equal_approx(
+			day_night.sky_horizon_color
+		)
+	var dawn_snap: Dictionary = DayNight.sample(15.0, true)
+	var dusk_snap: Dictionary = DayNight.sample(45.0, true)
+	var dawn_horizon: Color = dawn_snap["sky_horizon_color"]
+	var dusk_horizon: Color = dusk_snap["sky_horizon_color"]
+	var dawn_zenith: Color = dawn_snap["sky_zenith_color"]
+	var midnight_snap: Dictionary = DayNight.sample(0.0, true)
+	var midnight_ground: Color = midnight_snap["sky_ground_color"]
+	# Dusk through the actual scrub path: warm horizon, 18:00 readout.
+	photo_mode.set_time_fraction(0.75)
+	var dusk_scrub_horizon: Color = day_night.sky_horizon_color
+	var dusk_scrub_ok = photo_mode.time_text() == "18:00" \
+		and is_equal_approx(day_night.day_fraction, 0.75) \
+		and dusk_scrub_horizon.r > dusk_scrub_horizon.b \
+		and (dusk_scrub_horizon as Color).is_equal_approx(
+			(sky_mat as ProceduralSkyMaterial).sky_horizon_color
+		)
+	time_checks += 1
+	if not (sky_on_material_ok and day_light_energy > 0.0 \
+			and day_ambient_energy > 0.0 \
+			and day_zenith.b > day_zenith.r \
+			and dawn_horizon.r > dawn_horizon.b \
+			and dusk_horizon.r > dusk_horizon.b \
+			and not (dawn_horizon as Color).is_equal_approx(dusk_horizon) \
+			and day_zenith.get_luminance() > dawn_zenith.get_luminance() \
+			and dawn_zenith.get_luminance() > midnight_ground.get_luminance() \
+			and dusk_scrub_ok \
+			and photo_mode.time_caption_text() == i18n.t(
+				"base.ui.photo.time.caption", {"time": "18:00"}
+			)):
+		time_status = "gradient"
+	# Midnight: darker blue night sky/horizon, cool moon, lower energy, but the
+	# readable ambient floor and a moved sun/moon angle remain.
+	photo_mode.set_time_fraction(0.0)
+	var night_snap: Dictionary = day_night.snapshot()
+	var night_zenith: Color = night_snap["sky_zenith_color"]
+	var night_horizon: Color = night_snap["sky_horizon_color"]
+	var night_light_color: Color = night_snap["light_color"]
+	var night_light_energy := float(night_snap["light_energy"])
+	var night_ambient_energy := float(night_snap["ambient_energy"])
+	var night_light_rot: Vector3 = day_night.light.rotation_degrees
+	time_day_ok = sky_on_material_ok and dusk_scrub_ok \
+		and day_light_energy > night_light_energy \
+		and day_ambient_energy > night_ambient_energy \
+		and day_zenith.get_luminance() > night_zenith.get_luminance() \
+		and day_horizon.get_luminance() > night_horizon.get_luminance() \
+		and day_zenith.b > day_zenith.r
+	time_night_ok = is_equal_approx(float(night_snap["day_fraction"]), 0.0) \
+		and night_light_energy > 0.0 \
+		and night_light_energy < day_light_energy \
+		and night_ambient_energy >= DayNight.NIGHT_AMBIENT_FLOOR \
+		and night_ambient_energy < day_ambient_energy \
+		and night_light_color.b > night_light_color.r \
+		and night_zenith.get_luminance() < day_zenith.get_luminance() \
+		and night_horizon.get_luminance() < day_horizon.get_luminance() \
+		and not night_light_rot.is_equal_approx(day_light_rot) \
+		and night_light_rot.is_equal_approx(Vector3(
+			float(night_snap["light_pitch_deg"]),
+			float(night_snap["light_yaw_deg"]),
+			0.0
+		))
+	time_checks += 1
+	if not (time_day_ok and time_night_ok):
+		time_status = "day_night"
+	# Frozen-mode process frame: the D-021 clock, store checksums, HUD
+	# day/tick, and [gameplay] day_night all stay untouched while scrubbed.
+	var seconds_mid = _game_seconds
+	var accum_mid = construction_tick_accum
+	var sim_mid = _photo_sim_checksum()
+	var hud_mid: Dictionary = perf_hud_values()
+	_process(0.5)
+	var hud_after: Dictionary = perf_hud_values()
+	time_readonly_ok = photo_mode.is_active() \
+		and _game_seconds == time_seconds_before \
+		and _game_seconds == seconds_mid \
+		and construction_tick_accum == time_accum_before \
+		and construction_tick_accum == accum_mid \
+		and _photo_sim_checksum() == time_sim_before \
+		and _photo_sim_checksum() == sim_mid \
+		and int(hud_after.get("day", -999)) == int(time_hud_before.get("day", -998)) \
+		and int(hud_after.get("tick", -999)) == int(time_hud_before.get("tick", -998)) \
+		and int(hud_after.get("day", -999)) == int(hud_mid.get("day", -998)) \
+		and int(hud_after.get("tick", -999)) == int(hud_mid.get("tick", -998)) \
+		and MenuSettings.ensure_day_night_loaded() == time_day_setting
+	time_checks += 1
+	if not time_readonly_ok:
+		time_status = "readonly"
+	# Capture hides the readout like the filter/lens captions; its a11y labels
+	# stay bounded, non-interactive, and polite. The readout is static, so
+	# Reduced motion has nothing to shorten.
+	var time_label: Label = photo_mode.time_caption_node()
+	var time_before_capture = photo_mode.time_caption_text()
+	photo_mode.begin_capture()
+	var capture_hides_time = not photo_mode.time_caption_visible() \
+		and photo_mode.time_caption_text().is_empty()
+	photo_mode.end_capture()
+	var capture_restores_time = photo_mode.time_caption_visible() \
+		and photo_mode.time_caption_text() == time_before_capture
+	var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	var reduced_still_ok = photo_mode.time_caption_visible() \
+		and photo_mode.time_fade_seconds() == 0.0
+	MenuSettings.apply_reduced_motion(motion_before)
+	var time_a11y_ok = time_label != null \
+		and time_label.accessibility_name.length() <= 120 \
+		and time_label.accessibility_description.length() <= 120 \
+		and time_label.accessibility_description == time_before_capture \
+		and time_label.mouse_filter == Control.MOUSE_FILTER_IGNORE \
+		and time_label.focus_mode == Control.FOCUS_NONE \
+		and int(time_label.accessibility_live) == PhotoMode.A11Y_LIVE_POLITE
+	time_capture_ok = capture_hides_time and capture_restores_time \
+		and reduced_still_ok and time_a11y_ok
+	time_checks += 1
+	if not time_capture_ok:
+		time_status = "capture"
+	# EN/DE readout and a11y keys differ, stay formattable, and respect the
+	# 120-character pseudo-locale expansion bound.
+	var german_time = WorldI18n.new("de")
+	var time_en: String = i18n.t(
+		"base.ui.photo.time.caption", {"time": "12:00"}
+	)
+	var time_de: String = german_time.t(
+		"base.ui.photo.time.caption", {"time": "12:00"}
+	)
+	time_i18n_ok = not time_en.is_empty() and not time_de.is_empty() \
+		and not time_en.contains("!") and not time_de.contains("!") \
+		and time_en != time_de and time_en.contains("12:00") \
+		and time_de.contains("12:00")
+	for time_key in [
+		"base.ui.photo.time.caption",
+		"base.ui.photo.time.a11y",
+		"base.ui.photo.time.a11y_desc",
+	]:
+		var key_en: String = i18n.t(time_key, {"time": "12:00"})
+		var key_de: String = german_time.t(time_key, {"time": "12:00"})
+		if key_en.is_empty() or key_de.is_empty() \
+				or key_en.contains("!") or key_de.contains("!") \
+				or key_en == key_de:
+			time_i18n_ok = false
+		var template_en: String = i18n.raw(time_key, "en")
+		var template_de: String = german_time.raw(time_key, "de")
+		for template in [template_en, template_de]:
+			var pseudo_len := maxi(
+				template.length() + 2,
+				int(ceil(float(template.length()) * 1.3))
+			)
+			if pseudo_len > 120:
+				time_i18n_ok = false
+	time_checks += 1
+	if not time_i18n_ok:
+		time_status = "i18n"
+	# P exits: hidden caption, clean reset, exact day/night + sky + environment
+	# restore, and still-frozen checksums.
+	_unhandled_input(key)
+	time_restore_ok = not photo_mode.is_active() \
+		and not photo_mode.time_caption_visible() \
+		and photo_mode.time_caption_text().is_empty() \
+		and is_equal_approx(photo_mode.time_fraction(), PhotoMode.TIME_NOON) \
+		and not photo_mode.time_dirty() \
+		and var_to_str(day_night.snapshot()) == time_normal_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == time_normal_env_text \
+		and _photo_sim_checksum() == time_sim_before \
+		and _game_seconds == time_seconds_before \
+		and MenuSettings.ensure_day_night_loaded() == time_day_setting
+	time_checks += 1
+	if not time_restore_ok:
+		time_status = "restore"
+	# Deliberate off-setting behavior: day/night cycle Off pins noon normally,
+	# yet photo mode can still scrub for photos, and exit restores pinned noon
+	# and the Off setting.
+	MenuSettings.apply_day_night(false)
+	day_night.apply(_game_seconds, false, true)
+	var off_day_snap: Dictionary = day_night.snapshot()
+	var off_day_text = var_to_str(off_day_snap)
+	var off_env_text = var_to_str(photo_mode.environment_snapshot())
+	_unhandled_input(key)
+	var off_enter_ok = photo_mode.is_active() \
+		and is_equal_approx(photo_mode.time_fraction(), PhotoMode.TIME_NOON) \
+		and is_equal_approx(day_night.day_fraction, PhotoMode.TIME_NOON) \
+		and not day_night.enabled \
+		and MenuSettings.ensure_day_night_loaded() == false \
+		and photo_mode.time_caption_visible()
+	photo_mode.set_time_fraction(0.0)
+	var off_scrub_ok = is_equal_approx(day_night.day_fraction, 0.0) \
+		and day_night.sky_zenith_color.get_luminance() \
+			< (off_day_snap["sky_zenith_color"] as Color).get_luminance() \
+		and not day_night.enabled
+	_process(0.5)
+	var off_readonly_ok := _game_seconds == time_seconds_before \
+		and construction_tick_accum == time_accum_before \
+		and _photo_sim_checksum() == time_sim_before
+	_unhandled_input(key)
+	var off_exit_ok = not photo_mode.is_active() \
+		and not photo_mode.time_caption_visible() \
+		and var_to_str(day_night.snapshot()) == off_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == off_env_text \
+		and not day_night.enabled \
+		and MenuSettings.ensure_day_night_loaded() == false \
+		and _photo_sim_checksum() == time_sim_before \
+		and _game_seconds == time_seconds_before
+	MenuSettings.apply_day_night(time_day_setting)
+	day_night.apply(_game_seconds, time_day_setting, true)
+	var off_restore_ok = var_to_str(day_night.snapshot()) == time_normal_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == time_normal_env_text
+	time_checks += 1
+	if not (off_enter_ok and off_scrub_ok and off_readonly_ok \
+			and off_exit_ok and off_restore_ok):
+		time_status = "off_setting"
+		time_restore_ok = false
+	# Direct exit (the path scene cleanup uses) also clears the time override.
+	_toggle_photo_mode()
+	photo_mode.set_time_fraction(0.25)
+	var cleanup_restored = photo_mode.exit() \
+		and not photo_mode.is_active() \
+		and not photo_mode.time_caption_visible() \
+		and is_equal_approx(photo_mode.time_fraction(), PhotoMode.TIME_NOON) \
+		and var_to_str(day_night.snapshot()) == time_normal_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == time_normal_env_text \
+		and _photo_sim_checksum() == time_sim_before \
+		and _game_seconds == time_seconds_before
+	time_checks += 1
+	if not cleanup_restored:
+		time_status = "cleanup"
+		time_restore_ok = false
+	# Pad LB/RB scrub one hour each way and stay consumed while the gallery is
+	# open (modal gallery never scrubs the world behind it).
+	_toggle_photo_mode()
+	var pad_base: float = photo_mode.time_fraction()
+	var time_pad_right := InputEventJoypadButton.new()
+	time_pad_right.button_index = JOY_BUTTON_RIGHT_SHOULDER
+	time_pad_right.pressed = true
+	_input(time_pad_right)
+	var pad_step_right = is_equal_approx(
+		photo_mode.time_fraction(), fposmod(pad_base + PhotoMode.TIME_STEP, 1.0)
+	) and is_equal_approx(day_night.day_fraction, photo_mode.time_fraction()) \
+		and photo_mode.time_caption_text().contains(photo_mode.time_text())
+	var time_pad_left := InputEventJoypadButton.new()
+	time_pad_left.button_index = JOY_BUTTON_LEFT_SHOULDER
+	time_pad_left.pressed = true
+	_input(time_pad_left)
+	var pad_step_left = is_equal_approx(photo_mode.time_fraction(), pad_base) \
+		and is_equal_approx(day_night.day_fraction, pad_base)
+	var gallery_opened = _open_photo_gallery()
+	var pad_before_gallery = photo_mode.time_fraction()
+	_input(time_pad_right)
+	_input(z_key)
+	var pad_gallery_blocked = gallery_opened \
+		and is_equal_approx(photo_mode.time_fraction(), pad_before_gallery)
+	var escape_key := InputEventKey.new()
+	escape_key.physical_keycode = KEY_ESCAPE
+	escape_key.pressed = true
+	if gallery_opened:
+		_input(escape_key)
+	_toggle_photo_mode()
+	time_pad_ok = pad_step_right and pad_step_left and pad_gallery_blocked \
+		and not photo_mode.is_active()
+	time_checks += 1
+	if not time_pad_ok:
+		time_status = "pad"
+	if time_status != "ok":
+		if status == "ok":
+			status = "time_" + time_status
 	# --- render checksum is unchanged while the mode is off ----------------
 	mayor_camera.distance = camera_distance
 	mayor_camera.refresh()
@@ -17978,6 +18569,14 @@ func _run_photo_smoke() -> void:
 	if lens_status != "ok" and status == "ok":
 		status = "lens_" + lens_status
 	print(
+		"PHOTO_TIME status=%s checks=%d day=%d night=%d readonly=%d restore=%d capture=%d i18n=%d pad=%d"
+		% [
+			time_status, time_checks, int(time_day_ok), int(time_night_ok),
+			int(time_readonly_ok), int(time_restore_ok), int(time_capture_ok),
+			int(time_i18n_ok), int(time_pad_ok),
+		]
+	)
+	print(
 		"PHOTO_GALLERY status=%s checks=%d capture=%d list=%d nav=%d delete=%d cancel=%d corrupt=%d pad=%d i18n=%d"
 		% [
 			gallery_status, gallery_checks, int(gallery_capture_ok),
@@ -17996,6 +18595,10 @@ func _run_photo_smoke() -> void:
 		return
 	if gallery_status != "ok":
 		push_error("Photo gallery smoke failed: " + gallery_status)
+		get_tree().quit(1)
+		return
+	if time_status != "ok":
+		push_error("Photo time scrub smoke failed: " + time_status)
 		get_tree().quit(1)
 		return
 	get_tree().quit(0)
@@ -18149,7 +18752,7 @@ func _run_pause_smoke() -> void:
 		status = "tab_cycle"
 	checks += 1
 	pause_menu.handle_key(KEY_TAB, true)
-	if pause_menu.focused_id() != "mute":
+	if pause_menu.focused_id() != "zoom_cursor":
 		status = "tab_reverse"
 	pause_menu.handle_key(KEY_TAB)
 	if pause_menu.focused_id() != "resume":
@@ -18352,7 +18955,7 @@ func _run_pause_smoke() -> void:
 	if pause_menu.new_city_text().is_empty():
 		new_city_status = "new_city_button"
 	new_city_checks += 1
-	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 3 \
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 5 \
 		or not pause_menu.focus_order().has("new_city"):
 		new_city_status = "new_city_guard"
 	new_city_checks += 1
@@ -18462,14 +19065,17 @@ func _run_pause_smoke() -> void:
 	# original bus state is restored before the marker.
 	if pause_menu.is_open():
 		pause_menu.resume()
-	# Pin the live cadence so the isolated settings-file assertion is stable on
-	# a developer machine whose real settings.cfg chose something else.
+	# Pin the live cadence and camera toggles so the isolated settings-file
+	# assertion is stable on a developer machine whose real settings.cfg chose
+	# something else.
 	MenuSettings.apply_autosave(MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
 	settings_checks += 1
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
@@ -18535,6 +19141,42 @@ func _run_pause_smoke() -> void:
 		or not bool(persisted_mute.get("muted", false)):
 		settings_status = "settings_mute"
 	settings_checks += 1
+	# Pointer-camera rows follow Mute: keyboard/D-pad toggles apply live and
+	# persist immediately, and the running camera picks up the live flags.
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "edge_scroll":
+		settings_status = "settings_focus_edge"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var persisted_edge: Dictionary = MenuSettings.load_from(settings_path)
+	if not pause_menu.camera_edge_scroll() \
+		or not MenuSettings.camera_edge_scroll \
+		or not bool(persisted_edge.get("camera_edge_scroll", false)):
+		settings_status = "settings_edge_toggle"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "zoom_cursor":
+		settings_status = "settings_focus_zoom"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	var persisted_zoom: Dictionary = MenuSettings.load_from(settings_path)
+	if not pause_menu.camera_zoom_to_cursor() \
+		or not MenuSettings.camera_zoom_to_cursor \
+		or not bool(persisted_zoom.get("camera_zoom_to_cursor", false)):
+		settings_status = "settings_zoom_toggle"
+	settings_checks += 1
+	if pause_menu.is_open():
+		pause_menu.resume()
+	_process(0.01)
+	if mayor_camera == null or not mayor_camera.edge_scroll \
+		or not mayor_camera.zoom_to_cursor:
+		settings_status = "settings_camera_live"
+	settings_checks += 1
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
+	if mayor_camera != null:
+		mayor_camera.set_edge_scroll(false)
+		mayor_camera.set_zoom_to_cursor(false)
 	var settings_a11y: Dictionary = pause_menu.accessibility_snapshot().get("settings", {}) as Dictionary
 	var volume_entry: Dictionary = settings_a11y.get("volume", {}) as Dictionary
 	var mute_entry: Dictionary = settings_a11y.get("mute", {}) as Dictionary

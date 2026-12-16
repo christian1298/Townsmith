@@ -4,8 +4,10 @@
 # Drives the real world scene: places the Cottage starter through the bridge,
 # selects the placement, reads the card's D-023 phase list, construction crew
 # and material record, its missing-field reasons, the population-derived
-# occupancy after completion, EN/DE copy, Reduced-motion instant reveal, and
-# the keyboard/pad close-and-return-to-selection path.
+# occupancy after completion, the seven per-network service-connection rows
+# (Closed/untracked, Not covered, Connected with source), EN/DE copy, bounded
+# a11y names, Reduced-motion instant reveal, read-only checksums, and the
+# keyboard/pad close-and-return-to-selection path.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,4 +48,11 @@ if [[ ! "$LINE" =~ ^BUILDING_DETAIL\ status=ok\ checks=[0-9]+\ phases=1\ crew=1\
 	exit 1
 fi
 
+SERVICES_LINE="$(grep "BUILDING_SERVICES " <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$SERVICES_LINE" =~ ^BUILDING_SERVICES\ status=ok\ checks=[0-9]+\ water=1\ power=1\ waste=1\ school=1\ clinic=1\ police=1\ fire=1\ missing=1\ readonly=1\ pad=1\ i18n=1$ ]]; then
+	echo "Building-services contract mismatch: ${SERVICES_LINE:-no marker}" >&2
+	exit 1
+fi
+
 echo "BUILDING_DETAIL_SMOKE status=ok"
+echo "$SERVICES_LINE"

@@ -10,14 +10,18 @@ extends RefCounted
 ## next simulated tick.
 ##
 ## One `DirectionalLight3D` represents the sun by day and the moon by night.
-## The cheap environment mode is `BG_COLOR` + `AMBIENT_SOURCE_COLOR`: no
-## procedural sky, no SSAO/SSIL, no post-processing, and no per-frame
-## allocations. Night keeps a deliberate ambient floor so the city stays
-## readable and playable instead of going pitch black.
+## The environment uses a procedural `ProceduralSkyMaterial` sky gradient plus
+## `AMBIENT_SOURCE_COLOR`: no texture, no SSAO/SSIL, no post-processing, and no
+## per-frame allocations. Night keeps a deliberate ambient floor so the city
+## stays readable and playable instead of going pitch black.
 ##
 ## `day_night = false` in `[gameplay]` pins the visual at noon; that is the
 ## "stop the sky moving" counterpart to Reduced motion. It is a visual choice
 ## only: simulation rate, saves, and checksums are untouched.
+##
+## Photo mode may present another time of day through `apply_override()`
+## without touching the simulation clock or saved setting; `restore_override()`
+## (or the next normal `apply(..., true)`) puts the pinned/live state back.
 
 ## Same cadence the HUD clock uses (one game day per 60 simulated seconds).
 const SECONDS_PER_DAY := 60.0
@@ -44,6 +48,21 @@ const AMBIENT_NIGHT_COLOR := Color(0.42, 0.52, 0.78)
 const SKY_DAY_COLOR := Color(0.55, 0.72, 0.9)
 const SKY_DUSK_COLOR := Color(0.72, 0.5, 0.42)
 const SKY_NIGHT_COLOR := Color(0.045, 0.06, 0.11)
+## Art-directed procedural sky gradient. Every colour is tweened from the same
+## day fraction as the sun/moon; there is no external texture asset.
+const SKY_ZENITH_DAY := Color(0.18, 0.43, 0.78)
+const SKY_ZENITH_NIGHT := Color(0.015, 0.025, 0.07)
+const SKY_HORIZON_DAY := Color(0.70, 0.83, 0.95)
+const SKY_HORIZON_NIGHT := Color(0.085, 0.11, 0.20)
+const SKY_HORIZON_DAWN := Color(0.94, 0.63, 0.53)
+const SKY_HORIZON_DUSK := Color(0.98, 0.55, 0.29)
+const SKY_GROUND_DAY := Color(0.22, 0.28, 0.35)
+const SKY_GROUND_NIGHT := Color(0.02, 0.03, 0.05)
+const SKY_CURVE := 0.16
+const SKY_GROUND_CURVE := 0.05
+const SKY_SUN_ANGLE_MAX := 12.0
+const SKY_SUN_CURVE := 0.1
+const NOON_SIM_SECONDS := SECONDS_PER_DAY * NOON_FRACTION
 
 var light: DirectionalLight3D
 var environment: Environment
@@ -59,9 +78,18 @@ var light_energy := DAY_LIGHT_ENERGY
 var ambient_color := AMBIENT_DAY_COLOR
 var ambient_energy := DAY_AMBIENT_ENERGY
 var sky_color := SKY_DAY_COLOR
+var sky_zenith_color := SKY_ZENITH_DAY
+var sky_horizon_color := SKY_HORIZON_DAY
+var sky_ground_color := SKY_GROUND_DAY
+var sky_material: ProceduralSkyMaterial
+var sky: Sky
 
 var _last_seconds := INF
 var _last_enabled := true
+## Last normal clock/setting passed to `apply`, so a photo override can be
+## cleared even when the caller only knows the visual controller.
+var _normal_sim_seconds := NOON_SIM_SECONDS
+var _normal_cycle_enabled := false
 
 
 ## Normalised time of day in [0, 1); 0 is midnight, 0.5 is noon.
@@ -86,6 +114,21 @@ func setup(sun: DirectionalLight3D, world_environment: Environment) -> void:
 		# One bounded shadow frustum; the streamer keeps the detailed world
 		# close to the camera, so a long range buys nothing but cost.
 		light.directional_shadow_max_distance = 180.0
+	if environment != null:
+		sky_material = ProceduralSkyMaterial.new()
+		sky_material.sky_top_color = sky_zenith_color
+		sky_material.sky_horizon_color = sky_horizon_color
+		sky_material.sky_curve = SKY_CURVE
+		sky_material.ground_bottom_color = sky_ground_color
+		sky_material.ground_horizon_color = sky_horizon_color
+		sky_material.ground_curve = SKY_GROUND_CURVE
+		sky_material.sun_angle_max = SKY_SUN_ANGLE_MAX
+		sky_material.sun_curve = SKY_SUN_CURVE
+		sky = Sky.new()
+		sky.sky_material = sky_material
+		sky.radiance_size = Sky.RADIANCE_SIZE_32
+		environment.sky = sky
+		environment.background_mode = Environment.BG_SKY
 	_last_seconds = INF
 	_last_enabled = not enabled
 
@@ -94,6 +137,8 @@ func setup(sun: DirectionalLight3D, world_environment: Environment) -> void:
 ## `force` skips the "same second, same setting" short circuit (setup, smoke).
 ## No Dictionary is built here: this runs once per rendered frame.
 func apply(sim_seconds: float, cycle_enabled: bool, force := false) -> bool:
+	_normal_sim_seconds = sim_seconds if is_finite(sim_seconds) else NOON_SIM_SECONDS
+	_normal_cycle_enabled = cycle_enabled
 	var fraction := NOON_FRACTION
 	if cycle_enabled:
 		fraction = fraction_for(sim_seconds)
@@ -104,15 +149,27 @@ func apply(sim_seconds: float, cycle_enabled: bool, force := false) -> bool:
 	_last_seconds = fraction
 	enabled = cycle_enabled
 	_compute(fraction)
-	if light != null:
-		light.rotation_degrees = Vector3(light_pitch_deg, light_yaw_deg, 0.0)
-		light.light_color = light_color
-		light.light_energy = light_energy
-	if environment != null:
-		environment.ambient_light_color = ambient_color
-		environment.ambient_light_energy = ambient_energy
-		environment.background_color = sky_color
+	_write_visuals()
 	return true
+
+
+## Presentation-only photo-mode override: present `fraction` (wrapped to
+## [0, 1), non-finite falls back to noon) without touching the simulation
+## clock, persistence, or the `enabled` setting. Returns true when applied.
+func apply_override(fraction: float) -> bool:
+	var next := NOON_FRACTION
+	if is_finite(fraction):
+		next = fposmod(fraction, 1.0)
+	_last_seconds = next
+	_last_enabled = enabled
+	_compute(next)
+	_write_visuals()
+	return true
+
+
+## Clear a photo override by replaying the last normal clock/setting state.
+func restore_override(force := true) -> bool:
+	return apply(_normal_sim_seconds, _normal_cycle_enabled, force)
 
 
 ## Copy of the current values; used by the headless contract only.
@@ -128,6 +185,9 @@ func snapshot() -> Dictionary:
 		"ambient_color": ambient_color,
 		"ambient_energy": ambient_energy,
 		"sky_color": sky_color,
+		"sky_zenith_color": sky_zenith_color,
+		"sky_horizon_color": sky_horizon_color,
+		"sky_ground_color": sky_ground_color,
 	}
 
 
@@ -176,3 +236,38 @@ func _compute(fraction: float) -> void:
 	sky_color = SKY_NIGHT_COLOR.lerp(SKY_DAY_COLOR, daylight).lerp(
 		SKY_DUSK_COLOR, twilight * 0.45
 	)
+	# Sky gradient: night/day dominate the zenith and ground; dawn and dusk
+	# warm the horizon (and lightly tint the zenith) with distinct palettes.
+	var warm_horizon := SKY_HORIZON_DAWN if fraction < 0.5 else SKY_HORIZON_DUSK
+	var gradient_twilight := maxf(0.0, 1.0 - absf(height) * 3.2)
+	sky_zenith_color = SKY_ZENITH_NIGHT.lerp(
+		SKY_ZENITH_DAY, daylight
+	).lerp(warm_horizon.darkened(0.45), gradient_twilight * 0.22)
+	sky_horizon_color = SKY_HORIZON_NIGHT.lerp(
+		SKY_HORIZON_DAY, daylight
+	).lerp(warm_horizon, gradient_twilight * 0.85)
+	sky_ground_color = SKY_GROUND_NIGHT.lerp(
+		SKY_GROUND_DAY, daylight
+	).lerp(warm_horizon.darkened(0.55), gradient_twilight * 0.3)
+
+
+## Push the computed light, ambient, background, and sky gradient to the live
+## nodes. The only environment write path; separate from `_compute` so the
+## smoke can sample pure values without nodes.
+func _write_visuals() -> void:
+	if light != null:
+		light.rotation_degrees = Vector3(light_pitch_deg, light_yaw_deg, 0.0)
+		light.light_color = light_color
+		light.light_energy = light_energy
+	if environment != null:
+		environment.background_mode = (
+			Environment.BG_SKY if sky_material != null else Environment.BG_COLOR
+		)
+		environment.background_color = sky_color
+		environment.ambient_light_color = ambient_color
+		environment.ambient_light_energy = ambient_energy
+	if sky_material != null:
+		sky_material.sky_top_color = sky_zenith_color
+		sky_material.sky_horizon_color = sky_horizon_color
+		sky_material.ground_bottom_color = sky_ground_color
+		sky_material.ground_horizon_color = sky_horizon_color

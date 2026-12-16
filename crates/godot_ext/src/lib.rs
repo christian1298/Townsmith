@@ -47,7 +47,7 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
-use core_city::zone::{cell_center_world, zone_tax_multipliers};
+use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers};
 use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
     diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
@@ -8119,6 +8119,59 @@ impl TownsmithCore {
         result
     }
 
+    /// Read-only painted-zone mix for the whole city and each settlement.
+    ///
+    /// `counts` and `mix` cover every painted cell, including cells outside
+    /// every settlement. `settlements` lists one record per settlement in
+    /// ascending id order (`id`, `name`, `counts`, `mix`); each 4 m cell is
+    /// attributed to the nearest containing settlement by its world centre
+    /// (same nearest-centre, lower-id tie rule as `SettlementStore::owner_at`).
+    /// Cells outside every settlement remain in the city-wide totals only.
+    /// This read adds no save field and changes no checksum.
+    #[func]
+    fn zone_mix_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let zone_store = zones.as_ref().filter(|store| store.seed == seed);
+        let settlement_store = settlements.as_ref().filter(|store| store.seed == seed);
+        let mix = zone_store.map_or(ZoneMix::default(), ZoneStore::mix);
+        let count = zone_store.map_or(0, ZoneStore::count);
+        let checksum = zone_store.map_or(0, ZoneStore::checksum);
+        let mut settlement_list: Array<VarDictionary> = Array::new();
+        if let Some(settlement_store) = settlement_store {
+            let empty_store = ZoneStore::new(seed);
+            let source = zone_store.unwrap_or(&empty_store);
+            for entry in zone_mix_by_settlement(source, settlement_store) {
+                let name = settlement_store
+                    .get(entry.settlement_id)
+                    .map_or(String::new(), |settlement| settlement.name.clone());
+                let mut item = VarDictionary::new();
+                item.set("id", entry.settlement_id as i64);
+                item.set("name", &GString::from(name.as_str()));
+                item.set("counts", &zone_counts_dictionary(entry.mix));
+                item.set("mix", &zone_mix_dictionary(entry.mix));
+                settlement_list.push(&item);
+            }
+        }
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("cell_m", f64::from(core_city::ZONE_CELL_M));
+        result.set("count", count as i64);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result.set("counts", &zone_counts_dictionary(mix));
+        result.set("mix", &zone_mix_dictionary(mix));
+        result.set("settlement_count", settlement_list.len() as i64);
+        result.set("settlements", &settlement_list.to_variant());
+        result
+    }
+
     /// Read the painted kind of each listed cell.
     ///
     /// `cells` uses the same flat `[x, z, ...]` layout as [`Self::zone_paint`].
@@ -10927,6 +10980,68 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         true
+    }
+
+    /// Read-only per-building water, power, waste, and civic service
+    /// connections for one placement.
+    ///
+    /// Each network reports whether its store is open for this seed
+    /// (`tracked`), whether an operational site of that kind covers the
+    /// placement centre (`covered`), the covering source count, the first
+    /// source id and its placement name when one exists, and a stable status
+    /// code (`connected`, `not_covered`, or `untracked`). A missing or
+    /// stateless store leaves that network untracked. Nothing here creates,
+    /// refreshes, or mutates a store, placement, or save checksum.
+    #[func]
+    fn building_service_connections(&self, seed: i64, placement_id: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let Ok(placement_id) = u64::try_from(placement_id) else {
+            return placement_simple_error(
+                "invalid_placement",
+                "placement id must be non-negative",
+            );
+        };
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let utilities = self
+            .utilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+        let report = match building_service_connections_report(
+            world.as_ref(),
+            utilities.as_ref(),
+            services.as_ref(),
+            waste.as_ref(),
+            seed,
+            placement_id,
+        ) {
+            Ok(report) => report,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", report.seed as i64);
+        result.set("placement_id", report.placement_id as i64);
+        result.set("center_x", f64::from(report.center[0]));
+        result.set("center_z", f64::from(report.center[1]));
+        for (network, entry) in [
+            ("water", &report.water),
+            ("power", &report.power),
+            ("waste", &report.waste),
+            ("school", &report.school),
+            ("clinic", &report.clinic),
+            ("fire", &report.fire),
+            ("police", &report.police),
+        ] {
+            result.set(network, &service_connection_payload(entry).to_variant());
+        }
+        result
     }
 
     /// Return the cached per-placement land values and monthly rents.
@@ -20866,6 +20981,207 @@ fn site_covers_point(center: [f32; 3], radius_m: f32, point: [f32; 2]) -> bool {
     let dz = f64::from(center[2]) - f64::from(point[1]);
     let radius = f64::from(radius_m);
     dx * dx + dz * dz <= radius * radius
+}
+
+/// Read-only result for one network on the selected building.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServiceConnectionEntry {
+    tracked: bool,
+    covered: bool,
+    source_count: usize,
+    source_id: Option<u64>,
+    source_name: String,
+}
+
+impl ServiceConnectionEntry {
+    fn status(&self) -> &'static str {
+        if !self.tracked {
+            "untracked"
+        } else if self.covered {
+            "connected"
+        } else {
+            "not_covered"
+        }
+    }
+}
+
+/// Read-only per-building connection report (engine-free, deterministic).
+#[derive(Debug, Clone, PartialEq)]
+struct BuildingServiceConnections {
+    seed: u64,
+    placement_id: u64,
+    center: [f32; 2],
+    water: ServiceConnectionEntry,
+    power: ServiceConnectionEntry,
+    waste: ServiceConnectionEntry,
+    school: ServiceConnectionEntry,
+    clinic: ServiceConnectionEntry,
+    fire: ServiceConnectionEntry,
+    police: ServiceConnectionEntry,
+}
+
+fn service_connection_entry(
+    tracked: bool,
+    sources: Vec<u64>,
+    names: &BTreeMap<u64, String>,
+) -> ServiceConnectionEntry {
+    let covered = tracked && !sources.is_empty();
+    let source_id = if covered {
+        sources.first().copied()
+    } else {
+        None
+    };
+    let source_name = source_id
+        .and_then(|id| names.get(&id))
+        .cloned()
+        .unwrap_or_default();
+    ServiceConnectionEntry {
+        tracked,
+        covered,
+        source_count: sources.len(),
+        source_id,
+        source_name,
+    }
+}
+
+fn building_service_connections_report(
+    placements: Option<&PlacementStore>,
+    utilities: Option<&UtilityStore>,
+    services: Option<&ServiceStore>,
+    waste: Option<&WasteStore>,
+    seed: u64,
+    placement_id: u64,
+) -> Result<BuildingServiceConnections, (&'static str, String)> {
+    let Some(store) = placements else {
+        return Err(("no_world", "no world placement store is open".to_string()));
+    };
+    if store.seed != seed {
+        return Err((
+            "seed_mismatch",
+            "the placement store belongs to a different seed".to_string(),
+        ));
+    }
+    let Some(placement) = store.placements.iter().find(|item| item.id == placement_id) else {
+        return Err(("unknown_placement", "no placement has that id".to_string()));
+    };
+    let point = [placement.center[0], placement.center[2]];
+
+    let (water_tracked, water_sources, power_tracked, power_sources) = {
+        match utilities.filter(|store| store.seed == seed) {
+            Some(store) => {
+                let covering = |kind: UtilityKind| -> Vec<u64> {
+                    store
+                        .sites(kind)
+                        .iter()
+                        .filter(|(_, site)| {
+                            site.is_operational()
+                                && site_covers_point(site.center, site.radius_m, point)
+                        })
+                        .map(|(&id, _)| id)
+                        .collect()
+                };
+                (
+                    true,
+                    covering(UtilityKind::Water),
+                    true,
+                    covering(UtilityKind::Power),
+                )
+            }
+            None => (false, Vec::new(), false, Vec::new()),
+        }
+    };
+
+    let (service_tracked, service_sources): (bool, [Vec<u64>; 4]) =
+        match services.filter(|store| store.seed == seed) {
+            Some(store) => {
+                let mut sources: [Vec<u64>; 4] = std::array::from_fn(|_| Vec::new());
+                for (index, kind) in ServiceKind::ALL.iter().copied().enumerate() {
+                    for (&id, site) in &store.sites {
+                        if site.kind == kind
+                            && site.is_operational()
+                            && site_covers_point(site.center, site.radius_m, point)
+                        {
+                            sources[index].push(id);
+                        }
+                    }
+                }
+                (true, sources)
+            }
+            None => (false, std::array::from_fn(|_| Vec::new())),
+        };
+
+    let (waste_tracked, waste_sources) =
+        match waste.filter(|store| store.seed == seed && store.has_state()) {
+            Some(store) => {
+                let covering: Vec<u64> = store
+                    .landfills
+                    .iter()
+                    .filter(|(_, site)| site_covers_point(site.center, site.radius_m, point))
+                    .map(|(&id, _)| id)
+                    .collect();
+                (true, covering)
+            }
+            None => (false, Vec::new()),
+        };
+
+    let mut needed_ids: BTreeSet<u64> = BTreeSet::new();
+    for sources in [
+        &water_sources,
+        &power_sources,
+        &service_sources[0],
+        &service_sources[1],
+        &service_sources[2],
+        &service_sources[3],
+    ] {
+        if let Some(&id) = sources.first() {
+            needed_ids.insert(id);
+        }
+    }
+    let mut source_names: BTreeMap<u64, String> = BTreeMap::new();
+    if !needed_ids.is_empty() {
+        for placement in &store.placements {
+            if needed_ids.contains(&placement.id) {
+                source_names.insert(placement.id, placement.name.clone());
+            }
+        }
+    }
+    let no_names = BTreeMap::new();
+
+    Ok(BuildingServiceConnections {
+        seed,
+        placement_id,
+        center: point,
+        water: service_connection_entry(water_tracked, water_sources, &source_names),
+        power: service_connection_entry(power_tracked, power_sources, &source_names),
+        waste: service_connection_entry(waste_tracked, waste_sources, &no_names),
+        school: service_connection_entry(
+            service_tracked,
+            service_sources[0].clone(),
+            &source_names,
+        ),
+        clinic: service_connection_entry(
+            service_tracked,
+            service_sources[1].clone(),
+            &source_names,
+        ),
+        fire: service_connection_entry(service_tracked, service_sources[2].clone(), &source_names),
+        police: service_connection_entry(
+            service_tracked,
+            service_sources[3].clone(),
+            &source_names,
+        ),
+    })
+}
+
+fn service_connection_payload(entry: &ServiceConnectionEntry) -> VarDictionary {
+    let mut payload = VarDictionary::new();
+    payload.set("tracked", entry.tracked);
+    payload.set("covered", entry.covered);
+    payload.set("status", &GString::from(entry.status()));
+    payload.set("source_count", entry.source_count as i64);
+    payload.set("source_id", entry.source_id.map_or(-1, |id| id as i64));
+    payload.set("source_name", &GString::from(entry.source_name.as_str()));
+    payload
 }
 
 fn service_coverage_at(
@@ -33576,5 +33892,209 @@ mod tests {
         let after = core.world_state_signature_str();
         assert_ne!(after, before);
         assert!(after.starts_with(&before));
+    }
+
+    fn service_connections_world(seed: u64) -> PlacementStore {
+        let core = land_value_harness(
+            seed,
+            &[
+                (20.0, 20.0, 6.0, 6.0, 4, 0, "base:cottage"),
+                (40.0, 20.0, 8.0, 6.0, 0, 4, "base:workshop"),
+            ],
+        );
+        let mut guard = core.world.lock().expect("world");
+        guard.take().expect("world store")
+    }
+
+    fn assert_connection_untracked(entry: &ServiceConnectionEntry, network: &str) {
+        assert!(!entry.tracked, "{network} untracked");
+        assert!(!entry.covered, "{network} uncovered");
+        assert_eq!(entry.status(), "untracked");
+        assert_eq!(entry.source_count, 0);
+        assert_eq!(entry.source_id, None);
+        assert_eq!(entry.source_name, "");
+    }
+
+    #[test]
+    fn building_service_connections_untracked_without_stores_is_read_only() {
+        let world = service_connections_world(2026);
+        let before = world.checksum();
+        let report = building_service_connections_report(Some(&world), None, None, None, 2026, 1)
+            .expect("report");
+        assert_eq!(report.seed, 2026);
+        assert_eq!(report.placement_id, 1);
+        assert_eq!(report.center, [20.0, 20.0]);
+        assert_connection_untracked(&report.water, "water");
+        assert_connection_untracked(&report.power, "power");
+        assert_connection_untracked(&report.waste, "waste");
+        assert_connection_untracked(&report.school, "school");
+        assert_connection_untracked(&report.clinic, "clinic");
+        assert_connection_untracked(&report.fire, "fire");
+        assert_connection_untracked(&report.police, "police");
+        assert_eq!(world.checksum(), before);
+    }
+
+    #[test]
+    fn building_service_connections_reject_unknown_and_bad_arguments() {
+        let world = service_connections_world(2026);
+        assert_eq!(
+            building_service_connections_report(None, None, None, None, 2026, 1)
+                .expect_err("no world")
+                .0,
+            "no_world"
+        );
+        assert_eq!(
+            building_service_connections_report(Some(&world), None, None, None, 1999, 1)
+                .expect_err("seed mismatch")
+                .0,
+            "seed_mismatch"
+        );
+        assert_eq!(
+            building_service_connections_report(Some(&world), None, None, None, 2026, 99)
+                .expect_err("unknown placement")
+                .0,
+            "unknown_placement"
+        );
+    }
+
+    #[test]
+    fn building_service_connections_report_coverage_and_missing_stores() {
+        let world = service_connections_world(2026);
+        let point = [20.0_f32, 0.0, 20.0];
+
+        let mut utilities = UtilityStore::new(2026);
+        utilities
+            .add_site(1, UtilityKind::Water, point)
+            .expect("water site");
+        utilities
+            .add_site(1, UtilityKind::Power, point)
+            .expect("power site");
+        utilities
+            .power_sites
+            .get_mut(&1)
+            .expect("power site")
+            .build_days_remaining = 2.0;
+
+        let mut services = ServiceStore::new(2026);
+        let mut school =
+            core_city::ServiceSite::default_for(ServiceKind::School, ServiceTier::Basic);
+        school.center = point;
+        services.sites.insert(2, school);
+        let mut clinic =
+            core_city::ServiceSite::default_for(ServiceKind::Clinic, ServiceTier::Basic);
+        clinic.center = point;
+        clinic.build_days_remaining = 1.0;
+        services.sites.insert(3, clinic);
+        let mut fire = core_city::ServiceSite::default_for(ServiceKind::Fire, ServiceTier::Basic);
+        fire.center = [900.0, 0.0, 900.0];
+        services.sites.insert(4, fire);
+
+        let mut waste = WasteStore::new(2026);
+        waste
+            .add_site(5, WasteSiteKind::Landfill, point)
+            .expect("landfill");
+
+        let utility_checksum = utilities.checksum();
+        let service_checksum = services.checksum();
+        let waste_checksum = waste.checksum();
+        let world_checksum = world.checksum();
+
+        let report = building_service_connections_report(
+            Some(&world),
+            Some(&utilities),
+            Some(&services),
+            Some(&waste),
+            2026,
+            1,
+        )
+        .expect("report");
+
+        assert!(report.water.tracked);
+        assert!(report.water.covered);
+        assert_eq!(report.water.status(), "connected");
+        assert_eq!(report.water.source_count, 1);
+        assert_eq!(report.water.source_id, Some(1));
+        assert_eq!(report.water.source_name, "Land Value 0");
+
+        assert!(report.power.tracked);
+        assert!(!report.power.covered);
+        assert_eq!(report.power.status(), "not_covered");
+        assert_eq!(report.power.source_count, 0);
+        assert_eq!(report.power.source_id, None);
+
+        assert!(report.waste.tracked);
+        assert!(report.waste.covered);
+        assert_eq!(report.waste.status(), "connected");
+        assert_eq!(report.waste.source_count, 1);
+        assert_eq!(report.waste.source_id, Some(5));
+        assert_eq!(report.waste.source_name, "");
+
+        assert!(report.school.covered);
+        assert_eq!(report.school.status(), "connected");
+        assert_eq!(report.school.source_id, Some(2));
+        assert_eq!(report.school.source_name, "Land Value 1");
+
+        assert!(report.clinic.tracked);
+        assert!(!report.clinic.covered);
+        assert_eq!(report.clinic.status(), "not_covered");
+
+        assert!(report.fire.tracked);
+        assert!(!report.fire.covered);
+        assert_eq!(report.fire.status(), "not_covered");
+
+        assert!(report.police.tracked);
+        assert!(!report.police.covered);
+        assert_eq!(report.police.status(), "not_covered");
+        assert_eq!(report.police.source_count, 0);
+
+        // No refresh side effects: coverage refresh would have written supply.
+        assert_eq!(utilities.water_supply, 0.0);
+        assert_eq!(utilities.power_supply, 0.0);
+        assert_eq!(utilities.checksum(), utility_checksum);
+        assert_eq!(services.school_supply, 0.0);
+        assert_eq!(services.checksum(), service_checksum);
+        assert_eq!(waste.checksum(), waste_checksum);
+        assert_eq!(world.checksum(), world_checksum);
+    }
+
+    #[test]
+    fn building_service_connections_count_sources_and_ignore_neutral_and_nonoperational() {
+        let world = service_connections_world(2026);
+        let point = [20.0_f32, 0.0, 20.0];
+        let mut utilities = UtilityStore::new(2026);
+        utilities
+            .add_site(1, UtilityKind::Water, point)
+            .expect("water site 1");
+        utilities
+            .add_site(2, UtilityKind::Water, point)
+            .expect("water site 2");
+        utilities
+            .add_site(3, UtilityKind::Power, point)
+            .expect("power site");
+        utilities
+            .power_sites
+            .get_mut(&3)
+            .expect("power site")
+            .build_days_remaining = 1.0;
+        let neutral_waste = WasteStore::new(2026);
+        let foreign_services = ServiceStore::new(1999);
+
+        let report = building_service_connections_report(
+            Some(&world),
+            Some(&utilities),
+            Some(&foreign_services),
+            Some(&neutral_waste),
+            2026,
+            1,
+        )
+        .expect("report");
+        assert!(report.water.covered);
+        assert_eq!(report.water.source_count, 2);
+        assert_eq!(report.water.source_id, Some(1));
+        assert_eq!(report.water.source_name, "Land Value 0");
+        assert!(report.power.tracked);
+        assert!(!report.power.covered);
+        assert!(!report.waste.tracked, "neutral waste has no state");
+        assert!(!report.school.tracked, "foreign service store is ignored");
     }
 }

@@ -378,8 +378,9 @@ pub use weather::{
     SECONDS_PER_DAY as WEATHER_SECONDS_PER_DAY, SNOW_BUILD_SPEED, WINTER_HEATING_FACTOR,
 };
 pub use zone::{
-    cell_at_world, cell_center_world, zone_tax_multipliers, ZoneCell, ZoneError, ZoneKind, ZoneMix,
-    ZoneStore, MAX_ZONE_CELLS, MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
+    cell_at_world, cell_center_world, zone_mix_by_settlement, zone_tax_multipliers,
+    SettlementZoneMix, ZoneCell, ZoneError, ZoneKind, ZoneMix, ZoneStore, MAX_ZONE_CELLS,
+    MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
 };
 
 /// Floor-to-floor height used by the synthetic layout, in meters.
