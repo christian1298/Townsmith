@@ -1358,6 +1358,8 @@ static func save_to(
 	if error == OK:
 		apply_autosave(autosave_value)
 		apply_notification_prefs(notification_prefs_sanitized)
+		apply_day_night(day_night_enabled)
+		apply_weather_visuals(weather_visuals_enabled)
 		apply_weather_affects_sim(weather_affects_sim_enabled)
 	return error
 

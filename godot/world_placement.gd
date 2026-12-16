@@ -425,8 +425,11 @@ var weather_forecast
 ## Current weather simulation effect appended to the forecast line, e.g.
 ## `Rain: build 75%`. Rebuilt with the HUD from `construction_summary`.
 var weather_effect_text := ""
-## Throttle for the bridge weather clock: the last whole simulated second.
+## Throttle for the bridge weather clock: the last whole simulated second and
+## the last applied simulation toggle, so a live setting change is picked up on
+## the very next simulated tick instead of waiting for the next second.
 var weather_sim_last_second := -1.0
+var weather_sim_last_affects := true
 var mode := "mayor"
 var placed_root: Node3D
 var road_root: Node3D
@@ -1550,15 +1553,21 @@ func _process(delta: float) -> void:
 	if construction_tick_accum > CONSTRUCTION_STEP_SECONDS * CONSTRUCTION_MAX_STEPS:
 		construction_tick_accum = CONSTRUCTION_STEP_SECONDS * CONSTRUCTION_MAX_STEPS
 	# Weather simulation modifiers read the same simulated clock and seed as the
-	# visual layer. Configure at most once per simulated second, before the tick
-	# loop, so a slowed site and the HUD describe the same day.
+	# visual layer. Configure at most once per simulated second, or immediately
+	# when the live `weather_affects_sim` toggle changes, before the tick loop,
+	# so a slowed site and the HUD describe the same day.
 	var weather_second := floorf(_game_seconds)
-	if weather_second != weather_sim_last_second:
+	var weather_affects_sim := MenuSettings.ensure_weather_affects_sim_loaded()
+	if (
+		weather_second != weather_sim_last_second
+		or weather_affects_sim != weather_sim_last_affects
+	):
 		weather_sim_last_second = weather_second
+		weather_sim_last_affects = weather_affects_sim
 		core.weather_sim_configure(
 			_game_seconds,
 			SEED,
-			MenuSettings.ensure_weather_affects_sim_loaded()
+			weather_affects_sim
 		)
 	var steps := 0
 	while construction_tick_accum >= CONSTRUCTION_STEP_SECONDS and steps < CONSTRUCTION_MAX_STEPS:

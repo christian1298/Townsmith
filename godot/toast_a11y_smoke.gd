@@ -225,18 +225,24 @@ func _run() -> void:
 		_menu._settings_announcements.get_item_text(1) == "Polite",
 		"toggle.ui_polite"
 	)
-	# The day/night visual-cycle row sits between Reduced motion and the toast
-	# announcement row, so the ring reaches it first.
+	# The day/night and weather rows sit between Reduced motion and the toast
+	# announcement row, so the ring reaches them first.
 	_check(
 		_menu._settings_announcements.focus_neighbor_top
-		== _menu._settings_day_night.get_path(),
+		== _menu._settings_weather_affects_sim.get_path(),
 		"toggle.ui_focus_top"
 	)
 	_check(
 		_menu._settings_day_night.focus_neighbor_top
 		== _menu._settings_motion.get_path()
 		and _menu._settings_motion.focus_neighbor_bottom
-		== _menu._settings_day_night.get_path(),
+		== _menu._settings_day_night.get_path()
+		and _menu._settings_day_night.focus_neighbor_bottom
+		== _menu._settings_weather_visuals.get_path()
+		and _menu._settings_weather_visuals.focus_neighbor_bottom
+		== _menu._settings_weather_affects_sim.get_path()
+		and _menu._settings_weather_affects_sim.focus_neighbor_bottom
+		== _menu._settings_announcements.get_path(),
 		"toggle.ui_focus_day_night"
 	)
 	_check(
