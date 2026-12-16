@@ -41,8 +41,12 @@ const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const MaintenancePanel = preload("res://maintenance_panel.gd")
+<<<<<<< HEAD
 const AdvisorPanel = preload("res://advisor_panel.gd")
 const LoansPanel = preload("res://loans_panel.gd")
+=======
+const SeasonPanel = preload("res://season_panel.gd")
+>>>>>>> origin/feat/season-panel
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -194,6 +198,7 @@ const DISTRICT_BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
+<<<<<<< HEAD
 ## Pad actions the dashboard's advisor action rows own while focused.
 const ADVISOR_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Advisor codes whose target resolution needs the placement list/centres.
@@ -207,6 +212,10 @@ const ADVISOR_PLACEMENT_CODES := [
 const LOANS_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
 ]
+=======
+## Pad actions the dashboard's read-only Season & weather rows own while focused.
+const SEASON_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+>>>>>>> origin/feat/season-panel
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -895,6 +904,7 @@ var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var zone_growth_panel: VBoxContainer
 var maintenance_panel: VBoxContainer
+<<<<<<< HEAD
 ## Actionable F1 advisor rows (docs/57, docs/101). The panel resolves pure
 ## targets from the current `city_advisor` report; the world executes the
 ## selected target as camera/panel/overlay view state only.
@@ -903,6 +913,9 @@ var _last_advisor_action: Dictionary = {}
 var _advisor_action_detail: Dictionary = {}
 var _advisor_return_row := -1
 var loans_panel: VBoxContainer
+=======
+var season_panel: VBoxContainer
+>>>>>>> origin/feat/season-panel
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -3412,6 +3425,7 @@ func _setup_ui() -> void:
 	maintenance_panel.configure(i18n)
 	maintenance_panel.repair_all_requested.connect(_on_repair_all_requested)
 	dashboard_box.add_child(maintenance_panel)
+<<<<<<< HEAD
 	advisor_panel = AdvisorPanel.new()
 	advisor_panel.name = "AdvisorPanel"
 	advisor_panel.configure(i18n)
@@ -3422,6 +3436,12 @@ func _setup_ui() -> void:
 	loans_panel.configure(i18n)
 	loans_panel.repay_requested.connect(_on_loan_repay_requested)
 	dashboard_box.add_child(loans_panel)
+=======
+	season_panel = SeasonPanel.new()
+	season_panel.name = "SeasonPanel"
+	season_panel.configure(i18n)
+	dashboard_box.add_child(season_panel)
+>>>>>>> origin/feat/season-panel
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -6428,12 +6448,21 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _toggle_dashboard()
 		elif action == "ui_down" \
 				and budget_panel.focused_index() == budget_panel.rows().size() - 1:
+<<<<<<< HEAD
 			if zone_growth_panel != null and zone_growth_panel.focus_first():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
 			else:
 				handled = false
+=======
+			if maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			else:
+				handled = budget_panel.handle_pad(action)
+>>>>>>> origin/feat/season-panel
 		elif action == "ui_up" and budget_panel.focused_index() == 0:
 			if dashboard_policy_button != null:
 				handled = _focus_dashboard_policy_row()
@@ -6513,23 +6542,37 @@ func _dispatch_gamepad(action: String) -> bool:
 				and not maintenance_panel.confirm_open():
 			handled = true
 		elif action == "ui_down" and not maintenance_panel.confirm_open():
+<<<<<<< HEAD
 			if advisor_panel != null and advisor_panel.count() > 0:
 				handled = advisor_panel.focus_first()
 			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
+=======
+			if season_panel != null:
+				handled = season_panel.focus_first()
+>>>>>>> origin/feat/season-panel
 			else:
 				handled = maintenance_panel.focus_first()
 		else:
 			handled = maintenance_panel.handle_pad(action)
+<<<<<<< HEAD
 	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
 			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and advisor_panel.focused_index() == 0:
+=======
+	elif dashboard_visible and season_panel != null and season_panel.has_row_focus() \
+			and SEASON_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and season_panel.focused_index() == 0:
+>>>>>>> origin/feat/season-panel
 			if maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
+<<<<<<< HEAD
 		elif action == "ui_down" and loans_panel != null \
 				and advisor_panel.focused_index() == advisor_panel.count() - 1:
 			handled = loans_panel.focus_first()
@@ -6553,6 +6596,12 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = true
 		else:
 			handled = loans_panel.handle_pad(action)
+=======
+			else:
+				handled = season_panel.handle_pad(action)
+		else:
+			handled = season_panel.handle_pad(action)
+>>>>>>> origin/feat/season-panel
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -13923,8 +13972,13 @@ func _toggle_dashboard() -> bool:
 			zone_growth_panel.reveal()
 		if maintenance_panel != null:
 			maintenance_panel.reveal()
+<<<<<<< HEAD
 		if loans_panel != null:
 			loans_panel.reveal()
+=======
+		if season_panel != null:
+			season_panel.reveal()
+>>>>>>> origin/feat/season-panel
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -14226,8 +14280,24 @@ func _update_dashboard() -> void:
 		zone_growth_panel.refresh(growth_readiness, growth_plan)
 	if maintenance_panel != null:
 		maintenance_panel.refresh(core.world_repair_all_preview(SEED))
+<<<<<<< HEAD
 	if loans_panel != null:
 		loans_panel.refresh(economy)
+=======
+	if season_panel != null:
+		var weather_state: Dictionary = core.weather_sim_state()
+		var weather_forecast_rows: Array = []
+		if bool(weather_state.get("ok", false)):
+			var weather_day := int(weather_state.get("day", 0))
+			var weather_enabled := bool(weather_state.get("enabled", false))
+			for offset in range(1, 4):
+				weather_forecast_rows.append(
+					core.weather_sim_for_day(
+						weather_day + offset, SEED, weather_enabled
+					)
+				)
+		season_panel.refresh(weather_state, weather_forecast_rows)
+>>>>>>> origin/feat/season-panel
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
