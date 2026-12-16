@@ -12,11 +12,19 @@ extends Control
 ##
 ## Interaction:
 ##   - Up/Down or the D-pad move the gold focus ring between rows, Home/End
-##     jump to the ends, Tab/Shift+Tab cycle rows and Close, Enter/Space/A
-##     selects an available row, and Esc/B closes without pausing the tree.
-##   - Every focused row announces its bounded (<=120 char) a11y name through
-##     a zero-alpha 1x1 polite live region. Open, select, locked refusal, and
-##     close announce politely too.
+##     jump to the ends, Tab/Shift+Tab cycle the filter controls, rows, and
+##     Close, Enter/Space/A selects an available row, and Esc/B closes without
+##     pausing the tree.
+##   - A filter bar above the rows carries category chips (All plus each
+##     category present, with counts) and a search field matching localized
+##     name, blueprint id, category, and age (case-insensitive, trimmed).
+##     Left/Right on a chip changes category; Left/Right from a row enters the
+##     filter bar; while the search field is focused, text keys are left to the
+##     field and never trigger world hotkeys. Opening the catalog resets the
+##     filter to All/empty.
+##   - Every focused control announces its bounded (<=120 char) a11y name
+##     through a zero-alpha 1x1 polite live region. Open, filter change,
+##     select, locked refusal, and close announce politely too.
 ##   - Reduced motion skips the short fade and reveals the panel immediately.
 
 signal select_requested(id: String)
@@ -32,6 +40,7 @@ const OPEN_SECONDS := 0.10
 const PANEL_MIN_W := 780.0
 const SCROLL_MIN_H := 360.0
 
+const FILTER_ALL := "all"
 const CATEGORY_ORDER: Array[String] = ["residential", "industry", "civic"]
 const CATEGORY_KEYS := {
 	"residential": "base.ui.building_detail.kind.residential",
@@ -43,11 +52,23 @@ const CATEGORY_FALLBACKS := {
 	"industry": "Industry",
 	"civic": "Civic",
 }
+const CATEGORY_DE_FALLBACKS := {
+	"residential": "Wohngebäude",
+	"industry": "Gewerbe",
+	"civic": "Gemeinwesen",
+}
 const AGE_FALLBACKS := {
 	"wood": "Wood",
 	"masonry": "Masonry",
 	"industrial": "Industrial",
 	"modern": "Modern",
+	"information": "Information",
+}
+const AGE_DE_FALLBACKS := {
+	"wood": "Holz",
+	"masonry": "Mauerwerk",
+	"industrial": "Industrie",
+	"modern": "Moderne",
 	"information": "Information",
 }
 
@@ -66,16 +87,30 @@ var _status_is_error := false
 var _last_announcement := ""
 var _last_announcement_kind := ""
 var _announce_count := 0
+var _category_filter := FILTER_ALL
+var _search_text := ""
+var _filter_updating := false
 
+var _catalog_items: Array = []
+var _catalog_categories: Array[String] = []
+var _catalog_counts: Dictionary = {}
 var _row_order: Array[String] = []
 var _rows_by_id: Dictionary = {}
 var _row_widgets: Dictionary = {}
 var _group_nodes: Array = []
+var _chip_order: Array[String] = []
+var _chip_buttons: Dictionary = {}
 
 var _content: Control
 var _panel: PanelContainer
 var _title: Label
 var _subtitle: Label
+var _filter_bar: VBoxContainer
+var _search_label: Label
+var _search_edit: LineEdit
+var _clear_button: Button
+var _chips_row: HBoxContainer
+var _filter_status: Label
 var _scroll: ScrollContainer
 var _rows_box: VBoxContainer
 var _empty_label: Label
@@ -161,8 +196,54 @@ func row_count() -> int:
 	return _row_order.size()
 
 
+func total_count() -> int:
+	return _catalog_items.size()
+
+
 func row_ids() -> Array:
 	return _row_order.duplicate()
+
+
+func category_filter() -> String:
+	return _category_filter
+
+
+func search_text() -> String:
+	return _search_text
+
+
+func search_node() -> LineEdit:
+	return _search_edit
+
+
+func clear_button() -> Button:
+	return _clear_button
+
+
+func filter_bar_visible() -> bool:
+	return _filter_bar != null and _filter_bar.visible
+
+
+func filter_status_text() -> String:
+	return _filter_status.text if _filter_status != null else ""
+
+
+func chip_ids() -> Array:
+	return _chip_order.duplicate()
+
+
+func chip_text(code: String) -> String:
+	var button := _chip_button(code)
+	return button.text if button != null else ""
+
+
+func chip_selected(code: String) -> bool:
+	var button := _chip_button(code)
+	return button != null and button.button_pressed
+
+
+func is_filter_active() -> bool:
+	return _category_filter != FILTER_ALL or not _search_text.strip_edges().is_empty()
 
 
 func group_ids() -> Array:
@@ -255,6 +336,14 @@ func announce_count() -> int:
 func focus_ring_style_ok() -> bool:
 	if _close_button == null or not _close_button.has_theme_stylebox_override("focus"):
 		return false
+	if _search_edit == null or not _search_edit.has_theme_stylebox_override("focus"):
+		return false
+	if _clear_button == null or not _clear_button.has_theme_stylebox_override("focus"):
+		return false
+	for code in _chip_order:
+		var chip := _chip_button(str(code))
+		if chip == null or not chip.has_theme_stylebox_override("focus"):
+			return false
 	for id in _row_order:
 		var button := _row_button(str(id))
 		if button == null or not button.has_theme_stylebox_override("focus"):
@@ -272,6 +361,18 @@ func accessibility_snapshot() -> Dictionary:
 			"id": str((entry as Dictionary).get("id", "")),
 			"name": _bounded((heading as Label).accessibility_name),
 			"description": _bounded((heading as Label).accessibility_description),
+		})
+	var chips: Array = []
+	for code in _chip_order:
+		var chip := _chip_button(str(code))
+		if chip == null:
+			continue
+		chips.append({
+			"id": str(code),
+			"text": _bounded(chip.text),
+			"name": _bounded(str(chip.accessibility_name)),
+			"description": _bounded(str(chip.accessibility_description)),
+			"selected": chip.button_pressed,
 		})
 	var rows: Array = []
 	for id in _row_order:
@@ -295,6 +396,13 @@ func accessibility_snapshot() -> Dictionary:
 		"status": _bounded(_status_text),
 		"live": _bounded(_a11y.accessibility_name) if _a11y != null else "",
 		"close": _bounded(_close_button.accessibility_name) if _close_button != null else "",
+		"search": _bounded(_search_edit.accessibility_name) if _search_edit != null else "",
+		"search_placeholder": _bounded(_search_edit.placeholder_text) if _search_edit != null else "",
+		"search_desc": _bounded(_search_edit.accessibility_description) if _search_edit != null else "",
+		"clear": _bounded(_clear_button.accessibility_name) if _clear_button != null else "",
+		"clear_desc": _bounded(_clear_button.accessibility_description) if _clear_button != null else "",
+		"filter_status": _bounded(_filter_status.text) if _filter_status != null else "",
+		"chips": chips,
 		"groups": groups,
 		"rows": rows,
 	}
@@ -315,6 +423,12 @@ func open(state: Dictionary = {}) -> bool:
 	_focused_id = ""
 	_last_announcement = ""
 	_last_announcement_kind = ""
+	# Opening always starts from All/empty so a previous search never hides a
+	# blueprint on the next open.
+	_category_filter = FILTER_ALL
+	_search_text = ""
+	_sync_search_field()
+	_rebuild_model()
 	_rebuild_rows()
 	_apply_labels()
 	_initial_focus(false)
@@ -352,11 +466,44 @@ func refresh(state: Dictionary = {}) -> int:
 	if _panel == null:
 		return 0
 	_state = state.duplicate(true)
+	_rebuild_model()
 	_rebuild_rows()
 	_apply_labels()
 	if _open:
 		_restore_focus()
 	return _row_order.size()
+
+
+## Programmatic category filter setter (smoke and chip activation). Unknown
+## categories are ignored; FILTER_ALL clears the category restriction.
+func set_category(code: String, announce: bool = true) -> bool:
+	if not _open:
+		return false
+	if code != FILTER_ALL and not _catalog_categories.has(code):
+		return false
+	_category_filter = code
+	_apply_filter_change(announce)
+	return true
+
+
+## Programmatic search setter. Goes through the same rebuild/announce path as
+## typing into the field.
+func set_search_text(text: String, announce: bool = true) -> void:
+	if not _open:
+		return
+	_search_text = text
+	_sync_search_field()
+	_apply_filter_change(announce)
+
+
+## Reset category to All and the search field to empty.
+func clear_filters(announce: bool = true) -> void:
+	if not _open:
+		return
+	_category_filter = FILTER_ALL
+	_search_text = ""
+	_sync_search_field()
+	_apply_filter_change(announce)
 
 
 ## World answer after an available row was activated through Enter/A/click.
@@ -383,12 +530,39 @@ func report_failure(code: String) -> void:
 func handle_key(code: int, shift: bool = false, _ctrl: bool = false) -> bool:
 	if not _open:
 		return false
+	# While the search field owns focus, text-entry keys (letters, digits,
+	# Space, Backspace, Home/End, Left/Right, ...) belong to the field. Only
+	# modal navigation keys are claimed here.
+	if _focused_kind == "search":
+		match code:
+			KEY_ESCAPE:
+				close()
+				return true
+			KEY_TAB:
+				_cycle_focus(-1 if shift else 1)
+				return true
+			KEY_UP:
+				_move_rows(-1)
+				return true
+			KEY_DOWN:
+				_move_rows(1)
+				return true
+			KEY_ENTER, KEY_KP_ENTER:
+				_submit_search()
+				return true
+		return false
 	match code:
 		KEY_ESCAPE, KEY_B:
 			close()
 			return true
 		KEY_TAB:
 			_cycle_focus(-1 if shift else 1)
+			return true
+		KEY_LEFT:
+			_handle_left_right(-1)
+			return true
+		KEY_RIGHT:
+			_handle_left_right(1)
 			return true
 		KEY_UP:
 			_move_rows(-1)
@@ -418,6 +592,12 @@ func handle_pad(action: String) -> bool:
 		"ui_down":
 			_move_rows(1)
 			return true
+		"ui_left":
+			_handle_left_right(-1)
+			return true
+		"ui_right":
+			_handle_left_right(1)
+			return true
 		"ui_accept":
 			_activate_focused()
 			return true
@@ -433,6 +613,10 @@ func handle_joy_button(button: int) -> bool:
 			return handle_pad("ui_up")
 		JOY_BUTTON_DPAD_DOWN:
 			return handle_pad("ui_down")
+		JOY_BUTTON_DPAD_LEFT:
+			return handle_pad("ui_left")
+		JOY_BUTTON_DPAD_RIGHT:
+			return handle_pad("ui_right")
 		JOY_BUTTON_A:
 			return handle_pad("ui_accept")
 		JOY_BUTTON_B:
@@ -444,7 +628,8 @@ func _move_rows(step: int) -> void:
 	if _row_order.is_empty():
 		_focus_close(true)
 		return
-	if _focused_kind == "close":
+	if _focused_kind != "row":
+		# Close and the filter controls enter the rows at the matching edge.
 		var edge := _row_order[0] if step >= 0 else _row_order[_row_order.size() - 1]
 		_focus_row(edge, true)
 		return
@@ -456,18 +641,16 @@ func _move_rows(step: int) -> void:
 
 
 func _cycle_focus(step: int) -> void:
-	var ring: Array[String] = _row_order.duplicate()
-	ring.append("__close__")
-	var current := "__close__" if _focused_kind == "close" else _focused_id
+	var ring := _focus_tokens()
+	if ring.is_empty():
+		return
+	var current := _current_focus_token()
 	var index := ring.find(current)
 	if index < 0:
 		index = 0 if step >= 0 else ring.size() - 1
 	else:
 		index = posmod(index + step, ring.size())
-	if str(ring[index]) == "__close__":
-		_focus_close(true)
-	else:
-		_focus_row(str(ring[index]), true)
+	_focus_token(str(ring[index]), true)
 
 
 func _focus_edge(first: bool) -> void:
@@ -481,9 +664,20 @@ func _focus_edge(first: bool) -> void:
 
 
 func _activate_focused() -> void:
-	if _focused_kind == "close":
-		close()
-		return
+	match _focused_kind:
+		"close":
+			close()
+			return
+		"search":
+			_submit_search()
+			return
+		"clear":
+			clear_filters(true)
+			return
+		"chip":
+			if _focused_id != "":
+				_set_category_filter(_focused_id, true)
+			return
 	var id := _focused_id
 	if id == "" and not _row_order.is_empty():
 		id = _row_order[0]
@@ -491,6 +685,100 @@ func _activate_focused() -> void:
 		close()
 		return
 	_activate_row(id)
+
+
+func _submit_search() -> void:
+	if not _open or _focused_kind != "search":
+		return
+	if _row_order.is_empty():
+		return
+	_focus_row(_row_order[0], true)
+
+
+func _handle_left_right(step: int) -> void:
+	if not filter_bar_visible():
+		return
+	match _focused_kind:
+		"chip":
+			if _chip_order.is_empty():
+				return
+			var index := _chip_order.find(_focused_id)
+			if index < 0:
+				index = 0
+			var next := str(_chip_order[posmod(index + step, _chip_order.size())])
+			_focus_chip(next, false)
+			_set_category_filter(next, true)
+		"search", "clear":
+			_cycle_filter_control(step)
+		_:
+			# Row or Close: enter the filter bar at the nearest edge.
+			var tokens := _filter_tokens()
+			if tokens.is_empty():
+				return
+			_focus_token(str(tokens[0] if step >= 0 else tokens[tokens.size() - 1]), true)
+
+
+func _cycle_filter_control(step: int) -> void:
+	var tokens := _filter_tokens()
+	if tokens.is_empty():
+		return
+	var current := _current_focus_token()
+	var index := tokens.find(current)
+	if index < 0:
+		index = 0 if step >= 0 else tokens.size() - 1
+	else:
+		index = posmod(index + step, tokens.size())
+	_focus_token(str(tokens[index]), true)
+
+
+func _filter_tokens() -> Array[String]:
+	var tokens: Array[String] = []
+	if not filter_bar_visible():
+		return tokens
+	tokens.append("search")
+	if _clear_button != null and not _clear_button.disabled:
+		tokens.append("clear")
+	for code in _chip_order:
+		tokens.append("chip:" + str(code))
+	return tokens
+
+
+func _focus_tokens() -> Array[String]:
+	var ring := _filter_tokens()
+	for id in _row_order:
+		ring.append("row:" + str(id))
+	ring.append("close")
+	return ring
+
+
+func _current_focus_token() -> String:
+	match _focused_kind:
+		"search":
+			return "search"
+		"clear":
+			return "clear"
+		"chip":
+			return "chip:" + _focused_id
+		"row":
+			return "row:" + _focused_id
+		"close":
+			return "close"
+	return ""
+
+
+func _focus_token(token: String, announce: bool) -> bool:
+	if token == "close":
+		_focus_close(announce)
+		return true
+	if token == "search":
+		return _focus_search(announce)
+	if token == "clear":
+		return _focus_clear(announce)
+	if token.begins_with("chip:"):
+		return _focus_chip(token.substr(5), announce)
+	if token.begins_with("row:"):
+		return _focus_row(token.substr(4), announce)
+	return false
 
 
 func _activate_row(id: String) -> void:
@@ -538,6 +826,71 @@ func _on_close_focus_entered() -> void:
 		_announce(_bounded(str(_close_button.accessibility_name)), "focus")
 
 
+func _on_search_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "search"
+	_focused_id = ""
+	if _search_edit != null:
+		_announce(_bounded(str(_search_edit.accessibility_name)), "focus")
+
+
+func _on_clear_focus_entered() -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "clear"
+	_focused_id = ""
+	if _clear_button != null:
+		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+
+
+func _on_chip_focus_entered(code: String) -> void:
+	if _suppress_focus_announce or not _open:
+		return
+	_focused_kind = "chip"
+	_focused_id = code
+	var chip := _chip_button(code)
+	if chip != null:
+		_announce(_bounded(str(chip.accessibility_name)), "focus")
+
+
+func _on_chip_pressed(code: String) -> void:
+	if not _open:
+		return
+	_focus_chip(code, false)
+	_set_category_filter(code, true)
+
+
+func _on_search_changed(text: String) -> void:
+	if _filter_updating or not _open:
+		return
+	_search_text = text
+	_apply_filter_change(true)
+
+
+func _on_search_submitted(_text: String) -> void:
+	_submit_search()
+
+
+func _on_search_gui_input(event: InputEvent) -> void:
+	if not _open or not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	var code := key.keycode if key.keycode != 0 else key.physical_keycode
+	if not (code in [KEY_ESCAPE, KEY_TAB, KEY_UP, KEY_DOWN, KEY_ENTER, KEY_KP_ENTER]):
+		return
+	if handle_key(code, key.shift_pressed, key.ctrl_pressed):
+		get_viewport().set_input_as_handled()
+
+
+func _on_clear_pressed() -> void:
+	if not _open:
+		return
+	clear_filters(true)
+
+
 # --- focus ----------------------------------------------------------------
 
 func _row_button(id: String) -> Button:
@@ -548,6 +901,59 @@ func _row_button(id: String) -> Button:
 	if button != null and is_instance_valid(button):
 		return button
 	return null
+
+
+func _chip_button(code: String) -> Button:
+	if not _chip_buttons.has(code):
+		return null
+	var button = _chip_buttons[code]
+	if button != null and is_instance_valid(button):
+		return button
+	return null
+
+
+func _focus_search(announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible() or _search_edit == null \
+			or not is_instance_valid(_search_edit):
+		return false
+	_focused_kind = "search"
+	_focused_id = ""
+	_suppress_focus_announce = true
+	_search_edit.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(_search_edit.accessibility_name)), "focus")
+	return true
+
+
+func _focus_clear(announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible() or _clear_button == null \
+			or not is_instance_valid(_clear_button) or _clear_button.disabled:
+		return false
+	_focused_kind = "clear"
+	_focused_id = ""
+	_suppress_focus_announce = true
+	_clear_button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(_clear_button.accessibility_name)), "focus")
+	return true
+
+
+func _focus_chip(code: String, announce: bool = true) -> bool:
+	if not _open or not filter_bar_visible():
+		return false
+	var button := _chip_button(code)
+	if button == null or button.disabled or button.focus_mode == Control.FOCUS_NONE:
+		return false
+	_focused_kind = "chip"
+	_focused_id = code
+	_suppress_focus_announce = true
+	button.grab_focus()
+	_suppress_focus_announce = false
+	if announce:
+		_announce(_bounded(str(button.accessibility_name)), "focus")
+	return true
 
 
 func _focus_row(id: String, announce: bool = true) -> bool:
@@ -590,11 +996,30 @@ func _initial_focus(announce: bool) -> void:
 
 
 func _restore_focus() -> void:
-	if _focused_kind == "close" and _focused_id == "":
-		_focus_close(false)
+	if not _open:
 		return
-	if _focused_kind == "row" and _row_order.has(_focused_id) and _focus_row(_focused_id, false):
-		return
+	match _focused_kind:
+		"close":
+			_focus_close(false)
+			return
+		"search":
+			if _focus_search(false):
+				return
+		"clear":
+			if _focus_clear(false):
+				return
+			if _focus_search(false):
+				return
+		"chip":
+			if _focus_chip(_focused_id, false):
+				return
+		"row":
+			if _row_order.has(_focused_id) and _focus_row(_focused_id, false):
+				return
+			if not _row_order.is_empty() and _focus_row(_row_order[0], false):
+				return
+			if _focus_search(false):
+				return
 	_initial_focus(false)
 
 
@@ -661,6 +1086,69 @@ func _build_ui() -> void:
 	_subtitle.add_theme_font_size_override("font_size", 13)
 	_subtitle.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80))
 	column.add_child(_subtitle)
+
+	_filter_bar = VBoxContainer.new()
+	_filter_bar.name = "FilterBar"
+	_filter_bar.add_theme_constant_override("separation", 6)
+	_filter_bar.visible = false
+	column.add_child(_filter_bar)
+
+	var search_row := HBoxContainer.new()
+	search_row.name = "SearchRow"
+	search_row.add_theme_constant_override("separation", 8)
+	_filter_bar.add_child(search_row)
+
+	_search_label = Label.new()
+	_search_label.name = "SearchLabel"
+	_search_label.add_theme_font_size_override("font_size", 13)
+	_search_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.90))
+	search_row.add_child(_search_label)
+
+	_search_edit = LineEdit.new()
+	_search_edit.name = "Search"
+	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_edit.custom_minimum_size = Vector2(0.0, 30.0)
+	_search_edit.focus_mode = Control.FOCUS_ALL
+	_search_edit.max_length = 64
+	_search_edit.add_theme_font_size_override("font_size", 13)
+	_search_edit.add_theme_color_override("font_color", Color(0.90, 0.93, 0.97))
+	_search_edit.add_theme_color_override("font_placeholder_color", Color(0.56, 0.62, 0.70))
+	var edit_normal := StyleBoxFlat.new()
+	edit_normal.bg_color = Color(0.10, 0.13, 0.17, 0.92)
+	edit_normal.border_color = Color(0.30, 0.36, 0.44, 0.7)
+	edit_normal.set_border_width_all(1)
+	edit_normal.set_corner_radius_all(4)
+	edit_normal.set_content_margin_all(5)
+	_search_edit.add_theme_stylebox_override("normal", edit_normal)
+	_search_edit.add_theme_stylebox_override("focus", _focus_style())
+	_search_edit.text_changed.connect(_on_search_changed)
+	_search_edit.text_submitted.connect(_on_search_submitted)
+	_search_edit.gui_input.connect(_on_search_gui_input)
+	_search_edit.focus_entered.connect(_on_search_focus_entered)
+	search_row.add_child(_search_edit)
+
+	_clear_button = Button.new()
+	_clear_button.name = "ClearFilters"
+	_clear_button.custom_minimum_size = Vector2(112.0, 30.0)
+	_clear_button.focus_mode = Control.FOCUS_ALL
+	_style_action_button(_clear_button)
+	_clear_button.pressed.connect(_on_clear_pressed)
+	_clear_button.focus_entered.connect(_on_clear_focus_entered)
+	search_row.add_child(_clear_button)
+
+	_chips_row = HBoxContainer.new()
+	_chips_row.name = "CategoryChips"
+	_chips_row.add_theme_constant_override("separation", 6)
+	_filter_bar.add_child(_chips_row)
+
+	_filter_status = Label.new()
+	_filter_status.name = "FilterStatus"
+	_filter_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_filter_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_filter_status.add_theme_font_size_override("font_size", 12)
+	_filter_status.add_theme_color_override("font_color", Color(0.66, 0.78, 0.88))
+	_filter_status.visible = false
+	_filter_bar.add_child(_filter_status)
 
 	_scroll = ScrollContainer.new()
 	_scroll.name = "RowsScroll"
@@ -748,6 +1236,37 @@ func _style_action_button(button: Button) -> void:
 	hover.border_color = Color(0.98, 0.78, 0.25, 0.85)
 	button.add_theme_stylebox_override("hover", hover)
 	button.add_theme_stylebox_override("pressed", hover)
+	var disabled := normal.duplicate() as StyleBoxFlat
+	disabled.bg_color = Color(0.08, 0.10, 0.13, 0.70)
+	disabled.border_color = Color(0.24, 0.28, 0.34, 0.5)
+	button.add_theme_stylebox_override("disabled", disabled)
+	button.add_theme_stylebox_override("focus", _focus_style())
+
+
+func _style_filter_chip(button: Button, selected: bool) -> void:
+	button.add_theme_font_size_override("font_size", 12)
+	button.add_theme_color_override(
+		"font_color",
+		Color(0.99, 0.90, 0.55) if selected else Color(0.90, 0.93, 0.97)
+	)
+	button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	button.add_theme_color_override("font_pressed_color", Color(0.98, 0.86, 0.50))
+	button.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82))
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.15, 0.13, 0.07, 0.96) if selected \
+		else Color(0.10, 0.13, 0.17, 0.92)
+	normal.border_color = Color(0.98, 0.78, 0.25, 0.85) if selected \
+		else Color(0.28, 0.34, 0.42, 0.65)
+	normal.set_border_width_all(2 if selected else 1)
+	normal.set_corner_radius_all(5)
+	normal.set_content_margin_all(5)
+	button.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.18, 0.16, 0.09, 0.98) if selected \
+		else Color(0.14, 0.18, 0.23, 0.96)
+	hover.border_color = Color(0.98, 0.78, 0.25, 0.95)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
 	button.add_theme_stylebox_override("focus", _focus_style())
 
 
@@ -792,22 +1311,16 @@ func _focus_style() -> StyleBoxFlat:
 	return ring
 
 
-func _rebuild_rows() -> void:
-	if _rows_box == null:
-		return
-	for child in _rows_box.get_children():
-		_rows_box.remove_child(child)
-		child.queue_free()
-	_row_order.clear()
+func _rebuild_model() -> void:
+	_catalog_items.clear()
+	_catalog_categories.clear()
+	_catalog_counts.clear()
 	_rows_by_id.clear()
-	_row_widgets.clear()
-	_group_nodes.clear()
-	_selected_id = str(_state.get("selected_id", ""))
-	var items = _state.get("items", [])
-	if not (items is Array):
-		items = []
+	var raw_items = _state.get("items", [])
+	if not (raw_items is Array):
+		raw_items = []
 	var by_category: Dictionary = {}
-	for raw in items:
+	for raw in raw_items:
 		if not (raw is Dictionary):
 			continue
 		var item: Dictionary = raw
@@ -832,16 +1345,8 @@ func _rebuild_rows() -> void:
 		categories.append(str(code))
 	for category in categories:
 		var group_items: Array = by_category[category]
-		var heading := Label.new()
-		heading.name = "Group_%s" % category
-		heading.add_theme_font_size_override("font_size", 15)
-		heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
-		_rows_box.add_child(heading)
-		_group_nodes.append({
-			"id": category,
-			"heading": heading,
-			"count": group_items.size(),
-		})
+		_catalog_categories.append(category)
+		_catalog_counts[category] = group_items.size()
 		for raw in group_items:
 			var item: Dictionary = raw
 			var id := str(item.get("id", ""))
@@ -853,6 +1358,77 @@ func _rebuild_rows() -> void:
 				"available": bool(item.get("available", false)),
 				"cost": float(item.get("material_cost", 0.0)),
 			}
+			_catalog_items.append(info)
+			_rows_by_id[id] = info
+	if _category_filter != FILTER_ALL and not _catalog_categories.has(_category_filter):
+		_category_filter = FILTER_ALL
+	_rebuild_filter_chips()
+
+
+func _rebuild_filter_chips() -> void:
+	if _chips_row == null:
+		return
+	for child in _chips_row.get_children():
+		_chips_row.remove_child(child)
+		child.queue_free()
+	_chip_order.clear()
+	_chip_buttons.clear()
+	if _catalog_items.is_empty():
+		return
+	_chip_order.append(FILTER_ALL)
+	for category in _catalog_categories:
+		_chip_order.append(category)
+	for code in _chip_order:
+		var button := Button.new()
+		button.name = "Chip_%s" % code
+		button.toggle_mode = true
+		button.focus_mode = Control.FOCUS_ALL
+		button.custom_minimum_size = Vector2(0.0, 30.0)
+		_style_filter_chip(button, code == _category_filter)
+		button.pressed.connect(_on_chip_pressed.bind(code))
+		button.focus_entered.connect(_on_chip_focus_entered.bind(code))
+		_chips_row.add_child(button)
+		_chip_buttons[code] = button
+
+
+func _rebuild_rows() -> void:
+	if _rows_box == null:
+		return
+	for child in _rows_box.get_children():
+		_rows_box.remove_child(child)
+		child.queue_free()
+	_row_order.clear()
+	_row_widgets.clear()
+	_group_nodes.clear()
+	_selected_id = str(_state.get("selected_id", ""))
+	var visible_by_category: Dictionary = {}
+	for raw in _catalog_items:
+		var info: Dictionary = raw
+		var category := str(info.get("category", ""))
+		if _category_filter != FILTER_ALL and category != _category_filter:
+			continue
+		if not _matches_search(info):
+			continue
+		if not visible_by_category.has(category):
+			visible_by_category[category] = []
+		(visible_by_category[category] as Array).append(info)
+	for category in _catalog_categories:
+		if not visible_by_category.has(category):
+			continue
+		var group_items: Array = visible_by_category[category]
+		var heading := Label.new()
+		heading.name = "Group_%s" % category
+		heading.add_theme_font_size_override("font_size", 15)
+		heading.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+		_rows_box.add_child(heading)
+		_group_nodes.append({
+			"id": category,
+			"heading": heading,
+			"count": group_items.size(),
+		})
+		for raw in group_items:
+			var info: Dictionary = raw
+			var id := str(info.get("id", ""))
 			var selected := id == _selected_id
 			var button := Button.new()
 			button.name = "Row_%s" % id.replace(":", "_")
@@ -866,8 +1442,87 @@ func _rebuild_rows() -> void:
 			button.focus_entered.connect(_on_row_focus_entered.bind(id))
 			_rows_box.add_child(button)
 			_row_order.append(id)
-			_rows_by_id[id] = info
 			_row_widgets[id] = {"button": button, "category": category}
+
+
+func _matches_search(info: Dictionary) -> bool:
+	var needle := _search_text.strip_edges().to_lower()
+	if needle.is_empty():
+		return true
+	for field in _search_fields(info):
+		if str(field).to_lower().contains(needle):
+			return true
+	return false
+
+
+func _search_fields(info: Dictionary) -> Array:
+	var id := str(info.get("id", ""))
+	var fields: Array = [id, str(info.get("name", id))]
+	if id.begins_with("base:"):
+		var slug := id.get_slice(":", 1)
+		fields.append(slug)
+		var key := "base.content.starter.%s" % slug
+		for locale_code in ["en", "de"]:
+			var localized := ContentI18n.display(key, locale_code)
+			if localized != key:
+				fields.append(localized)
+	var category := str(info.get("category", ""))
+	fields.append(category)
+	fields.append(_category_text(category))
+	fields.append(str(CATEGORY_FALLBACKS.get(category, category)))
+	fields.append(str(CATEGORY_DE_FALLBACKS.get(category, "")))
+	var age := str(info.get("age", ""))
+	fields.append(age)
+	fields.append(_age_text(age))
+	fields.append(str(AGE_FALLBACKS.get(age, age)))
+	fields.append(str(AGE_DE_FALLBACKS.get(age, "")))
+	return fields
+
+
+func _sync_search_field() -> void:
+	if _search_edit == null:
+		return
+	if _search_edit.text == _search_text:
+		return
+	_filter_updating = true
+	_search_edit.text = _search_text
+	_filter_updating = false
+
+
+func _set_category_filter(code: String, announce: bool) -> void:
+	if code != FILTER_ALL and not _catalog_categories.has(code):
+		return
+	_category_filter = code
+	_apply_filter_change(announce)
+
+
+func _apply_filter_change(announce: bool) -> void:
+	_rebuild_rows()
+	_apply_labels()
+	if _open:
+		_restore_focus()
+		if announce:
+			_announce_filter_result()
+
+
+func _announce_filter_result() -> void:
+	var shown := _row_order.size()
+	var total := _catalog_items.size()
+	if shown == 0 and total > 0:
+		_announce(_t(
+			"base.ui.build_catalog.filter.announce_empty",
+			"No blueprints match. Showing 0 of {total}.",
+			{"total": _fmt_int(total)}
+		), "filter")
+		return
+	_announce(_t(
+		"base.ui.build_catalog.filter.announce",
+		"Showing {shown} of {total} blueprints.",
+		{
+			"shown": _fmt_int(shown),
+			"total": _fmt_int(total),
+		}
+	), "filter")
 
 
 func _apply_labels() -> void:
@@ -889,11 +1544,12 @@ func _apply_labels() -> void:
 	_content.accessibility_description = description
 
 	var ok := bool(_state.get("ok", false))
+	var total_count := _catalog_items.size()
 	var available_count := 0
-	for id in _row_order:
-		if bool((_rows_by_id[id] as Dictionary).get("available", false)):
+	for raw in _catalog_items:
+		if bool((raw as Dictionary).get("available", false)):
 			available_count += 1
-	if ok and not _row_order.is_empty():
+	if ok and total_count > 0:
 		var age_code := str(_state.get("age", ""))
 		var age_text := _age_text(age_code) if age_code != "" else ""
 		_subtitle.text = _t(
@@ -902,13 +1558,101 @@ func _apply_labels() -> void:
 			{
 				"age": age_text,
 				"available": _fmt_int(available_count),
-				"total": _fmt_int(_row_order.size()),
+				"total": _fmt_int(total_count),
 			}
 		)
 	else:
 		_subtitle.text = ""
 	_subtitle.accessibility_name = _bounded(_subtitle.text)
 	_subtitle.accessibility_description = _bounded(_subtitle.text)
+
+	var has_catalog_items := ok and total_count > 0
+	if _filter_bar != null:
+		_filter_bar.visible = has_catalog_items
+	if _search_label != null:
+		var search_name := _t(
+			"base.ui.build_catalog.search.a11y_name",
+			"Search blueprints"
+		)
+		var search_desc := _t(
+			"base.ui.build_catalog.search.a11y_desc",
+			"Case-insensitive filter over name, id, category, and age."
+		)
+		_search_label.text = _t("base.ui.build_catalog.search.label", "Search")
+		_search_label.accessibility_name = _bounded(search_name)
+		_search_label.accessibility_description = _bounded(search_desc)
+		if _search_edit != null:
+			_search_edit.placeholder_text = _t(
+				"base.ui.build_catalog.search.placeholder",
+				"Name, id, category, or age"
+			)
+			if _search_edit.text != _search_text:
+				_filter_updating = true
+				_search_edit.text = _search_text
+				_filter_updating = false
+			_search_edit.accessibility_name = _bounded(search_name)
+			_search_edit.accessibility_description = _bounded(search_desc)
+	if _clear_button != null:
+		var clear_text := _t(
+			"base.ui.build_catalog.filter.clear",
+			"Clear filters"
+		)
+		_clear_button.text = clear_text
+		_clear_button.accessibility_name = _bounded(clear_text)
+		_clear_button.accessibility_description = _bounded(_t(
+			"base.ui.build_catalog.filter.clear_desc",
+			"Reset category and search filters."
+		))
+		_clear_button.disabled = not has_catalog_items or not is_filter_active()
+	for code in _chip_order:
+		var chip := _chip_button(str(code))
+		if chip == null:
+			continue
+		var category_code := str(code)
+		var chip_label := _t(
+			"base.ui.build_catalog.filter.all",
+			"All"
+		) if category_code == FILTER_ALL else _category_text(category_code)
+		var chip_count := total_count if category_code == FILTER_ALL \
+			else int(_catalog_counts.get(category_code, 0))
+		var chip_text := _t(
+			"base.ui.build_catalog.group_count",
+			"{category} ({count})",
+			{
+				"category": chip_label,
+				"count": _fmt_int(chip_count),
+			}
+		)
+		chip.text = chip_text
+		chip.set_pressed_no_signal(category_code == _category_filter)
+		_style_filter_chip(chip, category_code == _category_filter)
+		chip.accessibility_name = _bounded(chip_text)
+		if category_code == FILTER_ALL:
+			chip.accessibility_description = _bounded(_t(
+				"base.ui.build_catalog.filter.a11y.all",
+				"Show all blueprint categories"
+			))
+		else:
+			chip.accessibility_description = _bounded(_t(
+				"base.ui.build_catalog.filter.a11y.group",
+				"Filter blueprints by category"
+			))
+	if _filter_status != null:
+		var filter_active := has_catalog_items and is_filter_active()
+		_filter_status.visible = filter_active
+		if filter_active:
+			_filter_status.text = _t(
+				"base.ui.build_catalog.filter.showing",
+				"Showing {shown} of {total} blueprints",
+				{
+					"shown": _fmt_int(_row_order.size()),
+					"total": _fmt_int(total_count),
+				}
+			)
+		else:
+			_filter_status.text = ""
+		_filter_status.accessibility_name = _bounded(_filter_status.text)
+		_filter_status.accessibility_description = _bounded(_filter_status.text)
 
 	for entry in _group_nodes:
 		var heading: Label = (entry as Dictionary).get("heading", null)
@@ -970,6 +1714,11 @@ func _apply_labels() -> void:
 				"Catalog unavailable: {code}",
 				{"code": code}
 			)
+		elif total_count > 0 and is_filter_active():
+			_empty_label.text = _t(
+				"base.ui.build_catalog.filter.empty",
+				"No blueprints match the current filter. Clear filters to show all."
+			)
 		else:
 			_empty_label.text = _t(
 				"base.ui.build_catalog.empty",
@@ -982,7 +1731,7 @@ func _apply_labels() -> void:
 
 	var hint := _t(
 		"base.ui.build_catalog.hint",
-		"Up/Down move · Home/End jump · Enter/A select · Esc/B close"
+		"Up/Down move · Tab filters/rows · Enter/A select · Esc/B close"
 	)
 	_hint.text = hint
 	_hint.accessibility_name = _bounded(hint)

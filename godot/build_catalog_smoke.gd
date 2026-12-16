@@ -14,6 +14,11 @@ extends Node
 ##     closes; Esc and close button close without pausing and restore focus;
 ##   - EN/DE labels differ, never leak raw keys, and a11y name/description
 ##     fields stay bounded at 120 characters even under expanded pseudo text;
+##   - the filter bar adds category chips with counts, a search field matching
+##     localized EN/DE names, id, category, and age, a filtered count,
+##     clear-filter affordance, reset-on-open, deterministic focus, and polite
+##     filtered-result announcements; search-focused text keys never trigger
+##     world hotkeys while row navigation/selection stays unchanged;
 ##   - empty and failed catalogs show localized reasons and never crash;
 ##   - Reduced motion reveals instantly; photo mode hides the panel and blocks
 ##     Ctrl+B; the HUD button is focusable; `B` still cycles the starter kit;
@@ -22,6 +27,7 @@ extends Node
 ##
 ## Run with `--headless`; prints exactly:
 ##   BUILD_CATALOG status=ok checks=<n> open=1 rows=20 select=1 locked=1 cost=1 close=1 pad=1 readonly=1 i18n=1
+##   BUILD_CATALOG_FILTER status=ok checks=<n> all=1 category=1 search=1 de=1 empty=1 clear=1 select=1 readonly=1 pad=1 i18n=1
 
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
@@ -368,6 +374,19 @@ func _run() -> void:
 		"base.ui.build_catalog.a11y.description",
 		"base.ui.build_catalog.a11y.group",
 		"base.ui.build_catalog.a11y.live",
+		"base.ui.build_catalog.search.label",
+		"base.ui.build_catalog.search.placeholder",
+		"base.ui.build_catalog.search.a11y_name",
+		"base.ui.build_catalog.search.a11y_desc",
+		"base.ui.build_catalog.filter.all",
+		"base.ui.build_catalog.filter.clear",
+		"base.ui.build_catalog.filter.clear_desc",
+		"base.ui.build_catalog.filter.showing",
+		"base.ui.build_catalog.filter.announce",
+		"base.ui.build_catalog.filter.announce_empty",
+		"base.ui.build_catalog.filter.empty",
+		"base.ui.build_catalog.filter.a11y.group",
+		"base.ui.build_catalog.filter.a11y.all",
 	]:
 		pseudo_table[str(key)] = long_text
 	_world.i18n.set_override_table(pseudo_table)
@@ -423,6 +442,328 @@ func _run() -> void:
 	)
 	_check(_check_esc(panel), "empty.esc_close")
 
+	# --- category chips + search + clear + filtered selection --------------
+	_world.i18n.set_locale("en")
+	panel.configure(_world.i18n)
+	_smoke_key(KEY_B, true)
+	_check(panel.is_open(), "filter.open")
+	_check(panel.category_filter() == "all", "filter.reset_category_open")
+	_check(panel.search_text() == "", "filter.reset_search_open")
+	_check(panel.total_count() == EXPECTED_ROWS, "filter.total_count")
+	_check(panel.row_count() == EXPECTED_ROWS, "filter.all_rows")
+	_check(panel.filter_bar_visible(), "filter.bar_visible")
+	_check(not panel.is_filter_active(), "filter.not_active_open")
+	_check(panel.filter_status_text() == "", "filter.status_hidden_open")
+	_check(panel.chip_ids() == ["all", "residential", "industry", "civic"], "filter.chip_ids")
+	_check(
+		panel.chip_text("all") == "All (20)"
+		and panel.chip_text("residential") == "Residential (7)"
+		and panel.chip_text("industry") == "Industry (8)"
+		and panel.chip_text("civic") == "Civic (5)",
+		"filter.chip_counts"
+	)
+	_check(panel.chip_selected("all"), "filter.all_selected")
+	_check(
+		not panel.chip_selected("residential")
+		and not panel.chip_selected("industry")
+		and not panel.chip_selected("civic"),
+		"filter.only_all_selected"
+	)
+	var filter_clear: Button = panel.clear_button()
+	_check(filter_clear != null and filter_clear.disabled, "filter.clear_disabled_open")
+	var filter_search: LineEdit = panel.search_node()
+	_check(
+		filter_search != null
+		and filter_search.focus_mode == Control.FOCUS_ALL
+		and not str(filter_search.placeholder_text).is_empty(),
+		"filter.search_field"
+	)
+	_check(filter_search.placeholder_text == "Name, id, category, or age", "filter.search_placeholder")
+	_check(panel.focus_ring_style_ok(), "filter.focus_ring")
+	_check(panel.focused_id() == "base:workshop", "filter.initial_focus_selected")
+	_check(_a11y_bounded(panel.accessibility_snapshot()), "filter.a11y_bounds_open")
+
+	# Left from a row enters the filter bar; Left/Right on a chip changes the
+	# active category immediately and keeps chip focus.
+	_smoke_key(KEY_LEFT)
+	_check(
+		panel.focused_kind() == "chip" and panel.focused_id() == "civic",
+		"filter.left_enters_bar"
+	)
+	_check(panel.category_filter() == "all", "filter.focus_no_change")
+	_smoke_key(KEY_LEFT)
+	_check(
+		panel.category_filter() == "industry"
+		and panel.focused_kind() == "chip"
+		and panel.focused_id() == "industry",
+		"filter.chip_left_industry"
+	)
+	_check(panel.row_count() == 8, "filter.industry_count")
+	_check(panel.group_ids() == ["industry"], "filter.industry_groups")
+	_check(str(panel.group_labels()[0]).contains("Industry (8)"), "filter.industry_heading")
+	_check(panel.filter_status_text() == "Showing 8 of 20 blueprints", "filter.industry_status")
+	_check(not filter_clear.disabled, "filter.clear_enabled")
+	_check(panel.last_announcement_kind() == "filter", "filter.announce_kind")
+	_check(panel.last_announcement().contains("8 of 20"), "filter.announce_count")
+	_check(panel.selected_id() == "base:workshop", "filter.selection_kept")
+	var industry_rows_ok := true
+	for id in panel.row_ids():
+		var info: Dictionary = panel.row_info(str(id))
+		if str(info.get("category", "")) != "industry":
+			industry_rows_ok = false
+			break
+	_check(industry_rows_ok, "filter.industry_rows")
+	_check(
+		panel.row_ids().has("base:bakery")
+		and panel.row_locked("base:bakery")
+		and panel.row_ids().has("base:data_center")
+		and panel.row_locked("base:data_center"),
+		"filter.locked_rows_retained"
+	)
+	_smoke_key(KEY_LEFT)
+	_check(
+		panel.category_filter() == "residential"
+		and panel.focused_id() == "residential",
+		"filter.chip_left_residential"
+	)
+	_check(panel.row_count() == 7, "filter.residential_count")
+	_check(
+		panel.row_ids().has("base:stone_house") and panel.row_locked("base:stone_house"),
+		"filter.residential_locked_retained"
+	)
+	_check(
+		panel.selected_id() == "base:workshop"
+		and str(_world.blueprint_info.get("id", "")) == "base:workshop",
+		"filter.hidden_selection_unchanged"
+	)
+	_smoke_key(KEY_DOWN)
+	_check(
+		panel.focused_kind() == "row" and panel.focused_id() == "base:cottage",
+		"filter.down_first_row"
+	)
+	for _step in 3:
+		_smoke_key(KEY_DOWN)
+	_check(panel.focused_id() == "base:stone_house", "filter.focus_locked_row")
+	var filter_locked_requests: int = panel.select_requests()
+	var filter_locked_attempts: int = panel.locked_attempts()
+	_smoke_key(KEY_ENTER)
+	_check(panel.locked_attempts() == filter_locked_attempts + 1, "filter.locked_attempt")
+	_check(panel.select_requests() == filter_locked_requests, "filter.locked_no_select")
+	_check(panel.status_text().contains("Locked"), "filter.locked_status")
+	_check(
+		str(_world.blueprint_info.get("id", "")) == "base:workshop",
+		"filter.locked_world_unchanged"
+	)
+
+	# Reach the search field through the Tab ring: End -> last row, Tab -> Close,
+	# Tab -> Search. Text-entry keys stay with the field and never trigger world
+	# hotkeys or row selection.
+	_smoke_key(KEY_END)
+	_smoke_key(KEY_TAB)
+	_check(panel.focused_kind() == "close", "filter.tab_to_close")
+	_smoke_key(KEY_TAB)
+	_check(panel.focused_kind() == "search", "filter.tab_to_search")
+	_check(panel.focus_owner_path() != "", "filter.search_focused")
+	var photo_before_search: bool = _world.photo_mode.is_active()
+	var dashboard_before_search: bool = _world.dashboard_visible
+	var search_path_before: String = _world.blueprint_path
+	var search_requests: int = panel.select_requests()
+	_check(not panel.handle_key(KEY_B), "filter.search_b_unclaimed")
+	_check(not panel.handle_key(KEY_SPACE), "filter.search_space_unclaimed")
+	_check(not panel.handle_key(KEY_A), "filter.search_a_unclaimed")
+	_smoke_key(KEY_B, false)
+	_smoke_key(KEY_P, false)
+	_smoke_key(KEY_G, false)
+	_smoke_key(KEY_F1, false)
+	_check(panel.is_open(), "filter.search_keys_keep_open")
+	_check(panel.focused_kind() == "search", "filter.search_keys_keep_focus")
+	_check(_world.photo_mode.is_active() == photo_before_search, "filter.search_no_photo")
+	_check(_world.dashboard_visible == dashboard_before_search, "filter.search_no_dashboard")
+	_check(_world.blueprint_path == search_path_before, "filter.search_no_world")
+	_check(panel.select_requests() == search_requests, "filter.search_no_select")
+
+	panel.set_search_text("  COTTAGE  ", true)
+	_check(panel.row_count() == 1 and panel.row_ids() == ["base:cottage"], "filter.search_name")
+	_check(panel.focused_kind() == "search", "filter.search_focus_stays")
+	_check(panel.filter_status_text() == "Showing 1 of 20 blueprints", "filter.search_count")
+	_check(str(panel.group_labels()[0]).contains("Residential (1)"), "filter.search_heading")
+	_check(panel.last_announcement_kind() == "filter", "filter.search_announce_kind")
+	_check(panel.last_announcement().contains("1 of 20"), "filter.search_announce_count")
+	_check(not filter_clear.disabled, "filter.search_clear_enabled")
+	_check(_a11y_bounded(panel.accessibility_snapshot()), "filter.a11y_bounds_search")
+
+	panel.set_search_text("base:stone_house", true)
+	_check(
+		panel.row_count() == 1 and panel.row_ids() == ["base:stone_house"]
+		and panel.row_locked("base:stone_house"),
+		"filter.search_id_locked"
+	)
+	panel.set_category("all", false)
+	panel.set_search_text("Kate", true)
+	_check(panel.row_ids() == ["base:cottage"], "filter.search_de_name_in_en")
+	panel.set_search_text("wohngebäude", true)
+	_check(panel.row_count() == 7, "filter.search_de_category")
+	panel.set_search_text("holz", true)
+	_check(panel.row_count() == 7, "filter.search_de_age")
+	panel.set_search_text("masonry", true)
+	_check(panel.row_count() == 5, "filter.search_age")
+	panel.set_search_text("industry", true)
+	_check(panel.row_count() == 8, "filter.search_category")
+	panel.set_category("industry", false)
+	panel.set_search_text("workshop", true)
+	_check(panel.row_ids() == ["base:workshop"], "filter.search_and_category")
+
+	# Zero matches show the localized empty state + clear affordance; clear is
+	# reachable beside the search field and restores All/empty.
+	panel.set_category("residential", true)
+	panel.set_search_text("base:data_center", true)
+	_check(panel.row_count() == 0, "filter.empty_rows")
+	_check(panel.empty_visible() and not panel.rows_visible(), "filter.empty_visible")
+	_check(
+		panel.empty_text().contains("No blueprints match")
+		and panel.empty_text().contains("Clear filters"),
+		"filter.empty_text"
+	)
+	_check(panel.filter_status_text() == "Showing 0 of 20 blueprints", "filter.empty_status")
+	_check(panel.last_announcement_kind() == "filter", "filter.empty_announce_kind")
+	_check(panel.last_announcement().contains("0 of 20"), "filter.empty_announce")
+	_check(not panel.empty_text().contains("!base."), "filter.empty_no_raw")
+	_check(panel.selected_id() == "base:workshop", "filter.empty_selection_kept")
+	_check(panel.focused_kind() == "search", "filter.empty_focus_kept")
+	_smoke_key(KEY_TAB)
+	_check(panel.focused_kind() == "clear", "filter.tab_to_clear")
+	_smoke_key(KEY_ENTER)
+	_check(
+		panel.category_filter() == "all" and panel.search_text() == ""
+		and panel.row_count() == EXPECTED_ROWS and not panel.is_filter_active(),
+		"filter.clear_restores"
+	)
+	_check(panel.row_ids().has("base:workshop"), "filter.clear_rows_back")
+	_check(filter_clear.disabled, "filter.clear_disabled_again")
+	_check(panel.focused_kind() == "search", "filter.clear_focus_fallback")
+	_check(panel.last_announcement_kind() == "filter", "filter.clear_announce_kind")
+	_check(panel.last_announcement().contains("20 of 20"), "filter.clear_announce")
+
+	# EN/DE filter labels differ; German search matches localized German names,
+	# category, age, empty copy, and count; a11y stays bounded.
+	panel.set_search_text("wood", true)
+	_check(panel.row_count() == 7, "filter.en_wood")
+	var en_search_placeholder: String = filter_search.placeholder_text
+	var en_search_name: String = str(filter_search.accessibility_name)
+	var en_clear_text: String = filter_clear.text
+	var en_all_chip: String = panel.chip_text("all")
+	var en_filter_status: String = panel.filter_status_text()
+	var en_empty_note: String = ""
+	_world.i18n.set_locale("de")
+	panel.configure(_world.i18n)
+	_check(
+		filter_search.placeholder_text != en_search_placeholder
+		and not filter_search.placeholder_text.contains("!base."),
+		"filter.de_placeholder"
+	)
+	_check(
+		str(filter_search.accessibility_name) != en_search_name
+		and not str(filter_search.accessibility_name).is_empty(),
+		"filter.de_search_a11y"
+	)
+	_check(
+		filter_clear.text != en_clear_text
+		and not filter_clear.text.contains("!base."),
+		"filter.de_clear"
+	)
+	_check(panel.chip_text("all") != en_all_chip and panel.chip_text("all") == "Alle (20)", "filter.de_all")
+	_check(panel.chip_text("residential").contains("Wohngebäude (7)"), "filter.de_category_chip")
+	panel.set_search_text("holz", true)
+	_check(panel.row_count() == 7, "filter.de_holz")
+	_check(
+		panel.filter_status_text().contains("7 von 20")
+		and panel.filter_status_text() != en_filter_status,
+		"filter.de_status"
+	)
+	panel.set_search_text("zzz", true)
+	_check(
+		panel.empty_visible() and panel.empty_text().contains("Keine Baupläne passen"),
+		"filter.de_empty"
+	)
+	_check(not panel.empty_text().contains("!base."), "filter.de_empty_raw")
+	_check(panel.last_announcement_kind() == "filter", "filter.de_announce_kind")
+	_check(_a11y_bounded(panel.accessibility_snapshot()), "filter.a11y_bounds_de")
+	panel.configure(_world.i18n)
+	_world.i18n.set_locale("en")
+	panel.configure(_world.i18n)
+	_check(filter_search.placeholder_text == en_search_placeholder, "filter.en_restore")
+	panel.set_search_text("", true)
+	_check(panel.row_count() == EXPECTED_ROWS, "filter.en_restore_rows")
+
+	# Selection through a filtered row uses the existing starter path and keeps
+	# the active filter/search after the world refreshes the catalog.
+	panel.set_category("residential", false)
+	panel.set_search_text("tent", true)
+	_check(panel.row_ids() == ["base:tent"], "filter.select_filtered_row")
+	_smoke_key(KEY_DOWN)
+	_check(panel.focused_id() == "base:tent", "filter.select_focus_row")
+	var filter_select_requests: int = panel.select_requests()
+	_smoke_key(KEY_ENTER)
+	_check(panel.select_requests() == filter_select_requests + 1, "filter.select_request")
+	_check(str(_world.blueprint_info.get("id", "")) == "base:tent", "filter.select_world")
+	_check(panel.selected_id() == "base:tent", "filter.select_panel")
+	_check(
+		panel.category_filter() == "residential" and panel.search_text() == "tent"
+		and panel.row_ids() == ["base:tent"],
+		"filter.select_refresh_keeps_filter"
+	)
+	_check(panel.focused_id() == "base:tent", "filter.select_focus_stays")
+	_check(panel.last_announcement_kind() == "select", "filter.select_announce_kind")
+	_check(_world.preview_validation.has("ok"), "filter.select_preview")
+
+	# Pad: Left reaches the filter bar, A activates a chip, Right cycles chips,
+	# Down enters filtered rows, and B closes without pausing; reopening resets
+	# the filter to All/empty.
+	panel.clear_filters(false)
+	_check(panel.row_count() == EXPECTED_ROWS, "filter.pad_clear")
+	_pad(_world, JOY_BUTTON_DPAD_LEFT)
+	_check(
+		panel.focused_kind() == "chip" and panel.focused_id() == "civic",
+		"filter.pad_enter_bar"
+	)
+	_pad(_world, JOY_BUTTON_A)
+	_check(
+		panel.category_filter() == "civic" and panel.row_count() == 5,
+		"filter.pad_activate_chip"
+	)
+	_check(panel.last_announcement().contains("5 of 20"), "filter.pad_chip_announce")
+	_pad(_world, JOY_BUTTON_DPAD_RIGHT)
+	_check(
+		panel.category_filter() == "all" and panel.row_count() == EXPECTED_ROWS,
+		"filter.pad_cycle_all"
+	)
+	_pad(_world, JOY_BUTTON_DPAD_DOWN)
+	_check(
+		panel.focused_kind() == "row" and panel.focused_id() == "base:cottage",
+		"filter.pad_to_rows"
+	)
+	_pad(_world, JOY_BUTTON_B)
+	_check(not panel.is_open(), "filter.pad_close")
+	_check(not get_tree().paused, "filter.pad_no_pause")
+	_check(
+		_world.get_viewport().gui_get_focus_owner() == _world._build_pad,
+		"filter.pad_focus_return"
+	)
+	_smoke_key(KEY_B, true)
+	_check(panel.is_open(), "filter.reopen")
+	_check(
+		panel.category_filter() == "all" and panel.search_text() == ""
+		and panel.row_count() == EXPECTED_ROWS and not panel.is_filter_active()
+		and filter_clear.disabled and panel.filter_status_text() == "",
+		"filter.reopen_resets"
+	)
+	_check(panel.selected_id() == "base:tent", "filter.reopen_selected_id")
+	_check(panel.focused_id() == "base:tent", "filter.reopen_focus_selected")
+	_check(panel.last_reveal_instant(), "filter.reduced_instant")
+	_smoke_key(KEY_ESCAPE)
+	_check(not panel.is_open(), "filter.close_esc")
+	_check(not (_world.pause_menu != null and _world.pause_menu.is_open()), "filter.close_no_pause")
+
 	# --- read-only: no world/simulation checksum or save file changed -------
 	var readonly_ok := true
 	readonly_ok = _check(
@@ -466,7 +807,8 @@ func _check_esc(panel) -> bool:
 func _a11y_bounded(snapshot: Dictionary) -> bool:
 	for field in [
 		"title", "panel", "description", "subtitle", "hint", "empty",
-		"status", "live", "close",
+		"status", "live", "close", "search", "search_placeholder",
+		"search_desc", "clear", "clear_desc", "filter_status",
 	]:
 		var value := str(snapshot.get(field, ""))
 		if value.length() > A11Y_LIMIT or value.contains("!base."):
@@ -475,8 +817,22 @@ func _a11y_bounded(snapshot: Dictionary) -> bool:
 			or str(snapshot.get("panel", "")).is_empty() \
 			or str(snapshot.get("description", "")).is_empty() \
 			or str(snapshot.get("hint", "")).is_empty() \
-			or str(snapshot.get("close", "")).is_empty():
+			or str(snapshot.get("close", "")).is_empty() \
+			or str(snapshot.get("search", "")).is_empty() \
+			or str(snapshot.get("search_placeholder", "")).is_empty() \
+			or str(snapshot.get("search_desc", "")).is_empty() \
+			or str(snapshot.get("clear", "")).is_empty() \
+			or str(snapshot.get("clear_desc", "")).is_empty():
 		return false
+	for chip in snapshot.get("chips", []):
+		var chip_entry: Dictionary = chip
+		for field in ["text", "name", "description"]:
+			var value := str(chip_entry.get(field, ""))
+			if value.length() > A11Y_LIMIT or value.contains("!base."):
+				return false
+		if str(chip_entry.get("name", "")).is_empty() \
+				or str(chip_entry.get("description", "")).is_empty():
+			return false
 	for group in snapshot.get("groups", []):
 		var entry: Dictionary = group
 		for field in ["name", "description"]:
@@ -526,10 +882,17 @@ func _report() -> void:
 			"BUILD_CATALOG status=ok checks=%d open=1 rows=%d select=1 locked=1 cost=1 close=1 pad=1 readonly=1 i18n=1"
 			% [_checks, EXPECTED_ROWS]
 		)
+		print(
+			"BUILD_CATALOG_FILTER status=ok checks=%d all=1 category=1 search=1 de=1 empty=1 clear=1 select=1 readonly=1 pad=1 i18n=1"
+			% _checks
+		)
 		get_tree().quit(0)
 		return
 	push_error("Build catalog smoke failed: " + ", ".join(_failures))
 	print("BUILD_CATALOG status=error checks=%d failures=%s" % [
+		_checks, ",".join(_failures),
+	])
+	print("BUILD_CATALOG_FILTER status=error checks=%d failures=%s" % [
 		_checks, ",".join(_failures),
 	])
 	get_tree().quit(1)
