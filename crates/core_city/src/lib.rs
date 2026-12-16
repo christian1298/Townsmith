@@ -48,6 +48,7 @@ pub mod district_budget;
 pub mod economy;
 pub mod events;
 pub mod fire;
+pub mod happiness;
 pub mod health;
 pub mod industry;
 pub mod journal;
@@ -184,6 +185,13 @@ pub use fire::{
     FIRE_DENSITY_RISK_WEIGHT, FIRE_DENSITY_SATURATION, FIRE_FORMAT_VERSION, FIRE_MAX_RISK_PER_DAY,
     FIRE_RESPONSE_FEE, FIRE_RESPONSE_TICKS, FIRE_STALL_DAYS, FIRE_UNCOVERED_DAMAGE,
     MAX_FIRE_CATCHUP_DAYS, MAX_FIRE_INCIDENTS,
+};
+pub use happiness::{
+    breakdown as happiness_breakdown, exact_from_runtime, household_happiness, household_terms,
+    needs_average, ExactHappiness, FactorReason, FactorStatus, HappinessBreakdown,
+    HappinessDiagnostics, HappinessFactor, HouseholdHappinessTerms, COMMUTE_WEIGHT,
+    EMPLOYMENT_WEIGHT, FACTOR_IDS as HAPPINESS_FACTOR_IDS, NEEDS_FACTOR_WEIGHT, NEEDS_WEIGHT,
+    RECONCILE_TOLERANCE,
 };
 pub use health::{
     HealthConsumer, HealthError, HealthReport, HealthState, HealthStore, SettlementHealth,

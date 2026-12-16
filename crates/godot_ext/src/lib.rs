@@ -49,6 +49,13 @@ use core_city::district_budget::{
     district_budget, DistrictBudgetAmounts, DistrictBudgetInput, DistrictBudgetRates,
     DistrictBudgetReport, SettlementTaxAllocation,
 };
+use core_city::happiness::{
+    breakdown as happiness_breakdown_model, exact_from_runtime as exact_happiness_from_runtime,
+    HappinessDiagnostics as CoreHappinessDiagnostics, HappinessFactor as CoreHappinessFactor,
+    DIAGNOSTIC_FACTOR_IDS as HAPPINESS_DIAGNOSTIC_FACTOR_IDS,
+    EXACT_FACTOR_IDS as HAPPINESS_EXACT_FACTOR_IDS,
+    RECONCILE_TOLERANCE as HAPPINESS_RECONCILE_TOLERANCE,
+};
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
@@ -10385,6 +10392,258 @@ impl TownsmithCore {
         }
         result
     }
+
+    /// Read-only resident-weighted happiness breakdown.
+    ///
+    /// Derived state only: no new save field, no store refresh, and no
+    /// checksum change. The five exact contributors (`food`, `water`, `rest`,
+    /// `employment`, `commute`) reuse the household formula weights and
+    /// reconcile with `city_summary().happiness` within the core tolerance.
+    /// Every other factor is diagnostic only (`weight = 0`, `contribution = 0`
+    /// when available) and reads cached utility/service supplies plus the
+    /// existing health, crime, land-value, condition, and treasury summaries.
+    /// Closed or untracked stores report `available = false` with a stable
+    /// reason; a city with no residents returns the fixed factor list as
+    /// unavailable with `empty_reason = no_residents` (or `no_world`).
+    #[func]
+    fn happiness_breakdown(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let world_open = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            match world.as_ref() {
+                Some(store) if store.seed != seed => {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the placement store belongs to a different seed",
+                    );
+                }
+                Some(_) => true,
+                None => false,
+            }
+        };
+        {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(runtime) = population.as_ref() {
+                if runtime.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the household runtime belongs to a different seed",
+                    );
+                }
+            }
+        }
+
+        let summary = self.city_summary();
+        let population = summary
+            .get("population")
+            .map_or(0, |value| value.to::<i64>()) as u64;
+        let housing_capacity = summary
+            .get("housing_capacity")
+            .map_or(0, |value| value.to::<i64>())
+            .max(0) as u64;
+        let vacancies = summary
+            .get("vacancies")
+            .map_or(0, |value| value.to::<i64>())
+            .max(0) as u64;
+        let reported_happiness = summary
+            .get("happiness")
+            .map_or(0.0, |value| value.to::<f64>());
+
+        let exact = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let population_guard = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match world.as_ref() {
+                Some(store) if store.seed == seed => {
+                    let complete: BTreeSet<u64> = construction
+                        .sites
+                        .iter()
+                        .filter(|(_, site)| site.is_complete())
+                        .map(|(&id, _)| id)
+                        .collect();
+                    let runtime = population_guard
+                        .as_ref()
+                        .filter(|runtime| runtime.seed == store.seed);
+                    exact_happiness_from_runtime(runtime, &complete)
+                }
+                _ => core_city::happiness::ExactHappiness::default(),
+            }
+        };
+
+        let mut diagnostics = CoreHappinessDiagnostics {
+            world_open,
+            housing_capacity,
+            vacancies,
+            ..CoreHappinessDiagnostics::default()
+        };
+
+        if population > 0 {
+            // Cached utility/service supplies only: the dashboard already
+            // refreshes these stores on its rebuild cadence; this query never
+            // mutates them or their checksums.
+            if let Some(store) = self
+                .utilities
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|store| store.seed == seed)
+            {
+                diagnostics.utilities_open = true;
+                diagnostics.water_supply = store.water_supply;
+                diagnostics.power_supply = store.power_supply;
+            }
+            if let Some(store) = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|store| store.seed == seed)
+            {
+                diagnostics.services_open = true;
+                diagnostics.school_supply = store.school_supply;
+                diagnostics.clinic_supply = store.clinic_supply;
+                diagnostics.fire_supply = store.fire_supply;
+                diagnostics.police_supply = store.police_supply;
+            }
+            let health = self.health_state();
+            diagnostics.health_open = health.get("open").is_some_and(|value| value.to::<bool>());
+            diagnostics.health_tracked = health
+                .get("settlements")
+                .map_or(0, |value| value.to::<i64>())
+                > 0;
+            diagnostics.sick_share = health
+                .get("sick_share")
+                .map_or(0.0, |value| value.to::<f32>());
+            let crime = self.crime_state();
+            diagnostics.crime_open = crime.get("open").is_some_and(|value| value.to::<bool>());
+            diagnostics.crime_covered =
+                crime.get("covered").is_some_and(|value| value.to::<bool>());
+            diagnostics.safety = crime.get("safety").map_or(1.0, |value| value.to::<f32>());
+            let land_values = self.land_value_state();
+            diagnostics.land_values_open = land_values
+                .get("open")
+                .is_some_and(|value| value.to::<bool>());
+            diagnostics.land_value_count = land_values
+                .get("count")
+                .map_or(0, |value| value.to::<i64>())
+                .max(0) as u64;
+            diagnostics.land_value_total = land_values
+                .get("land_value_total")
+                .map_or(0.0, |value| value.to::<f64>());
+            let economy = self.economy_state();
+            diagnostics.economy_open = economy.get("open").is_some_and(|value| value.to::<bool>());
+            diagnostics.daily_net = economy
+                .get("daily_net")
+                .map_or(0.0, |value| value.to::<f64>());
+            diagnostics.bankrupt = economy
+                .get("bankrupt")
+                .is_some_and(|value| value.to::<bool>());
+            diagnostics.tax_per_resident_per_day = economy
+                .get("tax_per_resident_per_day")
+                .map_or(0.0, |value| value.to::<f64>());
+
+            // Mean live condition of completed placements, using the same
+            // condition arithmetic as `world_placements` and repair quotes.
+            {
+                let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+                if let Some(store) = world.as_ref().filter(|store| store.seed == seed) {
+                    let construction = self
+                        .construction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let now_s = self
+                        .economy
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .as_ref()
+                        .filter(|economy| economy.seed == seed)
+                        .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                    let mut sum = 0.0_f64;
+                    let mut count = 0_u64;
+                    for placement in &store.placements {
+                        let Some(site) = construction.site(placement.id) else {
+                            continue;
+                        };
+                        if !site.is_complete() {
+                            continue;
+                        }
+                        let condition = placement.condition_at(site.completed_at_s, now_s);
+                        if condition.is_finite() {
+                            sum += f64::from(condition);
+                            count += 1;
+                        }
+                    }
+                    if count > 0 {
+                        diagnostics.condition_available = true;
+                        diagnostics.condition_buildings = count;
+                        diagnostics.average_condition = (sum / count as f64) as f32;
+                    }
+                }
+            }
+        }
+
+        let model = happiness_breakdown_model(&exact, &diagnostics, reported_happiness);
+        let mut factors: Array<VarDictionary> = Array::new();
+        for factor in &model.factors {
+            factors.push(&happiness_factor_payload(factor));
+        }
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("available", model.available);
+        result.set("empty", model.empty);
+        if let Some(reason) = model.empty_reason {
+            result.set("empty_reason", &GString::from(reason.code));
+            result.set("reason_key", &GString::from(reason.key));
+            result.set("reason_label", &GString::from(reason.fallback));
+        } else {
+            result.set("empty_reason", &GString::from(""));
+            result.set("reason_key", &GString::from(""));
+            result.set("reason_label", &GString::from(""));
+        }
+        result.set("population", exact.population as i64);
+        result.set("households", exact.households as i64);
+        result.set("happiness", model.reported_happiness);
+        result.set("contribution_sum", model.contribution_sum);
+        result.set("reconcile_delta", model.reconcile_delta);
+        result.set("reconcile", model.reconcile_ok());
+        result.set(
+            "reconcile_tolerance",
+            f64::from(HAPPINESS_RECONCILE_TOLERANCE),
+        );
+        result.set("factor_count", model.factors.len() as i64);
+        result.set("exact_count", HAPPINESS_EXACT_FACTOR_IDS.len() as i64);
+        result.set(
+            "diagnostic_count",
+            HAPPINESS_DIAGNOSTIC_FACTOR_IDS.len() as i64,
+        );
+        result.set(
+            "top_driver_id",
+            &GString::from(model.top_driver_id.unwrap_or("")),
+        );
+        if let Some(top) = model.top_driver() {
+            result.set(
+                "top_driver",
+                &happiness_top_driver_payload(top).to_variant(),
+            );
+        } else {
+            result.set("top_driver", &VarDictionary::new().to_variant());
+        }
+        result.set("factors", &factors.to_variant());
+        result
+    }
+
 
     /// Read-only district/settlement budget breakdown for the city dashboard.
     ///
@@ -22384,6 +22643,46 @@ fn service_payload(store: &ServiceStore, report: &ServiceReport) -> VarDictionar
     );
     result
 }
+
+fn happiness_factor_payload(factor: &CoreHappinessFactor) -> VarDictionary {
+    let mut item = VarDictionary::new();
+    item.set("id", &GString::from(factor.id));
+    item.set("group", &GString::from(factor.group));
+    item.set("exact", factor.exact);
+    item.set("label_key", &GString::from(factor.label_key));
+    item.set("label", &GString::from(factor.label));
+    item.set("unit", &GString::from(factor.unit));
+    item.set("weight", factor.weight);
+    item.set("status", &GString::from(factor.status.as_str()));
+    item.set("available", factor.available);
+    if let Some(value) = factor.value {
+        item.set("value", value);
+    }
+    if let Some(contribution) = factor.contribution {
+        item.set("contribution", contribution);
+    }
+    if let Some(reason) = factor.reason {
+        item.set("reason", &GString::from(reason.code));
+        item.set("reason_key", &GString::from(reason.key));
+        item.set("reason_label", &GString::from(reason.fallback));
+    }
+    if let Some(key) = factor.remediation_key {
+        item.set("remediation_key", &GString::from(key));
+        item.set(
+            "remediation",
+            &GString::from(factor.remediation.unwrap_or("")),
+        );
+    }
+    item.set("advisor_code", &GString::from(factor.advisor_code));
+    item
+}
+
+fn happiness_top_driver_payload(factor: &CoreHappinessFactor) -> VarDictionary {
+    let mut item = happiness_factor_payload(factor);
+    item.set("id", &GString::from(factor.id));
+    item
+}
+
 
 fn land_value_signals_payload(input: &LandValueInput) -> VarDictionary {
     let mut signals = VarDictionary::new();

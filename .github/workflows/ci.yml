@@ -467,7 +467,8 @@ jobs:
             smoke_radius_preview \
             smoke_road_access \
             smoke_debt_panel \
-            smoke_season_panel; do
+            smoke_season_panel \
+            smoke_happiness_breakdown; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

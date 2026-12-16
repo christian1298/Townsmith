@@ -31,7 +31,9 @@ pub const MAX_TICK_SECONDS: f64 = 3600.0;
 pub const WAGE_PER_WORKER_PER_DAY: f64 = 20.0;
 
 /// Commute distance at which the happiness commute term reaches zero.
-pub const MAX_COMMUTE_M: f32 = 200.0;
+///
+/// Defined in [`crate::happiness`] beside the shared happiness arithmetic.
+pub use crate::happiness::MAX_COMMUTE_M;
 
 /// Maximum households in one save.
 ///
@@ -191,22 +193,26 @@ impl Household {
     /// Average need satisfaction.
     #[must_use]
     pub fn needs(&self) -> f32 {
-        (self.food + self.water + self.rest) / 3.0
+        crate::happiness::needs_average(self.food, self.water, self.rest)
+    }
+
+    /// Exact per-factor happiness terms shared with the dashboard breakdown.
+    #[must_use]
+    pub fn happiness_terms(&self) -> crate::happiness::HouseholdHappinessTerms {
+        crate::happiness::household_terms(
+            self.food,
+            self.water,
+            self.rest,
+            self.workers,
+            self.residents,
+            self.commute_m,
+        )
     }
 
     /// Household happiness, 0..=1. Zero when vacant.
     #[must_use]
     pub fn happiness(&self) -> f32 {
-        if self.residents == 0 {
-            return 0.0;
-        }
-        let employment = self.workers as f32 / self.residents as f32;
-        let commute = if self.workers == 0 {
-            0.0
-        } else {
-            1.0 - (self.commute_m / MAX_COMMUTE_M).clamp(0.0, 1.0)
-        };
-        (0.5 * self.needs() + 0.3 * employment + 0.2 * commute).clamp(0.0, 1.0)
+        self.happiness_terms().total
     }
 }
 

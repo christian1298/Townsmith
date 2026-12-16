@@ -39,6 +39,7 @@ const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
 const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
+const HappinessBreakdownPanel = preload("res://happiness_breakdown_panel.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const MaintenancePanel = preload("res://maintenance_panel.gd")
 const AdvisorPanel = preload("res://advisor_panel.gd")
@@ -183,6 +184,8 @@ const BULLDOZE_DRAG_MAX := 64
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Budget breakdown rows own while focused.
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Happiness breakdown rows own while focused.
+const HAPPINESS_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Zone growth section owns while focused.
@@ -896,6 +899,7 @@ var bus_markers_chip: PanelContainer
 var bus_markers_chip_label: Label
 var bus_markers_button: Button
 var budget_panel: VBoxContainer
+var happiness_panel: VBoxContainer
 var zone_growth_panel: VBoxContainer
 var maintenance_panel: VBoxContainer
 ## Actionable F1 advisor rows (docs/57, docs/101). The panel resolves pure
@@ -3406,6 +3410,10 @@ func _setup_ui() -> void:
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
 	dashboard_box.add_child(budget_panel)
+	happiness_panel = HappinessBreakdownPanel.new()
+	happiness_panel.name = "HappinessBreakdown"
+	happiness_panel.configure(i18n)
+	dashboard_box.add_child(happiness_panel)
 	zone_growth_panel = ZoneGrowthPanel.new()
 	zone_growth_panel.name = "ZoneGrowthPanel"
 	zone_growth_panel.configure(i18n)
@@ -6436,9 +6444,15 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _toggle_dashboard()
 		elif action == "ui_down" \
 				and budget_panel.focused_index() == budget_panel.rows().size() - 1:
-			if zone_growth_panel != null and zone_growth_panel.focus_first():
+			if happiness_panel != null and happiness_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 and advisor_panel.focus_first():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
 				handled = true
@@ -6474,6 +6488,22 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_first()
 		else:
 			handled = district_budget_panel.handle_pad(action)
+	elif dashboard_visible and happiness_panel != null and happiness_panel.has_row_focus() \
+			and HAPPINESS_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and happiness_panel.focused_index() == 0:
+			handled = budget_panel != null and budget_panel.focus_last()
+		elif action == "ui_down" \
+				and happiness_panel.focused_index() == happiness_panel.rows().size() - 1:
+			if zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			else:
+				handled = happiness_panel.handle_pad(action)
+		else:
+			handled = happiness_panel.handle_pad(action)
 	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
 			and ZONE_MIX_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -6515,8 +6545,10 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel" and not maintenance_panel.confirm_open():
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and not maintenance_panel.confirm_open():
-			if zone_growth_panel != null and zone_growth_panel.focus_first():
+			if happiness_panel != null and happiness_panel.focus_last():
 				handled = true
+			else:
+				handled = budget_panel != null and budget_panel.focus_last()
 			else:
 				handled = budget_panel != null and budget_panel.focus_last()
 		elif action in ["ui_left", "ui_right"] \
@@ -13959,6 +13991,8 @@ func _toggle_dashboard() -> bool:
 			loans_panel.reveal()
 		if season_panel != null:
 			season_panel.reveal()
+		if happiness_panel != null:
+			happiness_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -14254,6 +14288,8 @@ func _update_dashboard() -> void:
 		district_budget_panel.refresh(core.district_budget_state(SEED))
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
+	if happiness_panel != null:
+		happiness_panel.refresh(core.happiness_breakdown(SEED))
 	if zone_growth_panel != null:
 		var growth_readiness: Dictionary = core.zone_growth_readiness(SEED)
 		var growth_plan: Dictionary = core.zone_growth_plan(SEED)
