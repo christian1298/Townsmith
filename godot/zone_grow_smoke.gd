@@ -432,7 +432,14 @@ func _run() -> void:
 	# 8. Pad chain and stale-plan refusal.
 	var pad_ok := _check(_world.budget_panel != null, "pad.budget")
 	_world.budget_panel.focus_last()
-	pad_ok = _check(_world._dispatch_gamepad("ui_down"), "pad.down_to_growth") and pad_ok
+	var growth_reached := false
+	for _step in range(64):
+		if not _world._dispatch_gamepad("ui_down"):
+			break
+		if panel.focused_control_id() == "grow":
+			growth_reached = true
+			break
+	pad_ok = _check(growth_reached, "pad.down_to_growth") and pad_ok
 	pad_ok = _check(panel.focused_control_id() == "grow", "pad.growth_focus") and pad_ok
 	pad_ok = _check(_world._dispatch_gamepad("ui_accept"), "pad.open_confirm") and pad_ok
 	pad_ok = _check(panel.confirm_open() and panel.confirm_text() == expected_confirm, "pad.confirm_copy") and pad_ok
@@ -444,8 +451,11 @@ func _run() -> void:
 	pad_ok = _check(_world._dispatch_gamepad("ui_cancel"), "pad.cancel") and pad_ok
 	pad_ok = _check(not panel.confirm_open() and _world.dashboard_visible, "pad.cancel_keeps_dashboard") and pad_ok
 	pad_ok = _check(panel.focused_control_id() == "grow", "pad.cancel_refocus") and pad_ok
-	pad_ok = _check(_world._dispatch_gamepad("ui_up"), "pad.up_to_budget") and pad_ok
-	pad_ok = _check(_world.budget_panel.has_row_focus(), "pad.budget_focus") and pad_ok
+	pad_ok = _check(_world._dispatch_gamepad("ui_up"), "pad.up_to_previous") and pad_ok
+	pad_ok = _check(
+		_world.happiness_panel != null and _world.happiness_panel.has_row_focus(),
+		"pad.previous_focus"
+	) and pad_ok
 	pad_ok = _check(_world._dispatch_gamepad("ui_down"), "pad.down_back") and pad_ok
 	pad_ok = _check(panel.focused_control_id() == "grow", "pad.growth_refocus") and pad_ok
 	# Stale candidate refuses without mutation.
@@ -469,7 +479,14 @@ func _run() -> void:
 	var before_zone_checksum := str(_world.core.zone_state(SEED).get("checksum", ""))
 	var before_calls: int = _world._zone_grow_calls
 	_world.budget_panel.focus_last()
-	pad_ok = _check(_world._dispatch_gamepad("ui_down"), "apply.pad_to_growth") and pad_ok
+	var apply_reached := false
+	for _step in range(64):
+		if not _world._dispatch_gamepad("ui_down"):
+			break
+		if panel.focused_control_id() == "grow":
+			apply_reached = true
+			break
+	pad_ok = _check(apply_reached, "apply.pad_to_growth") and pad_ok
 	pad_ok = _check(_world._dispatch_gamepad("ui_accept"), "apply.open_confirm") and pad_ok
 	pad_ok = _check(panel.focused_control_id() == "cancel", "apply.default_cancel") and pad_ok
 	pad_ok = _check(_world._dispatch_gamepad("ui_right"), "apply.right_confirm") and pad_ok

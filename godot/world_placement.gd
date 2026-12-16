@@ -2240,6 +2240,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if dashboard_visible and zone_growth_panel != null \
 					and zone_growth_panel.cancel_confirm():
+				return
 			if dashboard_visible and loans_panel != null \
 					and loans_panel.cancel_confirm():
 				return
@@ -3251,6 +3252,7 @@ func _setup_ui() -> void:
 	var panel := PanelContainer.new()
 	hud_panel = panel
 	panel.position = Vector2(16.0, 16.0)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.custom_minimum_size = Vector2(620.0, 0.0)
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = ContrastAudit.HUD_PANEL_BG
@@ -3258,12 +3260,15 @@ func _setup_ui() -> void:
 	layer.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
 	hud = Label.new()
+	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hud.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
 	box.add_child(hud)
 	status_label = Label.new()
+	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
 	box.add_child(status_label)
@@ -3295,6 +3300,7 @@ func _setup_ui() -> void:
 	_save_status_label.visible = false
 	layer.add_child(_save_status_label)
 	modal_label = Label.new()
+	modal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	modal_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.35))
 	modal_label.visible = false
@@ -3305,6 +3311,7 @@ func _setup_ui() -> void:
 	# button's accessibility name for screen readers.
 	bulldoze_label = Label.new()
 	bulldoze_label.name = "BulldozeReadout"
+	bulldoze_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bulldoze_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	bulldoze_label.add_theme_color_override("font_color", Color(1.0, 0.62, 0.5))
 	bulldoze_label.visible = false
@@ -6510,14 +6517,17 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 and advisor_panel.focus_first():
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_first():
 				handled = true
 			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
 				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_first():
+				handled = true
 			else:
-				handled = false
+				handled = budget_panel.handle_pad(action)
 		elif action == "ui_up" and budget_panel.focused_index() == 0:
 			if dashboard_policy_button != null:
 				handled = _focus_dashboard_policy_row()
@@ -6543,13 +6553,18 @@ func _dispatch_gamepad(action: String) -> bool:
 				and district_budget_panel.focused_index() \
 					== district_budget_panel.rows().size() - 1:
 			if dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif budget_panel != null:
+				handled = budget_panel.focus_first()
+		else:
+			handled = district_budget_panel.handle_pad(action)
 	elif dashboard_visible and production_panel != null and production_panel.has_row_focus() \
 			and PRODUCTION_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and production_panel.focused_index() == 0 \
-				and demand_panel != null:
-			handled = demand_panel.focus_last()
+		elif action == "ui_up" and production_panel.focused_index() == 0:
+			if demand_panel != null:
+				handled = demand_panel.focus_last()
 		elif action == "ui_down" \
 				and production_panel.focused_index() == production_panel.rows().size() - 1:
 			if zone_mix_panel != null:
@@ -6559,7 +6574,7 @@ func _dispatch_gamepad(action: String) -> bool:
 			elif budget_panel != null:
 				handled = budget_panel.focus_first()
 		else:
-			handled = district_budget_panel.handle_pad(action)
+			handled = production_panel.handle_pad(action)
 	elif dashboard_visible and happiness_panel != null and happiness_panel.has_row_focus() \
 			and HAPPINESS_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -6572,18 +6587,23 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_first():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_first():
+				handled = true
 			else:
 				handled = happiness_panel.handle_pad(action)
 		else:
 			handled = happiness_panel.handle_pad(action)
-			handled = production_panel.handle_pad(action)
 	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
 			and ZONE_MIX_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and zone_mix_panel.focused_index() == 0 \
-				and production_panel != null:
-			handled = production_panel.focus_last()
 		elif action == "ui_up" and zone_mix_panel.focused_index() == 0:
 			if production_panel != null and production_panel.focus_last():
 				handled = true
@@ -6606,15 +6626,27 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel" and not zone_growth_panel.confirm_open():
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and not zone_growth_panel.confirm_open():
-			handled = budget_panel != null and budget_panel.focus_last()
+			if happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			else:
+				handled = budget_panel != null and budget_panel.focus_last()
 		elif action in ["ui_left", "ui_right"] \
 				and not zone_growth_panel.confirm_open():
 			handled = true
 		elif action == "ui_down" and not zone_growth_panel.confirm_open():
 			if maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
-			else:
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_first():
 				handled = true
+			elif loans_panel != null and loans_panel.focus_first():
+				handled = true
+			elif season_panel != null and season_panel.focus_first():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_first():
+				handled = true
+			else:
+				handled = zone_growth_panel.handle_pad(action)
 		else:
 			handled = zone_growth_panel.handle_pad(action)
 	elif dashboard_visible and maintenance_panel != null \
@@ -6633,8 +6665,9 @@ func _dispatch_gamepad(action: String) -> bool:
 				and not maintenance_panel.confirm_open():
 			handled = true
 		elif action == "ui_down" and not maintenance_panel.confirm_open():
-			if advisor_panel != null and advisor_panel.count() > 0:
-				handled = advisor_panel.focus_first()
+			if advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_first():
+				handled = true
 			elif loans_panel != null and loans_panel.focus_first():
 				handled = true
 			elif season_panel != null and season_panel.focus_first():
@@ -6651,6 +6684,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and advisor_panel.focused_index() == 0:
 			if maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
@@ -6674,10 +6711,17 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and not loans_panel.confirm_open() \
 				and loans_panel.focused_row() == 0:
-			if advisor_panel != null and advisor_panel.count() > 0:
-				handled = advisor_panel.focus_last()
+			if advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
 			else:
-				handled = maintenance_panel != null and maintenance_panel.focus_first()
+				handled = budget_panel != null and budget_panel.focus_last()
 		elif action == "ui_down" and not loans_panel.confirm_open() \
 				and loans_panel.focused_row() == maxi(0, loans_panel.row_count() - 1):
 			if season_panel != null and season_panel.focus_first():
@@ -6703,6 +6747,10 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
 		elif action == "ui_down" \
@@ -6727,6 +6775,10 @@ func _dispatch_gamepad(action: String) -> bool:
 					and advisor_panel.focus_last():
 				handled = true
 			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()

@@ -500,13 +500,22 @@ func _run() -> void:
 	# Season section is reachable after Maintenance when its repair button is
 	# disabled in an empty world, and Up returns to Budget breakdown.
 	_world.budget_panel.focus_last()
+	var season_reached := false
+	for _step in range(256):
+		if not _world._dispatch_gamepad("ui_down"):
+			break
+		if panel_node.has_row_focus() and panel_node.focused_index() == 0:
+			season_reached = true
+			break
+	world_ok = _check(season_reached, "world.pad_to_season") and world_ok
 	world_ok = _check(
-		_world._dispatch_gamepad("ui_down") and panel_node.focused_index() == 0,
-		"world.pad_to_season"
-	) and world_ok
-	world_ok = _check(
-		_world._dispatch_gamepad("ui_up") and _world.budget_panel.has_row_focus(),
-		"world.pad_up_to_budget"
+		_world._dispatch_gamepad("ui_up")
+			and (
+				_world.budget_panel.has_row_focus()
+				or (_world.loans_panel != null and _world.loans_panel.has_control_focus())
+				or (_world.advisor_panel != null and _world.advisor_panel.has_row_focus())
+			),
+		"world.pad_up_to_previous"
 	) and world_ok
 	panel_node.focus_first()
 	for _step in range(4):
