@@ -7,7 +7,8 @@
 # It requires: one completion announced exactly once with the building name,
 # three completions coalesced into one line, the construction notification
 # preference to silence the line, no replay after a refresh or load, EN/DE
-# text, and a polite live region.
+# text, a polite live region, and real named-district burst grouping with a
+# deterministic bounded summary.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -45,6 +46,16 @@ if [[ -z "$LINE" ]]; then
 fi
 if [[ ! "$LINE" =~ ^CONSTRUCTION_A11Y\ status=ok\ checks=[0-9]+\ single=1\ batch=1\ pref=1\ dup=0\ i18n=1$ ]]; then
 	echo "Construction a11y smoke contract mismatch: $LINE" >&2
+	exit 1
+fi
+
+GROUP_LINE="$(grep '^CONSTRUCTION_A11Y_GROUP status=' <<<"$OUTPUT" | tail -1 || true)"
+if [[ -z "$GROUP_LINE" ]]; then
+	echo "Construction a11y smoke failed: no CONSTRUCTION_A11Y_GROUP marker" >&2
+	exit 1
+fi
+if [[ ! "$GROUP_LINE" =~ ^CONSTRUCTION_A11Y_GROUP\ status=ok\ checks=[0-9]+\ split=1\ mixed=1\ order=1\ bounded=1\ i18n=1$ ]]; then
+	echo "Construction a11y smoke contract mismatch: $GROUP_LINE" >&2
 	exit 1
 fi
 

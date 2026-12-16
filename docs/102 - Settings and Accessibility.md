@@ -339,6 +339,16 @@ and benchmark checksums. Setting **Screen reader announcements** to Off clears
 the queue and the region; opening **Notifications** while a toast is live does
 not enqueue it again because the panel already has its own labelled controls.
 
+Construction completions use the same sink, history, and live region. One
+completion names the building and its named district; a single-district burst
+reads `N buildings completed in District`; a burst spanning several named
+districts (or named and outside sites) summarizes deterministically in one
+bounded line with up to two top districts (count descending, then name
+ascending), the outside count, and an `and N more` tail when capped. Empty or
+missing district names fold into the outside count instead of leaving
+separators, and the line is presentation-only: it changes no placement,
+construction, population, or district-policy checksum (`scripts/smoke_construction_a11y.sh`).
+
 `TOAST_A11Y status=ok checks=55 polite=1 assertive=1 queue=1 dedupe=1 hidden=1
 toggle=1 bench=1` (`scripts/smoke_toast_a11y.sh`) drives the real world toast
 sink and Accessibility row. A recorded platform screen-reader read remains
