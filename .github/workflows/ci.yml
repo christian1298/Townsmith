@@ -422,6 +422,7 @@ jobs:
             smoke_world_library \
             smoke_road_drag \
             smoke_time_controls \
+            smoke_time_rebind \
             smoke_first_hour \
             smoke_first_hour_service \
             smoke_building_detail \

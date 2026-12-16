@@ -76,6 +76,9 @@ func _run() -> void:
 	_check(overlay.group_title("world") != "", "groups.world")
 	_check(overlay.group_title("photo") != "", "groups.photo")
 	_check(overlay.displayed_key("time_pause") == "Space", "row.time_pause")
+	_check(overlay.displayed_key("time_1x") == "1", "row.time_1x")
+	_check(overlay.displayed_key("time_2x") == "2", "row.time_2x")
+	_check(overlay.displayed_key("time_4x") == "4", "row.time_4x")
 
 	# --- fixed world/photo rows resolve from the conflict catalog ----------
 	var world_keys := {
@@ -121,6 +124,17 @@ func _run() -> void:
 	InputBindings.reset_defaults()
 	overlay.refresh()
 	_check(overlay.displayed_key("build") == original_build, "rebind.reset")
+	var original_time: String = overlay.displayed_key("time_pause")
+	_check(InputBindings.begin_capture("time_pause"), "time_rebind.begin")
+	_check(
+		InputBindings.capture_key("time_pause", KEY_5) == InputBindings.CAPTURE_OK,
+		"time_rebind.capture"
+	)
+	overlay.refresh()
+	_check(overlay.displayed_key("time_pause") == "5", "time_rebind.display")
+	InputBindings.reset_defaults()
+	overlay.refresh()
+	_check(overlay.displayed_key("time_pause") == original_time, "time_rebind.reset")
 
 	# --- pad column -----------------------------------------------------
 	overlay.set_pad_connected(true)
@@ -129,6 +143,8 @@ func _run() -> void:
 	_check(overlay.displayed_pad("build") == "A", "pad.build")
 	_check(overlay.displayed_pad("ui_accept") == "A", "pad.accept")
 	_check(overlay.displayed_pad("delete") == "—", "pad.none")
+	_check(overlay.displayed_pad("time_pause") == "Back, then A", "pad.time_pause")
+	_check(overlay.displayed_pad("time_1x") == "A / D-pad", "pad.time_1x")
 	overlay.set_pad_connected(false)
 	_check(not overlay.pad_enabled(), "pad.hidden")
 	_check(overlay.displayed_pad("build").is_empty(), "pad.empty_when_off")
