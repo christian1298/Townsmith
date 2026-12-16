@@ -1,0 +1,786 @@
+extends Node
+
+## Headless contract for actionable F1 advisor rows (docs/57, docs/100 B-101).
+##
+## Boots the real world scene, builds a deterministic road/home/workshop city
+## with residents, and drives the real F1 dashboard rows and world action
+## handler. Checks:
+##   - every current advisor message has a focusable row with a localized
+##     title and deterministic context action;
+##   - the code-family mapping resolves nearest sites/placements with a lower-id
+##     tie-break, budget rows, overlays, the land-value panel, and `—` for a
+##     missing target (never fabricating one);
+##   - activating an action focuses the real placement camera (instant under
+##     Reduced motion), focuses a budget/demand row, toggles the related
+##     read-only overlay, or opens/returns from the land-value modal;
+##   - Up/Down, Enter/A, Esc/B, photo-mode refusal, focus ring, and the F1 pad
+##     chain work; EN/DE labels differ and a11y names stay <=120 after pseudo
+##     expansion;
+##   - world/construction/population/economy/road/utility/service/industry/
+##     settlement/policy/zone/land-value checksums and save bytes never change.
+##
+## Prints exactly:
+##   ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1
+
+const WorldScene = preload("res://world_placement.tscn")
+const MenuSettings = preload("res://menu_settings.gd")
+
+const SEED := 2026
+const SPOT_STEP := 8.0
+const SPOT_RINGS := 12
+const ADVANCE_STEP := 60.0
+const MAX_COMPLETE_CALLS := 200
+const SAVE_PATH := "user://advisor_actions_smoke.json"
+const A11Y_NAME_LIMIT := 120
+
+var _world
+var _checks := 0
+var _failures: PackedStringArray = []
+var _home_id := -1
+var _work_id := -1
+var _farm_id := -1
+var _baseline := {}
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	await get_tree().process_frame
+	await _run()
+
+
+func _check(condition: bool, label: String) -> bool:
+	_checks += 1
+	if not condition:
+		_failures.append(label)
+	return condition
+
+
+func _pseudo_length(text: String) -> int:
+	var length := text.length()
+	return maxi(length + 2, int(ceil(float(length) * 1.3)))
+
+
+func _run() -> void:
+	_remove(SAVE_PATH)
+	_world = WorldScene.instantiate()
+	add_child(_world)
+	await get_tree().process_frame
+	_world.set_process(false)
+	_world.i18n.set_locale("en")
+	MenuSettings.apply_notification_prefs(MenuSettings.DEFAULT_NOTIFICATION_PREFS)
+	_world.reset_notification_history()
+	var panel = _world.advisor_panel
+	if not _check(panel != null, "setup.panel"):
+		return _report()
+	if not _check(_world.dashboard_policy_button != null and _world.budget_panel != null, "setup.dashboard"):
+		return _report()
+	if not _ensure_city():
+		return _report()
+	_farm_id = _add_farm()
+	if not _check(_farm_id >= 0, "fixture.farm"):
+		return _report()
+
+	# --- Baseline real dashboard rows ---------------------------------------
+	_key(_world, KEY_F1)
+	if not _check(_world.dashboard_visible and panel.visible, "dashboard.open"):
+		return _report()
+	_world._update_dashboard()
+	var rows_ok := _check_real_rows(panel)
+	var before_actions := _checksums(_world)
+	_save_world_snapshot("baseline")
+	var baseline_bytes := _saved_text()
+
+	# --- Deterministic code-family mapping (synthetic context) --------------
+	var map_ok := _check_mapping(panel)
+	var missing_ok := _check_missing(panel)
+
+	# --- Real placement focus action via panel row + pad A ------------------
+	_world._update_dashboard()
+	var act_ok := false
+	var focus_ok := false
+	var pad_ok := false
+	var readonly_ok := true
+	var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	panel.refresh([_msg("city.vacant_homes", "warning")], _real_context([_msg("city.vacant_homes", "warning")]))
+	if not _check(panel.count() == 1 and panel.row_enabled(0) and str(panel.row_target(0).get("kind", "")) == "focus_placement", "act.target_home"):
+		return _report()
+	if not _check(panel.focus_first(), "act.focus_row"):
+		return _report()
+	var home_target := int(panel.row_target(0).get("placement_id", -1))
+	_pad(_world, JOY_BUTTON_A)
+	var home_center := _placement_center(_home_id)
+	var camera_ok := _center_close(_world.mayor_camera.target, home_center)
+	var last_focus: Dictionary = _world.last_advisor_action()
+	act_ok = _check(
+		home_target == _home_id
+		and _world.selected_id == _home_id
+		and camera_ok
+		and bool(last_focus.get("ok", false))
+		and bool(last_focus.get("instant", false)),
+		"act.home_focus_reduced"
+	)
+	focus_ok = act_ok
+	# Restore normal motion and prove the same action succeeds through pad A.
+	MenuSettings.apply_reduced_motion(false)
+	_world._update_dashboard()
+	panel.refresh([_msg("city.vacant_homes", "warning")], _real_context([_msg("city.vacant_homes", "warning")]))
+	panel.focus_first()
+	_pad(_world, JOY_BUTTON_A)
+	act_ok = _check(
+		bool(_world.last_advisor_action().get("ok", false))
+		and _world.selected_id == _home_id,
+		"act.home_focus_eased"
+	) and act_ok
+
+	# --- Overlay action: power shortage -> utility lines --------------------
+	var overlay_ok := _activate_code(panel, "city.power_shortage", "warning", false)
+	var utility_on: bool = overlay_ok and _world.utility_lines != null and _world.utility_lines.is_enabled()
+	act_ok = _check(
+		str(panel.row_target(0).get("overlay", "")) == "utility_lines" and utility_on,
+		"act.utility_lines"
+	) and act_ok
+	if _world.utility_lines != null and _world.utility_lines.is_enabled():
+		_world._toggle_utility_lines()
+	# Service shortage with no site -> service coverage overlay; B dismisses.
+	overlay_ok = _activate_code(panel, "city.school_shortage", "warning", true)
+	var service_on: bool = overlay_ok and _world.service_coverage_visible \
+		and _world.service_coverage_overlay != null \
+		and _world.service_coverage_overlay.mode() == "service"
+	act_ok = _check(
+		str(panel.row_target(0).get("overlay", "")) == "service_overlay" and service_on,
+		"act.service_overlay"
+	) and act_ok
+	# Pad B dismisses the coverage overlay first, keeping the dashboard open.
+	_pad(_world, JOY_BUTTON_B)
+	var overlay_dismissed := _check(
+		not _world.service_coverage_visible and _world.dashboard_visible and panel.has_row_focus(),
+		"pad.b_dismiss_overlay"
+	)
+	act_ok = overlay_dismissed and act_ok
+	# Demand hints overlay.
+	overlay_ok = _activate_code(panel, "city.no_roads", "warning", true)
+	var demand_on: bool = overlay_ok and _world.demand_hints != null and _world.demand_hints.is_enabled()
+	act_ok = _check(
+		str(panel.row_target(0).get("overlay", "")) == "demand_hints" and demand_on,
+		"act.demand_hints"
+	) and act_ok
+	if _world.demand_hints != null and _world.demand_hints.is_enabled():
+		_world._toggle_demand_hints()
+	# Traffic overlay: heatmap opens on congestion.
+	overlay_ok = _activate_code(panel, "city.long_commutes", "warning", true)
+	var traffic_on: bool = overlay_ok and _world.heatmap_visible and _world.heatmap_metric == "congestion"
+	act_ok = _check(
+		str(panel.row_target(0).get("overlay", "")) == "traffic_overlay" and traffic_on,
+		"act.traffic_overlay"
+	) and act_ok
+	if _world.heatmap_visible:
+		_world._toggle_heatmap()
+
+	# --- Budget row focus ---------------------------------------------------
+	overlay_ok = _activate_code(panel, "city.budget_deficit", "warning", false)
+	var budget_row_ok: bool = overlay_ok and _world.budget_panel.has_row_focus() \
+		and str((_world.budget_panel.rows()[_world.budget_panel.focused_index()] as Button).get_meta("budget_key", "")) == "resident_tax"
+	act_ok = _check(
+		overlay_ok and budget_row_ok,
+		"act.budget_row"
+	) and act_ok
+	# Debt focuses the loan service row directly.
+	overlay_ok = _activate_code(panel, "city.debt", "info", false)
+	var loan_ok: bool = overlay_ok and _world.budget_panel.has_row_focus() \
+		and str((_world.budget_panel.rows()[_world.budget_panel.focused_index()] as Button).get_meta("budget_key", "")) == "loan_service"
+	act_ok = _check(loan_ok, "act.loan_row") and act_ok
+	if _world.budget_panel.focus_first():
+		_world.budget_panel.rows()[0].release_focus()
+
+	# --- Land value modal: open, Esc returns focus to the advisor row --------
+	var land_before := str(_world.core.land_value_state().get("checksum", ""))
+	overlay_ok = _activate_code(panel, "city.unhappy", "warning", false)
+	var land_open: bool = overlay_ok and _world.land_value_panel != null and _world.land_value_panel.is_open()
+	var land_action_focus := _check(land_open, "act.land_value_open")
+	_key(_world, KEY_ESCAPE)
+	var land_closed := _check(
+		not _world.land_value_panel.is_open()
+		and _world.dashboard_visible
+		and panel.has_row_focus()
+		and panel.focused_index() == 0
+		and str(_world.core.land_value_state().get("checksum", "")) == land_before,
+		"act.land_value_esc_return"
+	)
+	act_ok = land_action_focus and land_closed and act_ok
+
+	# --- Focus chain, keyboard Enter, pad D-pad, B close --------------------
+	_world._update_dashboard()
+	panel.focus_first()
+	pad_ok = _check(
+		panel.has_row_focus()
+		and panel.focused_index() == 0
+		and panel.focus_style_present()
+		and panel.focus_neighbors_ok()
+		and (panel.row_button(0) as Button).focus_mode == Control.FOCUS_ALL,
+		"pad.focus_ring"
+	)
+	if panel.count() > 1:
+		_pad(_world, JOY_BUTTON_DPAD_DOWN)
+		pad_ok = _check(panel.focused_index() == 1, "pad.down") and pad_ok
+		_pad(_world, JOY_BUTTON_DPAD_UP)
+		pad_ok = _check(panel.focused_index() == 0, "pad.up") and pad_ok
+	else:
+		# Synthetic two-row refresh proves Up/Down movement deterministically.
+		panel.refresh([
+			_msg("city.power_shortage", "warning"),
+			_msg("city.school_shortage", "warning"),
+		], _real_context([]))
+		panel.focus_first()
+		_pad(_world, JOY_BUTTON_DPAD_DOWN)
+		pad_ok = _check(panel.focused_index() == 1, "pad.down") and pad_ok
+		_pad(_world, JOY_BUTTON_DPAD_UP)
+		pad_ok = _check(panel.focused_index() == 0, "pad.up") and pad_ok
+	# Cross-section Up at the first advisor row lands on a valid dashboard
+	# control (Maintenance when focusable, otherwise Budget last).
+	_pad(_world, JOY_BUTTON_DPAD_UP)
+	var up_owner: Control = _world.get_viewport().gui_get_focus_owner()
+	pad_ok = _check(
+		up_owner != null and (up_owner == (_world.budget_panel.rows() as Array)[(_world.budget_panel.rows() as Array).size() - 1]
+			or (_world.maintenance_panel != null and _world.maintenance_panel.has_control_focus())),
+		"pad.chain_up"
+	) and pad_ok
+	# Keyboard Enter activates the focused row (Backspace path uses world input).
+	_world._update_dashboard()
+	panel.refresh([_msg("city.no_roads", "warning")], _real_context([_msg("city.no_roads", "warning")]))
+	panel.focus_first()
+	_key(_world, KEY_ENTER)
+	var key_act := _check(
+		_world.demand_hints != null and _world.demand_hints.is_enabled()
+		and _world.dashboard_visible,
+		"focus.keyboard_enter"
+	)
+	pad_ok = key_act and pad_ok
+	if _world.demand_hints != null and _world.demand_hints.is_enabled():
+		_world._toggle_demand_hints()
+	# B closes the dashboard from an advisor row and returns to the build strip.
+	panel.focus_first()
+	_pad(_world, JOY_BUTTON_B)
+	pad_ok = _check(
+		not _world.dashboard_visible
+		and not _world.dashboard_panel.visible
+		and _world.get_viewport().gui_get_focus_owner() == _world._build_pad,
+		"pad.b_close"
+	) and pad_ok
+	focus_ok = focus_ok and pad_ok
+
+	# --- Photo mode blocks every action -------------------------------------
+	_key(_world, KEY_F1)
+	_world._update_dashboard()
+	var photo_before := _checksums(_world)
+	var entered_photo: bool = _world._enter_photo_mode()
+	var photo_blocked := _check(
+		entered_photo
+		and not _world.dashboard_panel.visible
+		and not _world._on_advisor_action_requested({"kind": "overlay", "overlay": "demand_hints", "code": "city.no_roads"})
+		and not _world._on_advisor_action_requested({"kind": "focus_placement", "placement_id": _home_id, "code": "city.vacant_homes"})
+		and not _world._on_advisor_action_requested({"kind": "panel", "panel": "land_value", "code": "city.unhappy"})
+		and not _world.service_coverage_visible
+		and (_world.demand_hints == null or not _world.demand_hints.is_enabled())
+		and not _world.land_value_panel.is_open()
+		and _same_checksums(photo_before, _checksums(_world)),
+		"photo.block"
+	)
+	_world._exit_photo_mode()
+	var restored_after_photo := _check(
+		_world.dashboard_panel.visible and _world.dashboard_visible and _world.advisor_panel.visible,
+		"photo.restore"
+	)
+	act_ok = photo_blocked and restored_after_photo and act_ok
+
+	# --- Stale target refused + disabled row is a strict no-op ---------------
+	missing_ok = _check(
+		not _world._on_advisor_action_requested({"kind": "focus_placement", "placement_id": 999999, "code": "city.vacant_homes"})
+		and not _world._on_advisor_action_requested({"kind": "budget_row", "row": "not_a_row", "code": "city.debt"}),
+		"missing.stale_refused"
+	) and missing_ok
+
+	# --- EN/DE labels, a11y bounds, live region -----------------------------
+	var i18n_ok := _check_i18n(panel)
+
+	# --- Readonly: checksums + save bytes unchanged -------------------------
+	_world._update_dashboard()
+	if _world.land_value_panel.is_open():
+		_world._close_land_value_panel()
+	if _world.service_coverage_visible:
+		_world._dismiss_service_coverage()
+	if _world.heatmap_visible:
+		_world._toggle_heatmap()
+	if _world.utility_lines != null and _world.utility_lines.is_enabled():
+		_world._toggle_utility_lines()
+	if _world.demand_hints != null and _world.demand_hints.is_enabled():
+		_world._toggle_demand_hints()
+	_save_world_snapshot("after")
+	var after_bytes := _saved_text()
+	readonly_ok = _check(
+		_same_checksums(before_actions, _checksums(_world))
+		and after_bytes == baseline_bytes
+		and str(_world.core.land_value_state().get("checksum", "")) == land_before,
+		"readonly.checksums_and_save"
+	)
+
+	MenuSettings.apply_reduced_motion(motion_before)
+	_remove(SAVE_PATH)
+	_remove(SAVE_PATH + ".bak")
+
+	var all_flags := _check(
+		rows_ok and map_ok and act_ok and focus_ok and missing_ok
+		and readonly_ok and pad_ok and i18n_ok,
+		"flags"
+	)
+	if all_flags and _failures.is_empty():
+		print(
+			"ADVISOR_ACTIONS status=ok checks=%d rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1"
+			% _checks
+		)
+		get_tree().quit(0)
+		return
+	_report()
+
+
+func _check_real_rows(panel) -> bool:
+	var advice: Dictionary = _world.core.city_advisor(SEED)
+	var messages: Array = advice.get("messages", [])
+	var expected := mini(messages.size(), 12)
+	var ok := _check(
+		expected >= 1 and panel.count() == expected and panel.visible,
+		"rows.count_matches_advisor"
+	)
+	ok = _check(panel.title_text() != "" and panel.hint_text() != "", "rows.labels") and ok
+	for index in panel.count():
+		var info: Dictionary = panel.row_info(index)
+		var code := str(info.get("code", ""))
+		var title := str(info.get("title", ""))
+		var button: Button = panel.row_button(index)
+		var row_ok := _check(
+			button != null and button.visible and button.focus_mode == Control.FOCUS_ALL
+			and not code.is_empty() and not title.is_empty()
+			and panel.row_text(index).contains(title)
+			and not panel.row_text(index).contains("!base.ui.")
+			and panel.row_text(index).contains(str(info.get("action_label", "")))
+			and panel.row_a11y_name(index) != ""
+			and _pseudo_length(panel.row_a11y_name(index)) <= A11Y_NAME_LIMIT,
+			"rows.row_%d_%s" % [index, code]
+		)
+		ok = ok and row_ok
+	ok = _check(
+		panel.live_region() != null
+		and panel.live_region().accessibility_live == 1
+		and _pseudo_length(panel.live_region().accessibility_description) <= A11Y_NAME_LIMIT,
+		"rows.live"
+	) and ok
+	return ok
+
+
+func _check_mapping(panel) -> bool:
+	var context := {
+		"focus": Vector2.ZERO,
+		"placements": [
+			{"id": 1, "center": PackedFloat32Array([10.0, 0.0, 0.0]), "job_slots": 0, "resident_capacity": 4},
+			{"id": 2, "center": PackedFloat32Array([0.0, 0.0, 10.0]), "job_slots": 3, "resident_capacity": 0},
+			{"id": 3, "center": PackedFloat32Array([0.0, 0.0, -10.0]), "job_slots": 3, "resident_capacity": 0},
+			{"id": 4, "center": PackedFloat32Array([-10.0, 0.0, 0.0]), "job_slots": 0, "resident_capacity": 4},
+			{"id": 6, "center": PackedFloat32Array([5.0, 0.0, 5.0]), "job_slots": 0, "resident_capacity": 0},
+			{"id": 7, "center": PackedFloat32Array([2.0, 0.0, 0.0]), "job_slots": 0, "resident_capacity": 0},
+		],
+		"construction_sites": [
+			{"id": 6, "complete": false, "stall_reason": "crew"},
+			{"id": 7, "complete": false, "stall_reason": ""},
+		],
+		"utility_sites": [
+			{"placement_id": 8, "kind": "water", "center_x": 10.0, "center_z": 0.0},
+			{"placement_id": 5, "kind": "water", "center_x": -10.0, "center_z": 0.0},
+		],
+		"service_sites": [
+			{"placement_id": 11, "kind": "school", "center_x": 0.0, "center_z": 4.0},
+			{"placement_id": 12, "kind": "clinic", "center_x": 0.0, "center_z": -4.0},
+		],
+		"industry_sites": [
+			{"placement_id": 14, "kind": "farm", "center_x": 2.0, "center_z": 0.0},
+			{"placement_id": 13, "kind": "hunt", "center_x": -8.0, "center_z": 0.0},
+		],
+	}
+	var batch_a := [
+		_msg("city.food_shortage", "critical"),
+		_msg("city.water_shortage", "critical"),
+		_msg("city.power_shortage", "warning"),
+		_msg("city.school_shortage", "critical"),
+		_msg("city.clinic_shortage", "warning"),
+		_msg("city.fire_shortage", "critical"),
+		_msg("city.police_shortage", "warning"),
+		_msg("city.budget_deficit", "warning"),
+		_msg("city.bankrupt", "critical"),
+		_msg("city.debt", "info"),
+		_msg("city.unemployment", "warning"),
+		_msg("city.vacant_homes", "warning"),
+	]
+	panel.refresh(batch_a, context)
+	var ok := _check(panel.count() == 12, "map.count")
+	ok = _expect_target(panel, 0, "focus_placement", "placement_id", 14, "map.food_site") and ok
+	ok = _expect_target(panel, 1, "focus_placement", "placement_id", 5, "map.water_tie_lower_id") and ok
+	ok = _expect_target(panel, 2, "overlay", "overlay", "utility_lines", "map.power_fallback") and ok
+	ok = _expect_target(panel, 3, "focus_placement", "placement_id", 11, "map.school_site") and ok
+	ok = _expect_target(panel, 4, "focus_placement", "placement_id", 12, "map.clinic_site") and ok
+	ok = _expect_target(panel, 5, "overlay", "overlay", "service_overlay", "map.fire_fallback") and ok
+	ok = _expect_target(panel, 6, "overlay", "overlay", "service_overlay", "map.police_fallback") and ok
+	ok = _expect_target(panel, 7, "budget_row", "row", "resident_tax", "map.deficit_budget") and ok
+	ok = _expect_target(panel, 8, "budget_row", "row", "loan_service", "map.bankrupt_budget") and ok
+	ok = _expect_target(panel, 9, "budget_row", "row", "loan_service", "map.debt_budget") and ok
+	ok = _expect_target(panel, 10, "focus_placement", "placement_id", 2, "map.job_tie_lower_id") and ok
+	ok = _expect_target(panel, 11, "focus_placement", "placement_id", 1, "map.home_tie_lower_id") and ok
+
+	var batch_b := [
+		_msg("city.no_residents", "info"),
+		_msg("city.unhappy", "warning"),
+		_msg("city.long_commutes", "warning"),
+		_msg("city.traffic_disconnected", "warning"),
+		_msg("city.no_roads", "warning"),
+		_msg("city.construction_stalled", "warning"),
+		_msg("city.construction_active", "info"),
+		_msg("city.healthy", "info"),
+		_msg("city.services_healthy", "info"),
+		_msg("city.quiet", "info"),
+		_msg("city.unknown", "info"),
+	]
+	panel.refresh(batch_b, context)
+	ok = _check(panel.count() == batch_b.size(), "map.batch_b_count") and ok
+	ok = _expect_target(panel, 0, "focus_placement", "placement_id", 1, "map.no_residents_home") and ok
+	ok = _expect_target(panel, 1, "panel", "panel", "land_value", "map.unhappy_panel") and ok
+	ok = _expect_target(panel, 2, "overlay", "overlay", "traffic_overlay", "map.long_commutes") and ok
+	ok = _expect_target(panel, 3, "overlay", "overlay", "traffic_overlay", "map.traffic_disconnected") and ok
+	ok = _expect_target(panel, 4, "overlay", "overlay", "demand_hints", "map.no_roads") and ok
+	ok = _expect_target(panel, 5, "focus_placement", "placement_id", 6, "map.stalled_site") and ok
+	ok = _expect_target(panel, 6, "focus_placement", "placement_id", 7, "map.active_site") and ok
+	for index in range(7, panel.count()):
+		ok = _expect_missing(panel, index, "map.missing_%d" % index) and ok
+	return ok
+
+
+func _check_missing(panel) -> bool:
+	var context := {
+		"focus": Vector2.ZERO,
+		"placements": [],
+		"construction_sites": [],
+		"utility_sites": [],
+		"service_sites": [],
+		"industry_sites": [],
+	}
+	panel.refresh([
+		_msg("city.food_shortage", "critical"),
+		_msg("city.healthy", "info"),
+	], context)
+	var ok := _expect_missing(panel, 0, "missing.food_no_site")
+	ok = _expect_missing(panel, 1, "missing.healthy") and ok
+	panel.focus_first()
+	panel.move_focus(1)
+	var before := _checksums(_world)
+	var activated: bool = panel.activate_focused()
+	ok = _check(
+		not activated
+		and _world.service_coverage_visible == false
+		and (_world.demand_hints == null or not _world.demand_hints.is_enabled())
+		and _same_checksums(before, _checksums(_world)),
+		"missing.activation_noop"
+	) and ok
+	return ok
+
+
+func _check_i18n(panel) -> bool:
+	var ok := _check_i18n_snapshot(panel, "en")
+	var en_title: String = panel.title_text()
+	var en_hint: String = panel.hint_text()
+	var en_row: String = panel.row_text(0)
+	_world.i18n.set_locale("de")
+	_world._update_dashboard()
+	ok = _check_i18n_snapshot(panel, "de") and ok
+	var de_ok := _check(
+		panel.title_text() != en_title
+		and panel.hint_text() != en_hint
+		and panel.row_text(0) != en_row
+		and not panel.row_text(0).contains("!base.ui.")
+		and not panel.title_text().contains("!base.ui."),
+		"i18n.de_differs"
+	)
+	ok = de_ok and ok
+	_world.i18n.set_locale("en")
+	_world._update_dashboard()
+	ok = _check(
+		panel.title_text() == en_title and panel.hint_text() == en_hint and panel.row_text(0) == en_row,
+		"i18n.en_restore"
+	) and ok
+	return ok
+
+
+func _check_i18n_snapshot(panel, locale: String) -> bool:
+	var ok := true
+	var names: Array[String] = [
+		panel.title_text(),
+		panel.hint_text(),
+		panel.live_region().accessibility_description,
+	]
+	for index in panel.count():
+		names.append(panel.row_a11y_name(index))
+		var desc: String = panel.row_a11y_description(index)
+		if desc.is_empty() or desc.contains("!base.ui.") or desc.length() > 160:
+			ok = false
+			_failures.append("i18n.%s.row_desc_%d" % [locale, index])
+	for name_text in names:
+		if name_text.is_empty() or name_text.contains("!base.ui."):
+			ok = false
+			_failures.append("i18n.%s.name_empty" % locale)
+		if _pseudo_length(name_text) > A11Y_NAME_LIMIT:
+			ok = false
+			_failures.append("i18n.%s.name_bound" % locale)
+	var snapshot: Dictionary = panel.accessibility_snapshot()
+	if str(snapshot.get("live", "")) != "polite":
+		ok = false
+		_failures.append("i18n.%s.live_polite" % locale)
+	for key in snapshot.get("entries", {}).keys():
+		var entry: Dictionary = snapshot["entries"][key]
+		var entry_name := str(entry.get("name", ""))
+		if entry_name.is_empty() or entry_name.contains("!base.ui."):
+			ok = false
+			_failures.append("i18n.%s.entry_%s" % [locale, key])
+		if _pseudo_length(entry_name) > A11Y_NAME_LIMIT:
+			ok = false
+			_failures.append("i18n.%s.entry_bound_%s" % [locale, key])
+	_checks += 1
+	return ok
+
+
+func _activate_code(panel, code: String, severity: String, keep_dashboard_focus: bool) -> bool:
+	# Refresh synthetic one-row model with the same real read-only context, then
+	# activate through pad A so the full input path is exercised.
+	_world._update_dashboard()
+	var messages := [_msg(code, severity)]
+	panel.refresh(messages, _real_context(messages))
+	if not _check(panel.count() == 1 and panel.row_enabled(0), "activate.enabled_%s" % code):
+		return false
+	if not _check(panel.focus_first(), "activate.focus_%s" % code):
+		return false
+	_pad(_world, JOY_BUTTON_A)
+	var ok := bool(_world.last_advisor_action().get("ok", false))
+	if keep_dashboard_focus and _world.dashboard_visible \
+			and not panel.has_row_focus() and panel.row_button(0) != null:
+		# The overlay action itself never moves focus.
+		ok = ok and panel.has_row_focus()
+	return _check(ok, "activate.ok_%s" % code)
+
+
+func _real_context(messages: Array) -> Dictionary:
+	var utilities: Dictionary = _world.core.utilities_state()
+	var services: Dictionary = _world.core.services_state()
+	var industry: Dictionary = _world.core.industry_state()
+	return _world._advisor_action_context(messages, utilities, services, industry)
+
+
+func _expect_target(panel, index: int, kind: String, key: String, expected, label: String) -> bool:
+	if not _check(panel.row_enabled(index), label + ".enabled"):
+		return false
+	var target: Dictionary = panel.row_target(index)
+	var actual = target.get(key, null)
+	var ok := _check(
+		str(target.get("kind", "")) == kind and actual == expected
+		and panel.row_disabled_reason(index).is_empty(),
+		label
+	)
+	return ok
+
+
+func _expect_missing(panel, index: int, label: String) -> bool:
+	return _check(
+		not panel.row_enabled(index)
+		and panel.row_disabled_reason(index) == "—"
+		and panel.row_action_label(index) == "—"
+		and panel.row_text(index).contains("—")
+		and panel.row_target(index).is_empty(),
+		label
+	)
+
+
+func _msg(code: String, severity: String) -> Dictionary:
+	return {
+		"code": code,
+		"severity": severity,
+		"title": code,
+		"detail": "detail " + code,
+		"params": {},
+	}
+
+
+func _ensure_city() -> bool:
+	_world._refresh_starter_order()
+	var home := _place_starter("base:cottage", 169.0, 125.0)
+	var workshop := _place_starter("base:workshop", 195.0, 139.0)
+	if not _check(home >= 0 and workshop >= 0, "fixture.place"):
+		return false
+	_home_id = home
+	_work_id = workshop
+	if not _check(_advance_until_complete([home, workshop]), "fixture.complete"):
+		return false
+	for _step in 12:
+		if int(_world.core.city_summary().get("population", 0)) > 0:
+			break
+		_world.core.population_tick(SEED, 120.0)
+	return _check(int(_world.core.city_summary().get("population", 0)) > 0, "fixture.residents")
+
+
+func _add_farm() -> int:
+	var added: Dictionary = _world.core.industry_add_site(SEED, _work_id, "farm")
+	if not bool(added.get("ok", false)):
+		return -1
+	return _work_id
+
+
+func _place_starter(kind: String, x: float, z: float) -> int:
+	var index: int = _world.starter_ids.find(kind)
+	if index < 0:
+		return -1
+	if not _world._select_starter(index, false):
+		return -1
+	var spot := _find_spot(x, z)
+	_world.target_x = spot.x
+	_world.target_z = spot.y
+	_world.rotation_deg = 0
+	_world._refresh_preview(true)
+	if not _world.preview_valid:
+		return -1
+	if not _world._place_at_target():
+		return -1
+	return _newest_id()
+
+
+func _find_spot(x: float, z: float) -> Vector2:
+	for ring in range(0, SPOT_RINGS + 1):
+		for dx in range(-ring, ring + 1):
+			for dz in range(-ring, ring + 1):
+				if ring > 0 and absi(dx) != ring and absi(dz) != ring:
+					continue
+				var candidate := Vector2(x + float(dx) * SPOT_STEP, z + float(dz) * SPOT_STEP)
+				var probe: Dictionary = _world.core.world_validate_placement(
+					SEED, _world.blueprint_path, candidate.x, candidate.y, 0
+				)
+				if bool(probe.get("ok", false)):
+					return candidate
+	return Vector2(x, z)
+
+
+func _newest_id() -> int:
+	var best := -1
+	var state = _world.core.world_placements()
+	if typeof(state) != TYPE_DICTIONARY:
+		return best
+	for placement in (state as Dictionary).get("placements", []):
+		if placement is Dictionary:
+			best = maxi(best, int(placement.get("id", -1)))
+	return best
+
+
+func _all_complete(ids: Array) -> bool:
+	var sites := {}
+	var state: Dictionary = _world.core.construction_sites()
+	for site in state.get("sites", []):
+		if site is Dictionary:
+			sites[int(site.get("id", -1))] = site
+	for raw_id in ids:
+		var site: Dictionary = sites.get(int(raw_id), {})
+		if site.is_empty() or not bool(site.get("complete", false)):
+			return false
+	return true
+
+
+func _advance_until_complete(ids: Array) -> bool:
+	for _call in MAX_COMPLETE_CALLS:
+		if _all_complete(ids):
+			return true
+		_world._advance_construction(ADVANCE_STEP, true)
+	return _all_complete(ids)
+
+
+func _placement_center(id: int) -> PackedFloat32Array:
+	var state: Dictionary = _world.core.world_placements()
+	for placement in state.get("placements", []):
+		if placement is Dictionary and int(placement.get("id", -1)) == id:
+			return placement.get("center", PackedFloat32Array())
+	return PackedFloat32Array()
+
+
+func _center_close(camera_target: Vector3, center: PackedFloat32Array) -> bool:
+	if center.size() != 3:
+		return false
+	return camera_target.distance_to(Vector3(center[0], center[1], center[2])) <= 0.002
+
+
+func _checksums(world) -> Dictionary:
+	return {
+		"world": str(world.core.world_placement_checksum()),
+		"construction": str(world.core.construction_sites().get("checksum", "")),
+		"population": str(world.core.population_state().get("checksum", "")),
+		"economy": str(world.core.economy_checksum()),
+		"roads": str(world.core.road_checksum()),
+		"utilities": str(world.core.utilities_checksum()),
+		"services": str(world.core.services_checksum()),
+		"industry": str(world.core.industry_state().get("checksum", "")),
+		"settlements": str(world.core.settlements().get("checksum", "")),
+		"policies": str(world.core.district_policies_state(SEED).get("checksum", "")),
+		"zones": str(world.core.zone_state(SEED).get("checksum", "")),
+		"land_value": str(world.core.land_value_state().get("checksum", "")),
+	}
+
+
+func _same_checksums(before: Dictionary, after: Dictionary) -> bool:
+	for key in before.keys():
+		if str(before.get(key, "")) != str(after.get(key, "")):
+			return false
+	return true
+
+
+func _save_world_snapshot(tag: String) -> void:
+	var result: Dictionary = _world.core.world_save(ProjectSettings.globalize_path(SAVE_PATH))
+	_check(bool(result.get("ok", false)), "readonly.save_%s" % tag)
+
+
+func _saved_text() -> String:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return ""
+	return FileAccess.get_file_as_string(SAVE_PATH)
+
+
+func _key(world, code: int, shift: bool = false) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = code
+	event.pressed = true
+	event.shift_pressed = shift
+	world._unhandled_input(event)
+
+
+func _pad(world, button: int) -> void:
+	var event := InputEventJoypadButton.new()
+	event.button_index = button
+	event.pressed = true
+	world._input(event)
+
+
+func _remove(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _report() -> void:
+	if _failures.is_empty():
+		print(
+			"ADVISOR_ACTIONS status=ok checks=%d rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1"
+			% _checks
+		)
+		get_tree().quit(0)
+		return
+	push_error("Advisor actions smoke failed: " + ", ".join(_failures))
+	print("ADVISOR_ACTIONS status=error checks=%d failures=%s" % [
+		_checks, ",".join(_failures),
+	])
+	get_tree().quit(1)
