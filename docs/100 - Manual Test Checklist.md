@@ -149,7 +149,7 @@ Then the individual contracts:
 | `GODOT=/path/to/godot ./scripts/smoke_campaign_panel.sh` | `CAMPAIGN_PANEL status=ok checks=19 founded=true` |
 | `GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh` | `PAUSE_MENU status=ok checks=46 a11y=1 focus=1 pad=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_bug_bundle.sh` | `BUG_BUNDLE status=ok checks=118 write=1 manifest=1 redact=1 consent=1 bounds=1 pad=1 stable=1` |
-| `GODOT=/path/to/godot ./scripts/smoke_controls_overlay.sh` | `CONTROLS_OVERLAY status=ok checks=189 actions=90 rebind=1 groups=6 pad=1 scroll=1 focus=1` |
+| `GODOT=/path/to/godot ./scripts/smoke_controls_overlay.sh` | `CONTROLS_OVERLAY status=ok checks=191 actions=92 rebind=1 groups=6 pad=1 scroll=1 focus=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_time_controls.sh` | `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_time_rebind.sh` | `TIME_REBIND status=ok checks=91 default=1 capture=1 conflict=1 pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 export=1 controls=1 pad=1 i18n=1` |
 | `GODOT=/path/to/godot ./scripts/smoke_citizen_detail.sh` | `CITIZEN_DETAIL status=ok checks=<n> hidden=1 select=1 fields=1 missing=1 close=1 pad=1 readonly=1 i18n=1`, `CITIZEN_ASSIGN status=ok checks=<n> job=1 commute=1 unassigned=1 pad=1 i18n=1`, and `CITIZEN_FOCUS status=ok checks=<n> home=1 work=1 missing=1 refuse=1 readonly=1 pad=1 i18n=1` |

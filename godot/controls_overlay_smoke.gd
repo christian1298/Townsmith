@@ -25,7 +25,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
 const GROUPS := ["camera", "build", "time", "ui", "world", "photo"]
-const EXPECTED_ACTIONS := 91
+const EXPECTED_ACTIONS := 92
 
 var _checks := 0
 var _failures: PackedStringArray = []
