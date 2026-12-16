@@ -874,7 +874,6 @@ const CONTROLS_HELP_KEYS := [
 	"R",
 	"X",
 	"Shift+B",
-D
 	"Shift+M",
 	"Shift+U",
 	"Shift+G",
