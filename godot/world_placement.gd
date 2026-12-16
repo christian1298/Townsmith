@@ -177,6 +177,10 @@ const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Zone growth section owns while focused.
+const ZONE_GROWTH_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -835,6 +839,10 @@ var maintenance_panel: VBoxContainer
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
 var last_repair_all_result: Dictionary = {}
+## Zone growth commit handler call counter for the headless contract. Process
+## state only; it proves one confirmation reaches the placement bridge once.
+var _zone_grow_calls := 0
+var last_zone_growth_result: Dictionary = {}
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 ## Focusable F1 dashboard row that launches the in-game district policy rate
@@ -2085,6 +2093,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				_close_building_detail()
 				return
+			if dashboard_visible and zone_growth_panel != null \
+					and zone_growth_panel.cancel_confirm():
+				return
 			if dashboard_visible and maintenance_panel != null \
 					and maintenance_panel.cancel_confirm():
 				return
@@ -2141,8 +2152,21 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
-			# The F1 Maintenance section owns Enter/A while its button or inline
-			# confirmation has focus, and B cancels an open confirmation first.
+			# The F1 Zone growth and Maintenance sections own Enter/A while their
+			# button or inline confirmation has focus, and B cancels an open
+			# confirmation first.
+			if dashboard_visible and zone_growth_panel != null \
+					and zone_growth_panel.confirm_open() \
+					and event.physical_keycode == KEY_B and not event.shift_pressed:
+				zone_growth_panel.cancel_confirm()
+				return
+			if dashboard_visible and zone_growth_panel != null \
+					and zone_growth_panel.has_control_focus() \
+					and (event.physical_keycode == KEY_ENTER \
+						or event.physical_keycode == KEY_KP_ENTER) \
+					and not event.shift_pressed:
+				if zone_growth_panel.handle_accept():
+					return
 			if dashboard_visible and maintenance_panel != null \
 					and maintenance_panel.confirm_open() \
 					and event.physical_keycode == KEY_B and not event.shift_pressed:
@@ -3209,6 +3233,7 @@ func _setup_ui() -> void:
 	zone_growth_panel = ZoneGrowthPanel.new()
 	zone_growth_panel.name = "ZoneGrowthPanel"
 	zone_growth_panel.configure(i18n)
+	zone_growth_panel.grow_requested.connect(_on_zone_growth_requested)
 	dashboard_box.add_child(zone_growth_panel)
 	maintenance_panel = MaintenancePanel.new()
 	maintenance_panel.name = "MaintenancePanel"
@@ -5977,9 +6002,13 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_down" \
-				and budget_panel.focused_index() == budget_panel.rows().size() - 1 \
-				and maintenance_panel != null and maintenance_panel.focus_first():
-			handled = true
+				and budget_panel.focused_index() == budget_panel.rows().size() - 1:
+			if zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			else:
+				handled = false
 		elif action == "ui_up" and budget_panel.focused_index() == 0:
 			if dashboard_policy_button != null:
 				handled = _focus_dashboard_policy_row()
@@ -6004,13 +6033,33 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_first()
 		else:
 			handled = zone_mix_panel.handle_pad(action)
+	elif dashboard_visible and zone_growth_panel != null \
+			and zone_growth_panel.has_control_focus() \
+			and ZONE_GROWTH_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel" and not zone_growth_panel.confirm_open():
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and not zone_growth_panel.confirm_open():
+			handled = budget_panel != null and budget_panel.focus_last()
+		elif action in ["ui_left", "ui_right"] \
+				and not zone_growth_panel.confirm_open():
+			handled = true
+		elif action == "ui_down" and not zone_growth_panel.confirm_open():
+			if maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			else:
+				handled = true
+		else:
+			handled = zone_growth_panel.handle_pad(action)
 	elif dashboard_visible and maintenance_panel != null \
 			and maintenance_panel.has_control_focus() \
 			and MAINTENANCE_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel" and not maintenance_panel.confirm_open():
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and not maintenance_panel.confirm_open():
-			handled = budget_panel != null and budget_panel.focus_last()
+			if zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			else:
+				handled = budget_panel != null and budget_panel.focus_last()
 		elif action in ["ui_left", "ui_right"] \
 				and not maintenance_panel.confirm_open():
 			handled = true
@@ -11463,6 +11512,87 @@ func _on_repair_all_requested() -> void:
 	_refresh_first_hour_guide()
 
 
+## Grow the next ready painted zone cell from the F1 Zone growth inline
+## confirm. Re-queries the deterministic plan so a stale confirmation refuses
+## without mutation, then commits through the exact same starter package and
+## world_place_blueprint path (normal first installment, construction site,
+## ledger, and save behavior) as direct Mayor placement.
+func _on_zone_growth_requested(candidate: Dictionary) -> void:
+	if _editing_blocked():
+		return
+	_zone_grow_calls += 1
+	var plan: Dictionary = core.zone_growth_plan(SEED)
+	var raw_fresh = plan.get("candidate", null)
+	var code := ""
+	if not bool(plan.get("ok", false)):
+		code = str(plan.get("error_code", "unknown"))
+	elif not bool(plan.get("can_grow", false)):
+		code = str(plan.get("status", plan.get("reason", "unavailable")))
+	elif not (raw_fresh is Dictionary) 			or not _same_zone_growth_candidate(candidate, raw_fresh as Dictionary):
+		code = "plan_changed"
+	else:
+		var fresh: Dictionary = raw_fresh
+		var starter: Dictionary = core.starter_blueprint(
+			SEED, str(fresh.get("starter_id", "")))
+		if not bool(starter.get("ok", false)):
+			code = str(starter.get("error_code", "starter_failed"))
+		else:
+			var path := str(starter.get("path", ""))
+			if path.is_empty():
+				code = "starter_failed"
+			else:
+				var result: Dictionary = core.world_place_blueprint(
+					SEED,
+					path,
+					float(fresh.get("center_x", 0.0)),
+					float(fresh.get("center_z", 0.0)),
+					int(fresh.get("rotation_deg", 0)))
+				last_zone_growth_result = result
+				if bool(result.get("ok", false)):
+					var raw_placement = result.get("placement", {})
+					if raw_placement is Dictionary:
+						var placed: Dictionary = raw_placement
+						_add_placement_visual(placed)
+						_note_first_hour_placement(placed)
+						_refresh_construction_overlay()
+						_refresh_night_lights()
+					var display_name := _starter_display(
+						str(fresh.get("starter_id", "")),
+						str(fresh.get("blueprint_name", "")))
+					var x_text: String = str(i18n.format_int(int(fresh.get("x", 0))))
+					var z_text: String = str(i18n.format_int(int(fresh.get("z", 0))))
+					var charged := float(fresh.get("installment_cost", 0.0))
+					_show_campaign_toast(i18n.t("base.ui.zone_growth.done", {
+						"name": display_name,
+						"x": x_text,
+						"z": z_text,
+						"cost": i18n.format_float(charged, 2),
+					}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+					_update_dashboard()
+					_update_hud()
+					_update_building_detail()
+					_refresh_first_hour_guide()
+					return
+				code = str(result.get("error_code", result.get("code", "unknown")))
+	last_zone_growth_result = {"ok": false, "code": code, "can_grow": false}
+	_show_campaign_toast(i18n.t("base.ui.zone_growth.failed", {"code": code}),
+		CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_update_dashboard()
+	_update_hud()
+	_refresh_first_hour_guide()
+
+
+func _same_zone_growth_candidate(left: Dictionary, right: Dictionary) -> bool:
+	if left.is_empty() or right.is_empty():
+		return false
+	return str(left.get("starter_id", "")) == str(right.get("starter_id", "")) \
+		and int(left.get("x", -999999)) == int(right.get("x", 999999)) \
+		and int(left.get("z", -999999)) == int(right.get("z", 999999)) \
+		and int(left.get("rotation_deg", -1)) == int(right.get("rotation_deg", -2)) \
+		and absf(float(left.get("center_x", 0.0)) - float(right.get("center_x", 999999.0))) < 0.001 \
+		and absf(float(left.get("center_z", 0.0)) - float(right.get("center_z", 999999.0))) < 0.001
+
+
 ## Material upgrade (D-024) from the detail card's confirm. The bridge is the
 ## only authority: it charges the previewed cost, preserves id/condition, and
 ## refuses with `insufficient_funds` without touching the tier.
@@ -12144,6 +12274,8 @@ func _enter_photo_mode() -> bool:
 		_exit_bus_mode()
 	if land_value_panel != null and land_value_panel.is_open():
 		_close_land_value_panel()
+	if zone_growth_panel != null:
+		zone_growth_panel.dismiss_confirm()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -12526,6 +12658,8 @@ func _toggle_dashboard() -> bool:
 	settlement_remove_armed_id = -1
 	if not dashboard_visible:
 		_cancel_settlement_rename()
+		if zone_growth_panel != null:
+			zone_growth_panel.dismiss_confirm()
 		if maintenance_panel != null:
 			maintenance_panel.dismiss_confirm()
 	if dashboard_panel != null:
@@ -12533,6 +12667,8 @@ func _toggle_dashboard() -> bool:
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+		if zone_growth_panel != null:
+			zone_growth_panel.reveal()
 		if maintenance_panel != null:
 			maintenance_panel.reveal()
 		if demand_panel != null:
@@ -12828,7 +12964,9 @@ func _update_dashboard() -> void:
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
 	if zone_growth_panel != null:
-		zone_growth_panel.refresh(core.zone_growth_readiness(SEED))
+		var growth_readiness: Dictionary = core.zone_growth_readiness(SEED)
+		var growth_plan: Dictionary = core.zone_growth_plan(SEED)
+		zone_growth_panel.refresh(growth_readiness, growth_plan)
 	if maintenance_panel != null:
 		maintenance_panel.refresh(core.world_repair_all_preview(SEED))
 	var population := int(city.get("population", 0))
