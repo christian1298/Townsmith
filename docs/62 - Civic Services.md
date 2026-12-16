@@ -2,7 +2,7 @@
 title: Civic Services
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-4
@@ -31,7 +31,7 @@ Out:
 
 - starter blueprint library and age-specific construction trades (the rest of 4.4);
 - individual students, patients, staff, response times, or vehicles;
-- service funding, staffing requirements, or quality beyond tier;
+- service funding, staffing effects on coverage or quality, or quality beyond tier (staffing readiness itself is a read-only diagnostic, §7.1);
 - health/safety effects on happiness or production;
 - school/university content beyond the basic output;
 - district or settlement-level service policies.
@@ -136,6 +136,28 @@ Civic: school 100% · clinic 100% · fire 100% · police 100% · +8.0 research/d
 - Dashboard sections: **Utilities**, **Civic services**, **Treasury**, **Industry**.
 - The service site is a developer marker; it does not change the building mesh.
 
+### 7.1 Service staffing readiness (diagnostic)
+
+> [!note] D-051 (Proposed), read-only
+> Staffing readiness is diagnostic only: it never changes service supply, research, upkeep, health, fire, police, waste, education, saves, or checksums.
+
+Service sites already attach to completed job buildings, and the household runtime stores real assigned workers per workplace in `CityRuntime::staffing`. The site itself has no staff field. `core_city::services::service_staffing_report` combines the two sources and derives required staff from the existing tier capacity table at **100 demand units per staff member**, rounded up:
+
+| Kind | Basic | Improved | Advanced |
+|---|---:|---:|---:|
+| School | 2 | 4 | 8 |
+| Clinic | 3 | 6 | 12 |
+| Fire | 4 | 8 | 16 |
+| Police | 4 | 8 | 16 |
+
+- Operationally complete sites count toward required/assigned totals; sites still inside their campaign lead time are counted separately as `incomplete` with `status: incomplete` and `reason: site_building` and never count as short/empty.
+- Per-site and per-kind status is `staffed` (assigned at least required), `short` (0 < assigned < required), or `empty` (zero assigned), with ratio clamped to `0..=1`. Status for a kind with no operational sites is `empty` (`no_sites`) or `incomplete` (building sites only).
+- A closed service store returns `open: false`, `reason: no_service_store`, four unavailable kind rows, and no sites. An open store with no matching household runtime returns `workers_available: false`, `reason: no_workers_state`, and unavailable staffing status; `Some(empty)` staffing map is a real measured zero and reports `empty`, never unavailable. The F1 panel renders `—` with the localized reason for both unavailable states.
+- Supply, coverage, and covered/uncovered building counts come from a clone of the store refreshed with the same completed consumers, so the live store and its checksum are unchanged. Sites are ordered by kind display order (school, clinic, fire, police), then placement id.
+- Bridge: `TownsmithCore.service_staffing_state(seed)` returns `{ ok, seed, open, workers_available, available, reason, city_workers, population, counts{...}, kinds[], sites[], checksum }`; `kind` rows add `available, sites, operational, incomplete, required_staff, assigned_staff, ratio, status, reason, supply, coverage, demand, capacity, covered_buildings, uncovered_buildings`; `site` rows add `placement_id, kind, tier, operational, required_staff, assigned_staff, ratio, status, reason, build_days_remaining`. `counts.shortage_kinds` lists operational short/empty kinds in kind order. Negative seeds return `invalid_seed`; a foreign placement or service store seed returns `seed_mismatch`. No save field or tick changes.
+
+The F1 dashboard adds a **Service staffing** section (built once, refreshed at the 0.5 s dashboard cadence) with four focusable kind rows and per-site lines; it is hidden with the dashboard in photo mode, snaps its reveal under Reduced motion, and joins the existing dashboard pad focus chain after Maintenance. A populated city (`population > 0`) with an operational short/empty kind raises one localized warning toast/history row per distinct shortage signature through the existing notification preference, history, and live-region path; repeated refreshes and the load history reset keep the same signature quiet, and the signature clears when the shortage clears. Headless contract: `SERVICE_STAFFING status=ok checks=245 staffed=1 short=1 empty=1 missing=1 warn=1 dedupe=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_service_staffing.sh`).
+
 ## 8. Smoke
 
 `smoke_world_scene.sh` now checks:
@@ -169,7 +191,7 @@ See [[63 - Starter Library]] for the age-gated building catalog and generated pa
 - Tiers do not auto-upgrade when the age changes.
 - Research is allocated greedily by site id; a new school may add no output until demand grows or the older school is removed.
 - Research is still a global pool; there is no per-school queue or university tier.
-- Civic site upkeep is now charged by the bridge economy tick; staffing, funding policy, quality, and construction cost remain.
+- Civic site upkeep is now charged by the bridge economy tick; staffing effects on coverage/quality, funding policy, and construction cost remain. Staffing readiness is a read-only diagnostic (§7.1) using the last household tick's `staffing` map.
 - No district coverage overlay or response-time model.
 - The runner matrix does not add service sites, so its checksums are unchanged.
 

@@ -295,9 +295,11 @@ pub use route_cache::{
 };
 pub use runtime_content::{DefinitionCounts, RuntimeContent, RuntimeContentError};
 pub use services::{
-    ServiceConsumer, ServiceError, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
-    ServiceTier, MAX_SERVICE_CAPACITY, MAX_SERVICE_RADIUS_M, MAX_SERVICE_RESEARCH_PER_DAY,
-    MAX_SERVICE_SITES, SCHOOL_DEMAND_PER_RESIDENT, SERVICES_FORMAT_VERSION, WORKER_SERVICE_DEMAND,
+    service_staffing_report, ServiceConsumer, ServiceError, ServiceKind, ServiceReport,
+    ServiceSite, ServiceStaffingCounts, ServiceStaffingKind, ServiceStaffingReport,
+    ServiceStaffingSite, ServiceStore, ServiceTier, MAX_SERVICE_CAPACITY, MAX_SERVICE_RADIUS_M,
+    MAX_SERVICE_RESEARCH_PER_DAY, MAX_SERVICE_SITES, SCHOOL_DEMAND_PER_RESIDENT,
+    SERVICES_FORMAT_VERSION, SERVICE_DEMAND_UNITS_PER_STAFF, WORKER_SERVICE_DEMAND,
 };
 pub use settlement::{
     MigrationReport, Settlement, SettlementError, SettlementMember, SettlementPermission,

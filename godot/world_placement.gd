@@ -38,6 +38,7 @@ const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const MaintenancePanel = preload("res://maintenance_panel.gd")
+const ServiceStaffingPanel = preload("res://service_staffing_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -174,6 +175,8 @@ const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Service staffing rows own while focused.
+const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -225,6 +228,10 @@ const DASHBOARD_REFRESH_SECONDS := 0.5
 const ZONE_HEAT_REFRESH_SECONDS := 1.0
 ## Health is a read-only HUD cache: one bridge read per second feeds the
 ## demand panel and the sickness warning.
+const SERVICE_STAFFING_REFRESH_SECONDS := 1.0
+var service_staffing_last_state: Dictionary = {}
+var service_staffing_refresh_accum := 0.0
+var _service_staffing_warning_key := ""
 const HEALTH_REFRESH_SECONDS := 1.0
 ## Sick share that raises the one-shot citizens warning.
 const HEALTH_WARNING_SICK_SHARE := 0.10
@@ -821,6 +828,7 @@ var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var zone_growth_panel: VBoxContainer
 var maintenance_panel: VBoxContainer
+var service_staffing_panel: VBoxContainer
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -1477,8 +1485,13 @@ func _process(delta: float) -> void:
 		if dashboard_refresh_accum >= DASHBOARD_REFRESH_SECONDS:
 			dashboard_refresh_accum = 0.0
 			_update_dashboard()
+		service_staffing_refresh_accum = 0.0
 	else:
 		dashboard_refresh_accum = 0.0
+		service_staffing_refresh_accum += delta
+		if service_staffing_refresh_accum >= SERVICE_STAFFING_REFRESH_SECONDS:
+			service_staffing_refresh_accum = 0.0
+			_refresh_service_staffing_state()
 	waste_refresh_accum += delta
 	if waste_refresh_accum >= WASTE_REFRESH_SECONDS:
 		waste_refresh_accum = 0.0
@@ -3141,6 +3154,10 @@ func _setup_ui() -> void:
 	maintenance_panel.configure(i18n)
 	maintenance_panel.repair_all_requested.connect(_on_repair_all_requested)
 	dashboard_box.add_child(maintenance_panel)
+	service_staffing_panel = ServiceStaffingPanel.new()
+	service_staffing_panel.name = "ServiceStaffingPanel"
+	service_staffing_panel.configure(i18n)
+	dashboard_box.add_child(service_staffing_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -5784,9 +5801,24 @@ func _dispatch_gamepad(action: String) -> bool:
 				and not maintenance_panel.confirm_open():
 			handled = true
 		elif action == "ui_down" and not maintenance_panel.confirm_open():
-			handled = maintenance_panel.focus_first()
+			if service_staffing_panel != null:
+				handled = service_staffing_panel.focus_first()
+			else:
+				handled = maintenance_panel.focus_first()
 		else:
 			handled = maintenance_panel.handle_pad(action)
+	elif dashboard_visible and service_staffing_panel != null \
+			and service_staffing_panel.has_row_focus() \
+			and SERVICE_STAFFING_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and service_staffing_panel.focused_index() == 0:
+			if maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		else:
+			handled = service_staffing_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -12293,6 +12325,8 @@ func _toggle_dashboard() -> bool:
 		_update_dashboard()
 		if maintenance_panel != null:
 			maintenance_panel.reveal()
+		if service_staffing_panel != null:
+			service_staffing_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -12413,6 +12447,72 @@ func _update_dashboard_settlement_a11y(
 		dashboard_settlement_a11y_detail.accessibility_live = A11Y_LIVE_POLITE
 
 
+## Read-only civic service staffing refresh. Feeds the F1 section and raises
+## one citizens warning per distinct shortage signature while a populated city
+## has an operational site that is short or empty. The signature resets only
+## when the shortage clears, so repeated refreshes and in-place save/load do
+## not duplicate the toast or history row.
+func _refresh_service_staffing_state() -> Dictionary:
+	if core == null:
+		return {}
+	var state: Dictionary = core.service_staffing_state(SEED)
+	service_staffing_last_state = state
+	if service_staffing_panel != null:
+		service_staffing_panel.refresh(state)
+	_maybe_warn_service_staffing(state)
+	return state
+
+
+func _service_staffing_signature(state: Dictionary) -> String:
+	if not bool(state.get("ok", false)) or not bool(state.get("available", false)):
+		return ""
+	var parts: Array[String] = []
+	var raw_kinds = state.get("kinds", [])
+	if raw_kinds is Array:
+		for entry in raw_kinds:
+			if not (entry is Dictionary):
+				continue
+			var kind := str(entry.get("kind", ""))
+			var status := str(entry.get("status", ""))
+			if int(entry.get("operational", 0)) > 0 \
+					and (status == "short" or status == "empty"):
+				parts.append("%s:%s" % [kind, status])
+	return ",".join(parts)
+
+
+func _service_staffing_warning_wanted(state: Dictionary) -> bool:
+	return bool(state.get("ok", false)) \
+		and bool(state.get("available", false)) \
+		and int(state.get("population", 0)) > 0 \
+		and not _service_staffing_signature(state).is_empty()
+
+
+func _maybe_warn_service_staffing(state: Dictionary) -> void:
+	var signature := _service_staffing_signature(state) \
+		if _service_staffing_warning_wanted(state) else ""
+	if signature.is_empty():
+		_service_staffing_warning_key = ""
+		return
+	if signature == _service_staffing_warning_key:
+		return
+	_service_staffing_warning_key = signature
+	var names: Array[String] = []
+	var raw_kinds = state.get("kinds", [])
+	if raw_kinds is Array:
+		for entry in raw_kinds:
+			if not (entry is Dictionary):
+				continue
+			var kind := str(entry.get("kind", ""))
+			var status := str(entry.get("status", ""))
+			if int(entry.get("operational", 0)) > 0 \
+					and (status == "short" or status == "empty"):
+				names.append(i18n.t("base.ui.service_staffing.kind.%s" % kind))
+	var text: String = str(i18n.t("base.ui.service_staffing.warning", {
+		"kinds": ", ".join(names),
+	}))
+	_show_campaign_toast(text, CAMPAIGN_TOAST_SECONDS, "warning", "citizens")
+
+
 ## Cache the bridge health summary and raise one citizens warning when the sick
 ## share first crosses the threshold. The flag clears below the threshold, so a
 ## later outbreak warns again; repeated reads do not repeat the toast.
@@ -12530,6 +12630,7 @@ func _update_dashboard() -> void:
 		zone_growth_panel.refresh(core.zone_growth_readiness(SEED))
 	if maintenance_panel != null:
 		maintenance_panel.refresh(core.world_repair_all_preview(SEED))
+	_refresh_service_staffing_state()
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"

@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-27
 tags:
   - townsmith
   - adr
@@ -68,6 +68,7 @@ tags:
 | D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-049 | Live-pack placement pricing maps numeric voxel materials to registry materials in id order | Accepted | 2026-12-12 | [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 | D-050 | Painted zone cells are the D-030 district home/work mix source of truth | Proposed | 2026-12-12 | [[02 - Game Design]], [[07 - Simulation and AI]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]] |
+| D-051 | Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing | Proposed | 2026-12-27 | [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]] |
 
 ---
 
@@ -2871,10 +2872,56 @@ A balance pass on district tax competition, or the first zoned-growth implementa
 
 ---
 
+## D-051 — Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing
+
+**Status:** Proposed · **Date:** 2026-12-27 · **Affects:** [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]], [[76 - Advisor Services]]
+
+### Context
+
+Civic service sites attach to completed job buildings, and the household runtime already records assigned workers per workplace in `CityRuntime::staffing`. Service sites themselves carry no staff field, and the existing supply model only knows capacity, radius, tier, and lead time. Players therefore cannot see whether a school, clinic, fire, or police site that appears on the map actually has workers, and nothing warns when an operational civic site is empty. Changing coverage or research from staffing would change existing service, health, fire, police, waste, education, and save goldens, so the first pass needs a truthful diagnostic that leaves simulation outcomes untouched.
+
+### Decision
+
+- Required staff per operational site is derived from the existing tier capacity table at **100 demand units per staff member**, rounded up:
+  - School: 2 / 4 / 8 (basic / improved / advanced);
+  - Clinic: 3 / 6 / 12;
+  - Fire and police: 4 / 8 / 16.
+- Assigned staff is the real `CityRuntime::staffing` value for the site's placement id. A missing household runtime (no workers state) or a closed service store is reported as `unavailable` with a deterministic reason (`no_workers_state` or `no_service_store`), never fabricated zeroes.
+- Incomplete sites still inside their campaign lead time are counted separately as `incomplete`; they do not contribute to required/assigned totals or shortage status.
+- Per-site and per-kind status is `staffed` (assigned at least required), `short` (partial), or `empty` (zero assigned), with ratio clamped to `0..=1`. Supply, coverage, and uncovered-building counts come from the existing derived service report, computed on a clone so the live store and its checksum do not change.
+- The bridge exposes read-only `service_staffing_state(seed)` in kind order (school, clinic, fire, police) and site order (kind order, then placement id). It adds no save field, save key, checksum change, or tick change.
+- The F1 dashboard gains a **Service staffing** section at the 0.5 s dashboard cadence with four focusable read-only kind rows and per-site lines. A populated city with an operational short/empty civic service raises one polite warning toast/history row per shortage signature through the existing notification preferences and live region; the signature clears when the shortage clears.
+
+### Consequences
+
+**Positive**
+
+- Players can distinguish a built civic site from a working, staffed one using real job assignment data.
+- Existing service coverage, research, health, fire, police, waste, education, and save goldens remain byte-identical because staffing is diagnostic only.
+- Missing stores and missing workers state are explicit `—` states with reasons.
+
+**Negative**
+
+- The 100-units-per-staff formula is a first-pass diagnostic and is not yet consumed by coverage, production, or upkeep.
+- Staffing readiness follows the last household tick's `staffing` map, so it can lag a placement or capacity change until the next tick.
+- A populated city with no civic sites still relies on the existing advisor shortage rules rather than the staffing warning; warnings cover operational short/empty sites only.
+
+### Alternatives considered
+
+- **Add staff to `ServiceSite` and persist it.** Rejected: the real assigned-worker source already exists in the household runtime, and a new save field would change save bytes without adding truth.
+- **Scale coverage or research by staffing immediately.** Rejected: it changes simulation outcomes and existing goldens before the rule is balanced and accepted.
+- **Show zero assigned staff when the population runtime is absent.** Rejected: it would present unknown state as measured data.
+
+### Review trigger
+
+Revisit when staffing starts affecting coverage, research, upkeep, or service quality, when a civic-building blueprint type carries its own job slots, or when individual citizen assignment replaces aggregate staffing.
+
+---
+
 ## How to add a decision
 
 1. Copy the format above.
-2. Use the next ID (`D-047`, …).
+2. Use the next ID (`D-052`, …).
 3. Set status to `Proposed` until the team accepts it.
 4. Record the context, the decision, the consequences (positive, negative, neutral), alternatives, and a review trigger.
 5. Link the affected docs and questions.

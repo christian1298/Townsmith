@@ -34,6 +34,13 @@ pub const MAX_SERVICE_RESEARCH_PER_DAY: f64 = 1_000_000.0;
 /// Share of residents counted as school demand.
 pub const SCHOOL_DEMAND_PER_RESIDENT: f64 = 0.25;
 
+/// Diagnostic capacity demand units covered by one staff member.
+///
+/// Staffing readiness is a read-only diagnostic: an operational site's
+/// required headcount is its tier capacity divided by this constant, rounded
+/// up. It does not change service supply, research, upkeep, or saves.
+pub const SERVICE_DEMAND_UNITS_PER_STAFF: f64 = 100.0;
+
 /// Baseline workforce qualification for a settlement without school coverage.
 ///
 /// A tracked settlement starts here and decays back toward it when its schools
@@ -214,6 +221,26 @@ impl ServiceKind {
             Self::Fire | Self::Police => FIRE_POLICE_UPKEEP_PER_DAY_PER_TIER,
         };
         upkeep[tier.cost_index()]
+    }
+
+    /// Diagnostic staff required by one operational site of this kind and tier.
+    ///
+    /// Derived from the tier's existing capacity table at
+    /// [`SERVICE_DEMAND_UNITS_PER_STAFF`] demand units per worker:
+    ///
+    /// | Kind | Basic | Improved | Advanced |
+    /// |---|---:|---:|---:|
+    /// | School | 2 | 4 | 8 |
+    /// | Clinic | 3 | 6 | 12 |
+    /// | Fire | 4 | 8 | 16 |
+    /// | Police | 4 | 8 | 16 |
+    ///
+    /// This is read-only readiness reporting; it does not alter coverage,
+    /// research, upkeep, or save data.
+    #[must_use]
+    pub fn required_staff(self, tier: ServiceTier) -> u32 {
+        let capacity = ServiceSite::default_for(self, tier).capacity;
+        (capacity / SERVICE_DEMAND_UNITS_PER_STAFF).ceil().max(0.0) as u32
     }
 }
 
@@ -411,6 +438,12 @@ impl ServiceSite {
     #[must_use]
     pub fn upkeep_per_day(&self) -> f64 {
         self.kind.upkeep_per_day(self.tier)
+    }
+
+    /// Diagnostic staff required by this site from its kind and tier.
+    #[must_use]
+    pub fn required_staff(&self) -> u32 {
+        self.kind.required_staff(self.tier)
     }
 }
 
@@ -1091,6 +1124,359 @@ impl ServiceStore {
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
         hash
+    }
+}
+
+/// Staffing status for one service kind or site.
+///
+/// `Staffed`, `Short`, and `Empty` require an open service store with real
+/// household staffing state. `Incomplete` marks a site still inside its lead
+/// time; `Unavailable` marks a closed store or missing workers state.
+pub const STAFFING_STAFFED: &str = "staffed";
+pub const STAFFING_SHORT: &str = "short";
+pub const STAFFING_EMPTY: &str = "empty";
+pub const STAFFING_INCOMPLETE: &str = "incomplete";
+pub const STAFFING_UNAVAILABLE: &str = "unavailable";
+
+/// One service kind's staffing readiness row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServiceStaffingKind {
+    /// Service kind.
+    pub kind: ServiceKind,
+    /// Whether staffing can be assessed for this store and workers state.
+    pub available: bool,
+    /// Total sites of this kind.
+    pub sites: usize,
+    /// Operational sites of this kind.
+    pub operational: usize,
+    /// Sites still inside their lead time.
+    pub incomplete: usize,
+    /// Required staff across operational sites.
+    pub required_staff: u32,
+    /// Workers assigned to operational sites in the last household tick.
+    pub assigned_staff: u32,
+    /// `assigned / required`, clamped to `0..=1` when required is non-zero.
+    pub ratio: f32,
+    /// Stable status: staffed, short, empty, or unavailable.
+    pub status: &'static str,
+    /// Deterministic reason code when the row is not fully staffed.
+    pub reason: &'static str,
+    /// Service supply from the existing coverage model, 0..=1.
+    pub supply: f32,
+    /// Share of demand inside an operational site radius, 0..=1.
+    pub coverage: f32,
+    /// Demand in service demand units.
+    pub demand: f64,
+    /// Installed operational capacity.
+    pub capacity: f64,
+    /// Completed buildings with demand of this kind covered by a site.
+    pub covered_buildings: usize,
+    /// Completed buildings with demand of this kind not covered by a site.
+    pub uncovered_buildings: usize,
+}
+
+/// One service site's staffing readiness row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ServiceStaffingSite {
+    /// Placement id (site id).
+    pub placement_id: u64,
+    /// Service kind.
+    pub kind: ServiceKind,
+    /// Service tier.
+    pub tier: ServiceTier,
+    /// Whether the site is operational (lead time elapsed).
+    pub operational: bool,
+    /// Diagnostic required headcount for this site.
+    pub required_staff: u32,
+    /// Workers assigned to this workplace in the last household tick.
+    pub assigned_staff: u32,
+    /// `assigned / required`, clamped to `0..=1`, when staffing is available.
+    pub ratio: f32,
+    /// Stable status: staffed, short, empty, incomplete, or unavailable.
+    pub status: &'static str,
+    /// Deterministic reason code.
+    pub reason: &'static str,
+    /// Remaining campaign lead time in game days.
+    pub build_days_remaining: f32,
+}
+
+/// Overall counts for a staffing readiness report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServiceStaffingCounts {
+    /// Total sites.
+    pub sites: usize,
+    /// Operational sites.
+    pub operational: usize,
+    /// Incomplete sites.
+    pub incomplete: usize,
+    /// Required staff across operational sites.
+    pub required_staff: u32,
+    /// Workers assigned to operational sites.
+    pub assigned_staff: u32,
+    /// Kinds whose operational sites are fully staffed.
+    pub staffed_kinds: usize,
+    /// Kinds with operational sites partially staffed.
+    pub short_kinds: usize,
+    /// Kinds with operational sites and zero assigned workers.
+    pub empty_kinds: usize,
+    /// Completed demanding buildings uncovered across all kinds.
+    pub uncovered_buildings: usize,
+}
+
+/// Read-only staffing readiness for all civic service kinds and sites.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServiceStaffingReport {
+    /// Whether a service store is open for this seed.
+    pub open: bool,
+    /// Whether a matching household runtime with staffing state exists.
+    pub workers_available: bool,
+    /// Whether both the service store and workers state are available.
+    pub available: bool,
+    /// Reason code: `ok`, `no_service_store`, or `no_workers_state`.
+    pub reason: &'static str,
+    /// Overall counts.
+    pub counts: ServiceStaffingCounts,
+    /// One row per kind in [`ServiceKind::ALL`] order.
+    pub kinds: Vec<ServiceStaffingKind>,
+    /// One row per site ordered by kind display order, then placement id.
+    pub sites: Vec<ServiceStaffingSite>,
+}
+
+fn staffing_status(assigned: u32, required: u32) -> (&'static str, &'static str) {
+    if required == 0 || assigned >= required {
+        (STAFFING_STAFFED, "")
+    } else if assigned == 0 {
+        (STAFFING_EMPTY, "no_workers")
+    } else {
+        (STAFFING_SHORT, "understaffed")
+    }
+}
+
+fn staffing_ratio(assigned: u32, required: u32) -> f32 {
+    if required == 0 {
+        return 0.0;
+    }
+    (assigned as f32 / required as f32).clamp(0.0, 1.0)
+}
+
+/// Build a read-only staffing readiness report.
+///
+/// Assigned staff come from the existing household runtime's `staffing` map
+/// (placement id to workers). `None` means no matching workers state exists,
+/// so every row is marked `unavailable` with a deterministic reason instead of
+/// fabricating zero workers. `Some(empty)` is a real measured zero.
+///
+/// Required staff use [`ServiceKind::required_staff`] for each operational
+/// site's tier. Incomplete sites are counted separately and never contribute
+/// to the required/assigned totals or shortage status. This helper clones the
+/// store only to evaluate the existing coverage report; it never mutates the
+/// caller's store or its checksum.
+#[must_use]
+pub fn service_staffing_report(
+    store: Option<&ServiceStore>,
+    consumers: &[ServiceConsumer],
+    staffing: Option<&BTreeMap<u64, u32>>,
+) -> ServiceStaffingReport {
+    let open = store.is_some();
+    let workers_available = staffing.is_some();
+    let available = open && workers_available;
+    let reason = if !open {
+        "no_service_store"
+    } else if !workers_available {
+        "no_workers_state"
+    } else {
+        "ok"
+    };
+
+    let mut kinds = Vec::with_capacity(ServiceKind::ALL.len());
+    let mut sites = Vec::new();
+    let mut counts = ServiceStaffingCounts::default();
+
+    let report = store.map(|store| {
+        let mut clone = store.clone();
+        clone.refresh(consumers)
+    });
+
+    let mut demand_buildings = [0_usize; 4];
+    for consumer in consumers {
+        for (index, kind) in ServiceKind::ALL.iter().copied().enumerate() {
+            if consumer.demand(kind) > 0.0 {
+                demand_buildings[index] += 1;
+            }
+        }
+    }
+
+    if let Some(store) = store {
+        for (&id, site) in &store.sites {
+            let required = site.required_staff();
+            let operational = site.is_operational();
+            let assigned = if workers_available {
+                staffing.and_then(|map| map.get(&id).copied()).unwrap_or(0)
+            } else {
+                0
+            };
+            let (status, reason) = if !operational {
+                (STAFFING_INCOMPLETE, "site_building")
+            } else if !workers_available {
+                (STAFFING_UNAVAILABLE, "no_workers_state")
+            } else {
+                staffing_status(assigned, required)
+            };
+            sites.push(ServiceStaffingSite {
+                placement_id: id,
+                kind: site.kind,
+                tier: site.tier,
+                operational,
+                required_staff: required,
+                assigned_staff: if workers_available { assigned } else { 0 },
+                ratio: if workers_available {
+                    staffing_ratio(assigned, required)
+                } else {
+                    0.0
+                },
+                status,
+                reason,
+                build_days_remaining: site.build_days_remaining,
+            });
+        }
+    }
+    sites.sort_by_key(|site| {
+        (
+            ServiceKind::ALL
+                .iter()
+                .position(|k| *k == site.kind)
+                .unwrap_or(0),
+            site.placement_id,
+        )
+    });
+
+    for (index, kind) in ServiceKind::ALL.iter().copied().enumerate() {
+        let mut kind_row = ServiceStaffingKind {
+            kind,
+            available,
+            sites: 0,
+            operational: 0,
+            incomplete: 0,
+            required_staff: 0,
+            assigned_staff: 0,
+            ratio: 0.0,
+            status: STAFFING_UNAVAILABLE,
+            reason,
+            supply: 0.0,
+            coverage: 0.0,
+            demand: 0.0,
+            capacity: 0.0,
+            covered_buildings: 0,
+            uncovered_buildings: 0,
+        };
+        if let Some(report) = report {
+            let (supply, coverage, demand, capacity, covered) = match kind {
+                ServiceKind::School => (
+                    report.school_supply,
+                    report.school_coverage,
+                    report.school_demand,
+                    report.school_capacity,
+                    report.covered_buildings[index],
+                ),
+                ServiceKind::Clinic => (
+                    report.clinic_supply,
+                    report.clinic_coverage,
+                    report.clinic_demand,
+                    report.clinic_capacity,
+                    report.covered_buildings[index],
+                ),
+                ServiceKind::Fire => (
+                    report.fire_supply,
+                    report.fire_coverage,
+                    report.fire_demand,
+                    report.fire_capacity,
+                    report.covered_buildings[index],
+                ),
+                ServiceKind::Police => (
+                    report.police_supply,
+                    report.police_coverage,
+                    report.police_demand,
+                    report.police_capacity,
+                    report.covered_buildings[index],
+                ),
+            };
+            kind_row.supply = supply;
+            kind_row.coverage = coverage;
+            kind_row.demand = demand;
+            kind_row.capacity = capacity;
+            kind_row.covered_buildings = covered;
+            kind_row.uncovered_buildings = demand_buildings[index].saturating_sub(covered);
+        }
+        if let Some(store) = store {
+            for (&id, site) in &store.sites {
+                if site.kind != kind {
+                    continue;
+                }
+                kind_row.sites += 1;
+                if site.is_operational() {
+                    kind_row.operational += 1;
+                    kind_row.required_staff = kind_row
+                        .required_staff
+                        .saturating_add(site.required_staff());
+                    if workers_available {
+                        let assigned = staffing.and_then(|map| map.get(&id).copied()).unwrap_or(0);
+                        kind_row.assigned_staff = kind_row.assigned_staff.saturating_add(assigned);
+                    }
+                } else {
+                    kind_row.incomplete += 1;
+                }
+            }
+        }
+        if available && open {
+            if kind_row.operational == 0 {
+                kind_row.status = if kind_row.incomplete > 0 {
+                    STAFFING_INCOMPLETE
+                } else {
+                    STAFFING_EMPTY
+                };
+                kind_row.reason = if kind_row.sites == 0 {
+                    "no_sites"
+                } else {
+                    "site_building"
+                };
+            } else {
+                let (status, reason) =
+                    staffing_status(kind_row.assigned_staff, kind_row.required_staff);
+                kind_row.status = status;
+                kind_row.reason = reason;
+            }
+            kind_row.ratio = staffing_ratio(kind_row.assigned_staff, kind_row.required_staff);
+        }
+        counts.sites += kind_row.sites;
+        counts.operational += kind_row.operational;
+        counts.incomplete += kind_row.incomplete;
+        counts.required_staff = counts
+            .required_staff
+            .saturating_add(kind_row.required_staff);
+        counts.assigned_staff = counts
+            .assigned_staff
+            .saturating_add(kind_row.assigned_staff);
+        counts.uncovered_buildings += kind_row.uncovered_buildings;
+        if available && kind_row.operational > 0 {
+            if kind_row.status == STAFFING_STAFFED {
+                counts.staffed_kinds += 1;
+            } else if kind_row.status == STAFFING_EMPTY {
+                counts.empty_kinds += 1;
+            } else if kind_row.status == STAFFING_SHORT {
+                counts.short_kinds += 1;
+            }
+        }
+        kinds.push(kind_row);
+    }
+
+    ServiceStaffingReport {
+        open,
+        workers_available,
+        available,
+        reason,
+        counts,
+        kinds,
+        sites,
     }
 }
 
@@ -2571,5 +2957,168 @@ mod tests {
             elapsed < std::time::Duration::from_secs(30),
             "cap-scale refresh took {elapsed:?}, expected well under 30 s"
         );
+    }
+
+    #[test]
+    fn required_staff_matches_the_tier_capacity_table() {
+        let expected = [
+            (ServiceKind::School, [2, 4, 8]),
+            (ServiceKind::Clinic, [3, 6, 12]),
+            (ServiceKind::Fire, [4, 8, 16]),
+            (ServiceKind::Police, [4, 8, 16]),
+        ];
+        for (kind, values) in expected {
+            for (index, tier) in ServiceTier::ALL.iter().copied().enumerate() {
+                let site = ServiceSite::default_for(kind, tier);
+                assert_eq!(kind.required_staff(tier), values[index]);
+                assert_eq!(site.required_staff(), values[index]);
+                assert_eq!(
+                    kind.required_staff(tier) as f64,
+                    (site.capacity / SERVICE_DEMAND_UNITS_PER_STAFF).ceil()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn staffing_report_is_unavailable_without_a_store_or_workers_state() {
+        let consumers = [consumer(1, 0.0, 4, 2)];
+        let closed = service_staffing_report(None, &consumers, None);
+        assert!(!closed.open);
+        assert!(!closed.workers_available);
+        assert!(!closed.available);
+        assert_eq!(closed.reason, "no_service_store");
+        assert_eq!(closed.kinds.len(), 4);
+        assert!(closed.kinds.iter().all(|row| !row.available
+            && row.status == STAFFING_UNAVAILABLE
+            && row.reason == "no_service_store"));
+        assert!(closed.sites.is_empty());
+
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(1, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("school");
+        let no_workers = service_staffing_report(Some(&store), &consumers, None);
+        assert!(no_workers.open);
+        assert!(!no_workers.workers_available);
+        assert!(!no_workers.available);
+        assert_eq!(no_workers.reason, "no_workers_state");
+        assert!(no_workers
+            .kinds
+            .iter()
+            .all(|row| !row.available && row.status == STAFFING_UNAVAILABLE));
+        assert_eq!(no_workers.kinds[0].required_staff, 2);
+        assert_eq!(no_workers.sites.len(), 1);
+        assert_eq!(no_workers.sites[0].status, STAFFING_UNAVAILABLE);
+        assert_eq!(no_workers.sites[0].reason, "no_workers_state");
+    }
+
+    #[test]
+    fn staffing_report_classifies_staffed_short_empty_and_incomplete_sites() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(10, ServiceKind::School, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("school");
+        store
+            .add_site(20, ServiceKind::Clinic, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("clinic");
+        store
+            .add_site(30, ServiceKind::Fire, ServiceTier::Basic, [0.0, 0.0, 0.0])
+            .expect("fire");
+        store
+            .add_site_with_lead_days(
+                40,
+                ServiceKind::Police,
+                ServiceTier::Basic,
+                [0.0, 0.0, 0.0],
+                2.0,
+            )
+            .expect("police building");
+        let mut staffing = BTreeMap::new();
+        staffing.insert(10, 2);
+        staffing.insert(20, 1);
+        staffing.insert(40, 9);
+        let checksum_before = store.checksum();
+        let report = service_staffing_report(
+            Some(&store),
+            &[consumer(1, 10.0, 40, 10), consumer(2, 500.0, 4, 0)],
+            Some(&staffing),
+        );
+        assert_eq!(store.checksum(), checksum_before);
+        assert_eq!(report.counts.sites, 4);
+        assert_eq!(report.counts.operational, 3);
+        assert_eq!(report.counts.incomplete, 1);
+        assert_eq!(report.counts.required_staff, 2 + 3 + 4);
+        assert_eq!(report.counts.assigned_staff, 2 + 1);
+        assert_eq!(report.counts.staffed_kinds, 1);
+        assert_eq!(report.counts.short_kinds, 1);
+        assert_eq!(report.counts.empty_kinds, 1);
+
+        let school = report.kinds[0];
+        assert_eq!(school.kind, ServiceKind::School);
+        assert_eq!(school.status, STAFFING_STAFFED);
+        assert_eq!(school.reason, "");
+        assert_eq!(school.required_staff, 2);
+        assert_eq!(school.assigned_staff, 2);
+        assert_eq!(school.ratio, 1.0);
+        assert_eq!(school.covered_buildings, 1);
+        assert_eq!(school.uncovered_buildings, 1);
+
+        let clinic = report.kinds[1];
+        assert_eq!(clinic.status, STAFFING_SHORT);
+        assert_eq!(clinic.reason, "understaffed");
+        assert!((clinic.ratio - (1.0 / 3.0)).abs() < 0.0001);
+
+        let fire = report.kinds[2];
+        assert_eq!(fire.status, STAFFING_EMPTY);
+        assert_eq!(fire.reason, "no_workers");
+        assert_eq!(fire.ratio, 0.0);
+
+        let police = report.kinds[3];
+        assert_eq!(police.operational, 0);
+        assert_eq!(police.incomplete, 1);
+        assert_eq!(police.status, STAFFING_INCOMPLETE);
+        assert_eq!(police.reason, "site_building");
+
+        let ids: Vec<u64> = report.sites.iter().map(|site| site.placement_id).collect();
+        assert_eq!(ids, vec![10, 20, 30, 40]);
+        assert_eq!(report.sites[0].status, STAFFING_STAFFED);
+        assert_eq!(report.sites[1].status, STAFFING_SHORT);
+        assert_eq!(report.sites[2].status, STAFFING_EMPTY);
+        assert_eq!(report.sites[3].status, STAFFING_INCOMPLETE);
+        assert_eq!(report.sites[3].reason, "site_building");
+        assert_eq!(report.sites[3].required_staff, 4);
+        assert_eq!(report.sites[3].assigned_staff, 9);
+    }
+
+    #[test]
+    fn staffing_report_uses_real_zero_workers_and_clamps_ratio() {
+        let mut store = ServiceStore::new(2026);
+        store
+            .add_site(
+                1,
+                ServiceKind::School,
+                ServiceTier::Improved,
+                [0.0, 0.0, 0.0],
+            )
+            .expect("school");
+        let empty = service_staffing_report(
+            Some(&store),
+            &[consumer(1, 0.0, 4, 0)],
+            Some(&BTreeMap::new()),
+        );
+        assert!(empty.available);
+        assert_eq!(empty.reason, "ok");
+        assert_eq!(empty.kinds[0].required_staff, 4);
+        assert_eq!(empty.kinds[0].status, STAFFING_EMPTY);
+        assert_eq!(empty.sites[0].status, STAFFING_EMPTY);
+        assert_eq!(empty.sites[0].reason, "no_workers");
+
+        let mut over = BTreeMap::new();
+        over.insert(1, 99);
+        let staffed = service_staffing_report(Some(&store), &[], Some(&over));
+        assert_eq!(staffed.kinds[0].status, STAFFING_STAFFED);
+        assert_eq!(staffed.kinds[0].ratio, 1.0);
+        assert_eq!(staffed.kinds[0].assigned_staff, 99);
     }
 }
