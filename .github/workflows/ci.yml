@@ -453,6 +453,7 @@ jobs:
             smoke_event_markers \
             smoke_bus_markers \
             smoke_build_catalog \
+            smoke_placement_stats \
             smoke_zone_growth; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
