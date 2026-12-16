@@ -2,7 +2,7 @@
 title: M0 Gate Evidence
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-16
 tags:
   - townsmith
   - release
@@ -169,6 +169,8 @@ The only negative observations are non-failures:
 ## 8. Remaining M0 acceptance item: the recorded human playtest
 
 This item alone cannot be produced by the agent or by CI. [[94 - Vertical Slice M0]] M0.6 and [[101 - Phase 8 Release Readiness]] ("New-player completion without help") remain **External**.
+
+Use the fresh-tester runbook in [[playtest/README|M0 playtest handoff]] for profile setup, default-save protection, capture commands, export/validation, and cleanup. The contract summary is below.
 
 **What must be recorded**
 

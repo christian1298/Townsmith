@@ -2,7 +2,7 @@
 title: Vertical Slice M0
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-16
 tags: [phase-8, vertical-slice, gameplay]
 ---
 
@@ -64,7 +64,7 @@ M0 adds no new Rust simulation mechanics. If a condition cannot be read from an 
 | M0.3 | "New City" campaign entry, founding site, starter kit | Menu starts the campaign at the site with three blueprints |
 | M0.4 | Autosave slot + Resume entry in the menu | Relaunch resumes the same settlement and objective |
 | M0.5 | Completion state and free-play switch | Finishing the fifth objective shows "Settlement founded" |
-| M0.6 | Playtest capture and docs | A recorded session reaches completion |
+| M0.6 | Playtest capture and docs | A recorded session reaches completion (see [[playtest/README|M0 playtest handoff]]) |
 
 ### Status (2026-12-04)
 
@@ -149,15 +149,15 @@ TMPDIR=/path/to/tmp GODOT=/path/to/godot ./scripts/smoke_m0.sh [log-dir]
 ```
 
 `scripts/smoke_m0.sh` reads the canonical list in `scripts/m0_smoke_list.sh`
-and runs the sixteen smokes in order — main menu, campaign panel, resume,
-world scene, pause menu, controls help, playtest capture, autosave state,
+and runs the seventeen smokes in order — main menu, campaign panel, resume,
+world scene, pause menu, save as, controls help, playtest capture, autosave UI,
 autosave dirty, autosave async, campaign intro, campaign toast, campaign trade,
 campaign balance, save slots, and the main-menu slot picker — writes each one's
 output under `log-dir` (default: a fresh `mktemp -d`), and prints exactly one
 summary line on stdout:
 
 ```text
-M0_SMOKE status=ok smokes=16 log=<dir>
+M0_SMOKE status=ok smokes=17 log=<dir>
 ```
 
 It fails fast on the first non-zero step and prints
@@ -181,7 +181,7 @@ library into `godot/bin/`, and import the project once before the smokes.
 `scripts/smoke_m0_list.sh` is the drift guard. It requires every marked
 `# m0-smoke` script to appear in the list and every listed entry to exist, stay
 marked, be tracked, and keep git mode 100755; it prints
-`M0_LIST status=ok entries=16 missing=0 stale=0` and runs in the
+`M0_LIST status=ok entries=17 missing=0 stale=0` and runs in the
 `m0-smokes-list` CI job. Adding an M0 smoke is therefore one list edit plus the
 header marker, not two independent lists (Q-133, answered 2026-12-12).
 
@@ -193,6 +193,8 @@ The editor authoring contracts are separate from this M0 list. The same
 local-only. [[99 - Editor Roadmap]] §2 lists the set and its 33 s runtime.
 
 ## 10. M0 playtest capture (2026-12-05)
+
+For the current fresh-tester procedure — profile setup, default-save protection, capture form, export, validation, and after-session checklist — use [[playtest/README|M0 playtest handoff]].
 
 The standalone Q-101 form now has an M0 profile; the default Q-101 route and marker are unchanged.
 
