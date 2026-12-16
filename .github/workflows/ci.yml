@@ -425,6 +425,7 @@ jobs:
             smoke_first_hour_service \
             smoke_building_detail \
             smoke_construction_visuals \
+            smoke_condition_visuals \
             smoke_minimap \
             smoke_construction_a11y \
             smoke_milestones \
