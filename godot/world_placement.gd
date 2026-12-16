@@ -47,6 +47,7 @@ const PhotoGallery = preload("res://photo_gallery.gd")
 const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
+const BuildCatalog = preload("res://build_catalog.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
@@ -878,6 +879,12 @@ var _land_value_band_announced: Dictionary = {}
 ## Counting calls only (never wall-clock timing) keeps the hot-path contract
 ## testable without changing any cadence or simulation behavior.
 var _refresh_counts: Dictionary = {}
+## Mayor build catalog palette (Ctrl+B / Catalog HUD button, docs/100 B-77).
+## Lists every starter blueprint item from `core.starter_library(SEED)`, marks
+## the current selection, and delegates an available-row choice to the existing
+## starter selection path. Session state only: no save or store checksum write.
+var build_catalog
+var catalog_button: Button
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -912,6 +919,7 @@ const CONTROLS_HELP_KEYS := [
 	"R",
 	"X",
 	"Shift+B",
+	"Ctrl+B",
 	"Shift+M",
 	"Shift+U",
 	"Shift+G",
@@ -1708,6 +1716,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
 		return
+	# The build catalog is modal in Mayor view: Ctrl+B toggles it, Esc/B closes
+	# it, and every other key is routed to the panel and swallowed.
+	if build_catalog != null and build_catalog.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_B:
+				_toggle_build_catalog()
+			else:
+				build_catalog.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
 	# The achievements panel is modal. Ctrl+A toggles it, Esc/B closes it, and
 	# every other key is consumed by the panel.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -1839,6 +1861,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cancel_settlement_rename()
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
+			return
+		# Ctrl+B opens the Mayor build catalog palette. Plain B stays the starter
+		# cycle and Shift+B stays the blueprint stamp, so the chord is free.
+		if event.ctrl_pressed and not event.shift_pressed \
+				and event.physical_keycode == KEY_B \
+				and mode == "mayor" and not _library_picker_open:
+			_toggle_build_catalog()
 			return
 		# Ctrl+E opens the events calendar modal. It is free in the world (E is
 		# only the Architect "back to Mayor" key in that mode).
@@ -3117,6 +3146,7 @@ func _setup_ui() -> void:
 	_setup_events_panel(layer)
 	_setup_achievements(layer)
 	_setup_land_value_panel(layer)
+	_setup_build_catalog(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3882,6 +3912,146 @@ func _on_achievements_closed() -> void:
 		_ensure_focus_owner(_build_pad)
 
 
+## Mayor build catalog palette (Ctrl+B, docs/100 B-77). The panel is
+## presentation only; the world owns the `starter_library` / `starter_blueprint`
+## reads and reuses `_select_starter`, so selection stays session state and no
+## world, construction, population, economy, or save checksum is written.
+func _setup_build_catalog(layer: CanvasLayer) -> void:
+	catalog_button = Button.new()
+	catalog_button.name = "CatalogButton"
+	catalog_button.text = i18n.t("base.ui.world.catalog_button")
+	catalog_button.focus_mode = Control.FOCUS_ALL
+	catalog_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	catalog_button.anchor_left = 0.5
+	catalog_button.anchor_right = 0.5
+	catalog_button.anchor_top = 1.0
+	catalog_button.anchor_bottom = 1.0
+	catalog_button.offset_left = 428.0
+	catalog_button.offset_right = 572.0
+	catalog_button.offset_top = -100.0
+	catalog_button.offset_bottom = -60.0
+	catalog_button.add_theme_font_size_override("font_size", 14)
+	catalog_button.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.11, 0.10, 0.05, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	catalog_button.add_theme_stylebox_override("focus", ring)
+	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
+	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
+	catalog_button.pressed.connect(_toggle_build_catalog)
+	layer.add_child(catalog_button)
+
+	build_catalog = BuildCatalog.new()
+	build_catalog.name = "BuildCatalog"
+	layer.add_child(build_catalog)
+	build_catalog.configure(i18n)
+	build_catalog.select_requested.connect(_on_build_catalog_select_requested)
+	build_catalog.closed.connect(_on_build_catalog_closed)
+
+
+func _on_build_catalog_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_build_catalog() -> bool:
+	if build_catalog == null:
+		return false
+	if build_catalog.is_open():
+		return _close_build_catalog()
+	return _open_build_catalog()
+
+
+func _open_build_catalog() -> bool:
+	if build_catalog == null:
+		return false
+	if build_catalog.is_open():
+		return true
+	if mode != "mayor":
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	_refresh_starter_order()
+	if not build_catalog.open(_build_catalog_state()):
+		return false
+	_set_cameras_frozen(true)
+	return true
+
+
+func _close_build_catalog() -> bool:
+	if build_catalog == null or not build_catalog.is_open():
+		return false
+	return build_catalog.close()
+
+
+func _build_catalog_state() -> Dictionary:
+	var catalog: Dictionary = {}
+	if core == null:
+		catalog = {"ok": false, "error_code": "no_core"}
+	else:
+		catalog = core.starter_library(SEED)
+	var ok := bool(catalog.get("ok", false))
+	var items: Array = []
+	if ok:
+		var raw_items = catalog.get("items", [])
+		if raw_items is Array:
+			items = (raw_items as Array).duplicate(true)
+	var selected := str(blueprint_info.get("id", ""))
+	if not selected.begins_with("base:"):
+		selected = ""
+	return {
+		"ok": ok,
+		"error_code": str(catalog.get("error_code", catalog.get("error", "unknown"))),
+		"age": str(catalog.get("age", "")),
+		"items": items,
+		"selected_id": selected,
+	}
+
+
+func _on_build_catalog_select_requested(id: String) -> void:
+	if build_catalog == null or core == null:
+		return
+	if not _refresh_starter_order():
+		build_catalog.refresh(_build_catalog_state())
+		build_catalog.report_failure("unavailable")
+		return
+	var index := starter_ids.find(id)
+	if index < 0:
+		var available := false
+		var catalog: Dictionary = core.starter_library(SEED)
+		if bool(catalog.get("ok", false)):
+			for item in catalog.get("items", []):
+				if item is Dictionary and str(item.get("id", "")) == id:
+					available = bool(item.get("available", false))
+					break
+		if not available:
+			build_catalog.refresh(_build_catalog_state())
+			build_catalog.report_failure("unavailable")
+			return
+		# The curated campaign order stays intact until the player explicitly
+		# chooses another available starter from the catalog.
+		starter_ids.append(id)
+		index = starter_ids.size() - 1
+	if _campaign_guided_step == "house":
+		_campaign_explicit_cycle = true
+	if _select_starter(index, true):
+		_update_hud()
+		build_catalog.refresh(_build_catalog_state())
+		build_catalog.report_selected(id)
+	else:
+		build_catalog.refresh(_build_catalog_state())
+		build_catalog.report_failure("starter_failed")
+
+
 func _reset_achievement_announcements() -> void:
 	_achievements_seen.clear()
 	_achievements_seeded = false
@@ -4074,6 +4244,8 @@ func _photo_hud_items() -> Array:
 		land_value_panel,
 		pedestrian_chip,
 		achievements_panel,
+		build_catalog,
+		catalog_button,
 		bus_chip,
 		bus_button,
 		bus_markers_chip,
@@ -5015,6 +5187,17 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	# The build catalog is modal in Mayor view: pad navigation and B belong to
+	# its focus ring before GUI focus or the build dispatcher.
+	if build_catalog != null and build_catalog.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var catalog_action := _gamepad_action_for_event(event)
+			if not catalog_action.is_empty():
+				build_catalog.handle_pad(catalog_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The achievements panel is modal: pad navigation and B belong to its focus
 	# ring before GUI focus or the build dispatcher.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -5222,6 +5405,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
+	if build_catalog != null and build_catalog.is_open():
+		return build_catalog.handle_pad(action)
 	if achievements_panel != null and achievements_panel.is_open():
 		return achievements_panel.handle_pad(action)
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
@@ -11172,6 +11357,8 @@ func _enter_photo_mode() -> bool:
 		_close_events_panel()
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
+	if build_catalog != null and build_catalog.is_open():
+		build_catalog.close()
 	if bus_mode:
 		_exit_bus_mode()
 	if land_value_panel != null and land_value_panel.is_open():
@@ -11207,6 +11394,8 @@ func _exit_photo_mode() -> bool:
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
 	_update_tourism_markers()
+	if build_catalog != null and build_catalog.is_open():
+		build_catalog.close()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
@@ -17153,7 +17342,7 @@ func _run_controls_help_smoke() -> void:
 			"I / U / K", "F1", "F5 / F9", "F10", "? / F12",
 			"Shift+M", "Shift+U", "Shift+G", "Shift+T", "F", "Shift+F",
 			"O / Shift+O", "F7 / Shift+F7", "F3 / Ctrl+F3", "Ctrl+E",
-			"Ctrl+T", "P"]:
+			"Ctrl+B", "Ctrl+T", "P"]:
 		if not tokens.has(required):
 			status = "missing:" + required
 			break

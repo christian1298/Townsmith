@@ -72,7 +72,7 @@ const GROUPS := [
 			"research", "founder", "clear_settlements", "materials_boost",
 			"demand_hints", "service_coverage", "heatmap", "heatmap_metric",
 			"materialization", "district_focus", "construction_clock", "follow",
-			"minimap", "photo_mode", "events_panel", "data_table", "perf_hud",
+			"minimap", "photo_mode", "events_panel", "build_catalog", "data_table", "perf_hud",
 			"perf_hud_page", "dashboard", "citizen_panel", "first_hour",
 			"settlement_screen", "policy_create", "policy_remove",
 			"policy_construction", "policy_tax_down", "policy_tax_up",
