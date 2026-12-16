@@ -5563,8 +5563,8 @@ func _on_settings_save() -> void:
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
 		_language, _slot_sort, _crash_reports, _toast_announcements,
-		_notification_prefs, _day_night, _camera_edge_scroll,
-		_camera_zoom_to_cursor, _toast_verbosity
+		_notification_prefs, _day_night, null, _camera_edge_scroll,
+		_camera_zoom_to_cursor, _toast_verbosity, null
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()

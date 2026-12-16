@@ -1530,6 +1530,12 @@ func _process(delta: float) -> void:
 	_update_bulldoze_pulse(delta)
 	_update_zone_cursor()
 	if mode == "mayor" and mayor_camera != null:
+		# Pointer-camera settings are live: a pause-menu or settings preview
+		# applies on the next running frame without reloading the world.
+		mayor_camera.set_edge_scroll(MenuSettings.ensure_camera_edge_scroll_loaded())
+		mayor_camera.set_zoom_to_cursor(
+			MenuSettings.ensure_camera_zoom_to_cursor_loaded()
+		)
 		_update_follow(delta)
 		var ground: float = core.world_height_at(
 			SEED, mayor_camera.target.x, mayor_camera.target.z
@@ -16947,7 +16953,7 @@ func _run_pause_smoke() -> void:
 		status = "tab_cycle"
 	checks += 1
 	pause_menu.handle_key(KEY_TAB, true)
-	if pause_menu.focused_id() != "mute":
+	if pause_menu.focused_id() != "zoom_cursor":
 		status = "tab_reverse"
 	pause_menu.handle_key(KEY_TAB)
 	if pause_menu.focused_id() != "resume":
@@ -17150,7 +17156,7 @@ func _run_pause_smoke() -> void:
 	if pause_menu.new_city_text().is_empty():
 		new_city_status = "new_city_button"
 	new_city_checks += 1
-	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 3 \
+	if pause_menu.focus_order().size() != BUTTON_COUNT_GUARD + 5 \
 		or not pause_menu.focus_order().has("new_city"):
 		new_city_status = "new_city_guard"
 	new_city_checks += 1
@@ -17260,14 +17266,17 @@ func _run_pause_smoke() -> void:
 	# original bus state is restored before the marker.
 	if pause_menu.is_open():
 		pause_menu.resume()
-	# Pin the live cadence so the isolated settings-file assertion is stable on
-	# a developer machine whose real settings.cfg chose something else.
+	# Pin the live cadence and camera toggles so the isolated settings-file
+	# assertion is stable on a developer machine whose real settings.cfg chose
+	# something else.
 	MenuSettings.apply_autosave(MenuSettings.DEFAULT_AUTOSAVE_SECONDS)
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
 	settings_checks += 1
 	if not pause_menu.open():
 		settings_status = "settings_open"
 	settings_checks += 1
-	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute"]:
+	if pause_menu.focus_order() != ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]:
 		settings_status = "settings_focus_order"
 	settings_checks += 1
 	for _step in range(BUTTON_COUNT_GUARD):
@@ -17333,6 +17342,42 @@ func _run_pause_smoke() -> void:
 		or not bool(persisted_mute.get("muted", false)):
 		settings_status = "settings_mute"
 	settings_checks += 1
+	# Pointer-camera rows follow Mute: keyboard/D-pad toggles apply live and
+	# persist immediately, and the running camera picks up the live flags.
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "edge_scroll":
+		settings_status = "settings_focus_edge"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_RIGHT)
+	var persisted_edge: Dictionary = MenuSettings.load_from(settings_path)
+	if not pause_menu.camera_edge_scroll() \
+		or not MenuSettings.camera_edge_scroll \
+		or not bool(persisted_edge.get("camera_edge_scroll", false)):
+		settings_status = "settings_edge_toggle"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_DOWN)
+	if pause_menu.focused_id() != "zoom_cursor":
+		settings_status = "settings_focus_zoom"
+	settings_checks += 1
+	pause_menu.handle_key(KEY_ENTER)
+	var persisted_zoom: Dictionary = MenuSettings.load_from(settings_path)
+	if not pause_menu.camera_zoom_to_cursor() \
+		or not MenuSettings.camera_zoom_to_cursor \
+		or not bool(persisted_zoom.get("camera_zoom_to_cursor", false)):
+		settings_status = "settings_zoom_toggle"
+	settings_checks += 1
+	if pause_menu.is_open():
+		pause_menu.resume()
+	_process(0.01)
+	if mayor_camera == null or not mayor_camera.edge_scroll \
+		or not mayor_camera.zoom_to_cursor:
+		settings_status = "settings_camera_live"
+	settings_checks += 1
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
+	if mayor_camera != null:
+		mayor_camera.set_edge_scroll(false)
+		mayor_camera.set_zoom_to_cursor(false)
 	var settings_a11y: Dictionary = pause_menu.accessibility_snapshot().get("settings", {}) as Dictionary
 	var volume_entry: Dictionary = settings_a11y.get("volume", {}) as Dictionary
 	var mute_entry: Dictionary = settings_a11y.get("mute", {}) as Dictionary
