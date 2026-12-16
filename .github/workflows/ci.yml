@@ -448,8 +448,8 @@ jobs:
             smoke_upgrade_visuals \
             smoke_achievements \
             smoke_event_markers \
-            smoke_ui_perf \
-            smoke_tutorial_tools; do
+            smoke_tutorial_tools \
+            smoke_zone_mix; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

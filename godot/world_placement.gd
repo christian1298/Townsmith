@@ -30,6 +30,7 @@ const CitizenDetail = preload("res://citizen_detail.gd")
 const CitizenDetailSmoke = preload("res://citizen_detail_smoke.gd")
 const DemandPanel = preload("res://demand_panel.gd")
 const DemandHints = preload("res://demand_hints.gd")
+const ZoneMixPanel = preload("res://zone_mix_panel.gd")
 const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
@@ -163,6 +164,8 @@ const BULLDOZE_DRAG_MAX := 64
 const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Budget breakdown rows own while focused.
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Zone mix rows own while focused.
+const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -771,6 +774,7 @@ var bus_refresh_accum := 0.0
 var _bus_hover_valid := false
 var _bus_hover_cell := Vector2i(-999999, -999999)
 var _bus_last_commit: Dictionary = {}
+var zone_mix_panel: VBoxContainer
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -2951,6 +2955,10 @@ func _setup_ui() -> void:
 	dashboard_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	dashboard_text.custom_minimum_size = Vector2(0.0, 420.0)
 	dashboard_box.add_child(dashboard_text)
+	zone_mix_panel = ZoneMixPanel.new()
+	zone_mix_panel.name = "ZoneMixPanel"
+	zone_mix_panel.configure(i18n)
+	dashboard_box.add_child(zone_mix_panel)
 	budget_panel = BudgetBreakdown.new()
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
@@ -5235,14 +5243,34 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and budget_panel.focused_index() == 0 \
+				and zone_mix_panel != null:
+			handled = zone_mix_panel.focus_last()
+		elif action == "ui_up" and budget_panel.focused_index() == 0 \
 				and demand_panel != null:
 			handled = demand_panel.focus_last()
 		else:
 			handled = budget_panel.handle_pad(action)
+	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
+			and ZONE_MIX_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and zone_mix_panel.focused_index() == 0 \
+				and demand_panel != null:
+			handled = demand_panel.focus_last()
+		elif action == "ui_down" \
+				and zone_mix_panel.focused_index() == zone_mix_panel.rows().size() - 1 \
+				and budget_panel != null:
+			handled = budget_panel.focus_first()
+		else:
+			handled = zone_mix_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_down" \
+				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
+				and zone_mix_panel != null:
+			handled = zone_mix_panel.focus_first()
 		elif action == "ui_down" \
 				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
 				and budget_panel != null:
@@ -11574,6 +11602,8 @@ func _update_dashboard() -> void:
 	_refresh_tourism_state()
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities, health_state_cache, crime_last_state)
+	if zone_mix_panel != null:
+		zone_mix_panel.refresh(core.zone_mix_state(SEED), selected_settlement_id)
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
 	var population := int(city.get("population", 0))

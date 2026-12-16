@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - design
@@ -198,6 +198,7 @@ The world is not a fixed city tile. It is an **effectively infinite**, procedura
 - The player paints zone cells on the ground with the **Zone** tool (`O`): 4 m residential, commercial, industrial, or park cells, selected with `1`–`4` and erased with `0`. A drag paints a straight run; `Esc` cancels the run or leaves the tool. `Shift+O` toggles the semi-transparent colour layer and its legend, which names residential green, commercial blue, industrial amber, and park teal in text.
 - While the Zone tool is open, painted cells with road frontage carry a subtle static demand tint derived from the same housing/jobs gap math as the demand hints overlay: green when that zone kind is in demand, amber when balanced, red when over-supplied (park cells, off-road cells, and a city with no data stay untinted). The zone legend names the three colors and current gaps, the tint refreshes at ~1 Hz, hides on exit and in photo mode, and never mutates the zone store.
 - Painted cells are stored per cell in the world save and are the source of truth for a district's home/work mix (D-050). Residential cells weight the resident side of D-030's tax multiplier, commercial and industrial cells the business side, and park cells stay neutral. A world with no painted cells writes no `zones` object and keeps its previous save bytes.
+- The F1 dashboard's **Zone mix** section is a read-only readout of painted cells: with no settlement selected it shows the city-wide residential, commercial, industrial, and park counts and percentages, the total zoned cells, and the home/work mix; selecting a settlement switches to the counts attributed to that settlement by cell-centre containment (nearest containing settlement, lower id on a tie) and labels the attribution honestly. A settlement or city with no painted cells shows `No zoned cells yet` with `—` instead of fabricated zeros. It never runs simulation, charges, or writes a save.
 - Zoned growth consumes demand: citizens need housing, shops need customers, factories need workers and freight.
 - The player can steer growth with taxes, policies, district rules, and blueprint allowlists.
 - If the library has no suitable blueprint, the city can fall back to a small set of **starter blueprints** shipped with the game. Modders and players can replace them.

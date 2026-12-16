@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::placement::MAX_WORLD_COORD_M;
 use crate::policy::DistrictPolicyStore;
+use crate::settlement::SettlementStore;
 use crate::traffic::{fnv1a_feed, FNV_OFFSET_BASIS};
 
 /// Current zone save format.
@@ -542,6 +543,62 @@ impl ZoneStore {
     }
 }
 
+/// Painted-zone counts attributed to one settlement.
+///
+/// Produced by [`zone_mix_by_settlement`]; the settlement id always refers to
+/// a record in the [`SettlementStore`] used for the query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettlementZoneMix {
+    /// Owning settlement id.
+    pub settlement_id: u64,
+    /// Painted cells attributed to the settlement by cell centre.
+    pub mix: ZoneMix,
+}
+
+/// Attribute every painted zone cell to a settlement and return per-settlement
+/// mixes in ascending settlement id order.
+///
+/// One entry is emitted for every settlement in `settlements`, including a
+/// settlement with no attributed cells (its mix is [`ZoneMix::default`]). Each
+/// cell is attributed through its world-space centre rounded to the nearest
+/// whole metre and resolved with [`SettlementStore::owner_at`]: nearest
+/// containing settlement, lower id on an exact tie. Cells outside every
+/// settlement are omitted here and remain part of [`ZoneStore::mix`]. This
+/// function is read-only and allocates no save state.
+#[must_use]
+pub fn zone_mix_by_settlement(
+    zones: &ZoneStore,
+    settlements: &SettlementStore,
+) -> Vec<SettlementZoneMix> {
+    let mut mixes: BTreeMap<u64, ZoneMix> = settlements
+        .settlements()
+        .iter()
+        .map(|settlement| (settlement.id, ZoneMix::default()))
+        .collect();
+    for (&(x, z), &kind) in &zones.cells {
+        let [cx, cz] = cell_center_world(x, z);
+        let Some(settlement) = settlements.owner_at(cx.round() as i32, cz.round() as i32) else {
+            continue;
+        };
+        if let Some(mix) = mixes.get_mut(&settlement.id) {
+            add_cell(mix, kind);
+        }
+    }
+    mixes
+        .into_iter()
+        .map(|(settlement_id, mix)| SettlementZoneMix { settlement_id, mix })
+        .collect()
+}
+
+fn add_cell(mix: &mut ZoneMix, kind: ZoneKind) {
+    match kind {
+        ZoneKind::Residential => mix.residential += 1,
+        ZoneKind::Commercial => mix.commercial += 1,
+        ZoneKind::Industrial => mix.industrial += 1,
+        ZoneKind::Park => mix.park += 1,
+    }
+}
+
 /// World-space centre of one zone cell.
 #[must_use]
 pub fn cell_center_world(x: i32, z: i32) -> [f32; 2] {
@@ -874,5 +931,84 @@ mod tests {
         assert_eq!(cell_at_world([-0.01, 3.99]), Some([-1, 0]));
         assert_eq!(cell_at_world([4.0, 4.0]), Some([1, 1]));
         assert_eq!(cell_at_world([f32::NAN, 0.0]), None);
+    }
+
+    #[test]
+    fn zone_mix_by_settlement_uses_cell_centre_owner_at() {
+        use crate::settlement::SettlementRequest;
+
+        fn request(name: &str, x: i32, z: i32, radius: u32) -> SettlementRequest {
+            SettlementRequest {
+                name: name.to_string(),
+                owner: "player".to_string(),
+                center: [x, z],
+                radius_m: radius,
+            }
+        }
+
+        let mut settlements = SettlementStore::new(2026);
+        // Settlement 1 covers the cells near the origin, settlement 2 the
+        // cells 60-80 m to the east, and settlement 3 has no painted cells.
+        settlements
+            .found(&request("Alpha", 10, 10, 16))
+            .expect("alpha");
+        settlements
+            .found(&request("Beta", 90, 10, 16))
+            .expect("beta");
+        settlements
+            .found(&request("Gamma", -200, -200, 16))
+            .expect("gamma");
+
+        let mut zones = ZoneStore::new(2026);
+        // Cells (0..3, 0) are centred at x = 2, 6, 10, 14 and z = 2: all
+        // inside Alpha. Cells near x = 20..25 are inside Beta.
+        zones
+            .paint(&[[0, 0], [1, 0], [2, 0], [3, 0]], ZoneKind::Residential)
+            .expect("alpha homes");
+        zones
+            .paint(&[[0, 1], [1, 1]], ZoneKind::Commercial)
+            .expect("alpha shops");
+        zones.paint(&[[0, 2]], ZoneKind::Park).expect("alpha park");
+        zones
+            .paint(&[[20, 0], [21, 0], [22, 0]], ZoneKind::Industrial)
+            .expect("beta industry");
+        zones
+            .paint(&[[23, 0]], ZoneKind::Residential)
+            .expect("beta home");
+        zones.paint(&[[20, 1]], ZoneKind::Park).expect("beta park");
+        // Far outside every settlement: counted city-wide, attributed nowhere.
+        zones
+            .paint(&[[100, 100]], ZoneKind::Residential)
+            .expect("wild");
+
+        let mixes = zone_mix_by_settlement(&zones, &settlements);
+        assert_eq!(mixes.len(), 3);
+        assert_eq!(mixes[0].settlement_id, 1);
+        assert_eq!(
+            mixes[0].mix,
+            ZoneMix {
+                residential: 4,
+                commercial: 2,
+                industrial: 0,
+                park: 1,
+            }
+        );
+        assert_eq!(mixes[1].settlement_id, 2);
+        assert_eq!(
+            mixes[1].mix,
+            ZoneMix {
+                residential: 1,
+                commercial: 0,
+                industrial: 3,
+                park: 1,
+            }
+        );
+        assert_eq!(mixes[2].settlement_id, 3);
+        assert_eq!(mixes[2].mix, ZoneMix::default());
+
+        let attributed: u64 = mixes.iter().map(|entry| entry.mix.total()).sum();
+        assert_eq!(attributed, 12);
+        assert_eq!(zones.mix().total(), 13);
+        assert_eq!(zones.mix().residential, 6);
     }
 }

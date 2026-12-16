@@ -47,7 +47,7 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
-use core_city::zone::{cell_center_world, zone_tax_multipliers};
+use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers};
 use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
     diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
@@ -8116,6 +8116,59 @@ impl TownsmithCore {
         result.set("cells", &cells.to_variant());
         result.set("counts", &zone_counts_dictionary(mix));
         result.set("mix", &zone_mix_dictionary(mix));
+        result
+    }
+
+    /// Read-only painted-zone mix for the whole city and each settlement.
+    ///
+    /// `counts` and `mix` cover every painted cell, including cells outside
+    /// every settlement. `settlements` lists one record per settlement in
+    /// ascending id order (`id`, `name`, `counts`, `mix`); each 4 m cell is
+    /// attributed to the nearest containing settlement by its world centre
+    /// (same nearest-centre, lower-id tie rule as `SettlementStore::owner_at`).
+    /// Cells outside every settlement remain in the city-wide totals only.
+    /// This read adds no save field and changes no checksum.
+    #[func]
+    fn zone_mix_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+        let zone_store = zones.as_ref().filter(|store| store.seed == seed);
+        let settlement_store = settlements.as_ref().filter(|store| store.seed == seed);
+        let mix = zone_store.map_or(ZoneMix::default(), ZoneStore::mix);
+        let count = zone_store.map_or(0, ZoneStore::count);
+        let checksum = zone_store.map_or(0, ZoneStore::checksum);
+        let mut settlement_list: Array<VarDictionary> = Array::new();
+        if let Some(settlement_store) = settlement_store {
+            let empty_store = ZoneStore::new(seed);
+            let source = zone_store.unwrap_or(&empty_store);
+            for entry in zone_mix_by_settlement(source, settlement_store) {
+                let name = settlement_store
+                    .get(entry.settlement_id)
+                    .map_or(String::new(), |settlement| settlement.name.clone());
+                let mut item = VarDictionary::new();
+                item.set("id", entry.settlement_id as i64);
+                item.set("name", &GString::from(name.as_str()));
+                item.set("counts", &zone_counts_dictionary(entry.mix));
+                item.set("mix", &zone_mix_dictionary(entry.mix));
+                settlement_list.push(&item);
+            }
+        }
+        let mut result = VarDictionary::new();
+        result.set("ok", true);
+        result.set("seed", seed as i64);
+        result.set("cell_m", f64::from(core_city::ZONE_CELL_M));
+        result.set("count", count as i64);
+        result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+        result.set("counts", &zone_counts_dictionary(mix));
+        result.set("mix", &zone_mix_dictionary(mix));
+        result.set("settlement_count", settlement_list.len() as i64);
+        result.set("settlements", &settlement_list.to_variant());
         result
     }
 
