@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Headless smoke for stalled-construction hints (docs/100 B-35, docs/101).
+# Headless smoke for stalled-construction hints (docs/100 B-35/B-86, docs/101).
 #
 # Builds the debug GDExtension, imports once (with the usual single retry for a
 # clean worktree), and runs `godot/stalled_sites_smoke.tscn` headless.
@@ -8,7 +8,10 @@
 # lets a later stall announce again, completion and a removed site clearing
 # the tracker, the construction preference silencing the toast while the chip
 # still counts, a focus anchor that flies the camera to the site, EN/DE text,
-# and unchanged placement/construction checksums.
+# and unchanged placement/construction checksums. The actionable chip contract
+# additionally requires click/focusable cycling in id order with wrap, the
+# polite live hint, a zero-site no-op, photo-mode hide/disable, pad dispatch,
+# Reduced-motion instant camera focus, and unchanged store checksums.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,4 +57,20 @@ if ! grep -qx 'STALLED_SITES_SMOKE status=ok' <<<"$OUTPUT"; then
 	exit 1
 fi
 
+CHIP_LINE="$(grep '^STALLED_CHIP status=' <<<"$OUTPUT" | tail -1 || true)"
+if [[ -z "$CHIP_LINE" ]]; then
+	echo "Stalled sites smoke failed: no STALLED_CHIP marker" >&2
+	exit 1
+fi
+if [[ ! "$CHIP_LINE" =~ ^STALLED_CHIP\ status=ok\ checks=[0-9]+\ click=1\ cycle=1\ wrap=1\ zero=1\ focus=1\ readonly=1\ pad=1\ i18n=1$ ]]; then
+	echo "Stalled chip smoke contract mismatch: $CHIP_LINE" >&2
+	exit 1
+fi
+
+if ! grep -qx 'STALLED_CHIP_SMOKE status=ok' <<<"$OUTPUT"; then
+	echo "Stalled sites smoke failed: no STALLED_CHIP_SMOKE status=ok marker" >&2
+	exit 1
+fi
+
 echo "STALLED_SITES_SMOKE OK"
+echo "STALLED_CHIP_SMOKE OK"

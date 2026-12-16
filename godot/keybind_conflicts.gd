@@ -305,6 +305,9 @@ const TABLE := [
 	{"id": "bus_markers", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_M, "mod": "ctrl"},
 	]},
+	{"id": "stalled_sites", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_H, "mod": "ctrl"},
+	]},
 	{"id": "photo_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_P, "mod": "none"},
 	]},

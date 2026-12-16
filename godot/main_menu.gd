@@ -6756,11 +6756,11 @@ func _run_keybind_conflicts_smoke() -> void:
 		status = "world_conflicts"
 	var help_tokens_en := [
 		"Shift+B", "Shift+M", "Shift+U", "Shift+G", "Shift+T", "Ctrl+E",
-		"Ctrl+T", "Ctrl+F3", "Shift+F", "F7", "F11", "F10", "F4", "F6", "F8",
+		"Ctrl+T", "Ctrl+F3", "Shift+F", "Ctrl+H", "F7", "F11", "F10", "F4", "F6", "F8",
 	]
 	var help_tokens_de := [
 		"Umschalt+B", "Umschalt+M", "Umschalt+U", "Umschalt+G", "Umschalt+T",
-		"Strg+E", "Strg+T", "Strg+F3", "Umschalt+F", "F7", "F11", "F10",
+		"Strg+E", "Strg+T", "Strg+F3", "Umschalt+F", "Strg+H", "F7", "F11", "F10",
 		"F4", "F6", "F8",
 	]
 	var help_tools_en := new_en.t("base.ui.help.tools", {
