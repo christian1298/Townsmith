@@ -10,6 +10,7 @@
 #   MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1
 #   MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1
 #   MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1
+#   MINIMAP_ROTATION status=ok checks=<n> rot90=1 rot180=1 rot270=1 span=1 readonly=1
 #   MINIMAP_SMOKE status=ok
 set -euo pipefail
 
@@ -34,6 +35,7 @@ trap 'rm -rf "$SMOKE_DIR"' EXIT
 CONTRACT='^MINIMAP status=ok checks=[0-9]+ roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1$'
 VIEW_CONTRACT='^MINIMAP_VIEW status=ok checks=[0-9]+ zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1$'
 RECENTRE_CONTRACT='^MINIMAP_RECENTRE status=ok checks=[0-9]+ click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1$'
+ROTATION_CONTRACT='^MINIMAP_ROTATION status=ok checks=[0-9]+ rot90=1 rot180=1 rot270=1 span=1 readonly=1$'
 
 run_minimap() {
 	local log="$1"
@@ -58,7 +60,7 @@ run_minimap() {
 		exit 1
 	fi
 
-	local marker view_marker recentre_marker
+	local marker view_marker recentre_marker rotation_marker
 	marker="$(grep '^MINIMAP status=' <<<"$output" | tail -1 || true)"
 	if [[ -z "$marker" ]]; then
 		echo "Minimap smoke failed: no MINIMAP status marker" >&2
@@ -86,10 +88,20 @@ run_minimap() {
 		echo "Minimap recentre contract mismatch: $recentre_marker" >&2
 		exit 1
 	fi
+	rotation_marker="$(grep '^MINIMAP_ROTATION status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$rotation_marker" ]]; then
+		echo "Minimap smoke failed: no MINIMAP_ROTATION status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$rotation_marker" =~ $ROTATION_CONTRACT ]]; then
+		echo "Minimap rotation contract mismatch: $rotation_marker" >&2
+		exit 1
+	fi
 
 	printf '%s\n' "$marker" >"$log"
 	printf '%s\n' "$view_marker" >>"$log"
 	printf '%s\n' "$recentre_marker" >>"$log"
+	printf '%s\n' "$rotation_marker" >>"$log"
 }
 
 run_minimap "$SMOKE_DIR/first.marker"
@@ -115,6 +127,8 @@ fi
 FIRST_LINE="$(head -n 1 "$SMOKE_DIR/first.marker")"
 VIEW_LINE="$(sed -n '2p' "$SMOKE_DIR/first.marker")"
 RECENTRE_LINE="$(sed -n '3p' "$SMOKE_DIR/first.marker")"
+ROTATION_LINE="$(sed -n '4p' "$SMOKE_DIR/first.marker")"
 echo "MINIMAP_SMOKE OK ${FIRST_LINE#MINIMAP }"
 echo "MINIMAP_VIEW OK ${VIEW_LINE#MINIMAP_VIEW }"
 echo "MINIMAP_RECENTRE OK ${RECENTRE_LINE#MINIMAP_RECENTRE }"
+echo "MINIMAP_ROTATION OK ${ROTATION_LINE#MINIMAP_ROTATION }"
