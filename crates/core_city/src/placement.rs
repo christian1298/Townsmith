@@ -157,6 +157,41 @@ impl Placement {
         }
     }
 
+    /// Whole-metre footprint bounds for [`RoadStore::has_frontage`].
+    ///
+    /// The bounds are `[min_x, min_z, max_x, max_z]` derived from the placed
+    /// centre and rotated footprint, using the same truncation/tie rule the
+    /// road-frontage checks (lots, zone growth, tourism) use. Non-finite
+    /// values fall back to zero/clamp so a malformed legacy record cannot
+    /// poison a read-only diagnostic.
+    ///
+    /// [`RoadStore::has_frontage`]: crate::road::RoadStore::has_frontage
+    #[must_use]
+    pub fn frontage_bounds(&self) -> [i32; 4] {
+        let clamp = |value: f32| -> i32 {
+            if value.is_finite() {
+                value.clamp(-MAX_WORLD_COORD_M, MAX_WORLD_COORD_M) as i32
+            } else {
+                0
+            }
+        };
+        let half = |extent: f32| -> f32 {
+            if extent.is_finite() {
+                (extent * 0.5).max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let half_x = half(self.footprint_m[0]);
+        let half_z = half(self.footprint_m[1]);
+        [
+            clamp(self.center[0] - half_x),
+            clamp(self.center[2] - half_z),
+            clamp(self.center[0] + half_x),
+            clamp(self.center[2] + half_z),
+        ]
+    }
+
     /// Effective condition at `now_s`.
     ///
     /// Wear starts at the later of the stored repair anchor and

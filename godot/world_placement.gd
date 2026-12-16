@@ -334,19 +334,40 @@ const HEATMAP_RAMP_STOPS: Array[Color] = [
 # happiness uses the bridge's 0..1 fraction and normalises against the happiest
 # positive cell, then displays its peak as a percentage. Congestion uses the
 # derived road-graph load/capacity ratio for every loaded edge in range, so its
-# cells come from `traffic_congestion` rather than `district_heatmap`.
-const HEATMAP_METRICS := ["population", "jobs", "happiness", "congestion"]
+# cells come from `traffic_congestion` rather than `district_heatmap`. Road
+# access reads the read-only `road_access_state()` classification and reuses
+# the same pooled heatmap MultiMesh for building markers plus one pooled road
+# layer, still capped at `HEATMAP_MAX_CELLS` per pool.
+const HEATMAP_METRICS := ["population", "jobs", "happiness", "congestion", "road_access"]
 const HEATMAP_METRIC_KEYS := {
 	"population": "base.ui.heatmap.metric.population",
 	"jobs": "base.ui.heatmap.metric.jobs",
 	"happiness": "base.ui.heatmap.metric.happiness",
 	"congestion": "base.ui.heatmap.metric.congestion",
+	"road_access": "base.ui.heatmap.metric.road_access",
 }
 # The bridge clamps this to `core_city::MAX_CONGESTION_FLOWS`. Congestion v0
 # routes one Dijkstra per flow, so the overlay asks for a bounded deterministic
 # sample (household id order) rather than stalling a late-game city at the 2 Hz
 # refresh. The peak still comes from real routed edges, never a scaled guess.
 const HEATMAP_MAX_CONGESTION_FLOWS := 256
+# Road-access metric presentation. Markers are flat pooled boxes at each placed
+# building centre; road segments reuse a second pooled box layer on the same
+# `DistrictHeatmap` root. Both pools share `HEATMAP_MAX_CELLS`, deterministic
+# ascending-id ordering, and the existing terrain-height cache.
+const ROAD_ACCESS_MARKER_M := 3.6
+const ROAD_ACCESS_MARKER_HEIGHT_M := 0.10
+const ROAD_ACCESS_MARKER_LIFT_M := 0.36
+const ROAD_ACCESS_ROAD_THICKNESS_M := 0.08
+const ROAD_ACCESS_ROAD_LIFT_M := 0.30
+const ROAD_ACCESS_COLORS := {
+	"connected": Color(0.32, 0.86, 0.46, 0.92),
+	"no_road": Color(0.96, 0.27, 0.24, 0.95),
+	"isolated_road": Color(0.93, 0.35, 0.95, 0.95),
+}
+const ROAD_ACCESS_ROAD_MAIN_COLOR := Color(0.70, 0.76, 0.84, 0.42)
+const ROAD_ACCESS_ROAD_ISOLATED_COLOR := Color(1.0, 0.22, 0.16, 0.88)
+const ROAD_ACCESS_A11Y_LIMIT := 120
 # D-033 role presets in the order the Shift+M control cycles them. The owner
 # role is intentionally absent: ownership only changes through claim, transfer,
 # or release, and core rejects an owner demotion.
@@ -674,6 +695,17 @@ var heatmap_cells := 0
 var heatmap_colors: Array[Color] = []
 var heatmap_peak := 0.0
 var heatmap_error := ""
+# Road-access metric road pool: a second pooled MultiMesh under heatmap_root.
+# The main heatmap pool still carries the building markers (its BoxMesh size is
+# swapped for this metric and restored for every other metric). CPU-side color
+# mirrors exist because headless MultiMesh color readback returns defaults.
+var road_access_road_instance: MultiMeshInstance3D
+var road_access_road_multimesh: MultiMesh
+var road_access_road_mesh: BoxMesh
+var road_access_road_material: StandardMaterial3D
+var road_access_road_colors: Array[Color] = []
+var road_access_roads := 0
+var heatmap_a11y: Label
 var demand_hints_refresh_accum := 0.0
 var industry_root: Node3D
 var industry_nodes: Dictionary = {}
@@ -3465,6 +3497,12 @@ func _setup_ui() -> void:
 	_setup_research_ui(layer)
 	_setup_district_policy_panel(layer)
 	_setup_radius_preview()
+	# Polite live-region proxy for the F7 heatmap legend; created before photo
+	# mode captures `_photo_hud_items()` so photo mode hides and restores it.
+	heatmap_a11y = _make_a11y_proxy("HeatmapA11y")
+	heatmap_a11y.accessibility_live = A11Y_LIVE_POLITE
+	heatmap_a11y.visible = false
+	layer.add_child(heatmap_a11y)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -4994,6 +5032,7 @@ func _photo_hud_items() -> Array:
 		bus_button,
 		bus_markers_chip,
 		bus_markers_button,
+		heatmap_a11y,
 	]
 	if radius_preview != null:
 		items.append(radius_preview.hint_panel())
@@ -5014,6 +5053,7 @@ func _photo_world_items() -> Array:
 		bus_overlay,
 		pedestrian_overlay,
 		bus_markers,
+		heatmap_root,
 	]
 	if radius_preview != null:
 		items.append(radius_preview)
@@ -7375,8 +7415,11 @@ func _heatmap_peak_value(cells: Array) -> float:
 
 func _heatmap_peak_text() -> String:
 	# Happiness is a 0..1 fraction and congestion is a load/capacity ratio, so
-	# both legends show a percentage. An empty metric renders the shared
-	# not-available dash instead of a misleading zero.
+	# both legends show a percentage. Road access is a categorical class
+	# report, not a magnitude, so its peak is always the shared dash. An empty
+	# metric renders the shared not-available dash instead of a misleading zero.
+	if heatmap_metric == "road_access":
+		return i18n.NOT_AVAILABLE
 	if heatmap_peak <= 0.0:
 		return i18n.NOT_AVAILABLE if heatmap_metric in ["happiness", "congestion"] \
 			else i18n.format_int(0)
@@ -7413,6 +7456,240 @@ func _heatmap_ground_at(x: float, z: float) -> float:
 		heatmap_ground[key] = ground
 	return ground
 
+func _clear_road_access_road_pool() -> void:
+	if road_access_road_instance != null and is_instance_valid(road_access_road_instance):
+		road_access_road_instance.free()
+	road_access_road_instance = null
+	road_access_road_multimesh = null
+	road_access_road_colors.clear()
+	road_access_roads = 0
+
+
+func _ensure_road_access_road_pool() -> void:
+	if heatmap_root == null:
+		return
+	if road_access_road_instance != null and is_instance_valid(road_access_road_instance):
+		return
+	road_access_road_mesh = BoxMesh.new()
+	road_access_road_mesh.size = Vector3.ONE
+	road_access_road_material = StandardMaterial3D.new()
+	road_access_road_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	road_access_road_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	road_access_road_material.vertex_color_use_as_albedo = true
+	road_access_road_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	road_access_road_multimesh = MultiMesh.new()
+	road_access_road_multimesh.mesh = road_access_road_mesh
+	road_access_road_multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	road_access_road_multimesh.use_colors = true
+	road_access_road_multimesh.instance_count = 0
+	road_access_road_multimesh.visible_instance_count = 0
+	road_access_road_instance = MultiMeshInstance3D.new()
+	road_access_road_instance.name = "RoadAccessRoadPool"
+	road_access_road_instance.multimesh = road_access_road_multimesh
+	road_access_road_instance.material_override = road_access_road_material
+	road_access_road_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	heatmap_root.add_child(road_access_road_instance)
+
+
+func _road_access_marker_color(access_class: String) -> Color:
+	return ROAD_ACCESS_COLORS.get(
+		access_class, Color(0.78, 0.78, 0.78, 0.55)
+	)
+
+
+func _road_access_kind_text(access_class: String) -> String:
+	if access_class == "connected":
+		return i18n.t("base.ui.heatmap.road_access.connected")
+	if access_class == "isolated_road":
+		return i18n.t("base.ui.heatmap.road_access.isolated")
+	return i18n.t("base.ui.heatmap.road_access.no_road")
+
+
+func _heatmap_a11y_clip(text: String) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > ROAD_ACCESS_A11Y_LIMIT:
+		clipped = clipped.substr(0, ROAD_ACCESS_A11Y_LIMIT)
+	return clipped
+
+
+func _road_access_a11y_text() -> String:
+	var state: Dictionary = heatmap_last_state
+	var parts: Array[String] = [
+		i18n.t("base.ui.heatmap.metric.road_access"),
+	]
+	if heatmap_error != "":
+		parts.append(i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error}))
+		return _heatmap_a11y_clip(" · ".join(parts))
+	var total := int(state.get("buildings", 0))
+	if total <= 0:
+		parts.append(i18n.t("base.ui.heatmap.road_access_empty"))
+		return _heatmap_a11y_clip(" · ".join(parts))
+	parts.append(i18n.t("base.ui.heatmap.road_access_counts", {
+		"connected": i18n.format_int(int(state.get("connected", 0))),
+		"no_road": i18n.format_int(int(state.get("no_road", 0))),
+		"isolated": i18n.format_int(int(state.get("isolated", 0))),
+		"total": i18n.format_int(total),
+	}))
+	if not bool(state.get("has_roads", false)):
+		parts.append(i18n.t("base.ui.heatmap.road_access_no_roads"))
+	else:
+		var first_issue: Dictionary = state.get("first_issue", {})
+		if not first_issue.is_empty():
+			parts.append(i18n.t("base.ui.heatmap.road_access_hint", {
+				"id": i18n.format_int(int(first_issue.get("id", 0))),
+				"kind": _road_access_kind_text(str(first_issue.get("class", "no_road"))),
+				"x": i18n.format_int(roundi(float(first_issue.get("x", 0.0)))),
+				"z": i18n.format_int(roundi(float(first_issue.get("z", 0.0)))),
+			}))
+	return _heatmap_a11y_clip(" · ".join(parts))
+
+
+func _refresh_road_access(center: Vector2) -> void:
+	var state: Dictionary = core.road_access_state(SEED)
+	heatmap_last_state = state
+	heatmap_cells = 0
+	heatmap_colors.clear()
+	road_access_road_colors.clear()
+	road_access_roads = 0
+	heatmap_peak = 0.0
+	heatmap_error = ""
+	heatmap_rebuild_key = "road_access|%.1f|%.1f" % [center.x, center.y]
+	if not bool(state.get("ok", false)):
+		heatmap_error = str(state.get("error_code", "unavailable"))
+		_clear_road_access_road_pool()
+		_ensure_heatmap_pool()
+		if heatmap_multimesh != null:
+			heatmap_multimesh.visible_instance_count = 0
+			heatmap_multimesh.custom_aabb = AABB()
+		hud_dirty = true
+		return
+	if heatmap_mesh != null:
+		heatmap_mesh.size = Vector3(
+			ROAD_ACCESS_MARKER_M,
+			ROAD_ACCESS_MARKER_HEIGHT_M,
+			ROAD_ACCESS_MARKER_M
+		)
+	var terrain_key := str(core.terrain_delta_checksum())
+	if terrain_key != heatmap_terrain_key:
+		heatmap_terrain_key = terrain_key
+		heatmap_ground.clear()
+	var transforms: Array[Transform3D] = []
+	var colors: Array[Color] = []
+	var min_x := INF
+	var max_x := -INF
+	var min_z := INF
+	var max_z := -INF
+	var min_y := INF
+	var max_y := -INF
+	for row in state.get("building_rows", []):
+		if transforms.size() >= HEATMAP_MAX_CELLS:
+			break
+		var x := float(row.get("x", 0.0))
+		var z := float(row.get("z", 0.0))
+		var ground := _heatmap_ground_at(x, z)
+		if ground < 0.0:
+			continue
+		var y := ground + ROAD_ACCESS_MARKER_LIFT_M
+		var access_class := str(row.get("class", "no_road"))
+		transforms.append(Transform3D(Basis.IDENTITY, Vector3(x, y, z)))
+		colors.append(_road_access_marker_color(access_class))
+		min_x = minf(min_x, x)
+		max_x = maxf(max_x, x)
+		min_z = minf(min_z, z)
+		max_z = maxf(max_z, z)
+		min_y = minf(min_y, y)
+		max_y = maxf(max_y, y)
+	_ensure_heatmap_pool()
+	if heatmap_multimesh != null:
+		var count := mini(transforms.size(), HEATMAP_MAX_CELLS)
+		if heatmap_multimesh.instance_count < count:
+			heatmap_multimesh.instance_count = count
+		heatmap_multimesh.visible_instance_count = count
+		heatmap_colors.clear()
+		for index in count:
+			heatmap_colors.append(colors[index])
+			heatmap_multimesh.set_instance_transform(index, transforms[index])
+			heatmap_multimesh.set_instance_color(index, colors[index])
+		if count == 0:
+			heatmap_multimesh.custom_aabb = AABB()
+		else:
+			var half := ROAD_ACCESS_MARKER_M * 0.5
+			heatmap_multimesh.custom_aabb = AABB(
+				Vector3(min_x - half, min_y - ROAD_ACCESS_MARKER_HEIGHT_M * 0.5, min_z - half),
+				Vector3(
+					max_x - min_x + half * 2.0,
+					max_y - min_y + ROAD_ACCESS_MARKER_HEIGHT_M,
+					max_z - min_z + half * 2.0
+				))
+		heatmap_cells = count
+	_ensure_road_access_road_pool()
+	if road_access_road_multimesh != null:
+		var road_transforms: Array[Transform3D] = []
+		var road_colors: Array[Color] = []
+		var rmin_x := INF
+		var rmax_x := -INF
+		var rmin_z := INF
+		var rmax_z := -INF
+		var rmin_y := INF
+		var rmax_y := -INF
+		for road in state.get("road_segments", []):
+			if road_transforms.size() >= HEATMAP_MAX_CELLS:
+				break
+			var center_x := float(road.get("x", 0.0))
+			var center_z := float(road.get("z", 0.0))
+			var packed_center: PackedFloat32Array = road.get("center", PackedFloat32Array())
+			if packed_center.size() == 2:
+				center_x = float(packed_center[0])
+				center_z = float(packed_center[1])
+			var ground := _heatmap_ground_at(center_x, center_z)
+			if ground < 0.0:
+				continue
+			var y := ground + ROAD_ACCESS_ROAD_LIFT_M
+			var length := maxf(float(road.get("length_m", 0.0)), 1.0)
+			var width := maxf(float(road.get("width_m", 4.0)), 2.0)
+			var along_x := bool(road.get("runs_along_x", true))
+			var sx := length + 0.2 if along_x else width
+			var sz := width if along_x else length + 0.2
+			road_transforms.append(Transform3D(
+				Basis.IDENTITY.scaled(Vector3(sx, ROAD_ACCESS_ROAD_THICKNESS_M, sz)),
+				Vector3(center_x, y, center_z)
+			))
+			var main_road := bool(road.get("main", false))
+			road_colors.append(
+				ROAD_ACCESS_ROAD_MAIN_COLOR if main_road \
+				else ROAD_ACCESS_ROAD_ISOLATED_COLOR
+			)
+			rmin_x = minf(rmin_x, center_x - sx * 0.5)
+			rmax_x = maxf(rmax_x, center_x + sx * 0.5)
+			rmin_z = minf(rmin_z, center_z - sz * 0.5)
+			rmax_z = maxf(rmax_z, center_z + sz * 0.5)
+			rmin_y = minf(rmin_y, y)
+			rmax_y = maxf(rmax_y, y)
+		var road_count := mini(road_transforms.size(), HEATMAP_MAX_CELLS)
+		if road_access_road_multimesh.instance_count < road_count:
+			road_access_road_multimesh.instance_count = road_count
+		road_access_road_multimesh.visible_instance_count = road_count
+		road_access_road_colors.clear()
+		for index in road_count:
+			road_access_road_colors.append(road_colors[index])
+			road_access_road_multimesh.set_instance_transform(
+				index, road_transforms[index]
+			)
+			road_access_road_multimesh.set_instance_color(index, road_colors[index])
+		road_access_roads = road_count
+		if road_count == 0:
+			road_access_road_multimesh.custom_aabb = AABB()
+		else:
+			road_access_road_multimesh.custom_aabb = AABB(
+				Vector3(rmin_x, rmin_y, rmin_z),
+				Vector3(
+					rmax_x - rmin_x,
+					maxf(rmax_y - rmin_y, ROAD_ACCESS_ROAD_THICKNESS_M),
+					rmax_z - rmin_z
+				))
+	hud_dirty = true
+
+
 func _clear_heatmap() -> void:
 	if heatmap_root != null:
 		for child in heatmap_root.get_children():
@@ -7420,6 +7697,16 @@ func _clear_heatmap() -> void:
 				child.free()
 	heatmap_multimesh_instance = null
 	heatmap_multimesh = null
+	road_access_road_instance = null
+	road_access_road_multimesh = null
+	road_access_road_colors.clear()
+	road_access_roads = 0
+	if heatmap_mesh != null:
+		heatmap_mesh.size = Vector3(HEATMAP_CELL_M * 0.94, 0.05, HEATMAP_CELL_M * 0.94)
+	if heatmap_a11y != null:
+		heatmap_a11y.visible = false
+		heatmap_a11y.text = ""
+		heatmap_a11y.accessibility_description = ""
 	heatmap_ground.clear()
 	heatmap_terrain_key = ""
 	heatmap_rebuild_key = ""
@@ -7433,6 +7720,12 @@ func _refresh_heatmap() -> void:
 	if not heatmap_visible or core == null or heatmap_root == null:
 		return
 	var center := _heatmap_center_xz()
+	if heatmap_metric == "road_access":
+		_refresh_road_access(center)
+		return
+	_clear_road_access_road_pool()
+	if heatmap_mesh != null:
+		heatmap_mesh.size = Vector3(HEATMAP_CELL_M * 0.94, 0.05, HEATMAP_CELL_M * 0.94)
 	# Congestion comes from the derived road graph (one record per loaded edge),
 	# while the other metrics come from the district household grid. Both feed
 	# the same pooled draw path below.
@@ -11698,23 +11991,103 @@ func _update_hud() -> void:
 			"far": i18n.format_int(movement_lod_counts.y),
 		})
 	var heatmap_state: String = i18n.t("base.ui.heatmap.on") if heatmap_visible else i18n.t("base.ui.heatmap.off")
-	status_label.text += "\n" + i18n.t("base.ui.heatmap.status", {
-		"state": heatmap_state,
-		"cells": i18n.format_int(heatmap_cells),
-		"peak": _heatmap_peak_text(),
-	})
+	if heatmap_metric == "road_access":
+		var road_access_state: Dictionary = heatmap_last_state if heatmap_visible else {}
+		status_label.text += "\n" + i18n.t("base.ui.heatmap.status_road_access", {
+			"state": heatmap_state,
+			"buildings": i18n.format_int(int(road_access_state.get("buildings", 0))),
+			"roads": i18n.format_int(int(road_access_state.get("road_count", 0))),
+		})
+	else:
+		status_label.text += "\n" + i18n.t("base.ui.heatmap.status", {
+			"state": heatmap_state,
+			"cells": i18n.format_int(heatmap_cells),
+			"peak": _heatmap_peak_text(),
+		})
 	if heatmap_visible:
 		status_label.text += "\n" + i18n.t("base.ui.heatmap.metric_line", {
 			"metric": i18n.t(HEATMAP_METRIC_KEYS.get(heatmap_metric, "base.ui.heatmap.metric.population")),
 			"peak": _heatmap_peak_text(),
 		})
-		status_label.text += "\n" + i18n.t("base.ui.heatmap.legend", {
-			"metric": i18n.t(HEATMAP_METRIC_KEYS.get(heatmap_metric, "base.ui.heatmap.metric.population")),
-		})
-		if heatmap_error != "":
-			status_label.text += "\n" + i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error})
-		elif heatmap_peak <= 0.0:
-			status_label.text += "\n" + i18n.t("base.ui.heatmap.empty")
+		if heatmap_metric == "road_access":
+			var road_state: Dictionary = heatmap_last_state
+			var total := int(road_state.get("buildings", 0))
+			if heatmap_error != "":
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.unavailable", {"code": heatmap_error}
+				)
+			elif total <= 0:
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.road_access_empty"
+				)
+			else:
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.road_access_counts",
+					{
+						"connected": i18n.format_int(int(road_state.get("connected", 0))),
+						"no_road": i18n.format_int(int(road_state.get("no_road", 0))),
+						"isolated": i18n.format_int(int(road_state.get("isolated", 0))),
+						"total": i18n.format_int(total),
+					}
+				)
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.road_access_roads",
+					{
+						"main": i18n.format_int(int(road_state.get("main_roads", 0))),
+						"isolated": i18n.format_int(int(road_state.get("isolated_roads", 0))),
+					}
+				)
+				status_label.text += "\n" + i18n.t(
+					"base.ui.heatmap.road_access_legend"
+				)
+				if not bool(road_state.get("has_roads", false)):
+					status_label.text += "\n" + i18n.t(
+						"base.ui.heatmap.road_access_no_roads"
+					)
+				else:
+					var first_issue: Dictionary = road_state.get("first_issue", {})
+					if not first_issue.is_empty():
+						status_label.text += "\n" + i18n.t(
+							"base.ui.heatmap.road_access_hint",
+							{
+								"id": i18n.format_int(int(first_issue.get("id", 0))),
+								"kind": _road_access_kind_text(
+									str(first_issue.get("class", "no_road"))
+								),
+								"x": i18n.format_int(
+									roundi(float(first_issue.get("x", 0.0)))
+								),
+								"z": i18n.format_int(
+									roundi(float(first_issue.get("z", 0.0)))
+								),
+							}
+						)
+		else:
+			status_label.text += "\n" + i18n.t("base.ui.heatmap.legend", {
+				"metric": i18n.t(HEATMAP_METRIC_KEYS.get(heatmap_metric, "base.ui.heatmap.metric.population")),
+			})
+			if heatmap_error != "":
+				status_label.text += "\n" + i18n.t("base.ui.heatmap.unavailable", {"code": heatmap_error})
+			elif heatmap_peak <= 0.0:
+				status_label.text += "\n" + i18n.t("base.ui.heatmap.empty")
+	if heatmap_a11y != null:
+		heatmap_a11y.visible = heatmap_visible
+		if heatmap_visible:
+			var live_legend := _road_access_a11y_text() \
+				if heatmap_metric == "road_access" \
+				else _heatmap_a11y_clip(i18n.t("base.ui.heatmap.legend", {
+					"metric": i18n.t(HEATMAP_METRIC_KEYS.get(
+						heatmap_metric, "base.ui.heatmap.metric.population"
+					)),
+				}))
+			heatmap_a11y.text = live_legend
+			heatmap_a11y.accessibility_name = _heatmap_a11y_clip(
+				i18n.t("base.ui.heatmap.a11y_name")
+			)
+			heatmap_a11y.accessibility_description = live_legend
+		else:
+			heatmap_a11y.text = ""
+			heatmap_a11y.accessibility_description = ""
 	# Demand hints reuse the panel's own formatting so the HUD and the F1
 	# dashboard can never disagree about the same gap.
 	if demand_hints != null and demand_hints.is_enabled() and demand_panel != null:
@@ -25468,11 +25841,15 @@ func _run_scene_smoke() -> void:
 					"ok" if heatmap_legend_de_ok else "fail",
 					"ok" if heatmap_ramp_ok else "fail",
 				])
-				# Wrap through congestion back to population so the off-state
-				# check stays the same numeric contract as the pre-modes smoke.
+				# Wrap through congestion and road access back to population so
+				# the off-state check stays the same numeric contract as the
+				# pre-modes smoke.
 				var heatmap_congestion_wrap: String = _cycle_heatmap_metric()
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_congestion_wrap == "congestion"
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "congestion"
+				var heatmap_road_access_cycle: String = _cycle_heatmap_metric()
+				heatmap_modes_ok = heatmap_modes_ok and heatmap_road_access_cycle == "road_access"
+				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "road_access"
 				var heatmap_wrapped: String = _cycle_heatmap_metric()
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_wrapped == "population"
 				heatmap_modes_ok = heatmap_modes_ok and heatmap_metric == "population"

@@ -706,6 +706,23 @@ impl RoadStore {
         self.next_id = 1;
     }
 
+    /// Every road segment whose corridor is within `gap` metres of an
+    /// axis-aligned rectangle.
+    ///
+    /// `bounds` is `[min_x, min_z, max_x, max_z]`. Each segment is expanded
+    /// by half its width (rounded up for odd widths) and then by the gap; it
+    /// is a conservative frontage check, not a driveway simulation. Segments
+    /// stay in the store's id order, so callers get a deterministic list.
+    pub fn frontage_roads<'a>(
+        &'a self,
+        bounds: [i32; 4],
+        gap: i32,
+    ) -> impl Iterator<Item = &'a RoadSegment> + 'a {
+        self.roads
+            .iter()
+            .filter(move |road| road_has_frontage(road, bounds, gap))
+    }
+
     /// Whether an axis-aligned lot rectangle is within `gap` metres of a road
     /// corridor.
     ///
@@ -714,34 +731,7 @@ impl RoadStore {
     /// frontage check, not a driveway simulation.
     #[must_use]
     pub fn has_frontage(&self, bounds: [i32; 4], gap: i32) -> bool {
-        let [min_x, min_z, max_x, max_z] = bounds;
-        for road in &self.roads {
-            // Round odd widths up so the corridor covers the full road.
-            let half = (i32::from(road.width_m) + 1) / 2;
-            let (road_min_x, road_max_x, road_min_z, road_max_z) = if road.runs_along_x() {
-                (
-                    road.start[0].min(road.end[0]),
-                    road.start[0].max(road.end[0]),
-                    road.start[1].min(road.end[1]) - half - gap,
-                    road.start[1].max(road.end[1]) + half + gap,
-                )
-            } else {
-                (
-                    road.start[0].min(road.end[0]) - half - gap,
-                    road.start[0].max(road.end[0]) + half + gap,
-                    road.start[1].min(road.end[1]),
-                    road.start[1].max(road.end[1]),
-                )
-            };
-            if road_min_x <= max_x
-                && road_max_x >= min_x
-                && road_min_z <= max_z
-                && road_max_z >= min_z
-            {
-                return true;
-            }
-        }
-        false
+        self.frontage_roads(bounds, gap).next().is_some()
     }
 
     /// Serialize the network as pretty JSON.
@@ -805,6 +795,32 @@ impl RoadStore {
         }
         hash
     }
+}
+
+/// Whether one road corridor is within `gap` metres of `bounds`.
+///
+/// Shared by [`RoadStore::has_frontage`] and [`RoadStore::frontage_roads`] so
+/// every consumer uses the same corridor widening and inclusive edge test.
+fn road_has_frontage(road: &RoadSegment, bounds: [i32; 4], gap: i32) -> bool {
+    let [min_x, min_z, max_x, max_z] = bounds;
+    // Round odd widths up so the corridor covers the full road.
+    let half = (i32::from(road.width_m) + 1) / 2;
+    let (road_min_x, road_max_x, road_min_z, road_max_z) = if road.runs_along_x() {
+        (
+            road.start[0].min(road.end[0]),
+            road.start[0].max(road.end[0]),
+            road.start[1].min(road.end[1]) - half - gap,
+            road.start[1].max(road.end[1]) + half + gap,
+        )
+    } else {
+        (
+            road.start[0].min(road.end[0]) - half - gap,
+            road.start[0].max(road.end[0]) + half + gap,
+            road.start[1].min(road.end[1]),
+            road.start[1].max(road.end[1]),
+        )
+    };
+    road_min_x <= max_x && road_max_x >= min_x && road_min_z <= max_z && road_max_z >= min_z
 }
 
 /// `(perpendicular line, min, max)` for an axis-aligned segment.
@@ -1203,6 +1219,12 @@ mod tests {
         assert!(store.has_frontage([10, 6, 20, 16], 2));
         assert!(!store.has_frontage([10, 7, 20, 16], 2));
         assert!(!store.has_frontage([21, 6, 31, 16], 2));
+        let frontage_ids: Vec<u64> = store
+            .frontage_roads([18, -2, 30, 2], 2)
+            .map(|road| road.id)
+            .collect();
+        assert_eq!(frontage_ids.len(), 1);
+        assert!(store.frontage_roads([21, -2, 30, 2], 2).next().is_none());
         let mut odd = RoadStore::new(1);
         odd.add(
             &RoadRequest {

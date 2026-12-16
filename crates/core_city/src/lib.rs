@@ -76,6 +76,7 @@ pub mod repair;
 pub mod research;
 pub mod resource_pack;
 pub mod road;
+pub mod road_access;
 pub mod route_cache;
 pub mod runtime_content;
 pub mod services;
@@ -297,6 +298,10 @@ pub use road::{
     RoadSegment, RoadStore, RoadTier, RoadTierChange, MAX_ROADS, MAX_ROAD_LENGTH_M,
     MAX_ROAD_SLOPE_M, MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M, ROAD_COST_PER_METRE, ROAD_FORMAT_VERSION,
     TIER_DOWNGRADE_REFUND_SHARE,
+};
+pub use road_access::{
+    classify_road_access, RoadAccessBuilding, RoadAccessClass, RoadAccessReport, RoadAccessRoad,
+    MAX_ROAD_ACCESS_BUILDING_ROWS, MAX_ROAD_ACCESS_ROAD_ROWS,
 };
 pub use route_cache::{
     CachedRoute, RouteCache, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_ROUTE_CACHE_CAPACITY,

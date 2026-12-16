@@ -61,7 +61,7 @@ use core_city::zone_growth::{
 };
 
 use core_city::{
-    advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
+    advise, apply_terraform, bulldoze_refund, clamp_condition, classify_road_access, compose_tax_multiplier,
     condition_factor, condition_warning_due, diff_selection, evaluate_tutorial,
     first_construction_payment, heatmap_grid, monthly_income_gain, normalize_rotation,
     plan_repair_all, plan_terraform, policy_placement_denial, projected_monthly_income,
@@ -82,16 +82,16 @@ use core_city::{
     PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
     PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
     PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
-    RepairAllError, RepairAllPlan, ResearchStore, RoadError, RoadGraph, RoadRequest,
-    RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache, ServiceConsumer,
-    ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement,
-    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
-    TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest, TerraformUndo,
-    TourismAttraction, TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade,
-    TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport, TransitStore,
-    TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
-    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
-    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport, RoadError, RoadGraph,
+    RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier,
+    Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
+    SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
+    TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
+    TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport,
+    TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
+    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
+    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
     DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
     DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
     MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
@@ -2981,6 +2981,65 @@ impl TownsmithCore {
             Err((code, message)) => return placement_simple_error(code, message),
         };
         traffic_payload(graph.as_ref(), true)
+    }
+
+    /// Read-only road-access classification for every placed building.
+    ///
+    /// Uses the same frontage gap and corridor rule as lot/zone/tourism
+    /// frontage (`RoadStore::has_frontage` with [`LOT_ROAD_GAP_M`] over
+    /// `Placement::frontage_bounds`) and structural graph components from the
+    /// cached [`RoadGraph`]. A building is `connected` when any frontage road
+    /// lies on the main component (most nodes; ties to the smallest node),
+    /// `isolated_road` when frontage exists only on a detached component, and
+    /// `no_road` when no road corridor is within the gap. A missing road store
+    /// is not an error: it reports `open = false`, `has_roads = false`, and
+    /// every building as `no_road`.
+    ///
+    /// Derived diagnostic state only: no store, save field, treasury, routing,
+    /// or checksum changes. Row arrays are capped in core; counts cover every
+    /// placement and segment.
+    #[func]
+    fn road_access_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "road access seed must be non-negative");
+        };
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = world.as_ref() {
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = roads.as_ref() {
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the road store belongs to a different seed",
+                );
+            }
+        }
+        let graph = match roads.as_ref() {
+            Some(store) => {
+                let mut cache = self
+                    .graph_cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                match cached_road_graph(&mut cache, seed, Some(store)) {
+                    Ok(graph) => graph,
+                    Err((code, message)) => return placement_simple_error(code, message),
+                }
+            }
+            None => std::sync::Arc::new(RoadGraph::default()),
+        };
+        let placements: &[Placement] = match world.as_ref() {
+            Some(store) => store.placements.as_slice(),
+            None => &[],
+        };
+        let report = classify_road_access(placements, roads.as_ref(), graph.as_ref());
+        road_access_payload(seed, &report)
     }
 
     /// Derived congestion over the last job assignment and the visible roads.
@@ -21499,6 +21558,73 @@ fn traffic_payload(graph: &RoadGraph, open: bool) -> VarDictionary {
     result
 }
 
+fn road_access_building_dictionary(row: &core_city::RoadAccessBuilding) -> VarDictionary {
+    let mut item = VarDictionary::new();
+    item.set("id", row.id as i64);
+    item.set("x", f64::from(row.center[0]));
+    item.set("z", f64::from(row.center[1]));
+    item.set("class", &GString::from(row.class.as_str()));
+    item.set("road_id", row.road_id.map_or(-1, |id| id as i64));
+    item
+}
+
+/// Bridge payload for [`core_city::RoadAccessReport`].
+fn road_access_payload(seed: u64, report: &RoadAccessReport) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("open", report.open);
+    result.set("has_roads", report.has_roads);
+    result.set("components", report.components as i64);
+    result.set("main_nodes", report.main_nodes as i64);
+    result.set("road_count", report.road_count as i64);
+    result.set("main_roads", report.main_roads as i64);
+    result.set("isolated_roads", report.isolated_roads as i64);
+    result.set("buildings", report.building_count as i64);
+    result.set("connected", report.connected as i64);
+    result.set("no_road", report.no_road as i64);
+    result.set("isolated", report.isolated as i64);
+    result.set("truncated", report.truncated);
+    let first_issue = match report.first_issue.as_ref() {
+        Some(row) => road_access_building_dictionary(row),
+        None => VarDictionary::new(),
+    };
+    result.set("first_issue", &first_issue);
+    let mut road_segments: Array<VarDictionary> = Array::new();
+    for road in &report.roads {
+        let mut item = VarDictionary::new();
+        item.set("id", road.id as i64);
+        item.set("start", &PackedInt32Array::from(road.start.to_vec()));
+        item.set("end", &PackedInt32Array::from(road.end.to_vec()));
+        item.set("width_m", i64::from(road.width_m));
+        let dx = i64::from(road.end[0]) - i64::from(road.start[0]);
+        let dz = i64::from(road.end[1]) - i64::from(road.start[1]);
+        let length = dx.abs() + dz.abs();
+        item.set("length_m", length);
+        item.set(
+            "center",
+            &PackedFloat32Array::from(vec![
+                (road.start[0] as f32 + road.end[0] as f32) * 0.5,
+                (road.start[1] as f32 + road.end[1] as f32) * 0.5,
+            ]),
+        );
+        item.set("runs_along_x", road.start[1] == road.end[1]);
+        item.set("main", road.main);
+        road_segments.push(&item);
+    }
+    result.set("road_segments", &road_segments.to_variant());
+    let mut building_rows: Array<VarDictionary> = Array::new();
+    for row in &report.buildings {
+        building_rows.push(&road_access_building_dictionary(row));
+    }
+    result.set("building_rows", &building_rows.to_variant());
+    result.set(
+        "checksum",
+        &GString::from(&format!("{:016x}", report.checksum)),
+    );
+    result
+}
+
 fn completed_slots(
     placements: &PlacementStore,
     construction: &ConstructionStore,
@@ -25625,29 +25751,11 @@ fn tourism_is_lodging(placement: &Placement) -> bool {
 }
 
 /// Footprint bounds in whole metres for [`RoadStore::has_frontage`].
+///
+/// Delegates to the core placement helper so tourism, road-access diagnostics,
+/// and any future placement frontage rule share one conversion.
 fn tourism_frontage_bounds(placement: &Placement) -> [i32; 4] {
-    let clamp = |value: f32| -> i32 {
-        if value.is_finite() {
-            value.clamp(-MAX_WORLD_COORD_M, MAX_WORLD_COORD_M) as i32
-        } else {
-            0
-        }
-    };
-    let half = |extent: f32| -> f32 {
-        if extent.is_finite() {
-            (extent * 0.5).max(0.0)
-        } else {
-            0.0
-        }
-    };
-    let half_x = half(placement.footprint_m[0]);
-    let half_z = half(placement.footprint_m[1]);
-    [
-        clamp(placement.center[0] - half_x),
-        clamp(placement.center[2] - half_z),
-        clamp(placement.center[0] + half_x),
-        clamp(placement.center[2] + half_z),
-    ]
+    placement.frontage_bounds()
 }
 
 fn tourism_store_from(attractions: &[TourismAttraction], seed: u64) -> TourismStore {
