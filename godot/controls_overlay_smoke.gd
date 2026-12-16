@@ -84,6 +84,7 @@ func _run() -> void:
 		"utility_lines": "Shift+U",
 		"building_upgrade": "Shift+G",
 		"terraform": "Shift+T",
+		"land_value_overlay": "Shift+V",
 		"photo_mode": "P",
 		"events_panel": "Ctrl+E",
 		"build_catalog": "Ctrl+B",

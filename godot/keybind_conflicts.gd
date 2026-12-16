@@ -308,6 +308,9 @@ const TABLE := [
 	{"id": "stalled_sites", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_H, "mod": "ctrl"},
 	]},
+	{"id": "land_value_overlay", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_V, "mod": "shift"},
+	]},
 	{"id": "photo_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_P, "mod": "none"},
 	]},

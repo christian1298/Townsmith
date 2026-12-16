@@ -56,6 +56,7 @@ const ResearchPanel = preload("res://research_panel.gd")
 const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
+const LandValueOverlay = preload("res://land_value_overlay.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -102,6 +103,7 @@ const GAMEPAD_ACTIONS := [
 	"bus_markers",
 	"stalled_sites",
 	"research",
+	"land_value_overlay",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -955,6 +957,13 @@ var _land_value_group_map: Dictionary = {}
 var _land_value_settlements: Array = []
 var _land_value_band_last: Dictionary = {}
 var _land_value_band_announced: Dictionary = {}
+## Read-only world land-value/rent overlay (Shift+V, HUD button, pad MISC4).
+## It binds to the live derived state without ticking or writing the store.
+var land_value_overlay
+var land_value_overlay_visible := false
+var land_value_overlay_refresh_accum := 0.0
+var land_value_overlay_button: Button
+var land_value_overlay_mode_button: Button
 ## Deterministic per-name refresh counters for the headless UI perf guard.
 ## Counting calls only (never wall-clock timing) keeps the hot-path contract
 ## testable without changing any cadence or simulation behavior.
@@ -1011,6 +1020,7 @@ const CONTROLS_HELP_KEYS := [
 	"Shift+U",
 	"Shift+G",
 	"Shift+T",
+	"Shift+V",
 	"Shift+L",
 	"Ctrl+M",
 	"Ctrl+H",
@@ -1048,6 +1058,8 @@ const EVENTS_REFRESH_SECONDS := 1.0
 ## Land value panel refresh cadence while the modal is open (a bridge tick).
 const LAND_VALUE_REFRESH_SECONDS := 1.0
 const RESEARCH_REFRESH_SECONDS := 1.0
+## Read-only world land-value/rent overlay refresh cadence (no bridge tick).
+const LAND_VALUE_OVERLAY_REFRESH_SECONDS := 0.5
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
@@ -1581,6 +1593,13 @@ func _process(delta: float) -> void:
 			_refresh_research_panel()
 	else:
 		research_refresh_accum = 0.0
+	if land_value_overlay_visible:
+		land_value_overlay_refresh_accum += delta
+		if land_value_overlay_refresh_accum >= LAND_VALUE_OVERLAY_REFRESH_SECONDS:
+			land_value_overlay_refresh_accum = 0.0
+			_refresh_land_value_overlay()
+	else:
+		land_value_overlay_refresh_accum = 0.0
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -2127,6 +2146,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _cancel_pedestrian():
 				return
+			if _close_land_value_overlay():
+				return
 			if _dismiss_service_coverage():
 				return
 			if follow_active:
@@ -2253,6 +2274,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.ctrl_pressed and not event.shift_pressed \
 					and event.physical_keycode == KEY_V:
 				_toggle_land_value_panel()
+				return
+			# Shift+V toggles the read-only world land-value/rent overlay. Plain
+			# V keeps the materials boost and Ctrl+V keeps the modal panel.
+			if event.shift_pressed and not event.ctrl_pressed \
+					and not event.alt_pressed and event.physical_keycode == KEY_V:
+				_toggle_land_value_overlay()
+				return
+			# Plain B closes the overlay before the starter cycle or any other
+			# build action runs; other cards still own B first.
+			if land_value_overlay_visible and event.physical_keycode == KEY_B \
+					and not event.shift_pressed and not event.ctrl_pressed:
+				_close_land_value_overlay()
 				return
 			if _handle_terraform_key(event):
 				return
@@ -3921,6 +3954,200 @@ func _setup_land_value_panel(layer: CanvasLayer) -> void:
 	layer.add_child(land_value_panel)
 	land_value_panel.configure(i18n)
 	land_value_panel.closed.connect(_on_land_value_panel_closed)
+	_setup_land_value_overlay(layer)
+
+
+func _setup_land_value_overlay(layer: CanvasLayer) -> void:
+	land_value_overlay = LandValueOverlay.new()
+	land_value_overlay.name = "LandValueOverlay"
+	land_value_overlay.configure(i18n)
+	add_child(land_value_overlay)
+	land_value_overlay.set_overlay_visible(false)
+
+	land_value_overlay_button = Button.new()
+	land_value_overlay_button.name = "LandValueOverlayButton"
+	land_value_overlay_button.text = i18n.t("base.ui.land_value_overlay.button")
+	land_value_overlay_button.focus_mode = Control.FOCUS_ALL
+	land_value_overlay_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	land_value_overlay_button.anchor_left = 0.5
+	land_value_overlay_button.anchor_right = 0.5
+	land_value_overlay_button.anchor_top = 1.0
+	land_value_overlay_button.anchor_bottom = 1.0
+	land_value_overlay_button.offset_left = 428.0
+	land_value_overlay_button.offset_right = 572.0
+	land_value_overlay_button.offset_top = -192.0
+	land_value_overlay_button.offset_bottom = -152.0
+	land_value_overlay_button.add_theme_font_size_override("font_size", 13)
+	land_value_overlay_button.add_theme_color_override("font_color", Color(0.96, 0.86, 0.62))
+	var overlay_ring := StyleBoxFlat.new()
+	overlay_ring.bg_color = Color(0.11, 0.095, 0.05, 0.86)
+	overlay_ring.border_color = Color(0.92, 0.78, 0.38, 0.9)
+	overlay_ring.set_border_width_all(2)
+	overlay_ring.set_corner_radius_all(8)
+	land_value_overlay_button.add_theme_stylebox_override("focus", overlay_ring)
+	land_value_overlay_button.accessibility_name = i18n.t(
+		"base.ui.land_value_overlay.button_a11y"
+	)
+	land_value_overlay_button.accessibility_description = _a11y_clip(
+		i18n.t("base.ui.land_value_overlay.button_desc")
+	)
+	land_value_overlay_button.pressed.connect(_toggle_land_value_overlay)
+	layer.add_child(land_value_overlay_button)
+
+	land_value_overlay_mode_button = Button.new()
+	land_value_overlay_mode_button.name = "LandValueOverlayModeButton"
+	land_value_overlay_mode_button.text = i18n.t(
+		"base.ui.land_value_overlay.mode_button_band"
+	)
+	land_value_overlay_mode_button.focus_mode = Control.FOCUS_ALL
+	land_value_overlay_mode_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	land_value_overlay_mode_button.anchor_left = 0.5
+	land_value_overlay_mode_button.anchor_right = 0.5
+	land_value_overlay_mode_button.anchor_top = 1.0
+	land_value_overlay_mode_button.anchor_bottom = 1.0
+	land_value_overlay_mode_button.offset_left = 428.0
+	land_value_overlay_mode_button.offset_right = 572.0
+	land_value_overlay_mode_button.offset_top = -146.0
+	land_value_overlay_mode_button.offset_bottom = -106.0
+	land_value_overlay_mode_button.add_theme_font_size_override("font_size", 13)
+	land_value_overlay_mode_button.add_theme_color_override(
+		"font_color", Color(0.96, 0.86, 0.62)
+	)
+	land_value_overlay_mode_button.add_theme_stylebox_override("focus", overlay_ring)
+	land_value_overlay_mode_button.accessibility_name = i18n.t(
+		"base.ui.land_value_overlay.mode_a11y"
+	)
+	land_value_overlay_mode_button.accessibility_description = _a11y_clip(
+		i18n.t("base.ui.land_value_overlay.mode_desc")
+	)
+	land_value_overlay_mode_button.pressed.connect(_cycle_land_value_overlay_mode)
+	land_value_overlay_mode_button.visible = false
+	layer.add_child(land_value_overlay_mode_button)
+	_refresh_land_value_overlay_buttons()
+
+
+func _refresh_land_value_overlay_buttons() -> void:
+	if land_value_overlay_button != null:
+		land_value_overlay_button.text = (
+			i18n.t("base.ui.land_value_overlay.button_active")
+			if land_value_overlay_visible
+			else i18n.t("base.ui.land_value_overlay.button")
+		)
+		land_value_overlay_button.accessibility_name = _a11y_clip(
+			i18n.t("base.ui.land_value_overlay.button_a11y")
+		)
+		land_value_overlay_button.accessibility_description = _a11y_clip(
+			i18n.t("base.ui.land_value_overlay.button_desc")
+		)
+	if land_value_overlay_mode_button != null:
+		var rent_mode: bool = land_value_overlay != null \
+			and land_value_overlay.mode() == LandValueOverlay.MODE_RENT
+		land_value_overlay_mode_button.text = i18n.t(
+			"base.ui.land_value_overlay.mode_button_rent"
+			if rent_mode else "base.ui.land_value_overlay.mode_button_band"
+		)
+		land_value_overlay_mode_button.accessibility_name = _a11y_clip(
+			i18n.t("base.ui.land_value_overlay.mode_a11y")
+		)
+		land_value_overlay_mode_button.accessibility_description = _a11y_clip(
+			i18n.t("base.ui.land_value_overlay.mode_desc")
+		)
+		land_value_overlay_mode_button.visible = land_value_overlay_visible
+
+
+func _toggle_land_value_overlay() -> bool:
+	if land_value_overlay == null:
+		return false
+	if _editing_blocked():
+		return false
+	if land_value_overlay_visible:
+		_close_land_value_overlay()
+		return false
+	land_value_overlay_visible = true
+	land_value_overlay_refresh_accum = 0.0
+	land_value_overlay.set_overlay_visible(true)
+	_refresh_land_value_overlay()
+	land_value_overlay.announce_event("opened")
+	_refresh_land_value_overlay_buttons()
+	_update_hud()
+	return true
+
+
+func _close_land_value_overlay() -> bool:
+	if not land_value_overlay_visible or land_value_overlay == null:
+		return false
+	land_value_overlay_visible = false
+	land_value_overlay_refresh_accum = 0.0
+	land_value_overlay.set_overlay_visible(false)
+	land_value_overlay.announce_event("closed")
+	_refresh_land_value_overlay_buttons()
+	var owner: Control = null
+	if is_inside_tree() and get_viewport() != null:
+		owner = get_viewport().gui_get_focus_owner()
+	if owner != null and owner == land_value_overlay_mode_button:
+		if land_value_overlay_button != null and land_value_overlay_button.is_visible_in_tree():
+			land_value_overlay_button.grab_focus()
+		else:
+			_ensure_focus_owner(_build_pad)
+	elif owner == null or not _focus_owner_ok():
+		_ensure_focus_owner(_build_pad)
+	_update_hud()
+	return true
+
+
+func _cycle_land_value_overlay_mode() -> bool:
+	if land_value_overlay == null or not land_value_overlay_visible \
+			or _editing_blocked():
+		return false
+	var next_mode := (
+		LandValueOverlay.MODE_BAND
+		if land_value_overlay.mode() == LandValueOverlay.MODE_RENT
+		else LandValueOverlay.MODE_RENT
+	)
+	if not land_value_overlay.set_mode(next_mode):
+		return false
+	land_value_overlay_refresh_accum = 0.0
+	_refresh_land_value_overlay()
+	land_value_overlay.announce_event(
+		"mode_rent" if next_mode == LandValueOverlay.MODE_RENT else "mode_band"
+	)
+	_refresh_land_value_overlay_buttons()
+	return true
+
+
+## One read-only projection refresh: never ticks or writes the bridge store.
+func _refresh_land_value_overlay() -> Dictionary:
+	_count_refresh("land_value_overlay")
+	if land_value_overlay == null:
+		return {}
+	if not land_value_overlay_visible:
+		return land_value_overlay.state()
+	if core == null:
+		land_value_overlay.refresh({}, {})
+		_refresh_land_value_overlay_buttons()
+		return land_value_overlay.state()
+	var land_state: Dictionary = core.land_value_state()
+	var placements: Dictionary = core.world_placements()
+	var state: Dictionary = land_value_overlay.refresh(land_state, placements)
+	land_value_overlay_refresh_accum = 0.0
+	_refresh_land_value_overlay_buttons()
+	return state
+
+
+func land_value_overlay_snapshot() -> Dictionary:
+	return {
+		"enabled": land_value_overlay_visible,
+		"mode": land_value_overlay.mode() if land_value_overlay != null else "",
+		"state": land_value_overlay.state() if land_value_overlay != null else {},
+		"legend": land_value_overlay.legend_text() if land_value_overlay != null else "",
+		"markers": land_value_overlay.marker_count() if land_value_overlay != null else 0,
+		"refresh_accum": land_value_overlay_refresh_accum,
+		"button": land_value_overlay_button.text if land_value_overlay_button != null else "",
+		"mode_button": (
+			land_value_overlay_mode_button.text
+			if land_value_overlay_mode_button != null else ""
+		),
+	}
 
 
 func _on_land_value_panel_closed() -> void:
@@ -4176,6 +4403,18 @@ func _reset_land_value_state() -> void:
 	_land_value_settlements.clear()
 	_land_value_band_last.clear()
 	_land_value_band_announced.clear()
+	_reset_land_value_overlay()
+
+
+func _reset_land_value_overlay() -> void:
+	land_value_overlay_refresh_accum = 0.0
+	if land_value_overlay == null:
+		return
+	if land_value_overlay_visible:
+		_refresh_land_value_overlay()
+	else:
+		land_value_overlay.clear()
+	_refresh_land_value_overlay_buttons()
 
 
 ## Which overlay the table summarizes. Service coverage wins while visible,
@@ -4713,6 +4952,8 @@ func _photo_hud_items() -> Array:
 		terraform_chip,
 		events_panel,
 		land_value_panel,
+		land_value_overlay_button,
+		land_value_overlay_mode_button,
 		pedestrian_chip,
 		achievements_panel,
 		build_catalog,
@@ -4744,6 +4985,8 @@ func _photo_world_items() -> Array:
 	]
 	if tourism_markers != null:
 		items.append_array(tourism_markers.photo_items())
+	if land_value_overlay != null:
+		items.append_array(land_value_overlay.photo_items())
 	return items
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
@@ -5914,6 +6157,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "stalled_sites"
 			JOY_BUTTON_MISC3:
 				return "research"
+			JOY_BUTTON_MISC4:
+				return "land_value_overlay"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -5994,7 +6239,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			return _pedestrian_pad_accept()
 	if terraform_tool != null and terraform_tool.is_armed() and action == "ui_cancel":
 		return _cancel_terraform()
-	# B dismisses the coverage overlay first, mirroring the Esc chain.
+	# B dismisses the land-value and coverage overlays first, mirroring the Esc
+	# chain.
+	if land_value_overlay_visible and action == "ui_cancel":
+		return _close_land_value_overlay()
 	if service_coverage_visible and action == "ui_cancel":
 		return _dismiss_service_coverage()
 	var handled := false
@@ -6307,6 +6555,9 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			"stalled_sites":
 				handled = _activate_stalled_site()
+			"land_value_overlay":
+				_toggle_land_value_overlay()
+				handled = true
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -12402,6 +12653,9 @@ func _exit_photo_mode() -> bool:
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
 	_update_tourism_markers()
+	if land_value_overlay_visible:
+		_refresh_land_value_overlay()
+	_refresh_land_value_overlay_buttons()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
 	if research_panel != null and research_panel.is_open():

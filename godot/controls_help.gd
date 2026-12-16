@@ -67,6 +67,7 @@ const GROUPS := [
 			["I / U / K", "base.ui.controls.row.trades"],
 			["F", "base.ui.controls.row.demand_hints"],
 			["Shift+F", "base.ui.controls.row.service_coverage"],
+			["Shift+V", "base.ui.controls.row.land_value_overlay"],
 			["O / Shift+O", "base.ui.controls.row.zone_overlay"],
 			["1 / 2 / 3", "base.ui.controls.row.zone"],
 		],
