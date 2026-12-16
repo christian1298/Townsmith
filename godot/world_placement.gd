@@ -96,6 +96,7 @@ const GAMEPAD_ACTIONS := [
 	"guide",
 	"detail",
 	"bus_markers",
+	"stalled_sites",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -963,6 +964,7 @@ const CONTROLS_HELP_KEYS := [
 	"Shift+T",
 	"Shift+L",
 	"Ctrl+M",
+	"Ctrl+H",
 	"I / U / K",
 	"F",
 	"Shift+F",
@@ -1189,12 +1191,21 @@ var pedestrian_chip_label: Label
 var pedestrian_refresh_accum := 0.0
 const PEDESTRIAN_REFRESH_SECONDS := 1.0
 
-## Stalled-site hints (docs/100 B-35). Presentation only: `stalled_sites` turns
-## a long stall into one toast per site and drives the passive count chip.
+## Stalled-site hints (docs/100 B-35/B-86). Presentation only: `stalled_sites`
+## turns a long stall into one toast per site and drives the passive count chip
+## plus its focusable action button. The action cycles the currently stalled
+## sites in ascending id order and focuses their existing camera anchor; it
+## never writes a store or moves a save checksum.
 var stalled_sites = StalledSites.new()
 var stalled_chip: PanelContainer
 var stalled_chip_label: Label
+var stalled_action_button: Button
+var stalled_chip_a11y: Label
 var _last_stalled_notice: Dictionary = {}
+var _last_stalled_action: Dictionary = {}
+var _stalled_focus_id := -1
+var _stalled_focus_name := ""
+const STALLED_A11Y_LIMIT := 120
 
 var rotation_deg := 0
 var target_x := FIXTURE_X
@@ -1918,6 +1929,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				and event.physical_keycode == KEY_B \
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_build_catalog()
+		# Ctrl+H cycles the actionable stalled chip: focuses the next currently
+		# stalled site through the same anchor path as its toast. Free in the
+		# world catalog (plain H is lot mode); focus_notification returns to
+		# Mayor when needed. Photo mode owns keys above and never reaches here.
+		if event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed \
+				and event.physical_keycode == KEY_H and not _library_picker_open:
+			_activate_stalled_site()
 			return
 		# Ctrl+E opens the events calendar modal. It is free in the world (E is
 		# only the Architect "back to Mayor" key in that mode).
@@ -4393,6 +4411,7 @@ func _photo_hud_items() -> Array:
 		stamp_chip,
 		stamp_button,
 		stalled_chip,
+		stalled_action_button,
 		move_chip,
 		terraform_chip,
 		events_panel,
@@ -4522,19 +4541,24 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	layer.add_child(stamp_button)
 
 
-## Passive stalled-site chip: bottom-left, just above the stamp chip, pointer
-## and focus transparent. It names how many sites are stalled and is hidden
-## while none are; each site's reason travels with its toast instead.
+## Stalled-site chip: bottom-left, just above the stamp chip. The panel and
+## count label stay passive (pointer/focus transparent) so the passive counting
+## semantics are unchanged; the focusable **Inspect stalled** button attached to
+## the same panel cycles the currently stalled sites (Ctrl+H or pad MISC2) and
+## focuses the camera through the existing notification anchor path. A polite
+## zero-alpha live region announces each cycle. Hidden while none are stalled,
+## and hidden/disabled while photo mode is active.
 func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	stalled_chip = PanelContainer.new()
 	stalled_chip.name = "StalledChip"
 	stalled_chip.anchor_top = 1.0
 	stalled_chip.anchor_bottom = 1.0
 	stalled_chip.offset_left = 16.0
-	stalled_chip.offset_right = 352.0
+	stalled_chip.offset_right = 520.0
 	stalled_chip.offset_top = -160.0
 	stalled_chip.offset_bottom = -118.0
 	stalled_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stalled_chip.focus_mode = Control.FOCUS_NONE
 	stalled_chip.visible = false
 	var chip_style := StyleBoxFlat.new()
 	chip_style.bg_color = Color(0.13, 0.09, 0.05, 0.9)
@@ -4543,13 +4567,51 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	chip_style.set_corner_radius_all(8)
 	stalled_chip.add_theme_stylebox_override("panel", chip_style)
 	layer.add_child(stalled_chip)
+	var chip_row := HBoxContainer.new()
+	chip_row.name = "StalledChipRow"
+	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip_row.add_theme_constant_override("separation", 8)
+	stalled_chip.add_child(chip_row)
 	stalled_chip_label = Label.new()
 	stalled_chip_label.name = "StalledChipLabel"
+	stalled_chip_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stalled_chip_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	stalled_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	stalled_chip_label.add_theme_font_size_override("font_size", 14)
 	stalled_chip_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72))
 	stalled_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stalled_chip.add_child(stalled_chip_label)
+	stalled_chip_label.focus_mode = Control.FOCUS_NONE
+	chip_row.add_child(stalled_chip_label)
+	stalled_action_button = Button.new()
+	stalled_action_button.name = "StalledActionButton"
+	stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
+	stalled_action_button.focus_mode = Control.FOCUS_ALL
+	stalled_action_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	stalled_action_button.custom_minimum_size = Vector2(0.0, 32.0)
+	stalled_action_button.add_theme_font_size_override("font_size", 13)
+	stalled_action_button.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
+	stalled_action_button.add_theme_color_override("font_hover_color", Color(1.0, 0.95, 0.8))
+	var action_style := StyleBoxFlat.new()
+	action_style.bg_color = Color(0.2, 0.12, 0.05, 0.9)
+	action_style.border_color = Color(0.98, 0.72, 0.28, 0.65)
+	action_style.set_border_width_all(1)
+	action_style.set_corner_radius_all(6)
+	stalled_action_button.add_theme_stylebox_override("normal", action_style)
+	var action_ring := StyleBoxFlat.new()
+	action_ring.bg_color = Color(0.22, 0.14, 0.06, 0.92)
+	action_ring.border_color = Color(1.0, 0.86, 0.35, 0.95)
+	action_ring.set_border_width_all(2)
+	action_ring.set_corner_radius_all(6)
+	stalled_action_button.add_theme_stylebox_override("focus", action_ring)
+	stalled_action_button.pressed.connect(_activate_stalled_site)
+	chip_row.add_child(stalled_action_button)
+	stalled_chip_a11y = _make_a11y_proxy("StalledChipA11y")
+	stalled_chip_a11y.accessibility_live = A11Y_LIVE_POLITE
+	stalled_chip_a11y.accessibility_name = i18n.t("base.ui.stalled.action.a11y_name")
+	stalled_chip_a11y.accessibility_description = i18n.t(
+		"base.ui.stalled.action.desc"
+	)
+	layer.add_child(stalled_chip_a11y)
 
 
 ## Completed-building move tool (docs/100). `Shift+M` arms it because plain `M`
@@ -5534,6 +5596,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "detail"
 			JOY_BUTTON_MISC1:
 				return "bus_markers"
+			JOY_BUTTON_MISC2:
+				return "stalled_sites"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -5579,6 +5643,21 @@ func _dispatch_gamepad(action: String) -> bool:
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
+	# The focused stalled-chip button consumes A/B itself so a focus user can
+	# cycle with the pad without also placing a building underneath it.
+	if stalled_action_button != null and is_instance_valid(stalled_action_button) \
+			and get_viewport() != null \
+			and get_viewport().gui_get_focus_owner() == stalled_action_button:
+		if action == "ui_accept":
+			stalled_action_button.pressed.emit()
+			return true
+		if action == "ui_cancel":
+			if _build_pad != null and is_instance_valid(_build_pad) \
+					and _build_pad.is_inside_tree() and _build_pad.is_visible_in_tree():
+				_build_pad.grab_focus()
+			else:
+				_ensure_focus_owner()
+			return true
 	# B closes the selected-building card and returns focus to the build strip
 	# before the normal cancel path can open the pause overlay.
 	if citizen_detail != null and citizen_detail.is_open() and action == "ui_cancel":
@@ -5833,6 +5912,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			"bus_markers":
 				_toggle_bus_markers()
 				handled = true
+			"stalled_sites":
+				handled = _activate_stalled_site()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -16628,17 +16709,161 @@ func _announce_stalled_site(notice: Dictionary) -> bool:
 	return shown
 
 
-## Passive count chip: visible only while at least one site is stalled. It
-## never takes pointer or pad focus, and each site's reason lives on its toast.
+## Passive count chip plus its focusable action button: visible only while at
+## least one site is stalled and photo mode is off. The count label keeps its
+## passive text until the player inspects a site; then it appends the focused
+## index/total and building name. All writes are presentation only.
 func _refresh_stalled_chip() -> void:
 	if stalled_chip == null:
 		return
 	var count := stalled_sites.count()
-	stalled_chip.visible = count > 0
-	if count > 0 and stalled_chip_label != null:
-		stalled_chip_label.text = i18n.t("base.ui.stalled.chip", {
+	var photo_active: bool = photo_mode != null and photo_mode.is_active()
+	var ids: Array = stalled_sites.ordered_ids() if count > 0 else []
+	var focus_index := -1
+	if count > 0 and _stalled_focus_id >= 0:
+		focus_index = ids.find(_stalled_focus_id)
+		if focus_index < 0:
+			_stalled_focus_id = -1
+			_stalled_focus_name = ""
+	var visible_now := count > 0 and not photo_active
+	stalled_chip.visible = visible_now
+	if stalled_action_button != null:
+		stalled_action_button.visible = visible_now
+		stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
+		stalled_action_button.accessibility_name = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.action.button_a11y")
+		)
+		stalled_action_button.accessibility_description = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.action.desc")
+		)
+	if stalled_chip_a11y != null:
+		stalled_chip_a11y.accessibility_name = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.action.a11y_name")
+		)
+	if not visible_now:
+		if stalled_chip_label != null:
+			stalled_chip_label.text = ""
+		return
+	if stalled_chip_label == null:
+		return
+	var chip_text := ""
+	if focus_index >= 0 and not _stalled_focus_name.is_empty():
+		chip_text = i18n.t("base.ui.stalled.chip_focus", {
+			"count": i18n.format_int(count),
+			"index": i18n.format_int(focus_index + 1),
+			"total": i18n.format_int(ids.size()),
+			"name": _stalled_focus_name,
+		})
+	else:
+		chip_text = i18n.t("base.ui.stalled.chip", {
 			"count": i18n.format_int(count),
 		})
+	stalled_chip_label.text = chip_text
+	var chip_a11y := _stalled_a11y_clip(chip_text)
+	stalled_chip_label.accessibility_name = chip_a11y
+	stalled_chip_label.accessibility_description = chip_a11y
+
+
+## Clip dynamic stalled copy to the bounded screen-reader budget (120 chars).
+func _stalled_a11y_clip(text: String) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > STALLED_A11Y_LIMIT:
+		clipped = clipped.substr(0, STALLED_A11Y_LIMIT)
+	return clipped
+
+
+## Announce one stalled-chip action through the dedicated polite live region.
+func _announce_stalled_chip_action(text: String) -> void:
+	if stalled_chip_a11y == null:
+		return
+	var clipped := _stalled_a11y_clip(text)
+	stalled_chip_a11y.text = clipped
+	stalled_chip_a11y.accessibility_name = _stalled_a11y_clip(
+		i18n.t("base.ui.stalled.action.a11y_name")
+	)
+	stalled_chip_a11y.accessibility_description = clipped
+	stalled_chip_a11y.accessibility_live = A11Y_LIVE_POLITE
+
+
+## Focus the next currently stalled site in ascending site id order, wrapping
+## after the last, through the same camera anchor path as the toast history.
+## Zero stalled sites is a graceful no-op with a polite status line. Returns
+## true only when a site was focused. Presentation only: no bridge/store write.
+func _activate_stalled_site() -> bool:
+	if core == null or stalled_sites == null:
+		return false
+	if _editing_blocked():
+		return false
+	var ids: Array = stalled_sites.ordered_ids()
+	var total := ids.size()
+	if total <= 0:
+		_stalled_focus_id = -1
+		_stalled_focus_name = ""
+		var none_text: String = i18n.t("base.ui.stalled.action.none")
+		_last_stalled_action = {
+			"ok": false,
+			"none": true,
+			"id": -1,
+			"index": 0,
+			"total": 0,
+			"wrapped": false,
+			"text": none_text,
+			"focus": {},
+		}
+		_announce_stalled_chip_action(none_text)
+		_refresh_stalled_chip()
+		return false
+	var current := ids.find(_stalled_focus_id)
+	var next_index := 0 if current < 0 else (current + 1) % total
+	var wrapped := current >= 0 and next_index == 0
+	var id := int(ids[next_index])
+	var placement := _placement_record(_placement_records([id]), id)
+	var site_name := str(placement.get("name", "")).strip_edges()
+	if site_name.is_empty():
+		site_name = i18n.t("base.ui.construction.announce.building")
+	var code := stalled_sites.reason_for(id)
+	if code.is_empty():
+		code = "other"
+	var focus := _placement_toast_focus(placement)
+	var focus_was_button := false
+	if stalled_action_button != null and is_instance_valid(stalled_action_button) \
+			and get_viewport() != null:
+		focus_was_button = get_viewport().gui_get_focus_owner() == stalled_action_button
+	var focused := false
+	if not focus.is_empty():
+		focused = focus_notification(focus)
+	_stalled_focus_id = id
+	_stalled_focus_name = site_name
+	var index_number := next_index + 1
+	var toast_line: String = i18n.t(
+		"base.ui.stalled.toast.%s" % code, {"name": site_name}
+	)
+	var hint: String = i18n.t("base.ui.stalled.action.hint", {
+		"index": i18n.format_int(index_number),
+		"total": i18n.format_int(total),
+		"text": toast_line,
+	})
+	_last_stalled_action = {
+		"ok": focused,
+		"none": false,
+		"id": id,
+		"index": index_number,
+		"total": total,
+		"wrapped": wrapped,
+		"name": site_name,
+		"code": code,
+		"text": hint,
+		"focus": focus,
+		"focused": focused,
+		"instant": bool(_last_toast_focus.get("instant", false)),
+	}
+	_announce_stalled_chip_action(hint)
+	_refresh_stalled_chip()
+	if focus_was_button and stalled_action_button != null \
+			and is_instance_valid(stalled_action_button) \
+			and stalled_action_button.is_visible_in_tree():
+		stalled_action_button.grab_focus()
+	return focused
 
 
 ## The last stall line this session emitted, for the smoke and the HUD.
@@ -16646,12 +16871,20 @@ func last_stalled_notice() -> Dictionary:
 	return _last_stalled_notice.duplicate(true)
 
 
-## Forget every stalled episode and its chip. Called wherever the city identity
-## changes (setup, load, New City): a reloaded still-stalled site earns a fresh
-## threshold instead of replaying an old toast.
+## The last actionable-chip result, for the smoke and the HUD.
+func last_stalled_action() -> Dictionary:
+	return _last_stalled_action.duplicate(true)
+
+
+## Forget every stalled episode, its chip, and the action cursor. Called
+## wherever the city identity changes (setup, load, New City): a reloaded
+## still-stalled site earns a fresh threshold instead of replaying an old toast.
 func _reset_stalled_sites() -> void:
 	stalled_sites.reset()
 	_last_stalled_notice = {}
+	_last_stalled_action = {}
+	_stalled_focus_id = -1
+	_stalled_focus_name = ""
 	_refresh_stalled_chip()
 
 

@@ -62,6 +62,7 @@ const GROUPS := [
 			["Shift+T", "base.ui.controls.row.terraform"],
 			["Shift+L", "base.ui.controls.row.bus"],
 			["Ctrl+M", "base.ui.controls.row.bus_markers"],
+			["Ctrl+H", "base.ui.controls.row.stalled"],
 			["R", "base.ui.controls.row.rotate_blueprint"],
 			["I / U / K", "base.ui.controls.row.trades"],
 			["F", "base.ui.controls.row.demand_hints"],
