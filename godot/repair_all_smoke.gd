@@ -381,7 +381,14 @@ func _check_pad_cancel(world, panel, cost_text: String) -> bool:
 	if world.budget_panel == null:
 		return false
 	world.budget_panel.focus_last()
-	ok = _check(world._dispatch_gamepad("ui_down"), "pad_down_to_maintenance") and ok
+	var maintenance_reached := false
+	for _step in range(64):
+		if not world._dispatch_gamepad("ui_down"):
+			break
+		if panel.focused_control_id() == "repair":
+			maintenance_reached = true
+			break
+	ok = _check(maintenance_reached, "pad_down_to_maintenance") and ok
 	ok = _check(panel.focused_control_id() == "repair", "pad_maintenance_focus") and ok
 	ok = _check(world._dispatch_gamepad("ui_accept"), "pad_open_confirm") and ok
 	ok = _check(panel.confirm_open(), "pad_confirm_visible") and ok
@@ -396,9 +403,21 @@ func _check_pad_cancel(world, panel, cost_text: String) -> bool:
 	ok = _check(not panel.confirm_open() and world.dashboard_visible,
 		"pad_cancel_keeps_dashboard") and ok
 	ok = _check(panel.focused_control_id() == "repair", "pad_cancel_refocuses") and ok
-	ok = _check(world._dispatch_gamepad("ui_up"), "pad_up_to_budget") and ok
-	ok = _check(world.budget_panel.has_row_focus(), "pad_budget_focus") and ok
-	ok = _check(world._dispatch_gamepad("ui_down"), "pad_down_back") and ok
+	ok = _check(world._dispatch_gamepad("ui_up"), "pad_up_to_previous") and ok
+	ok = _check(
+		world.budget_panel.has_row_focus()
+			or (world.happiness_panel != null and world.happiness_panel.has_row_focus())
+			or (world.zone_growth_panel != null and world.zone_growth_panel.has_control_focus()),
+		"pad_previous_focus"
+	) and ok
+	var refocus := false
+	for _step in range(64):
+		if not world._dispatch_gamepad("ui_down"):
+			break
+		if panel.focused_control_id() == "repair":
+			refocus = true
+			break
+	ok = _check(refocus, "pad_down_back") and ok
 	ok = _check(panel.focused_control_id() == "repair", "pad_maintenance_refocus") and ok
 	return ok
 
