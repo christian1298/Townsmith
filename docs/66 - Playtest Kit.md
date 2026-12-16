@@ -2,7 +2,7 @@
 title: Playtest Kit
 project: Townsmith
 status: active
-updated: 2026-12-10
+updated: 2026-12-16
 tags:
   - townsmith
   - playtest
@@ -15,11 +15,15 @@ tags:
 
 > [!info] What this note is
 > The kit for the Q-101 human playtest: a 30-minute route through the Phase 1 vertical slice, an observer checklist, timing and performance notes, five rating questions, and a place to record the result. Technical acceptance is already recorded in [[40 - Slice Acceptance Results]]; this kit covers the **human** half.
+>
+> **M0 handoff:** for the current 30–45 minute M0 First Settlement session, fresh-tester profile setup, `--profile m0` capture export/validation, and the after-session checklist, start with [[playtest/README|M0 playtest handoff]].
 
 > [!warning] One session per tester
 > Use a fresh tester who has not read [[65 - Tutorial]] or the rest of this vault. The point of Q-101 is to find where a new player gets stuck, not to confirm that the team can follow its own route.
 
 ## 1. Setup
+
+For the current M0 acceptance session, use the fresh-tester profile setup, capture-form launch, stage rows, export/validation commands, and cleanup checklist in [[playtest/README|M0 playtest handoff]]. The commands below remain the shorter Q-101 route.
 
 Run from the worktree that contains the build under test:
 

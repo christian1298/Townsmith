@@ -2,7 +2,7 @@
 title: Editor Roadmap
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-16
 tags: [editor, roadmap, phase-7]
 ---
 
@@ -79,7 +79,7 @@ tags: [editor, roadmap, phase-7]
 | `VOXEL_EDITOR_A11Y status=ok checks=24` | Voxel panel a11y |
 | `LAYOUT_SMOKE en=ok de=ok checks=24 status=ok` | Editor/UI layout in EN and DE |
 | `LOCALE_SMOKE en=ok de=ok keys=267 status=ok` | Editor and world strings present |
-| `M0_SMOKE status=ok smokes=16` | Full local M0 aggregate |
+| `M0_SMOKE status=ok smokes=17` | Full local M0 aggregate |
 | `AUTOSAVE_ASYNC status=ok checks=13 synced=1 busy=1 cleaned=1 prepare_ms=0.40` | Async durable write |
 | `AUTOSAVE_HITCH status=ok runs=10 median_ms=19.99 max_ms=22.89` | Sync autosave cost (evidence only; not a gate) |
 

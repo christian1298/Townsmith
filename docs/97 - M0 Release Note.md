@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-26
+updated: 2026-12-16
 tags: [release, m0, vertical-slice]
 ---
 
@@ -77,13 +77,13 @@ The pause overlay (`Esc`) adds Resume, Save Now, Main Menu, and Quit, plus maste
 - `scripts/smoke_m0.sh`: seventeen headless smokes, `M0_SMOKE status=ok smokes=17`.
 - Markers: `CAMPAIGN_PANEL checks=19`, `CAMPAIGN_PANEL_A11Y checks=5`, `CAMPAIGN_PANEL_HINT checks=5`, `CAMPAIGN_PANEL_PROGRESS checks=3`, `CAMPAIGN_TOAST checks=12`, `CAMPAIGN_INTRO checks=10`, `CAMPAIGN_BALANCE checks=14`, `PAUSE_MENU checks=41`, `PAUSE_MENU_SETTINGS checks=12`, `SAVE_AS checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1`, `CONTROLS_HELP checks=19 rows=20`, `CAMPAIGN_TRADE checks=5`, `SAVE_SLOTS checks=9`, `MAIN_MENU_SLOTS checks=63 slots=3 readable=1`, `MAIN_MENU_RESUME`/`MAIN_MENU_SAVE` green; playtest capture `PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok friction=1/5/2 marks=2 help=1/2/1`.
 - Evidence-only campaign frame probe: `CAMPAIGN_PERF frames=240 avg_ms=23.185 p95_ms=39.826` (Ryzen 9 7950X class, debug build, not a release benchmark).
-- CI consumes the same canonical list (scripts/m0_smoke_list.sh): the M0 smoke list job publishes it, the matrix joins each smoke, and the aggregate check name stays stable. `scripts/smoke_m0_list.sh` prints `M0_LIST status=ok entries=16 missing=0 stale=0` and fails on drift.
+- CI consumes the same canonical list (scripts/m0_smoke_list.sh): the M0 smoke list job publishes it, the matrix joins each smoke, and the aggregate check name stays stable. `scripts/smoke_m0_list.sh` prints `M0_LIST status=ok entries=17 missing=0 stale=0` and fails on drift.
 
 - CI runs all seventeen Godot M0 smokes individually (main menu, campaign panel, resume, world scene, pause menu, Save As, controls help, playtest capture, autosave UI, autosave dirty, campaign intro, campaign toast, campaign trade, campaign balance, save slots, main-menu slots) plus the content validation job; the aggregate `scripts/smoke_m0.sh` remains the one-command local gate over the same list.
 
 ## 5. Known gaps
 
-1. **No recorded human playtest yet.** The 30–45 minute completion claim is a design target, not measured evidence. M0.6 stays open until a full session is captured with `--profile m0`.
+1. **No recorded human playtest yet.** The 30–45 minute completion claim is a design target, not measured evidence. M0.6 stays open until a full session is captured with `--profile m0`; use the [[playtest/README|M0 playtest handoff]] runbook.
 2. Balance values are provisional (`docs/94 §20`); tune from the playtest, not from guesses.
 3. Free-play after completion is a message and continued sandbox, not a second objective chain.
 4. Population, industry, and needs are simplified cohorts behind the dashboard; M0 does not add new simulation depth.
