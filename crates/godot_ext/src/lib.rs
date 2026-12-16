@@ -47,7 +47,6 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
-AD
 use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers};
 use core_city::zone_growth::{
     evaluate_zone_growth, ZoneGrowthDemand, ZoneGrowthInput, ZoneGrowthReason, ZoneGrowthReport,
@@ -58,39 +57,41 @@ use core_city::zone_growth::{
 use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
     diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
-    normalize_rotation, plan_terraform, policy_placement_denial, projected_monthly_income,
-    resolve_settlement_tax, road_cost, road_tier_change_delta, road_tier_cost,
-    service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
-    summarize, summarize_district, summarize_heatmap, AchievementId, AchievementState,
-    AchievementStats, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath,
-    CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary, CityTier,
-    CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
-    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
-    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
-    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
-    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
-    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
-    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
-    RoadStore, RoadTier, RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport,
-    ServiceSite, ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest,
-    SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree, TerraformMode,
-    TerraformPlan, TerraformRequest, TerraformUndo, TourismAttraction, TourismAttractionKind,
-    TourismInput, TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine,
-    TransitLineRequest, TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
-    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
-    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
-    LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS,
-    MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
-    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
-    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
-    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    normalize_rotation, plan_repair_all, plan_terraform, policy_placement_denial,
+    projected_monthly_income, repair_all_with_treasury, resolve_settlement_tax, road_cost,
+    road_tier_change_delta, road_tier_cost, service_funding_percent_to_multiplier,
+    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
+    summarize_heatmap, AchievementId, AchievementState, AchievementStats, ActiveFire, AdvisorInput,
+    AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent,
+    CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport,
+    ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry,
+    CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
+    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
+    EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
+    FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
+    IndustryStore, InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput,
+    LandValueStore, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
+    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
+    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
+    RepairAllError, RepairAllPlan, ResearchStore, RoadError, RoadGraph, RoadRequest,
+    RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache, ServiceConsumer,
+    ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement,
+    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
+    TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest, TerraformUndo,
+    TourismAttraction, TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade,
+    TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport, TransitStore,
+    TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
+    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
+    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
+    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
+    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
+    SKIP_AT_FULL_CONDITION, SKIP_NOT_COMPLETE, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -1286,6 +1287,16 @@ struct BulldozeUndoReport {
     balance_after: f64,
     population_before: i64,
     population_after: i64,
+}
+
+/// Read-only batch repair quote shared by the preview and action payloads.
+struct RepairAllQuote {
+    plan: RepairAllPlan,
+    balance: f64,
+    treasury_open: bool,
+    bankrupt: bool,
+    code: &'static str,
+    can_repair: bool,
 }
 
 /// One serialized save waiting for the background durable write.
@@ -6004,6 +6015,227 @@ impl TownsmithCore {
         result.set("cost", 0.0);
         result.set("applied", false);
         result
+    }
+
+    /// Authoritative read-only preview for repairing every eligible building.
+    ///
+    /// Returns the eligible completed, damaged placements (`items`), their
+    /// unique-id `count`/`eligible`, the summed `total_cost`/`cost`, and
+    /// per-reason skip counts under `skips` (`not_complete`,
+    /// `at_full_condition`). A zero-eligible batch reports
+    /// `at_full_condition` (or `not_complete` when only sites are incomplete),
+    /// and damaged work with a closed or short treasury reports
+    /// `treasury_closed` / `insufficient_funds`. The query never mutates a
+    /// placement, construction site, treasury, or save byte.
+    #[func]
+    fn world_repair_all_preview(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.repair_all_quote(seed) {
+            Ok(quote) => repair_all_payload(&quote),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Authoritative batch repair of every eligible completed building.
+    ///
+    /// Charges the previewed total once through the same seed treasury path as
+    /// single repair, then restores each planned building with the same
+    /// condition/anchor repair semantics. A zero-eligible batch or an
+    /// unaffordable total refuses with the existing code and leaves every
+    /// placement, the treasury, and the save bytes untouched; a failed
+    /// mutation rolls back the whole batch and refunds the single charge.
+    #[func]
+    fn world_repair_all(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let quote = match self.repair_all_quote(seed) {
+            Ok(quote) => quote,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        if !quote.can_repair {
+            let mut result = repair_all_payload(&quote);
+            result.set("applied", false);
+            result.set("charged", 0.0);
+            result.set("charge", 0.0);
+            return result;
+        }
+        let balance_before = quote.balance;
+        let mutation = (|| -> Result<(Vec<RepairAllApplied>, f64), (&'static str, String)> {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_mut() else {
+                return Err(("no_world", "no world placement store is open".to_string()));
+            };
+            if store.seed != seed {
+                return Err((
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed".to_string(),
+                ));
+            }
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut economy_guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(economy) = economy_guard
+                .as_mut()
+                .filter(|economy| economy.seed == seed)
+            else {
+                return Err((
+                    "treasury_closed",
+                    "no treasury is open for this world".to_string(),
+                ));
+            };
+            let now_s = economy.days_elapsed * DAY_SECONDS;
+            let outcome = repair_all_with_treasury(
+                &mut store.placements,
+                &quote.plan,
+                |id| match construction.site(id) {
+                    Some(site) => (site.is_complete(), site.completed_at_s),
+                    None => (true, None),
+                },
+                now_s,
+                economy,
+            )
+            .map_err(|error| {
+                let message = match error {
+                    RepairAllError::ZeroEligible => {
+                        "no damaged completed buildings are eligible".to_string()
+                    }
+                    RepairAllError::InsufficientFunds => {
+                        "the treasury changed before the batch repair".to_string()
+                    }
+                    RepairAllError::StalePlan => {
+                        "the buildings changed before the batch repair".to_string()
+                    }
+                };
+                (error.code(), message)
+            })?;
+            Ok((outcome.repaired, economy.balance))
+        })();
+        match mutation {
+            Ok((repaired, balance_after)) => {
+                let charged = quote.plan.total_cost;
+                let mut result = repair_all_payload(&quote);
+                result.set("applied", true);
+                result.set("repaired", repaired.len() as i64);
+                result.set("count", repaired.len() as i64);
+                result.set("charged", charged);
+                result.set("charge", charged);
+                result.set("cost", charged);
+                result.set("total_cost", charged);
+                result.set("balance_before", balance_before);
+                result.set("balance_after", balance_after);
+                result.set("balance", balance_after);
+                result.set("can_repair", false);
+                result.set("code", &GString::from(""));
+                let mut repaired_items: Array<VarDictionary> = Array::new();
+                for entry in &repaired {
+                    let mut item = VarDictionary::new();
+                    item.set("id", entry.id as i64);
+                    item.set("condition_before", f64::from(entry.condition_before));
+                    item.set("condition_after", f64::from(entry.condition_after));
+                    item.set("cost", entry.cost);
+                    repaired_items.push(&item);
+                }
+                result.set("repaired_items", &repaired_items.to_variant());
+                result
+            }
+            Err((code, message)) => {
+                if code == "stale_plan" {
+                    // Keep the single-repair vocabulary: a changed batch is
+                    // refused with the same codes the preview uses.
+                    let mut result = repair_all_payload(&quote);
+                    result.set("applied", false);
+                    result.set("charged", 0.0);
+                    result.set("charge", 0.0);
+                    result.set("can_repair", false);
+                    result.set("code", &GString::from(SKIP_AT_FULL_CONDITION));
+                    return result;
+                }
+                if code == "insufficient_funds" || code == "treasury_closed" {
+                    let mut result = repair_all_payload(&quote);
+                    result.set("applied", false);
+                    result.set("charged", 0.0);
+                    result.set("charge", 0.0);
+                    result.set("can_repair", false);
+                    result.set("code", &GString::from(code));
+                    return result;
+                }
+                let mut result = placement_simple_error(code, message);
+                result.set("applied", false);
+                result.set("charged", 0.0);
+                result.set("charge", 0.0);
+                result
+            }
+        }
+    }
+
+    /// Read-only batch quote computed from the live world, construction sites,
+    /// and treasury clock. Never mutates any lock target.
+    fn repair_all_quote(&self, seed: u64) -> Result<RepairAllQuote, (&'static str, String)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return Err(("no_world", "no world placement store is open".to_string()));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed".to_string(),
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (now_s, balance, treasury_open, bankrupt) = match economy.as_ref() {
+            Some(economy) if economy.seed == seed => (
+                economy.days_elapsed * DAY_SECONDS,
+                economy.balance,
+                true,
+                economy.bankrupt,
+            ),
+            _ => (0.0, 0.0, false, false),
+        };
+        let plan = plan_repair_all(
+            &store.placements,
+            |id| match construction.site(id) {
+                Some(site) => (site.is_complete(), site.completed_at_s),
+                None => (true, None),
+            },
+            now_s,
+        );
+        let affordable = treasury_open && !bankrupt && balance >= plan.total_cost;
+        let code = if plan.items.is_empty() {
+            if plan.skipped_not_complete > 0 && plan.skipped_at_full_condition == 0 {
+                SKIP_NOT_COMPLETE
+            } else {
+                SKIP_AT_FULL_CONDITION
+            }
+        } else if !treasury_open {
+            "treasury_closed"
+        } else if !affordable {
+            "insufficient_funds"
+        } else {
+            ""
+        };
+        Ok(RepairAllQuote {
+            plan,
+            balance,
+            treasury_open,
+            bankrupt,
+            code,
+            can_repair: code.is_empty(),
+        })
     }
 
     /// Authoritative preview for upgrading one building's material tier.
@@ -18919,6 +19151,46 @@ fn apply_placement_voxel_edits(
         "edit_count": record.delta_count(),
     })
     .to_string()
+}
+
+/// Serialize one batch repair quote into the stable bridge payload.
+fn repair_all_payload(quote: &RepairAllQuote) -> VarDictionary {
+    let total_cost = quote.plan.total_cost;
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("found", true);
+    result.set("count", quote.plan.items.len() as i64);
+    result.set("eligible", quote.plan.items.len() as i64);
+    result.set("cost", total_cost);
+    result.set("total_cost", total_cost);
+    result.set("balance", quote.balance);
+    result.set("treasury_open", quote.treasury_open);
+    result.set(
+        "affordable",
+        quote.treasury_open && !quote.bankrupt && quote.balance >= total_cost,
+    );
+    result.set("can_repair", quote.can_repair);
+    result.set("code", &GString::from(quote.code));
+    let mut skips = VarDictionary::new();
+    skips.set(SKIP_NOT_COMPLETE, quote.plan.skipped_not_complete as i64);
+    skips.set(
+        SKIP_AT_FULL_CONDITION,
+        quote.plan.skipped_at_full_condition as i64,
+    );
+    result.set("skips", &skips.to_variant());
+    result.set("skipped", quote.plan.skipped_total() as i64);
+    let mut items: Array<VarDictionary> = Array::new();
+    for item in &quote.plan.items {
+        let mut entry = VarDictionary::new();
+        entry.set("id", item.id as i64);
+        entry.set("name", &GString::from(item.name.as_str()));
+        entry.set("condition", f64::from(item.condition_before));
+        entry.set("condition_before", f64::from(item.condition_before));
+        entry.set("cost", item.cost);
+        items.push(&entry);
+    }
+    result.set("items", &items.to_variant());
+    result
 }
 
 fn placement_simple_error(code: &str, message: impl Into<String>) -> VarDictionary {

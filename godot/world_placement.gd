@@ -37,6 +37,7 @@ const BusLines = preload("res://bus_lines.gd")
 const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
+const MaintenancePanel = preload("res://maintenance_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -172,6 +173,10 @@ const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Maintenance section owns while focused.
+const MAINTENANCE_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -812,6 +817,11 @@ var bus_markers_chip_label: Label
 var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var zone_growth_panel: VBoxContainer
+var maintenance_panel: VBoxContainer
+## Batch Repair all handler call counter for the headless contract. Process
+## state only; it proves one click reaches the bridge once.
+var _repair_all_calls := 0
+var last_repair_all_result: Dictionary = {}
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 ## Focusable F1 dashboard row that launches the in-game district policy rate
@@ -1980,6 +1990,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				_close_building_detail()
 				return
+			if dashboard_visible and maintenance_panel != null \
+					and maintenance_panel.cancel_confirm():
+				return
 			if _cancel_building_move():
 				return
 			if _cancel_terraform():
@@ -2033,6 +2046,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# The F1 Maintenance section owns Enter/A while its button or inline
+			# confirmation has focus, and B cancels an open confirmation first.
+			if dashboard_visible and maintenance_panel != null \
+					and maintenance_panel.confirm_open() \
+					and event.physical_keycode == KEY_B and not event.shift_pressed:
+				maintenance_panel.cancel_confirm()
+				return
+			if dashboard_visible and maintenance_panel != null \
+					and maintenance_panel.has_control_focus() \
+					and (event.physical_keycode == KEY_ENTER \
+						or event.physical_keycode == KEY_KP_ENTER) \
+					and not event.shift_pressed:
+				if maintenance_panel.handle_accept():
+					return
 			# Alt+R cycles the pending road surface tier or edits the aimed /
 			# selected committed road. Checked before the rotate binding.
 			if event.physical_keycode == KEY_R and event.alt_pressed:
@@ -3077,6 +3104,11 @@ func _setup_ui() -> void:
 	zone_growth_panel.name = "ZoneGrowthPanel"
 	zone_growth_panel.configure(i18n)
 	dashboard_box.add_child(zone_growth_panel)
+	maintenance_panel = MaintenancePanel.new()
+	maintenance_panel.name = "MaintenancePanel"
+	maintenance_panel.configure(i18n)
+	maintenance_panel.repair_all_requested.connect(_on_repair_all_requested)
+	dashboard_box.add_child(maintenance_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -5618,6 +5650,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			and BUDGET_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_down" \
+				and budget_panel.focused_index() == budget_panel.rows().size() - 1 \
+				and maintenance_panel != null and maintenance_panel.focus_first():
+			handled = true
 		elif action == "ui_up" and budget_panel.focused_index() == 0:
 			if dashboard_policy_button != null:
 				handled = _focus_dashboard_policy_row()
@@ -5642,6 +5678,20 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_first()
 		else:
 			handled = zone_mix_panel.handle_pad(action)
+	elif dashboard_visible and maintenance_panel != null \
+			and maintenance_panel.has_control_focus() \
+			and MAINTENANCE_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel" and not maintenance_panel.confirm_open():
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and not maintenance_panel.confirm_open():
+			handled = budget_panel != null and budget_panel.focus_last()
+		elif action in ["ui_left", "ui_right"] \
+				and not maintenance_panel.confirm_open():
+			handled = true
+		elif action == "ui_down" and not maintenance_panel.confirm_open():
+			handled = maintenance_panel.focus_first()
+		else:
+			handled = maintenance_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -10974,6 +11024,32 @@ func _on_building_repair_requested(placement_id: int) -> void:
 	_update_hud()
 
 
+## Batch maintenance from the F1 Maintenance section's inline confirm. The
+## bridge charges the previewed total once and repairs every eligible building
+## atomically; the shell only announces the result and refreshes its panels.
+func _on_repair_all_requested() -> void:
+	if _editing_blocked():
+		return
+	_repair_all_calls += 1
+	var result: Dictionary = core.world_repair_all(SEED)
+	last_repair_all_result = result
+	if bool(result.get("ok", false)) and bool(result.get("applied", false)):
+		var repaired := int(result.get("repaired", result.get("count", 0)))
+		var charged := float(result.get("charged", result.get("cost", 0.0)))
+		_show_campaign_toast(i18n.t("base.ui.maintenance.done", {
+			"count": i18n.format_int(repaired),
+			"cost": i18n.format_float(charged, 2),
+		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+	else:
+		var code := str(result.get("code", result.get("error_code", "unknown")))
+		_show_campaign_toast(i18n.t("base.ui.maintenance.failed", {"code": code}),
+			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_update_dashboard()
+	_update_hud()
+	_update_building_detail()
+	_refresh_first_hour_guide()
+
+
 ## Material upgrade (D-024) from the detail card's confirm. The bridge is the
 ## only authority: it charges the previewed cost, preserves id/condition, and
 ## refuses with `insufficient_funds` without touching the tier.
@@ -11929,11 +12005,15 @@ func _toggle_dashboard() -> bool:
 	settlement_remove_armed_id = -1
 	if not dashboard_visible:
 		_cancel_settlement_rename()
+		if maintenance_panel != null:
+			maintenance_panel.dismiss_confirm()
 	if dashboard_panel != null:
 		dashboard_panel.visible = dashboard_visible
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+		if maintenance_panel != null:
+			maintenance_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -12168,6 +12248,8 @@ func _update_dashboard() -> void:
 		budget_panel.refresh(core.budget_breakdown(SEED))
 	if zone_growth_panel != null:
 		zone_growth_panel.refresh(core.zone_growth_readiness(SEED))
+	if maintenance_panel != null:
+		maintenance_panel.refresh(core.world_repair_all_preview(SEED))
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"

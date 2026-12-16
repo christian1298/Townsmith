@@ -18,7 +18,8 @@
 //! `1.0` and are skipped while pristine, so a save written before this module
 //! existed loads at full condition and re-serializes byte-identically.
 
-use crate::economy::DAY_SECONDS;
+use crate::economy::{Economy, DAY_SECONDS};
+use crate::placement::Placement;
 
 /// Condition lost per simulated year of structure age.
 pub const CONDITION_DECAY_PER_YEAR: f32 = 0.02;
@@ -109,6 +110,210 @@ pub struct RepairOutcome {
     pub applied: bool,
 }
 
+/// Skip reason code for a placement still under construction.
+pub const SKIP_NOT_COMPLETE: &str = "not_complete";
+
+/// Skip reason code for a completed placement that is already pristine.
+pub const SKIP_AT_FULL_CONDITION: &str = "at_full_condition";
+
+/// One eligible building in a batch repair plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepairAllItem {
+    /// Placement id, unique within the plan.
+    pub id: u64,
+    /// Display name copied from the placement.
+    pub name: String,
+    /// Condition measured before the repair at the plan clock.
+    pub condition_before: f32,
+    /// Authoritative single-repair price at the plan clock.
+    pub cost: f64,
+}
+
+/// Read-only deterministic plan for repairing every eligible placement.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RepairAllPlan {
+    /// Eligible damaged, completed placements in store order.
+    pub items: Vec<RepairAllItem>,
+    /// Sum of the eligible item costs, charged once by the batch action.
+    pub total_cost: f64,
+    /// Placements skipped because their construction site is not complete.
+    pub skipped_not_complete: usize,
+    /// Completed placements skipped because their condition is already full.
+    pub skipped_at_full_condition: usize,
+}
+
+impl RepairAllPlan {
+    /// Number of eligible placements.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Total skipped placements across every reason.
+    #[must_use]
+    pub fn skipped_total(&self) -> usize {
+        self.skipped_not_complete + self.skipped_at_full_condition
+    }
+
+    /// Count skipped for one stable reason code.
+    #[must_use]
+    pub fn skip_count(&self, reason: &str) -> usize {
+        match reason {
+            SKIP_NOT_COMPLETE => self.skipped_not_complete,
+            SKIP_AT_FULL_CONDITION => self.skipped_at_full_condition,
+            _ => 0,
+        }
+    }
+}
+
+/// One building actually repaired by a batch action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepairAllApplied {
+    /// Placement id repaired exactly once.
+    pub id: u64,
+    /// Condition measured before the repair.
+    pub condition_before: f32,
+    /// Condition after the repair; always [`FULL_CONDITION`].
+    pub condition_after: f32,
+    /// Price charged for this building.
+    pub cost: f64,
+}
+
+/// Result of an applied batch repair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepairAllOutcome {
+    /// Repaired buildings in store order.
+    pub repaired: Vec<RepairAllApplied>,
+    /// Total price charged once through the treasury.
+    pub total_cost: f64,
+}
+
+/// Refusal reason for a batch repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepairAllError {
+    /// The plan had no eligible placements.
+    ZeroEligible,
+    /// The treasury could not pay the plan's total cost.
+    InsufficientFunds,
+    /// A planned placement changed before it could be repaired.
+    StalePlan,
+}
+
+impl RepairAllError {
+    /// Stable refusal code matching the single-building repair vocabulary.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ZeroEligible => SKIP_AT_FULL_CONDITION,
+            Self::InsufficientFunds => "insufficient_funds",
+            Self::StalePlan => "stale_plan",
+        }
+    }
+}
+
+/// Build the deterministic batch repair plan at `now_s`.
+///
+/// `completion` returns `(complete, completed_at_s)` for a placement id,
+/// matching the construction store contract: an absent site is complete with
+/// no completion timestamp. Every placement is visited once in store order,
+/// so item ids are unique by construction. An incomplete site is skipped as
+/// [`SKIP_NOT_COMPLETE`]; a completed site at or above [`FULL_CONDITION`] is
+/// skipped as [`SKIP_AT_FULL_CONDITION`]. The plan is read-only and never
+/// mutates a placement or a treasury.
+#[must_use]
+pub fn plan_repair_all<F>(placements: &[Placement], mut completion: F, now_s: f64) -> RepairAllPlan
+where
+    F: FnMut(u64) -> (bool, Option<f64>),
+{
+    let mut plan = RepairAllPlan::default();
+    for placement in placements {
+        let (complete, completed_at_s) = completion(placement.id);
+        if !complete {
+            plan.skipped_not_complete += 1;
+            continue;
+        }
+        let condition_before = placement.condition_at(completed_at_s, now_s);
+        if condition_before >= FULL_CONDITION {
+            plan.skipped_at_full_condition += 1;
+            continue;
+        }
+        let cost = repair_cost(placement.material_cost, condition_before);
+        plan.total_cost += cost;
+        plan.items.push(RepairAllItem {
+            id: placement.id,
+            name: placement.name.clone(),
+            condition_before,
+            cost,
+        });
+    }
+    plan
+}
+
+/// Apply a planned batch repair atomically through the treasury.
+///
+/// Charges `plan.total_cost` once with [`Economy::try_charge_road`], the same
+/// treasury path the single-repair bridge uses, then repairs each planned
+/// building with [`Placement::repair`] so condition, anchor, and repair stamp
+/// match a single repair exactly. If the charge is refused, the plan is empty,
+/// or any planned building is missing/changed, nothing is charged and every
+/// placement remains unchanged (a partial mutation is rolled back and any
+/// charge is refunded).
+pub fn repair_all_with_treasury<F>(
+    placements: &mut [Placement],
+    plan: &RepairAllPlan,
+    mut completion: F,
+    now_s: f64,
+    treasury: &mut Economy,
+) -> Result<RepairAllOutcome, RepairAllError>
+where
+    F: FnMut(u64) -> (bool, Option<f64>),
+{
+    if plan.items.is_empty() {
+        return Err(RepairAllError::ZeroEligible);
+    }
+    let planned_total: f64 = plan.items.iter().map(|item| item.cost).sum();
+    if !plan.total_cost.is_finite() || (planned_total - plan.total_cost).abs() > 1e-6 {
+        return Err(RepairAllError::StalePlan);
+    }
+    if !treasury.try_charge_road(plan.total_cost) {
+        return Err(RepairAllError::InsufficientFunds);
+    }
+    let snapshot = placements.to_vec();
+    let mut repaired = Vec::with_capacity(plan.items.len());
+    for item in &plan.items {
+        let Some(index) = placements
+            .iter()
+            .position(|placement| placement.id == item.id)
+        else {
+            placements.clone_from_slice(&snapshot);
+            treasury.refund_road(plan.total_cost);
+            return Err(RepairAllError::StalePlan);
+        };
+        let (complete, completed_at_s) = completion(item.id);
+        if !complete {
+            placements.clone_from_slice(&snapshot);
+            treasury.refund_road(plan.total_cost);
+            return Err(RepairAllError::StalePlan);
+        }
+        let outcome = placements[index].repair(completed_at_s, now_s);
+        if !outcome.applied || (outcome.cost - item.cost).abs() > 1e-9 {
+            placements.clone_from_slice(&snapshot);
+            treasury.refund_road(plan.total_cost);
+            return Err(RepairAllError::StalePlan);
+        }
+        repaired.push(RepairAllApplied {
+            id: item.id,
+            condition_before: outcome.condition_before,
+            condition_after: outcome.condition_after,
+            cost: outcome.cost,
+        });
+    }
+    Ok(RepairAllOutcome {
+        repaired,
+        total_cost: plan.total_cost,
+    })
+}
+
 /// Whether a stored condition is pristine and can be omitted from the save.
 ///
 /// Values at or above [`FULL_CONDITION`] are skipped so an untouched save keeps
@@ -169,5 +374,224 @@ mod tests {
         assert!(condition_is_pristine(&1.5));
         assert!(!condition_is_pristine(&0.99));
         assert_eq!(full_condition(), 1.0);
+    }
+
+    fn request(x: f32, z: f32) -> crate::placement::PlacementRequest {
+        crate::placement::PlacementRequest {
+            blueprint_id: "local:house".to_string(),
+            blueprint_hash: "blake3:test".to_string(),
+            blueprint_path: "/townsmith/house.tsbp".to_string(),
+            name: "House".to_string(),
+            bounds_m: [6.0, 4.0, 6.0],
+            center_x: x,
+            center_z: z,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 2,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        }
+    }
+
+    fn two_placements() -> Vec<Placement> {
+        let mut store = crate::placement::PlacementStore::new(2026);
+        let flat = |_x: i64, _z: i64| 32_u16;
+        store.place(&request(100.0, 100.0), flat).expect("first");
+        store.place(&request(120.0, 100.0), flat).expect("second");
+        store.placements
+    }
+
+    fn aged_ten_years() -> f64 {
+        years(10.0)
+    }
+
+    #[test]
+    fn batch_plan_skips_incomplete_and_pristine_with_unique_ids() {
+        let placements = two_placements();
+        let now = aged_ten_years();
+        let mut plan = plan_repair_all(&placements, |_id| (true, Some(0.0)), now);
+        assert_eq!(plan.count(), 2);
+        assert_eq!(plan.skipped_total(), 0);
+        assert!((plan.total_cost - 10.0).abs() < 1e-4);
+        let ids: std::collections::HashSet<u64> = plan.items.iter().map(|item| item.id).collect();
+        assert_eq!(ids.len(), 2, "each placement appears once");
+        assert_eq!(plan.items[0].id, placements[0].id);
+        assert_eq!(plan.items[1].id, placements[1].id);
+        assert!((plan.items[0].condition_before - 0.8).abs() < 0.01);
+        assert_eq!(plan.skip_count(SKIP_NOT_COMPLETE), 0);
+        assert_eq!(plan.skip_count(SKIP_AT_FULL_CONDITION), 0);
+
+        // Second placement under construction, first pristine at the same clock.
+        let skipped = plan_repair_all(
+            &placements,
+            |id| {
+                if id == placements[0].id {
+                    (true, Some(now))
+                } else {
+                    (false, None)
+                }
+            },
+            now,
+        );
+        assert!(skipped.items.is_empty());
+        assert_eq!(skipped.skipped_not_complete, 1);
+        assert_eq!(skipped.skipped_at_full_condition, 1);
+        assert_eq!(skipped.skip_count(SKIP_NOT_COMPLETE), 1);
+        assert_eq!(skipped.skip_count(SKIP_AT_FULL_CONDITION), 1);
+        assert_eq!(skipped.items.len(), 0);
+        assert_eq!(skipped.total_cost, 0.0);
+        // The plan is read-only and leaves the stored placements pristine.
+        assert!(placements
+            .iter()
+            .all(|placement| placement.condition == 1.0));
+        assert!(placements
+            .iter()
+            .all(|placement| placement.condition_at_s.is_none()));
+        let _ = &mut plan;
+    }
+
+    #[test]
+    fn batch_repair_charges_once_resets_anchor_and_round_trips() {
+        let mut placements = two_placements();
+        let now = aged_ten_years();
+        let plan = plan_repair_all(&placements, |_id| (true, Some(0.0)), now);
+        let mut treasury = Economy::new(2026);
+        let balance_before = treasury.balance;
+        let outcome = repair_all_with_treasury(
+            &mut placements,
+            &plan,
+            |_id| (true, Some(0.0)),
+            now,
+            &mut treasury,
+        )
+        .expect("batch repair");
+        assert_eq!(outcome.repaired.len(), 2);
+        assert_eq!(outcome.total_cost, plan.total_cost);
+        assert!((treasury.balance - (balance_before - plan.total_cost)).abs() < 1e-9);
+        assert_eq!(treasury.construction_spent, 0.0);
+        let applied_ids: std::collections::HashSet<u64> =
+            outcome.repaired.iter().map(|entry| entry.id).collect();
+        assert_eq!(applied_ids.len(), 2);
+        for placement in &placements {
+            assert!((placement.condition - FULL_CONDITION).abs() < f32::EPSILON);
+            assert_eq!(placement.condition_at_s, Some(now));
+        }
+
+        // A second plan is empty: a pristine batch is a free no-op forever.
+        let again = plan_repair_all(&placements, |_id| (true, Some(0.0)), now);
+        assert_eq!(again.count(), 0);
+        assert_eq!(again.skipped_at_full_condition, 2);
+        let before = treasury.balance;
+        let refusal = repair_all_with_treasury(
+            &mut placements,
+            &again,
+            |_id| (true, Some(0.0)),
+            now,
+            &mut treasury,
+        )
+        .expect_err("empty plan refused");
+        assert_eq!(refusal, RepairAllError::ZeroEligible);
+        assert_eq!(refusal.code(), SKIP_AT_FULL_CONDITION);
+        assert_eq!(treasury.balance, before);
+
+        // The reset, its stamp, and the treasury survive save/load.
+        let json = serde_json::to_string(&placements).expect("json");
+        let decoded: Vec<Placement> = serde_json::from_str(&json).expect("load");
+        assert_eq!(decoded, placements);
+        assert!(decoded
+            .iter()
+            .all(|placement| placement.condition_at_s == Some(now)));
+        let reloaded_plan = plan_repair_all(&decoded, |_id| (true, Some(0.0)), now);
+        assert_eq!(reloaded_plan.count(), 0);
+    }
+
+    #[test]
+    fn batch_repair_refuses_insufficient_funds_atomically() {
+        let mut placements = two_placements();
+        let now = aged_ten_years();
+        let plan = plan_repair_all(&placements, |_id| (true, Some(0.0)), now);
+        let mut treasury = Economy::new(2026);
+        treasury.balance = 1.0;
+        treasury.bankrupt = false;
+        let balance_before = treasury.balance;
+        let before_json = serde_json::to_string(&placements).expect("json");
+        let refusal = repair_all_with_treasury(
+            &mut placements,
+            &plan,
+            |_id| (true, Some(0.0)),
+            now,
+            &mut treasury,
+        )
+        .expect_err("insufficient funds");
+        assert_eq!(refusal, RepairAllError::InsufficientFunds);
+        assert_eq!(refusal.code(), "insufficient_funds");
+        assert_eq!(treasury.balance, balance_before);
+        assert_eq!(treasury.construction_spent, 0.0);
+        assert_eq!(
+            serde_json::to_string(&placements).expect("json"),
+            before_json
+        );
+        assert!(placements
+            .iter()
+            .all(|placement| placement.condition == 1.0));
+        assert!(placements
+            .iter()
+            .all(|placement| placement.condition_at_s.is_none()));
+
+        // A plan whose second building became pristine after planning rolls
+        // back the first building's mutation and the single charge.
+        treasury.balance = 100.0;
+        let stale_balance_before = treasury.balance;
+        let _ = placements[1].repair(Some(0.0), now);
+        let changed_json = serde_json::to_string(&placements).expect("json");
+        let stale = repair_all_with_treasury(
+            &mut placements,
+            &plan,
+            |_id| (true, Some(0.0)),
+            now,
+            &mut treasury,
+        )
+        .expect_err("stale plan");
+        assert_eq!(stale, RepairAllError::StalePlan);
+        assert_eq!(treasury.balance, stale_balance_before);
+        assert_eq!(
+            serde_json::to_string(&placements).expect("json"),
+            changed_json,
+            "the first building's repair is rolled back and the second stays as it was"
+        );
+        assert!(placements[0].condition_at_s.is_none());
+        assert_eq!(placements[1].condition_at_s, Some(now));
+    }
+
+    #[test]
+    fn pristine_batch_plan_keeps_old_save_bytes_identical() {
+        let placements = two_placements();
+        let before_json = serde_json::to_string(&placements).expect("json");
+        let mut treasury = Economy::new(2026);
+        let balance_before = treasury.balance;
+        // An old save has no condition fields at all; the plan treats the
+        // completed records as pristine and leaves the bytes untouched.
+        let plan = plan_repair_all(&placements, |_id| (true, None), 0.0);
+        assert!(plan.items.is_empty());
+        assert_eq!(plan.skipped_at_full_condition, 2);
+        assert_eq!(
+            serde_json::to_string(&placements).expect("json"),
+            before_json
+        );
+        assert!(repair_all_with_treasury(
+            &mut placements.clone(),
+            &plan,
+            |_id| (true, None),
+            0.0,
+            &mut treasury,
+        )
+        .is_err());
+        assert_eq!(treasury.balance, balance_before);
+        assert_eq!(
+            serde_json::to_string(&placements).expect("json"),
+            before_json
+        );
+        assert!(!before_json.contains("condition_at_s"));
     }
 }

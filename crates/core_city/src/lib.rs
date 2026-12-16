@@ -273,8 +273,10 @@ pub use registry::{
 };
 pub use repair::{
     clamp_condition, condition_at, condition_is_pristine, decay_condition, full_condition,
-    repair_cost, RepairOutcome, CONDITION_DECAY_PER_YEAR, FULL_CONDITION, MIN_CONDITION,
-    REPAIR_COST_FRACTION, SECONDS_PER_YEAR,
+    plan_repair_all, repair_all_with_treasury, repair_cost, RepairAllApplied, RepairAllError,
+    RepairAllItem, RepairAllOutcome, RepairAllPlan, RepairOutcome, CONDITION_DECAY_PER_YEAR,
+    FULL_CONDITION, MIN_CONDITION, REPAIR_COST_FRACTION, SECONDS_PER_YEAR, SKIP_AT_FULL_CONDITION,
+    SKIP_NOT_COMPLETE,
 };
 pub use research::{
     ResearchError, ResearchStore, ResearchTick, ResearchUnlock, TechNode, TechTree,
