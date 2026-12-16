@@ -32,6 +32,7 @@ const DemandHints = preload("res://demand_hints.gd")
 const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
+const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
@@ -86,6 +87,7 @@ const GAMEPAD_ACTIONS := [
 	"time_focus",
 	"guide",
 	"detail",
+	"bus_markers",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -144,6 +146,7 @@ const BUS_DEFAULT_FARE := 2.0
 const BUS_MAX_STOPS := 256
 const BUS_AIM_RADIUS_M := 8.0
 const BUS_REFRESH_SECONDS := 1.0
+const BUS_MARKERS_REFRESH_SECONDS := 1.0
 ## Bulldoze outline. The fill is deliberately translucent so the red box reads
 ## as a target, not a replacement mesh. The pulse is skipped entirely under
 ## Reduced motion (docs/102); it never changes the target or the refund.
@@ -765,6 +768,14 @@ var bus_refresh_accum := 0.0
 var _bus_hover_valid := false
 var _bus_hover_cell := Vector2i(-999999, -999999)
 var _bus_last_commit: Dictionary = {}
+## Read-only bus stop/riders overlay (Ctrl+M). Draws one stop post per snapped
+## stop cell and one rider capsule per line; view only, never a bridge write.
+## Its chip and focusable button use distinct names from the bus line tool.
+var bus_markers
+var bus_markers_refresh_accum := 0.0
+var bus_markers_chip: PanelContainer
+var bus_markers_chip_label: Label
+var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
@@ -879,6 +890,7 @@ const CONTROLS_HELP_KEYS := [
 	"Shift+G",
 	"Shift+T",
 	"Shift+L",
+	"Ctrl+M",
 	"I / U / K",
 	"F",
 	"Shift+F",
@@ -1474,6 +1486,14 @@ func _process(delta: float) -> void:
 			_refresh_bus_overlay()
 	else:
 		bus_refresh_accum = 0.0
+	# Bus stop posts and rider markers refresh once a second while enabled.
+	if bus_markers != null and bus_markers.is_enabled():
+		bus_markers_refresh_accum += delta
+		if bus_markers_refresh_accum >= BUS_MARKERS_REFRESH_SECONDS:
+			bus_markers_refresh_accum = 0.0
+			_refresh_bus_markers()
+	else:
+		bus_markers_refresh_accum = 0.0
 	if service_coverage_visible:
 		service_coverage_refresh_accum += delta
 		if service_coverage_refresh_accum >= SERVICE_COVERAGE_REFRESH_SECONDS:
@@ -2088,7 +2108,13 @@ func _unhandled_input(event: InputEvent) -> void:
 							# `Shift+M` is the move tool. Plain `M` is the
 							# minimap, so the chord is not free-standing.
 							_toggle_building_move()
-					elif not event.ctrl_pressed:
+					elif event.ctrl_pressed:
+						# `Ctrl+M` is the read-only bus stop/riders overlay.
+						# Plain `M` stays the minimap; the chord was free in
+						# Mayor mode (the minimap branch deliberately skipped
+						# Ctrl+modified presses).
+						_toggle_bus_markers()
+					else:
 						# Read-only view toggle. M is otherwise the Architect-mode
 						# "back to Mayor" key, which is handled before this match.
 						_toggle_minimap()
@@ -2963,6 +2989,7 @@ func _setup_ui() -> void:
 	_setup_stamp_ui(layer)
 	_setup_stalled_ui(layer)
 	_setup_bus_ui(layer)
+	_setup_bus_markers(layer)
 	_setup_building_move(layer)
 	_setup_terraform(layer)
 	_setup_pedestrian(layer)
@@ -3698,6 +3725,8 @@ func _photo_hud_items() -> Array:
 		achievements_panel,
 		bus_chip,
 		bus_button,
+		bus_markers_chip,
+		bus_markers_button,
 	]
 
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
@@ -3713,6 +3742,7 @@ func _photo_world_items() -> Array:
 		pedestrian_tool,
 		event_markers_root,
 		bus_overlay,
+		bus_markers,
 	]
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
@@ -4783,6 +4813,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "guide"
 			JOY_BUTTON_RIGHT_SHOULDER:
 				return "detail"
+			JOY_BUTTON_MISC1:
+				return "bus_markers"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -5019,6 +5051,9 @@ func _dispatch_gamepad(action: String) -> bool:
 					handled = true
 				else:
 					handled = _focus_detail_card()
+			"bus_markers":
+				_toggle_bus_markers()
+				handled = true
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -6631,6 +6666,144 @@ func _refresh_bus_chip() -> void:
 		"hint": _bus_tool_hint() if bus_mode else i18n.t("base.ui.bus.chip_hint"),
 	})
 	bus_chip_label.accessibility_description = bus_chip_label.accessibility_name
+
+
+# --- Read-only bus stop markers (Ctrl+M, docs/100 B-76) --------------------
+
+## Bus stop posts and moving riders. Built once before photo mode captures the
+## HUD/world hide lists; the node owns no instance until enabled. The
+## focusable button sits between the bus line tool button and the build strip,
+## and the pad MISC1 action mirrors the keyboard chord.
+func _setup_bus_markers(layer: CanvasLayer) -> void:
+	bus_markers = BusMarkers.new()
+	bus_markers.name = "BusMarkers"
+	bus_markers.configure(i18n)
+	add_child(bus_markers)
+
+	bus_markers_chip = PanelContainer.new()
+	bus_markers_chip.name = "BusMarkersChip"
+	bus_markers_chip.anchor_top = 1.0
+	bus_markers_chip.anchor_bottom = 1.0
+	bus_markers_chip.offset_left = 16.0
+	bus_markers_chip.offset_right = 540.0
+	bus_markers_chip.offset_top = -396.0
+	bus_markers_chip.offset_bottom = -352.0
+	bus_markers_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bus_markers_chip.focus_mode = Control.FOCUS_NONE
+	bus_markers_chip.visible = false
+	var chip_style := StyleBoxFlat.new()
+	chip_style.bg_color = Color(0.06, 0.1, 0.12, 0.92)
+	chip_style.border_color = Color(0.4, 0.82, 0.95, 0.9)
+	chip_style.set_border_width_all(2)
+	chip_style.set_corner_radius_all(8)
+	bus_markers_chip.add_theme_stylebox_override("panel", chip_style)
+	layer.add_child(bus_markers_chip)
+	bus_markers_chip_label = Label.new()
+	bus_markers_chip_label.name = "BusMarkersChipLabel"
+	bus_markers_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bus_markers_chip_label.add_theme_font_size_override("font_size", 14)
+	bus_markers_chip_label.add_theme_color_override("font_color", Color(0.84, 0.96, 1.0))
+	bus_markers_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bus_markers_chip.add_child(bus_markers_chip_label)
+
+	bus_markers_button = Button.new()
+	bus_markers_button.name = "BusMarkersButton"
+	bus_markers_button.text = i18n.t("base.ui.bus_markers.button")
+	bus_markers_button.focus_mode = Control.FOCUS_ALL
+	bus_markers_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	bus_markers_button.anchor_left = 0.5
+	bus_markers_button.anchor_right = 0.5
+	bus_markers_button.anchor_top = 1.0
+	bus_markers_button.anchor_bottom = 1.0
+	bus_markers_button.offset_left = -572.0
+	bus_markers_button.offset_right = -428.0
+	bus_markers_button.offset_top = -54.0
+	bus_markers_button.offset_bottom = -14.0
+	bus_markers_button.add_theme_font_size_override("font_size", 14)
+	bus_markers_button.add_theme_color_override("font_color", Color(0.72, 0.95, 1.0))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.04, 0.12, 0.14, 0.86)
+	ring.border_color = Color(0.30, 0.92, 1.0, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	bus_markers_button.add_theme_stylebox_override("focus", ring)
+	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
+	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
+	bus_markers_button.pressed.connect(_toggle_bus_markers)
+	layer.add_child(bus_markers_button)
+
+
+## Ctrl+M / pad MISC1 view toggle only: no bridge write, no simulation step,
+## no save change.
+func _toggle_bus_markers() -> bool:
+	if bus_markers == null:
+		return false
+	if _editing_blocked():
+		return false
+	var enabled: bool = bus_markers.toggle()
+	var state := _refresh_bus_markers()
+	if enabled:
+		_show_campaign_toast(bus_markers.legend_text(), CAMPAIGN_TOAST_SECONDS, "info", "system")
+	_update_hud()
+	return enabled
+
+
+## One bounded read per call. The overlay is a pure function of these payloads,
+## so the smoke feeds fixtures without a bridge or a world.
+func _refresh_bus_markers() -> Dictionary:
+	if bus_markers == null or core == null:
+		return {}
+	var state: Dictionary
+	if bus_markers.is_enabled():
+		state = bus_markers.refresh(
+			core.transit_state(),
+			core.transit_lines(),
+			_game_seconds,
+			MenuSettings.ensure_reduced_motion_loaded(),
+			Callable(self, "_bus_marker_height")
+		)
+	else:
+		state = bus_markers.refresh({}, {}, 0.0, true)
+	bus_markers_refresh_accum = 0.0
+	_refresh_bus_markers_chip()
+	return state
+
+
+func _bus_marker_height(x: float, z: float) -> float:
+	if core == null:
+		return 0.0
+	return float(core.world_height_at(SEED, x, z))
+
+
+func _refresh_bus_markers_chip() -> void:
+	if bus_markers_chip == null or bus_markers == null:
+		return
+	bus_markers_chip.visible = bus_markers.is_enabled()
+	if bus_markers_button != null:
+		bus_markers_button.text = (
+			i18n.t("base.ui.bus_markers.active")
+			if bus_markers.is_enabled()
+			else i18n.t("base.ui.bus_markers.button")
+		)
+	if not bus_markers_chip.visible:
+		if bus_markers_chip_label != null:
+			bus_markers_chip_label.text = ""
+		return
+	if bus_markers_chip_label != null:
+		var legend: String = bus_markers.legend_text()
+		bus_markers_chip_label.text = legend
+		bus_markers_chip_label.accessibility_name = bus_markers.legend_a11y_text()
+		bus_markers_chip_label.accessibility_description = legend
+
+
+## Forget the overlay on a world load: markers clear, the chip hides, and the
+## player can re-enable it against the loaded city.
+func _reset_bus_markers() -> void:
+	if bus_markers != null:
+		bus_markers.set_enabled(false)
+		bus_markers.refresh({}, {}, 0.0, true)
+	bus_markers_refresh_accum = 0.0
+	_refresh_bus_markers_chip()
 
 
 ## Shift+U utility lines. Built once in `_ready`; the node owns no instance
@@ -16178,6 +16351,7 @@ func _load_world(from_menu := false) -> bool:
 	# old completion line.
 	_reset_construction_announcements()
 	_reset_stalled_sites()
+	_reset_bus_markers()
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
@@ -16289,11 +16463,12 @@ func _foundation_matches_bounds(node: Node) -> bool:
 
 ## Smoke-only: dispatch one synthetic key through the real input handler so the
 ## dashboard policy bindings are exercised, not just their action helpers.
-func _smoke_press_key(code: int, shift := false, alt := false) -> void:
+func _smoke_press_key(code: int, shift := false, alt := false, ctrl := false) -> void:
 	var event := InputEventKey.new()
 	event.physical_keycode = code
 	event.shift_pressed = shift
 	event.alt_pressed = alt
+	event.ctrl_pressed = ctrl
 	event.pressed = true
 	_unhandled_input(event)
 
