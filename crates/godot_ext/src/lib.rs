@@ -47,7 +47,7 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
-use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers};
+use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers, ZoneCell};
 use core_city::zone_growth::{
     evaluate_zone_growth, ZoneGrowthDemand, ZoneGrowthInput, ZoneGrowthReason, ZoneGrowthReport,
     ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS, MAX_ZONE_GROWTH_ROADS,
@@ -8409,6 +8409,8 @@ impl TownsmithCore {
         result.set("settlement_count", settlement_list.len() as i64);
         result.set("settlements", &settlement_list.to_variant());
         result
+    }
+
     /// Evaluate deterministic, read-only growth readiness for painted cells.
     ///
     /// Residential, commercial, and industrial cells are evaluated in
