@@ -2336,6 +2336,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_service_coverage_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
+	elif args.has("--minimap-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	world_root = user_dir
@@ -6336,7 +6338,8 @@ func _setup_minimap() -> void:
 		i18n,
 		Callable(core, "roads"),
 		Callable(core, "world_placements"),
-		Callable(self, "_minimap_camera_state")
+		Callable(self, "_minimap_camera_state"),
+		Callable(self, "_minimap_recentre")
 	)
 	minimap.set_open(false)
 
@@ -6351,6 +6354,36 @@ func _minimap_camera_state() -> Dictionary:
 		"z": mayor_camera.target.z,
 		"yaw_deg": mayor_camera.yaw_deg,
 	}
+
+
+## Recentre the Mayor camera from a minimap click or key/pad activation. The
+## point arrives already mapped and clamped by the minimap; this re-clamps it to
+## the fitted snapshot bounds, cancels camera easing/intro/follow, snaps the
+## target's terrain height, and writes only presentation state. No world,
+## simulation, save, or checksum mutation.
+func _minimap_recentre(point: Vector2) -> bool:
+	if mayor_camera == null or mode != "mayor":
+		return false
+	if not is_finite(point.x) or not is_finite(point.y):
+		return false
+	if minimap != null:
+		var fit: Rect2 = minimap.fit_rect()
+		if fit.size.x > 0.0 and fit.size.y > 0.0:
+			point.x = clampf(point.x, fit.position.x, fit.end.x)
+			point.y = clampf(point.y, fit.position.y, fit.end.y)
+	if campaign_intro_active:
+		_cancel_campaign_intro()
+	if follow_active:
+		_stop_follow()
+	var y: float = mayor_camera.target.y
+	if core != null:
+		var ground: float = core.world_height_at(SEED, point.x, point.y)
+		if ground >= 0.0:
+			y = ground
+	# Snapping is the shipped behaviour and needs no Reduced-motion branch.
+	mayor_camera.cancel_view_ease()
+	mayor_camera.focus(Vector3(point.x, y, point.y))
+	return true
 
 
 ## Plain M in Mayor mode. A view toggle only: no bridge write, no simulation
