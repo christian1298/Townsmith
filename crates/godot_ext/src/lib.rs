@@ -77,7 +77,7 @@ use core_city::{
     first_construction_payment, heatmap_grid, monthly_income_gain, normalize_rotation,
     plan_repair_all, plan_terraform, policy_placement_denial, projected_monthly_income,
     repair_all_with_treasury, resolve_settlement_tax, road_cost, road_tier_change_delta,
-    road_tier_cost, service_funding_percent_to_multiplier, settle_first_installment, starter,
+    road_tier_cost, service_funding_percent_to_multiplier, service_staffing_report, settle_first_installment, starter,
     structure_age_error, summarize, summarize_district, summarize_heatmap,
     weighted_condition_factor, AchievementId, AchievementState, AchievementStats, ActiveFire,
     AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition,
@@ -95,7 +95,7 @@ use core_city::{
     PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
     RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport, RoadError, RoadGraph,
     RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier,
+    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStaffingReport, ServiceStore, ServiceTier,
     Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
     SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
     TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
@@ -12608,6 +12608,56 @@ impl TownsmithCore {
         }
     }
 
+    /// Read-only per-kind and per-site civic service staffing readiness.
+    ///
+    /// Assigned staff come from the household runtime's existing `staffing`
+    /// map; required staff use the tier capacity table divided by 100 demand
+    /// units per worker. The live service store and household runtime are not
+    /// mutated, no store is created, and no save field or checksum changes.
+    #[func]
+    fn service_staffing_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = world.as_ref() {
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = services.as_ref() {
+            if store.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the services store belongs to a different seed",
+                );
+            }
+        }
+        let runtime = population.as_ref().filter(|runtime| runtime.seed == seed);
+        let consumers = completed_service_consumers(world.as_ref(), &construction, runtime);
+        let store = services.as_ref();
+        let report = service_staffing_report(store, &consumers, runtime.map(|r| &r.staffing));
+        let city_workers = runtime.map_or(0, CityRuntime::workers);
+        let city_population = runtime.map_or(0, CityRuntime::population);
+        let checksum = store.map_or(0, ServiceStore::checksum);
+        service_staffing_payload(seed, &report, checksum, city_workers, city_population)
+    }
+
     /// Recompute civic service from completed buildings and households.
     #[func]
     fn services_refresh(&self, seed: i64) -> VarDictionary {
@@ -22799,6 +22849,95 @@ fn happiness_top_driver_payload(factor: &CoreHappinessFactor) -> VarDictionary {
     item
 }
 
+
+fn service_staffing_payload(
+    seed: u64,
+    report: &ServiceStaffingReport,
+    checksum: u64,
+    city_workers: u64,
+    population: u64,
+) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("open", report.open);
+    result.set("workers_available", report.workers_available);
+    result.set("available", report.available);
+    result.set("reason", &GString::from(report.reason));
+    result.set(
+        "city_workers",
+        i64::try_from(city_workers).unwrap_or(i64::MAX),
+    );
+    result.set("population", i64::try_from(population).unwrap_or(i64::MAX));
+
+    let mut counts = VarDictionary::new();
+    counts.set("sites", report.counts.sites as i64);
+    counts.set("operational", report.counts.operational as i64);
+    counts.set("incomplete", report.counts.incomplete as i64);
+    counts.set("required_staff", i64::from(report.counts.required_staff));
+    counts.set("assigned_staff", i64::from(report.counts.assigned_staff));
+    counts.set("staffed_kinds", report.counts.staffed_kinds as i64);
+    counts.set("short_kinds", report.counts.short_kinds as i64);
+    counts.set("empty_kinds", report.counts.empty_kinds as i64);
+    counts.set(
+        "uncovered_buildings",
+        report.counts.uncovered_buildings as i64,
+    );
+    let mut shortage_kinds: Array<GString> = Array::new();
+    for row in &report.kinds {
+        if report.available
+            && row.operational > 0
+            && (row.status == core_city::services::STAFFING_SHORT
+                || row.status == core_city::services::STAFFING_EMPTY)
+        {
+            shortage_kinds.push(&GString::from(row.kind.as_str()));
+        }
+    }
+    counts.set("shortage_kinds", &shortage_kinds.to_variant());
+    result.set("counts", &counts.to_variant());
+
+    let mut kinds: Array<VarDictionary> = Array::new();
+    for row in &report.kinds {
+        let mut item = VarDictionary::new();
+        item.set("kind", &GString::from(row.kind.as_str()));
+        item.set("available", row.available);
+        item.set("sites", row.sites as i64);
+        item.set("operational", row.operational as i64);
+        item.set("incomplete", row.incomplete as i64);
+        item.set("required_staff", i64::from(row.required_staff));
+        item.set("assigned_staff", i64::from(row.assigned_staff));
+        item.set("ratio", f64::from(row.ratio));
+        item.set("status", &GString::from(row.status));
+        item.set("reason", &GString::from(row.reason));
+        item.set("supply", f64::from(row.supply));
+        item.set("coverage", f64::from(row.coverage));
+        item.set("demand", row.demand);
+        item.set("capacity", row.capacity);
+        item.set("covered_buildings", row.covered_buildings as i64);
+        item.set("uncovered_buildings", row.uncovered_buildings as i64);
+        kinds.push(&item);
+    }
+    result.set("kinds", &kinds.to_variant());
+
+    let mut sites: Array<VarDictionary> = Array::new();
+    for site in &report.sites {
+        let mut item = VarDictionary::new();
+        item.set("placement_id", site.placement_id as i64);
+        item.set("kind", &GString::from(site.kind.as_str()));
+        item.set("tier", &GString::from(site.tier.as_str()));
+        item.set("operational", site.operational);
+        item.set("required_staff", i64::from(site.required_staff));
+        item.set("assigned_staff", i64::from(site.assigned_staff));
+        item.set("ratio", f64::from(site.ratio));
+        item.set("status", &GString::from(site.status));
+        item.set("reason", &GString::from(site.reason));
+        item.set("build_days_remaining", f64::from(site.build_days_remaining));
+        sites.push(&item);
+    }
+    result.set("sites", &sites.to_variant());
+    result.set("checksum", &GString::from(&format!("{checksum:016x}")));
+    result
+}
 
 fn land_value_signals_payload(input: &LandValueInput) -> VarDictionary {
     let mut signals = VarDictionary::new();
