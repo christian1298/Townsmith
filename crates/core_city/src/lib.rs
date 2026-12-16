@@ -69,6 +69,7 @@ pub mod policy;
 pub mod policy_effect;
 pub mod population;
 pub mod pricing;
+pub mod production;
 pub mod progression;
 pub mod registry;
 pub mod repair;
@@ -265,6 +266,11 @@ pub use population::{
     FOOD_REPLENISH_PER_S, MAX_COMMUTE_M, MAX_HOUSEHOLDS, MAX_MOVE_IN_PER_SECOND,
     MAX_TICK_SECONDS as MAX_POPULATION_TICK_SECONDS, POPULATION_FORMAT_VERSION,
     WAGE_PER_WORKER_PER_DAY,
+};
+pub use production::{
+    production_overview, ProductionInput, ProductionOverview, ProductionSiteRow,
+    ProductionSiteStatus, ProductionSupplies, ProductionWaste, StockpileRow, StockpileStatus,
+    MAX_PRODUCTION_SITES,
 };
 pub use progression::{Age, AgeState};
 pub use registry::{

@@ -321,6 +321,7 @@ jobs:
             smoke_controls_overlay \
             smoke_pack_discovery \
             smoke_demand_panel \
+            smoke_production_panel \
             smoke_budget_breakdown \
             smoke_traffic_overlay \
             smoke_perf_hud \

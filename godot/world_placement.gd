@@ -35,6 +35,7 @@ const Minimap = preload("res://minimap.gd")
 const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
 const BusMarkers = preload("res://bus_markers.gd")
+const ProductionPanel = preload("res://production_panel.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const MaintenancePanel = preload("res://maintenance_panel.gd")
@@ -174,6 +175,8 @@ const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Resources & production rows own while focused.
+const PRODUCTION_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -818,6 +821,7 @@ var bus_markers_refresh_accum := 0.0
 var bus_markers_chip: PanelContainer
 var bus_markers_chip_label: Label
 var bus_markers_button: Button
+var production_panel: VBoxContainer
 var budget_panel: VBoxContainer
 var zone_growth_panel: VBoxContainer
 var maintenance_panel: VBoxContainer
@@ -3123,6 +3127,10 @@ func _setup_ui() -> void:
 	dashboard_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	dashboard_text.custom_minimum_size = Vector2(0.0, 420.0)
 	dashboard_box.add_child(dashboard_text)
+	production_panel = ProductionPanel.new()
+	production_panel.name = "ProductionPanel"
+	production_panel.configure(i18n)
+	dashboard_box.add_child(production_panel)
 	zone_mix_panel = ZoneMixPanel.new()
 	zone_mix_panel.name = "ZoneMixPanel"
 	zone_mix_panel.configure(i18n)
@@ -5758,10 +5766,30 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = demand_panel.focus_last()
 		else:
 			handled = budget_panel.handle_pad(action)
+	elif dashboard_visible and production_panel != null and production_panel.has_row_focus() \
+			and PRODUCTION_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and production_panel.focused_index() == 0 \
+				and demand_panel != null:
+			handled = demand_panel.focus_last()
+		elif action == "ui_down" \
+				and production_panel.focused_index() == production_panel.rows().size() - 1:
+			if zone_mix_panel != null:
+				handled = zone_mix_panel.focus_first()
+			elif dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif budget_panel != null:
+				handled = budget_panel.focus_first()
+		else:
+			handled = production_panel.handle_pad(action)
 	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
 			and ZONE_MIX_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_up" and zone_mix_panel.focused_index() == 0 \
+				and production_panel != null:
+			handled = production_panel.focus_last()
 		elif action == "ui_up" and zone_mix_panel.focused_index() == 0 \
 				and demand_panel != null:
 			handled = demand_panel.focus_last()
@@ -5793,7 +5821,9 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = _toggle_dashboard()
 		elif action == "ui_down" \
 				and demand_panel.focused_index() == demand_panel.rows().size() - 1:
-			if zone_mix_panel != null:
+			if production_panel != null:
+				handled = production_panel.focus_first()
+			elif zone_mix_panel != null:
 				handled = zone_mix_panel.focus_first()
 			elif dashboard_policy_button != null:
 				handled = _focus_dashboard_policy_row()
@@ -12293,6 +12323,8 @@ func _toggle_dashboard() -> bool:
 		_update_dashboard()
 		if maintenance_panel != null:
 			maintenance_panel.reveal()
+		if production_panel != null:
+			production_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -12522,6 +12554,8 @@ func _update_dashboard() -> void:
 	_refresh_tourism_state()
 	if demand_panel != null:
 		demand_panel.refresh(city, utilities, health_state_cache, crime_last_state)
+	if production_panel != null:
+		production_panel.refresh(core.production_state(SEED))
 	if zone_mix_panel != null:
 		zone_mix_panel.refresh(core.zone_mix_state(SEED), selected_settlement_id)
 	if budget_panel != null:
