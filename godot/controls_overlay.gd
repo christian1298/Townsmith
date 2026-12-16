@@ -64,7 +64,8 @@ const GROUPS := [
 		"title_key": "base.ui.pause.controls.group.world",
 		"actions": [
 			"building_move", "blueprint_stamp", "utility_lines", "building_upgrade",
-			"terraform", "road_mode", "lot_mode", "zone_mode", "zone_overlay",
+			"terraform", "land_value_overlay",
+			"road_mode", "lot_mode", "zone_mode", "zone_overlay",
 			"bulldoze", "raise_terrain", "lower_terrain", "world_undo",
 			"road_direction", "zone_residential", "zone_commercial",
 			"zone_industrial", "zone_park", "zone_erase", "crew", "industry",
