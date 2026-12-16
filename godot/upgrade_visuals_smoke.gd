@@ -1,6 +1,6 @@
 extends Node3D
 
-## Headless contract for upgraded-building world visuals (docs/100 B-63, docs/17).
+## Headless contract for upgraded-building world visuals (docs/100 B-93, docs/17).
 ##
 ## Boots the real world scene, places and completes the acceptance house, and
 ## drives the real upgrade path through Shift+G -> detail card confirm -> world

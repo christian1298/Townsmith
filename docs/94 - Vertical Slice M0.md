@@ -398,8 +398,6 @@ The blueprint editor previously remeshed the whole 160 × 96 × 160 volume (75 c
 - Greedy quads cannot merge across chunk boundaries, so a chunked mesh can contain a few more quads than the whole-volume mesh. The visual result is the same.
 - `EDITOR_CHUNK_MESH status=ok checks=7 dirty=1 neighbour=2 chunks=N`; `scripts/smoke_editor_chunk_mesh.sh` runs it headless.
 
-EAD
-EAD
 ## 31. Door model foundation (2026-12-06)
 
 `core_voxel::door` now describes a 1×2×1 door as data, independent of the editor and the save format. It is the foundation for a future door entity, not a wired feature.

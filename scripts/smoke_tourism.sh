@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Headless contract for tourism, the F1 Tourism row/summary, and the Shift+T
-# tourism overlay mode (docs/100 B-53, docs/101).
+# tourism overlay mode (docs/100 B-92, docs/101).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-12-15
+updated: 2026-12-26
 tags:
   - townsmith
   - building
@@ -193,7 +193,7 @@ These are **site/building** requirements, not utility connections.
 - **Material comparison:** cost, max stories, fire risk, insulation, maintenance, construction trades.
 - **Upgrade preview:** “Replace timber frame with reinforced concrete: +17 stories, +cost, +construction time, +steel/cement demand.”
   - **In-game (v0):** the selected-building card's Upgrade section previews the next D-024 material tier from `core_city::tier_system` (tent/shed → timber → stone → half-timber → brick → concrete → steel/glass): tier name, previewed cost, and the predicted max stories/height change (`from_max_stories`/`from_max_height_m` → `to_max_stories`/`to_max_height_m`), with an explicit confirm that cannot be undone. `Shift+G` opens it. The v0 bridge applies the tier change immediately and charges the full cost; phased construction sites, temporary closure, and crew work are not modeled by the upgrade call yet.
-  - **World visuals (v0):** a completed placement with `upgrade_tier > 0` renders with a taller body (12% scale per tier) plus an extra storey band proportional to the tier, a palette tint (timber → stone → half-timber → brick → concrete → steel/glass), and a subtle top-corner marker. Tier 0 keeps the original geometry and material untouched. The visual rebuilds on placement, upgrade refresh, save/load, and bulldoze-batch undo, and reloading a tier-0 save restores the tier-0 signature; the existing detail-card tier badge remains the only text label (no new i18n keys). See [[100 - Manual Test Checklist]] B-63 and `scripts/smoke_upgrade_visuals.sh`.
+  - **World visuals (v0):** a completed placement with `upgrade_tier > 0` renders with a taller body (12% scale per tier) plus an extra storey band proportional to the tier, a palette tint (timber → stone → half-timber → brick → concrete → steel/glass), and a subtle top-corner marker. Tier 0 keeps the original geometry and material untouched. The visual rebuilds on placement, upgrade refresh, save/load, and bulldoze-batch undo, and reloading a tier-0 save restores the tier-0 signature; the existing detail-card tier badge remains the only text label (no new i18n keys). See [[100 - Manual Test Checklist]] B-93 and `scripts/smoke_upgrade_visuals.sh`.
 - **Clear failure reasons:** “Remove this wall or add a beam: 8 m span exceeds timber's 6 m limit.”
 - **Sandbox override:** allow invalid blueprints in sandbox/testing, clearly marked and not placeable in normal play.
 

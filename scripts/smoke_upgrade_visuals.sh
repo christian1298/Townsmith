@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Headless upgraded-building visual contract (docs/100 B-63, docs/17).
+# Headless upgraded-building visual contract (docs/100 B-93, docs/17).
 #
 # Runs the real world scene twice in isolated data directories: places and
 # completes a building, captures the tier-0 visual signature, applies tier 1

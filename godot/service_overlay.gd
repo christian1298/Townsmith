@@ -1,7 +1,7 @@
 class_name ServiceOverlay
 extends Node3D
 
-## Read-only service/utility coverage and tourism overlay (docs/100 B-18, B-53).
+## Read-only service/utility coverage and tourism overlay (docs/100 B-18, B-92).
 ##
 ## Service mode — two ground layers plus a legend:
 ##   - one flat disc per operational water/power utility site and per
