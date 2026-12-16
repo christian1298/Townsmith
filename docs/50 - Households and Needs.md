@@ -2,7 +2,7 @@
 title: Households and Needs
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-3
@@ -81,9 +81,17 @@ Default rate: **1 resident/second** for the developer slice; the value is saved 
 
 - Food decays 0.0004/s, water 0.0006/s, rest 0.0002/s.
 - They are not replenished yet; 3.5 adds supply and services. The decay is deliberately slow so a short session does not collapse.
-- Household happiness: `0.5 * needs + 0.3 * employment + 0.2 * commute` (commute added in [[51 - Jobs and Wages]]; 0 when unemployed).
+- Household happiness: `0.5 * needs + 0.3 * employment + 0.2 * commute` (commute added in [[51 - Jobs and Wages]]; 0 when unemployed), where `needs = (food + water + rest) / 3`, `employment = workers / residents`, and `commute = 1 - clamp(commute_m / 200, 0, 1)`.
 - City happiness is resident-weighted.
 - With no residents, all needs and happiness are zero and the HUD shows `—` rather than a fake 0%.
+
+### Happiness factor breakdown (read-only)
+
+`core_city::happiness` now owns the exact weights (`NEEDS_WEIGHT = 0.5`, `EMPLOYMENT_WEIGHT = 0.3`, `COMMUTE_WEIGHT = 0.2`, `NEEDS_FACTOR_WEIGHT = 0.5 / 3`, `MAX_COMMUTE_M = 200`) and the term arithmetic shared by `Household::happiness_terms()` / `Household::happiness()`. The formula, field values, save format, and checksums are unchanged; the helper only exposes the five per-factor terms so the dashboard cannot drift from simulation arithmetic.
+
+`core_city::happiness::exact_from_runtime` aggregates completed households exactly like `metrics::summarize` (incomplete/vacant households filtered out), producing resident-weighted `food`/`water`/`rest` contributions (`weight 0.5 / 3` each), `employment` (`weight 0.3`), and `commute` (`weight 0.2`). Their sum reconciles with the reported `CitySummary::happiness` within `RECONCILE_TOLERANCE = 1e-4` (0.01 percentage points); the residual is f32 household rounding versus f64 aggregation and clamping. `core_city::happiness::breakdown` also returns thirteen diagnostic factors (`housing`, `water_service`, `power_service`, `school`, `clinic`, `fire`, `police`, `health`, `safety`, `land_value`, `condition`, `budget`, `taxes`) with `exact = false`, `weight = 0`, and `contribution = 0` when available. They read existing derived store state and are diagnostic only: none enters the simulation happiness formula yet. Low (`warn`/`bad`) factors carry remediation keys and reuse existing `city.*` advisor codes where available.
+
+Closed or untracked stores report `available = false`, `status = "unavailable"`, a reason code/key/label, and no value/contribution; a world with no residents or no world returns the fixed 18-factor list as unavailable with `empty_reason = "no_residents"` / `"no_world"`. The bridge query `happiness_breakdown(seed)` is read-only (no new save store, no checksum change, no store refresh) and the F1 panel is documented in [[57 - Dashboard and Advisor]] §5.14. The headless contract is `scripts/smoke_happiness_breakdown.sh` (`HAPPINESS_BREAKDOWN status=ok checks=<n> rows=1 reconcile=1 short=1 empty=1 missing=1 readonly=1 pad=1 i18n=1`).
 
 ## 3. Ledger
 
@@ -139,6 +147,7 @@ Needs: food 60% · water 40% · rest 80%
 
 ## 8. Limits
 
+- The happiness breakdown explains the existing five-term formula; diagnostic factors (housing, utilities, services, sickness, safety, land value, condition, budget, taxes) are not happiness inputs yet and keep zero weight until a future ADR wires them.
 - One aggregate household per building; no named people yet.
 - Move-in ignores jobs, housing quality, and migration pressure.
 - Food is supplied by [[54 - Primary Industries]]; water and rest remain open-loop until 3.5.

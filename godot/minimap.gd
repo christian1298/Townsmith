@@ -1,12 +1,22 @@
 extends Control
 
-## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view.
+## Read-only corner minimap (M in Mayor mode), with a session-only zoom/pan view
+## and four data layers: Base, Services, Traffic, and Zones.
 ##
-## A small top-down view of the city: road segments, placement footprints
-## coloured by kind, and the Mayor camera's target plus a view cone. It reads
-## the same bridge dictionaries the dashboard already queries, so no new bridge
-## method exists, and nothing here mutates the world, the simulation, a save,
+## A small top-down view of the city. Base shows road segments, placement
+## footprints coloured by kind, and the Mayor camera's target plus a view cone.
+## Services overlays operational utility/civic coverage radii and tinted homes
+## from `services_state()` / `utilities_state()` / `world_placements()`. Traffic
+## colours road edges by the live `traffic_congestion` load/capacity metric with
+## a peak hint. Zones paints `zone_state()` cells (residential, commercial,
+## industrial, park). Every mode is a pure projection of bridge dictionaries, so
+## no new bridge method exists and nothing mutates the world, simulation, save,
 ## or a checksum.
+##
+## Layer cycling is local to the panel: the focusable on-panel **Layer** button,
+## `L` while the panel has focus, or pad `X` while it has focus. Nothing here is
+## a global chord; Esc/B/M/zoom/pan/recentre keep their existing behavior. The
+## selection is session-only (not saved) and survives hiding/showing the panel.
 ##
 ## Redraw is static: the node samples its sources at most once per
 ## `REFRESH_SECONDS` (0.5 s), and `_draw` only walks the cached lists. There is
@@ -34,6 +44,26 @@ const REFRESH_SECONDS := 0.5
 ## Bounded read budgets. A 250k-placement save must not stall the panel.
 const MAX_ROADS := 512
 const MAX_PLACEMENTS := 4096
+## Layer draw/classification budgets. Counts report the real payload totals;
+## geometry past a cap is omitted and noted in the state (`truncated`) and the
+## compact legend (`+N more`) instead of silently disappearing.
+const MAX_SERVICE_SITES := 256
+const MAX_TRAFFIC_EDGES := 512
+const MAX_ZONE_CELLS := 4096
+## A11y copy stays inside the shared 120-character pseudo-locale bound.
+const A11Y_MAX := 120
+## `Control.accessibility_live` polite value (Godot 4.7 exposes the property but
+## no named enum constants).
+const A11Y_LIVE_POLITE := 1
+const NOT_AVAILABLE := "—"
+## Layers in cycle order (session-only).
+const LAYER_BASE := "base"
+const LAYER_SERVICES := "services"
+const LAYER_TRAFFIC := "traffic"
+const LAYER_ZONES := "zones"
+const LAYER_ORDER: Array[String] = [
+	LAYER_BASE, LAYER_SERVICES, LAYER_TRAFFIC, LAYER_ZONES,
+]
 ## The smallest square the view ever shows, in metres. A fresh city still gets
 ## a readable map area instead of a degenerate zero-size rect.
 const MIN_SPAN_M := 400.0
@@ -48,6 +78,7 @@ const TRIGGER_DEADZONE := 0.5
 const PAN_STEP_PX := 24.0
 const PADDING := 8.0
 const TITLE_H := 18.0
+const LAYER_H := 18.0
 const FOOTER_H := 16.0
 const HINT_H := 14.0
 const ZOOM_LABEL_W := 76.0
@@ -66,6 +97,37 @@ const WORK_COLOR := Color(0.45, 0.65, 0.95)
 const CIVIC_COLOR := Color(0.95, 0.78, 0.35)
 const CAMERA_COLOR := Color(0.98, 0.32, 0.26)
 const CONE_COLOR := Color(0.98, 0.32, 0.26, 0.22)
+const ROAD_CONTEXT_COLOR := Color(0.55, 0.60, 0.66, 0.55)
+const SITE_COLORS := {
+	"water": Color(0.24, 0.60, 1.0, 1.0),
+	"power": Color(1.0, 0.84, 0.28, 1.0),
+	"school": Color(0.42, 0.90, 0.52, 1.0),
+	"clinic": Color(0.95, 0.55, 0.85, 1.0),
+	"fire": Color(1.0, 0.40, 0.30, 1.0),
+	"police": Color(0.55, 0.60, 1.0, 1.0),
+}
+const HOME_STATE_COLORS := {
+	"served": Color(0.36, 0.88, 0.48, 0.95),
+	"unserved": Color(0.95, 0.28, 0.28, 0.95),
+	"no_coverage": Color(0.78, 0.78, 0.78, 0.70),
+}
+const ZONE_COLORS := {
+	"residential": Color(0.35, 0.86, 0.45, 0.72),
+	"commercial": Color(0.35, 0.62, 1.0, 0.72),
+	"industrial": Color(1.0, 0.72, 0.30, 0.72),
+	"park": Color(0.20, 0.85, 0.72, 0.72),
+}
+const ZONE_ORDER: Array[String] = [
+	"residential", "commercial", "industrial", "park",
+]
+## Blue -> teal -> yellow (monotonic lightness), with a distinct overload tone.
+const TRAFFIC_STOPS: Array[Color] = [
+	Color(0.24, 0.45, 0.88),
+	Color(0.16, 0.72, 0.74),
+	Color(0.98, 0.88, 0.25),
+]
+const TRAFFIC_OVER_COLOR := Color(0.95, 0.32, 0.24)
+const HOME_MARKER_PX := 3.0
 
 const KIND_HOME := "home"
 const KIND_WORK := "work"
@@ -76,7 +138,13 @@ var _roads_source := Callable()
 var _placements_source := Callable()
 var _camera_source := Callable()
 var _recentre_source := Callable()
+var _services_source := Callable()
+var _utilities_source := Callable()
+var _traffic_source := Callable()
+var _zones_source := Callable()
 var _title: Label
+var _layer_button: Button
+var _live_label: Label
 var _zoom_label: Label
 var _counts_label: Label
 var _hint_label: Label
@@ -89,6 +157,14 @@ var _camera := {}
 var _fit := Rect2()
 var _view := Rect2()
 var _kind_counts := {KIND_HOME: 0, KIND_WORK: 0, KIND_CIVIC: 0}
+# Session-only layer selection; never written to a profile, save, or bridge.
+var _layer := LAYER_BASE
+var _layer_state: Dictionary = {}
+# CPU-side mirrors of the active layer's draw data (also read by the smoke).
+var _service_sites: Array = []
+var _service_homes: Array = []
+var _traffic_edges: Array = []
+var _zone_cells: Array = []
 # Session-only view state: `_zoom` scales the fitted square, `_pan` offsets its
 # centre in metres. Neither is saved anywhere; `_apply_view()` clamps `_pan`.
 var _zoom := 1.0
@@ -169,7 +245,55 @@ func _ensure_ui() -> void:
 	_hint_label.offset_top = -FOOTER_H - HINT_H - 2.0
 	_hint_label.offset_bottom = -FOOTER_H - 2.0
 	add_child(_hint_label)
+	# Focusable on-panel layer control. It sits below the title and outside the
+	# map square, so it never intercepts a recentre click and keeps its own
+	# focus stop in the Tab/D-pad ring (Tab still leaves the panel).
+	_layer_button = Button.new()
+	_layer_button.name = "MinimapLayer"
+	_layer_button.focus_mode = Control.FOCUS_ALL
+	_layer_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_layer_button.anchor_right = 1.0
+	_layer_button.offset_left = PADDING
+	_layer_button.offset_right = -PADDING
+	_layer_button.offset_top = TITLE_H + 1.0
+	_layer_button.offset_bottom = TITLE_H + LAYER_H + 1.0
+	_layer_button.add_theme_font_size_override("font_size", 11)
+	_layer_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_layer_button.add_theme_color_override("font_focus_color", FOCUS_COLOR)
+	_layer_button.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82))
+	_layer_button.add_theme_color_override("font_pressed_color", FOCUS_COLOR)
+	_layer_button.add_theme_stylebox_override("normal", _layer_style(Color(0.12, 0.16, 0.21, 0.92), Color(0.35, 0.42, 0.50, 0.8)))
+	_layer_button.add_theme_stylebox_override("hover", _layer_style(Color(0.15, 0.20, 0.26, 0.95), Color(0.55, 0.65, 0.75, 0.9)))
+	_layer_button.add_theme_stylebox_override("pressed", _layer_style(Color(0.10, 0.13, 0.17, 0.95), FOCUS_COLOR))
+	_layer_button.add_theme_stylebox_override("focus", _layer_style(Color(0.0, 0.0, 0.0, 0.0), FOCUS_COLOR))
+	_layer_button.pressed.connect(_on_layer_button_pressed)
+	_layer_button.gui_input.connect(_on_layer_button_gui_input)
+	add_child(_layer_button)
+	# Zero-alpha polite live region for layer changes (screen-reader feedback
+	# without adding visible chrome or animation).
+	_live_label = Label.new()
+	_live_label.name = "MinimapLayerLive"
+	_live_label.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live_label.custom_minimum_size = Vector2(1.0, 1.0)
+	_live_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live_label.focus_mode = Control.FOCUS_NONE
+	_live_label.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_live_label)
 	_refresh_zoom_text()
+	_refresh_layer_button()
+
+
+func _layer_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(4)
+	style.content_margin_left = 6.0
+	style.content_margin_right = 6.0
+	style.content_margin_top = 1.0
+	style.content_margin_bottom = 1.0
+	return style
 
 
 func configure(
@@ -177,16 +301,80 @@ func configure(
 	roads_source: Callable,
 	placements_source: Callable,
 	camera_source: Callable,
-	recentre_source: Callable = Callable()
+	recentre_source: Callable = Callable(),
+	services_source: Callable = Callable(),
+	utilities_source: Callable = Callable(),
+	traffic_source: Callable = Callable(),
+	zones_source: Callable = Callable()
 ) -> void:
 	_i18n = i18n
 	_roads_source = roads_source
 	_placements_source = placements_source
 	_camera_source = camera_source
 	_recentre_source = recentre_source
+	_services_source = services_source
+	_utilities_source = utilities_source
+	_traffic_source = traffic_source
+	_zones_source = zones_source
 	_ensure_ui()
 	_apply_text()
 	queue_redraw()
+
+
+## Active minimap layer (`base`, `services`, `traffic`, or `zones`).
+func layer() -> String:
+	return _layer
+
+
+func layer_button() -> Button:
+	return _layer_button
+
+
+func live_region() -> Label:
+	return _live_label
+
+
+func live_region_text() -> String:
+	return _live_label.text if _live_label != null else ""
+
+
+## Compact localized legend for the active layer (base counts or layer state).
+func layer_legend_text() -> String:
+	if not _layer_state.is_empty():
+		return str(_layer_state.get("legend", ""))
+	if _counts_label != null:
+		return _counts_label.text
+	return ""
+
+
+## Duplicate of the active layer's parsed state (counts, reasons, truncation).
+func layer_state() -> Dictionary:
+	return _layer_state.duplicate(true)
+
+
+## Session-only, open-panel-only layer change. Returns true when accepted.
+func set_layer(layer_name: String) -> bool:
+	if not _open or not LAYER_ORDER.has(layer_name):
+		return false
+	if _layer == layer_name:
+		refresh()
+		return true
+	_layer = layer_name
+	refresh()
+	_announce_layer()
+	return true
+
+
+## Cycle Base -> Services -> Traffic -> Zones -> Base while the panel is open.
+## Returns the new layer id, or "" while closed (the selection is retained).
+func cycle_layer() -> String:
+	if not _open:
+		return ""
+	var index := LAYER_ORDER.find(_layer)
+	_layer = LAYER_ORDER[(index + 1) % LAYER_ORDER.size()]
+	refresh()
+	_announce_layer()
+	return _layer
 
 
 func is_open() -> bool:
@@ -252,6 +440,14 @@ func pan_offset() -> Vector2:
 ## Panel-space rect the map itself is drawn into.
 func map_area() -> Rect2:
 	return _map_rect()
+
+
+## Clipped, panel-space oriented footprint polygon for a cached placement.
+## Empty for an out-of-range index or a fully clipped-away footprint.
+func footprint_polygon(index: int) -> PackedVector2Array:
+	if index < 0 or index >= _placements.size():
+		return PackedVector2Array()
+	return _placement_panel_polygon(_placements[index])
 
 
 ## Panel-space point for a world-space XZ point. Roads, footprints, the camera
@@ -391,6 +587,10 @@ func handle_key(keycode: int) -> bool:
 			pan_by_pixels(Vector2(0.0, PAN_STEP_PX))
 		KEY_ENTER, KEY_KP_ENTER:
 			recentre_at(_map_rect().get_center())
+		KEY_L:
+			# Local to the focused panel; plain L stays the world loan shortcut
+			# when the minimap does not own focus.
+			cycle_layer()
 		_:
 			return false
 	return true
@@ -403,8 +603,17 @@ func handle_pad(event: InputEvent) -> bool:
 		return false
 	if event is InputEventJoypadButton:
 		var button := event as InputEventJoypadButton
-		if button.pressed and button.button_index == JOY_BUTTON_A and has_focus():
-			return recentre_at(_map_rect().get_center())
+		if button.pressed and button.button_index == JOY_BUTTON_A:
+			if _layer_button != null and _layer_button.has_focus():
+				_layer_button.pressed.emit()
+				return true
+			if has_focus():
+				return recentre_at(_map_rect().get_center())
+		if button.pressed and button.button_index == JOY_BUTTON_X 				and (has_focus() or (_layer_button != null and _layer_button.has_focus())):
+			# Local focused-panel cycle only; world actions keep X when the
+			# panel is not focused.
+			cycle_layer()
+			return true
 	if event is InputEventJoypadMotion:
 		var motion := event as InputEventJoypadMotion
 		if motion.axis == JOY_AXIS_TRIGGER_RIGHT:
@@ -425,6 +634,23 @@ func _pad_trigger(right: bool, value: float) -> bool:
 			zoom_by(-1.0)
 		_left_trigger_held = held
 	return true
+
+
+func _on_layer_button_pressed() -> void:
+	if _open:
+		cycle_layer()
+
+
+func _on_layer_button_gui_input(event: InputEvent) -> void:
+	if not _open or not (event is InputEventKey):
+		return
+	var key := event as InputEventKey
+	if not key.pressed or key.echo:
+		return
+	var code := key.physical_keycode if key.physical_keycode != 0 else key.keycode
+	if code == KEY_L:
+		cycle_layer()
+		_layer_button.accept_event()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -474,8 +700,9 @@ func _process(delta: float) -> void:
 	refresh()
 
 
-## Sample every source once and rebuild the cached draw lists. Read-only: the
-## source dictionaries are copied, never written, and no bridge mutator exists.
+## Sample the base sources once and the active layer's sources once, then
+## rebuild the cached draw lists. Read-only: the source dictionaries are read,
+## never written, and no bridge mutator exists.
 func refresh() -> Dictionary:
 	_ensure_ui()
 	_roads = []
@@ -510,23 +737,23 @@ func refresh() -> Dictionary:
 		var placement = placement_rows[i]
 		if typeof(placement) != TYPE_DICTIONARY:
 			continue
-		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
-		if center.size() < 3:
+		var center = placement.get("center", PackedFloat32Array())
+		if not _is_vec3(center):
 			continue
 		var point := Vector2(float(center[0]), float(center[2]))
-		var footprint: PackedFloat32Array = placement.get("footprint", PackedFloat32Array())
-		var extent := Vector2(4.0, 4.0)
-		if footprint.size() == 2:
-			extent = Vector2(maxf(2.0, float(footprint[0])), maxf(2.0, float(footprint[1])))
+		var extent := _placement_size(placement)
+		var rotation := _placement_rotation_deg(placement)
 		var kind := _placement_kind(placement)
 		_kind_counts[kind] = int(_kind_counts.get(kind, 0)) + 1
 		_placements.append({
 			"center": point,
 			"size": extent,
+			"rotation": rotation,
 			"kind": kind,
 		})
-		min_point = min_point.min(point - extent * 0.5).min(point + extent * 0.5)
-		max_point = max_point.max(point - extent * 0.5).max(point + extent * 0.5)
+		for corner in _world_corners(point, extent, rotation):
+			min_point = min_point.min(corner)
+			max_point = max_point.max(corner)
 
 	_camera = _call_source(_camera_source)
 	if not _camera.is_empty():
@@ -545,9 +772,347 @@ func refresh() -> Dictionary:
 	_fit = Rect2(center - Vector2(side, side) * 0.5, Vector2(side, side))
 	_apply_view()
 
+	var roads_total := int(roads_state.get("count", road_rows.size()))
+	var placements_total := int(placement_state.get("count", placement_rows.size()))
+	var base_truncated := maxi(0, roads_total - _roads.size()) \
+		+ maxi(0, placements_total - _placements.size())
+	_refresh_layer(base_truncated)
+
 	_refresh_text()
+	_refresh_layer_button()
 	queue_redraw()
 	return marker_counts()
+
+
+func _refresh_layer(base_truncated: int) -> void:
+	_service_sites = []
+	_service_homes = []
+	_traffic_edges = []
+	_zone_cells = []
+	match _layer:
+		LAYER_SERVICES:
+			_refresh_services_layer()
+		LAYER_TRAFFIC:
+			_refresh_traffic_layer()
+		LAYER_ZONES:
+			_refresh_zones_layer()
+		_:
+			_refresh_base_layer_state(base_truncated)
+
+
+func _base_legend(truncated: int) -> String:
+	var roads := _roads.size()
+	var placements := _placements.size()
+	if roads == 0 and placements == 0:
+		return _tr("base.ui.minimap.empty")
+	var text := _tr("base.ui.minimap.counts", {
+		"roads": _format_int(roads),
+		"placements": _format_int(placements),
+	})
+	if truncated > 0:
+		text += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	return text
+
+
+func _refresh_base_layer_state(truncated: int) -> void:
+	var legend := _base_legend(truncated)
+	_layer_state = {
+		"layer": LAYER_BASE,
+		"available": true,
+		"empty": _roads.is_empty() and _placements.is_empty(),
+		"reason": "",
+		"truncated": truncated,
+		"roads": _roads.size(),
+		"placements": _placements.size(),
+		"legend": legend,
+	}
+
+
+func _unavailable_layer_state(layer_name: String, reason_key: String) -> void:
+	var reason := _tr(reason_key)
+	var legend := _tr("base.ui.minimap.layer.unavailable", {
+		"name": _layer_name(layer_name),
+		"reason": reason,
+	})
+	_layer_state = {
+		"layer": layer_name,
+		"available": false,
+		"empty": true,
+		"reason": reason_key,
+		"truncated": 0,
+		"legend": legend,
+	}
+
+
+func _refresh_services_layer() -> void:
+	var services: Dictionary = _call_source(_services_source)
+	var utilities: Dictionary = _call_source(_utilities_source)
+	var services_ok := _services_source.is_valid() and bool(services.get("ok", false))
+	var utilities_ok := _utilities_source.is_valid() and bool(utilities.get("ok", false))
+	if not services_ok and not utilities_ok:
+		_unavailable_layer_state(LAYER_SERVICES, "base.ui.minimap.reason.service_data")
+		return
+	var services_open := services_ok and bool(services.get("open", false))
+	var utilities_open := utilities_ok and bool(utilities.get("open", false))
+	if not services_open and not utilities_open:
+		_unavailable_layer_state(LAYER_SERVICES, "base.ui.minimap.reason.service_data")
+		return
+
+	var live: Array = []
+	if utilities_open:
+		for site in utilities.get("sites", []):
+			if site is Dictionary and str(site.get("kind", "")) in ["water", "power"]:
+				live.append(site)
+	if services_open:
+		for site in services.get("sites", []):
+			if site is Dictionary:
+				live.append(site)
+	var operational: Array = []
+	for site in live:
+		if float(site.get("build_days_remaining", 0.0)) > 0.0:
+			continue
+		if not SITE_COLORS.has(str(site.get("kind", ""))):
+			continue
+		operational.append(site)
+	var sites_total := operational.size()
+	var sites_drawn := mini(sites_total, MAX_SERVICE_SITES)
+	for i in sites_drawn:
+		var site: Dictionary = operational[i]
+		var kind := str(site.get("kind", ""))
+		var color: Color = SITE_COLORS[kind]
+		_service_sites.append({
+			"center": Vector2(
+				float(site.get("center_x", 0.0)), float(site.get("center_z", 0.0))
+			),
+			"radius": maxf(0.0, float(site.get("radius_m", 0.0))),
+			"kind": kind,
+			"color": color,
+		})
+	var by_kind := {}
+	for service_site in _service_sites:
+		var service_kind := str(service_site["kind"])
+		if not by_kind.has(service_kind):
+			by_kind[service_kind] = []
+		by_kind[service_kind].append(service_site)
+	var has_network := not by_kind.is_empty()
+	var served := 0
+	var unserved := 0
+	var none := 0
+	for placement in _placements:
+		if str(placement.get("kind", "")) != KIND_HOME:
+			continue
+		var point: Vector2 = placement["center"]
+		var home_state := "no_coverage"
+		if has_network:
+			var covered: bool = _covers_kind(by_kind, "water", point) \
+				and _covers_kind(by_kind, "power", point) \
+				and (_covers_kind(by_kind, "school", point) \
+					or _covers_kind(by_kind, "clinic", point))
+			home_state = "served" if covered else "unserved"
+		match home_state:
+			"served":
+				served += 1
+			"unserved":
+				unserved += 1
+			_:
+				none += 1
+		_service_homes.append({
+			"center": point,
+			"state": home_state,
+			"color": HOME_STATE_COLORS[home_state],
+		})
+	var homes := _service_homes.size()
+	var truncated := maxi(0, sites_total - sites_drawn)
+	if sites_total == 0 and homes == 0:
+		var reason := "base.ui.minimap.reason.no_sites"
+		_unavailable_layer_state(LAYER_SERVICES, reason)
+		_layer_state["sites"] = 0
+		_layer_state["homes"] = 0
+		_layer_state["served"] = 0
+		_layer_state["unserved"] = 0
+		_layer_state["none"] = 0
+		return
+	var legend := _tr("base.ui.minimap.layer_services", {
+		"sites": _format_int(sites_total),
+		"served": _format_int(served),
+		"unserved": _format_int(unserved),
+		"none": _format_int(none),
+	})
+	if truncated > 0:
+		legend += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	_layer_state = {
+		"layer": LAYER_SERVICES,
+		"available": true,
+		"empty": false,
+		"reason": "",
+		"truncated": truncated,
+		"sites": sites_total,
+		"sites_drawn": sites_drawn,
+		"homes": homes,
+		"served": served,
+		"unserved": unserved,
+		"none": none,
+		"legend": legend,
+	}
+
+
+func _covers_kind(by_kind: Dictionary, kind: String, home: Vector2) -> bool:
+	var sites: Array = by_kind.get(kind, [])
+	for site in sites:
+		var center: Vector2 = site["center"]
+		var radius := float(site["radius"])
+		var dx := center.x - home.x
+		var dz := center.y - home.y
+		if dx * dx + dz * dz <= radius * radius:
+			return true
+	return false
+
+
+func _refresh_traffic_layer() -> void:
+	if not _traffic_source.is_valid():
+		_unavailable_layer_state(LAYER_TRAFFIC, "base.ui.minimap.reason.traffic_data")
+		return
+	var center := _fit.get_center()
+	var radius := maxf(50.0, _fit.size.x * 0.75)
+	var state = _traffic_source.call(center.x, center.y, radius)
+	var payload: Dictionary = state if typeof(state) == TYPE_DICTIONARY else {}
+	if not bool(payload.get("ok", false)):
+		var code := str(payload.get("error_code", ""))
+		var reason := "base.ui.minimap.reason.no_roads" if code == "no_roads" \
+			else "base.ui.minimap.reason.traffic_data"
+		_unavailable_layer_state(LAYER_TRAFFIC, reason)
+		return
+	var loaded: Array = []
+	var overloaded := 0
+	var peak := 0.0
+	var edge_rows: Array = payload.get("road_edges", [])
+	for edge in edge_rows:
+		if not (edge is Dictionary):
+			continue
+		var from: PackedInt32Array = edge.get("from", PackedInt32Array())
+		var to: PackedInt32Array = edge.get("to", PackedInt32Array())
+		if from.size() != 2 or to.size() != 2:
+			continue
+		var capacity := float(edge.get("capacity", 0))
+		if capacity <= 0.0:
+			continue
+		var load := float(edge.get("load", 0))
+		if load <= 0.0:
+			continue
+		var ratio := load / capacity
+		if ratio > 1.0:
+			overloaded += 1
+		peak = maxf(peak, ratio)
+		loaded.append({
+			"a": Vector2(float(from[0]), float(from[1])),
+			"b": Vector2(float(to[0]), float(to[1])),
+			"ratio": ratio,
+			"color": _traffic_color(ratio),
+		})
+	var loaded_total := loaded.size()
+	if loaded_total == 0:
+		var flows := int(payload.get("flows", 0))
+		var routed := int(payload.get("routed_flows", 0))
+		var reason := "base.ui.minimap.reason.no_commutes"
+		if flows > 0 and routed <= 0:
+			reason = "base.ui.minimap.reason.no_routed"
+		elif flows > 0 and routed > 0:
+			reason = "base.ui.minimap.reason.no_loaded_edges"
+		_unavailable_layer_state(LAYER_TRAFFIC, reason)
+		_layer_state["edges"] = 0
+		_layer_state["loaded"] = 0
+		_layer_state["overloaded"] = 0
+		_layer_state["peak"] = 0.0
+		_layer_state["peak_text"] = NOT_AVAILABLE
+		return
+	var drawn := mini(loaded_total, MAX_TRAFFIC_EDGES)
+	_traffic_edges = loaded.slice(0, drawn)
+	var truncated := maxi(0, loaded_total - drawn)
+	var peak_text := _format_float(peak * 100.0, 1) + "%"
+	var legend := _tr("base.ui.minimap.layer_traffic", {
+		"edges": _format_int(loaded_total),
+		"over": _format_int(overloaded),
+		"peak": peak_text,
+	})
+	if truncated > 0:
+		legend += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	_layer_state = {
+		"layer": LAYER_TRAFFIC,
+		"available": true,
+		"empty": false,
+		"reason": "",
+		"truncated": truncated,
+		"edges": drawn,
+		"loaded": loaded_total,
+		"overloaded": overloaded,
+		"peak": peak,
+		"peak_text": peak_text,
+		"legend": legend,
+	}
+
+
+func _refresh_zones_layer() -> void:
+	var payload: Dictionary = _call_source(_zones_source)
+	if not _zones_source.is_valid() or not bool(payload.get("ok", false)):
+		_unavailable_layer_state(LAYER_ZONES, "base.ui.minimap.reason.zone_data")
+		return
+	var cell_m := float(payload.get("cell_m", 4.0))
+	if cell_m <= 0.0:
+		cell_m = 4.0
+	var half := cell_m * 0.5
+	var cells: Array = payload.get("cells", [])
+	var tally := {"residential": 0, "commercial": 0, "industrial": 0, "park": 0}
+	for i in mini(cells.size(), MAX_ZONE_CELLS):
+		var cell = cells[i]
+		if not (cell is Dictionary):
+			continue
+		var kind := str(cell.get("kind", cell.get("name", "")))
+		if not ZONE_COLORS.has(kind):
+			continue
+		var x := float(int(cell.get("x", 0))) * cell_m + half
+		var z := float(int(cell.get("z", 0))) * cell_m + half
+		_zone_cells.append({
+			"center": Vector2(x, z),
+			"size": cell_m,
+			"kind": kind,
+			"color": ZONE_COLORS[kind],
+		})
+		tally[kind] = int(tally.get(kind, 0)) + 1
+	var raw_total := int(payload.get("count", cells.size()))
+	var truncated := maxi(0, raw_total - _zone_cells.size())
+	if _zone_cells.is_empty():
+		_unavailable_layer_state(LAYER_ZONES, "base.ui.minimap.reason.no_zones")
+		_layer_state["cells"] = 0
+		_layer_state["counts"] = tally
+		return
+	var counts := tally
+	var source_counts = payload.get("counts", {})
+	if source_counts is Dictionary:
+		var source_total := 0
+		for kind in ZONE_ORDER:
+			source_total += int(source_counts.get(kind, 0))
+		if source_total > 0:
+			counts = {}
+			for kind in ZONE_ORDER:
+				counts[kind] = int(source_counts.get(kind, 0))
+	var legend := _tr("base.ui.minimap.layer_zones", {
+		"res": _format_int(int(counts.get("residential", 0))),
+		"com": _format_int(int(counts.get("commercial", 0))),
+		"ind": _format_int(int(counts.get("industrial", 0))),
+		"park": _format_int(int(counts.get("park", 0))),
+	})
+	if truncated > 0:
+		legend += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	_layer_state = {
+		"layer": LAYER_ZONES,
+		"available": true,
+		"empty": false,
+		"reason": "",
+		"truncated": truncated,
+		"cells": _zone_cells.size(),
+		"counts": counts,
+		"legend": legend,
+	}
 
 
 ## Recompute `_view` from the fitted rect, the zoom, and a clamped pan. The
@@ -588,28 +1153,97 @@ func _apply_text() -> void:
 	_title.text = title_text()
 	_title.accessibility_name = _tr("base.ui.minimap.title")
 	_zoom_label.accessibility_name = _tr("base.ui.minimap.zoom", {"zoom": _format_float(_zoom, 1)})
-	_counts_label.accessibility_name = _tr("base.ui.minimap.title")
 	_hint_label.text = _tr("base.ui.minimap.hint")
 	_hint_label.accessibility_name = _tr("base.ui.minimap.hint")
+	_hint_label.accessibility_description = _bounded(_tr("base.ui.minimap.hint"))
+	if _live_label != null:
+		_live_label.accessibility_name = _bounded(_tr("base.ui.minimap.live_a11y"))
 	accessibility_name = _tr("base.ui.minimap.title")
-	accessibility_description = _tr("base.ui.minimap.a11y") + " " \
-		+ _tr("base.ui.minimap.view_a11y")
+	accessibility_description = _bounded(
+		_tr("base.ui.minimap.a11y") + " " + _tr("base.ui.minimap.view_a11y")
+	)
 	_refresh_zoom_text()
+	_refresh_layer_button()
 	_refresh_text()
 
 
 func _refresh_text() -> void:
 	if _counts_label == null:
 		return
-	var roads := _roads.size()
-	var placements := _placements.size()
-	if roads == 0 and placements == 0:
-		_counts_label.text = _tr("base.ui.minimap.empty")
+	var text := _format_layer_legend()
+	if not _layer_state.is_empty():
+		_layer_state["legend"] = text
+	_counts_label.text = text
+	_counts_label.accessibility_name = _bounded(text)
+	_counts_label.accessibility_description = _bounded(text)
+
+
+## Render the active layer's compact legend from its parsed state in the
+## current locale. Pure: no bridge reads, so locale switches refresh copy
+## without touching any source.
+func _format_layer_legend() -> String:
+	if _layer_state.is_empty():
+		return _base_legend(0)
+	var layer_name := str(_layer_state.get("layer", LAYER_BASE))
+	if layer_name == LAYER_BASE:
+		return _base_legend(int(_layer_state.get("truncated", 0)))
+	if not bool(_layer_state.get("available", false)):
+		return _tr("base.ui.minimap.layer.unavailable", {
+			"name": _layer_name(layer_name),
+			"reason": _tr(str(_layer_state.get("reason", "base.ui.minimap.reason.no_data"))),
+		})
+	var truncated := int(_layer_state.get("truncated", 0))
+	var text := ""
+	match layer_name:
+		LAYER_SERVICES:
+			text = _tr("base.ui.minimap.layer_services", {
+				"sites": _format_int(int(_layer_state.get("sites", 0))),
+				"served": _format_int(int(_layer_state.get("served", 0))),
+				"unserved": _format_int(int(_layer_state.get("unserved", 0))),
+				"none": _format_int(int(_layer_state.get("none", 0))),
+			})
+		LAYER_TRAFFIC:
+			text = _tr("base.ui.minimap.layer_traffic", {
+				"edges": _format_int(int(_layer_state.get("loaded", 0))),
+				"over": _format_int(int(_layer_state.get("overloaded", 0))),
+				"peak": str(_layer_state.get("peak_text", NOT_AVAILABLE)),
+			})
+		LAYER_ZONES:
+			var counts: Dictionary = _layer_state.get("counts", {})
+			text = _tr("base.ui.minimap.layer_zones", {
+				"res": _format_int(int(counts.get("residential", 0))),
+				"com": _format_int(int(counts.get("commercial", 0))),
+				"ind": _format_int(int(counts.get("industrial", 0))),
+				"park": _format_int(int(counts.get("park", 0))),
+			})
+	if truncated > 0:
+		text += _tr("base.ui.minimap.layer_more", {"more": _format_int(truncated)})
+	return text
+
+
+func _refresh_layer_button() -> void:
+	if _layer_button == null:
 		return
-	_counts_label.text = _tr("base.ui.minimap.counts", {
-		"roads": _format_int(roads),
-		"placements": _format_int(placements),
-	})
+	var name_text := _layer_name(_layer)
+	_layer_button.text = _tr("base.ui.minimap.layer_button", {"name": name_text})
+	_layer_button.accessibility_name = _bounded(
+		_tr("base.ui.minimap.layer_button_a11y", {"name": name_text})
+	)
+	_layer_button.accessibility_description = _bounded(_tr("base.ui.minimap.layer_button_a11y", {"name": name_text}))
+
+
+func _layer_name(layer_name: String) -> String:
+	return _tr("base.ui.minimap.layer.%s" % layer_name)
+
+
+func _announce_layer() -> void:
+	if _live_label == null:
+		return
+	var text := _tr("base.ui.minimap.layer_announce", {"legend": layer_legend_text()})
+	var clipped := _bounded_live(text)
+	_live_label.text = clipped
+	_live_label.accessibility_name = _bounded(_tr("base.ui.minimap.live_a11y"))
+	_live_label.accessibility_description = clipped
 
 
 func _refresh_zoom_text() -> void:
@@ -639,10 +1273,21 @@ func _tr(key: String, params := {}) -> String:
 	return key
 
 
+func _bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_MAX:
+		return trimmed.substr(0, A11Y_MAX).strip_edges()
+	return trimmed
+
+
+func _bounded_live(text: String) -> String:
+	return _bounded(text)
+
+
 func _map_rect() -> Rect2:
 	var width := maxf(4.0, size.x - PADDING * 2.0)
-	var height := maxf(4.0, size.y - TITLE_H - FOOTER_H - HINT_H - 12.0)
-	return Rect2(Vector2(PADDING, TITLE_H + 6.0), Vector2(width, height))
+	var height := maxf(4.0, size.y - TITLE_H - LAYER_H - FOOTER_H - HINT_H - 12.0)
+	return Rect2(Vector2(PADDING, TITLE_H + LAYER_H + 6.0), Vector2(width, height))
 
 
 func _px_per_m() -> float:
@@ -668,25 +1313,15 @@ func _draw() -> void:
 	draw_rect(map, MAP_BG, true)
 
 	var scale := _px_per_m()
-	for road in _roads:
-		var segment := _clip_segment(_to_panel(road["a"]), _to_panel(road["b"]), map)
-		if segment.size() != 2:
-			continue
-		draw_line(
-			segment[0], segment[1], ROAD_COLOR, clampf(float(road["w"]) * scale, 2.0, 10.0)
-		)
-
-	for placement in _placements:
-		var center: Vector2 = _to_panel(placement["center"])
-		var extent: Vector2 = placement["size"] * scale
-		var box := Rect2(
-			center - extent * 0.5,
-			Vector2(maxf(2.0, extent.x), maxf(2.0, extent.y))
-		)
-		var visible := box.intersection(map)
-		if visible.size.x <= 0.0 or visible.size.y <= 0.0:
-			continue
-		draw_rect(visible, _kind_color(str(placement["kind"])), true)
+	match _layer:
+		LAYER_SERVICES:
+			_draw_services(map, scale)
+		LAYER_TRAFFIC:
+			_draw_traffic(map, scale)
+		LAYER_ZONES:
+			_draw_zones(map, scale)
+		_:
+			_draw_base(map, scale)
 
 	if not _camera.is_empty():
 		var marker := camera_marker()
@@ -699,6 +1334,179 @@ func _draw() -> void:
 	draw_rect(outer, BORDER, false, 2.0)
 	if has_focus():
 		draw_rect(outer, FOCUS_COLOR, false, 1.0)
+
+
+func _draw_base(map: Rect2, scale: float) -> void:
+	for road in _roads:
+		var segment := _clip_segment(_to_panel(road["a"]), _to_panel(road["b"]), map)
+		if segment.size() != 2:
+			continue
+		draw_line(
+			segment[0], segment[1], ROAD_COLOR,
+			clampf(float(road["w"]) * scale, 2.0, 10.0)
+		)
+	for placement in _placements:
+		_draw_placement(placement, map, scale, 1.0)
+
+
+func _draw_placement(placement: Dictionary, map: Rect2, scale: float, alpha: float) -> void:
+	var polygon := _placement_panel_polygon(placement)
+	if polygon.size() < 3 or _polygon_area(polygon) <= 0.0:
+		return
+	var color := _kind_color(str(placement["kind"]))
+	color.a *= alpha
+	draw_colored_polygon(polygon, color)
+
+
+func _draw_roads_context(map: Rect2, scale: float, color: Color = ROAD_CONTEXT_COLOR) -> void:
+	for road in _roads:
+		var segment := _clip_segment(_to_panel(road["a"]), _to_panel(road["b"]), map)
+		if segment.size() != 2:
+			continue
+		draw_line(
+			segment[0], segment[1], color,
+			clampf(float(road["w"]) * scale, 2.0, 10.0)
+		)
+
+
+func _draw_services(map: Rect2, scale: float) -> void:
+	_draw_roads_context(map, scale)
+	for placement in _placements:
+		_draw_placement(placement, map, scale, 0.28)
+	for site in _service_sites:
+		var color: Color = site["color"]
+		_draw_clipped_circle(
+			_to_panel(site["center"]),
+			maxf(2.0, float(site["radius"]) * scale),
+			Color(color.r, color.g, color.b, 0.22),
+			Color(color.r, color.g, color.b, 0.85),
+			map
+		)
+	for home in _service_homes:
+		var center := _to_panel(home["center"])
+		var box := Rect2(
+			center - Vector2(HOME_MARKER_PX, HOME_MARKER_PX),
+			Vector2(HOME_MARKER_PX * 2.0, HOME_MARKER_PX * 2.0)
+		)
+		var visible := box.intersection(map)
+		if visible.size.x <= 0.0 or visible.size.y <= 0.0:
+			continue
+		draw_rect(visible, home["color"], true)
+
+
+func _draw_traffic(map: Rect2, scale: float) -> void:
+	_draw_roads_context(map, scale)
+	for edge in _traffic_edges:
+		var segment := _clip_segment(_to_panel(edge["a"]), _to_panel(edge["b"]), map)
+		if segment.size() != 2:
+			continue
+		draw_line(
+			segment[0], segment[1], edge["color"],
+			clampf(8.0 * scale, 3.0, 10.0)
+		)
+
+
+func _draw_zones(map: Rect2, scale: float) -> void:
+	for cell in _zone_cells:
+		var center := _to_panel(cell["center"])
+		var extent := maxf(1.5, float(cell["size"]) * scale)
+		var box := Rect2(center - Vector2(extent, extent) * 0.5, Vector2(extent, extent))
+		var visible := box.intersection(map)
+		if visible.size.x <= 0.0 or visible.size.y <= 0.0:
+			continue
+		draw_rect(visible, cell["color"], true)
+	_draw_roads_context(map, scale, Color(0.78, 0.78, 0.72, 0.85))
+
+
+func _traffic_color(ratio: float) -> Color:
+	if ratio > 1.0:
+		return TRAFFIC_OVER_COLOR
+	var value := clampf(ratio, 0.0, 1.0)
+	var last := TRAFFIC_STOPS.size() - 1
+	var scaled := value * float(last)
+	var index := clampi(floori(scaled), 0, last - 1)
+	return TRAFFIC_STOPS[index].lerp(
+		TRAFFIC_STOPS[index + 1], scaled - float(index)
+	)
+
+
+func _circle_points(center: Vector2, radius: float, segments: int = 28) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	for index in segments:
+		var angle := TAU * float(index) / float(segments)
+		points.append(center + Vector2(cos(angle), sin(angle)) * radius)
+	return points
+
+
+func _draw_clipped_circle(
+	center: Vector2, radius: float, fill: Color, outline: Color, map: Rect2
+) -> void:
+	var clipped := _clip_polygon(_circle_points(center, radius), map)
+	if clipped.size() < 3:
+		return
+	draw_colored_polygon(clipped, fill)
+	var loop := clipped.duplicate()
+	loop.append(clipped[0])
+	if loop.size() >= 2:
+		draw_polyline(loop, outline, 1.25, true)
+
+
+## Sutherland-Hodgman clip of a convex polygon against the map rect, so site
+## circles can never spill over the title, footer, or layer row.
+func _clip_polygon(points: PackedVector2Array, rect: Rect2) -> PackedVector2Array:
+	var output := points
+	for edge in 4:
+		if output.is_empty():
+			return PackedVector2Array()
+		var input := output
+		output = PackedVector2Array()
+		var previous := input[input.size() - 1]
+		var previous_inside := _polygon_inside(previous, edge, rect)
+		for current in input:
+			var current_inside := _polygon_inside(current, edge, rect)
+			if current_inside:
+				if not previous_inside:
+					output.append(_polygon_intersection(previous, current, edge, rect))
+				output.append(current)
+			elif previous_inside:
+				output.append(_polygon_intersection(previous, current, edge, rect))
+			previous = current
+			previous_inside = current_inside
+	return output
+
+
+func _polygon_inside(point: Vector2, edge: int, rect: Rect2) -> bool:
+	match edge:
+		0:
+			return point.x >= rect.position.x
+		1:
+			return point.x <= rect.end.x
+		2:
+			return point.y >= rect.position.y
+		_:
+			return point.y <= rect.end.y
+
+
+func _polygon_intersection(a: Vector2, b: Vector2, edge: int, rect: Rect2) -> Vector2:
+	var dx := b.x - a.x
+	var dz := b.y - a.y
+	match edge:
+		0:
+			if is_zero_approx(dx):
+				return a
+			return Vector2(rect.position.x, a.y + dz * (rect.position.x - a.x) / dx)
+		1:
+			if is_zero_approx(dx):
+				return a
+			return Vector2(rect.end.x, a.y + dz * (rect.end.x - a.x) / dx)
+		2:
+			if is_zero_approx(dz):
+				return a
+			return Vector2(a.x + dx * (rect.position.y - a.y) / dz, rect.position.y)
+		_:
+			if is_zero_approx(dz):
+				return a
+			return Vector2(a.x + dx * (rect.end.y - a.y) / dz, rect.end.y)
 
 
 ## Liang-Barsky segment clip against the map rect, so a zoomed view never draws
@@ -728,6 +1536,155 @@ func _clip_segment(a: Vector2, b: Vector2, rect: Rect2) -> PackedVector2Array:
 		if t0 > t1:
 			return PackedVector2Array()
 	return PackedVector2Array([a + d * t0, a + d * t1])
+
+
+func _is_vec3(value) -> bool:
+	if value is PackedFloat32Array:
+		return value.size() >= 3
+	if value is PackedFloat64Array:
+		return value.size() >= 3
+	if value is Array:
+		return value.size() >= 3
+	return false
+
+
+## Local width/depth of the placement footprint. The bridge supplies `bounds`
+## (unrotated) beside the already-rotated `footprint`; prefer `bounds` so the
+## minimap does not rotate a swapped footprint twice. Fixtures with only
+## `footprint` use it as the local size. Degenerate/negative edges clamp to
+## 2 m exactly as before.
+func _placement_size(placement: Dictionary) -> Vector2:
+	var bounds = placement.get("bounds", null)
+	if _is_vec3(bounds):
+		var bx := float(bounds[0])
+		var bz := float(bounds[2])
+		if is_finite(bx) and is_finite(bz):
+			return Vector2(maxf(2.0, bx), maxf(2.0, bz))
+	var footprint = placement.get("footprint", PackedFloat32Array())
+	if (footprint is PackedFloat32Array or footprint is PackedFloat64Array
+			or footprint is Array) and footprint.size() == 2:
+		var fx := float(footprint[0])
+		var fz := float(footprint[1])
+		if is_finite(fx) and is_finite(fz):
+			return Vector2(maxf(2.0, fx), maxf(2.0, fz))
+	return Vector2(4.0, 4.0)
+
+
+## Deterministic rotation normalization in degrees: finite values wrap into
+## [0, 360), so 450 -> 90 and -90 -> 270. Non-finite or non-numeric input falls
+## back to 0 (axis-aligned) without raising.
+func _placement_rotation_deg(placement: Dictionary) -> float:
+	var raw = placement.get("rotation_deg", 0.0)
+	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
+		return 0.0
+	var deg := float(raw)
+	if not is_finite(deg):
+		return 0.0
+	var normalized := fposmod(deg, 360.0)
+	if not is_finite(normalized):
+		return 0.0
+	return normalized
+
+
+func _world_corners(center: Vector2, size: Vector2, rotation_deg: float) -> PackedVector2Array:
+	var half := size * 0.5
+	var rot := deg_to_rad(rotation_deg)
+	return PackedVector2Array([
+		center + Vector2(-half.x, -half.y).rotated(rot),
+		center + Vector2(half.x, -half.y).rotated(rot),
+		center + Vector2(half.x, half.y).rotated(rot),
+		center + Vector2(-half.x, half.y).rotated(rot),
+	])
+
+
+func _placement_panel_polygon(placement: Dictionary) -> PackedVector2Array:
+	var map := _map_rect()
+	var world_size: Vector2 = placement["size"]
+	# Rotate the footprint corners in world XZ, then project every corner
+	# through the same world-to-panel transform as roads and the camera. Keep
+	# the old 2-pixel minimum edge before projecting so sub-pixel footprints
+	# remain visible and degenerate input cannot collapse the quad.
+	if _view.size.x > 0.0 and _view.size.y > 0.0:
+		var sx := map.size.x / _view.size.x
+		var sy := map.size.y / _view.size.y
+		if sx > 0.0:
+			world_size.x = maxf(world_size.x, 2.0 / sx)
+		if sy > 0.0:
+			world_size.y = maxf(world_size.y, 2.0 / sy)
+	var corners := _world_corners(placement["center"], world_size, float(placement["rotation"]))
+	var polygon := PackedVector2Array()
+	for corner in corners:
+		polygon.append(_to_panel(corner))
+	return _clip_polygon_to_rect(polygon, map)
+
+
+## Sutherland-Hodgman polygon clip against the map rect, so a zoomed/pan view
+## never draws a footprint over the title, footer, or outside the map square.
+func _clip_polygon_to_rect(polygon: PackedVector2Array, rect: Rect2) -> PackedVector2Array:
+	var output := polygon
+	for edge in 4:
+		if output.is_empty():
+			return output
+		var input := output
+		output = PackedVector2Array()
+		var prev := input[input.size() - 1]
+		var prev_inside := _point_inside_edge(prev, edge, rect)
+		for i in input.size():
+			var cur := input[i]
+			var cur_inside := _point_inside_edge(cur, edge, rect)
+			if cur_inside:
+				if not prev_inside:
+					output.append(_edge_intersection(prev, cur, edge, rect))
+				output.append(cur)
+			elif prev_inside:
+				output.append(_edge_intersection(prev, cur, edge, rect))
+			prev = cur
+			prev_inside = cur_inside
+	return output
+
+
+func _point_inside_edge(point: Vector2, edge: int, rect: Rect2) -> bool:
+	match edge:
+		0:
+			return point.x >= rect.position.x
+		1:
+			return point.x <= rect.end.x
+		2:
+			return point.y >= rect.position.y
+		_:
+			return point.y <= rect.end.y
+
+
+func _edge_intersection(a: Vector2, b: Vector2, edge: int, rect: Rect2) -> Vector2:
+	var d := b - a
+	match edge:
+		0:
+			if is_zero_approx(d.x):
+				return Vector2(rect.position.x, a.y)
+			return Vector2(rect.position.x, a.y + d.y * (rect.position.x - a.x) / d.x)
+		1:
+			if is_zero_approx(d.x):
+				return Vector2(rect.end.x, a.y)
+			return Vector2(rect.end.x, a.y + d.y * (rect.end.x - a.x) / d.x)
+		2:
+			if is_zero_approx(d.y):
+				return Vector2(a.x, rect.position.y)
+			return Vector2(a.x + d.x * (rect.position.y - a.y) / d.y, rect.position.y)
+		_:
+			if is_zero_approx(d.y):
+				return Vector2(a.x, rect.end.y)
+			return Vector2(a.x + d.x * (rect.end.y - a.y) / d.y, rect.end.y)
+
+
+func _polygon_area(points: PackedVector2Array) -> float:
+	if points.size() < 3:
+		return 0.0
+	var area := 0.0
+	for i in points.size():
+		var a := points[i]
+		var b := points[(i + 1) % points.size()]
+		area += a.x * b.y - b.x * a.y
+	return absf(area) * 0.5
 
 
 func _kind_color(kind: String) -> Color:

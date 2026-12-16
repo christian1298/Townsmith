@@ -2,7 +2,7 @@
 title: Advisor Services
 project: Townsmith
 status: active
-updated: 2026-11-21
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-4
@@ -113,7 +113,7 @@ The bridge behavior is exercised by the world-scene smoke, which already adds al
 
 - City-wide only; no district or settlement service advice.
 - Fixed thresholds; no age, difficulty, or policy weighting.
-- No staffing, funding, quality, response-time, or service-vehicle model.
+- No staffing effects on coverage, quality, or response time (staffing readiness is a separate read-only diagnostic in [[62 - Civic Services]] §7.1 and the F1 **Service staffing** section; advisor rules still read supplies only).
 - No grace period: a populated city with no civic sites immediately reports four critical messages. This is consistent with missing food, water, and power stores, but it is noisy for a brand-new settlement.
 - A missing service store and a measured zero supply produce the same advice; the advisor's `Option` distinction is not surfaced in the report.
 - The message cap can still hide lower-severity advice in a deeply unhealthy city; civic criticals sort ahead of warnings but compete with other criticals by code.

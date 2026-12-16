@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-27
 tags:
   - townsmith
   - adr
@@ -68,6 +68,9 @@ tags:
 | D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-049 | Live-pack placement pricing maps numeric voxel materials to registry materials in id order | Accepted | 2026-12-12 | [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 | D-050 | Painted zone cells are the D-030 district home/work mix source of truth | Proposed | 2026-12-12 | [[02 - Game Design]], [[07 - Simulation and AI]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]] |
+| D-051 | Building condition scales tax income and industry output on a linear 25–100% band | Proposed | 2026-12-27 | [[02 - Game Design]], [[17 - Materials and Structure]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[100 - Manual Test Checklist]], [[101 - Phase 8 Release Readiness]] |
+| D-052 | Early loan repayment caps at outstanding principal and carries no interest penalty | Proposed | 2026-12-27 | [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]] |
+| D-053 | Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing | Proposed | 2026-12-27 | [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]] |
 
 ---
 
@@ -2871,10 +2874,139 @@ A balance pass on district tax competition, or the first zoned-growth implementa
 
 ---
 
+---
+
+## D-051 — Building condition scales tax income and industry output on a linear 25–100% band
+
+**Status:** Proposed · **Date:** 2026-12-27 · **Affects:** [[02 - Game Design]], [[17 - Materials and Structure]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[100 - Manual Test Checklist]], [[101 - Phase 8 Release Readiness]]
+
+### Context
+
+D-023 and the repair slice already decay completed building condition at 2% per simulated year and let the player pay `material_cost × 25% × (1 - condition)` to restore it. Until now condition only lowered land-value scoring and looked cosmetic: a player could ignore repair with no operational or economic loss, so the repair button had little gameplay value. Pristine/full-condition worlds, old saves, and existing save goldens must stay byte-identical, and old saves with no condition fields must load at full condition.
+
+### Decision
+
+- `core_city::repair::condition_factor(condition)` returns the effective multiplier `0.25 + 0.75 × clamp(condition)` on the linear band `MIN_CONDITION_FACTOR..=1.0`; non-finite or missing condition reads as pristine through `clamp_condition`.
+- A condition of exactly `1.0` returns exactly `1.0`, so every existing full-condition world, test, checksum, and save golden keeps the legacy arithmetic and bytes.
+- Completed placements with resident capacity or job slots contribute to the economy tax factor as a capacity-plus-slots weighted average (`weighted_condition_factor`); `Economy` multiplies resident and business tax income only by that factor (non-finite factors fail open to `1.0`, finite factors clamp to the band) while wages, upkeep, infrastructure, and loan service stay unchanged.
+- Industry production scales each site's output by its own `condition_factor`; staffed workers still count and residents still eat at the full rate.
+- The repair/state bridge exposes additive `efficiency`/`condition_factor` per placement and site, `condition_efficiency`/`condition_monthly_income_loss` on city/economy summaries, and `monthly_income_gain = (resident_capacity × resident_tax + job_slots × business_tax) × (1 - condition_factor) × 30` on single/batch repair previews. The detail card shows condition with efficiency and a repair benefit line.
+- A completed building below `CONDITION_WARNING_THRESHOLD = 50%` condition raises one warning toast per drop episode naming the building and the Repair action through the existing toast sink/history, anchored to the building; loading an already-damaged save seeds it silently.
+## D-052 — Early loan repayment caps at outstanding principal and carries no interest penalty
+
+**Status:** Proposed · **Date:** 2026-12-27 · **Affects:** [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]]
+
+### Context
+
+`Economy::take_loan` and the `L` borrow shortcut existed, but the saved `Loan` row was only serviced by `tick`: the player could not pay a loan down early. The economy is a city-level ledger with simple daily interest and fixed scheduled principal; adding early repayment needs an exact cap, refusal vocabulary, next-tick effect, and save-compatibility rule, and the dashboard needs to show each active loan without turning projections into ledger state.
+
+### Decision
+
+- `Economy::repay_loan(loan_index, amount)` charges `min(amount, loan.balance)` from the treasury balance against outstanding principal only. There is no early-repayment penalty or accrued-interest charge, and an overpayment never debits more than the remaining principal.
+- Partial repayment keeps the loan active with the same scheduled `payment_per_day`; full payoff removes it immediately so the next tick charges no interest or principal for it. No new persisted `Loan` or `Economy` field is added, and no-loan saves stay byte-identical.
+- Refusals are stable codes: `invalid_amount` for zero/negative/non-finite amounts, `no_active_loan` for a missing/paid index or closed treasury, `bankrupt`, and `insufficient_funds`. Refusals leave the treasury, loans, and checksum untouched.
+- The bridge adds `economy_repay_loan(seed, index, amount)` and returns the full `economy_state()` plus `repaid_index`, `charged`, `remaining_principal`, and `paid_off`. `economy_state()` adds an additive read-only `loans` array with raw loan fields and deterministic projections; projections never post ledger entries.
+- The F1 **Loans & debt** section is read-only browsing plus one explicit Repay action per active loan with a Cancel-default inline confirmation naming the exact charge and resulting treasury/principal. Toasts, history, polite live region, EN/DE labels, bounded a11y names, pad focus, photo-mode blocking, and Reduced-motion instant reveal follow the existing dashboard/accessibility contracts.
+## D-053 — Civic service staffing readiness is a read-only diagnostic derived from the tier capacity table and real household staffing
+
+**Status:** Proposed · **Date:** 2026-12-27 · **Affects:** [[62 - Civic Services]], [[51 - Jobs and Wages]], [[57 - Dashboard and Advisor]], [[76 - Advisor Services]]
+
+### Context
+
+Civic service sites attach to completed job buildings, and the household runtime already records assigned workers per workplace in `CityRuntime::staffing`. Service sites themselves carry no staff field, and the existing supply model only knows capacity, radius, tier, and lead time. Players therefore cannot see whether a school, clinic, fire, or police site that appears on the map actually has workers, and nothing warns when an operational civic site is empty. Changing coverage or research from staffing would change existing service, health, fire, police, waste, education, and save goldens, so the first pass needs a truthful diagnostic that leaves simulation outcomes untouched.
+
+### Decision
+
+- Required staff per operational site is derived from the existing tier capacity table at **100 demand units per staff member**, rounded up:
+  - School: 2 / 4 / 8 (basic / improved / advanced);
+  - Clinic: 3 / 6 / 12;
+  - Fire and police: 4 / 8 / 16.
+- Assigned staff is the real `CityRuntime::staffing` value for the site's placement id. A missing household runtime (no workers state) or a closed service store is reported as `unavailable` with a deterministic reason (`no_workers_state` or `no_service_store`), never fabricated zeroes.
+- Incomplete sites still inside their campaign lead time are counted separately as `incomplete`; they do not contribute to required/assigned totals or shortage status.
+- Per-site and per-kind status is `staffed` (assigned at least required), `short` (partial), or `empty` (zero assigned), with ratio clamped to `0..=1`. Supply, coverage, and uncovered-building counts come from the existing derived service report, computed on a clone so the live store and its checksum do not change.
+- The bridge exposes read-only `service_staffing_state(seed)` in kind order (school, clinic, fire, police) and site order (kind order, then placement id). It adds no save field, save key, checksum change, or tick change.
+- The F1 dashboard gains a **Service staffing** section at the 0.5 s dashboard cadence with four focusable read-only kind rows and per-site lines. A populated city with an operational short/empty civic service raises one polite warning toast/history row per shortage signature through the existing notification preferences and live region; the signature clears when the shortage clears.
+
+### Consequences
+
+**Positive**
+
+- Repair now restores measurable tax income and industry output, making maintenance a real economic decision.
+- Full-condition and old-save behavior stays exact and byte-identical.
+- The bridge and detail card explain the penalty and the repair benefit without a new simulation model.
+
+**Negative**
+
+- The 25% floor and linear band are first-pass balance values and need tuning from long-lived playtests.
+- Condition is still an aggregate per-building modifier; it does not model room-level obsolescence or maintenance budget directly.
+- Tax scaling uses capacity-plus-slots weights rather than individual staffed workers, matching the existing aggregate economy.
+
+**Neutral**
+
+- No new save field is added; the existing optional `condition`/`condition_at_s` fields carry the state.
+- Land-value scoring keeps its existing condition driver independently.
+
+### Alternatives considered
+
+- **Keep condition cosmetic and only warn.** Rejected: repairs would remain optional flavor with no economic reason to act.
+- **Hard-off buildings below a threshold.** Rejected: it would create dead assets and surprising stalls instead of a readable efficiency band.
+- **Add a per-tick upkeep surcharge for wear.** Rejected for this slice: scaling income/output is simpler, reversible by repair, and leaves the expense ledger unchanged; upkeep tuning can follow a balance pass.
+- **Persist the warning throttle in the save.** Rejected: existing notification dedupe patterns are session-local and seeded from loaded state; no history enters the save file.
+
+### Review trigger
+
+Revisit after a recorded long-lived city playtest or when maintenance budgets, per-district service funding, or land-value economic effects are implemented.
+- Players can clear debt early or overpay safely without inventing a second ledger or a new save migration.
+- The existing `economy_tick` arithmetic, save bytes for untouched worlds, and goldens stay unchanged.
+- The active-loan list exposes term and payoff projections from deterministic formulas both UI and tests can compare.
+
+**Negative**
+
+- Early repayment is deliberately generous: no penalty or interest break means players can simplify debt service without a spread.
+- The UI exposes full payoff per loan; arbitrary partial-amount entry remains a bridge/API path and a follow-up UI decision.
+- Projected interest assumes the current daily rate and scheduled payment for whole days; it is presentation only and can differ slightly from fractional ticks.
+
+**Neutral**
+
+- The `L` borrow shortcut and 50,000 shell amount are unchanged.
+- `Economy` remains a city-level ledger with no household finance, bond market, or renegotiation.
+
+### Alternatives considered
+
+- **Charge outstanding principal plus accrued interest or a payoff fee.** Rejected: the loan model accrues daily simple interest and has no unbilled accrued field; charging only principal is predictable and does not invent a penalty rule.
+- **Allow overpayment to leave a credit or apply to another loan.** Rejected: the treasury has no prepayment credit account; capping at the selected loan's principal is explicit.
+- **Add a new save field for early-repayment history or projections.** Rejected: projections are derived read-only values and the persisted shape stays unchanged; history is presentation-only toast history.
+- **Add a new global chord for a loans modal.** Rejected: the section lives in the existing F1 dashboard and reuses its pad focus chain.
+
+### Review trigger
+
+Revisit if loans gain variable rates, capitalized interest, prepayment penalties, partial-amount UI, or a credit/refinancing model.
+- Players can distinguish a built civic site from a working, staffed one using real job assignment data.
+- Existing service coverage, research, health, fire, police, waste, education, and save goldens remain byte-identical because staffing is diagnostic only.
+- Missing stores and missing workers state are explicit `—` states with reasons.
+
+**Negative**
+
+- The 100-units-per-staff formula is a first-pass diagnostic and is not yet consumed by coverage, production, or upkeep.
+- Staffing readiness follows the last household tick's `staffing` map, so it can lag a placement or capacity change until the next tick.
+- A populated city with no civic sites still relies on the existing advisor shortage rules rather than the staffing warning; warnings cover operational short/empty sites only.
+
+### Alternatives considered
+
+- **Add staff to `ServiceSite` and persist it.** Rejected: the real assigned-worker source already exists in the household runtime, and a new save field would change save bytes without adding truth.
+- **Scale coverage or research by staffing immediately.** Rejected: it changes simulation outcomes and existing goldens before the rule is balanced and accepted.
+- **Show zero assigned staff when the population runtime is absent.** Rejected: it would present unknown state as measured data.
+
+### Review trigger
+
+Revisit when staffing starts affecting coverage, research, upkeep, or service quality, when a civic-building blueprint type carries its own job slots, or when individual citizen assignment replaces aggregate staffing.
+
+---
+
 ## How to add a decision
 
 1. Copy the format above.
-2. Use the next ID (`D-047`, …).
+2. Use the next ID (`D-052`, …).
 3. Set status to `Proposed` until the team accepts it.
 4. Record the context, the decision, the consequences (positive, negative, neutral), alternatives, and a review trigger.
 5. Link the affected docs and questions.

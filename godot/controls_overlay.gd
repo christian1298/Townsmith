@@ -4,11 +4,10 @@ extends Control
 ## docs/102 §2.2).
 ##
 ## The list is generated from the live binding model, never from a copied
-## key table: camera and build rows read `input_bindings.gd`, the fixed time
-## rows read `InputBindings.TIME_KEYS`, and the UI rows read the engine's
-## `InputMap`. A rebind therefore shows up the next time the panel is opened
-## (and immediately through `refresh()`), with no second source of truth to
-## drift.
+## key table: camera, build, and time rows read `input_bindings.gd`, and the
+## UI rows read the engine's `InputMap`. A rebind therefore shows up the next
+## time the panel is opened (and immediately through `refresh()`), with no
+## second source of truth to drift.
 ##
 ## The pause overlay already owns the paused tree; this panel never touches
 ## the pause state. It is a modal focus surface inside that overlay: it grabs
@@ -64,7 +63,8 @@ const GROUPS := [
 		"title_key": "base.ui.pause.controls.group.world",
 		"actions": [
 			"building_move", "blueprint_stamp", "utility_lines", "building_upgrade",
-			"terraform", "road_mode", "lot_mode", "zone_mode", "zone_overlay",
+			"terraform", "land_value_overlay",
+			"road_mode", "lot_mode", "zone_mode", "zone_overlay",
 			"bulldoze", "raise_terrain", "lower_terrain", "world_undo",
 			"road_direction", "zone_residential", "zone_commercial",
 			"zone_industrial", "zone_park", "zone_erase", "crew", "industry",
@@ -72,7 +72,7 @@ const GROUPS := [
 			"research", "founder", "clear_settlements", "materials_boost",
 			"demand_hints", "service_coverage", "heatmap", "heatmap_metric",
 			"materialization", "district_focus", "construction_clock", "follow",
-			"minimap", "photo_mode", "events_panel", "build_catalog", "data_table", "perf_hud",
+			"minimap", "photo_mode", "events_panel", "build_catalog", "research_panel", "data_table", "perf_hud",
 			"perf_hud_page", "dashboard", "citizen_panel", "first_hour",
 			"settlement_screen", "policy_create", "policy_remove",
 			"policy_construction", "policy_tax_down", "policy_tax_up",

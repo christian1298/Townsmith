@@ -5160,6 +5160,8 @@ func _on_import_profile_pressed() -> void:
 			{"version": 1, "expected": ""})
 		return
 	_open_bindings = InputBindings.snapshot()
+	_movement_scheme = InputBindings.scheme()
+	_refresh_capture_row()
 	_refresh_conflicts()
 	var count := int(applied.get("conflict_count", 0))
 	if count > 0:
@@ -6734,6 +6736,35 @@ func _run_action_rebind_ui_smoke() -> void:
 	if not str(_settings_status.text).contains("Build key updated"):
 		status = "capture_done"
 
+	# Time controls are ordinary rows in the same capture flow.
+	_on_action_rebind_pressed("time_pause")
+	checks += 1
+	if not InputBindings.is_capturing() or InputBindings.capture_action() != "time_pause":
+		status = "time_capture_begin"
+	checks += 1
+	if not str(_settings_capture.text).contains("Pause / resume"):
+		status = "time_capture_prompt"
+	event = InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_5
+	_handle_capture_key(event)
+	checks += 1
+	if InputBindings.key_for_action("time_pause") != KEY_5 or InputBindings.is_capturing():
+		status = "time_capture_key"
+	checks += 1
+	if not str(_settings_status.text).contains("Pause / resume key updated"):
+		status = "time_capture_done"
+	_on_action_rebind_pressed("time_2x")
+	event = InputEventKey.new()
+	event.pressed = true
+	event.keycode = KEY_R
+	_handle_capture_key(event)
+	checks += 1
+	if not str(_settings_status.text).contains("Rotate") \
+			or InputBindings.key_for_action("time_2x") != KEY_2:
+		status = "time_conflict"
+	InputBindings.cancel_capture()
+
 	_on_action_rebind_pressed("rotate")
 	event = InputEventKey.new()
 	event.pressed = true
@@ -6777,7 +6808,7 @@ func _run_action_rebind_ui_smoke() -> void:
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	if status == "ok":
-		print("MENU_ACTION_REBIND status=ok checks=%d rows=6 capture=1 conflict=1 reserved=1 cancel=1 reset=1" % checks)
+		print("MENU_ACTION_REBIND status=ok checks=%d rows=10 capture=1 conflict=1 reserved=1 cancel=1 reset=1" % checks)
 		get_tree().quit(0)
 	else:
 		push_error("Action rebind UI smoke failed: %s" % status)
@@ -6853,8 +6884,9 @@ func _run_keybind_conflicts_smoke() -> void:
 			continue
 		world_new_count += 1
 		checks += 1
+		var time_action := InputBindings.TIME_ACTIONS.has(action_id)
 		if KeybindConflicts.entry(action_id).is_empty() \
-				or KeybindConflicts.is_rebindable(action_id):
+				or KeybindConflicts.is_rebindable(action_id) != time_action:
 			status = "world_entry_" + action_id
 		var expected_context := "world" \
 			if KeybindConflicts.group_of(action_id) == "world" else "photo"
@@ -6962,6 +6994,16 @@ func _run_keybind_conflicts_smoke() -> void:
 	checks += 1
 	if KeybindConflicts.contexts("build").has("menu"):
 		status = "context_build"
+	checks += 1
+	for time_id in InputBindings.TIME_ACTIONS:
+		if not KeybindConflicts.is_rebindable(str(time_id)):
+			status = "time_rebindable_" + str(time_id)
+	checks += 1
+	if KeybindConflicts.conflict_for_capture("time_pause", KEY_R) != "rotate":
+		status = "time_conflict_name"
+	checks += 1
+	if KeybindConflicts.conflict_for_capture("time_1x", KEY_W) != "forward":
+		status = "time_movement_conflict_name"
 
 	# 4. Pad duplicates are detected in one shared context and ignored across
 	# contexts; the shipped D-pad share stays an explicit allowed pair.

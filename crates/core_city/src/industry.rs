@@ -220,6 +220,31 @@ impl IndustryStore {
         population: u64,
         power_supply: f32,
     ) -> IndustryTick {
+        self.tick_with_power_and_conditions(
+            dt_s,
+            staffing,
+            population,
+            power_supply,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Advance production with a power share and per-site structural
+    /// condition.
+    ///
+    /// `conditions` maps placement id to live condition (`0.0..=1.0`). Each
+    /// site's production scales by [`condition_factor`](crate::repair::condition_factor):
+    /// pristine or missing entries are exactly `1.0`, while wear lowers output
+    /// monotonically to the quarter floor. Residents still eat at the full
+    /// rate, and a missing site never fails the tick.
+    pub fn tick_with_power_and_conditions(
+        &mut self,
+        dt_s: f64,
+        staffing: &BTreeMap<u64, u32>,
+        population: u64,
+        power_supply: f32,
+        conditions: &BTreeMap<u64, f32>,
+    ) -> IndustryTick {
         let power = if power_supply.is_finite() {
             power_supply.clamp(0.0, 1.0)
         } else {
@@ -242,14 +267,27 @@ impl IndustryStore {
             }
             workers += u64::from(staffed);
             let (site_wood, site_food, site_hides) = site.kind.output_per_worker_day();
+            let efficiency = conditions.get(&id).map_or(1.0, |condition| {
+                let factor = f64::from(crate::repair::condition_factor(*condition));
+                if factor >= 1.0 {
+                    1.0
+                } else {
+                    factor
+                }
+            });
             let worker_days = f64::from(staffed) * days * f64::from(power);
-            wood += site_wood * worker_days;
-            food += site_food * worker_days;
-            hides += site_hides * worker_days;
+            let output_days = if efficiency >= 1.0 {
+                worker_days
+            } else {
+                worker_days * efficiency
+            };
+            wood += site_wood * output_days;
+            food += site_food * output_days;
+            hides += site_hides * output_days;
             site.produced = (site.produced
-                + site_wood * worker_days
-                + site_food * worker_days
-                + site_hides * worker_days)
+                + site_wood * output_days
+                + site_food * output_days
+                + site_hides * output_days)
                 .min(MAX_STOCK);
         }
         self.stockpile.wood = (self.stockpile.wood + wood).min(MAX_STOCK);
@@ -545,5 +583,55 @@ mod tests {
         }
         assert_eq!(IndustryKind::parse(" Farmer "), Some(IndustryKind::Farm));
         assert_eq!(IndustryKind::parse("mine"), None);
+    }
+
+    #[test]
+    fn pristine_or_missing_conditions_match_legacy_production() {
+        let staffing = staffing(&[(1, 2), (2, 3)]);
+        let mut legacy = IndustryStore::new(2026);
+        legacy.add_site(1, IndustryKind::Farm).expect("site");
+        legacy.add_site(2, IndustryKind::Hunt).expect("site");
+        let mut conditioned = IndustryStore::new(2026);
+        conditioned.add_site(1, IndustryKind::Farm).expect("site");
+        conditioned.add_site(2, IndustryKind::Hunt).expect("site");
+        let left = legacy.tick_with_power(DAY_SECONDS, &staffing, 0, 1.0);
+        let right = conditioned.tick_with_power_and_conditions(
+            DAY_SECONDS,
+            &staffing,
+            0,
+            1.0,
+            &BTreeMap::from([(1, 1.0), (2, 2.0)]),
+        );
+        assert_eq!(left, right);
+        assert_eq!(legacy.checksum(), conditioned.checksum());
+    }
+
+    #[test]
+    fn worn_industry_sites_produce_less_but_workers_still_count() {
+        let staffing = staffing(&[(1, 2)]);
+        let mut pristine = IndustryStore::new(2026);
+        pristine.add_site(1, IndustryKind::Farm).expect("site");
+        let full = pristine.tick_with_power(DAY_SECONDS, &staffing, 0, 1.0);
+        let mut worn = IndustryStore::new(2026);
+        worn.add_site(1, IndustryKind::Farm).expect("site");
+        let half = worn.tick_with_power_and_conditions(
+            DAY_SECONDS,
+            &staffing,
+            0,
+            1.0,
+            &BTreeMap::from([(1, 0.5)]),
+        );
+        assert!((half.food - full.food * 0.625).abs() < 1e-6);
+        assert_eq!(half.workers, full.workers);
+        let mut floor = IndustryStore::new(2026);
+        floor.add_site(1, IndustryKind::Farm).expect("site");
+        let worn_out = floor.tick_with_power_and_conditions(
+            DAY_SECONDS,
+            &staffing,
+            0,
+            1.0,
+            &BTreeMap::from([(1, 0.0)]),
+        );
+        assert!((worn_out.food - full.food * 0.25).abs() < 1e-6);
     }
 }

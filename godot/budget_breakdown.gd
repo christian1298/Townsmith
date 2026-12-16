@@ -310,6 +310,19 @@ func focus_last() -> bool:
 	return has_row_focus()
 
 
+## Focus one budget category row by stable key (advisor action target). Does
+## not expand or mutate any ledger value; returns false for an unknown key.
+func focus_key(key: String) -> bool:
+	for row in _rows:
+		if str(row.get_meta("budget_key", "")) != key:
+			continue
+		if not row.is_visible_in_tree():
+			return false
+		row.grab_focus()
+		return row.has_focus()
+	return false
+
+
 func has_row_focus() -> bool:
 	for row in _rows:
 		if row.has_focus():

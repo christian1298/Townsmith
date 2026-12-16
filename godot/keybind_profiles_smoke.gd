@@ -35,6 +35,10 @@ const CAPTURED_ACTIONS := {
 	"snap": KEY_H,
 	"camera_preset_1": KEY_N,
 	"camera_preset_2": KEY_M,
+	"time_pause": KEY_5,
+	"time_1x": KEY_6,
+	"time_2x": KEY_7,
+	"time_4x": KEY_8,
 }
 
 var _checks := 0
@@ -242,6 +246,10 @@ func _init() -> void:
 		"base.ui.menu.settings.profiles.error.duplicate",
 		"base.ui.menu.settings.profiles.error.scheme",
 		"base.ui.menu.settings.profiles.error.mismatch",
+		"base.ui.menu.settings.actions.time_pause",
+		"base.ui.menu.settings.actions.time_1x",
+		"base.ui.menu.settings.actions.time_2x",
+		"base.ui.menu.settings.actions.time_4x",
 	]
 	i18n.set_locale("en")
 	var english := {}

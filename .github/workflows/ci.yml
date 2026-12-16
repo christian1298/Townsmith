@@ -321,7 +321,9 @@ jobs:
             smoke_controls_overlay \
             smoke_pack_discovery \
             smoke_demand_panel \
+            smoke_production_panel \
             smoke_budget_breakdown \
+            smoke_district_budget \
             smoke_traffic_overlay \
             smoke_perf_hud \
             smoke_toast_center \
@@ -421,17 +423,22 @@ jobs:
             smoke_world_library \
             smoke_road_drag \
             smoke_time_controls \
+            smoke_time_rebind \
             smoke_first_hour \
             smoke_first_hour_service \
             smoke_building_detail \
+            smoke_building_ops \
             smoke_construction_visuals \
+            smoke_condition_visuals \
             smoke_minimap \
+            smoke_minimap_layers \
             smoke_construction_a11y \
             smoke_milestones \
             smoke_utility_lines \
             smoke_citizen_detail \
             smoke_repair_tool \
             smoke_repair_all \
+            smoke_condition_effects \
             smoke_stalled_sites \
             smoke_building_move \
             smoke_one_way_roads \
@@ -453,7 +460,18 @@ jobs:
             smoke_event_markers \
             smoke_bus_markers \
             smoke_build_catalog \
-            smoke_zone_growth; do
+            smoke_research_ui \
+            smoke_zone_growth \
+            smoke_zone_grow \
+            smoke_advisor_actions \
+            smoke_land_value_overlay \
+            smoke_radius_preview \
+            smoke_road_access \
+            smoke_debt_panel \
+            smoke_season_panel \
+            smoke_happiness_breakdown \
+            smoke_placement_stats \
+            smoke_service_staffing; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

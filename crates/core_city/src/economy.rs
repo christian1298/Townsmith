@@ -97,6 +97,64 @@ pub struct Loan {
     pub payment_per_day: f64,
 }
 
+/// One early-repayment outcome returned by [`Economy::repay_loan`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoanRepayment {
+    /// Amount actually debited from the treasury, capped at the loan balance.
+    pub charged: f64,
+    /// Principal still outstanding on the repaid loan (`0.0` when paid off).
+    pub remaining_principal: f64,
+    /// Whether the loan was removed from the active loan list.
+    pub paid_off: bool,
+    /// Number of active loans after the repayment.
+    pub loan_count: usize,
+    /// Treasury balance after the repayment.
+    pub balance: f64,
+    /// Total outstanding principal across all active loans after repayment.
+    pub debt: f64,
+}
+
+/// Stable refusal codes for [`Economy::repay_loan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoanRepaymentError {
+    /// The requested amount is zero, negative, non-finite, or unrepresentable.
+    InvalidAmount,
+    /// The requested loan index does not refer to an active loan.
+    NoActiveLoan,
+    /// A bankrupt city cannot repay early.
+    Bankrupt,
+    /// The treasury balance cannot cover the capped repayment charge.
+    InsufficientFunds,
+}
+
+impl LoanRepaymentError {
+    /// Stable bridge-facing error code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidAmount => "invalid_amount",
+            Self::NoActiveLoan => "no_active_loan",
+            Self::Bankrupt => "bankrupt",
+            Self::InsufficientFunds => "insufficient_funds",
+        }
+    }
+}
+
+impl std::fmt::Display for LoanRepaymentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidAmount => {
+                write!(formatter, "repayment amount must be positive and finite")
+            }
+            Self::NoActiveLoan => write!(formatter, "no active loan at that index"),
+            Self::Bankrupt => write!(formatter, "a bankrupt city cannot repay loans"),
+            Self::InsufficientFunds => write!(formatter, "the treasury cannot cover the repayment"),
+        }
+    }
+}
+
+impl std::error::Error for LoanRepaymentError {}
+
 /// One treasury record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Economy {
@@ -690,6 +748,66 @@ impl Economy {
             .sum()
     }
 
+    /// Repay part or all of one active loan early from the treasury balance.
+    ///
+    /// The `loan_index` is the loan's position in [`Self::loans`], the order
+    /// persisted in the save. A positive finite `amount` is charged against
+    /// the loan's outstanding principal only: there is no early-repayment
+    /// penalty or accrued-interest charge, and an overpayment is capped at the
+    /// outstanding balance instead of debiting extra cash. A partial payment
+    /// leaves the loan active with a smaller `balance` and the same scheduled
+    /// daily payment; a full payoff removes the loan immediately, so the next
+    /// tick charges no interest or principal for it.
+    ///
+    /// Refuses an invalid amount, a missing or already-paid loan, a bankrupt
+    /// city, and a balance that cannot cover the capped charge. Refusals leave
+    /// the treasury, loans, and checksum untouched.
+    pub fn repay_loan(
+        &mut self,
+        loan_index: usize,
+        amount: f64,
+    ) -> Result<LoanRepayment, LoanRepaymentError> {
+        if !amount.is_finite() || amount <= 0.0 {
+            return Err(LoanRepaymentError::InvalidAmount);
+        }
+        let Some(loan) = self.loans.get(loan_index) else {
+            return Err(LoanRepaymentError::NoActiveLoan);
+        };
+        let outstanding = loan.balance;
+        if !outstanding.is_finite() || outstanding <= 0.000_001 {
+            return Err(LoanRepaymentError::NoActiveLoan);
+        }
+        if self.bankrupt {
+            return Err(LoanRepaymentError::Bankrupt);
+        }
+        let paid_off = amount >= outstanding;
+        let charged = if paid_off { outstanding } else { amount };
+        if !charged.is_finite() || charged <= 0.0 {
+            return Err(LoanRepaymentError::InvalidAmount);
+        }
+        if !self.can_afford(charged) {
+            return Err(LoanRepaymentError::InsufficientFunds);
+        }
+        self.balance -= charged;
+        self.bankrupt = self.balance <= BANKRUPTCY_THRESHOLD;
+        let remaining_principal = if paid_off {
+            self.loans.remove(loan_index);
+            0.0
+        } else {
+            let loan = &mut self.loans[loan_index];
+            loan.balance -= charged;
+            loan.balance
+        };
+        Ok(LoanRepayment {
+            charged,
+            remaining_principal,
+            paid_off,
+            loan_count: self.loans.len(),
+            balance: self.balance,
+            debt: self.debt(),
+        })
+    }
+
     /// Borrow `amount` with simple per-day interest and a fixed term.
     ///
     /// The bridge uses the default rate and term; the full parameters are
@@ -842,13 +960,47 @@ impl Economy {
         tax_weights: PolicyTaxWeights,
         service_weight: PolicyServiceWeight,
     ) -> EconomyTick {
+        self.tick_with_policy_weights_condition(
+            dt_s,
+            population,
+            employed,
+            completed_buildings,
+            costs,
+            tax_weights,
+            service_weight,
+            1.0,
+        )
+    }
+
+    /// Advance the treasury with district weights and a building-condition
+    /// tax factor.
+    ///
+    /// `condition_factor` scales resident and business tax income only: a
+    /// finite `1.0` executes the legacy income expression verbatim, while a
+    /// lower factor multiplies the computed income by it (clamped to
+    /// `MIN_CONDITION_FACTOR..=1.0`). Non-finite factors fail open to `1.0`,
+    /// matching the pristine-condition rule. Wages, upkeep, infrastructure,
+    /// and loan service are unchanged, so repairs recover income without
+    /// altering the expense ledger.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_with_policy_weights_condition(
+        &mut self,
+        dt_s: f64,
+        population: u64,
+        employed: u64,
+        completed_buildings: u64,
+        costs: InfrastructureCosts,
+        tax_weights: PolicyTaxWeights,
+        service_weight: PolicyServiceWeight,
+        condition_factor: f64,
+    ) -> EconomyTick {
         let dt = if dt_s.is_finite() {
             dt_s.clamp(0.0, MAX_ECONOMY_TICK_SECONDS)
         } else {
             0.0
         };
         let days = dt / DAY_SECONDS;
-        let income = if tax_weights.is_neutral() {
+        let mut income = if tax_weights.is_neutral() {
             (population as f64 * self.tax_per_resident_per_day
                 + employed as f64 * self.business_tax_per_job_per_day)
                 * days
@@ -857,6 +1009,10 @@ impl Economy {
                 + (employed as f64 * self.business_tax_per_job_per_day) * tax_weights.business())
                 * days
         };
+        let condition = normalized_condition_tax_factor(condition_factor);
+        if condition < 1.0 {
+            income *= condition;
+        }
         let infrastructure = if service_weight.is_neutral() {
             costs.total_per_day() * days
         } else {
@@ -958,14 +1114,50 @@ impl Economy {
         completed_buildings: u64,
         costs: InfrastructureCosts,
     ) -> f64 {
-        let income = population as f64 * self.tax_per_resident_per_day
+        self.daily_net_with_infrastructure_costs_condition(
+            population,
+            employed,
+            completed_buildings,
+            costs,
+            1.0,
+        )
+    }
+
+    /// Net cash flow per game day including explicit infrastructure costs and
+    /// a building-condition tax factor.
+    ///
+    /// The factor scales the resident and business income sides only; `1.0`
+    /// returns the legacy value verbatim and non-finite factors fail open.
+    #[must_use]
+    pub fn daily_net_with_infrastructure_costs_condition(
+        &self,
+        population: u64,
+        employed: u64,
+        completed_buildings: u64,
+        costs: InfrastructureCosts,
+        condition_factor: f64,
+    ) -> f64 {
+        let mut income = population as f64 * self.tax_per_resident_per_day
             + employed as f64 * self.business_tax_per_job_per_day;
+        let condition = normalized_condition_tax_factor(condition_factor);
+        if condition < 1.0 {
+            income *= condition;
+        }
         let expenses = employed as f64 * WAGE_PER_WORKER_PER_DAY
             + completed_buildings as f64 * self.upkeep_per_building_per_day
             + costs.total_per_day()
             + self.loan_interest_per_day()
             + self.loan_payment_per_day();
         income - expenses
+    }
+
+    /// Daily resident plus business tax income at current rates, before any
+    /// condition factor, for one 30-day month.
+    #[must_use]
+    pub fn monthly_tax_income(&self, population: u64, employed: u64) -> f64 {
+        (population as f64 * self.tax_per_resident_per_day
+            + employed as f64 * self.business_tax_per_job_per_day)
+            * f64::from(crate::budget::MONTH_DAYS)
     }
 
     /// Validate a loaded economy record.
@@ -1088,6 +1280,17 @@ fn clamp_infrastructure_upkeep(value: f64) -> f64 {
         value.clamp(0.0, MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY)
     } else {
         0.0
+    }
+}
+
+/// Normalize a condition tax multiplier: `1.0` is neutral and exact,
+/// non-finite values fail open to `1.0`, and finite values clamp to the
+/// documented `0.25..=1.0` band.
+fn normalized_condition_tax_factor(factor: f64) -> f64 {
+    if !factor.is_finite() || factor >= 1.0 {
+        1.0
+    } else {
+        factor.clamp(f64::from(crate::repair::MIN_CONDITION_FACTOR), 1.0)
     }
 }
 
@@ -1682,6 +1885,126 @@ mod tests {
     }
 
     #[test]
+    fn repaying_a_loan_in_full_removes_it_and_stops_next_tick_service() {
+        let mut economy = Economy::new(2026);
+        economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+        let before = economy.balance;
+        let result = economy.repay_loan(0, 50_000.0).expect("repay");
+        assert!((result.charged - 50_000.0).abs() < 0.001);
+        assert_eq!(result.remaining_principal, 0.0);
+        assert!(result.paid_off);
+        assert_eq!(result.loan_count, 0);
+        assert!((result.balance - (before - 50_000.0)).abs() < 0.001);
+        assert_eq!(result.debt, 0.0);
+        assert!(economy.loans.is_empty());
+        assert_eq!(economy.debt(), 0.0);
+        let tick = economy.tick(DAY_SECONDS, 0, 0, 0);
+        assert_eq!(tick.loan_interest, 0.0);
+        assert_eq!(tick.loan_principal, 0.0);
+        assert_eq!(tick.balance, economy.balance);
+        economy.validate().expect("valid after payoff");
+    }
+
+    #[test]
+    fn partial_repayment_reduces_principal_and_keeps_the_loan_active() {
+        let mut economy = Economy::new(2026);
+        economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+        let before = economy.balance;
+        let result = economy.repay_loan(0, 20_000.0).expect("repay");
+        assert!((result.charged - 20_000.0).abs() < 0.001);
+        assert!((result.remaining_principal - 30_000.0).abs() < 0.001);
+        assert!(!result.paid_off);
+        assert_eq!(result.loan_count, 1);
+        assert!((result.debt - 30_000.0).abs() < 0.001);
+        assert!((economy.balance - (before - 20_000.0)).abs() < 0.001);
+        assert_eq!(economy.loans.len(), 1);
+        assert!((economy.loans[0].balance - 30_000.0).abs() < 0.001);
+        assert!((economy.loans[0].payment_per_day - 500.0).abs() < 0.001);
+        let tick = economy.tick(DAY_SECONDS, 0, 0, 0);
+        assert!((tick.loan_principal - 500.0).abs() < 0.001);
+        assert!((tick.loan_interest - 30.0).abs() < 0.001);
+        assert!((economy.loans[0].balance - 29_500.0).abs() < 0.001);
+        economy.validate().expect("valid after partial repay");
+    }
+
+    #[test]
+    fn overpayment_is_capped_at_the_outstanding_principal() {
+        let mut economy = Economy::new(2026);
+        economy.take_loan(10_000.0, 0.001, 100.0).expect("loan");
+        economy.repay_loan(0, 4_000.0).expect("partial");
+        let before = economy.balance;
+        let result = economy.repay_loan(0, 99_000.0).expect("payoff");
+        assert!((result.charged - 6_000.0).abs() < 0.001);
+        assert_eq!(result.remaining_principal, 0.0);
+        assert!(result.paid_off);
+        assert_eq!(result.loan_count, 0);
+        assert_eq!(result.debt, 0.0);
+        assert!((economy.balance - (before - 6_000.0)).abs() < 0.001);
+        assert!(economy.loans.is_empty());
+    }
+
+    #[test]
+    fn repayment_refusals_leave_the_treasury_and_loans_untouched() {
+        let mut economy = Economy::new(2026);
+        // No active loan, including an out-of-range index.
+        for index in [0, 1] {
+            let error = economy.repay_loan(index, 100.0).expect_err("no loan");
+            assert_eq!(error.code(), "no_active_loan");
+            assert_eq!(economy.balance, STARTING_BALANCE);
+        }
+        economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+        let checksum = economy.checksum();
+        let balance = economy.balance;
+        for amount in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = economy.repay_loan(0, amount).expect_err("invalid amount");
+            assert_eq!(error.code(), "invalid_amount");
+            assert_eq!(economy.balance, balance);
+            assert_eq!(economy.loans[0].balance, 50_000.0);
+            assert_eq!(economy.checksum(), checksum);
+        }
+        let error = economy.repay_loan(1, 100.0).expect_err("out of range");
+        assert_eq!(error.code(), "no_active_loan");
+        economy.balance = 10_000.0;
+        let poor_checksum = economy.checksum();
+        let error = economy.repay_loan(0, 50_000.0).expect_err("insufficient");
+        assert_eq!(error.code(), "insufficient_funds");
+        assert_eq!(economy.balance, 10_000.0);
+        assert_eq!(economy.loans[0].balance, 50_000.0);
+        assert_eq!(economy.checksum(), poor_checksum);
+        economy.balance = BANKRUPTCY_THRESHOLD;
+        economy.bankrupt = true;
+        let bankrupt_checksum = economy.checksum();
+        let error = economy.repay_loan(0, 1.0).expect_err("bankrupt");
+        assert_eq!(error.code(), "bankrupt");
+        assert_eq!(economy.loans[0].balance, 50_000.0);
+        assert_eq!(economy.checksum(), bankrupt_checksum);
+    }
+
+    #[test]
+    fn repayment_is_deterministic_and_keeps_the_save_shape() {
+        let mut first = Economy::new(2026);
+        let mut second = Economy::new(2026);
+        for economy in [&mut first, &mut second] {
+            economy.take_loan(50_000.0, 0.001, 100.0).expect("loan");
+            economy.take_loan(25_000.0, 0.0005, 200.0).expect("loan");
+            economy.repay_loan(0, 12_345.0).expect("partial");
+            economy.repay_loan(1, 25_000.0).expect("payoff");
+        }
+        assert_eq!(first.checksum(), second.checksum());
+        assert_eq!(
+            first.to_json_pretty().expect("json"),
+            second.to_json_pretty().expect("json")
+        );
+        let json = first.to_json_pretty().expect("json");
+        let decoded = Economy::from_json(&json).expect("decode");
+        assert_eq!(decoded.checksum(), first.checksum());
+        assert_eq!(decoded.loans.len(), 1);
+        assert!((decoded.loans[0].balance - 37_655.0).abs() < 0.001);
+        assert!(!json.contains("remaining_principal"));
+        assert!(!json.contains("paid_off"));
+    }
+
+    #[test]
     fn old_economy_saves_load_without_loans() {
         let economy = Economy::new(2026);
         let mut value: serde_json::Value =
@@ -1932,5 +2255,105 @@ mod tests {
         economy.grant_funds(f64::NAN);
         economy.grant_funds(f64::INFINITY);
         assert_eq!(economy.balance, 10.0);
+    }
+
+    #[test]
+    fn neutral_condition_factor_matches_the_legacy_tick_and_daily_net() {
+        let costs = InfrastructureCosts::new(386.0, 493.0).expect("costs");
+        let mut legacy = Economy::new(2026);
+        let mut conditioned = Economy::new(2026);
+        let left = legacy.tick_with_policy_weights(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+        );
+        let right = conditioned.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            1.0,
+        );
+        assert_eq!(left, right);
+        assert_eq!(legacy.checksum(), conditioned.checksum());
+        assert_eq!(
+            legacy.daily_net_with_infrastructure_costs(100, 80, 20, costs),
+            legacy.daily_net_with_infrastructure_costs_condition(100, 80, 20, costs, 1.0)
+        );
+        assert_eq!(
+            legacy.daily_net_with_infrastructure_costs(100, 80, 20, costs),
+            legacy.daily_net_with_infrastructure_costs_condition(100, 80, 20, costs, f64::NAN)
+        );
+    }
+
+    #[test]
+    fn condition_factor_scales_income_but_not_expenses() {
+        let costs = InfrastructureCosts::new(386.0, 493.0).expect("costs");
+        let mut base = Economy::new(2026);
+        let neutral = base.tick_with_policy_weights(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+        );
+        let mut worn = Economy::new(2026);
+        let damaged = worn.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            0.625,
+        );
+        assert!((damaged.income - neutral.income * 0.625).abs() < 1e-6);
+        assert!((damaged.expenses - neutral.expenses).abs() < 1e-6);
+        assert!((damaged.balance - (neutral.balance - neutral.income * 0.375)).abs() < 1e-6);
+        // Out-of-band finite values clamp to the quarter floor; NaN fails open.
+        let mut floor = Economy::new(2026);
+        let floored = floor.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            0.0,
+        );
+        assert!((floored.income - neutral.income * 0.25).abs() < 1e-6);
+        let mut nan = Economy::new(2026);
+        let full = nan.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            f64::NAN,
+        );
+        assert_eq!(full.income, neutral.income);
+        let daily_base = base.daily_net_with_infrastructure_costs(100, 80, 20, costs);
+        let daily_worn =
+            base.daily_net_with_infrastructure_costs_condition(100, 80, 20, costs, 0.625);
+        let daily_income =
+            100.0 * base.tax_per_resident_per_day + 80.0 * base.business_tax_per_job_per_day;
+        assert!((daily_base - daily_worn - 0.375 * daily_income).abs() < 1e-6);
+        assert_eq!(
+            base.monthly_tax_income(100, 80),
+            daily_income * f64::from(crate::budget::MONTH_DAYS)
+        );
     }
 }

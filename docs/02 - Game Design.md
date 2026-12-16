@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-26
+updated: 2026-12-27
 tags:
   - townsmith
   - design
@@ -48,6 +48,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 
 > [!note] City events and world markers
 > Upcoming and active festivals, markets, and fairs place a warm pole + banner + beacon over their event cell, color-coded by kind; the beacon pulses only while Reduced motion is off. The world HUD shows a countdown line — the next event in N days, or the active event with days left — mirrored to a polite screen-reader proxy. Completed events remove their marker, loading a save rebuilds markers from `events_state()`, and photo mode hides the dedicated marker parent with the other 3D overlays. Markers are presentation-only and never change save or simulation state. See [[100 - Manual Test Checklist]] B-63.
+
+> [!note] Season & weather summary (F1)
+> The F1 dashboard appends a read-only **Season & weather** section that explains the current season, day/progress, next-season countdown, weather type/intensity, and how the deterministic weather layer currently modifies the city: construction speed (rain 75%, snow 60%) and residential heating demand (winter 135%), with three forecast rows, neutral/off rows naming the **Weather affects simulation** toggle, and `—` + reason for missing data. It reuses the existing weather bridge payloads and calendar constants, adds no simulation rule, save field, or checksum change, and crop/growth modifiers remain outside the current weather contract. See [[57 - Dashboard and Advisor]] §5.14 and [[100 - Manual Test Checklist]] B-100.
 
 **Tools**
 - **Select / inspect:** buildings, citizens, vehicles, tiles.
@@ -200,7 +203,7 @@ The world is not a fixed city tile. It is an **effectively infinite**, procedura
 - Painted cells are stored per cell in the world save and are the source of truth for a district's home/work mix (D-050). Residential cells weight the resident side of D-030's tax multiplier, commercial and industrial cells the business side, and park cells stay neutral. A world with no painted cells writes no `zones` object and keeps its previous save bytes.
 - The F1 dashboard's **Zone mix** section is a read-only readout of painted cells: with no settlement selected it shows the city-wide residential, commercial, industrial, and park counts and percentages, the total zoned cells, and the home/work mix; selecting a settlement switches to the counts attributed to that settlement by cell-centre containment (nearest containing settlement, lower id on a tie) and labels the attribution honestly. A settlement or city with no painted cells shows `No zoned cells yet` with `—` instead of fabricated zeros. It never runs simulation, charges, or writes a save.
 - Zoned growth consumes demand: citizens need housing, shops need customers, factories need workers and freight.
-- Before growth can spawn buildings, the read-only readiness model evaluates each painted residential/commercial/industrial cell (parks excluded) in deterministic coordinate order. A cell is `ready` only when it has road frontage, a positive housing/jobs demand gap for its kind, water coverage, and power coverage; otherwise it reports the first blocker in priority order (`no_road`, `no_demand`, `no_water`, `no_power`). Service coverage contributes to a bounded score but never blocks. The F1 dashboard shows these counts in the read-only **Zone growth** section; the bridge caps evaluation at 2048 cells and never writes a store or save. Automatic building spawn from these ready cells is the next growth slice.
+- The readiness model evaluates each painted residential/commercial/industrial cell (parks excluded) in deterministic coordinate order. A cell is `ready` only when it has road frontage, a positive housing/jobs demand gap for its kind, water coverage, and power coverage; otherwise it reports the first blocker in priority order (`no_road`, `no_demand`, `no_water`, `no_power`). Service coverage contributes to a bounded score but never blocks. The F1 dashboard shows these counts beside a deterministic read-only growth plan query and a player-facing **Grow next** action: the plan maps the first ready cell (score descending, then x,z) to a matching available starter blueprint (residential Cottage/Tent, commercial/industrial Workshop) at the snapped 4 m cell centre with rotation and footprint validation (terrain, water, slope, overlap, policy, age) plus a first-installment funds check. Confirming the exact previewed blueprint/cell/rotation uses the normal authoritative placement path, charging the first installment and creating a construction site; refusals show localized reasons without mutating any store or save. No simulation tick spawns buildings automatically: an untouched world stays byte-identical, and automatic tick-driven growth remains a later slice.
 - The player can steer growth with taxes, policies, district rules, and blueprint allowlists.
 - If the library has no suitable blueprint, the city can fall back to a small set of **starter blueprints** shipped with the game. Modders and players can replace them.
 - This makes the library a strategic asset: a city built from well-designed blueprints is more efficient and more beautiful.
@@ -367,7 +370,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 
 - Police stations cover completed homes and workplaces within their radius. A settlement's **crime rate** rises with density and an unemployment proxy and falls as police coverage grows; **safety** follows the rate more slowly and recovers while coverage holds.
 - Crime is neutral without police: no crime state is written, the F1 **Safety** row reads `—`, and tax income is unchanged. With police, the per-settlement multiplier scales the settlement surcharge and feeds the demand panel.
-- The HUD raises one warning when the crime rate is high or coverage is low. Per-placement land value and monthly rent are modeled from coverage, parks, crime safety, industry and road proximity, and building condition; `Ctrl+V` opens a read-only panel with one row per settlement (average value and low/fair/high band, rent total, top drivers) and a deduped drop-band toast. Land-value effects are not yet applied to the economy.
+- The HUD raises one warning when the crime rate is high or coverage is low. Per-placement land value and monthly rent are modeled from coverage, parks, crime safety, industry and road proximity, and building condition; `Ctrl+V` opens a read-only panel with one row per settlement (average value and low/fair/high band, rent total, top drivers) and a deduped drop-band toast. Land value itself remains informational, while building condition separately drives the economic efficiency band described under Fire, damage, and decay.
 
 ### Transit lines
 
@@ -388,7 +391,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 - **Treasury:** income (taxes, trade, fees) minus expenses (upkeep, loans, construction).
 - **Taxes:** residential/commercial/industrial/office rates; districts set per-zone rates at 50–150% of the base rate, with a live monthly-income projection and explicit Confirm/Cancel; happiness and growth effects. In-game, the F1 **District policy rates** row (or `Shift+D`) opens the containing policy's residential/commercial/industrial zone rate and service funding `50–150%` editor with pending old → new values, live bridge tax-income and civic-upkeep projections, clamp reasons, and explicit Confirm/Cancel; neutral policies omit `zone_rates`.
 - **Trade:** import/export at the map edge; prices fluctuate; contracts later.
-- **Loans:** bonds with interest; bankruptcy triggers emergency measures, not a game-over screen.
+- **Loans:** fixed-rate loans with simple daily interest and scheduled principal; early repayment from the F1 **Loans & debt** section charges only the outstanding principal (capped, no interest penalty) and removes a paid-off loan; bankruptcy triggers emergency measures, not a game-over screen.
 - **Construction:** project budget committed at placement; materials/wages draw down as work progresses; financing later.
 - **Balance goal:** the player should feel pressure but always have a lever to pull.
 
@@ -509,7 +512,7 @@ class_score =
 
 - **Fire risk** from materials, kitchens, heating, and exits. Fire spread and firefighting are later; v1 can use a risk stat and insurance cost.
 - **Damage** from disasters is later. v1 has condition/maintenance, not destruction.
-- **Decay:** buildings lose condition slowly; maintenance budget affects it. Neglect raises upkeep and lowers class. The F1 **Maintenance** section lists damaged completed buildings, skip reasons, and total repair cost; **Repair all** repairs every eligible building after a Cancel-default confirmation that names the exact count and cost and charges the total once.
+- **Decay:** completed buildings lose 2% condition per simulated year; maintenance budget affects it, and neglect raises upkeep and lowers class. Condition now has a real economic effect: efficiency follows the linear band `0.25 + 0.75 × condition` (exactly `1.0` at full condition), scaling completed-building tax income and industry production to as low as 25%; full-condition worlds stay byte-identical. A completed building below 50% condition raises one deduped warning toast naming it and the Repair action. The details card shows condition, efficiency, and the monthly income repair recovers; the F1 **Maintenance** section lists damaged completed buildings, skip reasons, total repair cost, and total monthly income gain. **Repair all** repairs every eligible building after a Cancel-default confirmation that names the exact count and cost and charges the total once.
 
 ## 8. Multiplayer roles
 

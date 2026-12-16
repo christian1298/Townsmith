@@ -23,6 +23,7 @@ extends CanvasLayer
 ## releases it on close, so no other control is left focused.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const InputBindings = preload("res://input_bindings.gd")
 
 const A11Y_DESCRIPTION_MAX := 160
 ## One wheel notch or one line key scrolls this many pixels.
@@ -67,6 +68,7 @@ const GROUPS := [
 			["I / U / K", "base.ui.controls.row.trades"],
 			["F", "base.ui.controls.row.demand_hints"],
 			["Shift+F", "base.ui.controls.row.service_coverage"],
+			["Shift+V", "base.ui.controls.row.land_value_overlay"],
 			["O / Shift+O", "base.ui.controls.row.zone_overlay"],
 			["1 / 2 / 3", "base.ui.controls.row.zone"],
 		],
@@ -81,9 +83,10 @@ const GROUPS := [
 			["F7 / Shift+F7", "base.ui.controls.row.heatmap"],
 			["F3 / Ctrl+F3", "base.ui.controls.row.perf_hud"],
 			["Ctrl+E", "base.ui.controls.row.events"],
+			["Ctrl+R", "base.ui.controls.row.research"],
 			["Ctrl+T", "base.ui.controls.row.data_table"],
 			["P", "base.ui.controls.row.photo"],
-			["Space / 1 / 2 / 4", "base.ui.controls.row.time"],
+			["", "base.ui.controls.row.time", "time"],
 			["N", "base.ui.controls.row.found"],
 			["F5 / F9", "base.ui.controls.row.save"],
 			["F10", "base.ui.controls.row.settlements"],
@@ -242,6 +245,7 @@ func _build_group(group: Dictionary) -> void:
 			"action": action_label,
 			"keys_text": str(row[0]),
 			"action_key": str(row[1]),
+			"dynamic": str(row[2]) if row.size() > 2 else "",
 		})
 
 
@@ -271,6 +275,9 @@ func _apply_labels() -> void:
 		var keys: Label = entry["keys"]
 		var action: Label = entry["action"]
 		var keys_text := str(entry["keys_text"])
+		if str(entry.get("dynamic", "")) == "time":
+			keys_text = _time_keys_text()
+			entry["keys_text"] = keys_text
 		var action_text := _t(str(entry["action_key"]), keys_text)
 		keys.text = keys_text
 		action.text = action_text
@@ -293,6 +300,19 @@ func _apply_labels() -> void:
 		"base.ui.controls.a11y.hint",
 		"Scroll with the arrow keys or Page Up and Page Down. Escape closes it."
 	))
+
+
+## Live keyboard text for the four D-021 time controls (default Space / 1 / 2 / 4)
+## resolved from the active profile's action bindings.
+func _time_keys_text() -> String:
+	var parts := PackedStringArray()
+	for action in InputBindings.TIME_ACTIONS:
+		var code := InputBindings.time_key(action)
+		var label := OS.get_keycode_string(code) if code > 0 else ""
+		if label.is_empty():
+			label = "#%d" % code
+		parts.append(label)
+	return " / ".join(parts)
 
 
 func _group_title_key(id: String) -> String:

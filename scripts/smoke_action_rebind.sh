@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Non-movement action rebinding smoke (docs/101, docs/102).
 #
-# Runs the headless GDScript contract for the six added actions, then prints
+# Runs the headless GDScript contract for the ten rebindable actions (six
+# non-movement actions plus the four D-021 time controls), then prints
 # the pinned marker. It uses an isolated user:// binding file, so a developer's
 # real input_bindings.cfg is never read or written.
 set -euo pipefail
@@ -30,7 +31,7 @@ if [[ $UI_STATUS -ne 0 ]]; then
 	exit 1
 fi
 UI_LINE="$(grep '^MENU_ACTION_REBIND ' <<<"$UI_OUTPUT" | tail -1 || true)"
-if [[ ! "$UI_LINE" =~ ^MENU_ACTION_REBIND\ status=ok\ checks=[0-9]+\ rows=6\ capture=1\ conflict=1\ reserved=1\ cancel=1\ reset=1$ ]]; then
+if [[ ! "$UI_LINE" =~ ^MENU_ACTION_REBIND\ status=ok\ checks=[0-9]+\ rows=10\ capture=1\ conflict=1\ reserved=1\ cancel=1\ reset=1$ ]]; then
 	echo "Action rebind UI contract mismatch: ${UI_LINE:-no marker}" >&2
 	exit 1
 fi
@@ -46,7 +47,7 @@ if [[ $GODOT_STATUS -ne 0 ]]; then
 	exit 1
 fi
 LINE="$(grep '^ACTION_REBIND ' <<<"$OUTPUT" | tail -1 || true)"
-if [[ ! "$LINE" =~ ^ACTION_REBIND\ status=ok\ checks=[0-9]+\ actions=6\ captured=1\ conflict=1\ cancel=1\ persist=1\ reset=1$ ]]; then
+if [[ ! "$LINE" =~ ^ACTION_REBIND\ status=ok\ checks=[0-9]+\ actions=10\ captured=1\ conflict=1\ cancel=1\ persist=1\ reset=1$ ]]; then
 	echo "Action rebind contract mismatch: ${LINE:-no marker}" >&2
 	exit 1
 fi

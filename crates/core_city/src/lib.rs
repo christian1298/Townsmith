@@ -44,9 +44,11 @@ pub mod content_registry;
 pub mod content_validate;
 pub mod crime;
 pub mod district;
+pub mod district_budget;
 pub mod economy;
 pub mod events;
 pub mod fire;
+pub mod happiness;
 pub mod health;
 pub mod industry;
 pub mod journal;
@@ -69,12 +71,14 @@ pub mod policy;
 pub mod policy_effect;
 pub mod population;
 pub mod pricing;
+pub mod production;
 pub mod progression;
 pub mod registry;
 pub mod repair;
 pub mod research;
 pub mod resource_pack;
 pub mod road;
+pub mod road_access;
 pub mod route_cache;
 pub mod runtime_content;
 pub mod services;
@@ -155,15 +159,21 @@ pub use district::{
     heatmap_grid, summarize_district, summarize_heatmap, DistrictCell, DistrictHeatmap,
     DistrictSummary, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MIN_HEATMAP_CELL_M,
 };
+pub use district_budget::{
+    district_budget, DistrictBudgetAmounts, DistrictBudgetGroup, DistrictBudgetInput,
+    DistrictBudgetKind, DistrictBudgetRates, DistrictBudgetReport, DistrictBudgetRow,
+    SettlementTaxAllocation, OUTSIDE_DISTRICTS_NAME,
+};
 pub use economy::{
-    Economy, EconomyError, EconomyTick, InfrastructureCosts, Loan, PolicyServiceWeight,
-    PolicyTaxWeights, BANKRUPTCY_THRESHOLD, DAY_SECONDS, DEFAULT_BUSINESS_TAX_PER_JOB_PER_DAY,
-    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_SERVICE_UPKEEP_PER_SITE_PER_DAY,
-    DEFAULT_TAX_PER_RESIDENT_PER_DAY, DEFAULT_UPKEEP_PER_BUILDING_PER_DAY,
-    DEFAULT_UTILITY_UPKEEP_PER_SITE_PER_DAY, ECONOMY_FORMAT_VERSION, MAX_ECONOMY_TICK_SECONDS,
-    MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY, MAX_LOAN, MAX_LOANS, MAX_LOAN_RATE_PER_DAY,
-    MAX_LOAN_TERM_DAYS, MAX_POLICY_SERVICE_WEIGHT, MAX_POLICY_TAX_WEIGHT, MAX_TOTAL_DEBT,
-    MIN_POLICY_SERVICE_WEIGHT, MIN_POLICY_TAX_WEIGHT, STARTING_BALANCE,
+    Economy, EconomyError, EconomyTick, InfrastructureCosts, Loan, LoanRepayment,
+    LoanRepaymentError, PolicyServiceWeight, PolicyTaxWeights, BANKRUPTCY_THRESHOLD, DAY_SECONDS,
+    DEFAULT_BUSINESS_TAX_PER_JOB_PER_DAY, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_SERVICE_UPKEEP_PER_SITE_PER_DAY, DEFAULT_TAX_PER_RESIDENT_PER_DAY,
+    DEFAULT_UPKEEP_PER_BUILDING_PER_DAY, DEFAULT_UTILITY_UPKEEP_PER_SITE_PER_DAY,
+    ECONOMY_FORMAT_VERSION, MAX_ECONOMY_TICK_SECONDS, MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY,
+    MAX_LOAN, MAX_LOANS, MAX_LOAN_RATE_PER_DAY, MAX_LOAN_TERM_DAYS, MAX_POLICY_SERVICE_WEIGHT,
+    MAX_POLICY_TAX_WEIGHT, MAX_TOTAL_DEBT, MIN_POLICY_SERVICE_WEIGHT, MIN_POLICY_TAX_WEIGHT,
+    STARTING_BALANCE,
 };
 pub use events::{
     CityEvent, EventError, EventKind, EventQuote, EventRequest, EventStatus, EventStore, EventTick,
@@ -176,6 +186,13 @@ pub use fire::{
     FIRE_DENSITY_RISK_WEIGHT, FIRE_DENSITY_SATURATION, FIRE_FORMAT_VERSION, FIRE_MAX_RISK_PER_DAY,
     FIRE_RESPONSE_FEE, FIRE_RESPONSE_TICKS, FIRE_STALL_DAYS, FIRE_UNCOVERED_DAMAGE,
     MAX_FIRE_CATCHUP_DAYS, MAX_FIRE_INCIDENTS,
+};
+pub use happiness::{
+    breakdown as happiness_breakdown, exact_from_runtime, household_happiness, household_terms,
+    needs_average, ExactHappiness, FactorReason, FactorStatus, HappinessBreakdown,
+    HappinessDiagnostics, HappinessFactor, HouseholdHappinessTerms, COMMUTE_WEIGHT,
+    EMPLOYMENT_WEIGHT, FACTOR_IDS as HAPPINESS_FACTOR_IDS, NEEDS_FACTOR_WEIGHT, NEEDS_WEIGHT,
+    RECONCILE_TOLERANCE,
 };
 pub use health::{
     HealthConsumer, HealthError, HealthReport, HealthState, HealthStore, SettlementHealth,
@@ -266,16 +283,23 @@ pub use population::{
     MAX_TICK_SECONDS as MAX_POPULATION_TICK_SECONDS, POPULATION_FORMAT_VERSION,
     WAGE_PER_WORKER_PER_DAY,
 };
+pub use production::{
+    production_overview, ProductionInput, ProductionOverview, ProductionSiteRow,
+    ProductionSiteStatus, ProductionSupplies, ProductionWaste, StockpileRow, StockpileStatus,
+    MAX_PRODUCTION_SITES,
+};
 pub use progression::{Age, AgeState};
 pub use registry::{
     ContentRegistry, MaterialCategory, MaterialDef, PropDef, RegistryError, RoomCategory, RoomDef,
     CONTENT_FORMAT_VERSION,
 };
 pub use repair::{
-    clamp_condition, condition_at, condition_is_pristine, decay_condition, full_condition,
-    plan_repair_all, repair_all_with_treasury, repair_cost, RepairAllApplied, RepairAllError,
-    RepairAllItem, RepairAllOutcome, RepairAllPlan, RepairOutcome, CONDITION_DECAY_PER_YEAR,
-    FULL_CONDITION, MIN_CONDITION, REPAIR_COST_FRACTION, SECONDS_PER_YEAR, SKIP_AT_FULL_CONDITION,
+    clamp_condition, condition_at, condition_factor, condition_is_pristine, condition_warning_due,
+    decay_condition, full_condition, monthly_income_gain, plan_repair_all,
+    repair_all_with_treasury, repair_cost, weighted_condition_factor, RepairAllApplied,
+    RepairAllError, RepairAllItem, RepairAllOutcome, RepairAllPlan, RepairOutcome,
+    CONDITION_DECAY_PER_YEAR, CONDITION_WARNING_THRESHOLD, FULL_CONDITION, MIN_CONDITION,
+    MIN_CONDITION_FACTOR, REPAIR_COST_FRACTION, SECONDS_PER_YEAR, SKIP_AT_FULL_CONDITION,
     SKIP_NOT_COMPLETE,
 };
 pub use research::{
@@ -290,14 +314,20 @@ pub use road::{
     MAX_ROAD_SLOPE_M, MAX_ROAD_WIDTH_M, MIN_ROAD_WIDTH_M, ROAD_COST_PER_METRE, ROAD_FORMAT_VERSION,
     TIER_DOWNGRADE_REFUND_SHARE,
 };
+pub use road_access::{
+    classify_road_access, RoadAccessBuilding, RoadAccessClass, RoadAccessReport, RoadAccessRoad,
+    MAX_ROAD_ACCESS_BUILDING_ROWS, MAX_ROAD_ACCESS_ROAD_ROWS,
+};
 pub use route_cache::{
     CachedRoute, RouteCache, DEFAULT_ROUTE_CACHE_CAPACITY, MAX_ROUTE_CACHE_CAPACITY,
 };
 pub use runtime_content::{DefinitionCounts, RuntimeContent, RuntimeContentError};
 pub use services::{
-    ServiceConsumer, ServiceError, ServiceKind, ServiceReport, ServiceSite, ServiceStore,
-    ServiceTier, MAX_SERVICE_CAPACITY, MAX_SERVICE_RADIUS_M, MAX_SERVICE_RESEARCH_PER_DAY,
-    MAX_SERVICE_SITES, SCHOOL_DEMAND_PER_RESIDENT, SERVICES_FORMAT_VERSION, WORKER_SERVICE_DEMAND,
+    service_staffing_report, ServiceConsumer, ServiceError, ServiceKind, ServiceReport,
+    ServiceSite, ServiceStaffingCounts, ServiceStaffingKind, ServiceStaffingReport,
+    ServiceStaffingSite, ServiceStore, ServiceTier, MAX_SERVICE_CAPACITY, MAX_SERVICE_RADIUS_M,
+    MAX_SERVICE_RESEARCH_PER_DAY, MAX_SERVICE_SITES, SCHOOL_DEMAND_PER_RESIDENT,
+    SERVICES_FORMAT_VERSION, SERVICE_DEMAND_UNITS_PER_STAFF, WORKER_SERVICE_DEMAND,
 };
 pub use settlement::{
     MigrationReport, Settlement, SettlementError, SettlementMember, SettlementPermission,
@@ -386,9 +416,11 @@ pub use zone::{
     MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
 };
 pub use zone_growth::{
-    evaluate_zone_growth, ZoneGrowthCell, ZoneGrowthCounts, ZoneGrowthDemand, ZoneGrowthInput,
-    ZoneGrowthReason, ZoneGrowthReport, ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS,
-    MAX_ZONE_GROWTH_ROADS, MAX_ZONE_GROWTH_SITES, ZONE_GROWTH_ROAD_GAP_M,
+    evaluate_zone_growth, growth_blueprints, select_zone_growth_plan, ZoneGrowthBlueprint,
+    ZoneGrowthCandidate, ZoneGrowthCell, ZoneGrowthCounts, ZoneGrowthDemand, ZoneGrowthInput,
+    ZoneGrowthPlan, ZoneGrowthPlanStatus, ZoneGrowthReason, ZoneGrowthReport, ZoneGrowthRoad,
+    ZoneGrowthSite, ZoneGrowthUse, MAX_ZONE_GROWTH_CELLS, MAX_ZONE_GROWTH_ROADS,
+    MAX_ZONE_GROWTH_SITES, ZONE_GROWTH_ROAD_GAP_M,
 };
 
 /// Floor-to-floor height used by the synthetic layout, in meters.

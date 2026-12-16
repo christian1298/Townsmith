@@ -38,6 +38,7 @@ extends Control
 ##   MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1
 ##   MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1
 ##   MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1
+##   MINIMAP_ROTATION status=ok checks=<n> rot90=1 rot180=1 rot270=1 span=1 readonly=1
 ##   MINIMAP_SMOKE status=ok
 
 const WorldI18n = preload("res://world_i18n.gd")
@@ -46,6 +47,7 @@ const Minimap = preload("res://minimap.gd")
 var _checks := 0
 var _view_checks := 0
 var _recentre_checks := 0
+var _rotation_checks := 0
 var _failures: PackedStringArray = []
 var _roads: Dictionary = {"open": false, "roads": []}
 var _placements: Dictionary = {"open": false, "placements": []}
@@ -187,6 +189,202 @@ func _run_all() -> void:
 	throttle_ok = _expect(_road_calls == reads_before, "throttle.partial") and throttle_ok
 	panel._process(0.4)
 	throttle_ok = _expect(_road_calls == reads_before + 1, "throttle.refresh") and throttle_ok
+
+	# --- rotation-aware oriented footprints ---------------------------------
+	var rot90_ok := true
+	var rot180_ok := true
+	var rot270_ok := true
+	var span_ok := true
+	var rot_readonly_ok := true
+	_rotation_checks = 0
+	var saved_roads := _roads
+	var saved_placements := _placements
+	var saved_camera_x := _camera_x
+	var saved_camera_z := _camera_z
+	# A wide fixed road anchors the fitted city so only the footprint corners
+	# vary as the test cycles rotations.
+	_roads = {
+		"open": true,
+		"roads": [{
+			"id": 9,
+			"start": PackedInt32Array([100, 60]),
+			"end": PackedInt32Array([400, 200]),
+			"width_m": 8,
+		}],
+	}
+	var rot_center_world := Vector2(180.0, 130.0)
+	var rot_size := Vector2(80.0, 40.0)
+	var rot_center_panel := Vector2.ZERO
+	var rot_corners := {}
+	for rotation in [0, 90, 180, 270]:
+		_placements = {
+			"open": true,
+			"placements": [_placement(10, Vector3(180.0, 40.0, 130.0), 80.0, 40.0, 4, 0, rotation)],
+		}
+		var rot_digest_before := _digest()
+		panel.reset_view()
+		panel.refresh()
+		rot_readonly_ok = _rotcheck(_digest() == rot_digest_before, "readonly.digest") \
+			and rot_readonly_ok
+		var rot_counts: Dictionary = panel.marker_counts()
+		rot_readonly_ok = _rotcheck(
+			int(rot_counts.get("roads", -1)) == 1
+			and int(rot_counts.get("placements", -1)) == 1
+			and int(rot_counts.get("camera", -1)) == 1,
+			"layers.counts"
+		) and rot_readonly_ok
+		var rot_kinds: Dictionary = panel.kind_counts()
+		rot_readonly_ok = _rotcheck(
+			int(rot_kinds.get("home", 0)) == 1 and int(rot_kinds.get("work", 0)) == 0
+			and int(rot_kinds.get("civic", 0)) == 0,
+			"layers.kinds"
+		) and rot_readonly_ok
+		var actual: PackedVector2Array = panel.footprint_polygon(0)
+		span_ok = _rotcheck(actual.size() == 4, "shape.size") and span_ok
+		var center_panel: Vector2 = panel.world_to_panel(rot_center_world)
+		if rotation == 0:
+			rot_center_panel = center_panel
+		span_ok = _rotcheck(_near_vec(center_panel, rot_center_panel), "center.stable") \
+			and span_ok
+		var expected_world := _expected_rot_corners(rot_center_world, rot_size, float(rotation))
+		var expected_panel := PackedVector2Array()
+		for corner in expected_world:
+			expected_panel.append(panel.world_to_panel(corner))
+			span_ok = _rotcheck(
+				panel.fit_rect().has_point(corner), "span.fit_contains"
+			) and span_ok
+		for expected in expected_panel:
+			var found := false
+			for point in actual:
+				if _near_vec(point, expected):
+					found = true
+					break
+			span_ok = _rotcheck(found, "corner.projection") and span_ok
+		if actual.size() == expected_panel.size():
+			for i in expected_panel.size():
+				span_ok = _rotcheck(
+					_near_vec(actual[i], expected_panel[i]), "corner.ordered"
+				) and span_ok
+		var rot_map: Rect2 = panel.map_area()
+		for point in actual:
+			span_ok = _rotcheck(
+				point.x >= rot_map.position.x - 0.001
+				and point.x <= rot_map.end.x + 0.001
+				and point.y >= rot_map.position.y - 0.001
+				and point.y <= rot_map.end.y + 0.001,
+				"clip.inside_map"
+			) and span_ok
+		# The quad is centred on the same point at every rotation.
+		var centroid := Vector2.ZERO
+		for point in actual:
+			centroid += point
+		if actual.size() > 0:
+			centroid /= float(actual.size())
+		span_ok = _rotcheck(_near_vec(centroid, center_panel), "quad.centered") and span_ok
+		rot_corners[rotation] = actual
+		if rotation == 90:
+			var s0 := _span_of(rot_corners[0])
+			var s90 := _span_of(rot_corners[90])
+			rot90_ok = _rotcheck(
+				s90.x < s0.x and s90.y > s0.y and s90.x > 4.0 and s90.y > 4.0,
+				"rot90.swap"
+			) and rot90_ok
+		elif rotation == 180:
+			rot180_ok = _rotcheck(
+				_span_match(rot_corners[180], rot_corners[0]), "rot180.span"
+			) and rot180_ok
+			rot180_ok = _rotcheck(
+				not _near_vec(rot_corners[180][0], rot_corners[0][0]), "rot180.corners"
+			) and rot180_ok
+		elif rotation == 270:
+			var s90b := _span_of(rot_corners[90])
+			var s270 := _span_of(rot_corners[270])
+			rot270_ok = _rotcheck(
+				s270.x < s90b.y + 0.001 and s270.y > s90b.x - 0.001,
+				"rot270.swap"
+			) and rot270_ok
+			rot270_ok = _rotcheck(
+				_span_match_vec(s270, s90b)
+				and not _near_vec(rot_corners[270][0], rot_corners[90][0]),
+				"rot270.corners"
+			) and rot270_ok
+	var span0 := _span_of(rot_corners[0])
+	span_ok = _rotcheck(span0.x > span0.y * 1.5, "rot0.wide") and span_ok
+	span_ok = _rotcheck(
+		_span_match(rot_corners[90], rot_corners[270]), "rot90_270.span_match"
+	) and span_ok
+
+	# Deterministic normalization: equivalent wrapped degrees match, while
+	# unknown/non-finite values fall back to 0 and are unchanged and crash-free.
+	var base_placement: Dictionary = _placement(10, Vector3(180.0, 40.0, 130.0), 80.0, 40.0, 4, 0)
+	base_placement.erase("rotation_deg")
+	_placements = {"open": true, "placements": [base_placement]}
+	panel.refresh()
+	var missing_corners: PackedVector2Array = panel.footprint_polygon(0)
+	span_ok = _rotcheck(_same_corner(missing_corners, rot_corners[0]), "norm.missing") and span_ok
+	for norm_case in [
+		[450, rot_corners[90]],
+		[-90, rot_corners[270]],
+		[360, rot_corners[0]],
+		[INF, rot_corners[0]],
+		[-INF, rot_corners[0]],
+		[NAN, rot_corners[0]],
+		["east", rot_corners[0]],
+		[null, rot_corners[0]],
+	]:
+		var raw_rotation = norm_case[0]
+		var expected_corners: PackedVector2Array = norm_case[1]
+		var raw_placement: Dictionary = _placement(
+			10, Vector3(180.0, 40.0, 130.0), 80.0, 40.0, 4, 0
+		)
+		raw_placement["rotation_deg"] = raw_rotation
+		_placements = {"open": true, "placements": [raw_placement]}
+		panel.refresh()
+		var raw_corners: PackedVector2Array = panel.footprint_polygon(0)
+		span_ok = _rotcheck(
+			_same_corner(raw_corners, expected_corners), "norm.fallback"
+		) and span_ok
+
+	# Polygon clipping keeps a partially visible quad inside the map square.
+	var clip_poly := PackedVector2Array([
+		Vector2(-10.0, -10.0),
+		Vector2(1000.0, -10.0),
+		Vector2(1000.0, 1000.0),
+		Vector2(-10.0, 1000.0),
+	])
+	var clipped: PackedVector2Array = panel._clip_polygon_to_rect(clip_poly, panel.map_area())
+	var clip_map: Rect2 = panel.map_area()
+	span_ok = _rotcheck(clipped.size() >= 3, "clip.polygon") and span_ok
+	for point in clipped:
+		span_ok = _rotcheck(
+			point.x >= clip_map.position.x - 0.001
+			and point.x <= clip_map.end.x + 0.001
+			and point.y >= clip_map.position.y - 0.001
+			and point.y <= clip_map.end.y + 0.001,
+			"clip.bounds"
+		) and span_ok
+
+	# Restore the city fixture and verify the layer counts are unchanged.
+	_roads = saved_roads
+	_placements = saved_placements
+	_camera_x = saved_camera_x
+	_camera_z = saved_camera_z
+	panel.reset_view()
+	panel.refresh()
+	var restored_counts: Dictionary = panel.marker_counts()
+	rot_readonly_ok = _rotcheck(
+		int(restored_counts.get("roads", -1)) == 2
+		and int(restored_counts.get("placements", -1)) == 3
+		and int(restored_counts.get("camera", -1)) == 1,
+		"restore.layers"
+	) and rot_readonly_ok
+	var restored_kinds: Dictionary = panel.kind_counts()
+	rot_readonly_ok = _rotcheck(
+		int(restored_kinds.get("home", 0)) == 1
+		and int(restored_kinds.get("work", 0)) == 1
+		and int(restored_kinds.get("civic", 0)) == 1,
+		"restore.kinds"
+	) and rot_readonly_ok
 
 	# --- session-only zoom / pan -------------------------------------------
 	var zoom_ok := true
@@ -676,12 +874,18 @@ func _run_all() -> void:
 	var r_readonly_flag := 1 if (r_readonly_ok and w_readonly_ok) else 0
 	var r_pad_flag := 1 if (r_pad_ok and w_pad_ok) else 0
 	var r_i18n_flag := 1 if (i18n_ok and w_i18n_ok) else 0
+	var rot90_flag := 1 if rot90_ok else 0
+	var rot180_flag := 1 if rot180_ok else 0
+	var rot270_flag := 1 if rot270_ok else 0
+	var span_flag := 1 if span_ok else 0
+	var rot_readonly_flag := 1 if rot_readonly_ok else 0
 	var all_ok: bool = _failures.is_empty() and empty_ok and roads_ok and placements_ok \
 		and camera_ok and toggle_ok and readonly_ok and i18n_ok and throttle_ok \
 		and zoom_ok and clamp_ok and pan_ok and reset_ok and layers_ok and pad_ok \
 		and r_click_ok and r_clamp_ok and r_outside_ok and r_readonly_ok \
 		and r_pad_ok and w_click_ok and w_clamp_ok and w_outside_ok \
-		and w_readonly_ok and w_pad_ok and w_i18n_ok
+		and w_readonly_ok and w_pad_ok and w_i18n_ok \
+		and rot90_ok and rot180_ok and rot270_ok and span_ok and rot_readonly_ok
 	if all_ok:
 		print(
 			"MINIMAP status=ok checks=%d roads=%d placements=%d camera=%d toggle=%d readonly=%d i18n=%d"
@@ -699,6 +903,13 @@ func _run_all() -> void:
 			% [
 				_recentre_checks, r_click_flag, r_clamp_flag, r_outside_flag,
 				r_readonly_flag, r_pad_flag, r_i18n_flag,
+			]
+		)
+		print(
+			"MINIMAP_ROTATION status=ok checks=%d rot90=%d rot180=%d rot270=%d span=%d readonly=%d"
+			% [
+				_rotation_checks, rot90_flag, rot180_flag, rot270_flag,
+				span_flag, rot_readonly_flag,
 			]
 		)
 		print("MINIMAP_SMOKE status=ok")
@@ -734,6 +945,7 @@ func _pseudo_len(text: String) -> int:
 	return maxi(text.length() + 2, ceili(float(text.length()) * 1.3))
 
 
+
 func _panel_screen_point(control: Control, local: Vector2) -> Vector2:
 	return control.get_global_transform_with_canvas() * local
 
@@ -756,12 +968,14 @@ func _push_left_click(screen_pos: Vector2) -> void:
 
 
 func _placement(
-	id: int, center: Vector3, width: float, depth: float, residents: int, jobs: int
+	id: int, center: Vector3, width: float, depth: float, residents: int,
+	jobs: int, rotation_deg = 0
 ) -> Dictionary:
 	return {
 		"id": id,
 		"center": PackedFloat32Array([center.x, center.y, center.z]),
 		"footprint": PackedFloat32Array([width, depth]),
+		"rotation_deg": rotation_deg,
 		"resident_capacity": residents,
 		"job_slots": jobs,
 	}
@@ -792,6 +1006,53 @@ func _near_vec(a: Vector2, b: Vector2) -> bool:
 
 func _digest() -> String:
 	return JSON.stringify(_roads) + "|" + JSON.stringify(_placements)
+
+
+func _expected_rot_corners(center: Vector2, size: Vector2, rotation_deg: float) -> PackedVector2Array:
+	var half := size * 0.5
+	var rot := deg_to_rad(rotation_deg)
+	return PackedVector2Array([
+		center + Vector2(-half.x, -half.y).rotated(rot),
+		center + Vector2(half.x, -half.y).rotated(rot),
+		center + Vector2(half.x, half.y).rotated(rot),
+		center + Vector2(-half.x, half.y).rotated(rot),
+	])
+
+
+func _span_of(points: PackedVector2Array) -> Vector2:
+	if points.is_empty():
+		return Vector2.ZERO
+	var lo := points[0]
+	var hi := points[0]
+	for point in points:
+		lo = lo.min(point)
+		hi = hi.max(point)
+	return hi - lo
+
+
+func _span_match(a: PackedVector2Array, b: PackedVector2Array) -> bool:
+	return _span_match_vec(_span_of(a), _span_of(b))
+
+
+func _span_match_vec(sa: Vector2, sb: Vector2) -> bool:
+	return _near(sa.x, sb.x) and _near(sa.y, sb.y)
+
+
+func _same_corner(a: PackedVector2Array, b: PackedVector2Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for point in a:
+		if not b.has(point):
+			return false
+	return true
+
+
+func _rotcheck(condition: bool, label: String) -> bool:
+	_rotation_checks += 1
+	_checks += 1
+	if not condition:
+		_failures.append(label)
+	return condition
 
 
 func _expect(condition: bool, label: String) -> bool:
