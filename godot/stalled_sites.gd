@@ -95,6 +95,15 @@ func stalled_ids() -> Array:
 	return _since.keys()
 
 
+## Ids currently stalled, sorted ascending by site/placement id. The actionable
+## HUD chip cycles through this stable order so repeated activations wrap
+## deterministically regardless of observation order.
+func ordered_ids() -> Array:
+	var ids := _since.keys()
+	ids.sort()
+	return ids
+
+
 ## True once this site's current episode has emitted its notice.
 func is_notified(id: int) -> bool:
 	return _notified.has(id)

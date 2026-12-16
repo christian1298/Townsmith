@@ -36,6 +36,8 @@ const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
 const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
+const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
+const MaintenancePanel = preload("res://maintenance_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -94,6 +96,7 @@ const GAMEPAD_ACTIONS := [
 	"guide",
 	"detail",
 	"bus_markers",
+	"stalled_sites",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -171,6 +174,10 @@ const DEMAND_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 const BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Zone mix rows own while focused.
 const ZONE_MIX_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's Maintenance section owns while focused.
+const MAINTENANCE_PANEL_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
 const LIBRARY_DIR := "user://blueprints/library"
@@ -268,6 +275,11 @@ const FIRE_REFRESH_SECONDS := 1.0
 ## Night window overlay occupancy/placement re-read cadence. Presentation only:
 ## the per-frame fade still runs `night_lights.update` every frame.
 const NIGHT_LIGHTS_REFRESH_SECONDS := 1.0
+## Construction phase overlay camera-cull refresh cadence. The overlay bounds
+## its draw to a 240 m camera radius and 256 nearest sites (docs/101), so one
+## read per second keeps a panning/zooming camera in sync without a per-frame
+## store scan; construction ticks still refresh phases at their own cadence.
+const CONSTRUCTION_VISUALS_REFRESH_SECONDS := 1.0
 const FIRE_TOAST_SECONDS := 6.0
 # Colorblind-safe, perceptually ordered ramp for the F7 overlay. The six stops
 # run dark purple -> blue -> teal -> green -> yellow, and sRGB luminance
@@ -417,8 +429,10 @@ var toast_a11y = ToastA11y.new()
 ## only remembers what it already announced; a load seeds every site that is
 ## already complete, so a reload or a HUD refresh cannot replay a line. A burst
 ## inside the window becomes one "N buildings completed" line instead of one
-## line per site.
+## line per site; when it spans named districts, up to two top district groups
+## and the outside count are itemized with a bounded "and N more" tail.
 const CONSTRUCTION_ANNOUNCE_COALESCE_SECONDS := 0.75
+const CONSTRUCTION_GROUP_NAMED_LIMIT := 2
 var _construction_announced: Dictionary = {}
 var _construction_pending: Array = []
 var _construction_pending_since := -1.0
@@ -805,6 +819,12 @@ var bus_markers_chip: PanelContainer
 var bus_markers_chip_label: Label
 var bus_markers_button: Button
 var budget_panel: VBoxContainer
+var zone_growth_panel: VBoxContainer
+var maintenance_panel: VBoxContainer
+## Batch Repair all handler call counter for the headless contract. Process
+## state only; it proves one click reaches the bridge once.
+var _repair_all_calls := 0
+var last_repair_all_result: Dictionary = {}
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 ## Focusable F1 dashboard row that launches the in-game district policy rate
@@ -946,6 +966,7 @@ const CONTROLS_HELP_KEYS := [
 	"Shift+T",
 	"Shift+L",
 	"Ctrl+M",
+	"Ctrl+H",
 	"I / U / K",
 	"F",
 	"Shift+F",
@@ -1078,6 +1099,7 @@ var construction_nodes: Dictionary = {}
 var construction_visual_root
 var event_markers_root
 var construction_tick_accum := 0.0
+var construction_visuals_refresh_accum := 0.0
 var hud_refresh_accum := 0.0
 var _campaign_founded_shown := false
 # True only for a fresh New City session (or `--campaign-smoke`). Resume,
@@ -1171,12 +1193,21 @@ var pedestrian_chip_label: Label
 var pedestrian_refresh_accum := 0.0
 const PEDESTRIAN_REFRESH_SECONDS := 1.0
 
-## Stalled-site hints (docs/100 B-35). Presentation only: `stalled_sites` turns
-## a long stall into one toast per site and drives the passive count chip.
+## Stalled-site hints (docs/100 B-35/B-86). Presentation only: `stalled_sites`
+## turns a long stall into one toast per site and drives the passive count chip
+## plus its focusable action button. The action cycles the currently stalled
+## sites in ascending id order and focuses their existing camera anchor; it
+## never writes a store or moves a save checksum.
 var stalled_sites = StalledSites.new()
 var stalled_chip: PanelContainer
 var stalled_chip_label: Label
+var stalled_action_button: Button
+var stalled_chip_a11y: Label
 var _last_stalled_notice: Dictionary = {}
+var _last_stalled_action: Dictionary = {}
+var _stalled_focus_id := -1
+var _stalled_focus_name := ""
+const STALLED_A11Y_LIMIT := 120
 
 var rotation_deg := 0
 var target_x := FIXTURE_X
@@ -1410,6 +1441,7 @@ func _process(delta: float) -> void:
 		# animating in photo mode so a still can show falling rain. The D-021
 		# pause below still freezes it.
 		_update_weather(false)
+		_tick_construction_visuals(delta)
 		return
 	_sim_ticks += 1
 	_tick_content_watch(delta)
@@ -1470,6 +1502,7 @@ func _process(delta: float) -> void:
 		events_refresh_accum = 0.0
 		_refresh_events_state()
 	_tick_event_markers(delta)
+	_tick_construction_visuals(delta)
 	if land_value_panel != null and land_value_panel.is_open():
 		land_value_refresh_accum += delta
 		if land_value_refresh_accum >= LAND_VALUE_REFRESH_SECONDS:
@@ -1899,6 +1932,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_build_catalog()
 			return
+		# Ctrl+H cycles the actionable stalled chip: focuses the next currently
+		# stalled site through the same anchor path as its toast. Free in the
+		# world catalog (plain H is lot mode); focus_notification returns to
+		# Mayor when needed. Photo mode owns keys above and never reaches here.
+		if event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed \
+				and event.physical_keycode == KEY_H and not _library_picker_open:
+			_activate_stalled_site()
+			return
 		# Ctrl+E opens the events calendar modal. It is free in the world (E is
 		# only the Architect "back to Mayor" key in that mode).
 		if event.ctrl_pressed and not event.shift_pressed \
@@ -1970,6 +2011,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				_close_building_detail()
 				return
+			if dashboard_visible and maintenance_panel != null \
+					and maintenance_panel.cancel_confirm():
+				return
 			if _cancel_building_move():
 				return
 			if _cancel_terraform():
@@ -2023,6 +2067,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					_open_pause_menu()
 			return
 		if mode == "mayor":
+			# The F1 Maintenance section owns Enter/A while its button or inline
+			# confirmation has focus, and B cancels an open confirmation first.
+			if dashboard_visible and maintenance_panel != null \
+					and maintenance_panel.confirm_open() \
+					and event.physical_keycode == KEY_B and not event.shift_pressed:
+				maintenance_panel.cancel_confirm()
+				return
+			if dashboard_visible and maintenance_panel != null \
+					and maintenance_panel.has_control_focus() \
+					and (event.physical_keycode == KEY_ENTER \
+						or event.physical_keycode == KEY_KP_ENTER) \
+					and not event.shift_pressed:
+				if maintenance_panel.handle_accept():
+					return
 			# Alt+R cycles the pending road surface tier or edits the aimed /
 			# selected committed road. Checked before the rotate binding.
 			if event.physical_keycode == KEY_R and event.alt_pressed:
@@ -3063,6 +3121,15 @@ func _setup_ui() -> void:
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
 	dashboard_box.add_child(budget_panel)
+	zone_growth_panel = ZoneGrowthPanel.new()
+	zone_growth_panel.name = "ZoneGrowthPanel"
+	zone_growth_panel.configure(i18n)
+	dashboard_box.add_child(zone_growth_panel)
+	maintenance_panel = MaintenancePanel.new()
+	maintenance_panel.name = "MaintenancePanel"
+	maintenance_panel.configure(i18n)
+	maintenance_panel.repair_all_requested.connect(_on_repair_all_requested)
+	dashboard_box.add_child(maintenance_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -4347,6 +4414,7 @@ func _photo_hud_items() -> Array:
 		stamp_chip,
 		stamp_button,
 		stalled_chip,
+		stalled_action_button,
 		move_chip,
 		terraform_chip,
 		events_panel,
@@ -4476,19 +4544,24 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	layer.add_child(stamp_button)
 
 
-## Passive stalled-site chip: bottom-left, just above the stamp chip, pointer
-## and focus transparent. It names how many sites are stalled and is hidden
-## while none are; each site's reason travels with its toast instead.
+## Stalled-site chip: bottom-left, just above the stamp chip. The panel and
+## count label stay passive (pointer/focus transparent) so the passive counting
+## semantics are unchanged; the focusable **Inspect stalled** button attached to
+## the same panel cycles the currently stalled sites (Ctrl+H or pad MISC2) and
+## focuses the camera through the existing notification anchor path. A polite
+## zero-alpha live region announces each cycle. Hidden while none are stalled,
+## and hidden/disabled while photo mode is active.
 func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	stalled_chip = PanelContainer.new()
 	stalled_chip.name = "StalledChip"
 	stalled_chip.anchor_top = 1.0
 	stalled_chip.anchor_bottom = 1.0
 	stalled_chip.offset_left = 16.0
-	stalled_chip.offset_right = 352.0
+	stalled_chip.offset_right = 520.0
 	stalled_chip.offset_top = -160.0
 	stalled_chip.offset_bottom = -118.0
 	stalled_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stalled_chip.focus_mode = Control.FOCUS_NONE
 	stalled_chip.visible = false
 	var chip_style := StyleBoxFlat.new()
 	chip_style.bg_color = Color(0.13, 0.09, 0.05, 0.9)
@@ -4497,13 +4570,51 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	chip_style.set_corner_radius_all(8)
 	stalled_chip.add_theme_stylebox_override("panel", chip_style)
 	layer.add_child(stalled_chip)
+	var chip_row := HBoxContainer.new()
+	chip_row.name = "StalledChipRow"
+	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chip_row.add_theme_constant_override("separation", 8)
+	stalled_chip.add_child(chip_row)
 	stalled_chip_label = Label.new()
 	stalled_chip_label.name = "StalledChipLabel"
+	stalled_chip_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stalled_chip_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	stalled_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	stalled_chip_label.add_theme_font_size_override("font_size", 14)
 	stalled_chip_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.72))
 	stalled_chip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stalled_chip.add_child(stalled_chip_label)
+	stalled_chip_label.focus_mode = Control.FOCUS_NONE
+	chip_row.add_child(stalled_chip_label)
+	stalled_action_button = Button.new()
+	stalled_action_button.name = "StalledActionButton"
+	stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
+	stalled_action_button.focus_mode = Control.FOCUS_ALL
+	stalled_action_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	stalled_action_button.custom_minimum_size = Vector2(0.0, 32.0)
+	stalled_action_button.add_theme_font_size_override("font_size", 13)
+	stalled_action_button.add_theme_color_override("font_color", Color(1.0, 0.86, 0.55))
+	stalled_action_button.add_theme_color_override("font_hover_color", Color(1.0, 0.95, 0.8))
+	var action_style := StyleBoxFlat.new()
+	action_style.bg_color = Color(0.2, 0.12, 0.05, 0.9)
+	action_style.border_color = Color(0.98, 0.72, 0.28, 0.65)
+	action_style.set_border_width_all(1)
+	action_style.set_corner_radius_all(6)
+	stalled_action_button.add_theme_stylebox_override("normal", action_style)
+	var action_ring := StyleBoxFlat.new()
+	action_ring.bg_color = Color(0.22, 0.14, 0.06, 0.92)
+	action_ring.border_color = Color(1.0, 0.86, 0.35, 0.95)
+	action_ring.set_border_width_all(2)
+	action_ring.set_corner_radius_all(6)
+	stalled_action_button.add_theme_stylebox_override("focus", action_ring)
+	stalled_action_button.pressed.connect(_activate_stalled_site)
+	chip_row.add_child(stalled_action_button)
+	stalled_chip_a11y = _make_a11y_proxy("StalledChipA11y")
+	stalled_chip_a11y.accessibility_live = A11Y_LIVE_POLITE
+	stalled_chip_a11y.accessibility_name = i18n.t("base.ui.stalled.action.a11y_name")
+	stalled_chip_a11y.accessibility_description = i18n.t(
+		"base.ui.stalled.action.desc"
+	)
+	layer.add_child(stalled_chip_a11y)
 
 
 ## Completed-building move tool (docs/100). `Shift+M` arms it because plain `M`
@@ -5488,6 +5599,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "detail"
 			JOY_BUTTON_MISC1:
 				return "bus_markers"
+			JOY_BUTTON_MISC2:
+				return "stalled_sites"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -5533,6 +5646,21 @@ func _dispatch_gamepad(action: String) -> bool:
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
+	# The focused stalled-chip button consumes A/B itself so a focus user can
+	# cycle with the pad without also placing a building underneath it.
+	if stalled_action_button != null and is_instance_valid(stalled_action_button) \
+			and get_viewport() != null \
+			and get_viewport().gui_get_focus_owner() == stalled_action_button:
+		if action == "ui_accept":
+			stalled_action_button.pressed.emit()
+			return true
+		if action == "ui_cancel":
+			if _build_pad != null and is_instance_valid(_build_pad) \
+					and _build_pad.is_inside_tree() and _build_pad.is_visible_in_tree():
+				_build_pad.grab_focus()
+			else:
+				_ensure_focus_owner()
+			return true
 	# B closes the selected-building card and returns focus to the build strip
 	# before the normal cancel path can open the pause overlay.
 	if citizen_detail != null and citizen_detail.is_open() and action == "ui_cancel":
@@ -5604,6 +5732,10 @@ func _dispatch_gamepad(action: String) -> bool:
 			and BUDGET_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
+		elif action == "ui_down" \
+				and budget_panel.focused_index() == budget_panel.rows().size() - 1 \
+				and maintenance_panel != null and maintenance_panel.focus_first():
+			handled = true
 		elif action == "ui_up" and budget_panel.focused_index() == 0:
 			if dashboard_policy_button != null:
 				handled = _focus_dashboard_policy_row()
@@ -5628,6 +5760,20 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = budget_panel.focus_first()
 		else:
 			handled = zone_mix_panel.handle_pad(action)
+	elif dashboard_visible and maintenance_panel != null \
+			and maintenance_panel.has_control_focus() \
+			and MAINTENANCE_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel" and not maintenance_panel.confirm_open():
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and not maintenance_panel.confirm_open():
+			handled = budget_panel != null and budget_panel.focus_last()
+		elif action in ["ui_left", "ui_right"] \
+				and not maintenance_panel.confirm_open():
+			handled = true
+		elif action == "ui_down" and not maintenance_panel.confirm_open():
+			handled = maintenance_panel.focus_first()
+		else:
+			handled = maintenance_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -5769,6 +5915,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			"bus_markers":
 				_toggle_bus_markers()
 				handled = true
+			"stalled_sites":
+				handled = _activate_stalled_site()
 	if handled:
 		_gamepad_active = action != "ui_cancel"
 		_last_gamepad_action = action
@@ -8582,8 +8730,9 @@ func flush_construction_announcements(force := false) -> Dictionary:
 	}
 
 
-## One line for a completion batch: the site's own name and district, or a
-## count when several sites landed together.
+## One line for a completion batch: the site's own name and district, a shared
+## district for one-district bursts, or a deterministic district grouping when
+## several named districts (or mixed named/outside sites) landed together.
 func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 	var count := batch.size()
 	if count <= 0:
@@ -8591,14 +8740,18 @@ func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 	var policies := _district_policies()
 	if count > 1:
 		var shared := _construction_shared_district(batch, records, policies)
-		if shared.is_empty():
+		if not shared.is_empty():
+			return i18n.t("base.ui.construction.announce.batch_place", {
+				"count": i18n.format_int(count),
+				"district": shared,
+			})
+		var groups := _construction_district_groups(batch, records, policies)
+		var named: Array = groups.get("named", [])
+		if named.is_empty():
 			return i18n.t("base.ui.construction.announce.batch", {
 				"count": i18n.format_int(count),
 			})
-		return i18n.t("base.ui.construction.announce.batch_place", {
-			"count": i18n.format_int(count),
-			"district": shared,
-		})
+		return _construction_grouped_text(count, named, int(groups.get("outside", 0)))
 	var placement := _placement_record(records, int(batch[0]))
 	var name := str(placement.get("name", "")).strip_edges()
 	if name.is_empty():
@@ -8609,6 +8762,66 @@ func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 	return i18n.t("base.ui.construction.announce.one_place", {
 		"name": name,
 		"district": district,
+	})
+
+
+## Deterministic district counts for one coalesced batch: named groups sorted by
+## count descending then district name ascending, plus the outside count. Uses
+## the same first-match `_district_name_for` semantics as every other surface.
+func _construction_district_groups(
+	batch: Array, records: Dictionary, policies: Array
+) -> Dictionary:
+	var counts := {}
+	var outside := 0
+	for raw_id in batch:
+		var district := _district_name_for(
+			_placement_record(records, int(raw_id)), policies
+		)
+		if district.is_empty():
+			outside += 1
+		else:
+			counts[district] = int(counts.get(district, 0)) + 1
+	var named: Array = []
+	for district in counts.keys():
+		named.append({"name": str(district), "count": int(counts[district])})
+	named.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if int(a.get("count", 0)) != int(b.get("count", 0)):
+			return int(a.get("count", 0)) > int(b.get("count", 0))
+		return str(a.get("name", "")) < str(b.get("name", ""))
+	)
+	return {"named": named, "outside": outside}
+
+
+## Compact localized group line. At most `CONSTRUCTION_GROUP_NAMED_LIMIT`
+## named districts are itemized, the outside count is always named when
+## non-zero, and any remaining sites collapse into one "and N more" tail.
+## Bounded by groups, never by batch or district count.
+func _construction_grouped_text(count: int, named: Array, outside: int) -> String:
+	var fragments: PackedStringArray = []
+	var listed := 0
+	var limit := mini(named.size(), CONSTRUCTION_GROUP_NAMED_LIMIT)
+	for index in limit:
+		var group: Dictionary = named[index]
+		var group_count := int(group.get("count", 0))
+		fragments.append(i18n.t("base.ui.construction.announce.group", {
+			"count": i18n.format_int(group_count),
+			"district": str(group.get("name", "")),
+		}))
+		listed += group_count
+	if outside > 0:
+		fragments.append(i18n.t("base.ui.construction.announce.group_outside", {
+			"count": i18n.format_int(outside),
+		}))
+		listed += outside
+	var remaining := count - listed
+	if remaining > 0:
+		fragments.append(i18n.t("base.ui.construction.announce.more", {
+			"count": i18n.format_int(remaining),
+		}))
+	var separator: String = i18n.t("base.ui.construction.announce.group_separator")
+	return i18n.t("base.ui.construction.announce.batch_groups", {
+		"count": i18n.format_int(count),
+		"groups": separator.join(fragments),
 	})
 
 
@@ -10960,6 +11173,32 @@ func _on_building_repair_requested(placement_id: int) -> void:
 	_update_hud()
 
 
+## Batch maintenance from the F1 Maintenance section's inline confirm. The
+## bridge charges the previewed total once and repairs every eligible building
+## atomically; the shell only announces the result and refreshes its panels.
+func _on_repair_all_requested() -> void:
+	if _editing_blocked():
+		return
+	_repair_all_calls += 1
+	var result: Dictionary = core.world_repair_all(SEED)
+	last_repair_all_result = result
+	if bool(result.get("ok", false)) and bool(result.get("applied", false)):
+		var repaired := int(result.get("repaired", result.get("count", 0)))
+		var charged := float(result.get("charged", result.get("cost", 0.0)))
+		_show_campaign_toast(i18n.t("base.ui.maintenance.done", {
+			"count": i18n.format_int(repaired),
+			"cost": i18n.format_float(charged, 2),
+		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
+	else:
+		var code := str(result.get("code", result.get("error_code", "unknown")))
+		_show_campaign_toast(i18n.t("base.ui.maintenance.failed", {"code": code}),
+			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_update_dashboard()
+	_update_hud()
+	_update_building_detail()
+	_refresh_first_hour_guide()
+
+
 ## Material upgrade (D-024) from the detail card's confirm. The bridge is the
 ## only authority: it charges the previewed cost, preserves id/condition, and
 ## refuses with `insufficient_funds` without touching the tier.
@@ -11915,11 +12154,15 @@ func _toggle_dashboard() -> bool:
 	settlement_remove_armed_id = -1
 	if not dashboard_visible:
 		_cancel_settlement_rename()
+		if maintenance_panel != null:
+			maintenance_panel.dismiss_confirm()
 	if dashboard_panel != null:
 		dashboard_panel.visible = dashboard_visible
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+		if maintenance_panel != null:
+			maintenance_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -12152,6 +12395,10 @@ func _update_dashboard() -> void:
 		zone_mix_panel.refresh(core.zone_mix_state(SEED), selected_settlement_id)
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
+	if zone_growth_panel != null:
+		zone_growth_panel.refresh(core.zone_growth_readiness(SEED))
+	if maintenance_panel != null:
+		maintenance_panel.refresh(core.world_repair_all_preview(SEED))
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
@@ -16530,17 +16777,161 @@ func _announce_stalled_site(notice: Dictionary) -> bool:
 	return shown
 
 
-## Passive count chip: visible only while at least one site is stalled. It
-## never takes pointer or pad focus, and each site's reason lives on its toast.
+## Passive count chip plus its focusable action button: visible only while at
+## least one site is stalled and photo mode is off. The count label keeps its
+## passive text until the player inspects a site; then it appends the focused
+## index/total and building name. All writes are presentation only.
 func _refresh_stalled_chip() -> void:
 	if stalled_chip == null:
 		return
 	var count := stalled_sites.count()
-	stalled_chip.visible = count > 0
-	if count > 0 and stalled_chip_label != null:
-		stalled_chip_label.text = i18n.t("base.ui.stalled.chip", {
+	var photo_active: bool = photo_mode != null and photo_mode.is_active()
+	var ids: Array = stalled_sites.ordered_ids() if count > 0 else []
+	var focus_index := -1
+	if count > 0 and _stalled_focus_id >= 0:
+		focus_index = ids.find(_stalled_focus_id)
+		if focus_index < 0:
+			_stalled_focus_id = -1
+			_stalled_focus_name = ""
+	var visible_now := count > 0 and not photo_active
+	stalled_chip.visible = visible_now
+	if stalled_action_button != null:
+		stalled_action_button.visible = visible_now
+		stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
+		stalled_action_button.accessibility_name = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.action.button_a11y")
+		)
+		stalled_action_button.accessibility_description = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.action.desc")
+		)
+	if stalled_chip_a11y != null:
+		stalled_chip_a11y.accessibility_name = _stalled_a11y_clip(
+			i18n.t("base.ui.stalled.action.a11y_name")
+		)
+	if not visible_now:
+		if stalled_chip_label != null:
+			stalled_chip_label.text = ""
+		return
+	if stalled_chip_label == null:
+		return
+	var chip_text := ""
+	if focus_index >= 0 and not _stalled_focus_name.is_empty():
+		chip_text = i18n.t("base.ui.stalled.chip_focus", {
+			"count": i18n.format_int(count),
+			"index": i18n.format_int(focus_index + 1),
+			"total": i18n.format_int(ids.size()),
+			"name": _stalled_focus_name,
+		})
+	else:
+		chip_text = i18n.t("base.ui.stalled.chip", {
 			"count": i18n.format_int(count),
 		})
+	stalled_chip_label.text = chip_text
+	var chip_a11y := _stalled_a11y_clip(chip_text)
+	stalled_chip_label.accessibility_name = chip_a11y
+	stalled_chip_label.accessibility_description = chip_a11y
+
+
+## Clip dynamic stalled copy to the bounded screen-reader budget (120 chars).
+func _stalled_a11y_clip(text: String) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > STALLED_A11Y_LIMIT:
+		clipped = clipped.substr(0, STALLED_A11Y_LIMIT)
+	return clipped
+
+
+## Announce one stalled-chip action through the dedicated polite live region.
+func _announce_stalled_chip_action(text: String) -> void:
+	if stalled_chip_a11y == null:
+		return
+	var clipped := _stalled_a11y_clip(text)
+	stalled_chip_a11y.text = clipped
+	stalled_chip_a11y.accessibility_name = _stalled_a11y_clip(
+		i18n.t("base.ui.stalled.action.a11y_name")
+	)
+	stalled_chip_a11y.accessibility_description = clipped
+	stalled_chip_a11y.accessibility_live = A11Y_LIVE_POLITE
+
+
+## Focus the next currently stalled site in ascending site id order, wrapping
+## after the last, through the same camera anchor path as the toast history.
+## Zero stalled sites is a graceful no-op with a polite status line. Returns
+## true only when a site was focused. Presentation only: no bridge/store write.
+func _activate_stalled_site() -> bool:
+	if core == null or stalled_sites == null:
+		return false
+	if _editing_blocked():
+		return false
+	var ids: Array = stalled_sites.ordered_ids()
+	var total := ids.size()
+	if total <= 0:
+		_stalled_focus_id = -1
+		_stalled_focus_name = ""
+		var none_text: String = i18n.t("base.ui.stalled.action.none")
+		_last_stalled_action = {
+			"ok": false,
+			"none": true,
+			"id": -1,
+			"index": 0,
+			"total": 0,
+			"wrapped": false,
+			"text": none_text,
+			"focus": {},
+		}
+		_announce_stalled_chip_action(none_text)
+		_refresh_stalled_chip()
+		return false
+	var current := ids.find(_stalled_focus_id)
+	var next_index := 0 if current < 0 else (current + 1) % total
+	var wrapped := current >= 0 and next_index == 0
+	var id := int(ids[next_index])
+	var placement := _placement_record(_placement_records([id]), id)
+	var site_name := str(placement.get("name", "")).strip_edges()
+	if site_name.is_empty():
+		site_name = i18n.t("base.ui.construction.announce.building")
+	var code := stalled_sites.reason_for(id)
+	if code.is_empty():
+		code = "other"
+	var focus := _placement_toast_focus(placement)
+	var focus_was_button := false
+	if stalled_action_button != null and is_instance_valid(stalled_action_button) \
+			and get_viewport() != null:
+		focus_was_button = get_viewport().gui_get_focus_owner() == stalled_action_button
+	var focused := false
+	if not focus.is_empty():
+		focused = focus_notification(focus)
+	_stalled_focus_id = id
+	_stalled_focus_name = site_name
+	var index_number := next_index + 1
+	var toast_line: String = i18n.t(
+		"base.ui.stalled.toast.%s" % code, {"name": site_name}
+	)
+	var hint: String = i18n.t("base.ui.stalled.action.hint", {
+		"index": i18n.format_int(index_number),
+		"total": i18n.format_int(total),
+		"text": toast_line,
+	})
+	_last_stalled_action = {
+		"ok": focused,
+		"none": false,
+		"id": id,
+		"index": index_number,
+		"total": total,
+		"wrapped": wrapped,
+		"name": site_name,
+		"code": code,
+		"text": hint,
+		"focus": focus,
+		"focused": focused,
+		"instant": bool(_last_toast_focus.get("instant", false)),
+	}
+	_announce_stalled_chip_action(hint)
+	_refresh_stalled_chip()
+	if focus_was_button and stalled_action_button != null \
+			and is_instance_valid(stalled_action_button) \
+			and stalled_action_button.is_visible_in_tree():
+		stalled_action_button.grab_focus()
+	return focused
 
 
 ## The last stall line this session emitted, for the smoke and the HUD.
@@ -16548,12 +16939,20 @@ func last_stalled_notice() -> Dictionary:
 	return _last_stalled_notice.duplicate(true)
 
 
-## Forget every stalled episode and its chip. Called wherever the city identity
-## changes (setup, load, New City): a reloaded still-stalled site earns a fresh
-## threshold instead of replaying an old toast.
+## The last actionable-chip result, for the smoke and the HUD.
+func last_stalled_action() -> Dictionary:
+	return _last_stalled_action.duplicate(true)
+
+
+## Forget every stalled episode, its chip, and the action cursor. Called
+## wherever the city identity changes (setup, load, New City): a reloaded
+## still-stalled site earns a fresh threshold instead of replaying an old toast.
 func _reset_stalled_sites() -> void:
 	stalled_sites.reset()
 	_last_stalled_notice = {}
+	_last_stalled_action = {}
+	_stalled_focus_id = -1
+	_stalled_focus_name = ""
 	_refresh_stalled_chip()
 
 
@@ -16608,10 +17007,24 @@ func _toggle_crew() -> void:
 	_update_hud()
 
 func _refresh_construction_overlay() -> Dictionary:
+	construction_visuals_refresh_accum = 0.0
 	if construction_visual_root == null or core == null:
 		return {}
 	construction_visual_root.bind(core)
+	construction_visual_root.bind_camera(camera if camera != null else mayor_camera)
 	return construction_visual_root.refresh()
+
+
+## Throttled camera-move/zoom refresh for the distance-culled construction
+## overlay. Construction ticks still refresh phases through
+## `_refresh_construction_visuals()`; this only keeps the visible site set in
+## step with a panning or zooming camera without a per-frame store read.
+func _tick_construction_visuals(delta: float) -> void:
+	if construction_visual_root == null or core == null:
+		return
+	construction_visuals_refresh_accum += delta
+	if construction_visuals_refresh_accum >= CONSTRUCTION_VISUALS_REFRESH_SECONDS:
+		_refresh_construction_overlay()
 
 
 func _refresh_night_lights() -> Dictionary:

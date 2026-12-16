@@ -93,6 +93,7 @@ pub mod voxel_edit;
 pub mod waste;
 pub mod weather;
 pub mod zone;
+pub mod zone_growth;
 
 use std::error::Error;
 use std::fmt;
@@ -272,8 +273,10 @@ pub use registry::{
 };
 pub use repair::{
     clamp_condition, condition_at, condition_is_pristine, decay_condition, full_condition,
-    repair_cost, RepairOutcome, CONDITION_DECAY_PER_YEAR, FULL_CONDITION, MIN_CONDITION,
-    REPAIR_COST_FRACTION, SECONDS_PER_YEAR,
+    plan_repair_all, repair_all_with_treasury, repair_cost, RepairAllApplied, RepairAllError,
+    RepairAllItem, RepairAllOutcome, RepairAllPlan, RepairOutcome, CONDITION_DECAY_PER_YEAR,
+    FULL_CONDITION, MIN_CONDITION, REPAIR_COST_FRACTION, SECONDS_PER_YEAR, SKIP_AT_FULL_CONDITION,
+    SKIP_NOT_COMPLETE,
 };
 pub use research::{
     ResearchError, ResearchStore, ResearchTick, ResearchUnlock, TechNode, TechTree,
@@ -381,6 +384,11 @@ pub use zone::{
     cell_at_world, cell_center_world, zone_mix_by_settlement, zone_tax_multipliers,
     SettlementZoneMix, ZoneCell, ZoneError, ZoneKind, ZoneMix, ZoneStore, MAX_ZONE_CELLS,
     MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
+};
+pub use zone_growth::{
+    evaluate_zone_growth, ZoneGrowthCell, ZoneGrowthCounts, ZoneGrowthDemand, ZoneGrowthInput,
+    ZoneGrowthReason, ZoneGrowthReport, ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS,
+    MAX_ZONE_GROWTH_ROADS, MAX_ZONE_GROWTH_SITES, ZONE_GROWTH_ROAD_GAP_M,
 };
 
 /// Floor-to-floor height used by the synthetic layout, in meters.

@@ -6,7 +6,10 @@
 # It requires: no overlay before a placement, an overlay at foundation, a
 # changed overlay between phases, a paused refresh that changes nothing, the
 # overlay gone on completion, and an unchanged placement/construction checksum.
-# It also requires at least two concurrent sites to be drawn.
+# It also requires at least two concurrent sites to be drawn, plus the
+# presentation-only distance cull (240 m), deterministic nearest-site budget
+# (256, placement-id tie-break), truncated counts on a 5,120-site synthetic set,
+# and unchanged checksums (`CONSTRUCTION_VISUALS_BUDGET ...`).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,6 +47,16 @@ if [[ -z "$LINE" ]]; then
 fi
 if [[ ! "$LINE" =~ ^CONSTRUCTION_VISUALS\ status=ok\ checks=[0-9]+\ sites=2\ foundation_meshes=[1-9][0-9]*\ structure_meshes=[1-9][0-9]*\ placement_checksum=[0-9a-f]{16}$ ]]; then
 	echo "Construction visuals smoke contract mismatch: $LINE" >&2
+	exit 1
+fi
+
+BUDGET_LINE="$(grep '^CONSTRUCTION_VISUALS_BUDGET status=' <<<"$OUTPUT" | tail -1 || true)"
+if [[ -z "$BUDGET_LINE" ]]; then
+	echo "Construction visuals smoke failed: no CONSTRUCTION_VISUALS_BUDGET marker" >&2
+	exit 1
+fi
+if [[ ! "$BUDGET_LINE" =~ ^CONSTRUCTION_VISUALS_BUDGET\ status=ok\ checks=[0-9]+\ distance=1\ budget=1\ nearest=1\ tie=1\ truncated=1\ readonly=1$ ]]; then
+	echo "Construction visuals smoke budget contract mismatch: $BUDGET_LINE" >&2
 	exit 1
 fi
 

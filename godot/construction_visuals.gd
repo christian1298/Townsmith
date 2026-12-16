@@ -19,6 +19,17 @@ extends Node3D
 ## is paused is therefore a no-op, and a construction tick only pays for sites
 ## that actually moved. Geometry is offset slightly inside the existing
 ## progress-scaled blueprint mesh to avoid z-fighting with it.
+##
+## Two presentation-only bounds keep a late-game city cheap:
+## - Distance cull: only sites whose placement centre is within
+##   `visible_distance_m` (default 240 m, matching the weather layer's
+##   `MAX_VISIBLE_DISTANCE_M`) of the active camera position are drawn.
+## - Site budget: at most `site_budget` (default 256) in-range sites are drawn,
+##   nearest first; equal distances break ties by placement id ascending. Only
+##   selected sites build/keep nodes; the rest are counted, never silently
+##   dropped. `refresh()` and `state()` report `total`, `in_range`, `selected`,
+##   `culled`, and `truncated` so tests and HUD/debug readouts can see the real
+##   counts (`total == selected + culled + truncated`).
 
 const PHASE_RANK := {
 	"survey": 0,
@@ -37,16 +48,54 @@ const WALL_INSET := 0.08
 const SCAFFOLD_OFFSET := 0.12
 const PILE_MIN_SCALE := 0.15
 const PILE_CLEAR_RATIO := 0.05
+## Default camera-distance radius in metres. Matches `weather.gd`'s aggregate
+## visibility cutoff so both world overlays switch off at the same zoom scale.
+const DEFAULT_VISIBLE_DISTANCE_M := 240.0
+## Default cap on simultaneously drawn active sites. Nearest in-range sites win
+## so a dense city keeps the sites the player can actually read.
+const DEFAULT_SITE_BUDGET := 256
 
 var core
+var visible_distance_m := DEFAULT_VISIBLE_DISTANCE_M
+var site_budget := DEFAULT_SITE_BUDGET
+var _camera: Node3D
 var _sites: Dictionary = {}
 var _keys: Dictionary = {}
 var _signature := ""
 var _materials: Dictionary = {}
+var _state: Dictionary = {}
+
+func _init() -> void:
+	_state = _empty_state(false)
 
 ## Attach the bridge object. Does not read or draw until `refresh()`.
 func bind(source) -> void:
 	core = source
+
+## Attach the active world camera. A null or freed camera leaves the origin at
+## `Vector3.ZERO` (or at an explicit `refresh(origin)` override).
+func bind_camera(value) -> void:
+	if value is Node3D:
+		_camera = value as Node3D
+	else:
+		_camera = null
+
+## Set the camera-distance cull radius in metres. Non-finite values fall back to
+## the default; below zero clamps to zero.
+func set_visible_distance_m(value: float) -> void:
+	if not is_finite(value):
+		visible_distance_m = DEFAULT_VISIBLE_DISTANCE_M
+		return
+	visible_distance_m = maxf(0.0, value)
+
+## Set the deterministic in-range draw budget. Negative values clamp to zero.
+func set_site_budget(value: int) -> void:
+	site_budget = maxi(0, value)
+
+## Set both bounds at once (`radius_m`, `budget`).
+func configure(radius_m: float = DEFAULT_VISIBLE_DISTANCE_M, budget: int = DEFAULT_SITE_BUDGET) -> void:
+	set_visible_distance_m(radius_m)
+	set_site_budget(budget)
 
 ## Drop every visual. Safe to call with no core.
 func clear() -> void:
@@ -56,15 +105,35 @@ func clear() -> void:
 	_sites.clear()
 	_keys.clear()
 	_signature = ""
+	_state = _empty_state(false)
 
-## Recompute every site from bridge state.
+## Last refresh's counts, bounds, and camera culling outcome. A copy, so callers
+## (tests, HUD, debug) cannot mutate the overlay's recorded state.
+func state() -> Dictionary:
+	return _state.duplicate()
+
+## Alias of `state()` for status readers.
+func status() -> Dictionary:
+	return state()
+
+## Sorted placement ids currently drawn.
+func selected_ids() -> Array:
+	var ids: Array = _sites.keys()
+	ids.sort()
+	return ids
+
+## Recompute the visible sites from bridge state.
 ##
-## Returns `{ ok, sites, meshes, signature }`. A missing bridge or a failed read
-## clears the overlay and reports `ok=false`; it never throws.
-func refresh() -> Dictionary:
+## Draws at most `site_budget` active sites within `visible_distance_m` of the
+## bound camera (or `origin_override` when supplied as a Vector3/Node3D), nearest
+## first with placement id as the tie-break. Returns
+## `{ ok, sites, meshes, signature, total, in_range, selected, culled,
+##    truncated, radius_m, budget }`. A missing bridge or a failed read clears
+## the overlay and reports `ok=false`; it never throws.
+func refresh(origin_override = null) -> Dictionary:
 	if core == null:
 		clear()
-		return {"ok": false, "sites": 0, "meshes": 0, "signature": "0"}
+		return _result(false)
 
 	var placements := {}
 	var placement_state = core.world_placements()
@@ -73,13 +142,16 @@ func refresh() -> Dictionary:
 			placements[int(placement.get("id", -1))] = placement
 
 	var site_state = core.construction_sites()
-	var seen := {}
-	var keys: Array[String] = []
-	var meshes := 0
 	var record_list: Array = []
 	if typeof(site_state) == TYPE_DICTIONARY:
 		record_list = site_state.get("sites", [])
 
+	var origin := _resolve_origin(origin_override)
+	var radius := maxf(0.0, visible_distance_m)
+	var radius_sq := radius * radius
+	var total := 0
+	var culled := 0
+	var candidates: Array = []
 	for site in record_list:
 		var id := int(site.get("id", -1))
 		var phase := str(site.get("phase", "survey"))
@@ -90,6 +162,43 @@ func refresh() -> Dictionary:
 		var placement: Dictionary = placements.get(id, {})
 		if placement.is_empty():
 			continue
+		total += 1
+		var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+		var center_pos := Vector3.ZERO
+		if center.size() == 3:
+			center_pos = Vector3(center[0], center[1], center[2])
+		var distance_sq := origin.distance_squared_to(center_pos)
+		if not is_finite(distance_sq) or distance_sq > radius_sq:
+			culled += 1
+			continue
+		candidates.append({
+			"id": id,
+			"distance_sq": distance_sq,
+			"site": site,
+			"placement": placement,
+			"phase": phase,
+		})
+
+	# Deterministic nearest-first ordering: squared distance, then placement id.
+	# Only the in-range candidates are ordered; sites outside the radius were
+	# already counted and never become nodes.
+	candidates.sort_custom(_nearest_first)
+	var in_range := candidates.size()
+	var selected_count := mini(site_budget, in_range)
+	var truncated := maxi(0, in_range - selected_count)
+	var selected: Array = candidates.slice(0, selected_count)
+	# Build/sign in placement-id order so the signature depends on the selected
+	# set, not on the camera-dependent distance order.
+	selected.sort_custom(_by_id)
+
+	var seen := {}
+	var keys: Array[String] = []
+	var meshes := 0
+	for candidate in selected:
+		var id: int = int(candidate.get("id", -1))
+		var placement: Dictionary = candidate.get("placement", {})
+		var site: Dictionary = candidate.get("site", {})
+		var phase: String = str(candidate.get("phase", "survey"))
 		var key := _site_key(id, placement, site, phase)
 		seen[id] = true
 		keys.append(key)
@@ -112,12 +221,69 @@ func refresh() -> Dictionary:
 		_keys.erase(id)
 
 	_signature = ";".join(keys)
-	return {
+	var drawn := _sites.size()
+	_state = {
 		"ok": true,
-		"sites": _sites.size(),
+		"total": total,
+		"in_range": in_range,
+		"selected": drawn,
+		"culled": culled,
+		"truncated": truncated,
+		"radius_m": radius,
+		"budget": site_budget,
+	}
+	return _result(true, meshes)
+
+func _empty_state(ok: bool) -> Dictionary:
+	return {
+		"ok": ok,
+		"total": 0,
+		"in_range": 0,
+		"selected": 0,
+		"culled": 0,
+		"truncated": 0,
+		"radius_m": visible_distance_m,
+		"budget": site_budget,
+	}
+
+func _result(ok: bool, meshes := 0) -> Dictionary:
+	var drawn := int(_state.get("selected", 0))
+	return {
+		"ok": ok,
+		"sites": drawn,
 		"meshes": meshes,
 		"signature": signature(),
+		"total": int(_state.get("total", 0)),
+		"in_range": int(_state.get("in_range", 0)),
+		"selected": drawn,
+		"culled": int(_state.get("culled", 0)),
+		"truncated": int(_state.get("truncated", 0)),
+		"radius_m": float(_state.get("radius_m", visible_distance_m)),
+		"budget": int(_state.get("budget", site_budget)),
 	}
+
+func _resolve_origin(origin_override) -> Vector3:
+	if origin_override is Vector3:
+		return origin_override
+	if origin_override is Node3D:
+		var node := origin_override as Node3D
+		if is_instance_valid(node):
+			return node.global_position
+	if _camera != null:
+		if is_instance_valid(_camera):
+			return _camera.global_position
+		_camera = null
+	return Vector3.ZERO
+
+func _nearest_first(a: Dictionary, b: Dictionary) -> bool:
+	var da := float(a.get("distance_sq", 0.0))
+	var db := float(b.get("distance_sq", 0.0))
+	if da != db:
+		return da < db
+	return int(a.get("id", 0)) < int(b.get("id", 0))
+
+func _by_id(a: Dictionary, b: Dictionary) -> bool:
+	return int(a.get("id", 0)) < int(b.get("id", 0))
 
 ## The site pivot for one placement id, or null.
 func node_for(id: int) -> Node3D:

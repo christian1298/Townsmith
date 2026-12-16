@@ -47,43 +47,51 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
-use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers};
+use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers, ZoneCell};
+use core_city::zone_growth::{
+    evaluate_zone_growth, ZoneGrowthDemand, ZoneGrowthInput, ZoneGrowthReason, ZoneGrowthReport,
+    ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS, MAX_ZONE_GROWTH_ROADS,
+    MAX_ZONE_GROWTH_SITES,
+};
+
 use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
     diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
-    normalize_rotation, plan_terraform, policy_placement_denial, projected_monthly_income,
-    resolve_settlement_tax, road_cost, road_tier_change_delta, road_tier_cost,
-    service_funding_percent_to_multiplier, settle_first_installment, starter, structure_age_error,
-    summarize, summarize_district, summarize_heatmap, AchievementId, AchievementState,
-    AchievementStats, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath,
-    CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary, CityTier,
-    CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
-    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
-    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
-    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
-    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
-    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
-    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
-    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
-    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
-    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
-    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
-    RentKind, ResearchStore, RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment,
-    RoadStore, RoadTier, RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport,
-    ServiceSite, ServiceStore, ServiceTier, Settlement, SettlementError, SettlementRequest,
-    SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree, TerraformMode,
-    TerraformPlan, TerraformRequest, TerraformUndo, TourismAttraction, TourismAttractionKind,
-    TourismInput, TourismState, TourismStore, Trade, TradePool, TransitError, TransitLine,
-    TransitLineRequest, TransitReport, TransitStore, TutorialInput, UtilityConsumer, UtilityKind,
-    UtilityReport, UtilityStore, VoxelEdit, VoxelEditError, WasteConsumer, WasteReport,
-    WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates,
-    ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY,
-    DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION,
-    LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS,
-    MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS,
-    MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
-    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
-    RESEARCH_PER_RESIDENT_PER_DAY, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    normalize_rotation, plan_repair_all, plan_terraform, policy_placement_denial,
+    projected_monthly_income, repair_all_with_treasury, resolve_settlement_tax, road_cost,
+    road_tier_change_delta, road_tier_cost, service_funding_percent_to_multiplier,
+    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
+    summarize_heatmap, AchievementId, AchievementState, AchievementStats, ActiveFire, AdvisorInput,
+    AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent,
+    CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport,
+    ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry,
+    CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
+    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
+    EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
+    FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
+    IndustryStore, InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput,
+    LandValueStore, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
+    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
+    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
+    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
+    RepairAllError, RepairAllPlan, ResearchStore, RoadError, RoadGraph, RoadRequest,
+    RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache, ServiceConsumer,
+    ServiceKind, ServiceReport, ServiceSite, ServiceStore, ServiceTier, Settlement,
+    SettlementError, SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite,
+    TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest, TerraformUndo,
+    TourismAttraction, TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade,
+    TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport, TransitStore,
+    TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit,
+    VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone,
+    ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
+    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
+    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
+    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
+    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
+    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
+    SKIP_AT_FULL_CONDITION, SKIP_NOT_COMPLETE, STARTING_BALANCE, TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -1279,6 +1287,16 @@ struct BulldozeUndoReport {
     balance_after: f64,
     population_before: i64,
     population_after: i64,
+}
+
+/// Read-only batch repair quote shared by the preview and action payloads.
+struct RepairAllQuote {
+    plan: RepairAllPlan,
+    balance: f64,
+    treasury_open: bool,
+    bankrupt: bool,
+    code: &'static str,
+    can_repair: bool,
 }
 
 /// One serialized save waiting for the background durable write.
@@ -5999,6 +6017,227 @@ impl TownsmithCore {
         result
     }
 
+    /// Authoritative read-only preview for repairing every eligible building.
+    ///
+    /// Returns the eligible completed, damaged placements (`items`), their
+    /// unique-id `count`/`eligible`, the summed `total_cost`/`cost`, and
+    /// per-reason skip counts under `skips` (`not_complete`,
+    /// `at_full_condition`). A zero-eligible batch reports
+    /// `at_full_condition` (or `not_complete` when only sites are incomplete),
+    /// and damaged work with a closed or short treasury reports
+    /// `treasury_closed` / `insufficient_funds`. The query never mutates a
+    /// placement, construction site, treasury, or save byte.
+    #[func]
+    fn world_repair_all_preview(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.repair_all_quote(seed) {
+            Ok(quote) => repair_all_payload(&quote),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Authoritative batch repair of every eligible completed building.
+    ///
+    /// Charges the previewed total once through the same seed treasury path as
+    /// single repair, then restores each planned building with the same
+    /// condition/anchor repair semantics. A zero-eligible batch or an
+    /// unaffordable total refuses with the existing code and leaves every
+    /// placement, the treasury, and the save bytes untouched; a failed
+    /// mutation rolls back the whole batch and refunds the single charge.
+    #[func]
+    fn world_repair_all(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        let quote = match self.repair_all_quote(seed) {
+            Ok(quote) => quote,
+            Err((code, message)) => return placement_simple_error(code, message),
+        };
+        if !quote.can_repair {
+            let mut result = repair_all_payload(&quote);
+            result.set("applied", false);
+            result.set("charged", 0.0);
+            result.set("charge", 0.0);
+            return result;
+        }
+        let balance_before = quote.balance;
+        let mutation = (|| -> Result<(Vec<RepairAllApplied>, f64), (&'static str, String)> {
+            let mut world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(store) = world.as_mut() else {
+                return Err(("no_world", "no world placement store is open".to_string()));
+            };
+            if store.seed != seed {
+                return Err((
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed".to_string(),
+                ));
+            }
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut economy_guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(economy) = economy_guard
+                .as_mut()
+                .filter(|economy| economy.seed == seed)
+            else {
+                return Err((
+                    "treasury_closed",
+                    "no treasury is open for this world".to_string(),
+                ));
+            };
+            let now_s = economy.days_elapsed * DAY_SECONDS;
+            let outcome = repair_all_with_treasury(
+                &mut store.placements,
+                &quote.plan,
+                |id| match construction.site(id) {
+                    Some(site) => (site.is_complete(), site.completed_at_s),
+                    None => (true, None),
+                },
+                now_s,
+                economy,
+            )
+            .map_err(|error| {
+                let message = match error {
+                    RepairAllError::ZeroEligible => {
+                        "no damaged completed buildings are eligible".to_string()
+                    }
+                    RepairAllError::InsufficientFunds => {
+                        "the treasury changed before the batch repair".to_string()
+                    }
+                    RepairAllError::StalePlan => {
+                        "the buildings changed before the batch repair".to_string()
+                    }
+                };
+                (error.code(), message)
+            })?;
+            Ok((outcome.repaired, economy.balance))
+        })();
+        match mutation {
+            Ok((repaired, balance_after)) => {
+                let charged = quote.plan.total_cost;
+                let mut result = repair_all_payload(&quote);
+                result.set("applied", true);
+                result.set("repaired", repaired.len() as i64);
+                result.set("count", repaired.len() as i64);
+                result.set("charged", charged);
+                result.set("charge", charged);
+                result.set("cost", charged);
+                result.set("total_cost", charged);
+                result.set("balance_before", balance_before);
+                result.set("balance_after", balance_after);
+                result.set("balance", balance_after);
+                result.set("can_repair", false);
+                result.set("code", &GString::from(""));
+                let mut repaired_items: Array<VarDictionary> = Array::new();
+                for entry in &repaired {
+                    let mut item = VarDictionary::new();
+                    item.set("id", entry.id as i64);
+                    item.set("condition_before", f64::from(entry.condition_before));
+                    item.set("condition_after", f64::from(entry.condition_after));
+                    item.set("cost", entry.cost);
+                    repaired_items.push(&item);
+                }
+                result.set("repaired_items", &repaired_items.to_variant());
+                result
+            }
+            Err((code, message)) => {
+                if code == "stale_plan" {
+                    // Keep the single-repair vocabulary: a changed batch is
+                    // refused with the same codes the preview uses.
+                    let mut result = repair_all_payload(&quote);
+                    result.set("applied", false);
+                    result.set("charged", 0.0);
+                    result.set("charge", 0.0);
+                    result.set("can_repair", false);
+                    result.set("code", &GString::from(SKIP_AT_FULL_CONDITION));
+                    return result;
+                }
+                if code == "insufficient_funds" || code == "treasury_closed" {
+                    let mut result = repair_all_payload(&quote);
+                    result.set("applied", false);
+                    result.set("charged", 0.0);
+                    result.set("charge", 0.0);
+                    result.set("can_repair", false);
+                    result.set("code", &GString::from(code));
+                    return result;
+                }
+                let mut result = placement_simple_error(code, message);
+                result.set("applied", false);
+                result.set("charged", 0.0);
+                result.set("charge", 0.0);
+                result
+            }
+        }
+    }
+
+    /// Read-only batch quote computed from the live world, construction sites,
+    /// and treasury clock. Never mutates any lock target.
+    fn repair_all_quote(&self, seed: u64) -> Result<RepairAllQuote, (&'static str, String)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = world.as_ref() else {
+            return Err(("no_world", "no world placement store is open".to_string()));
+        };
+        if store.seed != seed {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed".to_string(),
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let economy = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (now_s, balance, treasury_open, bankrupt) = match economy.as_ref() {
+            Some(economy) if economy.seed == seed => (
+                economy.days_elapsed * DAY_SECONDS,
+                economy.balance,
+                true,
+                economy.bankrupt,
+            ),
+            _ => (0.0, 0.0, false, false),
+        };
+        let plan = plan_repair_all(
+            &store.placements,
+            |id| match construction.site(id) {
+                Some(site) => (site.is_complete(), site.completed_at_s),
+                None => (true, None),
+            },
+            now_s,
+        );
+        let affordable = treasury_open && !bankrupt && balance >= plan.total_cost;
+        let code = if plan.items.is_empty() {
+            if plan.skipped_not_complete > 0 && plan.skipped_at_full_condition == 0 {
+                SKIP_NOT_COMPLETE
+            } else {
+                SKIP_AT_FULL_CONDITION
+            }
+        } else if !treasury_open {
+            "treasury_closed"
+        } else if !affordable {
+            "insufficient_funds"
+        } else {
+            ""
+        };
+        Ok(RepairAllQuote {
+            plan,
+            balance,
+            treasury_open,
+            bankrupt,
+            code,
+            can_repair: code.is_empty(),
+        })
+    }
+
     /// Authoritative preview for upgrading one building's material tier.
     ///
     /// Read-only: no placement, treasury, construction site, or save byte is
@@ -8170,6 +8409,237 @@ impl TownsmithCore {
         result.set("settlement_count", settlement_list.len() as i64);
         result.set("settlements", &settlement_list.to_variant());
         result
+    }
+
+    /// Evaluate deterministic, read-only growth readiness for painted cells.
+    ///
+    /// Residential, commercial, and industrial cells are evaluated in
+    /// ascending `(x, z)` order and capped at `2048` cells; park cells are
+    /// excluded. Reasons are checked in priority order: `no_road`,
+    /// `no_demand`, `no_water`, `no_power`, `ready`. Demand comes from the
+    /// same `city_summary()` housing/jobs gap math as the demand hints
+    /// overlay: residential needs `population > housing_capacity`, while
+    /// commercial and industrial need workers (`employed + unemployed`) above
+    /// job slots. Road frontage uses the existing corridor width and the
+    /// lot road gap; operational water, power, and civic service sites cover
+    /// by the same squared-radius geometry as `utilities_state()` and
+    /// `services_state()`. Service coverage only raises the score; it never
+    /// blocks. The call mutates no store, writes no save field, and changes
+    /// no checksum.
+    ///
+    /// Returns `{ ok, seed, cell_m, total, ready, blocked, truncated, reasons:
+    /// { no_road, no_demand, no_water, no_power, ready }, cells: [{ x, z,
+    /// kind, ready, reason, road_distance_m, road_access, demand, water,
+    /// power, service, score }] }`. An empty/absent zone store returns zero
+    /// counts and an empty list.
+    #[func]
+    fn zone_growth_readiness(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.zone_growth_report(seed) {
+            Ok(report) => zone_growth_payload(seed, &report),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Pure-Rust readiness evaluation behind [`Self::zone_growth_readiness`].
+    ///
+    /// Kept free of Godot builtin types so Rust unit tests can cover empty,
+    /// ready, blocked, bounded, mismatch, and read-only cases directly.
+    fn zone_growth_report(
+        &self,
+        seed: u64,
+    ) -> Result<ZoneGrowthReport, (&'static str, &'static str)> {
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            if roads.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the road store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            if zones.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err(("seed_mismatch", "zones belong to a different seed"));
+            }
+        }
+        {
+            let utilities = self
+                .utilities
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if utilities.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the utilities store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if services.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the services store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if population
+                .as_ref()
+                .is_some_and(|runtime| runtime.seed != seed)
+            {
+                return Err((
+                    "seed_mismatch",
+                    "the household runtime belongs to a different seed",
+                ));
+            }
+        }
+
+        let summary = {
+            let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlements = self
+                .settlements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlement_count = settlements.as_ref().map_or(0, SettlementStore::count);
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match placements.as_ref() {
+                Some(placements) => {
+                    let empty_runtime = CityRuntime::new(placements.seed);
+                    let runtime = population
+                        .as_ref()
+                        .filter(|runtime| runtime.seed == placements.seed)
+                        .unwrap_or(&empty_runtime);
+                    summarize(placements, &construction, runtime, settlement_count)
+                }
+                None => CitySummary {
+                    settlements: settlement_count,
+                    ..CitySummary::default()
+                },
+            }
+        };
+        let workers = summary.employed.saturating_add(summary.unemployed);
+        let demand = ZoneGrowthDemand {
+            housing_gap: summary.population.saturating_sub(summary.housing_capacity),
+            jobs_gap: workers.saturating_sub(summary.jobs),
+        };
+
+        let mut cells = Vec::new();
+        {
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = zones.as_ref().filter(|store| store.seed == seed) {
+                for (x, z, kind) in store.iter_cells() {
+                    if kind == ZoneKind::Park {
+                        continue;
+                    }
+                    cells.push(ZoneCell { x, z, kind });
+                    if cells.len() > MAX_ZONE_GROWTH_CELLS {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut roads = Vec::new();
+        {
+            let store = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = store.as_ref().filter(|store| store.seed == seed) {
+                for road in store.roads.iter().take(MAX_ZONE_GROWTH_ROADS) {
+                    roads.push(ZoneGrowthRoad::from(road));
+                }
+            }
+        }
+
+        let mut water_sites = Vec::new();
+        let mut power_sites = Vec::new();
+        {
+            let guard = self
+                .utilities
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = guard.as_ref().filter(|store| store.seed == seed) {
+                for site in store
+                    .water_sites
+                    .values()
+                    .filter(|site| site.is_operational())
+                    .take(MAX_ZONE_GROWTH_SITES)
+                {
+                    water_sites.push(ZoneGrowthSite {
+                        center: [site.center[0], site.center[2]],
+                        radius_m: site.radius_m,
+                    });
+                }
+                for site in store
+                    .power_sites
+                    .values()
+                    .filter(|site| site.is_operational())
+                    .take(MAX_ZONE_GROWTH_SITES)
+                {
+                    power_sites.push(ZoneGrowthSite {
+                        center: [site.center[0], site.center[2]],
+                        radius_m: site.radius_m,
+                    });
+                }
+            }
+        }
+
+        let mut service_sites = Vec::new();
+        {
+            let guard = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = guard.as_ref().filter(|store| store.seed == seed) {
+                for site in store
+                    .sites
+                    .values()
+                    .filter(|site| site.is_operational())
+                    .take(MAX_ZONE_GROWTH_SITES)
+                {
+                    service_sites.push(ZoneGrowthSite {
+                        center: [site.center[0], site.center[2]],
+                        radius_m: site.radius_m,
+                    });
+                }
+            }
+        }
+
+        let input = ZoneGrowthInput {
+            cells,
+            roads,
+            demand,
+            water_sites,
+            power_sites,
+            service_sites,
+        };
+        Ok(evaluate_zone_growth(&input))
     }
 
     /// Read the painted kind of each listed cell.
@@ -18685,6 +19155,46 @@ fn apply_placement_voxel_edits(
     .to_string()
 }
 
+/// Serialize one batch repair quote into the stable bridge payload.
+fn repair_all_payload(quote: &RepairAllQuote) -> VarDictionary {
+    let total_cost = quote.plan.total_cost;
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("found", true);
+    result.set("count", quote.plan.items.len() as i64);
+    result.set("eligible", quote.plan.items.len() as i64);
+    result.set("cost", total_cost);
+    result.set("total_cost", total_cost);
+    result.set("balance", quote.balance);
+    result.set("treasury_open", quote.treasury_open);
+    result.set(
+        "affordable",
+        quote.treasury_open && !quote.bankrupt && quote.balance >= total_cost,
+    );
+    result.set("can_repair", quote.can_repair);
+    result.set("code", &GString::from(quote.code));
+    let mut skips = VarDictionary::new();
+    skips.set(SKIP_NOT_COMPLETE, quote.plan.skipped_not_complete as i64);
+    skips.set(
+        SKIP_AT_FULL_CONDITION,
+        quote.plan.skipped_at_full_condition as i64,
+    );
+    result.set("skips", &skips.to_variant());
+    result.set("skipped", quote.plan.skipped_total() as i64);
+    let mut items: Array<VarDictionary> = Array::new();
+    for item in &quote.plan.items {
+        let mut entry = VarDictionary::new();
+        entry.set("id", item.id as i64);
+        entry.set("name", &GString::from(item.name.as_str()));
+        entry.set("condition", f64::from(item.condition_before));
+        entry.set("condition_before", f64::from(item.condition_before));
+        entry.set("cost", item.cost);
+        items.push(&entry);
+    }
+    result.set("items", &items.to_variant());
+    result
+}
+
 fn placement_simple_error(code: &str, message: impl Into<String>) -> VarDictionary {
     let message = message.into();
     let mut result = VarDictionary::new();
@@ -23476,6 +23986,45 @@ fn zone_mix_dictionary(mix: ZoneMix) -> VarDictionary {
     result.set("total", mix.total() as i64);
     result.set("home_share", mix.home_share());
     result.set("work_share", mix.work_share());
+    result
+}
+
+/// Build the bridge payload for one readiness report.
+fn zone_growth_payload(seed: u64, report: &ZoneGrowthReport) -> VarDictionary {
+    let mut reasons = VarDictionary::new();
+    for reason in ZoneGrowthReason::ALL {
+        reasons.set(reason.as_str(), report.reasons.get(reason) as i64);
+    }
+    let mut cells: Array<VarDictionary> = Array::new();
+    for cell in &report.cells {
+        let mut item = VarDictionary::new();
+        item.set("x", i64::from(cell.x));
+        item.set("z", i64::from(cell.z));
+        item.set("kind", &GString::from(cell.kind.as_str()));
+        item.set("ready", cell.ready);
+        item.set("reason", &GString::from(cell.reason.as_str()));
+        item.set(
+            "road_distance_m",
+            cell.road_distance_m.map_or(-1.0, f64::from),
+        );
+        item.set("road_access", cell.road_access);
+        item.set("demand", cell.demand_ok);
+        item.set("water", cell.water);
+        item.set("power", cell.power);
+        item.set("service", cell.service);
+        item.set("score", f64::from(cell.score));
+        cells.push(&item);
+    }
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("cell_m", f64::from(core_city::ZONE_CELL_M));
+    result.set("total", report.total as i64);
+    result.set("ready", report.ready as i64);
+    result.set("blocked", report.blocked as i64);
+    result.set("truncated", report.truncated);
+    result.set("reasons", &reasons);
+    result.set("cells", &cells.to_variant());
     result
 }
 
@@ -29047,6 +29596,226 @@ mod tests {
             ),
             PolicyTaxWeights::ONE
         );
+    }
+
+    fn zone_growth_harness(seed: u64) -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut placements = PlacementStore::new(seed);
+        let request = PlacementRequest {
+            blueprint_id: "test:zone-growth-home".to_string(),
+            blueprint_hash: "blake3:zone-growth-home".to_string(),
+            blueprint_path: "/tmp/zone-growth-home.tsbp".to_string(),
+            name: "Zone Growth Home".to_string(),
+            bounds_m: [6.4, 6.0, 6.4],
+            center_x: 10.0,
+            center_z: 10.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 8,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        let home = placements
+            .place(&request, |_, _| 40)
+            .expect("zone growth home");
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        construction
+            .add_site(home.id, 100)
+            .expect("zone growth site");
+        let site = construction.site_mut(home.id).expect("zone growth site");
+        site.phase = core_city::ConstructionPhase::Complete;
+        site.completed_at_s = Some(0.0);
+        let mut runtime = CityRuntime::new(seed);
+        let mut household = test_household(8, 4);
+        household.home = [10.0, 10.0];
+        runtime.households.insert(home.id, household);
+
+        let mut roads = RoadStore::new(seed);
+        roads
+            .add(
+                &RoadRequest {
+                    start: [20, 0],
+                    end: [40, 0],
+                    width_m: 8,
+                    one_way: false,
+                },
+                |_, _| 40,
+            )
+            .expect("zone growth road");
+        let mut zones = ZoneStore::new(seed);
+        zones
+            .paint(&[[5, 0], [5, 2]], ZoneKind::Industrial)
+            .expect("industrial cells");
+        zones
+            .paint(&[[5, 1]], ZoneKind::Residential)
+            .expect("residential cell");
+        zones.paint(&[[6, 0]], ZoneKind::Park).expect("park cell");
+        let mut utilities = UtilityStore::new(seed);
+        utilities
+            .add_site(2, UtilityKind::Water, [20.0, 0.0, 0.0])
+            .expect("water site");
+        utilities
+            .add_site(2, UtilityKind::Power, [20.0, 0.0, 0.0])
+            .expect("power site");
+        let mut services = ServiceStore::new(seed);
+        services
+            .add_site(3, ServiceKind::Clinic, ServiceTier::Basic, [20.0, 0.0, 0.0])
+            .expect("clinic site");
+        *core.world.lock().expect("world") = Some(placements);
+        *core.construction.lock().expect("construction") = construction;
+        *core.population.lock().expect("population") = Some(runtime);
+        *core.roads.lock().expect("roads") = Some(roads);
+        *core.zones.lock().expect("zones") = Some(zones);
+        *core.utilities.lock().expect("utilities") = Some(utilities);
+        *core.services.lock().expect("services") = Some(services);
+        core
+    }
+
+    fn zone_growth_checksums(core: &TownsmithCore) -> [u64; 5] {
+        [
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(0, PlacementStore::checksum),
+            core.roads
+                .lock()
+                .expect("roads")
+                .as_ref()
+                .map_or(0, RoadStore::checksum),
+            core.zones
+                .lock()
+                .expect("zones")
+                .as_ref()
+                .map_or(0, ZoneStore::checksum),
+            core.utilities
+                .lock()
+                .expect("utilities")
+                .as_ref()
+                .map_or(0, UtilityStore::checksum),
+            core.services
+                .lock()
+                .expect("services")
+                .as_ref()
+                .map_or(0, ServiceStore::checksum),
+        ]
+    }
+
+    #[test]
+    fn zone_growth_readiness_empty_and_invalid_seed_are_structured() {
+        let core = TownsmithCore::default();
+        let empty = core.zone_growth_report(2026).expect("empty report");
+        assert_eq!(empty.total, 0);
+        assert_eq!(empty.ready, 0);
+        assert_eq!(empty.blocked, 0);
+        assert_eq!(
+            empty.reasons,
+            core_city::zone_growth::ZoneGrowthCounts::default()
+        );
+        assert!(empty.cells.is_empty());
+        assert!(!empty.truncated);
+        assert!(core.zones.lock().expect("zones").is_none());
+
+        *core.zones.lock().expect("zones") = Some(ZoneStore::new(2027));
+        let mismatch = core.zone_growth_report(2026).expect_err("seed mismatch");
+        assert_eq!(mismatch.0, "seed_mismatch");
+        assert_eq!(mismatch.1, "zones belong to a different seed");
+    }
+
+    #[test]
+    fn zone_growth_readiness_reports_readiness_reasons_and_no_mutation() {
+        let core = zone_growth_harness(2026);
+        let before = zone_growth_checksums(&core);
+        let first = core.zone_growth_report(2026).expect("readiness");
+        let second = core.zone_growth_report(2026).expect("readiness repeat");
+        let after = zone_growth_checksums(&core);
+        assert_eq!(before, after, "readiness is read-only");
+        assert_eq!(first, second, "same snapshot repeats identically");
+        assert_eq!(first.total, 3);
+        assert_eq!(first.ready, 1);
+        assert_eq!(first.blocked, 2);
+        assert!(!first.truncated);
+        assert_eq!(first.reasons.no_road, 1);
+        assert_eq!(first.reasons.no_demand, 1);
+        assert_eq!(first.reasons.no_water, 0);
+        assert_eq!(first.reasons.no_power, 0);
+        assert_eq!(first.reasons.ready, 1);
+
+        let positions: Vec<(i32, i32)> = first.cells.iter().map(|cell| (cell.x, cell.z)).collect();
+        assert_eq!(positions, vec![(5, 0), (5, 1), (5, 2)]);
+
+        let ready = &first.cells[0];
+        assert_eq!(ready.kind, ZoneKind::Industrial);
+        assert!(ready.ready);
+        assert_eq!(ready.reason, ZoneGrowthReason::Ready);
+        assert!(ready.water && ready.power && ready.service);
+        assert!(ready.score >= 0.999);
+        assert!(ready
+            .road_distance_m
+            .is_some_and(|distance| distance <= 2.0));
+
+        let demand_blocked = &first.cells[1];
+        assert_eq!(demand_blocked.kind, ZoneKind::Residential);
+        assert_eq!(demand_blocked.reason, ZoneGrowthReason::NoDemand);
+        assert!(!demand_blocked.ready);
+
+        let road_blocked = &first.cells[2];
+        assert_eq!(road_blocked.reason, ZoneGrowthReason::NoRoad);
+        assert!(!road_blocked.ready);
+        assert!(road_blocked
+            .road_distance_m
+            .is_some_and(|distance| distance > 2.0));
+
+        // Removing one utility changes only the relevant blocker, never the
+        // store checksums owned by this read.
+        {
+            let mut guard = core.utilities.lock().expect("utilities");
+            if let Some(store) = guard.as_mut() {
+                store.water_sites.clear();
+            }
+        }
+        let no_water = core.zone_growth_report(2026).expect("no water");
+        assert_eq!(no_water.cells[0].reason, ZoneGrowthReason::NoWater);
+        assert_eq!(no_water.reasons.no_water, 1);
+        assert_eq!(no_water.reasons.ready, 0);
+
+        let power_core = zone_growth_harness(2026);
+        {
+            let mut guard = power_core.utilities.lock().expect("utilities");
+            if let Some(store) = guard.as_mut() {
+                store.power_sites.clear();
+            }
+        }
+        let no_power = power_core.zone_growth_report(2026).expect("no power");
+        assert_eq!(no_power.cells[0].reason, ZoneGrowthReason::NoPower);
+    }
+
+    #[test]
+    fn zone_growth_readiness_caps_cells_in_coordinate_order() {
+        let core = TownsmithCore::default();
+        let mut zones = ZoneStore::new(2026);
+        let cells: Vec<[i32; 2]> = (0..=(MAX_ZONE_GROWTH_CELLS as i32))
+            .rev()
+            .map(|x| [x, 0])
+            .collect();
+        zones
+            .paint(&cells, ZoneKind::Residential)
+            .expect("zone cells");
+        *core.zones.lock().expect("zones") = Some(zones);
+        let first = core.zone_growth_report(2026).expect("bounded");
+        let second = core.zone_growth_report(2026).expect("bounded repeat");
+        assert!(first.truncated);
+        assert_eq!(first.total, MAX_ZONE_GROWTH_CELLS as u64);
+        assert_eq!(first.blocked, MAX_ZONE_GROWTH_CELLS as u64);
+        assert_eq!(first.reasons.no_road, MAX_ZONE_GROWTH_CELLS as u64);
+        assert_eq!(first.cells.len(), MAX_ZONE_GROWTH_CELLS);
+        assert_eq!(first.cells[0].x, 0);
+        assert_eq!(
+            first.cells[first.cells.len() - 1].x,
+            (MAX_ZONE_GROWTH_CELLS - 1) as i32
+        );
+        assert_eq!(first, second);
     }
 
     #[test]
