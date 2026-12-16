@@ -21,6 +21,7 @@ const CampaignBalance = preload("res://campaign_balance.gd")
 const FirstHourGuide = preload("res://first_hour_guide.gd")
 const FirstHourSmoke = preload("res://first_hour_smoke.gd")
 const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
+const TutorialToolsSmoke = preload("res://tutorial_tools_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const UpgradeSmoke = preload("res://upgrade_smoke.gd")
@@ -45,6 +46,7 @@ const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
+const LandValuePanel = preload("res://land_value_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -62,6 +64,7 @@ const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
 const NightLights = preload("res://night_lights.gd")
+const TourismMarkers = preload("res://tourism_markers.gd")
 const BUTTON_COUNT_GUARD := 12
 
 const SEED := 2026
@@ -497,6 +500,7 @@ var zone_brush = null
 var service_coverage_overlay
 var service_coverage_visible := false
 var service_coverage_refresh_accum := 0.0
+var tourism_markers
 # Fire risk/incident presentation (docs/100 B-47). `fire_state_cache` is the
 # last 1 Hz read-only projection; `_fire_announced` dedupes the incident banner
 # by placement id so each new fire is announced once and a reload is silent.
@@ -721,6 +725,8 @@ var _first_hour_complete_toasted := false
 ## The treasury block has rendered at least once this session. The budget step
 ## has no separate monthly panel on this branch; opening F1 counts.
 var _first_hour_budget_seen := false
+## The services coverage overlay has been opened at least once this session.
+var _first_hour_coverage_seen := false
 ## Read-only selected-building detail card (docs/100, docs/101). The world
 ## assembles the state from bridge reads; the card never mutates anything.
 var building_detail
@@ -840,6 +846,20 @@ var achievements_toast_count := 0
 var _achievements_seen := {}
 var _achievements_seeded := false
 var _achievements_panel_signature := ""
+## Ctrl+V read-only land value and rent panel. The world ticks the bridge at
+## 1 Hz while the panel is open and joins placements to settlements once per
+## open; the panel itself writes nothing.
+var land_value_panel
+var land_value_state_cache: Dictionary = {}
+var land_value_refresh_accum := 0.0
+var _land_value_group_map: Dictionary = {}
+var _land_value_settlements: Array = []
+var _land_value_band_last: Dictionary = {}
+var _land_value_band_announced: Dictionary = {}
+## Deterministic per-name refresh counters for the headless UI perf guard.
+## Counting calls only (never wall-clock timing) keeps the hot-path contract
+## testable without changing any cadence or simulation behavior.
+var _refresh_counts: Dictionary = {}
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -909,6 +929,8 @@ var dashboard_refresh_accum := 0.0
 ## Events calendar projection refresh cadence (read-only; ticks advance the
 ## store's own day on the simulated clock).
 const EVENTS_REFRESH_SECONDS := 1.0
+## Land value panel refresh cadence while the modal is open (a bridge tick).
+const LAND_VALUE_REFRESH_SECONDS := 1.0
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
@@ -1096,6 +1118,7 @@ var terraform_chip_label: Label
 ## Pedestrian path tool (`Shift+P`, free in Mayor with the dashboard closed).
 ## The chip shows live kind/length/cost plus the walking-network overlay line.
 var pedestrian_tool
+var pedestrian_overlay
 var pedestrian_chip: PanelContainer
 var pedestrian_chip_label: Label
 var pedestrian_refresh_accum := 0.0
@@ -1172,6 +1195,8 @@ func _ready() -> void:
 	_setup_ghost()
 	_setup_selection()
 	_setup_bulldoze()
+	_setup_pedestrian_overlay()
+	photo_mode.set_world_items(_photo_world_items())
 	_setup_roads()
 	_setup_zoning()
 	_setup_service_coverage()
@@ -1261,6 +1286,11 @@ func _ready() -> void:
 		return
 	if user_args.has("--first-hour-service-smoke"):
 		FirstHourServiceSmoke.new().run(self)
+	if user_args.has("--tutorial-tools-smoke"):
+		var tools_smoke = TutorialToolsSmoke.new()
+		tools_smoke.run(self)
+		tools_smoke.free()
+		return
 	if user_args.has("--building-detail-smoke"):
 		BuildingDetailSmoke.new().run(self)
 		return
@@ -1393,6 +1423,13 @@ func _process(delta: float) -> void:
 		events_refresh_accum = 0.0
 		_refresh_events_state()
 	_tick_event_markers(delta)
+	if land_value_panel != null and land_value_panel.is_open():
+		land_value_refresh_accum += delta
+		if land_value_refresh_accum >= LAND_VALUE_REFRESH_SECONDS:
+			land_value_refresh_accum = 0.0
+			_refresh_land_value_state(true)
+	else:
+		land_value_refresh_accum = 0.0
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -1689,6 +1726,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			and not settlement_screen_visible and not settlement_rename_visible \
 			and not (photo_mode != null and photo_mode.is_active()):
 		_toggle_achievements()
+	# The land value panel is modal: Ctrl+V toggles it, Esc/B closes it, and
+	# every other key is routed to the panel and swallowed.
+	if land_value_panel != null and land_value_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_V:
+				_close_land_value_panel()
+			else:
+				land_value_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
 		return
 	# Photo mode owns its keys and swallows every build/edit path. Camera
 	# movement is polled by the camera node, so falling through here (without
@@ -1907,6 +1957,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				if _undo_bulldoze_drag():
 					return
+			# Ctrl+V opens the land value and rent modal. It is free in the
+			# Mayor match (plain V adds construction materials; the chord is
+			# caught before the single-key switch).
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_V:
+				_toggle_land_value_panel()
+				return
 			if _handle_terraform_key(event):
 				return
 			# Rebindable build/rotate/delete keys. Defaults match the shipped
@@ -2273,6 +2330,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("first_hour_smoke")
 	elif args.has("--first-hour-service-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("first_hour_service_smoke")
+	elif args.has("--tutorial-tools-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("tutorial_tools_smoke")
 	elif args.has("--service-coverage-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_service_coverage_smoke")
 	elif args.has("--camera-presets-smoke"):
@@ -3003,6 +3062,7 @@ func _setup_ui() -> void:
 	perf_hud.configure(self)
 	_setup_events_panel(layer)
 	_setup_achievements(layer)
+	_setup_land_value_panel(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3159,9 +3219,20 @@ func _on_events_cancel_requested(id: int) -> void:
 	_update_hud()
 
 
+## Count one named refresh for the headless UI perf guard (calls only).
+func _count_refresh(name: String) -> void:
+	_refresh_counts[name] = int(_refresh_counts.get(name, 0)) + 1
+
+
+## Read-only accessor for `_refresh_counts`; used by `ui_perf_smoke.gd`.
+func refresh_count(name: String) -> int:
+	return int(_refresh_counts.get(name, 0))
+
+
 ## Poll the read-only calendar projection (1 Hz). The bridge owns the store;
 ## this only mirrors it for the HUD, panel, and change toasts.
 func _refresh_events_state(seed_only := false) -> Dictionary:
+	_count_refresh("events")
 	if core == null:
 		return {}
 	var state: Dictionary = core.events_state()
@@ -3426,6 +3497,257 @@ func events_snapshot() -> Dictionary:
 		"clock_accum": events_clock_accum,
 		"refresh_accum": events_refresh_accum,
 	}
+
+
+## Land value and rent panel (Ctrl+V). Presentation-only: the world ticks the
+## bridge once per second while the panel is open, joins placements to
+## settlements once per open, and owns the optional drop-band toast.
+func _setup_land_value_panel(layer: CanvasLayer) -> void:
+	land_value_panel = LandValuePanel.new()
+	land_value_panel.name = "LandValuePanel"
+	layer.add_child(land_value_panel)
+	land_value_panel.configure(i18n)
+	land_value_panel.closed.connect(_on_land_value_panel_closed)
+
+
+func _on_land_value_panel_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_land_value_panel() -> bool:
+	if land_value_panel == null:
+		return false
+	if land_value_panel.is_open():
+		return _close_land_value_panel()
+	return _open_land_value_panel()
+
+
+func _open_land_value_panel() -> bool:
+	if land_value_panel == null:
+		return false
+	if land_value_panel.is_open():
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	if events_panel != null and events_panel.is_open():
+		_close_events_panel()
+	_rebuild_land_value_groups()
+	_refresh_land_value_state(true)
+	if not land_value_panel.open(_land_value_panel_model()):
+		return false
+	_set_cameras_frozen(true)
+	_land_value_apply_bands(_land_value_panel_model())
+	return true
+
+
+func _close_land_value_panel() -> bool:
+	if land_value_panel == null or not land_value_panel.is_open():
+		return false
+	return land_value_panel.close()
+
+
+## Placement -> settlement join, rebuilt on open (or when the 1 Hz tick sees a
+## new placement id). Only ids and groups are kept; the full placement payload
+## is not cached. A placement inside nested settlements belongs to the
+## smallest covering radius.
+func _rebuild_land_value_groups() -> void:
+	_land_value_group_map.clear()
+	_land_value_settlements.clear()
+	if core == null:
+		return
+	var settlement_state: Dictionary = core.settlements()
+	var settlements = settlement_state.get("settlements", [])
+	if settlements is Array:
+		for item in settlements:
+			if not (item is Dictionary):
+				continue
+			var settlement_center = (item as Dictionary).get("center", PackedInt32Array())
+			if not (settlement_center is PackedInt32Array) \
+					or (settlement_center as PackedInt32Array).size() < 2:
+				continue
+			_land_value_settlements.append({
+				"id": int((item as Dictionary).get("id", -1)),
+				"name": str((item as Dictionary).get("name", "")),
+				"center": settlement_center,
+				"radius": float((item as Dictionary).get("radius_m", 0)),
+			})
+	var world_state: Dictionary = core.world_placements()
+	var placements = world_state.get("placements", [])
+	if not (placements is Array):
+		return
+	for item in placements:
+		if not (item is Dictionary):
+			continue
+		var center = (item as Dictionary).get("center", PackedFloat32Array())
+		if not (center is PackedFloat32Array) \
+				or (center as PackedFloat32Array).size() < 3:
+			continue
+		var best_id := -1
+		var best_radius := INF
+		for settlement in _land_value_settlements:
+			var sc = settlement.get("center", PackedInt32Array())
+			var dx: float = float(center[0]) - float(sc[0])
+			var dz: float = float(center[2]) - float(sc[1])
+			var radius := float(settlement.get("radius", 0.0))
+			if radius > 0.0 and dx * dx + dz * dz <= radius * radius \
+					and radius < best_radius:
+				best_radius = radius
+				best_id = int(settlement.get("id", -1))
+		_land_value_group_map[int((item as Dictionary).get("id", -1))] = best_id
+
+
+func _land_value_groups_stale() -> bool:
+	var rows = land_value_state_cache.get("placements", [])
+	if not (rows is Array):
+		return false
+	for row in rows:
+		if row is Dictionary \
+				and not _land_value_group_map.has(
+					int((row as Dictionary).get("placement_id", -1))
+				):
+			return true
+	return false
+
+
+## One bounded land-value tick (only while the panel is open), followed by the
+## panel refresh and the deduped drop-band toast.
+func _refresh_land_value_state(tick := false) -> Dictionary:
+	if core == null:
+		return {}
+	if tick:
+		var result: Dictionary = core.land_value_tick(SEED)
+		if bool(result.get("ok", false)):
+			land_value_state_cache = result
+	elif land_value_state_cache.is_empty():
+		var state: Dictionary = core.land_value_state()
+		if not state.is_empty():
+			land_value_state_cache = state
+	if land_value_panel != null and land_value_panel.is_open():
+		if _land_value_groups_stale():
+			_rebuild_land_value_groups()
+		var model := _land_value_panel_model()
+		land_value_panel.refresh(model)
+		_land_value_apply_bands(model)
+	return land_value_state_cache
+
+
+func _land_value_panel_model() -> Dictionary:
+	return LandValuePanel.build_model(
+		land_value_state_cache,
+		_land_value_group_map,
+		_land_value_settlements
+	)
+
+
+func _land_value_band_text(band: String) -> String:
+	match band:
+		"low":
+			return i18n.t("base.ui.land_value.band.low")
+		"high":
+			return i18n.t("base.ui.land_value.band.high")
+		_:
+			return i18n.t("base.ui.land_value.band.fair")
+
+
+## Toast once when a group drops to a lower band; repeated reads in the same
+## band stay silent, and same-band drops after a rise can warn again.
+func _land_value_apply_bands(model: Dictionary) -> void:
+	var rows = model.get("rows", [])
+	if not (rows is Array):
+		return
+	var seen := {}
+	var toasted := false
+	for raw in rows:
+		if not (raw is Dictionary):
+			continue
+		var row: Dictionary = raw
+		var key := str(row.get("key", ""))
+		var band := str(row.get("band", "fair"))
+		if key == "":
+			continue
+		seen[key] = true
+		var previous := str(_land_value_band_last.get(key, ""))
+		_land_value_band_last[key] = band
+		if previous == "" or previous == band:
+			continue
+		for token in _land_value_band_announced.keys():
+			if str(token).begins_with(key + ":"):
+				_land_value_band_announced.erase(token)
+		var new_rank := int(LandValuePanel.BAND_RANK.get(band, 1))
+		var old_rank := int(LandValuePanel.BAND_RANK.get(previous, 1))
+		if new_rank >= old_rank:
+			continue
+		var token_new := "%s:%s" % [key, band]
+		if _land_value_band_announced.has(token_new):
+			continue
+		_land_value_band_announced[token_new] = true
+		# One drop toast per refresh: several settlements can fall on the same
+		# tick, and the newest replaces the banner text anyway.
+		if toasted:
+			continue
+		toasted = true
+		var name_text := str(row.get("name", ""))
+		if name_text.is_empty():
+			var name_key := str(row.get("name_key", "base.ui.land_value.city"))
+			if name_key == "base.ui.land_value.settlement_fallback":
+				name_text = i18n.t(name_key, {
+					"id": i18n.format_int(int(row.get("settlement_id", 0))),
+				})
+			else:
+				name_text = i18n.t(name_key)
+		_show_campaign_toast(
+			i18n.t("base.ui.land_value.toast_drop", {
+				"name": name_text,
+				"band": _land_value_band_text(band),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"warning",
+			"economy"
+		)
+	for key in _land_value_band_last.keys():
+		if seen.has(key):
+			continue
+		_land_value_band_last.erase(key)
+		for token in _land_value_band_announced.keys():
+			if str(token).begins_with(str(key) + ":"):
+				_land_value_band_announced.erase(token)
+
+
+func land_value_hud_line() -> String:
+	var model := _land_value_panel_model()
+	if not bool(model.get("open", false)) or int(model.get("count", 0)) == 0:
+		return i18n.t("base.ui.land_value.hud_empty")
+	return i18n.t("base.ui.land_value.hud", {
+		"average": i18n.format_float(float(model.get("average", 0.0)), 2),
+		"band": _land_value_band_text(str(model.get("band", "fair"))),
+		"rent": i18n.format_int(roundi(float(model.get("rent_total", 0.0)))),
+	})
+
+
+func land_value_snapshot() -> Dictionary:
+	return {
+		"state": land_value_state_cache.duplicate(true),
+		"model": _land_value_panel_model(),
+		"panel_open": land_value_panel != null and land_value_panel.is_open(),
+		"hud": land_value_hud_line(),
+		"refresh_accum": land_value_refresh_accum,
+		"bands": _land_value_band_last.duplicate(true),
+	}
+
+
+func _reset_land_value_state() -> void:
+	land_value_state_cache = {}
+	land_value_refresh_accum = 0.0
+	_land_value_group_map.clear()
+	_land_value_settlements.clear()
+	_land_value_band_last.clear()
+	_land_value_band_announced.clear()
 
 
 ## Which overlay the table summarizes. Service coverage wins while visible,
@@ -3694,6 +4016,7 @@ func _photo_hud_items() -> Array:
 		move_chip,
 		terraform_chip,
 		events_panel,
+		land_value_panel,
 		pedestrian_chip,
 		achievements_panel,
 		bus_chip,
@@ -3703,7 +4026,7 @@ func _photo_hud_items() -> Array:
 ## 3D overlays that would pollute a photo: the placement ghost, the selection
 ## box, and the bulldoze outline.
 func _photo_world_items() -> Array:
-	return [
+	var items := [
 		ghost,
 		ghost_foundation,
 		selection_box,
@@ -3713,7 +4036,11 @@ func _photo_world_items() -> Array:
 		pedestrian_tool,
 		event_markers_root,
 		bus_overlay,
+		pedestrian_overlay,
 	]
+	if tourism_markers != null:
+		items.append_array(tourism_markers.photo_items())
+	return items
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
@@ -4078,6 +4405,7 @@ func _confirm_terraform() -> bool:
 	}), false)
 	_refresh_terraform()
 	_update_hud()
+	_refresh_first_hour_guide()
 	return true
 
 
@@ -4429,6 +4757,7 @@ func _refresh_pedestrian_cell() -> void:
 	elif pedestrian_tool.remove_mode():
 		_set_modal(_pedestrian_status_text(), false)
 	_refresh_pedestrian()
+	_refresh_pedestrian_overlay()
 
 
 func _refresh_pedestrian_state() -> void:
@@ -4487,6 +4816,7 @@ func _refresh_pedestrian() -> void:
 	}))
 	pedestrian_chip_label.accessibility_name = a11y
 	pedestrian_chip_label.accessibility_description = a11y
+	_refresh_pedestrian_overlay()
 
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
@@ -4654,6 +4984,15 @@ func _input(event: InputEvent) -> void:
 			var events_action := _gamepad_action_for_event(event)
 			if not events_action.is_empty():
 				events_panel.handle_pad(events_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
+	if land_value_panel != null and land_value_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var land_action := _gamepad_action_for_event(event)
+			if not land_action.is_empty():
+				land_value_panel.handle_pad(land_action)
 			get_viewport().set_input_as_handled()
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
@@ -6448,6 +6787,7 @@ func _bus_commit_line() -> bool:
 		"cost": i18n.format_float(float(result.get("cost", BUS_LINE_BUILD_COST)), 0),
 	}), false)
 	_update_hud()
+	_refresh_first_hour_guide()
 	return true
 
 
@@ -7406,6 +7746,7 @@ func _run_campaign_smoke() -> void:
 ## already claimed rewards does not replay every banner. Later polls toast each
 ## newly claimed id once.
 func _tick_milestones(delta: float) -> void:
+	_count_refresh("milestones")
 	if core == null:
 		return
 	_milestones_refresh_accum += delta
@@ -7904,6 +8245,7 @@ func _first_hour_state() -> Dictionary:
 			advice = _first_hour_funds_advice(selected_info)
 		else:
 			advice = _first_hour_cheapest_advice()
+	var next := _first_hour_next_state()
 	return {
 		"road": core.road_count() > 0,
 		"hut": selected_hut or commit,
@@ -7913,14 +8255,69 @@ func _first_hour_state() -> Dictionary:
 		"water": water,
 		"service": service,
 		"budget": _first_hour_budget_seen,
+		"services": bool(next.get("services", false)),
+		"upgrade": bool(next.get("upgrade", false)),
+		"one_way": bool(next.get("one_way", false)),
+		"terraform": bool(next.get("terraform", false)),
+		"bus": bool(next.get("bus", false)),
 		"population": population,
 		"advice": advice,
 		"targets": {
 			"water": water_target >= 0,
 			"service": service_target >= 0,
 			"budget": true,
+			"services": true,
+			"upgrade": not _first_hour_completed_buildings().is_empty(),
+			"one_way": true,
+			"terraform": true,
+			"bus": true,
 		},
 	}
+
+
+## Live truth for the optional next-steps page: overlay seen, a placement
+## upgraded above tier 0, a one-way road segment, a terrain delta, and a
+## committed transit line. All reads; sticky persistence lives in the card.
+func _first_hour_next_state() -> Dictionary:
+	var upgraded := false
+	var placements: Dictionary = core.world_placements()
+	for placement in placements.get("placements", []):
+		if int(placement.get("upgrade_tier", 0)) > 0:
+			upgraded = true
+			break
+	var one_way := false
+	var roads: Dictionary = core.roads()
+	if bool(roads.get("ok", false)):
+		for road in roads.get("roads", []):
+			if bool(road.get("one_way", false)):
+				one_way = true
+				break
+	var terraform := int(core.terrain_delta_count()) > 0
+	var transit: Dictionary = core.transit_state()
+	var bus := bool(transit.get("open", false)) and int(transit.get("lines", 0)) > 0
+	return {
+		"services": _first_hour_coverage_seen or service_coverage_visible,
+		"upgrade": upgraded,
+		"one_way": one_way,
+		"terraform": terraform,
+		"bus": bus,
+	}
+
+
+## Completed placements, used by the upgrade Show me target.
+func _first_hour_completed_buildings() -> Array:
+	var result: Array = []
+	var placements: Dictionary = core.world_placements()
+	var construction := _construction_index()
+	for placement in placements.get("placements", []):
+		var id := int(placement.get("id", -1))
+		if id < 0:
+			continue
+		var site: Dictionary = construction.get(id, {})
+		if not site.is_empty() and not bool(site.get("complete", false)):
+			continue
+		result.append(id)
+	return result
 
 
 ## Completed homes and job buildings plus utility/civic coverage. Everything is
@@ -8036,12 +8433,57 @@ func _on_first_hour_show_me(id: String) -> void:
 				return
 			_select_placement(target)
 			_show_campaign_toast(i18n.t("base.ui.first_hour.show.%s" % id))
+			return
+		"services":
+			if not service_coverage_visible:
+				_toggle_service_coverage()
+			elif service_coverage_overlay != null \
+					and service_coverage_overlay.mode() != "service":
+				service_coverage_overlay.set_mode("service")
+				_refresh_service_coverage()
+				_announce_service_coverage()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.services"))
+			_refresh_first_hour_guide()
+			return
+		"upgrade":
+			var buildings := _first_hour_completed_buildings()
+			if buildings.is_empty():
+				return
+			var target_id := selected_id if buildings.has(selected_id) \
+				else int(buildings[0])
+			if selected_id != target_id:
+				_select_placement(target_id)
+			_trigger_selected_upgrade()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.upgrade"))
+			_refresh_first_hour_guide()
+			return
+		"one_way":
+			if not road_mode:
+				_toggle_road_mode()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.one_way"))
+			_refresh_first_hour_guide()
+			return
+		"terraform":
+			if dashboard_visible:
+				_toggle_dashboard()
+			if terraform_tool != null and not terraform_tool.is_armed():
+				_toggle_terraform()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.terraform"))
+			_refresh_first_hour_guide()
+			return
+		"bus":
+			if not bus_mode:
+				_toggle_bus_mode()
+			_show_campaign_toast(i18n.t("base.ui.first_hour.show.bus"))
+			_refresh_first_hour_guide()
+			return
 
 
-## Reset steps on the card also drops the session's treasury acknowledgement,
-## so the budget step is not instantly re-derived from stale UI state.
+## Reset steps on the card also drops the session's treasury acknowledgement
+## and the coverage-overlay seen flag, so live state re-derives cleanly.
 func _on_first_hour_reset() -> void:
 	_first_hour_budget_seen = false
+	_first_hour_coverage_seen = false
 	_refresh_first_hour_guide()
 
 
@@ -9719,7 +10161,19 @@ func _refresh_tourism_state() -> Dictionary:
 	tourism_last_state = core.tourism_state()
 	if demand_panel != null:
 		demand_panel.set_tourism_state(tourism_last_state)
+	_update_tourism_markers()
 	return tourism_last_state
+
+## Refresh the pooled attraction markers from the current tourism payload.
+## Read-only; photo mode keeps them hidden even while the overlay stays open.
+func _update_tourism_markers() -> void:
+	if tourism_markers == null or core == null:
+		return
+	tourism_markers.configure(i18n)
+	if tourism_last_state.is_empty():
+		tourism_last_state = core.tourism_state()
+	tourism_markers.refresh(core, SEED, tourism_last_state)
+	tourism_markers.set_overlay_visible(service_coverage_visible and not _editing_blocked())
 
 
 ## Push the authoritative local time state and clock into the visible cluster.
@@ -9951,6 +10405,7 @@ func _on_building_upgrade_requested(placement_id: int, target_tier: int) -> void
 			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
 	_update_building_detail()
 	_update_hud()
+	_refresh_first_hour_guide()
 
 
 ## Shift+G: open the detail card for the selected building and focus its
@@ -10479,6 +10934,8 @@ func _enter_photo_mode() -> bool:
 		achievements_panel.close()
 	if bus_mode:
 		_exit_bus_mode()
+	if land_value_panel != null and land_value_panel.is_open():
+		_close_land_value_panel()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -10489,6 +10946,7 @@ func _enter_photo_mode() -> bool:
 	# never resurrects a stale message.
 	_set_modal("", false)
 	_refresh_zone_heat()
+	_refresh_pedestrian_overlay()
 	return true
 
 
@@ -10503,12 +10961,14 @@ func _exit_photo_mode() -> bool:
 		data_table.close()
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
+	_update_tourism_markers()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
 	if restored != time_rate:
 		_apply_time_rate(restored)
 	_refresh_zone_heat()
+	_refresh_pedestrian_overlay()
 	return true
 
 
@@ -13889,23 +14349,51 @@ func _setup_service_coverage() -> void:
 	service_coverage_overlay.set_mode("service")
 	add_child(service_coverage_overlay)
 	service_coverage_overlay.set_overlay_visible(service_coverage_visible)
+	tourism_markers = TourismMarkers.new()
+	tourism_markers.name = "TourismMarkers"
+	add_child(tourism_markers)
+	tourism_markers.configure(i18n)
+	if photo_mode != null:
+		photo_mode.set_world_items(_photo_world_items())
 
 func _refresh_service_coverage() -> void:
 	if service_coverage_overlay == null or core == null:
 		return
 	service_coverage_overlay.refresh(core, SEED, _construction_index())
+	_update_tourism_markers()
+	_refresh_pedestrian_overlay()
+
+## Build the read-only pedestrian path/shortcut overlay once. It shares the
+## coverage overlay's visibility flag and hides in photo mode; no path store or
+## save is written by a refresh.
+func _setup_pedestrian_overlay() -> void:
+	pedestrian_overlay = PedestrianOverlay.new()
+	pedestrian_overlay.name = "PedestrianOverlay"
+	pedestrian_overlay.configure(i18n)
+	add_child(pedestrian_overlay)
+	_refresh_pedestrian_overlay()
+
+func _refresh_pedestrian_overlay() -> Dictionary:
+	if pedestrian_overlay == null:
+		return {}
+	if not service_coverage_visible or _editing_blocked():
+		pedestrian_overlay.set_overlay_visible(false)
+		return pedestrian_overlay.counts()
+	return pedestrian_overlay.refresh(core, SEED, true)
 
 func _toggle_service_coverage() -> bool:
 	if service_coverage_visible:
 		_dismiss_service_coverage()
 		return false
 	service_coverage_visible = true
+	_first_hour_coverage_seen = true
 	service_coverage_refresh_accum = 0.0
 	if service_coverage_overlay != null:
 		service_coverage_overlay.set_mode("service")
 		service_coverage_overlay.set_overlay_visible(true)
 	_refresh_service_coverage()
 	_announce_service_coverage()
+	_refresh_first_hour_guide()
 	return service_coverage_visible
 
 ## Shift+T in Mayor view switches the coverage overlay to its read-only tourism
@@ -13932,6 +14420,8 @@ func _dismiss_service_coverage() -> bool:
 	service_coverage_refresh_accum = 0.0
 	if service_coverage_overlay != null:
 		service_coverage_overlay.set_overlay_visible(false)
+	_update_tourism_markers()
+	_refresh_pedestrian_overlay()
 	_announce_service_coverage()
 	return true
 
@@ -14592,6 +15082,7 @@ func _add_road(
 	road_last_add_cost = float(result.get("cost", 0.0))
 	_rebuild_roads()
 	_update_hud()
+	_refresh_first_hour_guide()
 	return result
 
 func _rebuild_roads() -> void:
@@ -16181,6 +16672,10 @@ func _load_world(from_menu := false) -> bool:
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
+	_reset_land_value_state()
+	if tourism_markers != null:
+		tourism_markers.clear()
+		tourism_markers.set_overlay_visible(false)
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()

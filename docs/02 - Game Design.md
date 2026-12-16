@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-15
+updated: 2026-12-25
 tags:
   - townsmith
   - design
@@ -39,6 +39,9 @@ You are the mayor: a flying camera with authority. You see the city as a system.
 
 > [!note] Night window lights
 > Presentation-only warm windows appear on completed residential and commercial/workplace buildings, fading in from dusk to midnight and out toward dawn on the same simulated clock as the day/night cycle. Construction sites stay dark and completed homes with no residents yet are dimmer; rain and snow dim the lights, disabling day/night hides them completely, and photo-mode filters still render them. They write no save data or checksum. See [[100 - Manual Test Checklist]] B-52.
+
+> [!note] Tourism attraction markers
+> Completed landmarks, parks, civic buildings, and lodging get pooled above-ground world markers (gold prism, green sphere, violet box, blue cylinder) when the read-only `Shift+F`/`Shift+T` overlay is open. The legend names the marker count and visitor estimate; a neutral city hides them and reads `—`, photo mode hides both markers and legend, and no store or checksum changes. See [[100 - Manual Test Checklist]] B-63.
 
 > [!note] Footpaths and shortcuts
 > In Mayor view, `Shift+P` arms a 2 m-wide path tool: click-drag (or pad A twice) previews a straight start-to-end path with its quoted cost, and confirming charges the treasury per metre while drawing a thin ribbon (footpaths beige, shortcuts amber). `X` or pad Y switches Footpath ↔ Shortcut; shortcuts must join two public cells (roads, lots, or existing paths). `Delete` toggles remove mode, focuses an existing path, and refunds the 50% share. Esc closes the tool, photo mode hides its chip and ribbons, and paths persist through save/load. See [[100 - Manual Test Checklist]] B-58.
@@ -362,7 +365,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 
 - Police stations cover completed homes and workplaces within their radius. A settlement's **crime rate** rises with density and an unemployment proxy and falls as police coverage grows; **safety** follows the rate more slowly and recovers while coverage holds.
 - Crime is neutral without police: no crime state is written, the F1 **Safety** row reads `—`, and tax income is unchanged. With police, the per-settlement multiplier scales the settlement surcharge and feeds the demand panel.
-- The HUD raises one warning when the crime rate is high or coverage is low. Land-value effects are modeled but not yet applied to the economy.
+- The HUD raises one warning when the crime rate is high or coverage is low. Per-placement land value and monthly rent are modeled from coverage, parks, crime safety, industry and road proximity, and building condition; `Ctrl+V` opens a read-only panel with one row per settlement (average value and low/fair/high band, rent total, top drivers) and a deduped drop-band toast. Land-value effects are not yet applied to the economy.
 
 ### Transit lines
 

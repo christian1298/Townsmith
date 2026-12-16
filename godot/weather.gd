@@ -18,6 +18,14 @@ extends Node3D
 ## layer hides itself past `MAX_VISIBLE_DISTANCE_M` orbit distance: at that
 ## zoom the streaks are sub-pixel and only cost fill rate.
 ##
+## A deterministic horizontal wind vector (`wind_vector`) comes from the same
+## simulated day, season, and seed hash as the forecast, never from RNG state
+## or the wall clock. It tilts the rain streak direction (and aligns the
+## streak quads to their velocity), drifts snow horizontally, and adds the
+## matching horizontal gravity drag. Clear, hidden, or disabled weather keeps
+## the wind neutral (`Vector3.ZERO`), so nothing moves when no precipitation
+## is drawn. Pause/freeze still holds the whole field in place.
+##
 ## Freezing follows the presentation rule rather than the simulation clock:
 ## D-021 pause (and the pause overlay, which pauses the tree) freezes the live
 ## particles in place (`speed_scale = 0`, no emission). Photo mode keeps them
@@ -63,6 +71,17 @@ const SNOW_GRAVITY := -0.6
 const RAIN_SPREAD_DEG := 4.0
 const SNOW_SPREAD_DEG := 28.0
 const SNOW_SPIN_DEG := 70.0
+## Deterministic presentation wind in horizontal metres per second. The speed
+## is bounded by `WIND_MAX_SPEED`; `wind_vector` returns a horizontal Vector3
+## whose length is the readable strength and whose normalized form is the
+## bearing. `*_TERMINAL_MPS` set how much the wind tilts each emitter's fall
+## direction, and `*_GRAVITY_DRAG` scales the horizontal gravity component.
+const WIND_MAX_SPEED := 5.0
+const WIND_MIN_FRACTION := 0.25
+const RAIN_WIND_TERMINAL_MPS := 12.0
+const SNOW_WIND_TERMINAL_MPS := 3.0
+const RAIN_GRAVITY_DRAG := 0.25
+const SNOW_GRAVITY_DRAG := 0.8
 ## Orbit distance past which the layer stops drawing.
 const MAX_VISIBLE_DISTANCE_M := 240.0
 
@@ -92,6 +111,8 @@ var _last_snow_visible := false
 var _last_rain_emitting := false
 var _last_snow_emitting := false
 var _last_speed_scale := 1.0
+var _wind := Vector3.ZERO
+var _last_wind := Vector3.ZERO
 
 
 ## Build the two emitters once. Safe to call twice; the nodes are reused.
@@ -160,6 +181,8 @@ func update(
 		_day = day
 		_forecast_ready = true
 		changed = true
+	# Manual weather still reads the simulated day for the deterministic wind.
+	_day = day
 	enabled = visuals_enabled
 	_in_range = camera == null or camera_distance <= MAX_VISIBLE_DISTANCE_M
 	if camera != null:
@@ -183,6 +206,12 @@ func current_intensity() -> float:
 	return _intensity
 
 
+## Current applied horizontal wind in m/s. Zero when the layer is neutral
+## (clear, hidden, disabled, or below the clear threshold).
+func current_wind() -> Vector3:
+	return _wind
+
+
 ## Copy of the current state. Used by the headless contract; never a save.
 func weather_state() -> Dictionary:
 	return {
@@ -195,6 +224,11 @@ func weather_state() -> Dictionary:
 		"visible": _visible,
 		"frozen": _frozen,
 		"in_range": _in_range,
+		"wind": _wind,
+		"wind_strength": _wind.length(),
+		"wind_direction": (
+			_wind.normalized() if _wind.length() > 0.0001 else Vector3.ZERO
+		),
 		"particles": _active_particle_count(),
 		"rain_visible": rain_particles != null and rain_particles.visible,
 		"snow_visible": snow_particles != null and snow_particles.visible,
@@ -266,6 +300,35 @@ static func forecast_for(day: int, seed: int) -> Dictionary:
 	}
 
 
+## Deterministic horizontal wind vector (m/s) for a simulated day, season
+## index, and seed. Pure: the same inputs always return the same Vector3, its
+## Y component is always 0, and its length stays within `[0, WIND_MAX_SPEED]`.
+## Angle and strength come from the same 32-bit hash family as the forecast;
+## winter biases stronger and summer weaker, while every input still stirs
+## the hash so changing any of day, season, or seed changes the wind.
+static func wind_vector(day: int, season: int, seed: int) -> Vector3:
+	var season_index := posmod(int(season), SEASONS)
+	var hash := _mix32(
+		int(day) * 2654435761
+		^ int(seed) * 2246822519
+		^ season_index * 3266489917
+	)
+	var angle := TAU * float(hash & 0xFFFF) / 65536.0
+	var raw := float((hash >> 16) & 0xFFFF) / 65535.0
+	var strength := WIND_MIN_FRACTION + (1.0 - WIND_MIN_FRACTION) * raw
+	if season_index == SEASON_WINTER:
+		strength = minf(1.0, strength * 1.15)
+	elif season_index == SEASON_SUMMER:
+		strength *= 0.75
+	var speed := clampf(strength, 0.0, 1.0) * WIND_MAX_SPEED
+	return Vector3(cos(angle) * speed, 0.0, sin(angle) * speed)
+
+
+## Convenience wrapper reading the season from the day, matching `forecast_for`.
+static func wind_for(day: int, seed: int) -> Vector3:
+	return wind_vector(day, season_for(day), seed)
+
+
 ## 32-bit integer hash; masks keep GDScript's signed 64-bit ints stable.
 static func _mix32(value: int) -> int:
 	var hash := value & 0xFFFFFFFF
@@ -281,7 +344,9 @@ func _build_rain() -> GPUParticles3D:
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	# Particle billboarding plus align_y lets each streak rotate to its
+	# wind-tilted velocity instead of staying a vertical column.
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.vertex_color_use_as_albedo = true
 	material.albedo_color = RAIN_ALBEDO
@@ -289,6 +354,7 @@ func _build_rain() -> GPUParticles3D:
 	var process := _process_material(
 		RAIN_SPREAD_DEG, RAIN_GRAVITY, RAIN_SPEED_MIN, RAIN_SPEED_MAX, 0.0, 0.0
 	)
+	process.particle_flag_align_y = true
 	process.color = RAIN_ALBEDO
 	return _particles(
 		"Rain", mesh, process, RAIN_PARTICLES, RAIN_LIFETIME, RAIN_HEIGHT_M,
@@ -388,6 +454,10 @@ func _sync_nodes() -> void:
 	var speed_scale := 0.0 if _frozen else 1.0
 	var rain_ratio := _intensity if rain_active else 0.0
 	var snow_ratio := _intensity if snow_active else 0.0
+	var wind := Vector3.ZERO
+	if active and (rain_active or snow_active):
+		wind = wind_for(_day, _seed)
+	_apply_wind(wind)
 	if not is_equal_approx(rain_ratio, _last_rain_ratio):
 		_last_rain_ratio = rain_ratio
 		rain_particles.amount_ratio = rain_ratio
@@ -414,6 +484,33 @@ func _sync_nodes() -> void:
 	_last_snow_visible = snow_particles.visible
 	_last_rain_emitting = rain_particles.emitting
 	_last_snow_emitting = snow_particles.emitting
+
+
+## Apply the deterministic wind to both emitters. Clear/hidden/disabled
+## weather passes `Vector3.ZERO`, resetting direction and gravity to the
+## neutral straight-down fall. Writes happen only when the vector changes.
+func _apply_wind(wind: Vector3) -> void:
+	if wind.is_equal_approx(_last_wind):
+		_wind = wind
+		return
+	_last_wind = wind
+	_wind = wind
+	var rain_process := rain_particles.process_material as ParticleProcessMaterial
+	var snow_process := snow_particles.process_material as ParticleProcessMaterial
+	if rain_process == null or snow_process == null:
+		return
+	rain_process.direction = Vector3(
+		wind.x, -RAIN_WIND_TERMINAL_MPS, wind.z
+	).normalized()
+	snow_process.direction = Vector3(
+		wind.x, -SNOW_WIND_TERMINAL_MPS, wind.z
+	).normalized()
+	rain_process.gravity = Vector3(
+		wind.x * RAIN_GRAVITY_DRAG, RAIN_GRAVITY, wind.z * RAIN_GRAVITY_DRAG
+	)
+	snow_process.gravity = Vector3(
+		wind.x * SNOW_GRAVITY_DRAG, SNOW_GRAVITY, wind.z * SNOW_GRAVITY_DRAG
+	)
 
 
 func _active_particle_count() -> int:
