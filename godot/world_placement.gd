@@ -1931,6 +1931,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				and event.physical_keycode == KEY_B \
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_build_catalog()
+			return
 		# Ctrl+H cycles the actionable stalled chip: focuses the next currently
 		# stalled site through the same anchor path as its toast. Free in the
 		# world catalog (plain H is lot mode); focus_notification returns to
