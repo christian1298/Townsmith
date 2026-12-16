@@ -10634,7 +10634,22 @@ func _building_detail_state() -> Dictionary:
 				"job_slots": job_slots,
 			}
 
-	missing["services"] = "base.ui.building_detail.missing.services_not_tracked"
+	var connections: Dictionary = core.building_service_connections(SEED, placement_id)
+	var connection_ok := bool(connections.get("ok", false))
+	for network in ["water", "power", "waste", "school", "clinic", "police", "fire"]:
+		var field := "service_%s" % network
+		var raw = connections.get(network, {}) if connection_ok else {}
+		if not (raw is Dictionary) or not bool((raw as Dictionary).get("tracked", false)):
+			missing[field] = "base.ui.building_detail.missing.services_not_tracked"
+			continue
+		var entry: Dictionary = raw
+		state[field] = {
+			"tracked": true,
+			"covered": bool(entry.get("covered", false)),
+			"status": str(entry.get("status", "not_covered")),
+			"source_count": int(entry.get("source_count", 0)),
+			"source_name": str(entry.get("source_name", "")),
+		}
 	state["missing"] = missing
 	return state
 
