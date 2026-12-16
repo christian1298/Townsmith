@@ -57,6 +57,10 @@ use core_city::happiness::{
     RECONCILE_TOLERANCE as HAPPINESS_RECONCILE_TOLERANCE,
 };
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
+use core_city::production::{
+    production_overview as derive_production_overview, ProductionInput, ProductionOverview,
+    ProductionWaste,
+};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
 use core_city::zone::{cell_center_world, zone_mix_by_settlement, zone_tax_multipliers, ZoneCell};
@@ -11556,6 +11560,118 @@ impl TownsmithCore {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         true
+    }
+
+    /// Read-only resources and production overview for the F1 dashboard.
+    ///
+    /// Aggregates the existing industry, placement, construction, population,
+    /// utility, and waste store state through the pure
+    /// [`core_city::production::production_overview`] helper. It never ticks,
+    /// refreshes, creates, or mutates a store, adds no save field, and changes
+    /// no checksum. A closed industry store returns explicit missing rows
+    /// rather than fabricated zeros; sites are capped at
+    /// [`core_city::MAX_PRODUCTION_SITES`] in stable id order with an overflow
+    /// count.
+    #[func]
+    fn production_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.production_overview_report(seed) {
+            Ok(overview) => production_payload(seed, &overview),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Pure-Rust production overview behind [`Self::production_state`].
+    ///
+    /// Holds the stores in the established lock order (world -> construction
+    /// -> population -> utilities -> waste -> industry) and never mutates
+    /// them. Kept free of Godot builtin types so Rust tests can cover empty,
+    /// mismatch, status, cap, and read-only behavior directly.
+    fn production_overview_report(
+        &self,
+        seed: u64,
+    ) -> Result<ProductionOverview, (&'static str, &'static str)> {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        if world.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the placement store belongs to a different seed",
+            ));
+        }
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let population = self
+            .population
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if population
+            .as_ref()
+            .is_some_and(|runtime| runtime.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the population runtime belongs to a different seed",
+            ));
+        }
+        let utilities = self
+            .utilities
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if utilities.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the utilities store belongs to a different seed",
+            ));
+        }
+        let waste = self.waste.lock().unwrap_or_else(|error| error.into_inner());
+        if waste.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the waste store belongs to a different seed",
+            ));
+        }
+        let industry = self
+            .industry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if industry.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the industry store belongs to a different seed",
+            ));
+        }
+
+        let world_store = world.as_ref().filter(|store| store.seed == seed);
+        let runtime = population.as_ref().filter(|runtime| runtime.seed == seed);
+        let utility_consumers = completed_utility_consumers(world_store, &construction, runtime);
+        let waste_consumers: Vec<WasteConsumer> = utility_consumers
+            .into_iter()
+            .map(|consumer| WasteConsumer {
+                id: consumer.id,
+                center: consumer.center,
+                residents: consumer.residents,
+                workers: consumer.workers,
+            })
+            .collect();
+        let utilities_store = utilities.as_ref().filter(|store| store.seed == seed);
+        let water_supply = utilities_store.map(|store| store.water_supply);
+        let power_supply = utilities_store.map(|store| store.power_supply);
+        let waste_store = waste.as_ref().filter(|store| store.seed == seed);
+        let industry_store = industry.as_ref().filter(|store| store.seed == seed);
+        let input = ProductionInput {
+            industry: industry_store,
+            placements: world_store,
+            construction: Some(&construction),
+            population: runtime,
+            water_supply,
+            power_supply,
+            waste: waste_store.map(|store| (store, waste_consumers.as_slice())),
+        };
+        Ok(derive_production_overview(&input))
     }
 
     /// Designate a placement as a water or power site.
@@ -25614,7 +25730,6 @@ fn zone_mix_dictionary(mix: ZoneMix) -> VarDictionary {
     result
 }
 
-/// Build the bridge payload for one readiness report.
 fn zone_growth_payload(seed: u64, report: &ZoneGrowthReport) -> VarDictionary {
     let mut reasons = VarDictionary::new();
     for reason in ZoneGrowthReason::ALL {
@@ -26017,6 +26132,174 @@ fn waste_site_rows(store: &WasteStore) -> VarArray {
         }
     }
     rows
+}
+
+fn production_flow_dictionary(stock: core_city::Stockpile) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("wood", stock.wood);
+    result.set("food", stock.food);
+    result.set("hides", stock.hides);
+    result
+}
+
+fn production_payload(seed: u64, overview: &ProductionOverview) -> VarDictionary {
+    let mut stockpile: Array<VarDictionary> = Array::new();
+    for row in &overview.stockpile {
+        let mut item = VarDictionary::new();
+        item.set("id", &GString::from(row.id));
+        item.set("key", &GString::from(row.id));
+        item.set(
+            "name_key",
+            &GString::from(&format!("base.ui.production.resource.{}", row.id)),
+        );
+        item.set("name", &GString::from(row.name));
+        item.set("unit", &GString::from(row.unit));
+        item.set("available", row.available);
+        item.set("missing", row.missing);
+        item.set("status", &GString::from(row.status.as_str()));
+        if let Some(reason) = row.reason {
+            item.set("reason", &GString::from(reason));
+        } else {
+            item.set("reason", &Variant::nil());
+        }
+        for (key, value) in [
+            ("amount", row.amount),
+            ("produced_per_day", row.produced_per_day),
+            ("consumed_per_day", row.consumed_per_day),
+            ("net_per_day", row.net_per_day),
+        ] {
+            if let Some(value) = value {
+                item.set(key, value);
+            } else {
+                item.set(key, &Variant::nil());
+            }
+        }
+        stockpile.push(&item);
+    }
+
+    let mut sites: Array<VarDictionary> = Array::new();
+    for site in &overview.sites {
+        let mut item = VarDictionary::new();
+        item.set("placement_id", site.placement_id as i64);
+        item.set("name", &GString::from(site.name.as_str()));
+        item.set("blueprint_id", &GString::from(site.blueprint_id.as_str()));
+        item.set("kind", &GString::from(site.kind.as_str()));
+        item.set("workers", i64::from(site.workers));
+        if let Some(slots) = site.slots {
+            item.set("slots", i64::from(slots));
+        } else {
+            item.set("slots", &Variant::nil());
+        }
+        if let Some(condition) = site.condition {
+            item.set("condition", f64::from(condition));
+        } else {
+            item.set("condition", &Variant::nil());
+        }
+        item.set("status", &GString::from(site.status.as_str()));
+        if let Some(reason) = site.reason {
+            item.set("reason", &GString::from(reason));
+        } else {
+            item.set("reason", &Variant::nil());
+        }
+        item.set(
+            "output_per_worker_day",
+            &production_flow_dictionary(site.output_per_worker_day).to_variant(),
+        );
+        item.set(
+            "output_per_day",
+            &production_flow_dictionary(site.output_per_day).to_variant(),
+        );
+        item.set("produced_per_day", site.produced_per_day);
+        item.set("lifetime_produced", site.lifetime_produced);
+        if let Some(stock) = site.stock {
+            item.set("stock", stock);
+        } else {
+            item.set("stock", &Variant::nil());
+        }
+        item.set("stock_tracked", site.stock_tracked);
+        item.set("stock_reason", &GString::from("city_stockpile_only"));
+        sites.push(&item);
+    }
+
+    let mut supplies = VarDictionary::new();
+    let mut set_supply = |key: &str, value: Option<f32>| {
+        if let Some(value) = value {
+            supplies.set(key, f64::from(value));
+        } else {
+            supplies.set(key, &Variant::nil());
+        }
+    };
+    set_supply("food_supply", overview.supplies.food_supply);
+    set_supply("water_supply", overview.supplies.water_supply);
+    set_supply("power_supply", overview.supplies.power_supply);
+    supplies.set("food_available", overview.supplies.food_supply.is_some());
+    supplies.set("water_available", overview.supplies.water_supply.is_some());
+    supplies.set("power_available", overview.supplies.power_supply.is_some());
+
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("open", overview.open);
+    result.set("empty", overview.empty);
+    result.set("site_count", overview.site_count as i64);
+    result.set("shown_sites", overview.sites.len() as i64);
+    result.set("overflow_sites", overview.overflow_sites as i64);
+    result.set("working_sites", overview.working_sites as i64);
+    result.set("stalled_sites", overview.stalled_sites as i64);
+    result.set("no_worker_sites", overview.no_worker_sites as i64);
+    result.set("total_workers", overview.total_workers as i64);
+    result.set("total_slots", overview.total_slots as i64);
+    if let Some(stock) = overview.materials_stock {
+        result.set("materials_stock", stock as i64);
+    } else {
+        result.set("materials_stock", &Variant::nil());
+    }
+    result.set("stockpile", &stockpile.to_variant());
+    result.set("sites", &sites.to_variant());
+    result.set("supplies", &supplies);
+    result.set(
+        "waste",
+        &production_waste_payload(overview.waste).to_variant(),
+    );
+    result
+}
+
+fn production_waste_payload(waste: Option<ProductionWaste>) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    match waste {
+        Some(waste) => {
+            result.set("open", true);
+            result.set("generated", waste.generated);
+            result.set("collected", waste.collected);
+            result.set("diverted", waste.diverted);
+            result.set("landfilled", waste.landfilled);
+            result.set("uncollected", waste.uncollected);
+            result.set(
+                "landfill_fill_percent",
+                f64::from(waste.landfill_fill_percent),
+            );
+            result.set("recycling_share", f64::from(waste.recycling_share));
+            result.set("recycling_capacity", waste.recycling_capacity);
+            result.set("blocked_sites", waste.blocked_sites as i64);
+        }
+        None => {
+            result.set("open", false);
+            for key in [
+                "generated",
+                "collected",
+                "diverted",
+                "landfilled",
+                "uncollected",
+                "landfill_fill_percent",
+                "recycling_share",
+                "recycling_capacity",
+                "blocked_sites",
+            ] {
+                result.set(key, &Variant::nil());
+            }
+        }
+    }
+    result
 }
 
 fn waste_payload(store: &WasteStore, report: &WasteReport, consumers: usize) -> VarDictionary {
@@ -31380,6 +31663,193 @@ mod tests {
                 .as_ref()
                 .map_or(0, ServiceStore::checksum),
         ]
+    }
+
+    fn production_harness(seed: u64) -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut placements = PlacementStore::new(seed);
+        let kinds = ["production-farm", "production-lumber", "production-hunt"];
+        let slots = [6_u32, 4, 3];
+        for (index, (id, slots)) in kinds.iter().zip(slots).enumerate() {
+            let request = PlacementRequest {
+                blueprint_id: format!("test:{id}"),
+                blueprint_hash: format!("blake3:{id}"),
+                blueprint_path: format!("/tmp/{id}.tsbp"),
+                name: format!("Production Site {index}"),
+                bounds_m: [6.0, 6.0, 6.0],
+                center_x: index as f32 * 12.0,
+                center_z: 0.0,
+                rotation_deg: 0,
+                material_cost: 100.0,
+                resident_capacity: 0,
+                job_slots: slots,
+                solid_voxels: 100,
+                structure: None,
+            };
+            placements
+                .place(&request, |_, _| 40)
+                .expect("production placement");
+        }
+        let mut construction = ConstructionStore::new(4, 50_000);
+        for id in 1..=3 {
+            construction.add_site(id, 100).expect("production site");
+        }
+        for id in 1..=2 {
+            let site = construction.site_mut(id).expect("production site");
+            site.phase = core_city::ConstructionPhase::Complete;
+            site.completed_at_s = Some(0.0);
+        }
+        let mut industry = IndustryStore::new(seed);
+        industry.add_site(1, IndustryKind::Farm).expect("farm");
+        industry
+            .add_site(2, IndustryKind::Lumberjack)
+            .expect("lumberjack");
+        industry.add_site(3, IndustryKind::Hunt).expect("hunt");
+        industry.stockpile.wood = 120.0;
+        industry.stockpile.food = 80.0;
+        industry.stockpile.hides = 5.0;
+        industry.food_supply = 0.8;
+        industry.sites.get_mut(&1).expect("farm").produced = 240.0;
+        let mut runtime = test_runtime(seed, &[(99, 20, 6)], &[(1, 4), (2, 2)]);
+        runtime.households.insert(99, test_household(20, 6));
+        let mut utilities = UtilityStore::new(seed);
+        utilities.water_supply = 1.0;
+        utilities.power_supply = 0.5;
+        let mut waste = WasteStore::new(seed);
+        waste
+            .add_site(1, WasteSiteKind::Recycling, [0.0, 0.0, 0.0])
+            .expect("recycling");
+        *core.world.lock().expect("world") = Some(placements);
+        *core.construction.lock().expect("construction") = construction;
+        *core.population.lock().expect("population") = Some(runtime);
+        *core.industry.lock().expect("industry") = Some(industry);
+        *core.utilities.lock().expect("utilities") = Some(utilities);
+        *core.waste.lock().expect("waste") = Some(waste);
+        core
+    }
+
+    fn production_checksums(core: &TownsmithCore) -> [u64; 6] {
+        [
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(0, PlacementStore::checksum),
+            core.construction.lock().expect("construction").checksum(),
+            core.population
+                .lock()
+                .expect("population")
+                .as_ref()
+                .map_or(0, CityRuntime::checksum),
+            core.industry
+                .lock()
+                .expect("industry")
+                .as_ref()
+                .map_or(0, IndustryStore::checksum),
+            core.utilities
+                .lock()
+                .expect("utilities")
+                .as_ref()
+                .map_or(0, UtilityStore::checksum),
+            core.waste
+                .lock()
+                .expect("waste")
+                .as_ref()
+                .map_or(0, WasteStore::checksum),
+        ]
+    }
+
+    #[test]
+    fn production_state_empty_and_invalid_seed_are_structured() {
+        let core = TownsmithCore::default();
+        let empty = core
+            .production_overview_report(2026)
+            .expect("empty overview");
+        assert!(!empty.open);
+        assert!(empty.empty);
+        assert_eq!(empty.site_count, 0);
+        assert!(empty.sites.is_empty());
+        assert!(empty.stockpile.iter().all(|row| row.missing));
+        assert!(empty.waste.is_none());
+        assert!(core.industry.lock().expect("industry").is_none());
+        assert!(core.waste.lock().expect("waste").is_none());
+        *core.industry.lock().expect("industry") = Some(IndustryStore::new(2027));
+        let mismatch = core
+            .production_overview_report(2026)
+            .expect_err("seed mismatch");
+        assert_eq!(mismatch.0, "seed_mismatch");
+        assert_eq!(mismatch.1, "the industry store belongs to a different seed");
+    }
+
+    #[test]
+    fn production_state_aggregates_existing_stores_and_is_read_only() {
+        let core = production_harness(2026);
+        let before = production_checksums(&core);
+        let first = core.production_overview_report(2026).expect("overview");
+        let second = core.production_overview_report(2026).expect("repeat");
+        let after = production_checksums(&core);
+        assert_eq!(before, after, "production overview is read-only");
+        assert_eq!(first, second, "same snapshot repeats identically");
+        assert!(first.open);
+        assert!(!first.empty);
+        assert_eq!(first.site_count, 3);
+        assert_eq!(first.sites.len(), 3);
+        assert_eq!(first.overflow_sites, 0);
+        assert_eq!(first.working_sites, 2);
+        assert_eq!(first.stalled_sites, 1);
+        assert_eq!(first.total_workers, 6);
+        assert_eq!(first.total_slots, 13);
+        assert_eq!(first.materials_stock, Some(50_000));
+        assert_eq!(first.supplies.food_supply, Some(0.8));
+        assert_eq!(first.supplies.power_supply, Some(0.5));
+        let wood = first
+            .stockpile
+            .iter()
+            .find(|row| row.id == "wood")
+            .expect("wood");
+        assert_eq!(wood.amount, Some(120.0));
+        // 2 workers * 8 * 0.5 power = 8 wood/day.
+        assert_eq!(wood.produced_per_day, Some(8.0));
+        assert_eq!(wood.consumed_per_day, Some(0.0));
+        assert_eq!(wood.net_per_day, Some(8.0));
+        let food = first
+            .stockpile
+            .iter()
+            .find(|row| row.id == "food")
+            .expect("food");
+        // 4 workers * 12 * 0.5 = 24 food/day; 20 residents consume 20/day.
+        assert_eq!(food.produced_per_day, Some(24.0));
+        assert_eq!(food.consumed_per_day, Some(20.0));
+        assert_eq!(food.net_per_day, Some(4.0));
+        assert_eq!(food.status.as_str(), "surplus");
+        let materials = first
+            .stockpile
+            .iter()
+            .find(|row| row.id == "materials")
+            .expect("materials");
+        assert_eq!(materials.amount, Some(50_000.0));
+        assert_eq!(materials.produced_per_day, None);
+        assert_eq!(materials.status.as_str(), "not_modeled");
+        let stalled = first
+            .sites
+            .iter()
+            .find(|row| row.placement_id == 3)
+            .expect("hunt");
+        assert_eq!(stalled.status.as_str(), "stalled");
+        assert_eq!(stalled.reason, Some("under_construction"));
+        let farm = first
+            .sites
+            .iter()
+            .find(|row| row.placement_id == 1)
+            .expect("farm");
+        assert_eq!(farm.name, "Production Site 0");
+        assert_eq!(farm.workers, 4);
+        assert_eq!(farm.slots, Some(6));
+        assert_eq!(farm.lifetime_produced, 240.0);
+        assert!(farm.stock.is_none());
+        let waste = first.waste.expect("waste summary");
+        assert!(waste.generated > 0.0);
+        assert!(waste.recycling_capacity > 0.0);
     }
 
     #[test]

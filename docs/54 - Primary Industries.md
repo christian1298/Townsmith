@@ -2,7 +2,7 @@
 title: Primary Industries
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-3
@@ -170,6 +170,10 @@ Keys:
 - Sites show a colored column, a kind label (`Lumberjack`, `Farm`, `Hunt`), and a small worker marker orbiting the site. The marker is a work-state animation, not an individual agent.
 
 The selected-building line adds `· industry farm` when a site exists.
+
+### Dashboard resources & production overview
+
+The F1 **Resources & production** section (`godot/production_panel.gd`) consumes one deterministic `production_state(seed)` bridge payload backed by the pure `core_city::production::production_overview` aggregator. It lists global stockpile rows (wood, food, hides, and construction materials) with amount/unit, produced/consumed/net per day, and status, plus bounded industry site rows (up to 12 in stable id order with an overflow count) naming the placement/building, kind, workers vs slots, output per day, status (`working`, `stalled`, `no_workers`, `no_power`, `missing`), condition, lifetime produced, and explicit `—` stock because per-site stock is not modelled. Rates reuse the same per-kind output constants and food-consumption rule as the industry tick, scaled by the current utility power share; the existing food/water/power supply shares and one-day waste/recycling summary are shown as context, while imports and recipe inputs are not modelled. A closed industry store renders `—` rows with reasons instead of fabricated zeros, and an open store with no sites shows a named empty state. The query is read-only, adds no save field, mutates no store, and changes no checksum. Headless contract: `PRODUCTION_PANEL status=ok checks=<n> stock=1 sites=1 net=1 stalled=1 empty=1 missing=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_production_panel.sh`); see [[57 - Dashboard and Advisor]] §5.14 and [[100 - Manual Test Checklist]] B-100.
 
 ## 6. 30-day city loop
 
