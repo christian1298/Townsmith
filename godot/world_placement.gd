@@ -2517,6 +2517,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
 	elif args.has("--minimap-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
+	elif args.has("--minimap-layers-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_layers_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	world_root = user_dir
@@ -4459,6 +4461,8 @@ func _photo_world_items() -> Array:
 	]
 	if tourism_markers != null:
 		items.append_array(tourism_markers.photo_items())
+	if minimap != null:
+		items.append(minimap)
 	return items
 
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
@@ -6889,7 +6893,9 @@ func _demand_hint_ground(x: float, z: float) -> float:
 ## Read-only minimap panel in the bottom-left corner. Built once so the toggle
 ## never allocates a scene; it owns its own 0.5 s refresh clock, plus its own
 ## session-only zoom/pan view (wheel, middle-drag, arrows while focused, LT/RT,
-## Home). None of that reaches the world, the save, or a checksum.
+## Home) and data layers (Base, Services, Traffic, Zones) cycled locally via its
+## Layer button, focused `L`, or focused pad `X`. None of that reaches the world,
+## the save, or a checksum.
 func _setup_minimap() -> void:
 	if ui_layer == null or core == null:
 		return
@@ -6909,9 +6915,31 @@ func _setup_minimap() -> void:
 		Callable(core, "roads"),
 		Callable(core, "world_placements"),
 		Callable(self, "_minimap_camera_state"),
-		Callable(self, "_minimap_recentre")
+		Callable(self, "_minimap_recentre"),
+		Callable(core, "services_state"),
+		Callable(core, "utilities_state"),
+		Callable(self, "_minimap_traffic_state"),
+		Callable(self, "_minimap_zone_state")
 	)
 	minimap.set_open(false)
+
+
+## Live commute congestion for the minimap's Traffic layer. Reuses the existing
+## read-only bridge query and the bounded flow sample the F7 heatmap uses; no
+## store, save, or checksum is written.
+func _minimap_traffic_state(center_x: float, center_z: float, radius_m: float) -> Dictionary:
+	if core == null:
+		return {}
+	return core.traffic_congestion(
+		SEED, center_x, center_z, radius_m, HEATMAP_MAX_CONGESTION_FLOWS
+	)
+
+
+## Read-only painted-zone projection for the minimap's Zones layer.
+func _minimap_zone_state() -> Dictionary:
+	if core == null:
+		return {}
+	return core.zone_state(SEED)
 
 
 ## Mayor camera target and yaw for the minimap marker and cone. Empty while

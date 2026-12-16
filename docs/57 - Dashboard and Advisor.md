@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-26
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-3
@@ -521,6 +521,10 @@ The dashboard body includes a read-only **Next milestone** section directly afte
 - **Lifecycle:** the section hides with the rest of the dashboard on `F1`/`Esc` close and in photo mode, and returns when photo mode exits. The row is not exposed as a separate a11y element because it is non-interactive dashboard text; nearby focusable panels keep the existing pad chain.
 
 All five strings are keyed in EN/DE under `base.ui.dashboard.section.milestones` and `base.ui.dashboard.body.milestones_*`; the world table floor is **2485** keys. `scripts/smoke_milestones.sh` keeps the existing `MILESTONES status=ok checks=<n> once=1 empty=1 toast=1 i18n=1` contract and prints `MILESTONE_PROGRESS status=ok checks=<n> next=1 ready=1 complete=1 empty=1 readonly=1 pad=1 i18n=1` plus `MILESTONES_SMOKE status=ok` and `MILESTONE_PROGRESS_SMOKE status=ok`; it checks real empty/populated bridge payloads, synthetic partial/ready/complete states, `—` unavailable paths, EN/DE copy, dashboard open/close/photo hide, pad-chain behavior, and unchanged placement/population/construction/economy/road/settlement/terrain checksums.
+
+### 5.14 Read-only minimap layers
+
+The `M` corner minimap (docs/02, docs/100 B-96/B-98/B-82/B-100) is a compact read-only companion to the dashboard overlays: its focusable **Layer** button, focused `L`, or focused pad `X` cycles **Base** → **Services** → **Traffic** → **Zones** → **Base** without adding a global chord. Base keeps roads, kind-coloured placements, counts, and the Mayor camera marker/cone. Services projects operational utility/civic site radii and served/unserved/no-coverage homes from the same `services_state()` / `utilities_state()` / `world_placements()` reads as `Shift+F`; Traffic colours loaded road edges from the read-only `traffic_congestion` query with an overload/peak legend; Zones paints `zone_state()` residential/commercial/industrial/park cells. Missing or empty stores show `—` plus a localized reason rather than invented counts, reads are bounded and refreshed on the existing 0.5 s static cadence, and nothing writes a store, save, profile, or checksum. The layer choice is session-only and survives hide/show; photo mode hides and restores the panel. `MINIMAP_LAYERS status=ok checks=<n> base=1 services=1 traffic=1 zones=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_minimap_layers.sh`) sits beside the existing `MINIMAP`, `MINIMAP_VIEW`, and `MINIMAP_RECENTRE` contracts.
 
 ## 6. Smoke
 
