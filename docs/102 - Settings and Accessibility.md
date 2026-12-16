@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - settings
@@ -240,6 +240,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Toast announcements | `TOAST_A11Y status=ok checks=97 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | Toast verbosity | `A11Y_VERBOSITY status=ok checks=41 minimal=1 normal=1 verbose=1 persist=1 off=1 pad=1 i18n=1` | Minimal drops warnings and routine lines while keeping errors and focus-critical toasts; Normal keeps the shipped chatter and drops routine; Verbose admits routine confirmations; `filtered_count` proves each drop; Off wins over Verbose and counts nothing; `[accessibility] toast_verbosity` save/load round-trip and Normal default; three-choice reachable Settings row with a live preview; EN/DE labels and the pseudo-locale length budget |
 | Overlay data table | `DATA_TABLE status=ok checks=<n> empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1` | `Ctrl+T` opens a read-only modal table for the active overlay (service coverage sites with radius/served counts and summary, city housing/jobs/utilities plus waste/health/fire when open, traffic graph edges, painted zones). Arrows/D-pad move rows and columns; each cell name/announcement carries its row label, column header, and value through a zero-alpha polite live region; Tab reaches Copy (TSV) and Close; headless Copy records without a clipboard write; Esc/B closes only the modal, leaves the overlay intact, and no store or render checksum changes; EN/DE labels/headers and a 150% scale fit hold |
+| Read-only minimap | `MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1`; `MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1`; `MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1` | Read-only `M` panel samples `roads()` and `world_placements()` on a 0.5 s static refresh with bounded reads; wheel/LT/RT zoom 0.5x–4x, middle-drag/arrows pan, `Home` resets, and the view clamps inside the fitted city rect. A left click inside the map square maps through the inverse world→panel transform, clamps to the fitted bounds, recentres the Mayor camera, and is consumed so it never places a building or changes a placement/construction/population/save checksum; outside clicks and closed clicks pass through. `Enter` or pad `A` on the focused panel recentres to the map centre; click or `Tab` focuses the panel and pad `LT`/`RT` zoom while open. EN/DE hint and a11y copy stay within the 120-character pseudo-locale bound; camera snap has no Tween (Reduced motion adds no branch); photo mode and the `M` toggle are unchanged |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Bulldoze | `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` | Red target outline, exact name/refund in the HUD and screen-reader name, confirmation-only rules, resident displacement, cancel-without-change, authoritative treasury deltas, and no pulse under Reduced motion |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
@@ -249,6 +250,20 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Widget contrast | `CONTRAST_AUDIT status=ok modes=5 rows=25 min=5.43 fails=0 large=4` | WCAG AA ratio for main-menu, Settings, pause, HUD, and editor text in all five colour modes (`scripts/smoke_contrast_audit.sh`) |
 
 Keyboard and gamepad coverage is tested per surface: menus, pause, campaign panel, editor palette/dialogs, chat panel, settlement screens, and the district panel. The gamepad-only build loop is now a deterministic contract rather than a manual-only check: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1`.
+
+### Read-only minimap controls
+
+The open corner minimap (`M` in Mayor view) is a focusable read-only control. Clicking it or pressing `Tab` focuses it (`FOCUS_ALL`; `Tab` still leaves, so there is no focus trap), and pad `LT`/`RT` zoom while it is open regardless of focus.
+
+| Input | Behaviour |
+|---|---|
+| Left click inside the map square | Recentres the Mayor camera to the matching world point (inverted shared world→panel transform, clamped to the fitted city/camera bounds). Only this handled click is consumed: it never places a building or writes world state |
+| Left click outside the map square / while closed | Ignored for recentre and still passes through to the world as before |
+| `Enter` / keypad `Enter` / pad `A` on the focused panel | Recentres the camera to the visible map centre, clamped to the fitted bounds |
+| Middle-drag, arrow keys while focused | Pan the session view; never leaves the fitted city rect |
+| Wheel, pad `LT`/`RT`, `Home` | Zoom 0.5x–4x in steps, or reset to the fitted 1x view |
+
+The camera snaps in one step with no Tween, so Reduced motion adds no branch. The EN/DE hint line and view description stay bounded, and nothing in this panel writes a profile, save, bridge, or checksum. `MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1` is printed by `scripts/smoke_minimap.sh` beside the existing `MINIMAP` and `MINIMAP_VIEW` lines.
 
 ### Gamepad build loop
 
@@ -567,6 +582,7 @@ GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_perf.sh
+GODOT=/path/to/godot ./scripts/smoke_minimap.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```

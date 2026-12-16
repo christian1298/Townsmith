@@ -9,6 +9,7 @@
 # Success:
 #   MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1
 #   MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1
+#   MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1
 #   MINIMAP_SMOKE status=ok
 set -euo pipefail
 
@@ -32,13 +33,14 @@ trap 'rm -rf "$SMOKE_DIR"' EXIT
 
 CONTRACT='^MINIMAP status=ok checks=[0-9]+ roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1$'
 VIEW_CONTRACT='^MINIMAP_VIEW status=ok checks=[0-9]+ zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1$'
+RECENTRE_CONTRACT='^MINIMAP_RECENTRE status=ok checks=[0-9]+ click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1$'
 
 run_minimap() {
 	local log="$1"
 	local output
 	local godot_status
 	set +e
-	output="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://minimap_smoke.tscn 2>&1)"
+	output="$(timeout 120s "$GODOT_BIN" --headless --path "$ROOT/godot" res://minimap_smoke.tscn -- --minimap-smoke 2>&1)"
 	godot_status=$?
 	set -e
 	printf '%s\n' "$output" >&2
@@ -56,7 +58,7 @@ run_minimap() {
 		exit 1
 	fi
 
-	local marker view_marker
+	local marker view_marker recentre_marker
 	marker="$(grep '^MINIMAP status=' <<<"$output" | tail -1 || true)"
 	if [[ -z "$marker" ]]; then
 		echo "Minimap smoke failed: no MINIMAP status marker" >&2
@@ -75,9 +77,19 @@ run_minimap() {
 		echo "Minimap view contract mismatch: $view_marker" >&2
 		exit 1
 	fi
+	recentre_marker="$(grep '^MINIMAP_RECENTRE status=' <<<"$output" | tail -1 || true)"
+	if [[ -z "$recentre_marker" ]]; then
+		echo "Minimap smoke failed: no MINIMAP_RECENTRE status marker" >&2
+		exit 1
+	fi
+	if [[ ! "$recentre_marker" =~ $RECENTRE_CONTRACT ]]; then
+		echo "Minimap recentre contract mismatch: $recentre_marker" >&2
+		exit 1
+	fi
 
 	printf '%s\n' "$marker" >"$log"
 	printf '%s\n' "$view_marker" >>"$log"
+	printf '%s\n' "$recentre_marker" >>"$log"
 }
 
 run_minimap "$SMOKE_DIR/first.marker"
@@ -102,5 +114,7 @@ fi
 
 FIRST_LINE="$(head -n 1 "$SMOKE_DIR/first.marker")"
 VIEW_LINE="$(sed -n '2p' "$SMOKE_DIR/first.marker")"
+RECENTRE_LINE="$(sed -n '3p' "$SMOKE_DIR/first.marker")"
 echo "MINIMAP_SMOKE OK ${FIRST_LINE#MINIMAP }"
 echo "MINIMAP_VIEW OK ${VIEW_LINE#MINIMAP_VIEW }"
+echo "MINIMAP_RECENTRE OK ${RECENTRE_LINE#MINIMAP_RECENTRE }"
