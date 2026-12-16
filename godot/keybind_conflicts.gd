@@ -311,6 +311,9 @@ const TABLE := [
 	{"id": "events_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_E, "mod": "ctrl"},
 	]},
+	{"id": "build_catalog", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_B, "mod": "ctrl"},
+	]},
 	{"id": "data_table", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_T, "mod": "ctrl"},
 	]},

@@ -314,6 +314,9 @@ const LAYOUT_150_ROWS := [
 	"ColorModeRow",
 	"AutosaveRow",
 	"ReducedMotionRow",
+	"DayNightRow",
+	"WeatherVisualsRow",
+	"WeatherAffectsSimRow",
 	"PrivacyRow",
 	"MovementRow",
 	"RebindActionsRow",
@@ -418,6 +421,18 @@ var _day_night := MenuSettings.DEFAULT_DAY_NIGHT
 var _open_day_night := MenuSettings.DEFAULT_DAY_NIGHT
 var _settings_day_night_label: Label
 var _settings_day_night: OptionButton
+## Visual weather particles: On draws rain/snow, Off hides them while keeping
+## the deterministic forecast.
+var _weather_visuals := MenuSettings.DEFAULT_WEATHER_VISUALS
+var _open_weather_visuals := MenuSettings.DEFAULT_WEATHER_VISUALS
+var _settings_weather_visuals_label: Label
+var _settings_weather_visuals: OptionButton
+## Weather simulation effects: On applies rain/snow/winter modifiers, Off
+## keeps construction speed and heating exactly neutral.
+var _weather_affects_sim := MenuSettings.DEFAULT_WEATHER_AFFECTS_SIM
+var _open_weather_affects_sim := MenuSettings.DEFAULT_WEATHER_AFFECTS_SIM
+var _settings_weather_affects_sim_label: Label
+var _settings_weather_affects_sim: OptionButton
 var _toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _open_toast_announcements := MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS
 var _settings_announcements_label: Label
@@ -1955,6 +1970,60 @@ func _build_settings_overlay() -> void:
 	_settings_day_night.focus_entered.connect(_on_overlay_focus.bind(_settings_day_night))
 	day_night_row.add_child(_settings_day_night)
 
+	var weather_visuals_row := HBoxContainer.new()
+	weather_visuals_row.name = "WeatherVisualsRow"
+	weather_visuals_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(weather_visuals_row)
+	_settings_weather_visuals_label = Label.new()
+	_settings_weather_visuals_label.name = "WeatherVisualsLabel"
+	_settings_weather_visuals_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_weather_visuals_label.add_theme_font_size_override("font_size", 16)
+	_settings_weather_visuals_label.add_theme_color_override("font_color", TEXT_COLOR)
+	weather_visuals_row.add_child(_settings_weather_visuals_label)
+	_settings_weather_visuals = OptionButton.new()
+	_settings_weather_visuals.name = "WeatherVisuals"
+	_settings_weather_visuals.focus_mode = Control.FOCUS_ALL
+	_settings_weather_visuals.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_weather_visuals.add_item(_i18n.t(
+			"base.ui.menu.settings.weather_visuals.on"
+			if enabled
+			else "base.ui.menu.settings.weather_visuals.off"
+		))
+	_settings_weather_visuals.item_selected.connect(_on_weather_visuals_selected)
+	_settings_weather_visuals.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_weather_visuals)
+	)
+	weather_visuals_row.add_child(_settings_weather_visuals)
+
+	var weather_affects_row := HBoxContainer.new()
+	weather_affects_row.name = "WeatherAffectsSimRow"
+	weather_affects_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	column.add_child(weather_affects_row)
+	_settings_weather_affects_sim_label = Label.new()
+	_settings_weather_affects_sim_label.name = "WeatherAffectsSimLabel"
+	_settings_weather_affects_sim_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_weather_affects_sim_label.add_theme_font_size_override("font_size", 16)
+	_settings_weather_affects_sim_label.add_theme_color_override("font_color", TEXT_COLOR)
+	weather_affects_row.add_child(_settings_weather_affects_sim_label)
+	_settings_weather_affects_sim = OptionButton.new()
+	_settings_weather_affects_sim.name = "WeatherAffectsSim"
+	_settings_weather_affects_sim.focus_mode = Control.FOCUS_ALL
+	_settings_weather_affects_sim.add_theme_font_size_override("font_size", 16)
+	for enabled in [true, false]:
+		_settings_weather_affects_sim.add_item(_i18n.t(
+			"base.ui.menu.settings.weather_affects_sim.on"
+			if enabled
+			else "base.ui.menu.settings.weather_affects_sim.off"
+		))
+	_settings_weather_affects_sim.item_selected.connect(
+		_on_weather_affects_sim_selected
+	)
+	_settings_weather_affects_sim.focus_entered.connect(
+		_on_overlay_focus.bind(_settings_weather_affects_sim)
+	)
+	weather_affects_row.add_child(_settings_weather_affects_sim)
+
 	var announcements_row := HBoxContainer.new()
 	announcements_row.name = "ToastAnnouncementsRow"
 	announcements_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
@@ -2326,8 +2395,12 @@ func _build_settings_overlay() -> void:
 	_settings_motion.focus_neighbor_top = _settings_color_mode.get_path()
 	_settings_motion.focus_neighbor_bottom = _settings_day_night.get_path()
 	_settings_day_night.focus_neighbor_top = _settings_motion.get_path()
-	_settings_day_night.focus_neighbor_bottom = _settings_announcements.get_path()
-	_settings_announcements.focus_neighbor_top = _settings_day_night.get_path()
+	_settings_day_night.focus_neighbor_bottom = _settings_weather_visuals.get_path()
+	_settings_weather_visuals.focus_neighbor_top = _settings_day_night.get_path()
+	_settings_weather_visuals.focus_neighbor_bottom = _settings_weather_affects_sim.get_path()
+	_settings_weather_affects_sim.focus_neighbor_top = _settings_weather_visuals.get_path()
+	_settings_weather_affects_sim.focus_neighbor_bottom = _settings_announcements.get_path()
+	_settings_announcements.focus_neighbor_top = _settings_weather_affects_sim.get_path()
 	_settings_announcements.focus_neighbor_bottom = _settings_verbosity.get_path()
 	_settings_verbosity.focus_neighbor_top = _settings_announcements.get_path()
 	var notification_controls: Array[Control] = []
@@ -2574,6 +2647,28 @@ func _apply_locale(locale: String) -> String:
 	if _settings_day_night != null:
 		_settings_day_night.set_item_text(0, _i18n.t("base.ui.menu.settings.day_night.on"))
 		_settings_day_night.set_item_text(1, _i18n.t("base.ui.menu.settings.day_night.off"))
+	if _settings_weather_visuals_label != null:
+		_settings_weather_visuals_label.text = _i18n.t(
+			"base.ui.menu.settings.weather_visuals"
+		)
+	if _settings_weather_visuals != null:
+		_settings_weather_visuals.set_item_text(
+			0, _i18n.t("base.ui.menu.settings.weather_visuals.on")
+		)
+		_settings_weather_visuals.set_item_text(
+			1, _i18n.t("base.ui.menu.settings.weather_visuals.off")
+		)
+	if _settings_weather_affects_sim_label != null:
+		_settings_weather_affects_sim_label.text = _i18n.t(
+			"base.ui.menu.settings.weather_affects_sim"
+		)
+	if _settings_weather_affects_sim != null:
+		_settings_weather_affects_sim.set_item_text(
+			0, _i18n.t("base.ui.menu.settings.weather_affects_sim.on")
+		)
+		_settings_weather_affects_sim.set_item_text(
+			1, _i18n.t("base.ui.menu.settings.weather_affects_sim.off")
+		)
 	if _settings_announcements_label != null:
 		_settings_announcements_label.text = _i18n.t(
 			"base.ui.menu.settings.announcements"
@@ -2838,6 +2933,18 @@ func _refresh_accessibility() -> void:
 			_settings_day_night_label.text,
 			_i18n.t("base.ui.menu.a11y.day_night_hint")
 		)
+	if _settings_weather_visuals != null:
+		_a11y_set(
+			_settings_weather_visuals,
+			_settings_weather_visuals_label.text,
+			_i18n.t("base.ui.menu.a11y.weather_visuals_hint")
+		)
+	if _settings_weather_affects_sim != null:
+		_a11y_set(
+			_settings_weather_affects_sim,
+			_settings_weather_affects_sim_label.text,
+			_i18n.t("base.ui.menu.a11y.weather_affects_sim_hint")
+		)
 	for category in MenuSettings.NOTIFICATION_CATEGORIES:
 		if not _settings_notification_rows.has(category):
 			continue
@@ -2996,6 +3103,10 @@ func accessibility_snapshot() -> Dictionary:
 			"autosave": _a11y_entry(_settings_autosave, "option"),
 			"reduced_motion": _a11y_entry(_settings_motion, "option"),
 			"day_night": _a11y_entry(_settings_day_night, "option"),
+			"weather_visuals": _a11y_entry(_settings_weather_visuals, "option"),
+			"weather_affects_sim": _a11y_entry(
+				_settings_weather_affects_sim, "option"
+			),
 			"announcements": _a11y_entry(_settings_announcements, "option"),
 			"verbosity": _a11y_entry(_settings_verbosity, "option"),
 			"notifications": _notification_a11y_entries(),
@@ -4719,6 +4830,14 @@ func _load_settings() -> void:
 	_day_night = MenuSettings.apply_day_night(
 		state.get("day_night", MenuSettings.DEFAULT_DAY_NIGHT)
 	)
+	_weather_visuals = MenuSettings.apply_weather_visuals(
+		state.get("weather_visuals", MenuSettings.DEFAULT_WEATHER_VISUALS)
+	)
+	_weather_affects_sim = MenuSettings.apply_weather_affects_sim(
+		state.get(
+			"weather_affects_sim", MenuSettings.DEFAULT_WEATHER_AFFECTS_SIM
+		)
+	)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		state.get("toast_announcements", MenuSettings.DEFAULT_TOAST_ANNOUNCEMENTS)
 	)
@@ -4893,6 +5012,24 @@ func _on_day_night_selected(index: int) -> void:
 
 func _day_night_index(enabled: bool) -> int:
 	return 0 if enabled else 1
+
+
+## Index 0 is On, index 1 is Off; preview applies to the live static at once.
+func _on_weather_visuals_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_weather_visuals = MenuSettings.apply_weather_visuals(index == 0)
+	if _applying_settings:
+		return
+
+
+## Index 0 is On, index 1 is Off; preview applies to the live static at once.
+func _on_weather_affects_sim_selected(index: int) -> void:
+	if index < 0 or index > 1:
+		return
+	_weather_affects_sim = MenuSettings.apply_weather_affects_sim(index == 0)
+	if _applying_settings:
+		return
 
 
 func _on_toast_announcements_selected(index: int) -> void:
@@ -5367,6 +5504,8 @@ func _open_settings() -> void:
 	_open_autosave_seconds = _autosave_seconds
 	_open_reduced_motion = _reduced_motion
 	_open_day_night = _day_night
+	_open_weather_visuals = _weather_visuals
+	_open_weather_affects_sim = _weather_affects_sim
 	_open_toast_announcements = _toast_announcements
 	_open_toast_verbosity = _toast_verbosity
 	_open_notification_prefs = _notification_prefs.duplicate()
@@ -5393,6 +5532,8 @@ func _open_settings() -> void:
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
 	_settings_day_night.select(_day_night_index(_day_night))
+	_settings_weather_visuals.select(_on_off_index(_weather_visuals))
+	_settings_weather_affects_sim.select(_on_off_index(_weather_affects_sim))
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
 	)
@@ -5471,6 +5612,10 @@ func _on_settings_reset() -> void:
 	_color_mode = MenuSettings.apply_color_mode(defaults["color_mode"])
 	_reduced_motion = MenuSettings.apply_reduced_motion(defaults["reduced_motion"])
 	_day_night = MenuSettings.apply_day_night(defaults["day_night"])
+	_weather_visuals = MenuSettings.apply_weather_visuals(defaults["weather_visuals"])
+	_weather_affects_sim = MenuSettings.apply_weather_affects_sim(
+		defaults["weather_affects_sim"]
+	)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		defaults["toast_announcements"]
 	)
@@ -5507,6 +5652,8 @@ func _on_settings_reset() -> void:
 	_settings_autosave.select(MenuSettings.autosave_index(_autosave_seconds))
 	_settings_motion.select(_reduced_motion_index(_reduced_motion))
 	_settings_day_night.select(_day_night_index(_day_night))
+	_settings_weather_visuals.select(_on_off_index(_weather_visuals))
+	_settings_weather_affects_sim.select(_on_off_index(_weather_affects_sim))
 	_settings_announcements.select(
 		MenuSettings.toast_announcements_index(_toast_announcements)
 	)
@@ -5563,8 +5710,9 @@ func _on_settings_save() -> void:
 		_settings_path, _volume, _muted, _window_mode, _vsync, _fps_cap, _ui_scale,
 		_sensitivity, _invert_y, _color_mode, _autosave_seconds, _reduced_motion,
 		_language, _slot_sort, _crash_reports, _toast_announcements,
-		_notification_prefs, _day_night, null, _camera_edge_scroll,
-		_camera_zoom_to_cursor, _toast_verbosity, null
+		_notification_prefs, _day_night, _weather_visuals,
+		_camera_edge_scroll, _camera_zoom_to_cursor, _toast_verbosity,
+		_weather_affects_sim
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()
@@ -5594,6 +5742,10 @@ func _on_settings_cancel() -> void:
 	_autosave_seconds = MenuSettings.apply_autosave(_open_autosave_seconds)
 	_reduced_motion = MenuSettings.apply_reduced_motion(_open_reduced_motion)
 	_day_night = MenuSettings.apply_day_night(_open_day_night)
+	_weather_visuals = MenuSettings.apply_weather_visuals(_open_weather_visuals)
+	_weather_affects_sim = MenuSettings.apply_weather_affects_sim(
+		_open_weather_affects_sim
+	)
 	_toast_announcements = MenuSettings.apply_toast_announcements(
 		_open_toast_announcements
 	)

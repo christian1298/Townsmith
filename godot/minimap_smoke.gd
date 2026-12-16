@@ -23,11 +23,21 @@ extends Control
 ##   * one world-to-panel transform at two zoom levels (marker and footprints
 ##     stay aligned);
 ##   * pad LT/RT stepping once per press;
-##   * the EN/DE zoom chip and view description.
+##   * the EN/DE zoom chip, hint line, and view description.
+##
+## The recentre contract (also in this smoke, against the real world scene):
+##   * a left click inside the map square maps through the inverse transform,
+##     clamps to the fitted bounds, recentres the real Mayor camera, and is
+##     consumed so it never places a building or changes a world checksum;
+##   * outside clicks while open and any click while closed pass through as
+##     before and never move the camera;
+##   * Enter and pad A on the focused panel recentre to the map centre;
+##   * camera snapping is instant (no Reduced-motion branch).
 ##
 ## Markers (printed once each):
 ##   MINIMAP status=ok checks=<n> roads=1 placements=1 camera=1 toggle=1 readonly=1 i18n=1
 ##   MINIMAP_VIEW status=ok checks=<n> zoom=1 clamp=1 pan=1 reset=1 layers=1 pad=1
+##   MINIMAP_RECENTRE status=ok checks=<n> click=1 clamp=1 outside=0 readonly=1 pad=1 i18n=1
 ##   MINIMAP_SMOKE status=ok
 
 const WorldI18n = preload("res://world_i18n.gd")
@@ -35,6 +45,7 @@ const Minimap = preload("res://minimap.gd")
 
 var _checks := 0
 var _view_checks := 0
+var _recentre_checks := 0
 var _failures: PackedStringArray = []
 var _roads: Dictionary = {"open": false, "roads": []}
 var _placements: Dictionary = {"open": false, "placements": []}
@@ -43,9 +54,20 @@ var _camera_z := 125.0
 var _camera_yaw := 0.0
 var _road_calls := 0
 var _placement_calls := 0
+var _recentre_calls := 0
+var _last_recentre := Vector2.ZERO
 
 
 func _ready() -> void:
+	await _run_all()
+
+
+func _run_all() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Headless starts at a 64x64 window; use the project's real viewport so
+	# screen-space GUI click routing matches the shipped layout.
+	get_window().size = Vector2i(1920, 1080)
+	await get_tree().process_frame
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var i18n = WorldI18n.new()
 	i18n.set_locale("en")
@@ -58,7 +80,8 @@ func _ready() -> void:
 		i18n,
 		Callable(self, "_roads_state"),
 		Callable(self, "_placements_state"),
-		Callable(self, "_camera_state")
+		Callable(self, "_camera_state"),
+		Callable(self, "_recentre_target")
 	)
 
 	var empty_ok := true
@@ -289,6 +312,124 @@ func _ready() -> void:
 	pad_ok = _vcheck(not panel.handle_pad(_motion(JOY_AXIS_LEFT_X, 1.0)), "pad.other_axis") and pad_ok
 	panel.reset_view()
 
+	# --- recentre: inverse transform, clamp, outside/closed, keys/pad --------
+	var r_click_ok := true
+	var r_clamp_ok := true
+	var r_outside_ok := true
+	var r_readonly_ok := true
+	var r_pad_ok := true
+	_recentre_checks = 0
+	_recentre_calls = 0
+	panel.reset_view()
+	panel.refresh()
+	var fit0: Rect2 = panel.fit_rect()
+	var map0: Rect2 = panel.map_area()
+	var digest_r0 := _digest()
+	var world_click := fit0.get_center() + Vector2(37.0, -21.0)
+	var panel_click: Vector2 = panel.world_to_panel(world_click)
+	r_click_ok = _rcheck(panel.recentre_at(panel_click), "click.handled") and r_click_ok
+	r_click_ok = _rcheck(_recentre_calls == 1, "click.callback") and r_click_ok
+	r_click_ok = _rcheck(_near_vec(_last_recentre, world_click), "click.maps") and r_click_ok
+	r_click_ok = _rcheck(_digest() == digest_r0, "click.readonly") and r_click_ok
+	var ui_click := InputEventMouseButton.new()
+	ui_click.button_index = MOUSE_BUTTON_LEFT
+	ui_click.pressed = true
+	ui_click.position = panel_click
+	_recentre_calls = 0
+	panel._gui_input(ui_click)
+	r_click_ok = _rcheck(_recentre_calls == 1, "gui.click") and r_click_ok
+
+	# 2x with a pan: the inverse still lands on the exact world point.
+	panel.reset_view()
+	panel.set_zoom(2.0)
+	panel.pan_by_pixels(Vector2(40.0, -25.0))
+	var view2r: Rect2 = panel.view_rect()
+	var world2r: Vector2 = view2r.get_center() + Vector2(18.0, -12.0)
+	_recentre_calls = 0
+	var handled2: bool = panel.recentre_at(panel.world_to_panel(world2r))
+	r_click_ok = _rcheck(handled2, "zoom.handled") and r_click_ok
+	r_click_ok = _rcheck(_near_vec(_last_recentre, world2r), "zoom.maps") and r_click_ok
+
+	# 0.5x shows twice the fitted city; the point clamps to the fit rect.
+	panel.reset_view()
+	panel.set_zoom(Minimap.MIN_ZOOM)
+	var fit_low: Rect2 = panel.fit_rect()
+	var map_low: Rect2 = panel.map_area()
+	_recentre_calls = 0
+	var handled_clamp: bool = panel.recentre_at(map_low.position + Vector2(2.0, 2.0))
+	r_clamp_ok = _rcheck(handled_clamp, "clamp.handled") and r_clamp_ok
+	r_clamp_ok = _rcheck(_recentre_calls == 1, "clamp.callback") and r_clamp_ok
+	r_clamp_ok = _rcheck(_near(_last_recentre.x, fit_low.position.x), "clamp.min_x") and r_clamp_ok
+	r_clamp_ok = _rcheck(_near(_last_recentre.y, fit_low.position.y), "clamp.min_y") and r_clamp_ok
+	r_clamp_ok = _rcheck(
+		_last_recentre.x >= fit_low.position.x - 0.001
+		and _last_recentre.x <= fit_low.end.x + 0.001
+		and _last_recentre.y >= fit_low.position.y - 0.001
+		and _last_recentre.y <= fit_low.end.y + 0.001,
+		"clamp.inside"
+	) and r_clamp_ok
+
+	# Outside clicks and closed panel clicks are ignored and never consumed.
+	panel.reset_view()
+	var outside_point := Vector2(map0.position.x - 3.0, map0.get_center().y)
+	_recentre_calls = 0
+	r_outside_ok = _rcheck(not panel.recentre_at(outside_point), "outside.ignored") and r_outside_ok
+	r_outside_ok = _rcheck(_recentre_calls == 0, "outside.callback") and r_outside_ok
+	var outside_title := Vector2(map0.position.x + 4.0, 4.0)
+	r_outside_ok = _rcheck(not panel.recentre_at(outside_title), "outside.title") and r_outside_ok
+	var outside_click := InputEventMouseButton.new()
+	outside_click.button_index = MOUSE_BUTTON_LEFT
+	outside_click.pressed = true
+	outside_click.position = outside_point
+	panel._gui_input(outside_click)
+	r_outside_ok = _rcheck(_recentre_calls == 0, "gui.outside_callback") and r_outside_ok
+
+	# Enter and pad A on the focused panel recentre to the visible map centre.
+	panel.reset_view()
+	panel.refresh()
+	var fit_center: Vector2 = panel.fit_rect().get_center()
+	_recentre_calls = 0
+	r_pad_ok = _rcheck(panel.handle_key(KEY_ENTER), "key.enter") and r_pad_ok
+	r_pad_ok = _rcheck(
+		_recentre_calls == 1 and _near_vec(_last_recentre, fit_center), "key.center"
+	) and r_pad_ok
+	_recentre_calls = 0
+	r_pad_ok = _rcheck(panel.handle_key(KEY_KP_ENTER), "key.kp_enter") and r_pad_ok
+	r_pad_ok = _rcheck(
+		_recentre_calls == 1 and _near_vec(_last_recentre, fit_center), "key.kp_center"
+	) and r_pad_ok
+	panel.grab_focus()
+	r_pad_ok = _rcheck(panel.has_focus(), "pad.focus") and r_pad_ok
+	var pad_a := InputEventJoypadButton.new()
+	pad_a.button_index = JOY_BUTTON_A
+	pad_a.pressed = true
+	_recentre_calls = 0
+	r_pad_ok = _rcheck(panel.handle_pad(pad_a), "pad.a") and r_pad_ok
+	r_pad_ok = _rcheck(
+		_recentre_calls == 1 and _near_vec(_last_recentre, fit_center), "pad.center"
+	) and r_pad_ok
+	panel.release_focus()
+	_recentre_calls = 0
+	r_pad_ok = _rcheck(not panel.handle_pad(pad_a), "pad.unfocused") and r_pad_ok
+	r_pad_ok = _rcheck(_recentre_calls == 0, "pad.unfocused_callback") and r_pad_ok
+
+	panel.set_open(false)
+	_recentre_calls = 0
+	var closed_point: Vector2 = panel._map_rect().get_center()
+	r_outside_ok = _rcheck(not panel.recentre_at(closed_point), "closed.ignored") and r_outside_ok
+	r_outside_ok = _rcheck(_recentre_calls == 0, "closed.callback") and r_outside_ok
+	r_pad_ok = _rcheck(not panel.handle_key(KEY_ENTER), "closed.enter") and r_pad_ok
+	r_pad_ok = _rcheck(not panel.handle_pad(pad_a), "closed.pad_a") and r_pad_ok
+	var closed_click := InputEventMouseButton.new()
+	closed_click.button_index = MOUSE_BUTTON_LEFT
+	closed_click.pressed = true
+	closed_click.position = closed_point
+	panel._gui_input(closed_click)
+	r_outside_ok = _rcheck(_recentre_calls == 0, "gui.closed_callback") and r_outside_ok
+	panel.set_open(true)
+	panel.reset_view()
+	r_readonly_ok = _rcheck(_digest() == digest_r0, "readonly.after") and r_readonly_ok
+
 	# A closed panel rejects every view input and keeps its session view.
 	panel.set_zoom(2.0)
 	panel.set_open(false)
@@ -305,12 +446,16 @@ func _ready() -> void:
 	# EN/DE title; both locales must render a real string, not a missing key.
 	var en_title: String = panel.title_text()
 	var en_zoom: String = panel._zoom_label.text
+	var en_hint: String = panel.hint_text()
+	var en_view_a11y: String = panel._zoom_label.tooltip_text
 	var en_view_desc: String = panel.accessibility_description
 	i18n.set_locale("de")
 	# The world re-applies the panel text when the locale changes.
 	panel._apply_text()
 	var de_title: String = panel.title_text()
 	var de_zoom: String = panel._zoom_label.text
+	var de_hint: String = panel.hint_text()
+	var de_view_a11y: String = panel._zoom_label.tooltip_text
 	var de_view_desc: String = panel.accessibility_description
 	i18n.set_locale("en")
 	var i18n_ok := _expect(en_title != "" and de_title != "", "i18n.nonempty")
@@ -329,6 +474,188 @@ func _ready() -> void:
 		not en_view_desc.contains("!base.ui.") and not de_view_desc.contains("!base.ui."),
 		"i18n.view_keys"
 	) and i18n_ok
+	i18n_ok = _expect(
+		en_hint != "" and de_hint != "" and en_hint != de_hint, "i18n.hint"
+	) and i18n_ok
+	i18n_ok = _expect(
+		not en_hint.contains("!base.ui.") and not de_hint.contains("!base.ui."),
+		"i18n.hint_keys"
+	) and i18n_ok
+	i18n_ok = _expect(_pseudo_len(en_hint) <= 120, "i18n.hint_pseudo") and i18n_ok
+	i18n_ok = _expect(_pseudo_len(en_view_a11y) <= 120, "i18n.view_a11y_pseudo") and i18n_ok
+	i18n_ok = _expect(
+		en_view_a11y != de_view_a11y and not en_view_a11y.contains("!base.ui."),
+		"i18n.view_a11y"
+	) and i18n_ok
+
+	# --- real world scene: click recentres without placing or writing --------
+	var w_click_ok := true
+	var w_clamp_ok := true
+	var w_outside_ok := true
+	var w_readonly_ok := true
+	var w_pad_ok := true
+	var w_i18n_ok := true
+	panel.visible = false
+	var world = load("res://world_placement.tscn").instantiate()
+	add_child(world)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var setup_ok := _rcheck(
+		world != null and world.minimap != null and world.mayor_camera != null
+		and world.core != null, "world.setup"
+	)
+	if setup_ok:
+		# Freeze simulation ticks so checksum assertions measure only the input.
+		world.set_process(false)
+		world.i18n.set_locale("en")
+		var w_minimap = world.minimap
+		w_minimap.set_open(true)
+		await get_tree().process_frame
+		w_minimap.refresh()
+		w_i18n_ok = _rcheck(
+			w_minimap.hint_text() == en_hint, "world.hint_en"
+		) and w_i18n_ok
+		world.i18n.set_locale("de")
+		w_minimap._apply_text()
+		w_i18n_ok = _rcheck(
+			w_minimap.hint_text() == de_hint, "world.hint_de"
+		) and w_i18n_ok
+		world.i18n.set_locale("en")
+		w_minimap._apply_text()
+		var before_placements := int(world.core.world_placement_count())
+		var before_checksum := str(world.core.world_placement_checksum())
+		var before_construction := str(world.core.construction_checksum())
+		var before_population := str(world.core.population_checksum())
+		var before_balance := float(world.core.economy_state().get("balance", 0.0))
+		var save_path: String = world.save_path
+		var save_before := FileAccess.file_exists(save_path)
+		w_minimap.reset_view()
+		w_minimap.refresh()
+		var w_map: Rect2 = w_minimap.map_area()
+		var w_world: Vector2 = w_minimap.fit_rect().get_center() + Vector2(31.0, -17.0)
+		var w_click_local: Vector2 = w_minimap.world_to_panel(w_world)
+		w_click_ok = _rcheck(w_map.has_point(w_click_local), "world.click_inside") and w_click_ok
+		world.first_click_guard = true
+		await _push_left_click(_panel_screen_point(w_minimap, w_click_local))
+		var target_after: Vector3 = world.mayor_camera.target
+		w_click_ok = _rcheck(
+			_near(target_after.x, w_world.x) and _near(target_after.z, w_world.y),
+			"world.click_target"
+		) and w_click_ok
+		w_click_ok = _rcheck(world.first_click_guard, "world.click_consumed") and w_click_ok
+		w_readonly_ok = _rcheck(
+			int(world.core.world_placement_count()) == before_placements
+			and str(world.core.world_placement_checksum()) == before_checksum
+			and str(world.core.construction_checksum()) == before_construction
+			and str(world.core.population_checksum()) == before_population
+			and is_equal_approx(
+				float(world.core.economy_state().get("balance", 0.0)), before_balance
+			)
+			and FileAccess.file_exists(save_path) == save_before,
+			"world.click_readonly"
+		) and w_readonly_ok
+
+		# Clamp: at 0.5x a corner click that maps outside the fit lands on it.
+		w_minimap.reset_view()
+		w_minimap.set_zoom(Minimap.MIN_ZOOM)
+		var w_fit: Rect2 = w_minimap.fit_rect()
+		var w_low_map: Rect2 = w_minimap.map_area()
+		var w_corner_handled: bool = w_minimap.recentre_at(
+			w_low_map.position + Vector2(2.0, 2.0)
+		)
+		var w_clamped: Vector3 = world.mayor_camera.target
+		w_clamp_ok = _rcheck(w_corner_handled, "world.clamp_handled") and w_clamp_ok
+		w_clamp_ok = _rcheck(
+			_near(w_clamped.x, w_fit.position.x) and _near(w_clamped.z, w_fit.position.y),
+			"world.clamp_target"
+		) and w_clamp_ok
+		w_clamp_ok = _rcheck(
+			w_clamped.x >= w_fit.position.x - 0.001
+			and w_clamped.x <= w_fit.end.x + 0.001
+			and w_clamped.z >= w_fit.position.y - 0.001
+			and w_clamped.z <= w_fit.end.y + 0.001,
+			"world.clamp_bounds"
+		) and w_clamp_ok
+
+		# Outside the map square while open still passes through to the world.
+		w_minimap.reset_view()
+		w_minimap.refresh()
+		var before_outside: Vector3 = world.mayor_camera.target
+		world.first_click_guard = true
+		var out_local := Vector2(4.0, 4.0)
+		await _push_left_click(_panel_screen_point(w_minimap, out_local))
+		w_outside_ok = _rcheck(
+			not world.first_click_guard, "world.outside_passthrough"
+		) and w_outside_ok
+		w_outside_ok = _rcheck(
+			world.mayor_camera.target.is_equal_approx(before_outside),
+			"world.outside_no_recentre"
+		) and w_outside_ok
+
+		# Closed panel passes a map click through and moves nothing.
+		w_minimap.set_open(false)
+		await get_tree().process_frame
+		var center_local: Vector2 = w_minimap._map_rect().get_center()
+		var before_closed: Vector3 = world.mayor_camera.target
+		world.first_click_guard = true
+		await _push_left_click(_panel_screen_point(w_minimap, center_local))
+		w_outside_ok = _rcheck(
+			not world.first_click_guard, "world.closed_passthrough"
+		) and w_outside_ok
+		w_outside_ok = _rcheck(
+			world.mayor_camera.target.is_equal_approx(before_closed),
+			"world.closed_no_recentre"
+		) and w_outside_ok
+		w_minimap.set_open(true)
+		await get_tree().process_frame
+
+		# Pad A on the focused panel recentres to the map centre, not a build.
+		w_minimap.reset_view()
+		w_minimap.refresh()
+		w_minimap.grab_focus()
+		w_pad_ok = _rcheck(w_minimap.has_focus(), "world.pad_focus") and w_pad_ok
+		var center_world: Vector2 = w_minimap.fit_rect().get_center()
+		var before_pad_count := int(world.core.world_placement_count())
+		var before_pad_checksum := str(world.core.world_placement_checksum())
+		var pad_world_event := InputEventJoypadButton.new()
+		pad_world_event.button_index = JOY_BUTTON_A
+		pad_world_event.pressed = true
+		world._input(pad_world_event)
+		var pad_target: Vector3 = world.mayor_camera.target
+		w_pad_ok = _rcheck(
+			_near(pad_target.x, center_world.x) and _near(pad_target.z, center_world.y),
+			"world.pad_target"
+		) and w_pad_ok
+		w_readonly_ok = _rcheck(
+			int(world.core.world_placement_count()) == before_pad_count
+			and str(world.core.world_placement_checksum()) == before_pad_checksum,
+			"world.pad_readonly"
+		) and w_readonly_ok
+
+		# Reduced motion: the snap path has no Tween and applies in-frame.
+		world.mayor_camera.set_reduced_motion(true)
+		var before_instant: Vector3 = world.mayor_camera.target
+		w_minimap.set_open(true)
+		w_minimap.reset_view()
+		w_minimap.refresh()
+		var instant_world: Vector2 = w_minimap.fit_rect().get_center() + Vector2(-24.0, 19.0)
+		w_minimap.recentre_at(w_minimap.world_to_panel(instant_world))
+		w_readonly_ok = _rcheck(
+			not world.mayor_camera.is_view_easing()
+			and _near(world.mayor_camera.target.x, instant_world.x)
+			and _near(world.mayor_camera.target.z, instant_world.y)
+			and not world.mayor_camera.target.is_equal_approx(before_instant),
+			"world.reduced_motion_snap"
+		) and w_readonly_ok
+		world.mayor_camera.set_reduced_motion(false)
+		w_readonly_ok = _rcheck(
+			int(world.core.world_placement_count()) == before_placements
+			and str(world.core.world_placement_checksum()) == before_checksum
+			and str(world.core.construction_checksum()) == before_construction
+			and str(world.core.population_checksum()) == before_population
+			and FileAccess.file_exists(save_path) == save_before,
+			"world.final_readonly"
+		) and w_readonly_ok
 
 	var roads_flag := 1 if roads_ok else 0
 	var placements_flag := 1 if placements_ok else 0
@@ -342,9 +669,19 @@ func _ready() -> void:
 	var reset_flag := 1 if reset_ok else 0
 	var layers_flag := 1 if layers_ok else 0
 	var pad_flag := 1 if pad_ok else 0
+	var r_click_flag := 1 if (r_click_ok and w_click_ok) else 0
+	var r_clamp_flag := 1 if (r_clamp_ok and w_clamp_ok) else 0
+	# `outside=0` records that outside/closed clicks were not handled or consumed.
+	var r_outside_flag := 0 if (r_outside_ok and w_outside_ok) else 1
+	var r_readonly_flag := 1 if (r_readonly_ok and w_readonly_ok) else 0
+	var r_pad_flag := 1 if (r_pad_ok and w_pad_ok) else 0
+	var r_i18n_flag := 1 if (i18n_ok and w_i18n_ok) else 0
 	var all_ok: bool = _failures.is_empty() and empty_ok and roads_ok and placements_ok \
 		and camera_ok and toggle_ok and readonly_ok and i18n_ok and throttle_ok \
-		and zoom_ok and clamp_ok and pan_ok and reset_ok and layers_ok and pad_ok
+		and zoom_ok and clamp_ok and pan_ok and reset_ok and layers_ok and pad_ok \
+		and r_click_ok and r_clamp_ok and r_outside_ok and r_readonly_ok \
+		and r_pad_ok and w_click_ok and w_clamp_ok and w_outside_ok \
+		and w_readonly_ok and w_pad_ok and w_i18n_ok
 	if all_ok:
 		print(
 			"MINIMAP status=ok checks=%d roads=%d placements=%d camera=%d toggle=%d readonly=%d i18n=%d"
@@ -356,6 +693,13 @@ func _ready() -> void:
 		print(
 			"MINIMAP_VIEW status=ok checks=%d zoom=%d clamp=%d pan=%d reset=%d layers=%d pad=%d"
 			% [_view_checks, zoom_flag, clamp_flag, pan_flag, reset_flag, layers_flag, pad_flag]
+		)
+		print(
+			"MINIMAP_RECENTRE status=ok checks=%d click=%d clamp=%d outside=%d readonly=%d pad=%d i18n=%d"
+			% [
+				_recentre_checks, r_click_flag, r_clamp_flag, r_outside_flag,
+				r_readonly_flag, r_pad_flag, r_i18n_flag,
+			]
 		)
 		print("MINIMAP_SMOKE status=ok")
 		get_tree().quit(0)
@@ -379,6 +723,36 @@ func _placements_state() -> Dictionary:
 
 func _camera_state() -> Dictionary:
 	return {"x": _camera_x, "z": _camera_z, "yaw_deg": _camera_yaw}
+
+
+func _recentre_target(point: Vector2) -> void:
+	_recentre_calls += 1
+	_last_recentre = point
+
+
+func _pseudo_len(text: String) -> int:
+	return maxi(text.length() + 2, ceili(float(text.length()) * 1.3))
+
+
+func _panel_screen_point(control: Control, local: Vector2) -> Vector2:
+	return control.get_global_transform_with_canvas() * local
+
+
+func _push_left_click(screen_pos: Vector2) -> void:
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = screen_pos
+	press.global_position = screen_pos
+	get_viewport().push_input(press)
+	await get_tree().process_frame
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = screen_pos
+	release.global_position = screen_pos
+	get_viewport().push_input(release)
+	await get_tree().process_frame
 
 
 func _placement(
@@ -429,6 +803,14 @@ func _expect(condition: bool, label: String) -> bool:
 
 func _vcheck(condition: bool, label: String) -> bool:
 	_view_checks += 1
+	_checks += 1
+	if not condition:
+		_failures.append(label)
+	return condition
+
+
+func _rcheck(condition: bool, label: String) -> bool:
+	_recentre_checks += 1
 	_checks += 1
 	if not condition:
 		_failures.append(label)

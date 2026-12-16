@@ -47,6 +47,8 @@ const PhotoGallery = preload("res://photo_gallery.gd")
 const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
+const BuildCatalog = preload("res://build_catalog.gd")
+const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
@@ -379,6 +381,19 @@ const POLICY_MIN_TAX := 0.25
 const POLICY_MAX_TAX := 4.0
 const POLICY_MAX_FUNDING := 2.0
 const POLICY_STEP_SNAP := 0.01
+## Per-zone rate and service funding percentage editor bounds (mirrors
+## `core_city::policy`). The same projection reference base as the standalone
+## editor keeps the monthly-income figures comparable between both scenes.
+const POLICY_MIN_ZONE_RATE := 50
+const POLICY_MAX_ZONE_RATE := 150
+const POLICY_MIN_FUNDING_PERCENT := 50
+const POLICY_MAX_FUNDING_PERCENT := 150
+const POLICY_PERCENT_STEP := 5
+const POLICY_PROJECTION_RESIDENTS := 1000
+const POLICY_PROJECTION_JOBS := 500
+const DASHBOARD_POLICY_ROW_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 
 ## Effective key for a rebindable non-movement action. The mayor hotkey match
 ## and the headless smoke share this lookup, so a Settings rebind applies here
@@ -431,8 +446,11 @@ var weather_forecast
 ## Current weather simulation effect appended to the forecast line, e.g.
 ## `Rain: build 75%`. Rebuilt with the HUD from `construction_summary`.
 var weather_effect_text := ""
-## Throttle for the bridge weather clock: the last whole simulated second.
+## Throttle for the bridge weather clock: the last whole simulated second and
+## the last applied simulation toggle, so a live setting change is picked up on
+## the very next simulated tick instead of waiting for the next second.
 var weather_sim_last_second := -1.0
+var weather_sim_last_affects := true
 var mode := "mayor"
 var placed_root: Node3D
 var road_root: Node3D
@@ -789,6 +807,12 @@ var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
+## Focusable F1 dashboard row that launches the in-game district policy rate
+## and service funding editor, plus that modal panel.
+var dashboard_policy_box: VBoxContainer
+var dashboard_policy_button: Button
+var dashboard_policy_detail: Label
+var district_policy_panel
 # Off-screen, zero-alpha Label proxies that expose the settlement dashboard
 # blocks and the modal status line to screen readers. They never render, take
 # pointer input, or join the focus order.
@@ -875,6 +899,12 @@ var _land_value_band_announced: Dictionary = {}
 ## Counting calls only (never wall-clock timing) keeps the hot-path contract
 ## testable without changing any cadence or simulation behavior.
 var _refresh_counts: Dictionary = {}
+## Mayor build catalog palette (Ctrl+B / Catalog HUD button, docs/100 B-77).
+## Lists every starter blueprint item from `core.starter_library(SEED)`, marks
+## the current selection, and delegates an available-row choice to the existing
+## starter selection path. Session state only: no save or store checksum write.
+var build_catalog
+var catalog_button: Button
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -909,6 +939,7 @@ const CONTROLS_HELP_KEYS := [
 	"R",
 	"X",
 	"Shift+B",
+	"Ctrl+B",
 	"Shift+M",
 	"Shift+U",
 	"Shift+G",
@@ -1574,15 +1605,21 @@ func _process(delta: float) -> void:
 	if construction_tick_accum > CONSTRUCTION_STEP_SECONDS * CONSTRUCTION_MAX_STEPS:
 		construction_tick_accum = CONSTRUCTION_STEP_SECONDS * CONSTRUCTION_MAX_STEPS
 	# Weather simulation modifiers read the same simulated clock and seed as the
-	# visual layer. Configure at most once per simulated second, before the tick
-	# loop, so a slowed site and the HUD describe the same day.
+	# visual layer. Configure at most once per simulated second, or immediately
+	# when the live `weather_affects_sim` toggle changes, before the tick loop,
+	# so a slowed site and the HUD describe the same day.
 	var weather_second := floorf(_game_seconds)
-	if weather_second != weather_sim_last_second:
+	var weather_affects_sim := MenuSettings.ensure_weather_affects_sim_loaded()
+	if (
+		weather_second != weather_sim_last_second
+		or weather_affects_sim != weather_sim_last_affects
+	):
 		weather_sim_last_second = weather_second
+		weather_sim_last_affects = weather_affects_sim
 		core.weather_sim_configure(
 			_game_seconds,
 			SEED,
-			MenuSettings.ensure_weather_affects_sim_loaded()
+			weather_affects_sim
 		)
 	var steps := 0
 	while construction_tick_accum >= CONSTRUCTION_STEP_SECONDS and steps < CONSTRUCTION_MAX_STEPS:
@@ -1699,6 +1736,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
 		return
+	# The build catalog is modal in Mayor view: Ctrl+B toggles it, Esc/B closes
+	# it, and every other key is routed to the panel and swallowed.
+	if build_catalog != null and build_catalog.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_B:
+				_toggle_build_catalog()
+			else:
+				build_catalog.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
 	# The achievements panel is modal. Ctrl+A toggles it, Esc/B closes it, and
 	# every other key is consumed by the panel.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -1746,6 +1797,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.shift_pressed,
 					event.ctrl_pressed
 				)
+		return
+	# District policy rates modal: Esc/B cancels, arrows step, and every other
+	# key is consumed by the panel while it is open.
+	if district_policy_panel != null and district_policy_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			district_policy_panel.handle_key(
+				event.physical_keycode,
+				event.shift_pressed,
+				event.ctrl_pressed
+			)
 		return
 	# Achievements modal: Ctrl+A was verified free (camera presets are Ctrl+1..4
 	# and no build action uses Ctrl+A). Photo mode hides the panel and refuses
@@ -1830,6 +1891,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cancel_settlement_rename()
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
+			return
+		# Ctrl+B opens the Mayor build catalog palette. Plain B stays the starter
+		# cycle and Shift+B stays the blueprint stamp, so the chord is free.
+		if event.ctrl_pressed and not event.shift_pressed \
+				and event.physical_keycode == KEY_B \
+				and mode == "mayor" and not _library_picker_open:
+			_toggle_build_catalog()
 			return
 		# Ctrl+E opens the events calendar modal. It is free in the world (E is
 		# only the Architect "back to Mayor" key in that mode).
@@ -2137,6 +2205,9 @@ func _unhandled_input(event: InputEvent) -> void:
 							_policy_create_default()
 					elif event.shift_pressed and not event.ctrl_pressed:
 						_toggle_pedestrian_tool()
+				KEY_D:
+					if event.shift_pressed and dashboard_visible:
+						_open_district_policy_panel()
 				KEY_J:
 					if dashboard_visible:
 						_policy_toggle_construction()
@@ -2376,6 +2447,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("world_service_coverage_smoke")
 	elif args.has("--camera-presets-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("camera_presets_smoke")
+	elif args.has("--minimap-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	world_root = user_dir
@@ -2985,6 +3058,7 @@ func _setup_ui() -> void:
 	zone_mix_panel.name = "ZoneMixPanel"
 	zone_mix_panel.configure(i18n)
 	dashboard_box.add_child(zone_mix_panel)
+	_setup_dashboard_policy_row(dashboard_box)
 	budget_panel = BudgetBreakdown.new()
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
@@ -3108,6 +3182,8 @@ func _setup_ui() -> void:
 	_setup_events_panel(layer)
 	_setup_achievements(layer)
 	_setup_land_value_panel(layer)
+	_setup_build_catalog(layer)
+	_setup_district_policy_panel(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3168,6 +3244,78 @@ func _on_data_table_closed() -> void:
 	_set_cameras_frozen(false)
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
+
+
+## Focusable F1 dashboard row for the containing district policy's zone rates
+## and service funding. Enter/click or `Shift+D` opens the focused editor.
+func _setup_dashboard_policy_row(dashboard_box: VBoxContainer) -> void:
+	dashboard_policy_box = VBoxContainer.new()
+	dashboard_policy_box.name = "DashboardPolicyRow"
+	dashboard_policy_box.add_theme_constant_override("separation", 0)
+	dashboard_box.add_child(dashboard_policy_box)
+	dashboard_policy_button = Button.new()
+	dashboard_policy_button.name = "DashboardPolicyRates"
+	dashboard_policy_button.focus_mode = Control.FOCUS_ALL
+	dashboard_policy_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	dashboard_policy_button.custom_minimum_size = Vector2(0.0, 26.0)
+	dashboard_policy_button.add_theme_font_size_override("font_size", 13)
+	dashboard_policy_button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_color_override("font_focus_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_color_override("font_hover_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_color_override("font_pressed_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_stylebox_override("normal", _dashboard_policy_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0)))
+	dashboard_policy_button.add_theme_stylebox_override("hover", _dashboard_policy_style(Color(0.12, 0.15, 0.19, 0.6), Color(0.35, 0.42, 0.5)))
+	dashboard_policy_button.add_theme_stylebox_override("pressed", _dashboard_policy_style(Color(0.08, 0.1, 0.14, 0.8), Color(0.98, 0.78, 0.25, 0.7)))
+	dashboard_policy_button.add_theme_stylebox_override("focus", _dashboard_policy_focus_ring())
+	dashboard_policy_button.pressed.connect(_on_dashboard_policy_row_pressed)
+	dashboard_policy_box.add_child(dashboard_policy_button)
+	dashboard_policy_detail = Label.new()
+	dashboard_policy_detail.name = "DashboardPolicyRatesDetail"
+	dashboard_policy_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dashboard_policy_detail.add_theme_font_size_override("font_size", 12)
+	dashboard_policy_detail.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
+	dashboard_policy_detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dashboard_policy_detail.focus_mode = Control.FOCUS_NONE
+	dashboard_policy_box.add_child(dashboard_policy_detail)
+
+
+func _dashboard_policy_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(5)
+	style.content_margin_left = 8.0
+	style.content_margin_right = 8.0
+	style.content_margin_top = 3.0
+	style.content_margin_bottom = 3.0
+	return style
+
+
+func _dashboard_policy_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
+
+
+func _focus_dashboard_policy_row() -> bool:
+	if dashboard_policy_button == null or not dashboard_policy_button.is_inside_tree() \
+			or not dashboard_policy_button.is_visible_in_tree():
+		return false
+	dashboard_policy_button.grab_focus()
+	return dashboard_policy_button.has_focus()
+
+
+func _setup_district_policy_panel(layer: CanvasLayer) -> void:
+	district_policy_panel = DistrictPolicyPanel.new()
+	district_policy_panel.name = "DistrictPolicyPanel"
+	layer.add_child(district_policy_panel)
+	district_policy_panel.configure(i18n)
+	district_policy_panel.confirm_requested.connect(_on_district_policy_confirm_requested)
+	district_policy_panel.closed.connect(_on_district_policy_panel_closed)
 
 
 ## City events calendar (Ctrl+E). The panel is presentation and emits
@@ -3873,6 +4021,146 @@ func _on_achievements_closed() -> void:
 		_ensure_focus_owner(_build_pad)
 
 
+## Mayor build catalog palette (Ctrl+B, docs/100 B-77). The panel is
+## presentation only; the world owns the `starter_library` / `starter_blueprint`
+## reads and reuses `_select_starter`, so selection stays session state and no
+## world, construction, population, economy, or save checksum is written.
+func _setup_build_catalog(layer: CanvasLayer) -> void:
+	catalog_button = Button.new()
+	catalog_button.name = "CatalogButton"
+	catalog_button.text = i18n.t("base.ui.world.catalog_button")
+	catalog_button.focus_mode = Control.FOCUS_ALL
+	catalog_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	catalog_button.anchor_left = 0.5
+	catalog_button.anchor_right = 0.5
+	catalog_button.anchor_top = 1.0
+	catalog_button.anchor_bottom = 1.0
+	catalog_button.offset_left = 428.0
+	catalog_button.offset_right = 572.0
+	catalog_button.offset_top = -100.0
+	catalog_button.offset_bottom = -60.0
+	catalog_button.add_theme_font_size_override("font_size", 14)
+	catalog_button.add_theme_color_override("font_color", Color(0.98, 0.88, 0.60))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.11, 0.10, 0.05, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	catalog_button.add_theme_stylebox_override("focus", ring)
+	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
+	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
+	catalog_button.pressed.connect(_toggle_build_catalog)
+	layer.add_child(catalog_button)
+
+	build_catalog = BuildCatalog.new()
+	build_catalog.name = "BuildCatalog"
+	layer.add_child(build_catalog)
+	build_catalog.configure(i18n)
+	build_catalog.select_requested.connect(_on_build_catalog_select_requested)
+	build_catalog.closed.connect(_on_build_catalog_closed)
+
+
+func _on_build_catalog_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_build_catalog() -> bool:
+	if build_catalog == null:
+		return false
+	if build_catalog.is_open():
+		return _close_build_catalog()
+	return _open_build_catalog()
+
+
+func _open_build_catalog() -> bool:
+	if build_catalog == null:
+		return false
+	if build_catalog.is_open():
+		return true
+	if mode != "mayor":
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	_refresh_starter_order()
+	if not build_catalog.open(_build_catalog_state()):
+		return false
+	_set_cameras_frozen(true)
+	return true
+
+
+func _close_build_catalog() -> bool:
+	if build_catalog == null or not build_catalog.is_open():
+		return false
+	return build_catalog.close()
+
+
+func _build_catalog_state() -> Dictionary:
+	var catalog: Dictionary = {}
+	if core == null:
+		catalog = {"ok": false, "error_code": "no_core"}
+	else:
+		catalog = core.starter_library(SEED)
+	var ok := bool(catalog.get("ok", false))
+	var items: Array = []
+	if ok:
+		var raw_items = catalog.get("items", [])
+		if raw_items is Array:
+			items = (raw_items as Array).duplicate(true)
+	var selected := str(blueprint_info.get("id", ""))
+	if not selected.begins_with("base:"):
+		selected = ""
+	return {
+		"ok": ok,
+		"error_code": str(catalog.get("error_code", catalog.get("error", "unknown"))),
+		"age": str(catalog.get("age", "")),
+		"items": items,
+		"selected_id": selected,
+	}
+
+
+func _on_build_catalog_select_requested(id: String) -> void:
+	if build_catalog == null or core == null:
+		return
+	if not _refresh_starter_order():
+		build_catalog.refresh(_build_catalog_state())
+		build_catalog.report_failure("unavailable")
+		return
+	var index := starter_ids.find(id)
+	if index < 0:
+		var available := false
+		var catalog: Dictionary = core.starter_library(SEED)
+		if bool(catalog.get("ok", false)):
+			for item in catalog.get("items", []):
+				if item is Dictionary and str(item.get("id", "")) == id:
+					available = bool(item.get("available", false))
+					break
+		if not available:
+			build_catalog.refresh(_build_catalog_state())
+			build_catalog.report_failure("unavailable")
+			return
+		# The curated campaign order stays intact until the player explicitly
+		# chooses another available starter from the catalog.
+		starter_ids.append(id)
+		index = starter_ids.size() - 1
+	if _campaign_guided_step == "house":
+		_campaign_explicit_cycle = true
+	if _select_starter(index, true):
+		_update_hud()
+		build_catalog.refresh(_build_catalog_state())
+		build_catalog.report_selected(id)
+	else:
+		build_catalog.refresh(_build_catalog_state())
+		build_catalog.report_failure("starter_failed")
+
+
 func _reset_achievement_announcements() -> void:
 	_achievements_seen.clear()
 	_achievements_seeded = false
@@ -4065,6 +4353,9 @@ func _photo_hud_items() -> Array:
 		land_value_panel,
 		pedestrian_chip,
 		achievements_panel,
+		build_catalog,
+		catalog_button,
+		district_policy_panel,
 		bus_chip,
 		bus_button,
 		bus_markers_chip,
@@ -5006,6 +5297,17 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	# The build catalog is modal in Mayor view: pad navigation and B belong to
+	# its focus ring before GUI focus or the build dispatcher.
+	if build_catalog != null and build_catalog.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var catalog_action := _gamepad_action_for_event(event)
+			if not catalog_action.is_empty():
+				build_catalog.handle_pad(catalog_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The achievements panel is modal: pad navigation and B belong to its focus
 	# ring before GUI focus or the build dispatcher.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -5042,6 +5344,15 @@ func _input(event: InputEvent) -> void:
 			var land_action := _gamepad_action_for_event(event)
 			if not land_action.is_empty():
 				land_value_panel.handle_pad(land_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
+	if district_policy_panel != null and district_policy_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var policy_panel_action := _gamepad_action_for_event(event)
+			if not policy_panel_action.is_empty():
+				district_policy_panel.handle_pad(policy_panel_action)
 			get_viewport().set_input_as_handled()
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
@@ -5213,8 +5524,12 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
+	if build_catalog != null and build_catalog.is_open():
+		return build_catalog.handle_pad(action)
 	if achievements_panel != null and achievements_panel.is_open():
 		return achievements_panel.handle_pad(action)
+	if district_policy_panel != null and district_policy_panel.is_open():
+		return district_policy_panel.handle_pad(action)
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
@@ -5270,16 +5585,32 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and dashboard_policy_button != null \
+			and dashboard_policy_button.has_focus() \
+			and DASHBOARD_POLICY_ROW_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_accept":
+			handled = _open_district_policy_panel()
+		elif action == "ui_down" and budget_panel != null:
+			handled = budget_panel.focus_first()
+		elif action == "ui_up" and zone_mix_panel != null:
+			handled = zone_mix_panel.focus_last()
+		elif action == "ui_up" and demand_panel != null:
+			handled = demand_panel.focus_last()
+		else:
+			handled = true
 	elif dashboard_visible and budget_panel != null and budget_panel.has_row_focus() \
 			and BUDGET_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and budget_panel.focused_index() == 0 \
-				and zone_mix_panel != null:
-			handled = zone_mix_panel.focus_last()
-		elif action == "ui_up" and budget_panel.focused_index() == 0 \
-				and demand_panel != null:
-			handled = demand_panel.focus_last()
+		elif action == "ui_up" and budget_panel.focused_index() == 0:
+			if dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif zone_mix_panel != null:
+				handled = zone_mix_panel.focus_last()
+			elif demand_panel != null:
+				handled = demand_panel.focus_last()
 		else:
 			handled = budget_panel.handle_pad(action)
 	elif dashboard_visible and zone_mix_panel != null and zone_mix_panel.has_row_focus() \
@@ -5290,9 +5621,11 @@ func _dispatch_gamepad(action: String) -> bool:
 				and demand_panel != null:
 			handled = demand_panel.focus_last()
 		elif action == "ui_down" \
-				and zone_mix_panel.focused_index() == zone_mix_panel.rows().size() - 1 \
-				and budget_panel != null:
-			handled = budget_panel.focus_first()
+				and zone_mix_panel.focused_index() == zone_mix_panel.rows().size() - 1:
+			if dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif budget_panel != null:
+				handled = budget_panel.focus_first()
 		else:
 			handled = zone_mix_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
@@ -5300,13 +5633,13 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_down" \
-				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
-				and zone_mix_panel != null:
-			handled = zone_mix_panel.focus_first()
-		elif action == "ui_down" \
-				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
-				and budget_panel != null:
-			handled = budget_panel.focus_first()
+				and demand_panel.focused_index() == demand_panel.rows().size() - 1:
+			if zone_mix_panel != null:
+				handled = zone_mix_panel.focus_first()
+			elif dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif budget_panel != null:
+				handled = budget_panel.focus_first()
 		else:
 			handled = demand_panel.handle_pad(action)
 	else:
@@ -6414,7 +6747,8 @@ func _setup_minimap() -> void:
 		i18n,
 		Callable(core, "roads"),
 		Callable(core, "world_placements"),
-		Callable(self, "_minimap_camera_state")
+		Callable(self, "_minimap_camera_state"),
+		Callable(self, "_minimap_recentre")
 	)
 	minimap.set_open(false)
 
@@ -6429,6 +6763,36 @@ func _minimap_camera_state() -> Dictionary:
 		"z": mayor_camera.target.z,
 		"yaw_deg": mayor_camera.yaw_deg,
 	}
+
+
+## Recentre the Mayor camera from a minimap click or key/pad activation. The
+## point arrives already mapped and clamped by the minimap; this re-clamps it to
+## the fitted snapshot bounds, cancels camera easing/intro/follow, snaps the
+## target's terrain height, and writes only presentation state. No world,
+## simulation, save, or checksum mutation.
+func _minimap_recentre(point: Vector2) -> bool:
+	if mayor_camera == null or mode != "mayor":
+		return false
+	if not is_finite(point.x) or not is_finite(point.y):
+		return false
+	if minimap != null:
+		var fit: Rect2 = minimap.fit_rect()
+		if fit.size.x > 0.0 and fit.size.y > 0.0:
+			point.x = clampf(point.x, fit.position.x, fit.end.x)
+			point.y = clampf(point.y, fit.position.y, fit.end.y)
+	if campaign_intro_active:
+		_cancel_campaign_intro()
+	if follow_active:
+		_stop_follow()
+	var y: float = mayor_camera.target.y
+	if core != null:
+		var ground: float = core.world_height_at(SEED, point.x, point.y)
+		if ground >= 0.0:
+			y = ground
+	# Snapping is the shipped behaviour and needs no Reduced-motion branch.
+	mayor_camera.cancel_view_ease()
+	mayor_camera.focus(Vector3(point.x, y, point.y))
+	return true
 
 
 ## Plain M in Mayor mode. A view toggle only: no bridge write, no simulation
@@ -11163,6 +11527,10 @@ func _enter_photo_mode() -> bool:
 		_close_events_panel()
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
+	if build_catalog != null and build_catalog.is_open():
+		build_catalog.close()
+	if district_policy_panel != null and district_policy_panel.is_open():
+		district_policy_panel.cancel()
 	if bus_mode:
 		_exit_bus_mode()
 	if land_value_panel != null and land_value_panel.is_open():
@@ -11198,6 +11566,8 @@ func _exit_photo_mode() -> bool:
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
 	_update_tourism_markers()
+	if build_catalog != null and build_catalog.is_open():
+		build_catalog.close()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
@@ -11538,6 +11908,8 @@ func _close_settlement_screen() -> void:
 func _toggle_dashboard() -> bool:
 	if settlement_screen_visible:
 		_close_settlement_screen()
+	if district_policy_panel != null and district_policy_panel.is_open():
+		district_policy_panel.cancel()
 	dashboard_visible = not dashboard_visible
 	settlement_release_armed_id = -1
 	settlement_remove_armed_id = -1
@@ -11769,6 +12141,7 @@ func _update_dashboard() -> void:
 		SEED, district_center.x, district_center.y, DISTRICT_RADIUS_M
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
+	_refresh_dashboard_policy_row(policy_state)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	_refresh_demand_hints()
 	_refresh_waste_state()
@@ -13302,6 +13675,286 @@ func _policy_refresh_dashboard() -> void:
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+
+
+# --- In-game district policy rates panel (docs/57 §5.3) --------------------
+
+func _on_dashboard_policy_row_pressed() -> void:
+	_open_district_policy_panel()
+
+
+func _on_district_policy_panel_closed() -> void:
+	if photo_mode != null and photo_mode.is_active():
+		return
+	if dashboard_visible and dashboard_policy_button != null:
+		dashboard_policy_button.grab_focus()
+	else:
+		_ensure_focus_owner(_build_pad)
+
+
+## Open the focused editor for the smallest-id policy containing the same
+## district centre as the Policies section. Read-only projections are passed
+## as a bound callable; every write stays behind the Confirm signal.
+func _open_district_policy_panel() -> bool:
+	if district_policy_panel == null or not dashboard_visible:
+		return false
+	if district_policy_panel.is_open():
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	var target := _policy_edit_target(SEED)
+	var model := {
+		"ok": bool(target.get("ok", false)),
+		"error_code": str(target.get("error_code", "")),
+	}
+	if bool(target.get("ok", false)):
+		var policy: Dictionary = target.get("policy", {})
+		var id := int(policy.get("id", 0))
+		var reference := _policy_service_upkeep_reference()
+		var reference_ok := bool(reference.get("ok", false))
+		var base_per_day := float(reference.get("base_per_day", -1.0)) if reference_ok else -1.0
+		var month_days := float(reference.get("month_days", 30.0)) if reference_ok else 30.0
+		model["policy_id"] = id
+		model["policy_name"] = str(policy.get("name", ""))
+		model["committed"] = _policy_editable_values(policy)
+		model["projection_residents"] = POLICY_PROJECTION_RESIDENTS
+		model["projection_jobs"] = POLICY_PROJECTION_JOBS
+		model["preview"] = Callable(self, "_district_policy_preview").bind(
+			id, base_per_day, month_days
+		)
+	return district_policy_panel.open_panel(model)
+
+
+func _district_policy_preview(
+	pending: Dictionary, id: int, service_base_per_day: float, month_days: float
+) -> Dictionary:
+	if core == null or id <= 0:
+		return {}
+	var zone: Dictionary = core.district_policy_zone_projection(
+		SEED,
+		id,
+		int(pending.get("residential", 100)),
+		int(pending.get("commercial", 100)),
+		int(pending.get("industrial", 100)),
+		POLICY_PROJECTION_RESIDENTS,
+		POLICY_PROJECTION_JOBS
+	)
+	var funding: Dictionary = {"ok": false, "error_code": "unavailable"}
+	if is_finite(service_base_per_day) and service_base_per_day >= 0.0:
+		funding = core.district_policy_service_funding_projection(
+			SEED,
+			id,
+			int(pending.get("funding", 100)),
+			service_base_per_day
+		)
+	return {
+		"zone": zone,
+		"funding": funding,
+		"month_days": month_days,
+		"service_base_per_day": service_base_per_day,
+	}
+
+
+## Neutral civic-service upkeep per day from the dashboard's existing budget
+## breakdown payload. Closed/unavailable treasury data returns ok=false so the
+## panel shows the unavailable line instead of a fabricated base.
+func _policy_service_upkeep_reference() -> Dictionary:
+	if core == null:
+		return {"ok": false}
+	var budget: Dictionary = core.budget_breakdown(SEED)
+	if not bool(budget.get("ok", false)) or not bool(budget.get("open", false)):
+		return {"ok": false}
+	var month_days := 30.0
+	var period = budget.get("period", null)
+	if period is Dictionary:
+		var raw_days = (period as Dictionary).get("month_days", null)
+		if _policy_is_number(raw_days) and is_finite(float(raw_days)) and float(raw_days) > 0.0:
+			month_days = float(raw_days)
+	for line in budget.get("lines", []):
+		if not (line is Dictionary):
+			continue
+		var entry: Dictionary = line
+		if str(entry.get("category", "")) != "service_funding":
+			continue
+		if not bool(entry.get("available", false)):
+			continue
+		var amount = entry.get("amount", null)
+		if _policy_is_number(amount):
+			return {
+				"ok": true,
+				"base_per_day": maxf(0.0, float(amount) / month_days),
+				"month_days": month_days,
+			}
+	return {"ok": false}
+
+
+## Stored whole-percentage view used by the dashboard row and the panel.
+## Zone rates default to neutral 100% and are clamped by the bridge payload;
+## service funding reads the bridge's stored percentage and preserves a
+## legacy out-of-band multiplier so the panel can show and normalise it.
+func _policy_zone_rates(policy: Dictionary) -> Dictionary:
+	var rates := {"residential": 100, "commercial": 100, "industrial": 100}
+	var raw = policy.get("zone_rates", null)
+	if raw is Dictionary:
+		for zone in ["residential", "commercial", "industrial"]:
+			var value = (raw as Dictionary).get(zone, 100)
+			if _policy_is_number(value):
+				rates[zone] = clampi(
+					int(round(float(value))),
+					POLICY_MIN_ZONE_RATE,
+					POLICY_MAX_ZONE_RATE
+				)
+	return rates
+
+
+func _policy_editable_values(policy: Dictionary) -> Dictionary:
+	var rates := _policy_zone_rates(policy)
+	var funding := 100
+	var percent = policy.get("service_funding_percent", null)
+	if _policy_is_number(percent):
+		funding = int(round(float(percent)))
+	else:
+		var multiplier = policy.get("service_funding", null)
+		if _policy_is_number(multiplier):
+			funding = int(round(float(multiplier) * 100.0))
+	return {
+		"residential": int(rates.get("residential", 100)),
+		"commercial": int(rates.get("commercial", 100)),
+		"industrial": int(rates.get("industrial", 100)),
+		"funding": funding,
+	}
+
+
+func _refresh_dashboard_policy_row(policy_state: Dictionary) -> void:
+	if dashboard_policy_button == null:
+		return
+	var title: String = i18n.t("base.ui.district_policy.row_title")
+	var key_hint: String = i18n.t("base.ui.district_policy.row_key_hint")
+	dashboard_policy_button.text = "%s · %s" % [title, key_hint]
+	var summary := ""
+	if not bool(policy_state.get("ok", false)):
+		summary = i18n.t("base.ui.dashboard.body.policies_unavailable")
+	else:
+		var policy := _containing_policy(_policy_array(policy_state), _district_center_xz())
+		if policy.is_empty():
+			summary = i18n.t("base.ui.district_policy.row_unavailable")
+		else:
+			var values := _policy_editable_values(policy)
+			summary = i18n.t("base.ui.district_policy.row_summary", {
+				"residential": i18n.format_int(int(values.get("residential", 100))),
+				"commercial": i18n.format_int(int(values.get("commercial", 100))),
+				"industrial": i18n.format_int(int(values.get("industrial", 100))),
+				"funding": i18n.format_int(int(values.get("funding", 100))),
+			})
+	if dashboard_policy_detail != null:
+		dashboard_policy_detail.text = summary
+		dashboard_policy_detail.accessibility_name = title.left(92)
+		dashboard_policy_detail.accessibility_description = summary.left(92)
+	dashboard_policy_button.accessibility_name = title.left(92)
+	dashboard_policy_button.accessibility_description = ("%s · %s" % [summary, key_hint]).left(92)
+
+
+## Apply only the pending rates/funding through the dedicated bridge setters.
+## An unchanged request writes nothing and returns unchanged=true.
+func _confirm_district_policy_changes(pending: Dictionary) -> Dictionary:
+	var target := _policy_edit_target(SEED)
+	if not bool(target.get("ok", false)):
+		return {"ok": false, "error_code": str(target.get("error_code", "no_policy"))}
+	var policy: Dictionary = target.get("policy", {})
+	var id := int(policy.get("id", 0))
+	if id <= 0:
+		return {"ok": false, "error_code": "invalid_record"}
+	var current := _policy_editable_values(policy)
+	var requested := {
+		"residential": clampi(
+			int(pending.get("residential", 100)),
+			POLICY_MIN_ZONE_RATE,
+			POLICY_MAX_ZONE_RATE
+		),
+		"commercial": clampi(
+			int(pending.get("commercial", 100)),
+			POLICY_MIN_ZONE_RATE,
+			POLICY_MAX_ZONE_RATE
+		),
+		"industrial": clampi(
+			int(pending.get("industrial", 100)),
+			POLICY_MIN_ZONE_RATE,
+			POLICY_MAX_ZONE_RATE
+		),
+		"funding": clampi(
+			int(pending.get("funding", 100)),
+			POLICY_MIN_FUNDING_PERCENT,
+			POLICY_MAX_FUNDING_PERCENT
+		),
+	}
+	var rates_changed := int(requested["residential"]) != int(current["residential"]) \
+		or int(requested["commercial"]) != int(current["commercial"]) \
+		or int(requested["industrial"]) != int(current["industrial"])
+	var funding_changed := int(requested["funding"]) != int(current["funding"])
+	if not rates_changed and not funding_changed:
+		return {"ok": true, "unchanged": true, "policy": policy}
+	var latest: Dictionary = policy
+	if rates_changed:
+		var rates_result: Dictionary = core.district_policy_set_zone_tax_rates(
+			SEED,
+			id,
+			int(requested["residential"]),
+			int(requested["commercial"]),
+			int(requested["industrial"])
+		)
+		if not bool(rates_result.get("ok", false)):
+			return {"ok": false, "error_code": _policy_error_code(rates_result)}
+		latest = rates_result.get("policy", latest)
+	if funding_changed:
+		var funding_result: Dictionary = core.district_policy_set_service_funding(
+			SEED, id, int(requested["funding"])
+		)
+		if not bool(funding_result.get("ok", false)):
+			if rates_changed:
+				# Keep the failed confirm atomic from the dashboard's point of
+				# view: restore the rates the first setter already replaced.
+				core.district_policy_set_zone_tax_rates(
+					SEED,
+					id,
+					int(current["residential"]),
+					int(current["commercial"]),
+					int(current["industrial"])
+				)
+			return {"ok": false, "error_code": _policy_error_code(funding_result)}
+		latest = funding_result.get("policy", latest)
+	return {
+		"ok": true,
+		"policy": latest,
+		"rates_changed": rates_changed,
+		"funding_changed": funding_changed,
+		"values": requested,
+	}
+
+
+func _on_district_policy_confirm_requested(pending: Dictionary) -> void:
+	var result := _confirm_district_policy_changes(pending)
+	if bool(result.get("ok", false)):
+		var unchanged := bool(result.get("unchanged", false))
+		_set_modal(
+			i18n.t(
+				"base.ui.district_policy.no_changes" if unchanged
+				else "base.ui.district_policy.confirmed"
+			),
+			false
+		)
+		dashboard_refresh_accum = 0.0
+		if dashboard_visible:
+			_update_dashboard()
+		if district_policy_panel != null and district_policy_panel.is_open():
+			if unchanged:
+				district_policy_panel.close()
+			else:
+				district_policy_panel.notify_saved()
+		return
+	var code := str(result.get("error_code", "failed"))
+	_set_modal(i18n.t("base.ui.policies.failed", {"code": code}), true)
+	if district_policy_panel != null:
+		district_policy_panel.show_error(i18n.t("base.ui.district_policy.failed", {"code": code}))
 
 ## Smallest-id policy whose inclusive XZ circle contains `point`.
 func _containing_policy(policies: Array, point: Vector2) -> Dictionary:
@@ -17144,7 +17797,7 @@ func _run_controls_help_smoke() -> void:
 			"I / U / K", "F1", "F5 / F9", "F10", "? / F12",
 			"Shift+M", "Shift+U", "Shift+G", "Shift+T", "F", "Shift+F",
 			"O / Shift+O", "F7 / Shift+F7", "F3 / Ctrl+F3", "Ctrl+E",
-			"Ctrl+T", "P"]:
+			"Ctrl+B", "Ctrl+T", "P"]:
 		if not tokens.has(required):
 			status = "missing:" + required
 			break

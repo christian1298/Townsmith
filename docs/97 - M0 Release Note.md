@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-26
 tags: [release, m0, vertical-slice]
 ---
 
@@ -55,6 +55,7 @@ Start at **New City**. **Resume City** appears only when a valid save exists.
 | Esc | Leave a mode, close a panel, or open the pause menu |
 | R | Rotate the placement 90° |
 | B | Cycle the starter blueprint |
+| Ctrl+B / HUD **Catalog** | Open the build catalog palette |
 | I | Add an industry site to the selected completed job building |
 | U | Add a utility site to the selected completed job building |
 | K | Add a service site to the selected completed job building |
@@ -453,8 +454,16 @@ Content manifests can declare exact requirements (`requires: ["ns:pack@1.2.0"]`)
 
 `P` (or pad **L3**) enters a photo mode that hides every HUD, overlay, and outline, freezes the simulation exactly like a pause, keeps the camera live, and refuses edits. `F12` writes `user://screenshots/<city>-<day>-<tick>.png` with a naming toast, excluding the hint and toast from the capture. Exit restores the exact prior visibility (including a hidden HUD), the perf-HUD preference, and the remembered 1×/2×/4× rate; entry and exit announce once through the zero-alpha live region. Contract: `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1`; [[102 - Settings and Accessibility]].
 
+#### Mayor build catalog
+
+`Ctrl+B` (or the focusable HUD **Catalog** button above Bulldoze) opens a modal palette of all 20 starter blueprints from `starter_library(SEED)`, grouped Residential/Industry/Civic with localized name, category, age, age-lock availability, and HUD-formatted cost. The active starter is marked `Selected ·` and focused; Up/Down or the D-pad moves the gold ring, Enter/A selects an available row through the existing starter path (ghost/preview and HUD update; plain `B` still cycles the starter kit), and locked rows refuse locally with a localized reason. Esc/B closes without pausing and restores focus; photo mode hides it and blocks `Ctrl+B`; empty/failed catalogs show localized reasons; EN/DE labels differ and a11y names stay within 120 characters under pseudo expansion; Reduced motion reveals instantly. Selection is session state only and leaves store checksums and saves unchanged. Contract: `BUILD_CATALOG status=ok checks=<n> open=1 rows=20 select=1 locked=1 cost=1 close=1 pad=1 readonly=1 i18n=1`; `scripts/smoke_build_catalog.sh`; docs/100 B-77, docs/101, docs/102.
+
 #### Process fixes
 
 - **Conflict-marker merge.** A Wave 78 merge carried `<<<<<<<` markers into `docs/86`, `docs/101`, and `docs/104`. #910 removed them and added a `Conflict markers` CI job that scans tracked files with `grep -rIn -E '^(<<<<<<< |>>>>>>> )'` and fails with `CONFLICT_MARKERS status=error` (success prints `CONFLICT_MARKERS status=ok`). The local pre-push guard is `git grep -c '^<<<<<<< ' -- .` returning nothing. No blame is implied: the job now makes the failure impossible to merge unnoticed.
 - **Integration train.** #905 (`chore/wave78-train`) landed the sixteen mutually-blocking Wave 78 PRs through one integration branch and one merge to master. Table-heavy docs and save/protocol edits were resolved once, the full gate ran once on the integrated tree instead of sixteen times on stale bases, and master stayed releasable between slices.
 - **Windows temp-path test fix.** The server's corrupt-save stats test built its temp directory name from the test thread name, which contains `::` on Windows and is not a valid path component. The test now uses `townsmith_stats_<pid>` only, so it runs cross-platform without a Windows-only skip.
+
+### Wave 87 environment settings rows (2026-12-26)
+
+The shared Settings panel now exposes all three existing environment gameplay toggles as keyboard/gamepad focus stops with EN/DE labels and bounded screen-reader descriptions: **Day/night cycle**, **Weather visuals**, and **Weather affects simulation**. Each row reflects the live value, previews immediately (day/night pins noon, weather visuals hide/show rain and snow, weather affects simulation applies on the next simulated tick and stays neutral Off), restores on Cancel, resets with Reset defaults, and persists on Save beside the existing camera/toast choices under `[gameplay]` in the active profile's `settings.cfg`; the pause menu's audio save preserves them. Defaults stay On/On/On and leave save bytes, world checksums, and existing smoke markers unchanged. Contract: `ENV_SETTINGS_ROWS status=ok checks=33 daynight=1 weather=1 sim=1 live=1 persist=1 cancel=1 reset=1 pad=1 i18n=1` (`scripts/smoke_env_settings.sh`); docs/100 B-81, docs/101, docs/102.

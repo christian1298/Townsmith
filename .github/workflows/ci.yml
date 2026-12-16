@@ -368,7 +368,8 @@ jobs:
             smoke_keybind_conflicts \
             smoke_pack_fonts \
             smoke_mod_requires \
-            smoke_bug_bundle; do
+            smoke_bug_bundle \
+            smoke_env_settings; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
           done
@@ -415,6 +416,7 @@ jobs:
             smoke_content_mismatch \
             smoke_policy_editor \
             smoke_tax_sliders \
+            smoke_district_policy_ui \
             smoke_blueprint_browser \
             smoke_world_library \
             smoke_road_drag \
@@ -448,8 +450,8 @@ jobs:
             smoke_upgrade_visuals \
             smoke_achievements \
             smoke_event_markers \
-            smoke_zone_mix \
-            smoke_bus_markers; do
+            smoke_bus_markers \
+            smoke_build_catalog; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

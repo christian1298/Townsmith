@@ -16,6 +16,7 @@ extends Node
 ##
 ## Prints exactly:
 ##   CONTROLS_OVERLAY status=ok checks=<n> actions=<n> rebind=1 groups=<n> pad=1 scroll=1 focus=1
+## (`actions` counts every row in the live catalog, including Build catalog.)
 
 const MenuSettings = preload("res://menu_settings.gd")
 const PauseMenu = preload("res://pause_menu.gd")
@@ -24,7 +25,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
 const GROUPS := ["camera", "build", "time", "ui", "world", "photo"]
-const EXPECTED_ACTIONS := 89
+const EXPECTED_ACTIONS := 90
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -85,6 +86,7 @@ func _run() -> void:
 		"terraform": "Shift+T",
 		"photo_mode": "P",
 		"events_panel": "Ctrl+E",
+		"build_catalog": "Ctrl+B",
 		"data_table": "Ctrl+T",
 		"perf_hud": "F3",
 		"perf_hud_page": "Ctrl+F3",
