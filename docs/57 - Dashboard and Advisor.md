@@ -27,6 +27,7 @@ In:
 - a pure `core_city::advisor` module with stable message codes, severity, title, detail, and named params;
 - rules for food, water, power, jobs, vacancies, happiness, commute, roads, construction, debt, and bankruptcy;
 - a `City Dashboard` overlay with population, district, policies, work, wellbeing, services, treasury, industry, roads, and construction sections;
+- a read-only **Next milestone** section inside the dashboard body (directly below the Population section) showing the current population, claimed count, and the next unclaimed population milestone in threshold order with its localized name, threshold, percent progress (clamped 0–100%), remaining residents, reward funds, a clear `Ready` state when reached, an all-claimed state, and `—` for absent/unloaded/empty payloads; it adds no bridge mutation, save field, checksum, or focus control (§5.13);
 - an expandable monthly **Budget breakdown** under the dashboard body, rendered from the treasury ledger's own categories with signed amounts, ranked utility/service/loan contributors, a `—` fallback for categories with no monthly window, and EN/DE keyboard/pad rows (§5.11);
 - a read-only **Zone mix** section inside the dashboard (below the body and above Budget breakdown) showing painted cell counts and percentages for residential, commercial, industrial, park, total zoned cells, and the home/work mix for the selected settlement or the city-wide total; each 4 m cell is attributed to the nearest containing settlement by its centre, the section labels the scope honestly, shows a named `No zoned cells yet` empty state with `—`, is EN/DE and pad-focusable with bounded a11y names, and its `zone_mix_state(seed)` bridge payload adds no save field or checksum (§5.12);
 - a read-only **Zone growth** section beside the budget breakdown that reports painted candidate cells, ready/blocked counts, and per-reason blockers from `zone_growth_readiness(seed)` with `—` empty state, EN/DE labels, bounded a11y names, and no focusable rows (§5.12);
@@ -46,7 +47,7 @@ Out:
 - clickable advice that selects or centres a building;
 - acknowledged, dismissed, or persisted notifications;
 - charts, history, trend lines, or time-series;
-- a new standalone dashboard window or dock; the read-only Zone mix section (§5.12) lives inside the existing dashboard, the focus and settlement controls live inside the existing District and Settlements sections, and the Policies section adds eight read-only strings plus six compact-editor strings while the settlement section adds eighteen selector/detail strings plus three tax-control strings; developer-only debug text stays English;
+- a new standalone dashboard window or dock; the read-only Next milestone row (§5.13) lives inside the existing dashboard body and adds five localized strings, the read-only Zone mix section (§5.12) lives inside the existing dashboard, the focus and settlement controls live inside the existing District and Settlements sections, and the Policies section adds eight read-only strings plus six compact-editor strings while the settlement section adds eighteen selector/detail strings plus three tax-control strings; developer-only debug text stays English;
 - automated pause, advisor actions, or policy changes outside the compact dashboard editor;
 - per-citizen or per-household advice.
 
@@ -293,6 +294,8 @@ The panel digest is not the settlement, district, or policy checksum; the distri
 
 ```text
 Population   2 residents / 2 housing (0 vacant)
+Next milestone 2 residents · 0 / 6 claimed
+             First hundred residents · 100 residents · 2% · 98 to go · +500 funds
 District     Settlement focus: Settlement 1
              2 residents · 2 housing (0 vacant)
              2 jobs · 2 employed
@@ -506,6 +509,18 @@ Each cell carries its snapped `(x, z)` and kind, a `ready` flag, a priority reas
 The dashboard's **Maintenance** section (`godot/maintenance_panel.gd`) sits below **Budget breakdown** and consumes one read-only `world_repair_all_preview(SEED)` payload per existing dashboard refresh. The bridge scans every placement once and returns the eligible completed, damaged items with unique ids, the summed single-repair `total_cost`, and per-reason `skips` (`not_complete`, `at_full_condition`); a zero-eligible batch reports `at_full_condition` (or `not_complete` when only sites are incomplete), and a closed/short treasury reports `treasury_closed`/`insufficient_funds`. The panel formats the eligible count and total cost with the locale formatter and disables **Repair all** with a localized reason when `can_repair` is false.
 
 Pressing **Repair all** opens an inline confirmation that names the exact count and cost and focuses **Cancel** by default. Cancel, Esc, B, or pad B close only the confirmation, keep the dashboard open, and restore focus to **Repair all**. Confirming emits `repair_all_requested` once; the world calls `world_repair_all(SEED)` once, charges the previewed total through the same treasury path as single repair, restores each planned building with the same condition/anchor repair semantics, refreshes the dashboard/HUD, and announces the result through the existing toast and live region. Refusals keep the existing vocabulary and leave placements, treasury, construction, checksums, and save bytes untouched. The action is blocked while photo mode is active (the dashboard owns the hidden surface); panel and confirm reveals go through `UiMotion`, so **Reduced motion** is instant. Down from the last budget row or Up from the first Maintenance control crosses by pad, and the headless contract is `scripts/smoke_repair_all.sh` (`REPAIR_ALL status=ok checks=<n> preview=1 count=2 confirm=1 charge=1 atomic=1 funds=1 persist=1 cancel=1 pad=1 i18n=1`).
+### 5.13 Next milestone progress row
+
+The dashboard body includes a read-only **Next milestone** section directly after **Population** (`_milestones_section` in `godot/world_placement.gd`). `_update_dashboard` calls `core.milestones_state(SEED)` once per 0.5 s rebuild and passes that derived payload straight to the formatter; the call takes no writable state and adds no save field, checksum, toast, or second simulation. It renders as plain dashboard RichTextLabel text alongside Population, Age, Research, and Tutorial, so it adds no focusable Control to the keyboard or pad chain.
+
+- **Header line:** current population and claimed count from the payload (`2 residents · 0 / 6 claimed`, locale-formatted).
+- **Next unclaimed milestone:** entries are sorted by ascending threshold then stable id, so an unordered payload still picks the lowest unclaimed threshold. The line names the localized `name_key`, threshold, clamped `population / threshold` percentage, remaining residents, and reward (`First hundred residents · 100 residents · 2% · 98 to go · +500 funds`), with EN/DE number formatting (for example `+10.000 Staatskasse` in German).
+- **Ready:** if the unclaimed entry has `available=true` or `population >= threshold`, the status reads `Ready` (EN) / `Bereit` (DE) instead of the remaining line; the display never marks the claim itself because the core auto-claims on tick.
+- **Complete:** when all six entries are claimed the summary reads `6 / 6 claimed` and the row shows `All milestones claimed.` / `Alle Meilensteine eingelöst.`
+- **Unavailable/empty:** a missing, `ok=false`, `open=false` (population runtime not open), malformed, or empty payload renders `—` instead of fabricated residents or rewards.
+- **Lifecycle:** the section hides with the rest of the dashboard on `F1`/`Esc` close and in photo mode, and returns when photo mode exits. The row is not exposed as a separate a11y element because it is non-interactive dashboard text; nearby focusable panels keep the existing pad chain.
+
+All five strings are keyed in EN/DE under `base.ui.dashboard.section.milestones` and `base.ui.dashboard.body.milestones_*`; the world table floor is **2431** keys. `scripts/smoke_milestones.sh` keeps the existing `MILESTONES status=ok checks=<n> once=1 empty=1 toast=1 i18n=1` contract and prints `MILESTONE_PROGRESS status=ok checks=<n> next=1 ready=1 complete=1 empty=1 readonly=1 pad=1 i18n=1` plus `MILESTONES_SMOKE status=ok` and `MILESTONE_PROGRESS_SMOKE status=ok`; it checks real empty/populated bridge payloads, synthetic partial/ready/complete states, `—` unavailable paths, EN/DE copy, dashboard open/close/photo hide, pad-chain behavior, and unchanged placement/population/construction/economy/road/settlement/terrain checksums.
 
 ## 6. Smoke
 
@@ -571,6 +586,8 @@ DISTRICT_PANEL_SMOKE OK status=ok settlements=2 selected=1 population=0 policy=1
 
 The script requires `settlements=2 selected=1 population=0 policy=1` for `--smoke` and `settlements=0 selected=none population=0 policy=none` for `--empty`, each with an 8-hex checksum.
 
+`smoke_milestones.sh` runs the world scene's `--milestones-smoke` twice against a temp `XDG_DATA_HOME`, requires identical markers, and checks the locale table. Besides the existing milestone toast contract it covers the §5.13 Next milestone progress row: real bridge empty/populated states, synthetic partial claimed, Ready via `available` and via population threshold, all-claimed, unavailable `—` payloads, EN/DE copy, dashboard open/close/photo hide, the unchanged non-interactive pad chain, and unchanged checksums. It requires `MILESTONES status=ok checks=<n> once=1 empty=1 toast=1 i18n=1`, `MILESTONE_PROGRESS status=ok checks=<n> next=1 ready=1 complete=1 empty=1 readonly=1 pad=1 i18n=1`, and `MILESTONES_SMOKE status=ok`.
+
 ## 7. Tests
 
 - `core_city::advisor`: 14 tests, including healthy, service shortages, missing stores, budget/debt, bankruptcy ordering, vacancies/unemployment, disconnected roads/long commutes, empty city, and cap/determinism.
@@ -587,6 +604,7 @@ The script requires `settlements=2 selected=1 population=0 policy=1` for `--smok
 - The §4.3 district overview is a read-only developer scene, not the dashboard. It lists settlements and samples one fixed 256 m district around each settlement centre; it cannot found, edit, or remove a settlement or policy, does not save or load, and adds no save field, checksum, network message, or simulation effect. Its fixture data exists only in memory, and its panel digest is presentation-only. There is no map view, district selection on the world, per-settlement budget, or drill-down.
 - The dashboard settlement selector is presentation-only: it changes which existing derived query is displayed and adds no save field, checksum, network message, simulation effect, permission, or ownership change. Its detail block reuses the same 256 m district and containing-policy reads for the selected record; it adds no per-settlement economy or policy state. It cannot select a settlement on the world map, and settlement names are not localized. It shows the owner id and member rows with roles/permissions, and the §5.9 controls can invite, cycle a role, or remove a non-owner member; D-033's core rules remain authoritative.
 - Thresholds are fixed; no difficulty, policy, or player preference.
+- The dashboard **Next milestone** row is read-only progress over the existing derived milestone payload; it never claims rewards, changes schedule, or adds a save field. The core still auto-claims on tick, and absence of a population runtime renders `—`.
 - Advice is not persisted, acknowledged, or suppressed.
 - No click-to-select, camera focus, or one-click policy action.
 - The dashboard rebuilds the full snapshot plus advisor while visible, throttled to 2 Hz rather than on every HUD update; no incremental caching yet.
