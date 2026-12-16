@@ -45,6 +45,10 @@ use core_city::content_loader::{
     discover_packs, resolve_load_order, ContentPack as LoaderPack, LoadError,
 };
 use core_city::content_merge::merge_content_documents;
+use core_city::district_budget::{
+    district_budget, DistrictBudgetAmounts, DistrictBudgetInput, DistrictBudgetRates,
+    DistrictBudgetReport, SettlementTaxAllocation,
+};
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
@@ -10276,6 +10280,127 @@ impl TownsmithCore {
             }
         }
         result
+    }
+
+    /// Read-only district/settlement budget breakdown for the city dashboard.
+    ///
+    /// Groups the existing monthly budget inputs by named district policy
+    /// (smallest containing id) and falls back to the owning settlement
+    /// (nearest centre, lower id on a tie) where no policy covers a location;
+    /// anything outside both lands in one `outside` row so rows still reconcile
+    /// to `budget_breakdown(seed)`. Each row reuses `core_city::budget` for one
+    /// 30-day month at the live treasury rates with neutral D-030/D-031 weights,
+    /// and reports counts, painted-cell mix, resident/business/settlement tax,
+    /// wages, building/utility/civic upkeep, funding percent/mean, and net
+    /// contribution (citywide loan service excluded). Construction and refunds
+    /// stay unavailable with a reason. No store is mutated, no save field is
+    /// added, and no checksum moves.
+    #[func]
+    fn district_budget_state(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                );
+            }
+        }
+        let city_budget = self.budget_breakdown(seed as i64);
+        if !variant_bool(&city_budget, "ok") {
+            return city_budget;
+        }
+        let summary = self.city_summary();
+        let city_population = variant_u64(&summary, "population");
+        let city_employed = variant_u64(&summary, "employed");
+        let rates = {
+            let guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match guard.as_ref() {
+                Some(economy) if economy.seed == seed => Some(DistrictBudgetRates {
+                    month_days: MONTH_DAYS,
+                    days_elapsed: economy.days_elapsed,
+                    tax_per_resident_per_day: economy.tax_per_resident_per_day,
+                    business_tax_per_job_per_day: economy.business_tax_per_job_per_day,
+                    settlement_tax_per_day: economy.settlement_tax_per_day(),
+                    upkeep_per_building_per_day: economy.upkeep_per_building_per_day,
+                }),
+                Some(_) => {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the treasury belongs to a different seed",
+                    );
+                }
+                None => None,
+            }
+        };
+        let report = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let policies = self
+                .policies
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlements = self
+                .settlements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+            let utilities = self
+                .utilities
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let allocation = match rates {
+                Some(rates) => {
+                    let basis = settlement_tax_basis(
+                        settlements.as_ref(),
+                        policies.as_ref(),
+                        crime.as_ref(),
+                        seed,
+                        city_population,
+                        city_employed,
+                    );
+                    settlement_tax_allocation(
+                        basis,
+                        rates.tax_per_resident_per_day,
+                        rates.business_tax_per_job_per_day,
+                        rates.settlement_tax_per_day,
+                    )
+                }
+                None => SettlementTaxAllocation::default(),
+            };
+            district_budget(&DistrictBudgetInput {
+                seed,
+                rates,
+                placements: world.as_ref(),
+                construction: &construction,
+                population: population.as_ref(),
+                policies: policies.as_ref(),
+                settlements: settlements.as_ref(),
+                zones: zones.as_ref(),
+                utilities: utilities.as_ref(),
+                services: services.as_ref(),
+                settlement_allocation: allocation,
+            })
+        };
+        district_budget_payload(seed, rates.is_some(), &report, &city_budget)
     }
 
     /// Pay any installment now due on operational utility sites.
@@ -21309,12 +21434,16 @@ fn completed_workplaces(
 struct SettlementTaxBasis {
     home_delta: f64,
     work_delta: f64,
+    home_settlement: Option<u64>,
+    work_settlement: Option<u64>,
 }
 
 impl SettlementTaxBasis {
     const ZERO: Self = Self {
         home_delta: 0.0,
         work_delta: 0.0,
+        home_settlement: None,
+        work_settlement: None,
     };
 }
 
@@ -21377,9 +21506,44 @@ fn settlement_tax_basis(
         SettlementTaxBasis {
             home_delta,
             work_delta,
+            home_settlement: Some(home.id),
+            work_settlement: Some(work.id),
         }
     } else {
         SettlementTaxBasis::ZERO
+    }
+}
+
+/// Attribute the treasury's stored aggregate settlement surcharge to the
+/// D-039 home and workplace settlements in the current basis.
+///
+/// The two shares are the current basis components scaled to the stored
+/// daily surcharge so the rows always reconcile with `budget_breakdown`.
+/// A positive stored surcharge with a zero current basis is attributed to the
+/// lowest-id owned home settlement (the same fallback the basis uses).
+fn settlement_tax_allocation(
+    basis: SettlementTaxBasis,
+    tax_per_resident_per_day: f64,
+    business_tax_per_job_per_day: f64,
+    stored_per_day: f64,
+) -> SettlementTaxAllocation {
+    if !stored_per_day.is_finite() || stored_per_day <= 0.0 {
+        return SettlementTaxAllocation::default();
+    }
+    let home_component = basis.home_delta * tax_per_resident_per_day;
+    let work_component = basis.work_delta * business_tax_per_job_per_day;
+    let total = home_component + work_component;
+    let (home_per_day, work_per_day) = if total.is_finite() && total > 0.0 {
+        let home = stored_per_day * home_component / total;
+        (home.max(0.0), (stored_per_day - home).max(0.0))
+    } else {
+        (stored_per_day, 0.0)
+    };
+    SettlementTaxAllocation {
+        home_settlement: basis.home_settlement,
+        work_settlement: basis.work_settlement,
+        home_per_day,
+        work_per_day,
     }
 }
 
@@ -23698,6 +23862,209 @@ fn district_policies_payload(store: &DistrictPolicyStore) -> DistrictPoliciesPay
         policies: store.list().cloned().collect(),
         checksum: store.checksum(),
     }
+}
+
+fn budget_approx_equal(left: f64, right: f64) -> bool {
+    if !left.is_finite() || !right.is_finite() {
+        return false;
+    }
+    let scale = left.abs().max(right.abs()).max(1.0);
+    (left - right).abs() <= 1.0e-6 * scale
+}
+
+fn set_budget_amounts(target: &mut VarDictionary, amounts: &DistrictBudgetAmounts) {
+    target.set("resident_tax", amounts.resident_tax);
+    target.set("business_tax", amounts.business_tax);
+    target.set("settlement_tax", amounts.settlement_tax);
+    target.set("wages", amounts.wages);
+    target.set("building_upkeep", amounts.building_upkeep);
+    target.set("utility_upkeep", amounts.utility_upkeep);
+    target.set("service_funding", amounts.service_funding);
+    target.set("income_total", amounts.income_total);
+    target.set("expense_total", amounts.expense_total);
+    target.set("net_contribution", amounts.net_contribution);
+}
+
+fn district_budget_row_dictionary(row: &core_city::DistrictBudgetRow) -> VarDictionary {
+    let mut item = VarDictionary::new();
+    item.set("kind", &GString::from(row.kind.as_str()));
+    item.set("id", row.id as i64);
+    item.set("name", &GString::from(row.name.as_str()));
+    item.set("placement_count", row.placement_count as i64);
+    item.set("completed_buildings", row.completed_buildings as i64);
+    item.set("population", row.population as i64);
+    item.set("employed", row.employed as i64);
+    let mut cells = VarDictionary::new();
+    cells.set("residential", row.zones.residential as i64);
+    cells.set("commercial", row.zones.commercial as i64);
+    cells.set("industrial", row.zones.industrial as i64);
+    cells.set("park", row.zones.park as i64);
+    cells.set("total", row.zones.total() as i64);
+    item.set("cells", &cells.to_variant());
+    item.set("utility_sites", row.utility_sites as i64);
+    item.set("service_sites", row.service_sites as i64);
+    if let Some(percent) = row.service_funding_percent {
+        item.set("service_funding_percent", i64::from(percent));
+    }
+    item.set("utility_upkeep_per_day", row.utility_upkeep_per_day);
+    item.set("service_upkeep_per_day", row.service_upkeep_per_day);
+    item.set("settlement_tax_per_day", row.settlement_tax_per_day);
+    if let Some(amounts) = &row.amounts {
+        set_budget_amounts(&mut item, amounts);
+    }
+    item
+}
+
+fn district_budget_payload(
+    seed: u64,
+    open: bool,
+    report: &DistrictBudgetReport,
+    city_budget: &VarDictionary,
+) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("open", open);
+    result.set("month_days", i64::from(report.month_days));
+    let period = city_budget
+        .get("period")
+        .and_then(|value| value.try_to::<VarDictionary>().ok());
+    let (day_of_month, days_elapsed) = match period {
+        Some(period) => (
+            period
+                .get("day_of_month")
+                .map_or(0, |value| value.to::<i64>()),
+            period
+                .get("days_elapsed")
+                .map_or(0.0, |value| value.to::<f64>()),
+        ),
+        None => (0, 0.0),
+    };
+    result.set("day_of_month", day_of_month);
+    result.set("days_elapsed", days_elapsed);
+
+    let mut city_lines: BTreeMap<String, Option<f64>> = BTreeMap::new();
+    if let Some(raw_lines) = city_budget.get("lines") {
+        if let Ok(lines) = raw_lines.try_to::<Array<VarDictionary>>() {
+            for line in lines.iter_shared() {
+                let category = line
+                    .get("category")
+                    .map_or(String::new(), |value| value.to::<GString>().to_string());
+                let available = line
+                    .get("available")
+                    .is_some_and(|value| value.to::<bool>());
+                let amount = if available {
+                    line.get("amount")
+                        .and_then(|value| value.try_to::<f64>().ok())
+                } else {
+                    None
+                };
+                city_lines.insert(category, amount);
+            }
+        }
+    }
+
+    let mut city = VarDictionary::new();
+    city.set("open", open);
+    city.set("complete", variant_bool(city_budget, "complete"));
+    for (field, category) in [
+        ("resident_tax", "resident_tax"),
+        ("business_tax", "business_tax"),
+        ("settlement_tax", "settlement_tax"),
+        ("wages", "wages"),
+        ("building_upkeep", "building_upkeep"),
+        ("utility_upkeep", "utility_upkeep"),
+        ("service_funding", "service_funding"),
+        ("loan_service", "loan_service"),
+    ] {
+        if let Some(Some(amount)) = city_lines.get(category) {
+            city.set(field, *amount);
+        }
+    }
+    city.set("income_total", variant_f64(city_budget, "income_total"));
+    city.set("expense_total", variant_f64(city_budget, "expense_total"));
+    city.set("total", variant_f64(city_budget, "total"));
+    result.set("city", &city.to_variant());
+
+    let mut reconciles = open && report.reconciles;
+    if let Some(totals) = &report.totals {
+        for (actual, category) in [
+            (totals.resident_tax, "resident_tax"),
+            (totals.business_tax, "business_tax"),
+            (totals.settlement_tax, "settlement_tax"),
+            (totals.wages, "wages"),
+            (totals.building_upkeep, "building_upkeep"),
+            (totals.utility_upkeep, "utility_upkeep"),
+            (totals.service_funding, "service_funding"),
+        ] {
+            let expected = city_lines.get(category).copied().flatten();
+            reconciles =
+                reconciles && expected.is_some_and(|value| budget_approx_equal(actual, value));
+        }
+    } else {
+        reconciles = false;
+    }
+    result.set("reconciles", reconciles);
+
+    let mut rows: Array<VarDictionary> = Array::new();
+    for row in &report.rows {
+        rows.push(&district_budget_row_dictionary(row));
+    }
+    result.set("row_count", rows.len() as i64);
+    result.set("rows", &rows.to_variant());
+
+    let mut totals = VarDictionary::new();
+    let mut placements = 0_u64;
+    let mut completed = 0_u64;
+    let mut population = 0_u64;
+    let mut employed = 0_u64;
+    let mut residential = 0_u64;
+    let mut commercial = 0_u64;
+    let mut industrial = 0_u64;
+    let mut park = 0_u64;
+    let mut utility_sites = 0_u64;
+    let mut service_sites = 0_u64;
+    for row in &report.rows {
+        placements += row.placement_count;
+        completed += row.completed_buildings;
+        population += row.population;
+        employed += row.employed;
+        residential += row.zones.residential;
+        commercial += row.zones.commercial;
+        industrial += row.zones.industrial;
+        park += row.zones.park;
+        utility_sites += row.utility_sites;
+        service_sites += row.service_sites;
+    }
+    totals.set("placement_count", placements as i64);
+    totals.set("completed_buildings", completed as i64);
+    totals.set("population", population as i64);
+    totals.set("employed", employed as i64);
+    let mut cells = VarDictionary::new();
+    cells.set("residential", residential as i64);
+    cells.set("commercial", commercial as i64);
+    cells.set("industrial", industrial as i64);
+    cells.set("park", park as i64);
+    cells.set(
+        "total",
+        (residential + commercial + industrial + park) as i64,
+    );
+    totals.set("cells", &cells.to_variant());
+    totals.set("utility_sites", utility_sites as i64);
+    totals.set("service_sites", service_sites as i64);
+    if let Some(amounts) = &report.totals {
+        set_budget_amounts(&mut totals, amounts);
+    }
+    result.set("totals", &totals.to_variant());
+
+    let mut reasons = VarDictionary::new();
+    reasons.set("construction", &GString::from("no_monthly_window"));
+    reasons.set("loan_service", &GString::from("citywide"));
+    if !open {
+        reasons.set("financials", &GString::from("treasury_closed"));
+    }
+    result.set("reasons", &reasons.to_variant());
+    result
 }
 
 fn district_policies_payload_to_dictionary(payload: &DistrictPoliciesPayload) -> VarDictionary {
@@ -29955,6 +30322,22 @@ mod tests {
             settlement_tax_basis(None, Some(&policies), None, 2026, 10, 4),
             SettlementTaxBasis::ZERO
         );
+        assert_eq!(basis.home_settlement, Some(home.id));
+        assert_eq!(basis.work_settlement, Some(work.id));
+
+        let allocation = settlement_tax_allocation(basis, 8.0, 4.0, 10.0);
+        assert_eq!(allocation.home_settlement, Some(home.id));
+        assert_eq!(allocation.work_settlement, Some(work.id));
+        assert!((allocation.home_per_day + allocation.work_per_day - 10.0).abs() < 1e-9);
+        // Home delta 1.0 x resident rate 8 = 8; work delta 0.8 x business
+        // rate 4 = 3.2; the stored 10/day splits in that exact ratio.
+        assert!((allocation.home_per_day - 10.0 * 8.0 / 11.2).abs() < 1e-9);
+        assert!((allocation.work_per_day - 10.0 * 3.2 / 11.2).abs() < 1e-9);
+        let zero_basis = settlement_tax_allocation(SettlementTaxBasis::ZERO, 8.0, 4.0, 9.0);
+        assert_eq!(zero_basis.home_per_day, 9.0);
+        assert_eq!(zero_basis.work_per_day, 0.0);
+        let zero_stored = settlement_tax_allocation(basis, 8.0, 4.0, 0.0);
+        assert_eq!(zero_stored, SettlementTaxAllocation::default());
     }
 
     fn test_policy(

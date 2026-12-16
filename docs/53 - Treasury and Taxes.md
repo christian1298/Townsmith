@@ -2,7 +2,7 @@
 title: Treasury, Loans, and Construction
 project: Townsmith
 status: active
-updated: 2026-12-13
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-3
@@ -176,10 +176,14 @@ The infrastructure cost smoke (`infra_cost --smoke`, checksum `a920cf0c4eb9a4f1`
 | `economy_checksum()` | Stable FNV checksum |
 | `economy_clear()` | Close and clear the ledger |
 | `budget_breakdown(seed)` | Derived monthly breakdown: ten ledger categories, per-category contributors, optional painted-zone split of resident/business tax, period, signed totals; no save field or checksum |
+| `district_budget_state(seed)` | Read-only monthly attribution by named district policy / settlement fallback / outside bucket; counts, zone mix, resident/business/settlement tax, wages, building/utility/civic upkeep, funding percent/mean, net contribution, citywide reference and `reconciles`; no save field or checksum |
 
 `economy_tick` reads the city summary first (population, employed, completed buildings), then locks the treasury. It holds no city locks while charging the treasury.
 
 `budget_breakdown` is a read-only projection, not a second ledger. `core_city::budget` takes one snapshot of the treasury's rates, `days_elapsed`, settlement surcharge, loan service, and the derived counts, then returns one 30-day game month at those rates. District weights are neutral, matching `economy_state().daily_net`. Construction and refunds are `None` (the bridge sends `available=false`) because the ledger stores construction as a cumulative spend and has no refund counter or monthly bucket; the dashboard shows `—` rather than a zero. Contributors are ranked from the utility, service, and loan records the bridge already reads. When painted zone cells exist, the payload also carries `zones_available` plus `zone_residential`, `zone_commercial`, and `zone_industrial`: an additive split that redistributes the same resident and business totals by painted cells and the per-zone `ZoneTaxRates` (neutral rates split by cell mix). It never changes the aggregate rows or the total, and a store with no home or work cells keeps `zones_available=false` rather than fabricating a split. Adding windowed month buckets later is an additive ledger change, not a change to this payload's shape.
+Adding windowed month buckets later is an additive ledger change, not a change to this payload's shape.
+
+`district_budget_state(seed)` is the district/settlement attribution over the same ledger and is also a read-only projection. It groups placements, painted cells, operational utility/service sites, residents, and employed workers by the smallest-id containing district policy first (`policy_at`), the owning settlement fallback where no policy covers the point (`owner_at`, rounded centre), and one explicit outside bucket when needed. Each row reuses `core_city::budget::monthly_budget` for one 30-day month at the live rates with neutral D-030/D-031 weights, and reports resident/business/settlement tax, wages, building/utility/civic upkeep, service funding percent/mean, and net contribution. The stored `settlement_tax_per_day` line is split to the D-039 home/workplace settlements of the existing `settlement_tax_basis` so rows still reconcile to `budget_breakdown`; `loan_service` remains citywide and `construction`/`refunds` stay absent with reason `no_monthly_window`. Reconciliation is checked against the citywide attributable lines within `1e-6` relative/absolute tolerance. A closed treasury keeps counts/mix/funding but omits monthly amounts (`open=false`); neutral or empty worlds keep save bytes and checksums unchanged, and no save field is added.
 
 ## 9. Save/load
 
