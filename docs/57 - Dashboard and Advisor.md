@@ -26,6 +26,7 @@ In:
 - a `city_advisor` bridge call that gathers one city snapshot and returns ranked advice;
 - a pure `core_city::advisor` module with stable message codes, severity, title, detail, and named params;
 - rules for food, water, power, jobs, vacancies, happiness, commute, roads, construction, debt, and bankruptcy;
+- an **Advisor actions** section under the dashboard body that turns every current `city_advisor` message into a focusable keyboard/pad row with one deterministic context action for its code family: nearest relevant utility/industry/service/workplace/home/construction placement (lower placement id breaks an exact distance tie), an F1 dashboard row (Budget breakdown income or loan-service row), a read-only overlay (`utility_lines`, `service_overlay`, `demand_hints`, or the `F7` congestion `traffic_overlay`), or the land-value panel; a row with no concrete target stays focusable but is visibly disabled with `—` and activation is a no-op, never fabricating a target. Up/Down/Tab and the D-pad move focus, Enter/A activates, Esc/B dismisses/returns, Reduced motion snaps any camera focus, photo mode refuses actions, and every action changes only camera/panel/overlay view state (§5.14);
 - a `City Dashboard` overlay with population, district, policies, work, wellbeing, services, treasury, industry, roads, and construction sections;
 - a read-only **Next milestone** section inside the dashboard body (directly below the Population section) showing the current population, claimed count, and the next unclaimed population milestone in threshold order with its localized name, threshold, percent progress (clamped 0–100%), remaining residents, reward funds, a clear `Ready` state when reached, an all-claimed state, and `—` for absent/unloaded/empty payloads; it adds no bridge mutation, save field, checksum, or focus control (§5.13);
 - an expandable monthly **Budget breakdown** under the dashboard body, rendered from the treasury ledger's own categories with signed amounts, ranked utility/service/loan contributors, a `—` fallback for categories with no monthly window, and EN/DE keyboard/pad rows (§5.11);
@@ -45,11 +46,10 @@ Out:
 
 - player-facing standalone district or per-settlement panels outside the dashboard (the dashboard has one read-only Settlements section that selects one record for the existing 256 m District, containing-policy, and heatmap queries and renders a detail block from those same reads; per-settlement budgets, rename/merge, and drill-down beyond that block remain later; the developer-only policy editor in §4.2 and read-only district overview in §4.3 are separate scenes, not dashboard panels);
 - settlement creation or removal in the dashboard (D-033's core model, the server commands, and the bridge mutation API are implemented; the tax-rate cycle, unowned claim, transfer, release, rename, invite, role cycle, and remove are wired here); the Settlements section remains a selector plus a detail block that shows the D-033 owner id and one row per member with role/permissions; the separate `owner` string it also shows remains a display label;
-- clickable advice that selects or centres a building;
 - acknowledged, dismissed, or persisted notifications;
 - charts, history, trend lines, or time-series;
 - a new standalone dashboard window or dock; the read-only Next milestone row (§5.13) lives inside the existing dashboard body and adds five localized strings, the read-only Zone mix section (§5.12) lives inside the existing dashboard, the focus and settlement controls live inside the existing District and Settlements sections, and the Policies section adds eight read-only strings plus six compact-editor strings while the settlement section adds eighteen selector/detail strings plus three tax-control strings; developer-only debug text stays English;
-- automated pause, advisor actions, or policy changes outside the compact dashboard editor;
+- automated pause or policy changes outside the compact dashboard editor;
 - per-citizen or per-household advice.
 
 ## 2. Model
@@ -541,6 +541,29 @@ The dashboard body includes a read-only **Next milestone** section directly afte
 
 All five strings are keyed in EN/DE under `base.ui.dashboard.section.milestones` and `base.ui.dashboard.body.milestones_*`; the world table floor is **2505** keys. `scripts/smoke_milestones.sh` keeps the existing `MILESTONES status=ok checks=<n> once=1 empty=1 toast=1 i18n=1` contract and prints `MILESTONE_PROGRESS status=ok checks=<n> next=1 ready=1 complete=1 empty=1 readonly=1 pad=1 i18n=1` plus `MILESTONES_SMOKE status=ok` and `MILESTONE_PROGRESS_SMOKE status=ok`; it checks real empty/populated bridge payloads, synthetic partial/ready/complete states, `—` unavailable paths, EN/DE copy, dashboard open/close/photo hide, pad-chain behavior, and unchanged placement/population/construction/economy/road/settlement/terrain checksums.
 
+### 5.14 Advisor actions
+
+The dashboard's **Advisor actions** section (`godot/advisor_panel.gd`) sits after **Maintenance** and mirrors every message in the current `city_advisor(SEED)` report (capped at the bridge's 12) into one focusable row: localized severity/title, context action label, and a bounded (≤120 chars after pseudo expansion) screen-reader name plus detail description and a zero-alpha polite live summary region. The panel itself calls no bridge; the world passes a read-only context from payloads the dashboard already reads, adding `world_placements()`/`construction_sites()` only when a current message needs placement resolution.
+
+The deterministic mapping is by code family:
+
+| Code family | Action target |
+|---|---|
+| `city.food_shortage` | nearest industry site of kind `farm`/`hunt` (lower placement id tie-break), else disabled `—` |
+| `city.water_shortage`, `city.power_shortage` | nearest operational-kind utility site (water/power), else open `utility_lines` overlay |
+| `city.school_shortage`, `city.clinic_shortage`, `city.fire_shortage`, `city.police_shortage` | nearest service site of that kind, else open `service_overlay` |
+| `city.unemployment` | nearest placement with job slots, else open `demand_hints` overlay |
+| `city.vacant_homes`, `city.no_residents` | nearest placement with resident capacity, else `demand_hints` overlay for vacancy and disabled `—` for no residents |
+| `city.budget_deficit` | focus Budget breakdown `resident_tax` row |
+| `city.bankrupt`, `city.debt` | focus Budget breakdown `loan_service` row |
+| `city.unhappy` | open the read-only land-value panel without mutating its cache (tick-free open) |
+| `city.long_commutes`, `city.traffic_disconnected` | open the `F7` heatmap on the `congestion` metric (`traffic_overlay`) |
+| `city.no_roads` | open `demand_hints` |
+| `city.construction_stalled`, `city.construction_active` | nearest incomplete construction site placement (stalled/preferred), else disabled `—` |
+| `city.healthy`, `city.services_healthy`, `city.quiet`, unknown | visibly disabled `—` with no target |
+
+Activation is view-only: placement focus selects the placement and moves the Mayor camera through the shared `_fly_camera_to_focus` path (same-frame snap with **Reduced motion**), budget actions focus a row in the existing Budget breakdown, overlay actions enable the read-only overlay, and the land-value panel restores focus to the originating advisor row on Esc/B. Stale placement ids and unknown budget rows are refused; photo mode blocks every action before execution; all store/save checksums and save bytes are unchanged. The existing F1 pad chain extends from Maintenance down into the advisor rows, Up at the first row returns to Maintenance (or Budget last when Maintenance is not focusable), and the row focus style is the shared gold ring. `scripts/smoke_advisor_actions.sh` runs the world fixture twice and prints `ADVISOR_ACTIONS status=ok checks=<n> rows=1 act=1 focus=1 missing=1 readonly=1 pad=1 i18n=1` plus the locale and pseudo guards; docs/100 B-100.
+
 ## 6. Smoke
 
 `smoke_world_scene.sh` now checks:
@@ -625,7 +648,7 @@ The script requires `settlements=2 selected=1 population=0 policy=1` for `--smok
 - Thresholds are fixed; no difficulty, policy, or player preference.
 - The dashboard **Next milestone** row is read-only progress over the existing derived milestone payload; it never claims rewards, changes schedule, or adds a save field. The core still auto-claims on tick, and absence of a population runtime renders `—`.
 - Advice is not persisted, acknowledged, or suppressed.
-- No click-to-select, camera focus, or one-click policy action.
+- Advisor action rows only focus camera/panels/read-only overlays; they never execute sim/economy/policy mutations, custom routing, or per-citizen actions.
 - The dashboard rebuilds the full snapshot plus advisor while visible, throttled to 2 Hz rather than on every HUD update; no incremental caching yet.
 - EN/DE covers the HUD, dashboard body, role-player modals, advisor, content names, and numbers; developer-only debug and console text stays English.
 - `city.food_shortage`, `city.water_shortage`, `city.power_shortage`, and `city.unhappy` use one code for both critical and warning levels; the severity field distinguishes them.
@@ -635,7 +658,7 @@ The script requires `settlements=2 selected=1 population=0 policy=1` for `--smok
 ## 9. Next
 
 1. 3.9: runner matrix (early town, mid city, late city) and committed baselines.
-2. Make advice clickable to select the relevant building or district.
+2. Add persisted dismissal/acknowledgement history and optional district-level advice; advisor actions cover current building/overlay/panel jumps.
 3. Add persisted acknowledgement and a notification history.
 4. Finish number formatting, remaining content names, and error-code display.
 5. Add editable or actionable per-settlement budgets and policy scoping on top of the dashboard settlement selector and the read-only §5.12 District budgets attribution; the selector and its detail block remain presentation-only, while the compact §5.3 editor covers the district centre.

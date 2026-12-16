@@ -39,6 +39,7 @@ const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
 const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const MaintenancePanel = preload("res://maintenance_panel.gd")
+const AdvisorPanel = preload("res://advisor_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -187,6 +188,16 @@ const DISTRICT_BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
+## Pad actions the dashboard's advisor action rows own while focused.
+const ADVISOR_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Advisor codes whose target resolution needs the placement list/centres.
+const ADVISOR_PLACEMENT_CODES := [
+	"city.unemployment",
+	"city.vacant_homes",
+	"city.no_residents",
+	"city.construction_stalled",
+	"city.construction_active",
 ]
 ## `user://blueprints/library` is the same content-addressed store the editor
 ## and browser use. `--library-root` overrides it for the isolated smoke.
@@ -839,6 +850,13 @@ var bus_markers_button: Button
 var budget_panel: VBoxContainer
 var zone_growth_panel: VBoxContainer
 var maintenance_panel: VBoxContainer
+## Actionable F1 advisor rows (docs/57, docs/101). The panel resolves pure
+## targets from the current `city_advisor` report; the world executes the
+## selected target as camera/panel/overlay view state only.
+var advisor_panel: VBoxContainer
+var _last_advisor_action: Dictionary = {}
+var _advisor_action_detail: Dictionary = {}
+var _advisor_return_row := -1
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -2183,6 +2201,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					and not event.shift_pressed:
 				if maintenance_panel.handle_accept():
 					return
+			# The F1 advisor rows own Enter/Space while one has focus (the pad
+			# path mirrors this in `_dispatch_gamepad`); activation is view-only.
+			if dashboard_visible and advisor_panel != null \
+					and advisor_panel.has_row_focus() \
+					and (event.physical_keycode == KEY_ENTER \
+						or event.physical_keycode == KEY_KP_ENTER \
+						or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				if advisor_panel.handle_accept():
+					return
 			# Alt+R cycles the pending road surface tier or edits the aimed /
 			# selected committed road. Checked before the rotate binding.
 			if event.physical_keycode == KEY_R and event.alt_pressed:
@@ -3248,6 +3276,11 @@ func _setup_ui() -> void:
 	maintenance_panel.configure(i18n)
 	maintenance_panel.repair_all_requested.connect(_on_repair_all_requested)
 	dashboard_box.add_child(maintenance_panel)
+	advisor_panel = AdvisorPanel.new()
+	advisor_panel.name = "AdvisorPanel"
+	advisor_panel.configure(i18n)
+	advisor_panel.action_requested.connect(_on_advisor_action_requested)
+	dashboard_box.add_child(advisor_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -3893,6 +3926,11 @@ func _setup_land_value_panel(layer: CanvasLayer) -> void:
 func _on_land_value_panel_closed() -> void:
 	_set_cameras_frozen(false)
 	if not (photo_mode != null and photo_mode.is_active()):
+		if dashboard_visible and advisor_panel != null and _advisor_return_row >= 0 \
+				and advisor_panel.focus_index(_advisor_return_row):
+			_advisor_return_row = -1
+			return
+		_advisor_return_row = -1
 		_ensure_focus_owner(_build_pad)
 
 
@@ -3901,10 +3939,14 @@ func _toggle_land_value_panel() -> bool:
 		return false
 	if land_value_panel.is_open():
 		return _close_land_value_panel()
+	_advisor_return_row = -1
 	return _open_land_value_panel()
 
 
-func _open_land_value_panel() -> bool:
+## Open the read-only land value modal. `allow_tick` refreshes the derived
+## land-value cache first for the Ctrl+V path; advisor actions pass false so
+## the action itself only changes view state and never touches a store.
+func _open_land_value_panel(allow_tick := true) -> bool:
 	if land_value_panel == null:
 		return false
 	if land_value_panel.is_open():
@@ -3918,7 +3960,7 @@ func _open_land_value_panel() -> bool:
 	if events_panel != null and events_panel.is_open():
 		_close_events_panel()
 	_rebuild_land_value_groups()
-	_refresh_land_value_state(true)
+	_refresh_land_value_state(allow_tick)
 	if not land_value_panel.open(_land_value_panel_model()):
 		return false
 	_set_cameras_frozen(true)
@@ -6099,9 +6141,25 @@ func _dispatch_gamepad(action: String) -> bool:
 				and not maintenance_panel.confirm_open():
 			handled = true
 		elif action == "ui_down" and not maintenance_panel.confirm_open():
-			handled = maintenance_panel.focus_first()
+			if advisor_panel != null and advisor_panel.count() > 0:
+				handled = advisor_panel.focus_first()
+			else:
+				handled = maintenance_panel.focus_first()
 		else:
 			handled = maintenance_panel.handle_pad(action)
+	elif dashboard_visible and advisor_panel != null and advisor_panel.has_row_focus() \
+			and ADVISOR_PANEL_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and advisor_panel.focused_index() == 0:
+			if maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		elif action == "ui_accept":
+			handled = advisor_panel.handle_accept()
+		else:
+			handled = advisor_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -12693,6 +12751,7 @@ func _toggle_dashboard() -> bool:
 	dashboard_visible = not dashboard_visible
 	settlement_release_armed_id = -1
 	settlement_remove_armed_id = -1
+	_advisor_return_row = -1
 	if not dashboard_visible:
 		_cancel_settlement_rename()
 		if zone_growth_panel != null:
@@ -12990,6 +13049,7 @@ func _update_dashboard() -> void:
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
 	_refresh_dashboard_policy_row(policy_state)
+	_refresh_dashboard_advisor_actions(advice, utilities, services, industry)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	_refresh_demand_hints()
 	_refresh_waste_state()
@@ -13194,6 +13254,188 @@ func _update_dashboard() -> void:
 				detail,
 			]
 	dashboard_text.text = text
+
+## Feed the action rows the advisor report plus the read-only context the
+## deterministic target resolution needs. Placement and construction-site
+## payloads are read only when a current message can target one of them.
+func _refresh_dashboard_advisor_actions(
+	advice: Dictionary,
+	utilities: Dictionary,
+	services: Dictionary,
+	industry: Dictionary
+) -> void:
+	if advisor_panel == null:
+		return
+	var messages_value = advice.get("messages", [])
+	var messages: Array = messages_value if messages_value is Array else []
+	advisor_panel.refresh(messages, _advisor_action_context(messages, utilities, services, industry))
+
+
+func _advisor_action_context(
+	messages: Array,
+	utilities: Dictionary,
+	services: Dictionary,
+	industry: Dictionary
+) -> Dictionary:
+	var needs_placements := false
+	var needs_sites := false
+	for raw in messages:
+		if not (raw is Dictionary):
+			continue
+		var code := str((raw as Dictionary).get("code", ""))
+		if ADVISOR_PLACEMENT_CODES.has(code):
+			needs_placements = true
+		if code == "city.construction_stalled" or code == "city.construction_active":
+			needs_sites = true
+	var placements: Array = []
+	if needs_placements and core != null:
+		var placement_state = core.world_placements()
+		if placement_state is Dictionary:
+			var raw_placements = (placement_state as Dictionary).get("placements", [])
+			if raw_placements is Array:
+				placements = raw_placements
+	var construction_sites: Array = []
+	if needs_sites and core != null:
+		var site_state = core.construction_sites()
+		if site_state is Dictionary:
+			var raw_sites = (site_state as Dictionary).get("sites", [])
+			if raw_sites is Array:
+				construction_sites = raw_sites
+	var utility_sites = utilities.get("sites", [])
+	var service_sites = services.get("sites", [])
+	var industry_sites = industry.get("sites", [])
+	return {
+		"focus": _district_center_xz(),
+		"placements": placements,
+		"construction_sites": construction_sites,
+		"utility_sites": utility_sites if utility_sites is Array else [],
+		"service_sites": service_sites if service_sites is Array else [],
+		"industry_sites": industry_sites if industry_sites is Array else [],
+	}
+
+
+## Execute one advisor action. Every branch is view state only: camera focus,
+## dashboard row focus, overlay visibility, or the read-only land-value panel.
+## Photo mode refuses before any branch runs, and stale targets are refused.
+func _on_advisor_action_requested(target: Dictionary) -> bool:
+	if _editing_blocked() or core == null or target.is_empty():
+		return false
+	var kind := str(target.get("kind", ""))
+	var code := str(target.get("code", ""))
+	var ok := false
+	_advisor_action_detail = {}
+	match kind:
+		"focus_placement":
+			ok = _advisor_focus_placement(int(target.get("placement_id", -1)))
+		"budget_row":
+			ok = budget_panel != null and budget_panel.focus_key(str(target.get("row", "")))
+		"overlay":
+			ok = _advisor_open_overlay(str(target.get("overlay", "")))
+		"panel":
+			if str(target.get("panel", "")) == "land_value":
+				var row: int = int(advisor_panel.focused_index()) if advisor_panel != null else -1
+				_advisor_return_row = row if dashboard_visible else -1
+				ok = _open_land_value_panel(false)
+	_last_advisor_action = {
+		"ok": ok,
+		"kind": kind,
+		"code": code,
+		"target": target.duplicate(true),
+	}
+	for key in _advisor_action_detail.keys():
+		_last_advisor_action[key] = _advisor_action_detail[key]
+	if not ok and kind == "panel":
+		_advisor_return_row = -1
+	if ok and kind == "focus_placement" and not _last_advisor_action.has("instant"):
+		_last_advisor_action["instant"] = false
+	return ok
+
+
+func last_advisor_action() -> Dictionary:
+	return _last_advisor_action.duplicate(true)
+
+
+func _advisor_placement_for_focus(id: int) -> Dictionary:
+	if id < 0 or core == null:
+		return {}
+	var state = core.world_placements()
+	if not (state is Dictionary):
+		return {}
+	var placements = (state as Dictionary).get("placements", [])
+	if not (placements is Array):
+		return {}
+	for raw in placements:
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == id:
+			return raw
+	return {}
+
+
+func _advisor_focus_placement(id: int) -> bool:
+	if id < 0 or _editing_blocked():
+		return false
+	var placement := _advisor_placement_for_focus(id)
+	if placement.is_empty():
+		return false
+	var focus := _placement_toast_focus(placement)
+	if focus.is_empty():
+		return false
+	if mode != "mayor":
+		_return_to_mayor()
+	if not _select_placement(id, false):
+		return false
+	var record := _fly_camera_to_focus(focus)
+	if record.is_empty():
+		return false
+	_advisor_action_detail = {
+		"placement_id": id,
+		"focus": focus.duplicate(true),
+		"instant": bool(record.get("instant", false)),
+	}
+	return true
+
+
+func _advisor_open_overlay(overlay: String) -> bool:
+	if _editing_blocked():
+		return false
+	match overlay:
+		"utility_lines":
+			if utility_lines == null:
+				return false
+			if not utility_lines.is_enabled():
+				_toggle_utility_lines()
+			return utility_lines.is_enabled()
+		"service_overlay":
+			if service_coverage_overlay == null:
+				return false
+			if not service_coverage_visible:
+				_toggle_service_coverage()
+			elif service_coverage_overlay.mode() != "service":
+				service_coverage_overlay.set_mode("service")
+				service_coverage_refresh_accum = 0.0
+				_refresh_service_coverage()
+				_announce_service_coverage()
+			return service_coverage_visible
+		"demand_hints":
+			if demand_hints == null:
+				return false
+			if not demand_hints.is_enabled():
+				_toggle_demand_hints()
+			return demand_hints.is_enabled()
+		"traffic_overlay":
+			if heatmap_root == null:
+				return false
+			if not heatmap_visible:
+				heatmap_metric = "congestion"
+				heatmap_refresh_accum = 0.0
+				return _toggle_heatmap()
+			if heatmap_metric != "congestion":
+				heatmap_metric = "congestion"
+				heatmap_refresh_accum = 0.0
+				_refresh_heatmap()
+				_update_hud()
+			return heatmap_visible
+	return false
+
 
 func _district_focus_placement() -> Dictionary:
 	if not district_focus_selection or selected_id < 0:
@@ -14993,7 +15235,7 @@ func _select_road(id: int) -> bool:
 	_update_hud()
 	return true
 
-func _select_placement(id: int) -> bool:
+func _select_placement(id: int, show_detail := true) -> bool:
 	if id != selected_id:
 		_stop_follow()
 	road_selected_id = -1
@@ -15021,7 +15263,10 @@ func _select_placement(id: int) -> bool:
 		_update_citizen_panel()
 	if bulldoze_mode:
 		_refresh_bulldoze_target(true)
-	_show_building_detail()
+	if show_detail:
+		_show_building_detail()
+	elif building_detail != null:
+		building_detail.close()
 	return true
 
 func _clear_selection() -> void:

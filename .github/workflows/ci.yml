@@ -458,7 +458,8 @@ jobs:
             smoke_build_catalog \
             smoke_research_ui \
             smoke_zone_growth \
-            smoke_zone_grow; do
+            smoke_zone_grow \
+            smoke_advisor_actions; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
