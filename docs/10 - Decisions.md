@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-27
 tags:
   - townsmith
   - adr
@@ -68,6 +68,7 @@ tags:
 | D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-049 | Live-pack placement pricing maps numeric voxel materials to registry materials in id order | Accepted | 2026-12-12 | [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 | D-050 | Painted zone cells are the D-030 district home/work mix source of truth | Proposed | 2026-12-12 | [[02 - Game Design]], [[07 - Simulation and AI]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]] |
+| D-051 | Building condition scales tax income and industry output on a linear 25–100% band | Proposed | 2026-12-27 | [[02 - Game Design]], [[17 - Materials and Structure]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[100 - Manual Test Checklist]], [[101 - Phase 8 Release Readiness]] |
 
 ---
 
@@ -2868,6 +2869,57 @@ D-030 weighted resident tax income by the policy at each completed home and busi
 ### Review trigger
 
 A balance pass on district tax competition, or the first zoned-growth implementation that turns cells into buildings.
+
+---
+
+---
+
+## D-051 — Building condition scales tax income and industry output on a linear 25–100% band
+
+**Status:** Proposed · **Date:** 2026-12-27 · **Affects:** [[02 - Game Design]], [[17 - Materials and Structure]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[100 - Manual Test Checklist]], [[101 - Phase 8 Release Readiness]]
+
+### Context
+
+D-023 and the repair slice already decay completed building condition at 2% per simulated year and let the player pay `material_cost × 25% × (1 - condition)` to restore it. Until now condition only lowered land-value scoring and looked cosmetic: a player could ignore repair with no operational or economic loss, so the repair button had little gameplay value. Pristine/full-condition worlds, old saves, and existing save goldens must stay byte-identical, and old saves with no condition fields must load at full condition.
+
+### Decision
+
+- `core_city::repair::condition_factor(condition)` returns the effective multiplier `0.25 + 0.75 × clamp(condition)` on the linear band `MIN_CONDITION_FACTOR..=1.0`; non-finite or missing condition reads as pristine through `clamp_condition`.
+- A condition of exactly `1.0` returns exactly `1.0`, so every existing full-condition world, test, checksum, and save golden keeps the legacy arithmetic and bytes.
+- Completed placements with resident capacity or job slots contribute to the economy tax factor as a capacity-plus-slots weighted average (`weighted_condition_factor`); `Economy` multiplies resident and business tax income only by that factor (non-finite factors fail open to `1.0`, finite factors clamp to the band) while wages, upkeep, infrastructure, and loan service stay unchanged.
+- Industry production scales each site's output by its own `condition_factor`; staffed workers still count and residents still eat at the full rate.
+- The repair/state bridge exposes additive `efficiency`/`condition_factor` per placement and site, `condition_efficiency`/`condition_monthly_income_loss` on city/economy summaries, and `monthly_income_gain = (resident_capacity × resident_tax + job_slots × business_tax) × (1 - condition_factor) × 30` on single/batch repair previews. The detail card shows condition with efficiency and a repair benefit line.
+- A completed building below `CONDITION_WARNING_THRESHOLD = 50%` condition raises one warning toast per drop episode naming the building and the Repair action through the existing toast sink/history, anchored to the building; loading an already-damaged save seeds it silently.
+
+### Consequences
+
+**Positive**
+
+- Repair now restores measurable tax income and industry output, making maintenance a real economic decision.
+- Full-condition and old-save behavior stays exact and byte-identical.
+- The bridge and detail card explain the penalty and the repair benefit without a new simulation model.
+
+**Negative**
+
+- The 25% floor and linear band are first-pass balance values and need tuning from long-lived playtests.
+- Condition is still an aggregate per-building modifier; it does not model room-level obsolescence or maintenance budget directly.
+- Tax scaling uses capacity-plus-slots weights rather than individual staffed workers, matching the existing aggregate economy.
+
+**Neutral**
+
+- No new save field is added; the existing optional `condition`/`condition_at_s` fields carry the state.
+- Land-value scoring keeps its existing condition driver independently.
+
+### Alternatives considered
+
+- **Keep condition cosmetic and only warn.** Rejected: repairs would remain optional flavor with no economic reason to act.
+- **Hard-off buildings below a threshold.** Rejected: it would create dead assets and surprising stalls instead of a readable efficiency band.
+- **Add a per-tick upkeep surcharge for wear.** Rejected for this slice: scaling income/output is simpler, reversible by repair, and leaves the expense ledger unchanged; upkeep tuning can follow a balance pass.
+- **Persist the warning throttle in the save.** Rejected: existing notification dedupe patterns are session-local and seeded from loaded state; no history enters the save file.
+
+### Review trigger
+
+Revisit after a recorded long-lived city playtest or when maintenance budgets, per-district service funding, or land-value economic effects are implemented.
 
 ---
 

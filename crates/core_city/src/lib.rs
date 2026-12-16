@@ -272,10 +272,12 @@ pub use registry::{
     CONTENT_FORMAT_VERSION,
 };
 pub use repair::{
-    clamp_condition, condition_at, condition_is_pristine, decay_condition, full_condition,
-    plan_repair_all, repair_all_with_treasury, repair_cost, RepairAllApplied, RepairAllError,
-    RepairAllItem, RepairAllOutcome, RepairAllPlan, RepairOutcome, CONDITION_DECAY_PER_YEAR,
-    FULL_CONDITION, MIN_CONDITION, REPAIR_COST_FRACTION, SECONDS_PER_YEAR, SKIP_AT_FULL_CONDITION,
+    clamp_condition, condition_at, condition_factor, condition_is_pristine, condition_warning_due,
+    decay_condition, full_condition, monthly_income_gain, plan_repair_all,
+    repair_all_with_treasury, repair_cost, weighted_condition_factor, RepairAllApplied,
+    RepairAllError, RepairAllItem, RepairAllOutcome, RepairAllPlan, RepairOutcome,
+    CONDITION_DECAY_PER_YEAR, CONDITION_WARNING_THRESHOLD, FULL_CONDITION, MIN_CONDITION,
+    MIN_CONDITION_FACTOR, REPAIR_COST_FRACTION, SECONDS_PER_YEAR, SKIP_AT_FULL_CONDITION,
     SKIP_NOT_COMPLETE,
 };
 pub use research::{

@@ -124,7 +124,11 @@ const TABLES := {
 		"base.ui.building_detail.row.condition": "Condition",
 		"base.ui.building_detail.repair.button": "Repair · {cost}",
 		"base.ui.building_detail.repair.a11y": "Restores this building's condition.",
+		"base.ui.building_detail.repair.benefit": "Recovers {income}/month at full efficiency",
+		"base.ui.building_detail.condition_line": "Condition {condition}% · efficiency {efficiency}%",
 		"base.ui.building_detail.missing.condition_unknown": "No condition record for this building.",
+		"base.ui.condition.unnamed": "Building",
+		"base.ui.condition.warning": "{name} is below 50% condition ({efficiency}% efficiency). Repair it to restore full output.",
 		"base.ui.repair.done": "{name} repaired for {cost}.",
 		"base.ui.repair.failed": "Repair failed: {code}.",
 		# F1 Maintenance batch repair (docs/100 B-83, docs/101).
@@ -2721,7 +2725,11 @@ const TABLES := {
 		"base.ui.building_detail.row.condition": "Zustand",
 		"base.ui.building_detail.repair.button": "Reparieren · {cost}",
 		"base.ui.building_detail.repair.a11y": "Stellt den vollen Zustand her.",
+		"base.ui.building_detail.repair.benefit": "Bringt {income}/Monat bei voller Effizienz zurück",
+		"base.ui.building_detail.condition_line": "Zustand {condition}% · Effizienz {efficiency}%",
 		"base.ui.building_detail.missing.condition_unknown": "Kein Zustandswert für dieses Gebäude.",
+		"base.ui.condition.unnamed": "Gebäude",
+		"base.ui.condition.warning": "{name} liegt unter 50 % Zustand ({efficiency} % Effizienz). Reparieren stellt die volle Leistung wieder her.",
 		"base.ui.repair.done": "{name} für {cost} repariert.",
 		"base.ui.repair.failed": "Reparatur fehlgeschlagen: {code}.",
 		# F1 Instandhaltung Sammelreparatur (docs/100 B-83, docs/101).

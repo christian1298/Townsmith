@@ -842,13 +842,47 @@ impl Economy {
         tax_weights: PolicyTaxWeights,
         service_weight: PolicyServiceWeight,
     ) -> EconomyTick {
+        self.tick_with_policy_weights_condition(
+            dt_s,
+            population,
+            employed,
+            completed_buildings,
+            costs,
+            tax_weights,
+            service_weight,
+            1.0,
+        )
+    }
+
+    /// Advance the treasury with district weights and a building-condition
+    /// tax factor.
+    ///
+    /// `condition_factor` scales resident and business tax income only: a
+    /// finite `1.0` executes the legacy income expression verbatim, while a
+    /// lower factor multiplies the computed income by it (clamped to
+    /// `MIN_CONDITION_FACTOR..=1.0`). Non-finite factors fail open to `1.0`,
+    /// matching the pristine-condition rule. Wages, upkeep, infrastructure,
+    /// and loan service are unchanged, so repairs recover income without
+    /// altering the expense ledger.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_with_policy_weights_condition(
+        &mut self,
+        dt_s: f64,
+        population: u64,
+        employed: u64,
+        completed_buildings: u64,
+        costs: InfrastructureCosts,
+        tax_weights: PolicyTaxWeights,
+        service_weight: PolicyServiceWeight,
+        condition_factor: f64,
+    ) -> EconomyTick {
         let dt = if dt_s.is_finite() {
             dt_s.clamp(0.0, MAX_ECONOMY_TICK_SECONDS)
         } else {
             0.0
         };
         let days = dt / DAY_SECONDS;
-        let income = if tax_weights.is_neutral() {
+        let mut income = if tax_weights.is_neutral() {
             (population as f64 * self.tax_per_resident_per_day
                 + employed as f64 * self.business_tax_per_job_per_day)
                 * days
@@ -857,6 +891,10 @@ impl Economy {
                 + (employed as f64 * self.business_tax_per_job_per_day) * tax_weights.business())
                 * days
         };
+        let condition = normalized_condition_tax_factor(condition_factor);
+        if condition < 1.0 {
+            income *= condition;
+        }
         let infrastructure = if service_weight.is_neutral() {
             costs.total_per_day() * days
         } else {
@@ -958,14 +996,50 @@ impl Economy {
         completed_buildings: u64,
         costs: InfrastructureCosts,
     ) -> f64 {
-        let income = population as f64 * self.tax_per_resident_per_day
+        self.daily_net_with_infrastructure_costs_condition(
+            population,
+            employed,
+            completed_buildings,
+            costs,
+            1.0,
+        )
+    }
+
+    /// Net cash flow per game day including explicit infrastructure costs and
+    /// a building-condition tax factor.
+    ///
+    /// The factor scales the resident and business income sides only; `1.0`
+    /// returns the legacy value verbatim and non-finite factors fail open.
+    #[must_use]
+    pub fn daily_net_with_infrastructure_costs_condition(
+        &self,
+        population: u64,
+        employed: u64,
+        completed_buildings: u64,
+        costs: InfrastructureCosts,
+        condition_factor: f64,
+    ) -> f64 {
+        let mut income = population as f64 * self.tax_per_resident_per_day
             + employed as f64 * self.business_tax_per_job_per_day;
+        let condition = normalized_condition_tax_factor(condition_factor);
+        if condition < 1.0 {
+            income *= condition;
+        }
         let expenses = employed as f64 * WAGE_PER_WORKER_PER_DAY
             + completed_buildings as f64 * self.upkeep_per_building_per_day
             + costs.total_per_day()
             + self.loan_interest_per_day()
             + self.loan_payment_per_day();
         income - expenses
+    }
+
+    /// Daily resident plus business tax income at current rates, before any
+    /// condition factor, for one 30-day month.
+    #[must_use]
+    pub fn monthly_tax_income(&self, population: u64, employed: u64) -> f64 {
+        (population as f64 * self.tax_per_resident_per_day
+            + employed as f64 * self.business_tax_per_job_per_day)
+            * f64::from(crate::budget::MONTH_DAYS)
     }
 
     /// Validate a loaded economy record.
@@ -1088,6 +1162,17 @@ fn clamp_infrastructure_upkeep(value: f64) -> f64 {
         value.clamp(0.0, MAX_INFRASTRUCTURE_UPKEEP_PER_SITE_PER_DAY)
     } else {
         0.0
+    }
+}
+
+/// Normalize a condition tax multiplier: `1.0` is neutral and exact,
+/// non-finite values fail open to `1.0`, and finite values clamp to the
+/// documented `0.25..=1.0` band.
+fn normalized_condition_tax_factor(factor: f64) -> f64 {
+    if !factor.is_finite() || factor >= 1.0 {
+        1.0
+    } else {
+        factor.clamp(f64::from(crate::repair::MIN_CONDITION_FACTOR), 1.0)
     }
 }
 
@@ -1932,5 +2017,105 @@ mod tests {
         economy.grant_funds(f64::NAN);
         economy.grant_funds(f64::INFINITY);
         assert_eq!(economy.balance, 10.0);
+    }
+
+    #[test]
+    fn neutral_condition_factor_matches_the_legacy_tick_and_daily_net() {
+        let costs = InfrastructureCosts::new(386.0, 493.0).expect("costs");
+        let mut legacy = Economy::new(2026);
+        let mut conditioned = Economy::new(2026);
+        let left = legacy.tick_with_policy_weights(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+        );
+        let right = conditioned.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            1.0,
+        );
+        assert_eq!(left, right);
+        assert_eq!(legacy.checksum(), conditioned.checksum());
+        assert_eq!(
+            legacy.daily_net_with_infrastructure_costs(100, 80, 20, costs),
+            legacy.daily_net_with_infrastructure_costs_condition(100, 80, 20, costs, 1.0)
+        );
+        assert_eq!(
+            legacy.daily_net_with_infrastructure_costs(100, 80, 20, costs),
+            legacy.daily_net_with_infrastructure_costs_condition(100, 80, 20, costs, f64::NAN)
+        );
+    }
+
+    #[test]
+    fn condition_factor_scales_income_but_not_expenses() {
+        let costs = InfrastructureCosts::new(386.0, 493.0).expect("costs");
+        let mut base = Economy::new(2026);
+        let neutral = base.tick_with_policy_weights(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+        );
+        let mut worn = Economy::new(2026);
+        let damaged = worn.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            0.625,
+        );
+        assert!((damaged.income - neutral.income * 0.625).abs() < 1e-6);
+        assert!((damaged.expenses - neutral.expenses).abs() < 1e-6);
+        assert!((damaged.balance - (neutral.balance - neutral.income * 0.375)).abs() < 1e-6);
+        // Out-of-band finite values clamp to the quarter floor; NaN fails open.
+        let mut floor = Economy::new(2026);
+        let floored = floor.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            0.0,
+        );
+        assert!((floored.income - neutral.income * 0.25).abs() < 1e-6);
+        let mut nan = Economy::new(2026);
+        let full = nan.tick_with_policy_weights_condition(
+            DAY_SECONDS,
+            100,
+            80,
+            20,
+            costs,
+            PolicyTaxWeights::ONE,
+            PolicyServiceWeight::ONE,
+            f64::NAN,
+        );
+        assert_eq!(full.income, neutral.income);
+        let daily_base = base.daily_net_with_infrastructure_costs(100, 80, 20, costs);
+        let daily_worn =
+            base.daily_net_with_infrastructure_costs_condition(100, 80, 20, costs, 0.625);
+        let daily_income =
+            100.0 * base.tax_per_resident_per_day + 80.0 * base.business_tax_per_job_per_day;
+        assert!((daily_base - daily_worn - 0.375 * daily_income).abs() < 1e-6);
+        assert_eq!(
+            base.monthly_tax_income(100, 80),
+            daily_income * f64::from(crate::budget::MONTH_DAYS)
+        );
     }
 }
