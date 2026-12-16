@@ -23,6 +23,7 @@ extends Control
 signal closed
 
 const InputBindings = preload("res://input_bindings.gd")
+const KeybindConflicts = preload("res://keybind_conflicts.gd")
 const ContrastAudit = preload("res://contrast_audit.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
@@ -57,6 +58,39 @@ const GROUPS := [
 		"id": "ui",
 		"title_key": "base.ui.pause.controls.group.ui",
 		"actions": ["ui_accept", "ui_cancel"],
+	},
+	{
+		"id": "world",
+		"title_key": "base.ui.pause.controls.group.world",
+		"actions": [
+			"building_move", "blueprint_stamp", "utility_lines", "building_upgrade",
+			"terraform", "road_mode", "lot_mode", "zone_mode", "zone_overlay",
+			"bulldoze", "raise_terrain", "lower_terrain", "world_undo",
+			"road_direction", "zone_residential", "zone_commercial",
+			"zone_industrial", "zone_park", "zone_erase", "crew", "industry",
+			"utility", "services", "starter_cycle", "tax_policy", "loan",
+			"research", "founder", "clear_settlements", "materials_boost",
+			"demand_hints", "service_coverage", "heatmap", "heatmap_metric",
+			"materialization", "district_focus", "construction_clock", "follow",
+			"minimap", "photo_mode", "events_panel", "data_table", "perf_hud",
+			"perf_hud_page", "dashboard", "citizen_panel", "first_hour",
+			"settlement_screen", "policy_create", "policy_remove",
+			"policy_construction", "policy_tax_down", "policy_tax_up",
+			"policy_funding_down", "policy_funding_up",
+			"settlement_cycle_prev", "settlement_cycle_next",
+			"settlement_rename", "settlement_tax", "settlement_member_role",
+			"settlement_claim", "settlement_transfer", "settlement_release",
+			"settlement_invite", "settlement_member_remove",
+		],
+	},
+	{
+		"id": "photo",
+		"title_key": "base.ui.pause.controls.group.photo",
+		"actions": [
+			"photo_filter", "photo_fov_decrease", "photo_fov_increase",
+			"photo_tilt_down", "photo_tilt_up", "photo_gallery",
+			"photo_screenshot", "photo_exit",
+		],
 	},
 ]
 
@@ -368,7 +402,37 @@ func _key_text(action: String) -> String:
 	var key := _bound_key(action)
 	if key > 0:
 		return _key_label(key)
+	if KeybindConflicts.exists(action):
+		var fixed := _fixed_key_text(action)
+		if not fixed.is_empty():
+			return fixed
 	return _ui_events_text(action, false)
+
+
+## Keyboard text for a fixed catalog action (for example `Shift+M`), resolved
+## from `KeybindConflicts.slots()` so the reference shares the conflict table.
+func _fixed_key_text(action: String) -> String:
+	var parts := PackedStringArray()
+	for raw in KeybindConflicts.slots(action):
+		var slot: Dictionary = raw
+		if str(slot.get("kind", "key")) != "key":
+			continue
+		var code := int(slot.get("code", 0))
+		if code <= 0:
+			continue
+		var label := _key_label(code)
+		match str(slot.get("mod", "none")):
+			"ctrl":
+				label = "Ctrl+" + label
+			"shift":
+				label = "Shift+" + label
+			"alt":
+				label = "Alt+" + label
+			"meta":
+				label = "Meta+" + label
+		if not parts.has(label):
+			parts.append(label)
+	return " / ".join(parts)
 
 
 func _bound_key(action: String) -> int:

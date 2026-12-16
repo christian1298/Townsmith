@@ -6669,6 +6669,125 @@ func _run_keybind_conflicts_smoke() -> void:
 	if KeybindConflicts.entries().size() != KeybindConflicts.ids().size():
 		status = "entries"
 
+	# 1b. New world/tool/overlay catalog: every fixed world and photo action is
+	# present, non-rebindable, owns a key in the right context, and has
+	# distinct EN/DE labels. `base.ui.help.tools` names the new chords in both
+	# locales, and the photo context stays separate from world keys.
+	var new_en := WorldI18n.new("en")
+	var new_de := WorldI18n.new("de")
+	var world_slots := {
+		"building_move": [KEY_M, "shift"],
+		"blueprint_stamp": [KEY_B, "shift"],
+		"utility_lines": [KEY_U, "shift"],
+		"building_upgrade": [KEY_G, "shift"],
+		"terraform": [KEY_T, "shift"],
+		"photo_mode": [KEY_P, "none"],
+		"events_panel": [KEY_E, "ctrl"],
+		"data_table": [KEY_T, "ctrl"],
+		"perf_hud": [KEY_F3, "none"],
+		"perf_hud_page": [KEY_F3, "ctrl"],
+		"follow": [KEY_F3, "shift"],
+		"dashboard": [KEY_F1, "none"],
+		"citizen_panel": [KEY_F2, "none"],
+		"loan": [KEY_L, "none"],
+		"policy_construction": [KEY_J, "none"],
+		"settlement_member_remove": [KEY_DELETE, "shift"],
+	}
+	var world_new_count := 0
+	for action in KeybindConflicts.ids():
+		var action_id := str(action)
+		if KeybindConflicts.group_of(action_id) != "world" \
+				and KeybindConflicts.group_of(action_id) != "photo":
+			continue
+		world_new_count += 1
+		checks += 1
+		if KeybindConflicts.entry(action_id).is_empty() \
+				or KeybindConflicts.is_rebindable(action_id):
+			status = "world_entry_" + action_id
+		var expected_context := "world" \
+			if KeybindConflicts.group_of(action_id) == "world" else "photo"
+		checks += 1
+		if KeybindConflicts.contexts(action_id) != [expected_context]:
+			status = "world_context_" + action_id
+		checks += 1
+		var action_slots := KeybindConflicts.slots(action_id)
+		if action_slots.size() != 1 \
+				or str((action_slots[0] as Dictionary).get("kind", "")) != "key" \
+				or int((action_slots[0] as Dictionary).get("code", 0)) <= 0:
+			status = "world_slots_" + action_id
+		checks += 1
+		var label := KeybindConflicts.label_key(action_id)
+		if not new_en.has_key(label, "en") or not new_de.has_key(label, "de") \
+				or new_en.t(label) == label or new_de.t(label) == label \
+				or new_en.t(label) == new_de.t(label):
+			status = "world_label_" + action_id
+	for action_id in world_slots:
+		checks += 1
+		if not KeybindConflicts.exists(str(action_id)):
+			status = "world_missing_" + str(action_id)
+		var expected_slot: Array = world_slots[action_id]
+		var got := KeybindConflicts.slots(str(action_id))
+		if got.size() != 1 \
+				or int((got[0] as Dictionary).get("code", 0)) != int(expected_slot[0]) \
+				or str((got[0] as Dictionary).get("mod", "")) != str(expected_slot[1]):
+			status = "world_slot_" + str(action_id)
+	checks += 1
+	if world_new_count < 77:
+		status = "world_count"
+	for extra in [["editor_line", KEY_L, "shift"], ["editor_mirror_z", KEY_M, "shift"]]:
+		checks += 1
+		var extra_id := str(extra[0])
+		if not KeybindConflicts.exists(extra_id) \
+				or KeybindConflicts.is_rebindable(extra_id) \
+				or KeybindConflicts.contexts(extra_id) != ["editor"]:
+			status = "editor_new_" + extra_id
+		var extra_slots := KeybindConflicts.slots(extra_id)
+		if extra_slots.size() != 1 \
+				or int((extra_slots[0] as Dictionary).get("code", 0)) != int(extra[1]) \
+				or str((extra_slots[0] as Dictionary).get("mod", "")) != str(extra[2]):
+			status = "editor_slot_" + extra_id
+	checks += 1
+	if KeybindConflicts.contexts("photo_mode") != ["world"] \
+			or KeybindConflicts.contexts("photo_exit") != ["photo"] \
+			or KeybindConflicts.contexts("photo_filter") != ["photo"]:
+		status = "photo_context"
+	checks += 1
+	if KeybindConflicts.conflict_count() != 0:
+		status = "world_conflicts"
+	var help_tokens_en := [
+		"Shift+B", "Shift+M", "Shift+U", "Shift+G", "Shift+T", "Ctrl+E",
+		"Ctrl+T", "Ctrl+F3", "Shift+F", "F7", "F11", "F10", "F4", "F6", "F8",
+	]
+	var help_tokens_de := [
+		"Umschalt+B", "Umschalt+M", "Umschalt+U", "Umschalt+G", "Umschalt+T",
+		"Strg+E", "Strg+T", "Strg+F3", "Umschalt+F", "F7", "F11", "F10",
+		"F4", "F6", "F8",
+	]
+	var help_tools_en := new_en.t("base.ui.help.tools", {
+		"follow": new_en.t("base.ui.help.follow"),
+		"clock": new_en.t("base.ui.help.clock"),
+	})
+	var help_tools_de := new_de.t("base.ui.help.tools", {
+		"follow": new_de.t("base.ui.help.follow"),
+		"clock": new_de.t("base.ui.help.clock"),
+	})
+	for i in help_tokens_en.size():
+		checks += 1
+		if not help_tools_en.contains(str(help_tokens_en[i])) \
+				or not help_tools_de.contains(str(help_tokens_de[i])):
+			status = "help_token_" + str(help_tokens_en[i])
+	checks += 1
+	if not new_en.has_key("base.ui.pause.controls.group.world", "en") \
+			or not new_de.has_key("base.ui.pause.controls.group.world", "de") \
+			or not new_en.has_key("base.ui.pause.controls.group.photo", "en") \
+			or not new_de.has_key("base.ui.pause.controls.group.photo", "de"):
+		status = "overlay_groups"
+	checks += 1
+	if not help_tools_en.contains("P photo") \
+			or not help_tools_de.contains("P: Foto") \
+			or not help_tools_de.contains("F: Bedarf"):
+		status = "help_photo"
+
 	# 2. Boot line: deterministic on the isolated profile and never a blocker.
 	checks += 1
 	if DisplayServer.get_name() != "headless":
