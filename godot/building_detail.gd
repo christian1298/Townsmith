@@ -7,7 +7,8 @@ extends Control
 ## population runtime. This node never calls the bridge and never mutates world,
 ## construction, population, treasury, or save state. It renders name/kind,
 ## footprint, the D-023 phase list and progress, crew trade/headcount, material
-## outstanding, next inspection, occupancy, and service connections.
+## outstanding, next inspection, occupancy, and per-network service
+## connections (water, power, waste, school, clinic, police, fire).
 ##
 ## A field the current state cannot supply renders `—` plus a reason. The reason
 ## is a localization key from `state.missing[field]`; the panel never invents a
@@ -30,6 +31,7 @@ const TOP_OFFSET := 72.0
 const BOTTOM_MARGIN := 128.0
 const OPEN_SECONDS := 0.12
 const A11Y_DESCRIPTION_MAX := 200
+const A11Y_NAME_MAX := 120
 const NOT_AVAILABLE := "—"
 
 ## D-023 execution order. The last entry is the finished state, not a build
@@ -75,7 +77,13 @@ const ROWS := [
 	{"id": "inspection", "key": "base.ui.building_detail.row.inspection", "fallback": "Next inspection"},
 	{"id": "occupancy", "key": "base.ui.building_detail.row.occupancy", "fallback": "Occupancy"},
 	{"id": "condition", "key": "base.ui.building_detail.row.condition", "fallback": "Condition"},
-	{"id": "services", "key": "base.ui.building_detail.row.services", "fallback": "Service connections"},
+	{"id": "service_water", "key": "base.ui.building_detail.row.service_water", "fallback": "Water"},
+	{"id": "service_power", "key": "base.ui.building_detail.row.service_power", "fallback": "Power"},
+	{"id": "service_waste", "key": "base.ui.building_detail.row.service_waste", "fallback": "Waste"},
+	{"id": "service_school", "key": "base.ui.building_detail.row.service_school", "fallback": "School"},
+	{"id": "service_clinic", "key": "base.ui.building_detail.row.service_clinic", "fallback": "Clinic"},
+	{"id": "service_police", "key": "base.ui.building_detail.row.service_police", "fallback": "Police"},
+	{"id": "service_fire", "key": "base.ui.building_detail.row.service_fire", "fallback": "Fire"},
 ]
 
 const UPGRADE_ROWS := [
@@ -467,15 +475,15 @@ func _apply_state() -> void:
 		value_label.text = value
 		reason_label.text = reason
 		reason_label.visible = missing and reason != ""
-		row.accessibility_name = _bounded("%s: %s" % [label.text, value])
+		row.accessibility_name = _bounded_name("%s: %s" % [label.text, value])
 		row.accessibility_description = _bounded(
 			reason if missing and reason != "" else row.accessibility_name)
-		label.accessibility_name = label.text
+		label.accessibility_name = _bounded_name(label.text)
 		label.accessibility_description = row.accessibility_description
-		value_label.accessibility_name = value
+		value_label.accessibility_name = _bounded_name(value)
 		value_label.accessibility_description = row.accessibility_description
-		reason_label.accessibility_name = _t(
-			"base.ui.building_detail.a11y.reason", "Reason")
+		reason_label.accessibility_name = _bounded_name(_t(
+			"base.ui.building_detail.a11y.reason", "Reason"))
 		reason_label.accessibility_description = _bounded(reason)
 
 	_apply_repair_button()
@@ -559,15 +567,15 @@ func _apply_upgrade_section() -> void:
 		value_label.text = value
 		reason_label.text = reason
 		reason_label.visible = missing and reason != ""
-		row.accessibility_name = _bounded("%s: %s" % [label.text, value])
+		row.accessibility_name = _bounded_name("%s: %s" % [label.text, value])
 		row.accessibility_description = _bounded(
 			reason if missing and reason != "" else row.accessibility_name)
-		label.accessibility_name = label.text
+		label.accessibility_name = _bounded_name(label.text)
 		label.accessibility_description = row.accessibility_description
-		value_label.accessibility_name = value
+		value_label.accessibility_name = _bounded_name(value)
 		value_label.accessibility_description = row.accessibility_description
-		reason_label.accessibility_name = _t(
-			"base.ui.building_detail.a11y.reason", "Reason")
+		reason_label.accessibility_name = _bounded_name(_t(
+			"base.ui.building_detail.a11y.reason", "Reason"))
 		reason_label.accessibility_description = _bounded(reason)
 
 	_apply_upgrade_button(upgrade, available, reason_text)
@@ -867,14 +875,24 @@ func _row_text(field: String) -> String:
 				"workers": _int(int(occupancy.get("workers", 0))),
 				"slots": _int(int(occupancy.get("job_slots", 0))),
 			})
-	if field == "services":
-		var services = _state.get("services", [])
-		if not (services is Array or services is PackedStringArray) or services.is_empty():
+	if field.begins_with("service_"):
+		var record = _state.get(field, null)
+		if not (record is Dictionary) or not bool((record as Dictionary).get("tracked", false)):
 			return NOT_AVAILABLE
-		var parts := PackedStringArray()
-		for entry in services:
-			parts.append(str(entry))
-		return " · ".join(parts)
+		var connection: Dictionary = record
+		if not bool(connection.get("covered", false)):
+			return _t("base.ui.building_detail.service.not_covered", "Not covered")
+		var source_name := str(connection.get("source_name", "")).strip_edges()
+		var source_count := maxi(int(connection.get("source_count", 0)), 0)
+		if source_count <= 1 and source_name != "":
+			return _t(
+				"base.ui.building_detail.service.connected_source",
+				"Connected · {name}",
+				{"name": source_name})
+		return _t(
+			"base.ui.building_detail.service.connected_count",
+			"Connected · {count}",
+			{"count": _int(source_count)})
 	return NOT_AVAILABLE
 
 
@@ -1236,6 +1254,13 @@ func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_DESCRIPTION_MAX:
 		return trimmed.substr(0, A11Y_DESCRIPTION_MAX).strip_edges()
+	return trimmed
+
+
+func _bounded_name(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_NAME_MAX:
+		return trimmed.substr(0, A11Y_NAME_MAX).strip_edges()
 	return trimmed
 
 
