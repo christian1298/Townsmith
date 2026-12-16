@@ -15,12 +15,17 @@ extends Control
 ## The view is a window on that snapshot. `refresh()` fits the city once into
 ## `fit_rect()`; the wheel (over the panel) and the pad's LT/RT then zoom
 ## between `MIN_ZOOM` and `MAX_ZOOM`, and the middle button or the arrow keys
-## (while the panel has focus) pan. `Home` returns to the fitted view. Zoom and
-## pan are session state only: they are never written to a profile, a save, or
-## the bridge, and they are applied in one step, so there is still no animation
-## to gate on Reduced motion. A single world-to-panel transform
-## (`world_to_panel`) serves every layer, so zoom and pan cannot desynchronise
-## roads, footprints, the marker, or its cone.
+## (while the panel has focus) pan. `Home` returns to the fitted view. A left
+## click inside the map square, or `Enter`/pad A while the panel has focus,
+## recentres the Mayor camera through the injected `recentre_source` callback:
+## the panel only maps the point (inverted through `world_to_panel`, clamped to
+## `fit_rect()`) and the world owns the camera write. A handled map click is
+## consumed; clicks outside the square still pass through to the world. Zoom,
+## pan, and recentre are session state only: they are never written to a
+## profile, a save, or the bridge, and they are applied in one step, so there
+## is still no animation to gate on Reduced motion. A single world-to-panel
+## transform (`world_to_panel`) serves every layer, so zoom and pan cannot
+## desynchronise roads, footprints, the marker, or its cone.
 ##
 ## Data sources are `Callable`s rather than a bridge object, so the headless
 ## smoke can feed fixed dictionaries without a world, a save, or a server.
@@ -44,6 +49,7 @@ const PAN_STEP_PX := 24.0
 const PADDING := 8.0
 const TITLE_H := 18.0
 const FOOTER_H := 16.0
+const HINT_H := 14.0
 const ZOOM_LABEL_W := 76.0
 const MARKER_RADIUS := 4.0
 const CAMERA_CONE_PX := 30.0
@@ -69,9 +75,11 @@ var _i18n
 var _roads_source := Callable()
 var _placements_source := Callable()
 var _camera_source := Callable()
+var _recentre_source := Callable()
 var _title: Label
 var _zoom_label: Label
 var _counts_label: Label
+var _hint_label: Label
 var _open := false
 var _refresh_accum := 0.0
 # Cached draw data, rebuilt only by `refresh()`.
@@ -99,13 +107,13 @@ func _ready() -> void:
 func _ensure_ui() -> void:
 	if _title != null:
 		return
-	# PASS: the panel reads the wheel and the middle button but still lets a
-	# left click fall through to the world underneath (as IGNORE did before).
+	# PASS: the panel reads the wheel and the middle button, consumes a handled
+	# map click, and still lets an outside or closed click fall through.
 	mouse_filter = Control.MOUSE_FILTER_PASS
-	# CLICK keeps the panel out of the default focus order until the player
-	# selects it (click, Tab, or pad focus navigation); the arrow keys pan only
-	# while the panel owns focus, and Tab still leaves, so there is no trap.
-	focus_mode = Control.FOCUS_CLICK
+	# ALL puts the open panel in the Tab focus ring so keyboard players can
+	# pan/recentre without a mouse; the arrow keys pan only while it owns focus,
+	# and Tab still leaves, so there is no trap.
+	focus_mode = Control.FOCUS_ALL
 	focus_entered.connect(queue_redraw)
 	focus_exited.connect(queue_redraw)
 	_title = Label.new()
@@ -147,6 +155,20 @@ func _ensure_ui() -> void:
 	_counts_label.offset_right = -PADDING
 	_counts_label.offset_bottom = -3.0
 	add_child(_counts_label)
+	_hint_label = Label.new()
+	_hint_label.name = "MinimapHint"
+	_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hint_label.focus_mode = Control.FOCUS_NONE
+	_hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hint_label.add_theme_font_size_override("font_size", 10)
+	_hint_label.add_theme_color_override("font_color", Color(0.68, 0.75, 0.82))
+	_hint_label.anchor_top = 1.0
+	_hint_label.anchor_bottom = 1.0
+	_hint_label.offset_left = PADDING
+	_hint_label.offset_right = -PADDING
+	_hint_label.offset_top = -FOOTER_H - HINT_H - 2.0
+	_hint_label.offset_bottom = -FOOTER_H - 2.0
+	add_child(_hint_label)
 	_refresh_zoom_text()
 
 
@@ -154,12 +176,14 @@ func configure(
 	i18n,
 	roads_source: Callable,
 	placements_source: Callable,
-	camera_source: Callable
+	camera_source: Callable,
+	recentre_source: Callable = Callable()
 ) -> void:
 	_i18n = i18n
 	_roads_source = roads_source
 	_placements_source = placements_source
 	_camera_source = camera_source
+	_recentre_source = recentre_source
 	_ensure_ui()
 	_apply_text()
 	queue_redraw()
@@ -189,6 +213,10 @@ func toggle() -> bool:
 
 func title_text() -> String:
 	return _tr("base.ui.minimap.title")
+
+
+func hint_text() -> String:
+	return _tr("base.ui.minimap.hint")
 
 
 func marker_counts() -> Dictionary:
@@ -230,6 +258,41 @@ func map_area() -> Rect2:
 ## marker, and its cone all go through this one transform.
 func world_to_panel(point: Vector2) -> Vector2:
 	return _to_panel(point)
+
+
+## Inverse of `world_to_panel`: map a panel point to world XZ and clamp it to
+## the fitted snapshot bounds so a click can never teleport the camera outside
+## the valid city/camera region.
+func panel_to_world(point: Vector2) -> Vector2:
+	var map := _map_rect()
+	if _view.size.x <= 0.0 or map.size.x <= 0.0 or map.size.y <= 0.0:
+		return _fit.get_center()
+	var t := Vector2(
+		(point.x - map.position.x) / map.size.x,
+		(point.y - map.position.y) / map.size.y
+	)
+	var world := _view.position + Vector2(t.x * _view.size.x, t.y * _view.size.y)
+	return Vector2(
+		clampf(world.x, _fit.position.x, _fit.end.x),
+		clampf(world.y, _fit.position.y, _fit.end.y)
+	)
+
+
+## Recentre the Mayor camera from a panel-space click/activation. Returns true
+## only for an open panel point inside the map square; outside/closed points
+## return false and stay unhandled so they pass through as before.
+func recentre_at(panel_point: Vector2) -> bool:
+	if not _open:
+		return false
+	var map := _map_rect()
+	if not map.has_point(panel_point):
+		return false
+	var world := panel_to_world(panel_point)
+	if _recentre_source.is_valid():
+		_recentre_source.call(world)
+	# Only a handled map click refreshes the marker; no bridge write exists.
+	refresh()
+	return true
 
 
 ## Panel-space camera dot for the current snapshot.
@@ -326,6 +389,8 @@ func handle_key(keycode: int) -> bool:
 			pan_by_pixels(Vector2(0.0, -PAN_STEP_PX))
 		KEY_DOWN:
 			pan_by_pixels(Vector2(0.0, PAN_STEP_PX))
+		KEY_ENTER, KEY_KP_ENTER:
+			recentre_at(_map_rect().get_center())
 		_:
 			return false
 	return true
@@ -336,6 +401,10 @@ func handle_key(keycode: int) -> bool:
 func handle_pad(event: InputEvent) -> bool:
 	if not _open:
 		return false
+	if event is InputEventJoypadButton:
+		var button := event as InputEventJoypadButton
+		if button.pressed and button.button_index == JOY_BUTTON_A and has_focus():
+			return recentre_at(_map_rect().get_center())
 	if event is InputEventJoypadMotion:
 		var motion := event as InputEventJoypadMotion
 		if motion.axis == JOY_AXIS_TRIGGER_RIGHT:
@@ -373,9 +442,11 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
-			# Focus only: the click still reaches the world underneath, so the
-			# read-only panel never swallows a build or camera click.
 			grab_focus()
+			# Consume only a click on the open map square: it recentres the
+			# camera, never places a building. Outside clicks still fall through.
+			if recentre_at(button.position):
+				accept_event()
 		return
 	if event is InputEventMouseMotion and _panning:
 		var motion := event as InputEventMouseMotion
@@ -518,6 +589,8 @@ func _apply_text() -> void:
 	_title.accessibility_name = _tr("base.ui.minimap.title")
 	_zoom_label.accessibility_name = _tr("base.ui.minimap.zoom", {"zoom": _format_float(_zoom, 1)})
 	_counts_label.accessibility_name = _tr("base.ui.minimap.title")
+	_hint_label.text = _tr("base.ui.minimap.hint")
+	_hint_label.accessibility_name = _tr("base.ui.minimap.hint")
 	accessibility_name = _tr("base.ui.minimap.title")
 	accessibility_description = _tr("base.ui.minimap.a11y") + " " \
 		+ _tr("base.ui.minimap.view_a11y")
@@ -568,7 +641,7 @@ func _tr(key: String, params := {}) -> String:
 
 func _map_rect() -> Rect2:
 	var width := maxf(4.0, size.x - PADDING * 2.0)
-	var height := maxf(4.0, size.y - TITLE_H - FOOTER_H - 12.0)
+	var height := maxf(4.0, size.y - TITLE_H - FOOTER_H - HINT_H - 12.0)
 	return Rect2(Vector2(PADDING, TITLE_H + 6.0), Vector2(width, height))
 
 

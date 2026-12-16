@@ -651,7 +651,8 @@ const TABLES := {
 		# Corner minimap (M).
 		"base.ui.minimap.title": "Minimap · M",
 		"base.ui.minimap.a11y": "Read-only top-down map of roads and buildings. M shows or hides it.",
-		"base.ui.minimap.view_a11y": "Wheel or triggers zoom, middle-drag or arrows pan, Home resets. Read-only.",
+		"base.ui.minimap.view_a11y": "Wheel/triggers zoom, middle-drag/arrows pan, Home resets. Click or Enter/A recentres.",
+		"base.ui.minimap.hint": "Click/A/Enter: recentre",
 		"base.ui.minimap.zoom": "Zoom {zoom}×",
 		"base.ui.minimap.counts": "{roads} roads · {placements} buildings",
 		"base.ui.minimap.empty": "No roads or buildings yet",
@@ -3181,7 +3182,8 @@ const TABLES := {
 		# Corner minimap (M).
 		"base.ui.minimap.title": "Minikarte · M",
 		"base.ui.minimap.a11y": "Schreibgeschützte Draufsicht auf Straßen und Gebäude. M blendet sie ein oder aus.",
-		"base.ui.minimap.view_a11y": "Mausrad oder Trigger zoomen, Mittelklick-Ziehen oder Pfeiltasten verschieben, Pos1 setzt zurück. Schreibgeschützt.",
+		"base.ui.minimap.view_a11y": "Mausrad/Trigger zoomen, Mittelklick-Ziehen/Pfeile verschieben, Pos1 setzt zurück. Klick oder Eingabe/A zentriert.",
+		"base.ui.minimap.hint": "Klick/A/Eingabe: zentriert",
 		"base.ui.minimap.zoom": "Zoom {zoom}×",
 		"base.ui.minimap.counts": "{roads} Straßen · {placements} Gebäude",
 		"base.ui.minimap.empty": "Noch keine Straßen oder Gebäude",
