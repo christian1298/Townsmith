@@ -1,6 +1,7 @@
 extends Control
 
-## Read-only citizen detail card for one selected resident (docs/100 B-27).
+## Read-only citizen detail card for one selected resident (docs/100 B-27,
+## B-88).
 ##
 ## The world supplies one state dictionary built from bridge reads:
 ## `named_citizens_for` (identity, slot, age, employment), the movement payload
@@ -11,6 +12,12 @@ extends Control
 ## A field the current state cannot supply renders `—` plus a reason. The reason
 ## is a localization key from `state.missing[field]`; the card never invents a
 ## value for an absent field.
+##
+## Action buttons focus the Mayor camera on the resolved home or workplace
+## placement. The card only knows the ids and disabled reasons the world put in
+## the state; pressing an enabled action emits `focus_requested(target, id)`
+## and the world re-checks the live placement before moving the camera. The card
+## stays open and keeps showing live state.
 ##
 ## Presentation only: `show_state` opens it, `refresh` updates an open card, and
 ## `close` hides it. `focus_panel` moves pad/keyboard focus to the Close button;
@@ -29,6 +36,10 @@ const TOP_OFFSET := 72.0
 const BOTTOM_MARGIN := 128.0
 const OPEN_SECONDS := 0.12
 const A11Y_DESCRIPTION_MAX := 200
+const A11Y_LIVE_MAX := 120
+## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
+## named enum constants).
+const A11Y_LIVE_POLITE := 1
 const NOT_AVAILABLE := "—"
 
 ## Fixed rows, in display order. The field id is also the `state.missing` key
@@ -44,7 +55,29 @@ const ROWS := [
 	{"id": "commute", "key": "base.ui.citizen_detail.row.commute", "fallback": "Commute"},
 ]
 
+## Camera-focus actions, in focus/Tab order before Close. The field id matches
+## the `home_id`/`workplace_id` state keys and `action_missing`.
+const ACTIONS := [
+	{
+		"id": "home",
+		"button": "FocusHome",
+		"label_key": "base.ui.citizen_detail.action.focus_home",
+		"label_fallback": "Focus home",
+		"desc_key": "base.ui.citizen_detail.action.focus_home_desc",
+		"desc_fallback": "Move the Mayor camera to this resident's home.",
+	},
+	{
+		"id": "workplace",
+		"button": "FocusWorkplace",
+		"label_key": "base.ui.citizen_detail.action.focus_workplace",
+		"label_fallback": "Focus workplace",
+		"desc_key": "base.ui.citizen_detail.action.focus_workplace_desc",
+		"desc_fallback": "Move the Mayor camera to this resident's workplace.",
+	},
+]
+
 signal closed
+signal focus_requested(target: String, placement_id: int)
 
 var _i18n
 var _open := false
@@ -53,13 +86,17 @@ var _state: Dictionary = {}
 var _row_widgets: Dictionary = {}
 var _row_values: Dictionary = {}
 var _row_missing: Dictionary = {}
+var _action_widgets: Dictionary = {}
 
 var _panel: PanelContainer
 var _title: Label
 var _heading: Label
 var _rows_box: VBoxContainer
+var _actions_box: VBoxContainer
+var _actions_title: Label
 var _close_button: Button
 var _hint: Label
+var _status_a11y: Label
 
 
 func _ready() -> void:
@@ -67,6 +104,7 @@ func _ready() -> void:
 		_i18n = WorldI18n.new()
 	_build_ui()
 	_apply_labels()
+	_apply_actions()
 	visible = false
 
 
@@ -183,6 +221,49 @@ func _build_ui() -> void:
 		_row_values[field] = NOT_AVAILABLE
 		_row_missing[field] = false
 
+	_actions_box = VBoxContainer.new()
+	_actions_box.name = "Actions"
+	_actions_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_actions_box.add_theme_constant_override("separation", 4)
+	column.add_child(_actions_box)
+
+	_actions_title = Label.new()
+	_actions_title.name = "ActionsTitle"
+	_actions_title.add_theme_font_size_override("font_size", 12)
+	_actions_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_actions_box.add_child(_actions_title)
+
+	for action_def in ACTIONS:
+		var field := str(action_def["id"])
+		var action_row := VBoxContainer.new()
+		action_row.name = "Action_%s" % field
+		action_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		action_row.add_theme_constant_override("separation", 0)
+		action_row.focus_mode = Control.FOCUS_NONE
+		_actions_box.add_child(action_row)
+
+		var button := Button.new()
+		button.name = str(action_def["button"])
+		button.focus_mode = Control.FOCUS_ALL
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.custom_minimum_size = Vector2(0.0, 32.0)
+		button.pressed.connect(_on_action_pressed.bind(field))
+		action_row.add_child(button)
+
+		var action_reason := Label.new()
+		action_reason.name = "Reason"
+		action_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		action_reason.add_theme_font_size_override("font_size", 11)
+		action_reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		action_reason.visible = false
+		action_row.add_child(action_reason)
+
+		_action_widgets[field] = {
+			"row": action_row,
+			"button": button,
+			"reason": action_reason,
+		}
+
 	_close_button = Button.new()
 	_close_button.name = "Close"
 	_close_button.focus_mode = Control.FOCUS_ALL
@@ -197,6 +278,17 @@ func _build_ui() -> void:
 	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
 	column.add_child(_hint)
 
+	# Zero-alpha polite live region on the card root: action focus and refusal
+	# feedback reaches a screen reader without adding visible chrome.
+	_status_a11y = Label.new()
+	_status_a11y.name = "CitizenDetailA11y"
+	_status_a11y.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_status_a11y.custom_minimum_size = Vector2(1.0, 1.0)
+	_status_a11y.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status_a11y.focus_mode = Control.FOCUS_NONE
+	_status_a11y.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_status_a11y)
+
 	accessibility_name = "Citizen details"
 	_panel.accessibility_name = "Citizen details"
 
@@ -209,14 +301,23 @@ func _apply_labels() -> void:
 	_close_button.accessibility_name = _close_button.text
 	_close_button.accessibility_description = _bounded(
 		_t("base.ui.citizen_detail.close_desc", "Close the citizen details and return to the world."))
-	_hint.text = _t("base.ui.citizen_detail.hint", "E focus · Esc/B close")
+	_hint.text = _t(
+		"base.ui.citizen_detail.hint", "Tab/D-pad actions · E focus · Esc/B close")
 	_hint.accessibility_name = _hint.text
 	_hint.accessibility_description = _bounded(_hint.text)
+	_actions_title.text = _t("base.ui.citizen_detail.actions.title", "Actions")
+	_actions_title.accessibility_name = _actions_title.text
+	_actions_title.accessibility_description = _bounded(_actions_title.text)
+	_status_a11y.accessibility_name = _t(
+		"base.ui.citizen_detail.a11y.live", "Citizen action announcements")
+	_status_a11y.accessibility_description = _bounded_live(_t(
+		"base.ui.citizen_detail.a11y.live_desc",
+		"Camera focus feedback for the selected resident."))
 	accessibility_name = _t("base.ui.citizen_detail.a11y.title", "Citizen details")
 	_panel.accessibility_name = accessibility_name
 	accessibility_description = _bounded(_t(
 		"base.ui.citizen_detail.a11y.description",
-		"Read-only resident identity, home, workplace, activity, and needs. E focuses; Esc or B closes."))
+		"Read-only resident details. Focus actions move the camera; E focuses; Esc or B closes."))
 	_panel.accessibility_description = accessibility_description
 	_title.accessibility_name = accessibility_name
 	_title.accessibility_description = accessibility_description
@@ -287,6 +388,117 @@ func _apply_state() -> void:
 		reason_label.accessibility_name = _t(
 			"base.ui.citizen_detail.a11y.reason", "Reason")
 		reason_label.accessibility_description = _bounded(reason)
+
+	_apply_actions()
+
+
+func _apply_actions() -> void:
+	if _actions_box == null:
+		return
+	var previous_owner = null
+	if _open and is_inside_tree() and get_viewport() != null:
+		previous_owner = get_viewport().gui_get_focus_owner()
+	var action_missing = _state.get("action_missing", {})
+	if not (action_missing is Dictionary):
+		action_missing = {}
+	for action_def in ACTIONS:
+		var field := str(action_def["id"])
+		var widgets: Dictionary = _action_widgets[field]
+		var button: Button = widgets["button"]
+		var reason_label: Label = widgets["reason"]
+		var id := _action_id(field)
+		var reason_key := str(action_missing.get(field, ""))
+		var enabled := id >= 0 and reason_key == ""
+		var reason := ""
+		if not enabled:
+			if reason_key == "":
+				reason_key = "base.ui.citizen_detail.action.focus_unavailable"
+			reason = _action_reason_text(reason_key)
+		button.text = _t(str(action_def["label_key"]), str(action_def["label_fallback"]))
+		button.disabled = not enabled
+		button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+		button.accessibility_name = _bounded(button.text)
+		var description := reason if not enabled and reason != "" else _t(
+			str(action_def["desc_key"]), str(action_def["desc_fallback"]))
+		button.accessibility_description = _bounded(description)
+		reason_label.text = reason
+		reason_label.visible = not enabled and reason != ""
+		reason_label.accessibility_name = _t(
+			"base.ui.citizen_detail.a11y.reason", "Reason")
+		reason_label.accessibility_description = _bounded(reason)
+	_wire_action_focus()
+	# A refresh can disable the button that held focus. Keep focus inside the
+	# open card by returning it to Close instead of stranding the pad user.
+	if previous_owner != null and is_instance_valid(previous_owner) \
+			and _open and visible:
+		var still_focusable: bool = previous_owner.focus_mode != Control.FOCUS_NONE \
+			and previous_owner.is_visible_in_tree()
+		if not still_focusable:
+			_close_button.grab_focus()
+
+
+func _wire_action_focus() -> void:
+	var ring: Array[Control] = []
+	for action_def in ACTIONS:
+		var field := str(action_def["id"])
+		var widgets: Dictionary = _action_widgets.get(field, {})
+		var button: Button = widgets.get("button", null)
+		if button == null:
+			continue
+		button.focus_neighbor_top = NodePath()
+		button.focus_neighbor_bottom = NodePath()
+		button.focus_next = NodePath()
+		button.focus_previous = NodePath()
+		if not button.disabled and button.focus_mode != Control.FOCUS_NONE:
+			ring.append(button)
+	if _close_button != null:
+		_close_button.focus_neighbor_top = NodePath()
+		_close_button.focus_neighbor_bottom = NodePath()
+		_close_button.focus_next = NodePath()
+		_close_button.focus_previous = NodePath()
+		if _close_button.focus_mode != Control.FOCUS_NONE:
+			ring.append(_close_button)
+	if ring.size() <= 1:
+		return
+	for index in ring.size():
+		var control: Control = ring[index]
+		var previous: Control = ring[(index - 1 + ring.size()) % ring.size()]
+		var next: Control = ring[(index + 1) % ring.size()]
+		control.focus_neighbor_top = previous.get_path()
+		control.focus_neighbor_bottom = next.get_path()
+		control.focus_next = next.get_path()
+		control.focus_previous = previous.get_path()
+
+
+func _action_id(target: String) -> int:
+	if target != "home" and target != "workplace":
+		return -1
+	return int(_state.get("%s_id" % target, -1))
+
+
+func _action_reason_text(key: String) -> String:
+	var fallback := "Focus unavailable."
+	match key:
+		"base.ui.citizen_detail.missing.no_home":
+			fallback = "The selected home placement is no longer available."
+		"base.ui.citizen_detail.missing.no_workplace":
+			fallback = "No available workplace is assigned to this resident."
+		"base.ui.citizen_detail.missing.no_job":
+			fallback = "This resident has no job assignment."
+		"base.ui.citizen_detail.action.no_center":
+			fallback = "This placement has no map position."
+	return _bounded(_t(key, fallback))
+
+
+func _on_action_pressed(target: String) -> void:
+	if not _open:
+		return
+	if not action_enabled(target):
+		return
+	var id := _action_id(target)
+	if id < 0:
+		return
+	focus_requested.emit(target, id)
 
 
 func _row_text(field: String) -> String:
@@ -408,6 +620,7 @@ func open() -> bool:
 		return false
 	_apply_labels()
 	_apply_state()
+	_set_status_text("")
 	_open = true
 	visible = true
 	_last_reveal_instant = UiMotion.duration(OPEN_SECONDS) <= 0.0
@@ -444,7 +657,14 @@ func focus_panel() -> bool:
 
 
 func focus_inside() -> bool:
-	return _close_button != null and _close_button.has_focus()
+	if _close_button != null and _close_button.has_focus():
+		return true
+	for action_def in ACTIONS:
+		var widgets: Dictionary = _action_widgets.get(str(action_def["id"]), {})
+		var button: Button = widgets.get("button", null)
+		if button != null and button.has_focus():
+			return true
+	return false
 
 
 func focus_owner_path() -> String:
@@ -452,11 +672,58 @@ func focus_owner_path() -> String:
 	return "" if owner == null else str(owner.get_path())
 
 
+## Focus one action button when it exists and is enabled (smoke entry point).
+func focus_action(target: String) -> bool:
+	if not _open or not visible:
+		return false
+	var widgets: Dictionary = _action_widgets.get(target, {})
+	var button: Button = widgets.get("button", null)
+	if button == null or button.disabled or button.focus_mode == Control.FOCUS_NONE:
+		return false
+	button.grab_focus()
+	return button.has_focus()
+
+
+## Simulate a click on an enabled action button (smoke entry point).
+func press_action(target: String) -> bool:
+	if not _open or not action_enabled(target):
+		return false
+	var widgets: Dictionary = _action_widgets.get(target, {})
+	var button: Button = widgets.get("button", null)
+	if button == null:
+		return false
+	button.pressed.emit()
+	return true
+
+
+## Activate whichever card control owns focus (keyboard Enter/Space or pad A).
+func press_focused() -> bool:
+	if not _open or not visible:
+		return false
+	var owner = get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if owner == null:
+		return false
+	if owner == _close_button:
+		_close_button.pressed.emit()
+		return true
+	for action_def in ACTIONS:
+		var widgets: Dictionary = _action_widgets.get(str(action_def["id"]), {})
+		var button: Button = widgets.get("button", null)
+		if button != null and owner == button:
+			if button.disabled:
+				return false
+			button.pressed.emit()
+			return true
+	return false
+
+
 ## Esc/B while the card owns focus releases it without closing; the world's
 ## Esc/B path closes the card and returns focus to the world.
 func handle_action(action: String) -> bool:
 	if not _open:
 		return false
+	if action == "ui_accept":
+		return press_focused()
 	if action == "ui_cancel" and focus_inside():
 		release_focus()
 		return true
@@ -502,6 +769,57 @@ func row_order() -> PackedStringArray:
 	return fields
 
 
+func action_enabled(target: String) -> bool:
+	var widgets: Dictionary = _action_widgets.get(target, {})
+	var button: Button = widgets.get("button", null)
+	if button == null or button.disabled or button.focus_mode == Control.FOCUS_NONE:
+		return false
+	return _action_id(target) >= 0
+
+
+func action_text(target: String) -> String:
+	var widgets: Dictionary = _action_widgets.get(target, {})
+	var button: Button = widgets.get("button", null)
+	return button.text if button != null else ""
+
+
+func action_reason(target: String) -> String:
+	var widgets: Dictionary = _action_widgets.get(target, {})
+	var label: Label = widgets.get("reason", null)
+	return str(label.text) if label != null else ""
+
+
+func action_id(target: String) -> int:
+	return _action_id(target)
+
+
+func action_button(target: String) -> Button:
+	var widgets: Dictionary = _action_widgets.get(target, {})
+	return widgets.get("button", null)
+
+
+func actions_title_text() -> String:
+	return _actions_title.text if _actions_title != null else ""
+
+
+func set_status(text: String) -> void:
+	_set_status_text(text)
+
+
+func status_text() -> String:
+	return _status_a11y.text if _status_a11y != null else ""
+
+
+func live_region_text() -> String:
+	return status_text()
+
+
+func _set_status_text(text: String) -> void:
+	if _status_a11y == null:
+		return
+	_status_a11y.text = _bounded_live(text)
+
+
 func accessibility_snapshot() -> Dictionary:
 	var rows: Array = []
 	for row_def in ROWS:
@@ -516,6 +834,18 @@ func accessibility_snapshot() -> Dictionary:
 			"name": row.accessibility_name if row != null else "",
 			"description": row.accessibility_description if row != null else "",
 		})
+	var actions: Dictionary = {}
+	for action_def in ACTIONS:
+		var field := str(action_def["id"])
+		var widgets: Dictionary = _action_widgets.get(field, {})
+		var button: Button = widgets.get("button", null)
+		actions[field] = {
+			"enabled": action_enabled(field),
+			"text": action_text(field),
+			"reason": action_reason(field),
+			"name": button.accessibility_name if button != null else "",
+			"description": button.accessibility_description if button != null else "",
+		}
 	return {
 		"title": {
 			"name": accessibility_name,
@@ -528,6 +858,17 @@ func accessibility_snapshot() -> Dictionary:
 		"close": {
 			"name": _close_button.accessibility_name if _close_button != null else "",
 			"description": _close_button.accessibility_description if _close_button != null else "",
+		},
+		"hint": {
+			"name": _hint.accessibility_name if _hint != null else "",
+			"description": _hint.accessibility_description if _hint != null else "",
+		},
+		"actions": actions,
+		"live": {
+			"name": _status_a11y.accessibility_name if _status_a11y != null else "",
+			"description": _status_a11y.accessibility_description if _status_a11y != null else "",
+			"text": status_text(),
+			"level": int(_status_a11y.accessibility_live) if _status_a11y != null else 0,
 		},
 		"rows": rows,
 	}
@@ -548,6 +889,13 @@ func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_DESCRIPTION_MAX:
 		return trimmed.substr(0, A11Y_DESCRIPTION_MAX).strip_edges()
+	return trimmed
+
+
+func _bounded_live(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_LIVE_MAX:
+		return trimmed.substr(0, A11Y_LIVE_MAX).strip_edges()
 	return trimmed
 
 
