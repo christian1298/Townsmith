@@ -364,6 +364,12 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 - Crime is neutral without police: no crime state is written, the F1 **Safety** row reads `—`, and tax income is unchanged. With police, the per-settlement multiplier scales the settlement surcharge and feeds the demand panel.
 - The HUD raises one warning when the crime rate is high or coverage is low. Land-value effects are modeled but not yet applied to the economy.
 
+### Transit lines
+
+- The Mayor bus tool (`Shift+L`) draws a polyline of stops along road cells: click/A adds a stop, dragging paints consecutive road cells, `Enter`/A commits a line with a fixed 5,000 build cost, and `Esc`/B cancels. Backspace removes the last pending stop; aiming at a committed stop or line and pressing the tool key or Backspace starts a removal confirmation that refunds 50% (2,500).
+- A committed line carries 40 passengers, a 600 s headway, and a 2.0 fare. The overlay draws deterministic per-line colored ribbons and named stop discs (`Line N · Stop K`); the HUD chip reads live lines, stops, riders/day, and coverage from `transit_state()`.
+- Ridership is aggregate: a deterministic share of commute trips whose home and workplace lie within 250 m of a line's stops, capped by daily line capacity. The store writes no `transit` save key while empty.
+
 ### Traffic
 
 - The road network is a graph. Vehicles are visual agents; traffic flow is simulated per segment.
