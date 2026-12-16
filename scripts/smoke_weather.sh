@@ -6,6 +6,8 @@
 # `godot/weather_smoke.tscn` headless. It requires:
 #   WEATHER status=ok checks=<n> clear=1 rain=1 snow=1 clamp=1 toggle=1
 #   deterministic=1 readonly=1 i18n=1
+#   WEATHER_WIND status=ok checks=<n> deterministic=1 bounded=1 neutral=1
+#   rain=1 snow=1 day=1 season=1 seed=1 freeze=1 readonly=1 max_speed=5.0
 #   WEATHER_FORECAST status=ok checks=<n> next=3 disabled=1 i18n=1 a11y=1 stable=1
 # and `WEATHER_SMOKE status=ok`.
 #
@@ -13,8 +15,10 @@
 # intensity clamping and unknown tokens, the visuals toggle, the distance gate
 # and camera follow, D-021 freeze, a deterministic day/seed forecast, an
 # unchanged core world checksum, EN/DE labels, `[gameplay] weather_visuals`
-# persistence, and the compact next-3-days HUD line (schedule match, hidden
-# when the visuals are off, EN/DE, screen-reader sentence, stable twice).
+# persistence, the compact next-3-days HUD line (schedule match, hidden when
+# the visuals are off, EN/DE, screen-reader sentence, stable twice), and the
+# deterministic wind vector applied to rain/snow directions and horizontal
+# gravity (bounded, season/day/seed-sensitive, neutral when clear).
 # No display or input is required.
 set -euo pipefail
 
@@ -54,6 +58,15 @@ if [[ ! "$LINE" =~ $CONTRACT ]]; then
 	exit 1
 fi
 
+# Deterministic wind-driven particle drift: bounded horizontal vector from
+# day/season/seed, neutral when clear, applied to rain and snow emitters.
+WIND_LINE="$(grep '^WEATHER_WIND status=' <<<"$OUTPUT" | tail -1 || true)"
+WIND_CONTRACT='^WEATHER_WIND status=ok checks=[0-9]+ deterministic=1 bounded=1 neutral=1 rain=1 snow=1 day=1 season=1 seed=1 freeze=1 readonly=1 max_speed=5\.0$'
+if [[ ! "$WIND_LINE" =~ $WIND_CONTRACT ]]; then
+	echo "Weather wind contract mismatch: ${WIND_LINE:-no marker}" >&2
+	exit 1
+fi
+
 # Short HUD forecast line: next 3 days from the same deterministic schedule,
 # hidden with the visuals off, EN/DE + screen-reader text, stable twice.
 FORECAST_LINE="$(grep '^WEATHER_FORECAST status=' <<<"$OUTPUT" | tail -1 || true)"
@@ -69,5 +82,6 @@ if ! grep -qx 'WEATHER_SMOKE status=ok' <<<"$OUTPUT"; then
 fi
 
 printf '%s\n' "$LINE"
+printf '%s\n' "$WIND_LINE"
 printf '%s\n' "$FORECAST_LINE"
 echo "WEATHER_SMOKE OK"
