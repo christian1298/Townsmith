@@ -14,9 +14,13 @@ extends Node3D
 ##   * D-021 freeze stops motion in place without changing the chosen weather;
 ##   * the core world checksum is untouched (read-only presentation);
 ##   * the EN and DE labels exist for every type;
-##   * `[gameplay] weather_visuals` sanitizes, persists, and reloads.
+##   * `[gameplay] weather_visuals` sanitizes, persists, and reloads;
+##   * the deterministic wind vector is pure, bounded, non-vertical, changes
+##     with day/season/seed, stays neutral when clear, and slants rain and
+##     snow in the real emitters without touching the world checksum.
 ##
-## Prints one stable `WEATHER status=...` line plus `WEATHER_SMOKE status=ok`.
+## Prints one stable `WEATHER status=...` line, `WEATHER_WIND status=...`,
+## `WEATHER_FORECAST status=...`, and `WEATHER_SMOKE status=ok`.
 ## Run it with:
 ##   godot --headless --path godot res://weather_smoke.tscn
 
@@ -506,10 +510,193 @@ func _ready() -> void:
 			failures.append("persist_invalid")
 	toggle_ok = persist_ok and toggle_ok
 
+	# 13. Deterministic wind-driven weather particles: the horizontal wind
+	#     comes only from day/season/seed, stays bounded, changes across days
+	#     and seasons, is neutral when clear, and tilts rain/snow directions
+	#     plus horizontal gravity in the real process materials. Freeze keeps
+	#     the applied wind while holding the field in place, and the core world
+	#     checksum stays untouched across the sweep.
+	var wind_checks := 0
+	var wind_start := checks
+	var wind_ok := true
+	var deterministic_ok_wind := true
+	var bounded_ok := true
+	var neutral_ok := true
+	var rain_wind_ok := true
+	var snow_wind_ok := true
+	var day_ok := true
+	var season_ok := true
+	var seed_ok := true
+	var wind_freeze_ok := true
+	var wind_readonly_ok := true
+	var wind_checksum_before := (
+		str(core.world_placement_checksum()) if core != null else ""
+	)
+
+	var sample_wind := Weather.wind_vector(7, Weather.SEASON_SPRING, SEED)
+	var repeat_wind := Weather.wind_vector(7, Weather.SEASON_SPRING, SEED)
+	deterministic_ok_wind = _check(
+		"wind_same_inputs",
+		sample_wind.is_equal_approx(repeat_wind)
+		and is_equal_approx(sample_wind.y, 0.0)
+		and Weather.wind_for(7, SEED).is_equal_approx(sample_wind)
+	) and deterministic_ok_wind
+	day_ok = _check(
+		"wind_changes_with_day",
+		sample_wind.distance_to(Weather.wind_vector(8, Weather.SEASON_SPRING, SEED)) > 0.001
+		and Weather.wind_for(7, SEED).distance_to(Weather.wind_for(8, SEED)) > 0.001
+	) and day_ok
+	season_ok = _check(
+		"wind_changes_with_season",
+		sample_wind.distance_to(Weather.wind_vector(7, Weather.SEASON_SUMMER, SEED)) > 0.001
+		and sample_wind.distance_to(Weather.wind_vector(7, Weather.SEASON_WINTER, SEED)) > 0.001
+	) and season_ok
+	seed_ok = _check(
+		"wind_changes_with_seed",
+		sample_wind.distance_to(Weather.wind_vector(7, Weather.SEASON_SPRING, SEED + 1)) > 0.001
+	) and seed_ok
+	for day in 365:
+		for season in Weather.SEASONS:
+			for wind_seed in [SEED, SEED + 1, 0, -1]:
+				var candidate := Weather.wind_vector(day, season, wind_seed)
+				var strength := candidate.length()
+				bounded_ok = bounded_ok \
+					and is_finite(candidate.x) and is_finite(candidate.z) \
+					and is_equal_approx(candidate.y, 0.0) \
+					and strength <= Weather.WIND_MAX_SPEED + 0.0001
+	bounded_ok = _check("wind_bounded", bounded_ok) and bounded_ok
+
+	# Clear weather is neutral: zero wind and straight-down default materials.
+	weather.set_weather("clear", 0.8)
+	weather.update(7.0 * DAY_SECONDS, camera, NEAR_DISTANCE, true)
+	state = weather.weather_state()
+	var rain_process := weather.rain_particles.process_material as ParticleProcessMaterial
+	var snow_process := weather.snow_particles.process_material as ParticleProcessMaterial
+	neutral_ok = _check(
+		"wind_clear_neutral",
+		(weather.current_wind() as Vector3).is_equal_approx(Vector3.ZERO)
+		and (state["wind"] as Vector3).is_equal_approx(Vector3.ZERO)
+		and is_equal_approx(float(state["wind_strength"]), 0.0)
+		and (state["wind_direction"] as Vector3).is_equal_approx(Vector3.ZERO)
+		and rain_process != null and snow_process != null
+		and rain_process.direction.is_equal_approx(Vector3(0.0, -1.0, 0.0))
+		and snow_process.direction.is_equal_approx(Vector3(0.0, -1.0, 0.0))
+		and is_equal_approx(rain_process.gravity.x, 0.0)
+		and is_equal_approx(rain_process.gravity.z, 0.0)
+		and is_equal_approx(snow_process.gravity.x, 0.0)
+		and is_equal_approx(snow_process.gravity.z, 0.0)
+	) and neutral_ok
+
+	# Rain: streaks tilt with the wind, align to velocity, and add gravity drag.
+	var wind_day := 7
+	weather.set_weather("rain", 0.7)
+	weather.update(float(wind_day) * DAY_SECONDS, camera, NEAR_DISTANCE, true)
+	state = weather.weather_state()
+	var expected_wind := Weather.wind_for(wind_day, SEED)
+	rain_process = weather.rain_particles.process_material as ParticleProcessMaterial
+	var rain_dir := rain_process.direction
+	var rain_dir_h := Vector2(rain_dir.x, rain_dir.z)
+	rain_wind_ok = _check(
+		"wind_rain_applied",
+		str(state["type"]) == "rain"
+		and bool(state["rain_visible"])
+		and (state["wind"] as Vector3).is_equal_approx(expected_wind)
+		and is_equal_approx(float(state["wind_strength"]), expected_wind.length())
+		and (state["wind_direction"] as Vector3).is_equal_approx(expected_wind.normalized())
+		and rain_dir.y < -0.5
+		and is_equal_approx(rain_dir.length(), 1.0)
+		and rain_dir_h.length() > 0.05
+		and rain_process.direction.distance_to(Vector3(0.0, -1.0, 0.0)) > 0.05
+		and is_equal_approx(rain_process.gravity.x, expected_wind.x * Weather.RAIN_GRAVITY_DRAG)
+		and is_equal_approx(rain_process.gravity.z, expected_wind.z * Weather.RAIN_GRAVITY_DRAG)
+		and is_equal_approx(rain_process.gravity.y, Weather.RAIN_GRAVITY)
+		and rain_process.particle_flag_align_y
+	) and rain_wind_ok
+	var rain_material := weather.rain_particles.draw_pass_1.material as StandardMaterial3D
+	rain_wind_ok = _check(
+		"wind_rain_streak_aligned",
+		rain_material != null
+		and rain_material.billboard_mode == BaseMaterial3D.BILLBOARD_PARTICLES
+	) and rain_wind_ok
+
+	# Snow: flakes drift more horizontally than rain for the same wind.
+	weather.set_weather("snow", 0.6)
+	weather.update(float(wind_day) * DAY_SECONDS, camera, NEAR_DISTANCE, true)
+	state = weather.weather_state()
+	snow_process = weather.snow_particles.process_material as ParticleProcessMaterial
+	var snow_dir := snow_process.direction
+	var snow_dir_h := Vector2(snow_dir.x, snow_dir.z)
+	snow_wind_ok = _check(
+		"wind_snow_applied",
+		str(state["type"]) == "snow"
+		and bool(state["snow_visible"])
+		and (state["wind"] as Vector3).is_equal_approx(expected_wind)
+		and snow_dir.y < -0.1
+		and is_equal_approx(snow_dir.length(), 1.0)
+		and snow_dir_h.length() > rain_dir_h.length() * 1.5
+		and is_equal_approx(snow_process.gravity.x, expected_wind.x * Weather.SNOW_GRAVITY_DRAG)
+		and is_equal_approx(snow_process.gravity.z, expected_wind.z * Weather.SNOW_GRAVITY_DRAG)
+		and is_equal_approx(snow_process.gravity.y, Weather.SNOW_GRAVITY)
+	) and snow_wind_ok
+
+	# The applied wind follows the simulated day across all four seasons while
+	# manual snow stays pinned, and each sample matches the pure function.
+	var previous_wind := weather.current_wind()
+	var day_changes := 0
+	var season_changes := 0
+	var sweep_ok := true
+	for sample_day in [3, 34, 65, 96]:
+		weather.update(float(sample_day) * DAY_SECONDS, camera, NEAR_DISTANCE, true)
+		var expected_sample := Weather.wind_for(sample_day, SEED)
+		sweep_ok = sweep_ok \
+			and str(weather.current_type()) == "snow" \
+			and weather.current_wind().is_equal_approx(expected_sample)
+		if not weather.current_wind().is_equal_approx(previous_wind):
+			if sample_day == 34 or sample_day == 65 or sample_day == 96:
+				season_changes += 1
+			else:
+				day_changes += 1
+		previous_wind = weather.current_wind()
+	wind_ok = _check("wind_applied_follows_clock", sweep_ok) and wind_ok
+	season_ok = _check("wind_applied_season_change", season_changes >= 3 and day_changes >= 1) and season_ok
+
+	# Freeze keeps the applied wind direction/strength but stops motion.
+	weather.update(float(wind_day) * DAY_SECONDS, camera, NEAR_DISTANCE, true, true)
+	state = weather.weather_state()
+	wind_freeze_ok = _check(
+		"wind_freeze_holds",
+		bool(state["frozen"])
+		and not bool(state["emitting"])
+		and weather.snow_particles.speed_scale == 0.0
+		and (state["wind"] as Vector3).is_equal_approx(expected_wind)
+		and snow_process.direction.is_equal_approx(
+			Vector3(expected_wind.x, -Weather.SNOW_WIND_TERMINAL_MPS, expected_wind.z).normalized()
+		)
+	) and wind_freeze_ok
+	weather.update(float(wind_day) * DAY_SECONDS, camera, NEAR_DISTANCE, true, false)
+	wind_freeze_ok = _check(
+		"wind_after_freeze",
+		not bool(weather.weather_state()["frozen"])
+		and bool(weather.weather_state()["emitting"])
+		and weather.snow_particles.speed_scale == 1.0
+	) and wind_freeze_ok
+
+	if core != null:
+		wind_readonly_ok = _check(
+			"wind_world_checksum_unchanged",
+			str(core.world_placement_checksum()) == wind_checksum_before
+		)
+	else:
+		wind_readonly_ok = _check("wind_core_available", false)
+	wind_ok = deterministic_ok_wind and bounded_ok and neutral_ok and rain_wind_ok \
+		and snow_wind_ok and day_ok and season_ok and seed_ok and wind_freeze_ok \
+		and wind_ok
+	wind_checks = checks - wind_start
+
 	var status := "ok"
 	if not (clear_ok and rain_ok and snow_ok and clamp_ok and toggle_ok
 			and frozen_ok and deterministic_ok and readonly_ok and i18n_ok
-			and forecast_ok):
+			and forecast_ok and wind_ok and wind_readonly_ok):
 		status = "fail"
 	print(
 		(
@@ -540,6 +727,27 @@ func _ready() -> void:
 			1 if i18n_forecast_ok and names_ok and marks_ok else 0,
 			1 if a11y_ok and names_ok else 0,
 			1 if stable_ok else 0,
+		]
+	)
+	print(
+		(
+			"WEATHER_WIND status=%s checks=%d deterministic=%d bounded=%d "
+			+ "neutral=%d rain=%d snow=%d day=%d season=%d seed=%d "
+			+ "freeze=%d readonly=%d max_speed=%.1f"
+		) % [
+			"ok" if wind_ok and wind_readonly_ok else "fail",
+			wind_checks,
+			1 if deterministic_ok_wind else 0,
+			1 if bounded_ok else 0,
+			1 if neutral_ok else 0,
+			1 if rain_wind_ok else 0,
+			1 if snow_wind_ok else 0,
+			1 if day_ok else 0,
+			1 if season_ok else 0,
+			1 if seed_ok else 0,
+			1 if wind_freeze_ok else 0,
+			1 if wind_readonly_ok else 0,
+			Weather.WIND_MAX_SPEED,
 		]
 	)
 	if not failures.is_empty():
