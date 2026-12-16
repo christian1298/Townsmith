@@ -47,7 +47,12 @@ use core_city::content_merge::merge_content_documents;
 use core_city::named::{age_years_from_days, MAX_AGE_DAYS};
 use core_city::runtime_content::RuntimeContent as CoreRuntimeContent;
 use core_city::weather::{self as weather_model, WeatherModifiers};
-use core_city::zone::{cell_center_world, zone_tax_multipliers};
+use core_city::zone::{cell_center_world, zone_tax_multipliers, ZoneCell};
+use core_city::zone_growth::{
+    evaluate_zone_growth, ZoneGrowthDemand, ZoneGrowthInput, ZoneGrowthReason, ZoneGrowthReport,
+    ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS, MAX_ZONE_GROWTH_ROADS,
+    MAX_ZONE_GROWTH_SITES,
+};
 use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
     diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
@@ -8117,6 +8122,237 @@ impl TownsmithCore {
         result.set("counts", &zone_counts_dictionary(mix));
         result.set("mix", &zone_mix_dictionary(mix));
         result
+    }
+
+    /// Evaluate deterministic, read-only growth readiness for painted cells.
+    ///
+    /// Residential, commercial, and industrial cells are evaluated in
+    /// ascending `(x, z)` order and capped at `2048` cells; park cells are
+    /// excluded. Reasons are checked in priority order: `no_road`,
+    /// `no_demand`, `no_water`, `no_power`, `ready`. Demand comes from the
+    /// same `city_summary()` housing/jobs gap math as the demand hints
+    /// overlay: residential needs `population > housing_capacity`, while
+    /// commercial and industrial need workers (`employed + unemployed`) above
+    /// job slots. Road frontage uses the existing corridor width and the
+    /// lot road gap; operational water, power, and civic service sites cover
+    /// by the same squared-radius geometry as `utilities_state()` and
+    /// `services_state()`. Service coverage only raises the score; it never
+    /// blocks. The call mutates no store, writes no save field, and changes
+    /// no checksum.
+    ///
+    /// Returns `{ ok, seed, cell_m, total, ready, blocked, truncated, reasons:
+    /// { no_road, no_demand, no_water, no_power, ready }, cells: [{ x, z,
+    /// kind, ready, reason, road_distance_m, road_access, demand, water,
+    /// power, service, score }] }`. An empty/absent zone store returns zero
+    /// counts and an empty list.
+    #[func]
+    fn zone_growth_readiness(&self, seed: i64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        match self.zone_growth_report(seed) {
+            Ok(report) => zone_growth_payload(seed, &report),
+            Err((code, message)) => placement_simple_error(code, message),
+        }
+    }
+
+    /// Pure-Rust readiness evaluation behind [`Self::zone_growth_readiness`].
+    ///
+    /// Kept free of Godot builtin types so Rust unit tests can cover empty,
+    /// ready, blocked, bounded, mismatch, and read-only cases directly.
+    fn zone_growth_report(
+        &self,
+        seed: u64,
+    ) -> Result<ZoneGrowthReport, (&'static str, &'static str)> {
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if world.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the placement store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            if roads.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the road store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            if zones.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err(("seed_mismatch", "zones belong to a different seed"));
+            }
+        }
+        {
+            let utilities = self
+                .utilities
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if utilities.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the utilities store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let services = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if services.as_ref().is_some_and(|store| store.seed != seed) {
+                return Err((
+                    "seed_mismatch",
+                    "the services store belongs to a different seed",
+                ));
+            }
+        }
+        {
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if population
+                .as_ref()
+                .is_some_and(|runtime| runtime.seed != seed)
+            {
+                return Err((
+                    "seed_mismatch",
+                    "the household runtime belongs to a different seed",
+                ));
+            }
+        }
+
+        let summary = {
+            let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            let construction = self
+                .construction
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlements = self
+                .settlements
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let settlement_count = settlements.as_ref().map_or(0, SettlementStore::count);
+            let population = self
+                .population
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match placements.as_ref() {
+                Some(placements) => {
+                    let empty_runtime = CityRuntime::new(placements.seed);
+                    let runtime = population
+                        .as_ref()
+                        .filter(|runtime| runtime.seed == placements.seed)
+                        .unwrap_or(&empty_runtime);
+                    summarize(placements, &construction, runtime, settlement_count)
+                }
+                None => CitySummary {
+                    settlements: settlement_count,
+                    ..CitySummary::default()
+                },
+            }
+        };
+        let workers = summary.employed.saturating_add(summary.unemployed);
+        let demand = ZoneGrowthDemand {
+            housing_gap: summary.population.saturating_sub(summary.housing_capacity),
+            jobs_gap: workers.saturating_sub(summary.jobs),
+        };
+
+        let mut cells = Vec::new();
+        {
+            let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = zones.as_ref().filter(|store| store.seed == seed) {
+                for (x, z, kind) in store.iter_cells() {
+                    if kind == ZoneKind::Park {
+                        continue;
+                    }
+                    cells.push(ZoneCell { x, z, kind });
+                    if cells.len() > MAX_ZONE_GROWTH_CELLS {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut roads = Vec::new();
+        {
+            let store = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = store.as_ref().filter(|store| store.seed == seed) {
+                for road in store.roads.iter().take(MAX_ZONE_GROWTH_ROADS) {
+                    roads.push(ZoneGrowthRoad::from(road));
+                }
+            }
+        }
+
+        let mut water_sites = Vec::new();
+        let mut power_sites = Vec::new();
+        {
+            let guard = self
+                .utilities
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = guard.as_ref().filter(|store| store.seed == seed) {
+                for site in store
+                    .water_sites
+                    .values()
+                    .filter(|site| site.is_operational())
+                    .take(MAX_ZONE_GROWTH_SITES)
+                {
+                    water_sites.push(ZoneGrowthSite {
+                        center: [site.center[0], site.center[2]],
+                        radius_m: site.radius_m,
+                    });
+                }
+                for site in store
+                    .power_sites
+                    .values()
+                    .filter(|site| site.is_operational())
+                    .take(MAX_ZONE_GROWTH_SITES)
+                {
+                    power_sites.push(ZoneGrowthSite {
+                        center: [site.center[0], site.center[2]],
+                        radius_m: site.radius_m,
+                    });
+                }
+            }
+        }
+
+        let mut service_sites = Vec::new();
+        {
+            let guard = self
+                .services
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = guard.as_ref().filter(|store| store.seed == seed) {
+                for site in store
+                    .sites
+                    .values()
+                    .filter(|site| site.is_operational())
+                    .take(MAX_ZONE_GROWTH_SITES)
+                {
+                    service_sites.push(ZoneGrowthSite {
+                        center: [site.center[0], site.center[2]],
+                        radius_m: site.radius_m,
+                    });
+                }
+            }
+        }
+
+        let input = ZoneGrowthInput {
+            cells,
+            roads,
+            demand,
+            water_sites,
+            power_sites,
+            service_sites,
+        };
+        Ok(evaluate_zone_growth(&input))
     }
 
     /// Read the painted kind of each listed cell.
@@ -23163,6 +23399,45 @@ fn zone_mix_dictionary(mix: ZoneMix) -> VarDictionary {
     result
 }
 
+/// Build the bridge payload for one readiness report.
+fn zone_growth_payload(seed: u64, report: &ZoneGrowthReport) -> VarDictionary {
+    let mut reasons = VarDictionary::new();
+    for reason in ZoneGrowthReason::ALL {
+        reasons.set(reason.as_str(), report.reasons.get(reason) as i64);
+    }
+    let mut cells: Array<VarDictionary> = Array::new();
+    for cell in &report.cells {
+        let mut item = VarDictionary::new();
+        item.set("x", i64::from(cell.x));
+        item.set("z", i64::from(cell.z));
+        item.set("kind", &GString::from(cell.kind.as_str()));
+        item.set("ready", cell.ready);
+        item.set("reason", &GString::from(cell.reason.as_str()));
+        item.set(
+            "road_distance_m",
+            cell.road_distance_m.map_or(-1.0, f64::from),
+        );
+        item.set("road_access", cell.road_access);
+        item.set("demand", cell.demand_ok);
+        item.set("water", cell.water);
+        item.set("power", cell.power);
+        item.set("service", cell.service);
+        item.set("score", f64::from(cell.score));
+        cells.push(&item);
+    }
+    let mut result = VarDictionary::new();
+    result.set("ok", true);
+    result.set("seed", seed as i64);
+    result.set("cell_m", f64::from(core_city::ZONE_CELL_M));
+    result.set("total", report.total as i64);
+    result.set("ready", report.ready as i64);
+    result.set("blocked", report.blocked as i64);
+    result.set("truncated", report.truncated);
+    result.set("reasons", &reasons);
+    result.set("cells", &cells.to_variant());
+    result
+}
+
 /// Count and checksum reported by save/load when no zone store is open.
 fn zone_summary(zones: Option<&ZoneStore>) -> (usize, u64) {
     zones.map_or((0, 0), |store| (store.count(), store.checksum()))
@@ -28731,6 +29006,226 @@ mod tests {
             ),
             PolicyTaxWeights::ONE
         );
+    }
+
+    fn zone_growth_harness(seed: u64) -> TownsmithCore {
+        let core = TownsmithCore::default();
+        let mut placements = PlacementStore::new(seed);
+        let request = PlacementRequest {
+            blueprint_id: "test:zone-growth-home".to_string(),
+            blueprint_hash: "blake3:zone-growth-home".to_string(),
+            blueprint_path: "/tmp/zone-growth-home.tsbp".to_string(),
+            name: "Zone Growth Home".to_string(),
+            bounds_m: [6.4, 6.0, 6.4],
+            center_x: 10.0,
+            center_z: 10.0,
+            rotation_deg: 0,
+            material_cost: 100.0,
+            resident_capacity: 8,
+            job_slots: 0,
+            solid_voxels: 100,
+            structure: None,
+        };
+        let home = placements
+            .place(&request, |_, _| 40)
+            .expect("zone growth home");
+        let mut construction = ConstructionStore::new(4, 1_000_000);
+        construction
+            .add_site(home.id, 100)
+            .expect("zone growth site");
+        let site = construction.site_mut(home.id).expect("zone growth site");
+        site.phase = core_city::ConstructionPhase::Complete;
+        site.completed_at_s = Some(0.0);
+        let mut runtime = CityRuntime::new(seed);
+        let mut household = test_household(8, 4);
+        household.home = [10.0, 10.0];
+        runtime.households.insert(home.id, household);
+
+        let mut roads = RoadStore::new(seed);
+        roads
+            .add(
+                &RoadRequest {
+                    start: [20, 0],
+                    end: [40, 0],
+                    width_m: 8,
+                    one_way: false,
+                },
+                |_, _| 40,
+            )
+            .expect("zone growth road");
+        let mut zones = ZoneStore::new(seed);
+        zones
+            .paint(&[[5, 0], [5, 2]], ZoneKind::Industrial)
+            .expect("industrial cells");
+        zones
+            .paint(&[[5, 1]], ZoneKind::Residential)
+            .expect("residential cell");
+        zones.paint(&[[6, 0]], ZoneKind::Park).expect("park cell");
+        let mut utilities = UtilityStore::new(seed);
+        utilities
+            .add_site(2, UtilityKind::Water, [20.0, 0.0, 0.0])
+            .expect("water site");
+        utilities
+            .add_site(2, UtilityKind::Power, [20.0, 0.0, 0.0])
+            .expect("power site");
+        let mut services = ServiceStore::new(seed);
+        services
+            .add_site(3, ServiceKind::Clinic, ServiceTier::Basic, [20.0, 0.0, 0.0])
+            .expect("clinic site");
+        *core.world.lock().expect("world") = Some(placements);
+        *core.construction.lock().expect("construction") = construction;
+        *core.population.lock().expect("population") = Some(runtime);
+        *core.roads.lock().expect("roads") = Some(roads);
+        *core.zones.lock().expect("zones") = Some(zones);
+        *core.utilities.lock().expect("utilities") = Some(utilities);
+        *core.services.lock().expect("services") = Some(services);
+        core
+    }
+
+    fn zone_growth_checksums(core: &TownsmithCore) -> [u64; 5] {
+        [
+            core.world
+                .lock()
+                .expect("world")
+                .as_ref()
+                .map_or(0, PlacementStore::checksum),
+            core.roads
+                .lock()
+                .expect("roads")
+                .as_ref()
+                .map_or(0, RoadStore::checksum),
+            core.zones
+                .lock()
+                .expect("zones")
+                .as_ref()
+                .map_or(0, ZoneStore::checksum),
+            core.utilities
+                .lock()
+                .expect("utilities")
+                .as_ref()
+                .map_or(0, UtilityStore::checksum),
+            core.services
+                .lock()
+                .expect("services")
+                .as_ref()
+                .map_or(0, ServiceStore::checksum),
+        ]
+    }
+
+    #[test]
+    fn zone_growth_readiness_empty_and_invalid_seed_are_structured() {
+        let core = TownsmithCore::default();
+        let empty = core.zone_growth_report(2026).expect("empty report");
+        assert_eq!(empty.total, 0);
+        assert_eq!(empty.ready, 0);
+        assert_eq!(empty.blocked, 0);
+        assert_eq!(
+            empty.reasons,
+            core_city::zone_growth::ZoneGrowthCounts::default()
+        );
+        assert!(empty.cells.is_empty());
+        assert!(!empty.truncated);
+        assert!(core.zones.lock().expect("zones").is_none());
+
+        *core.zones.lock().expect("zones") = Some(ZoneStore::new(2027));
+        let mismatch = core.zone_growth_report(2026).expect_err("seed mismatch");
+        assert_eq!(mismatch.0, "seed_mismatch");
+        assert_eq!(mismatch.1, "zones belong to a different seed");
+    }
+
+    #[test]
+    fn zone_growth_readiness_reports_readiness_reasons_and_no_mutation() {
+        let core = zone_growth_harness(2026);
+        let before = zone_growth_checksums(&core);
+        let first = core.zone_growth_report(2026).expect("readiness");
+        let second = core.zone_growth_report(2026).expect("readiness repeat");
+        let after = zone_growth_checksums(&core);
+        assert_eq!(before, after, "readiness is read-only");
+        assert_eq!(first, second, "same snapshot repeats identically");
+        assert_eq!(first.total, 3);
+        assert_eq!(first.ready, 1);
+        assert_eq!(first.blocked, 2);
+        assert!(!first.truncated);
+        assert_eq!(first.reasons.no_road, 1);
+        assert_eq!(first.reasons.no_demand, 1);
+        assert_eq!(first.reasons.no_water, 0);
+        assert_eq!(first.reasons.no_power, 0);
+        assert_eq!(first.reasons.ready, 1);
+
+        let positions: Vec<(i32, i32)> = first.cells.iter().map(|cell| (cell.x, cell.z)).collect();
+        assert_eq!(positions, vec![(5, 0), (5, 1), (5, 2)]);
+
+        let ready = &first.cells[0];
+        assert_eq!(ready.kind, ZoneKind::Industrial);
+        assert!(ready.ready);
+        assert_eq!(ready.reason, ZoneGrowthReason::Ready);
+        assert!(ready.water && ready.power && ready.service);
+        assert!(ready.score >= 0.999);
+        assert!(ready
+            .road_distance_m
+            .is_some_and(|distance| distance <= 2.0));
+
+        let demand_blocked = &first.cells[1];
+        assert_eq!(demand_blocked.kind, ZoneKind::Residential);
+        assert_eq!(demand_blocked.reason, ZoneGrowthReason::NoDemand);
+        assert!(!demand_blocked.ready);
+
+        let road_blocked = &first.cells[2];
+        assert_eq!(road_blocked.reason, ZoneGrowthReason::NoRoad);
+        assert!(!road_blocked.ready);
+        assert!(road_blocked
+            .road_distance_m
+            .is_some_and(|distance| distance > 2.0));
+
+        // Removing one utility changes only the relevant blocker, never the
+        // store checksums owned by this read.
+        {
+            let mut guard = core.utilities.lock().expect("utilities");
+            if let Some(store) = guard.as_mut() {
+                store.water_sites.clear();
+            }
+        }
+        let no_water = core.zone_growth_report(2026).expect("no water");
+        assert_eq!(no_water.cells[0].reason, ZoneGrowthReason::NoWater);
+        assert_eq!(no_water.reasons.no_water, 1);
+        assert_eq!(no_water.reasons.ready, 0);
+
+        let power_core = zone_growth_harness(2026);
+        {
+            let mut guard = power_core.utilities.lock().expect("utilities");
+            if let Some(store) = guard.as_mut() {
+                store.power_sites.clear();
+            }
+        }
+        let no_power = power_core.zone_growth_report(2026).expect("no power");
+        assert_eq!(no_power.cells[0].reason, ZoneGrowthReason::NoPower);
+    }
+
+    #[test]
+    fn zone_growth_readiness_caps_cells_in_coordinate_order() {
+        let core = TownsmithCore::default();
+        let mut zones = ZoneStore::new(2026);
+        let cells: Vec<[i32; 2]> = (0..=(MAX_ZONE_GROWTH_CELLS as i32))
+            .rev()
+            .map(|x| [x, 0])
+            .collect();
+        zones
+            .paint(&cells, ZoneKind::Residential)
+            .expect("zone cells");
+        *core.zones.lock().expect("zones") = Some(zones);
+        let first = core.zone_growth_report(2026).expect("bounded");
+        let second = core.zone_growth_report(2026).expect("bounded repeat");
+        assert!(first.truncated);
+        assert_eq!(first.total, MAX_ZONE_GROWTH_CELLS as u64);
+        assert_eq!(first.blocked, MAX_ZONE_GROWTH_CELLS as u64);
+        assert_eq!(first.reasons.no_road, MAX_ZONE_GROWTH_CELLS as u64);
+        assert_eq!(first.cells.len(), MAX_ZONE_GROWTH_CELLS);
+        assert_eq!(first.cells[0].x, 0);
+        assert_eq!(
+            first.cells[first.cells.len() - 1].x,
+            (MAX_ZONE_GROWTH_CELLS - 1) as i32
+        );
+        assert_eq!(first, second);
     }
 
     #[test]

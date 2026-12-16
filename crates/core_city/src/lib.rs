@@ -93,6 +93,7 @@ pub mod voxel_edit;
 pub mod waste;
 pub mod weather;
 pub mod zone;
+pub mod zone_growth;
 
 use std::error::Error;
 use std::fmt;
@@ -380,6 +381,11 @@ pub use weather::{
 pub use zone::{
     cell_at_world, cell_center_world, zone_tax_multipliers, ZoneCell, ZoneError, ZoneKind, ZoneMix,
     ZoneStore, MAX_ZONE_CELLS, MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
+};
+pub use zone_growth::{
+    evaluate_zone_growth, ZoneGrowthCell, ZoneGrowthCounts, ZoneGrowthDemand, ZoneGrowthInput,
+    ZoneGrowthReason, ZoneGrowthReport, ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS,
+    MAX_ZONE_GROWTH_ROADS, MAX_ZONE_GROWTH_SITES, ZONE_GROWTH_ROAD_GAP_M,
 };
 
 /// Floor-to-floor height used by the synthetic layout, in meters.
