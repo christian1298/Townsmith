@@ -386,9 +386,11 @@ pub use zone::{
     MAX_ZONE_CELL_COORD, ZONE_CELL_M, ZONE_FORMAT_VERSION,
 };
 pub use zone_growth::{
-    evaluate_zone_growth, ZoneGrowthCell, ZoneGrowthCounts, ZoneGrowthDemand, ZoneGrowthInput,
-    ZoneGrowthReason, ZoneGrowthReport, ZoneGrowthRoad, ZoneGrowthSite, MAX_ZONE_GROWTH_CELLS,
-    MAX_ZONE_GROWTH_ROADS, MAX_ZONE_GROWTH_SITES, ZONE_GROWTH_ROAD_GAP_M,
+    evaluate_zone_growth, growth_blueprints, select_zone_growth_plan, ZoneGrowthBlueprint,
+    ZoneGrowthCandidate, ZoneGrowthCell, ZoneGrowthCounts, ZoneGrowthDemand, ZoneGrowthInput,
+    ZoneGrowthPlan, ZoneGrowthPlanStatus, ZoneGrowthReason, ZoneGrowthReport, ZoneGrowthRoad,
+    ZoneGrowthSite, ZoneGrowthUse, MAX_ZONE_GROWTH_CELLS, MAX_ZONE_GROWTH_ROADS,
+    MAX_ZONE_GROWTH_SITES, ZONE_GROWTH_ROAD_GAP_M,
 };
 
 /// Floor-to-floor height used by the synthetic layout, in meters.
