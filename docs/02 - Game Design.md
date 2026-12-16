@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - design
@@ -506,7 +506,7 @@ class_score =
 
 - **Fire risk** from materials, kitchens, heating, and exits. Fire spread and firefighting are later; v1 can use a risk stat and insurance cost.
 - **Damage** from disasters is later. v1 has condition/maintenance, not destruction.
-- **Decay:** buildings lose condition slowly; maintenance budget affects it. Neglect raises upkeep and lowers class.
+- **Decay:** buildings lose condition slowly; maintenance budget affects it. Neglect raises upkeep and lowers class. The F1 **Maintenance** section lists damaged completed buildings, skip reasons, and total repair cost; **Repair all** repairs every eligible building after a Cancel-default confirmation that names the exact count and cost and charges the total once.
 
 ## 8. Multiplayer roles
 

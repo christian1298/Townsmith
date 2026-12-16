@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-17
+updated: 2026-12-26
 tags:
   - townsmith
   - phase-3
@@ -469,6 +469,12 @@ The bridge builds the payload from `core_city::budget`, a pure accessor over the
 Income rows render with a leading `+`, expense rows with `−`, and the total is the sum of the available signed rows. When the bridge reports `zones_available`, three additive rows under income split the same resident and business totals by painted mix: `zone_residential` is the whole resident tax, while `zone_commercial` and `zone_industrial` divide the business tax by commercial and industrial cells and their per-zone rates. The zone rows never enter the total; with no zone paint they read `—`. Expanding a row (Enter/A or a click on a focusable row) reveals up to three ranked contributors from data the stores already expose: operational utility sites by kind, operational civic service sites by kind, and outstanding loans. Rows with no split show the localized "No contributor detail" line. A category the ledger cannot window reads `—`, never a fabricated zero: `construction_spent` and refunds are cumulative today, so those two rows report `available=false` until the ledger gains month buckets. A closed treasury renders every row and the total as `—`.
 
 The period line reads `This month · day N of 30` (locale-formatted), and every row's screen-reader name carries the signed amount and the period phrase ("this month, 30 days"). All labels are keyed in EN/DE. The section is keyboard- and pad-navigable: Up/Down moves through the ten category rows plus the three zone rows, Enter/A toggles the focused row, and Down from the last Demand & capacity row or Up from the first budget row crosses between the two sections. The headless contract is `scripts/smoke_budget_breakdown.sh` (`BUDGET_BREAKDOWN status=ok checks=103 income=4 expense=6 total=1 expand=1 empty=1 pad=1 period=1 zones=1`); it covers both locales, signed amounts, the sum, contributors, the missing-category fallback, node reuse, and pad focus.
+
+### 5.12 Maintenance batch repair
+
+The dashboard's **Maintenance** section (`godot/maintenance_panel.gd`) sits below **Budget breakdown** and consumes one read-only `world_repair_all_preview(SEED)` payload per existing dashboard refresh. The bridge scans every placement once and returns the eligible completed, damaged items with unique ids, the summed single-repair `total_cost`, and per-reason `skips` (`not_complete`, `at_full_condition`); a zero-eligible batch reports `at_full_condition` (or `not_complete` when only sites are incomplete), and a closed/short treasury reports `treasury_closed`/`insufficient_funds`. The panel formats the eligible count and total cost with the locale formatter and disables **Repair all** with a localized reason when `can_repair` is false.
+
+Pressing **Repair all** opens an inline confirmation that names the exact count and cost and focuses **Cancel** by default. Cancel, Esc, B, or pad B close only the confirmation, keep the dashboard open, and restore focus to **Repair all**. Confirming emits `repair_all_requested` once; the world calls `world_repair_all(SEED)` once, charges the previewed total through the same treasury path as single repair, restores each planned building with the same condition/anchor repair semantics, refreshes the dashboard/HUD, and announces the result through the existing toast and live region. Refusals keep the existing vocabulary and leave placements, treasury, construction, checksums, and save bytes untouched. The action is blocked while photo mode is active (the dashboard owns the hidden surface); panel and confirm reveals go through `UiMotion`, so **Reduced motion** is instant. Down from the last budget row or Up from the first Maintenance control crosses by pad, and the headless contract is `scripts/smoke_repair_all.sh` (`REPAIR_ALL status=ok checks=<n> preview=1 count=2 confirm=1 charge=1 atomic=1 funds=1 persist=1 cancel=1 pad=1 i18n=1`).
 
 ## 6. Smoke
 

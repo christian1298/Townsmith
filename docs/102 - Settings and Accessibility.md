@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - settings
@@ -242,6 +242,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Overlay data table | `DATA_TABLE status=ok checks=<n> empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1` | `Ctrl+T` opens a read-only modal table for the active overlay (service coverage sites with radius/served counts and summary, city housing/jobs/utilities plus waste/health/fire when open, traffic graph edges, painted zones). Arrows/D-pad move rows and columns; each cell name/announcement carries its row label, column header, and value through a zero-alpha polite live region; Tab reaches Copy (TSV) and Close; headless Copy records without a clipboard write; Esc/B closes only the modal, leaves the overlay intact, and no store or render checksum changes; EN/DE labels/headers and a 150% scale fit hold |
 | World build loop | `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` | Pad-only menu → library → ghost → rotate → place → save; a focused Control exists after every transition; the save lands in the temp user dir |
 | Bulldoze | `BULLDOZE status=ok checks=24 early=1 late=1 escrow=1 road=1 occupied=1 cancel=1 ledger=1` | Red target outline, exact name/refund in the HUD and screen-reader name, confirmation-only rules, resident displacement, cancel-without-change, authoritative treasury deltas, and no pulse under Reduced motion |
+| Building batch repair | `REPAIR_ALL status=ok checks=<n> preview=1 count=2 confirm=1 charge=1 atomic=1 funds=1 persist=1 cancel=1 pad=1 i18n=1` | F1 **Maintenance** section shows eligible damaged count, localized total cost, and per-reason skips from a read-only preview; **Repair all** opens a Cancel-default inline confirm naming the exact count and cost, charges the total once, resets both conditions/anchors, announces through toast + live region, persists across save/load, refuses zero-eligible/insufficient funds atomically with existing codes, hides/blocks in photo mode, reveals instantly under Reduced motion, restores focus on Cancel/Esc/B, and keeps EN/DE labels plus pseudo-expanded a11y names within 120 characters |
 | Autosave hot-swap | `AUTOSAVE_HOTSWAP status=ok checks=10 apply=1 off=1 reset=1 nosave=1 persist=1` | 30 s → 5 min updates the interval and accumulator, Off disables without writing, re-enable does not save immediately, preview is not persisted, reload restores the saved cadence |
 | Save As dialog | `SAVE_AS status=ok checks=61 empty=1 occupied=1 confirm=1 cancel=1 focus=1` | Three slot rows with name/`Pop · Day`/occupied marker, name field, Save/Cancel, inline overwrite confirmation (Cancel default), Esc/Cancel writes nothing, focus returns to the Save As row, and a pad-only save completes |
 | Quit-to-main-menu confirmation | `QUIT_CONFIRM status=ok checks=48 cancel=1 confirm=1 dirty=1 focus=1 pad=1 instant=1` | Cancel-first modal, Esc/B and Cancel return focus to the Main Menu row without leaving, confirm calls the callback once and unpauses, dirty copy names the unsaved loss, clean copy is plain, pad-only path works, Reduced motion settles before the first frame |
@@ -380,6 +381,7 @@ All UI transitions go through `godot/ui_motion.gd` (RefCounted, static). `durati
 | Notification history | `fade_in` + `slide_in` | 100 ms | Instant; the newest entry is focused before the tween starts |
 | Notification fly-to | `MayorCamera.ease_to_view` via `UiMotion.camera_duration` | 250 ms cap | Instant; the target pose is applied in the callback frame with no Tween |
 | Campaign panel replay | `slide_in` | 120 ms | Instant (no slide, alpha 1.0) |
+| Maintenance panel + Repair all confirm | `fade_in` | 100 ms | Instant; Cancel is focused before the tween starts |
 
 The main menu itself is not animated, and benchmark camera routes remain measurement harnesses. New animation must opt in through `UiMotion`; `REDUCED_MOTION_UI status=ok checks=66 pause=1 dialog=1 campaign=1 instant=1 focus=1` (`scripts/smoke_reduced_motion_ui.sh`) runs the same four surfaces with the setting On and Off. The quit-to-main-menu confirmation uses the same dialog span and is covered by `QUIT_CONFIRM ... instant=1`.
 
