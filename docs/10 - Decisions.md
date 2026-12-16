@@ -2,7 +2,7 @@
 title: Decisions
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-27
 tags:
   - townsmith
   - adr
@@ -68,6 +68,7 @@ tags:
 | D-048 | `emit_event` uses fixed per-instance and per-tick caps with drop-newest overflow | Accepted | 2026-12-12 | [[06 - Modding and Resource Packs]], [[09 - Open Questions]], [[12 - Technical Architecture]], [[91 - Phase 7 Modding Plan]] |
 | D-049 | Live-pack placement pricing maps numeric voxel materials to registry materials in id order | Accepted | 2026-12-12 | [[17 - Materials and Structure]], [[42 - World Placement Bridge]], [[91 - Phase 7 Modding Plan]], [[93 - Live Content and Save Identity]] |
 | D-050 | Painted zone cells are the D-030 district home/work mix source of truth | Proposed | 2026-12-12 | [[02 - Game Design]], [[07 - Simulation and AI]], [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]] |
+| D-051 | Early loan repayment caps at outstanding principal and carries no interest penalty | Proposed | 2026-12-27 | [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]] |
 
 ---
 
@@ -2868,6 +2869,54 @@ D-030 weighted resident tax income by the policy at each completed home and busi
 ### Review trigger
 
 A balance pass on district tax competition, or the first zoned-growth implementation that turns cells into buildings.
+
+---
+
+## D-051 — Early loan repayment caps at outstanding principal and carries no interest penalty
+
+**Status:** Proposed · **Date:** 2026-12-27 · **Affects:** [[53 - Treasury and Taxes]], [[57 - Dashboard and Advisor]], [[101 - Phase 8 Release Readiness]]
+
+### Context
+
+`Economy::take_loan` and the `L` borrow shortcut existed, but the saved `Loan` row was only serviced by `tick`: the player could not pay a loan down early. The economy is a city-level ledger with simple daily interest and fixed scheduled principal; adding early repayment needs an exact cap, refusal vocabulary, next-tick effect, and save-compatibility rule, and the dashboard needs to show each active loan without turning projections into ledger state.
+
+### Decision
+
+- `Economy::repay_loan(loan_index, amount)` charges `min(amount, loan.balance)` from the treasury balance against outstanding principal only. There is no early-repayment penalty or accrued-interest charge, and an overpayment never debits more than the remaining principal.
+- Partial repayment keeps the loan active with the same scheduled `payment_per_day`; full payoff removes it immediately so the next tick charges no interest or principal for it. No new persisted `Loan` or `Economy` field is added, and no-loan saves stay byte-identical.
+- Refusals are stable codes: `invalid_amount` for zero/negative/non-finite amounts, `no_active_loan` for a missing/paid index or closed treasury, `bankrupt`, and `insufficient_funds`. Refusals leave the treasury, loans, and checksum untouched.
+- The bridge adds `economy_repay_loan(seed, index, amount)` and returns the full `economy_state()` plus `repaid_index`, `charged`, `remaining_principal`, and `paid_off`. `economy_state()` adds an additive read-only `loans` array with raw loan fields and deterministic projections; projections never post ledger entries.
+- The F1 **Loans & debt** section is read-only browsing plus one explicit Repay action per active loan with a Cancel-default inline confirmation naming the exact charge and resulting treasury/principal. Toasts, history, polite live region, EN/DE labels, bounded a11y names, pad focus, photo-mode blocking, and Reduced-motion instant reveal follow the existing dashboard/accessibility contracts.
+
+### Consequences
+
+**Positive**
+
+- Players can clear debt early or overpay safely without inventing a second ledger or a new save migration.
+- The existing `economy_tick` arithmetic, save bytes for untouched worlds, and goldens stay unchanged.
+- The active-loan list exposes term and payoff projections from deterministic formulas both UI and tests can compare.
+
+**Negative**
+
+- Early repayment is deliberately generous: no penalty or interest break means players can simplify debt service without a spread.
+- The UI exposes full payoff per loan; arbitrary partial-amount entry remains a bridge/API path and a follow-up UI decision.
+- Projected interest assumes the current daily rate and scheduled payment for whole days; it is presentation only and can differ slightly from fractional ticks.
+
+**Neutral**
+
+- The `L` borrow shortcut and 50,000 shell amount are unchanged.
+- `Economy` remains a city-level ledger with no household finance, bond market, or renegotiation.
+
+### Alternatives considered
+
+- **Charge outstanding principal plus accrued interest or a payoff fee.** Rejected: the loan model accrues daily simple interest and has no unbilled accrued field; charging only principal is predictable and does not invent a penalty rule.
+- **Allow overpayment to leave a credit or apply to another loan.** Rejected: the treasury has no prepayment credit account; capping at the selected loan's principal is explicit.
+- **Add a new save field for early-repayment history or projections.** Rejected: projections are derived read-only values and the persisted shape stays unchanged; history is presentation-only toast history.
+- **Add a new global chord for a loans modal.** Rejected: the section lives in the existing F1 dashboard and reuses its pad focus chain.
+
+### Review trigger
+
+Revisit if loans gain variable rates, capitalized interest, prepayment penalties, partial-amount UI, or a credit/refinancing model.
 
 ---
 

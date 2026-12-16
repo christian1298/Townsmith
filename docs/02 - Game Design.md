@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-26
+updated: 2026-12-27
 tags:
   - townsmith
   - design
@@ -388,7 +388,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 - **Treasury:** income (taxes, trade, fees) minus expenses (upkeep, loans, construction).
 - **Taxes:** residential/commercial/industrial/office rates; districts set per-zone rates at 50–150% of the base rate, with a live monthly-income projection and explicit Confirm/Cancel; happiness and growth effects. In-game, the F1 **District policy rates** row (or `Shift+D`) opens the containing policy's residential/commercial/industrial zone rate and service funding `50–150%` editor with pending old → new values, live bridge tax-income and civic-upkeep projections, clamp reasons, and explicit Confirm/Cancel; neutral policies omit `zone_rates`.
 - **Trade:** import/export at the map edge; prices fluctuate; contracts later.
-- **Loans:** bonds with interest; bankruptcy triggers emergency measures, not a game-over screen.
+- **Loans:** fixed-rate loans with simple daily interest and scheduled principal; early repayment from the F1 **Loans & debt** section charges only the outstanding principal (capped, no interest penalty) and removes a paid-off loan; bankruptcy triggers emergency measures, not a game-over screen.
 - **Construction:** project budget committed at placement; materials/wages draw down as work progresses; financing later.
 - **Balance goal:** the player should feel pressure but always have a lever to pull.
 

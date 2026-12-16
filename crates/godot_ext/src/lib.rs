@@ -9618,6 +9618,50 @@ impl TownsmithCore {
                 result.set("loan_count", economy.loans.len() as i64);
                 result.set("loan_interest_per_day", economy.loan_interest_per_day());
                 result.set("loan_payment_per_day", economy.loan_payment_per_day());
+                let mut loan_rows: Array<VarDictionary> = Array::new();
+                for (index, loan) in economy.loans.iter().enumerate() {
+                    let mut row = VarDictionary::new();
+                    row.set("index", index as i64);
+                    row.set("principal", loan.principal);
+                    row.set("balance", loan.balance);
+                    row.set("rate_per_day", loan.rate_per_day);
+                    row.set("payment_per_day", loan.payment_per_day);
+                    let interest_per_day = loan.balance * loan.rate_per_day;
+                    let next_principal = loan.payment_per_day.min(loan.balance);
+                    let remaining_days = if loan.payment_per_day > 0.0 {
+                        loan.balance / loan.payment_per_day
+                    } else {
+                        0.0
+                    };
+                    // Same whole-day order as tick: interest on the opening
+                    // balance, then the scheduled principal payment. This is
+                    // a read-only projection, never posted to the ledger.
+                    let whole_days = remaining_days.ceil().max(0.0);
+                    let projected_interest = if whole_days > 0.0 {
+                        let n = whole_days;
+                        loan.rate_per_day
+                            * (n * loan.balance - loan.payment_per_day * n * (n - 1.0) * 0.5)
+                    } else {
+                        0.0
+                    };
+                    let total_remaining = loan.balance + projected_interest.max(0.0);
+                    let payoff_day = (economy.days_elapsed + remaining_days).ceil();
+                    row.set("interest_per_day", interest_per_day);
+                    row.set("next_payment", interest_per_day + next_principal);
+                    row.set("remaining_days", remaining_days);
+                    row.set("projected_interest", projected_interest.max(0.0));
+                    row.set("total_remaining", total_remaining);
+                    row.set(
+                        "payoff_day",
+                        if payoff_day.is_finite() {
+                            payoff_day as i64
+                        } else {
+                            0
+                        },
+                    );
+                    loan_rows.push(&row);
+                }
+                result.set("loans", &loan_rows.to_variant());
                 result.set(
                     "can_borrow",
                     !economy.bankrupt
@@ -9663,6 +9707,7 @@ impl TownsmithCore {
                 result.set("loan_count", 0);
                 result.set("loan_interest_per_day", 0.0);
                 result.set("loan_payment_per_day", 0.0);
+                result.set("loans", &Array::<VarDictionary>::new().to_variant());
                 result.set("can_borrow", false);
                 result.set("daily_net", 0.0);
                 result.set("crime_tax_penalty", crime_penalty);
@@ -10325,6 +10370,61 @@ impl TownsmithCore {
             }
         }
         self.economy_state()
+    }
+
+    /// Repay one active loan early from the seed treasury.
+    ///
+    /// `index` selects the entry in the state's `loans` array (the persisted
+    /// loan order), and `amount` is charged against outstanding principal
+    /// only, capped at that balance with no interest penalty. Refusals return
+    /// stable codes (`invalid_amount`, `no_active_loan`, `bankrupt`,
+    /// `insufficient_funds`, `seed_mismatch`, `invalid_seed`) and leave the
+    /// treasury untouched. A successful result carries the full economy state
+    /// plus `repaid_index`, `charged`, `remaining_principal`, and `paid_off`.
+    #[func]
+    fn economy_repay_loan(&self, seed: i64, index: i64, amount: f64) -> VarDictionary {
+        let Ok(seed) = u64::try_from(seed) else {
+            return placement_simple_error("invalid_seed", "world seed must be non-negative");
+        };
+        {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = world.as_ref() {
+                if store.seed != seed {
+                    return placement_simple_error(
+                        "seed_mismatch",
+                        "the placement store belongs to a different seed",
+                    );
+                }
+            }
+        }
+        let Ok(loan_index) = usize::try_from(index) else {
+            return placement_simple_error("no_active_loan", "no active loan at that index");
+        };
+        let repayment = {
+            let mut guard = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(economy) = guard.as_mut() else {
+                return placement_simple_error("no_active_loan", "the treasury is not open");
+            };
+            if economy.seed != seed {
+                return placement_simple_error(
+                    "seed_mismatch",
+                    "the treasury belongs to a different seed",
+                );
+            }
+            match economy.repay_loan(loan_index, amount) {
+                Ok(repayment) => repayment,
+                Err(error) => return placement_simple_error(error.code(), error.to_string()),
+            }
+        };
+        let mut state = self.economy_state();
+        state.set("repaid_index", index);
+        state.set("charged", repayment.charged);
+        state.set("remaining_principal", repayment.remaining_principal);
+        state.set("paid_off", repayment.paid_off);
+        state
     }
 
     /// Stable treasury checksum.

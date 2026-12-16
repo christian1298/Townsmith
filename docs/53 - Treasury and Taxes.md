@@ -2,7 +2,7 @@
 title: Treasury, Loans, and Construction
 project: Townsmith
 status: active
-updated: 2026-12-13
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-3
@@ -123,6 +123,20 @@ The server world checksum covers the placement and construction stores only when
 
 The bridge exposes `economy_borrow(seed, amount)` with the default rate and term. The shell borrows **50,000** per press.
 
+### 5.1 Early repayment
+
+`Economy::repay_loan(loan_index, amount)` repays one active loan early from the treasury with these exact rules:
+
+- `amount` must be finite and strictly positive; zero, negative, `NaN`, and infinities refuse with `invalid_amount`.
+- `loan_index` is the loan's position in the persisted `loans` vector; a missing index, an already-paid loan, or a closed bridge treasury refuses with `no_active_loan` without creating a ledger.
+- A bankrupt city refuses with `bankrupt`; a balance below the capped charge refuses with `insufficient_funds`. Every refusal leaves the treasury, loans, and checksum untouched.
+- The charge is capped at the loan's outstanding principal: `charged = min(amount, balance)`. There is no early-repayment penalty or accrued-interest charge. A partial payment reduces `balance` and keeps the loan active with the same scheduled `payment_per_day`; an overpayment pays off the loan and charges only the remaining principal.
+- A paid-off loan is removed immediately, so the next `tick` charges no interest or principal for it. There is no change to the persisted `Loan` shape (`principal`, `balance`, `rate_per_day`, `payment_per_day`), and pristine or no-loan saves remain byte-identical.
+
+The bridge adds `economy_repay_loan(seed, index, amount)` and returns the full `economy_state()` payload plus `repaid_index`, `charged`, `remaining_principal`, and `paid_off`. `economy_state()` now also carries an additive `loans` array (empty when closed): each entry has `index`, `principal`, `balance`, `rate_per_day`, `payment_per_day`, `interest_per_day`, `next_payment`, `remaining_days`, `projected_interest`, `total_remaining`, and `payoff_day`. These projections are read-only presentation values, never ledger postings: `remaining_days = balance / payment_per_day`; `n = ceil(remaining_days)`; `projected_interest = rate_per_day × (n × balance − payment_per_day × n × (n − 1) / 2)`; `total_remaining = balance + projected_interest`; `next_payment = balance × rate_per_day + min(payment_per_day, balance)`; and `payoff_day = ceil(days_elapsed + remaining_days)`.
+
+The F1 **Loans & debt** section reads that same payload, lists each active loan or the localized `No active loans.` / unavailable state, and opens a Cancel-default inline confirmation naming the exact charge and resulting treasury/remaining principal before calling `economy_repay_loan` once. Refusals show the named reason and change nothing; the headless contract is `DEBT_PANEL status=ok checks=<n> rows=1 repay=1 partial=1 payoff=1 confirm=1 cancel=1 funds=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_debt_panel.sh`; docs/100 B-100, docs/57 §5.14).
+
 ## 6. Bankruptcy and recovery
 
 `bankrupt` is true when the balance is at or below **−50,000**.
@@ -169,10 +183,11 @@ The infrastructure cost smoke (`infra_cost --smoke`, checksum `a920cf0c4eb9a4f1`
 
 | Method | Purpose |
 |---|---|
-| `economy_state()` | `open`, seed, balance, rates, construction spent, days, debt, loan count, interest/payment per day, daily net, bankrupt, can borrow, checksum |
+| `economy_state()` | `open`, seed, balance, rates, construction spent, days, debt, loan count, interest/payment per day, daily net, bankrupt, can borrow, checksum, additive `loans[]` rows with projections |
 | `economy_tick(seed, seconds)` | Advance taxes, wages, building + infrastructure upkeep, and loan service |
 | `economy_set_taxes(seed, resident, business)` | Set rates; creates the ledger if needed |
 | `economy_borrow(seed, amount)` | Borrow with the default rate and term |
+| `economy_repay_loan(seed, index, amount)` | Early repay one loan (capped at outstanding principal), returning state plus `repaid_index`, `charged`, `remaining_principal`, `paid_off` |
 | `economy_checksum()` | Stable FNV checksum |
 | `economy_clear()` | Close and clear the ledger |
 | `budget_breakdown(seed)` | Derived monthly breakdown: ten ledger categories, per-category contributors, optional painted-zone split of resident/business tax, period, signed totals; no save field or checksum |
@@ -190,7 +205,7 @@ The infrastructure cost smoke (`infra_cost --smoke`, checksum `a920cf0c4eb9a4f1`
 - replaces the treasury with the rest of the world only after all stores validate;
 - leaves it closed for old saves without the field.
 
-Old economy saves without `loans` load with no debt. Loan balances, rates, and payments are validated on load. A corrupt debt total or invalid rate is rejected as `invalid_economy`.
+Old economy saves without `loans` load with no debt. Loan balances, rates, and payments are validated on load. A corrupt debt total or invalid rate is rejected as `invalid_economy`. Early repayment writes only the existing `balance` and `loans` fields (removing a paid-off loan); no new save key is added, so pristine and no-loan saves stay byte-identical.
 
 ## 10. HUD and controls
 
@@ -217,7 +232,7 @@ The world-scene smoke checks:
 
 ## 11. Tests
 
-- `core_city::economy`: 35 tests, including starting balance, income/expenses, clamped rates, bankruptcy, construction affordability, loan cash/interest/repayment, payoff, bankruptcy borrowing block, payment underflow, debt limit, daily net, JSON/checksum, old-save debt default, invalid balance, infrastructure defaults/cost/legacy equivalence/roundtrip, and the policy tax/service weights.
+- `core_city::economy`: 40 tests, including starting balance, income/expenses, clamped rates, bankruptcy, construction affordability, loan cash/interest/repayment, payoff, early repayment full/partial/cap/refusal/determinism/save-shape, bankruptcy borrowing block, payment underflow, debt limit, daily net, JSON/checksum, old-save debt default, invalid balance, infrastructure defaults/cost/legacy equivalence/roundtrip, and the policy tax/service weights.
 - `godot_ext`: 142 tests, including economy JSON/loan roundtrip, old-save loans default, and invalid balance.
 - `core_city` total **535**; `core_structure` **22**; bridge **142**; workspace **1154 tests** (1149 unit/integration + 5 doctests); 30-day runner 9 tests. Verified on 2026-11-23 at master `a39a6bd`.
 - `city_loop` bin test asserts construction spending, debt, positive final balance, and no bankruptcy.
