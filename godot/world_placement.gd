@@ -1034,6 +1034,8 @@ var citizen_selected_index := 0
 var citizen_detail
 var citizen_detail_citizen: Dictionary = {}
 var citizen_detail_refresh_accum := 0.0
+## Last home/workplace camera focus request result (presentation only, smoke).
+var _last_citizen_focus: Dictionary = {}
 # Lifecycle clock state. The last result is kept so the status block can show
 # the most recent tick without re-running it; the totals are presentation only.
 var lifecycle_clock_enabled := true
@@ -1949,7 +1951,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		# The F2 list owns Up/Down/Enter while it is open: the arrows move the
 		# resident row and Enter opens its read-only card. The card itself owns
-		# Esc/B and E through the dedicated branches below.
+		# Enter/Space activation for its focused Focus/Close control, plus Esc/B
+		# and E through the dedicated branches below.
+		if citizen_detail != null and citizen_detail.is_open() \
+				and event is InputEventKey and event.pressed and not event.echo \
+				and (event.physical_keycode == KEY_ENTER \
+					or event.physical_keycode == KEY_KP_ENTER \
+					or event.physical_keycode == KEY_SPACE):
+			if citizen_detail.press_focused():
+				return
 		if citizen_visible and (citizen_detail == null or not citizen_detail.is_open()):
 			if event.physical_keycode == KEY_UP:
 				_move_citizen_selection(-1)
@@ -3078,6 +3088,7 @@ func _setup_ui() -> void:
 	citizen_detail = CitizenDetail.new()
 	citizen_detail.name = "CitizenDetail"
 	citizen_detail.configure(i18n)
+	citizen_detail.focus_requested.connect(_on_citizen_focus_requested)
 	layer.add_child(citizen_detail)
 
 	dashboard_panel = PanelContainer.new()
@@ -5696,7 +5707,9 @@ func _dispatch_gamepad(action: String) -> bool:
 	# the card is closed, Up/Down move the resident row and A opens the card;
 	# the ghost does not move underneath it.
 	if citizen_detail != null and citizen_detail.is_open():
-		if action in ["ui_up", "ui_down", "ui_accept"]:
+		if action == "ui_accept":
+			return citizen_detail.press_focused()
+		if action in ["ui_up", "ui_down", "ui_left", "ui_right"]:
 			return false
 	elif citizen_visible:
 		if action == "ui_up":
@@ -8578,16 +8591,16 @@ func _placement_toast_focus(placement: Dictionary) -> Dictionary:
 	}
 
 
-## Fly the gameplay camera to a notification's recorded world anchor. Called by
-## the pause overlay after it closes and unpauses, so the player lands back in
-## the game. Uses the same `ease_to_view` path as a camera-preset recall, which
-## snaps in the calling frame when Reduced motion is on.
-func focus_notification(focus) -> bool:
+## Shared camera fly-to for a validated world anchor (toast focus and citizen
+## card Focus home/workplace). Uses the existing `ease_to_view` path, which snaps
+## in the calling frame when Reduced motion is on. Returns the exact record
+## stored by callers, or `{}` when the anchor or camera is unavailable.
+func _fly_camera_to_focus(focus) -> Dictionary:
+	if mayor_camera == null or mode != "mayor":
+		return {}
 	var target := ToastCenter.sanitize_focus(focus)
-	if target.is_empty() or mayor_camera == null:
-		return false
-	if mode != "mayor":
-		_return_to_mayor()
+	if target.is_empty():
+		return {}
 	if campaign_intro_active:
 		_cancel_campaign_intro()
 	if follow_active:
@@ -8604,7 +8617,7 @@ func focus_notification(focus) -> bool:
 		)
 	var span := UiMotion.camera_duration(CameraPresets.EASE_SECONDS)
 	mayor_camera.ease_to_view(view, span)
-	_last_toast_focus = {
+	return {
 		"cell_x": int(target["cell_x"]),
 		"cell_z": int(target["cell_z"]),
 		"x": point.x,
@@ -8613,6 +8626,22 @@ func focus_notification(focus) -> bool:
 		"radius": radius,
 		"instant": span <= 0.0,
 	}
+
+
+## Fly the gameplay camera to a notification's recorded world anchor. Called by
+## the pause overlay after it closes and unpauses, so the player lands back in
+## the game. Uses the same `ease_to_view` path as a camera-preset recall, which
+## snaps in the calling frame when Reduced motion is on.
+func focus_notification(focus) -> bool:
+	var target := ToastCenter.sanitize_focus(focus)
+	if target.is_empty() or mayor_camera == null:
+		return false
+	if mode != "mayor":
+		_return_to_mayor()
+	var record := _fly_camera_to_focus(target)
+	if record.is_empty():
+		return false
+	_last_toast_focus = record
 	# Gameplay focus: the overlay is fading out but its rows must not keep the
 	# keyboard/pad focus, so the build strip takes input again explicitly.
 	if _build_pad != null and is_instance_valid(_build_pad) \
@@ -11531,7 +11560,10 @@ func _open_selected_citizen_detail(citizen: Dictionary = {}) -> bool:
 		building_detail.close()
 	citizen_detail_citizen = citizen.duplicate(true)
 	citizen_detail_refresh_accum = 0.0
-	return citizen_detail.show_state(state)
+	var opened: bool = citizen_detail.show_state(state)
+	if opened:
+		_last_citizen_focus = {}
+	return opened
 
 
 func _update_citizen_detail() -> void:
@@ -11563,6 +11595,87 @@ func _focus_citizen_detail() -> bool:
 	return citizen_detail.focus_panel()
 
 
+func _on_citizen_focus_requested(target: String, placement_id: int) -> void:
+	_focus_citizen_placement(target, placement_id)
+
+
+## Camera-only focus action from the citizen card (docs/100 B-88). Re-resolves
+## the live placement before moving the Mayor camera, so a stale button can
+## never focus a missing or wrong building. The card stays open, keeps its live
+## state, and no world/construction/population/economy store is written.
+func _focus_citizen_placement(target: String, placement_id: int) -> bool:
+	if citizen_detail == null or not citizen_detail.is_open():
+		return false
+	if target != "home" and target != "workplace":
+		return false
+	var expected_id := int(citizen_detail.get_state().get("%s_id" % target, -1))
+	var placement: Dictionary = {}
+	var focus: Dictionary = {}
+	if placement_id >= 0 and expected_id == placement_id:
+		placement = _placement_by_id(placement_id)
+		if not placement.is_empty():
+			focus = _placement_toast_focus(placement)
+	if expected_id != placement_id or placement_id < 0 \
+			or placement.is_empty() or focus.is_empty() \
+			or mayor_camera == null or mode != "mayor":
+		var reason_key := ""
+		if expected_id != placement_id:
+			reason_key = "base.ui.citizen_detail.action.focus_unavailable"
+		elif placement_id < 0 or placement.is_empty():
+			reason_key = "base.ui.citizen_detail.missing.no_home" \
+				if target == "home" \
+				else "base.ui.citizen_detail.missing.no_workplace"
+		else:
+			var action_missing = citizen_detail.get_state().get("action_missing", {})
+			if action_missing is Dictionary:
+				reason_key = str((action_missing as Dictionary).get(target, ""))
+			if reason_key == "":
+				reason_key = "base.ui.citizen_detail.action.no_center"
+		var reason_text := str(i18n.t(reason_key))
+		if reason_text.begins_with("!") and reason_text.ends_with("!"):
+			reason_text = str(i18n.t("base.ui.citizen_detail.action.focus_unavailable"))
+		_last_citizen_focus = {
+			"ok": false,
+			"target": target,
+			"placement_id": placement_id,
+			"reason": reason_key,
+			"reason_text": reason_text,
+		}
+		citizen_detail.set_status(reason_text)
+		_update_citizen_detail()
+		return false
+	var record := _fly_camera_to_focus(focus)
+	if record.is_empty():
+		var unavailable := str(i18n.t("base.ui.citizen_detail.action.focus_unavailable"))
+		_last_citizen_focus = {
+			"ok": false,
+			"target": target,
+			"placement_id": placement_id,
+			"reason": "base.ui.citizen_detail.action.focus_unavailable",
+			"reason_text": unavailable,
+		}
+		citizen_detail.set_status(unavailable)
+		_update_citizen_detail()
+		return false
+	_last_citizen_focus = {
+		"ok": true,
+		"target": target,
+		"placement_id": placement_id,
+		"x": float(record.get("x", 0.0)),
+		"y": float(record.get("y", 0.0)),
+		"z": float(record.get("z", 0.0)),
+		"radius": float(record.get("radius", 0.0)),
+		"instant": bool(record.get("instant", false)),
+	}
+	citizen_detail.set_status(str(i18n.t(
+		"base.ui.citizen_detail.action.focus_%s_done" % target)))
+	return true
+
+
+func last_citizen_focus() -> Dictionary:
+	return _last_citizen_focus.duplicate(true)
+
+
 ## The pad `detail` action (RB) focuses whichever read-only card is open.
 func _focus_detail_card() -> bool:
 	if citizen_detail != null and citizen_detail.is_open():
@@ -11592,9 +11705,11 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 	else:
 		missing["age"] = "base.ui.citizen_detail.missing.no_age"
 
+	var action_missing: Dictionary = {}
 	var home := _placement_by_id(home_id)
 	if home.is_empty():
 		missing["home"] = "base.ui.citizen_detail.missing.no_home"
+		action_missing["home"] = "base.ui.citizen_detail.missing.no_home"
 	else:
 		var home_name := _starter_display(
 			str(home.get("blueprint_id", "")), str(home.get("name", "")))
@@ -11605,11 +11720,17 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 				"name": home_name,
 				"id": i18n.format_int(home_id),
 			})
+		var home_focus := ToastCenter.sanitize_focus(_placement_toast_focus(home))
+		if home_focus.is_empty():
+			action_missing["home"] = "base.ui.citizen_detail.action.no_center"
+		else:
+			state["home_id"] = home_id
 
 	var route := _movement_route_for(home_id)
 	var employed := bool(citizen.get("employed", false))
 	var workplace_id := -1
 	var workplace_name := ""
+	var workplace_placement: Dictionary = {}
 	if employed:
 		workplace_id = int(citizen.get("workplace_id", -1))
 		workplace_name = str(citizen.get("workplace_name", "")).strip_edges()
@@ -11623,27 +11744,35 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 					workplace_name = _starter_display(
 						str(route_workplace.get("blueprint_id", "")),
 						str(route_workplace.get("name", ""))).strip_edges()
-		if workplace_id >= 0 and workplace_name != "":
-			var workplace := _placement_by_id(workplace_id)
-			if not workplace.is_empty():
+		if workplace_id >= 0:
+			workplace_placement = _placement_by_id(workplace_id)
+			if not workplace_placement.is_empty():
 				var display_name := _starter_display(
-					str(workplace.get("blueprint_id", "")),
-					str(workplace.get("name", ""))).strip_edges()
+					str(workplace_placement.get("blueprint_id", "")),
+					str(workplace_placement.get("name", ""))).strip_edges()
 				if display_name != "":
 					workplace_name = display_name
-				var industry_kind := str(industry_kinds.get(workplace_id, ""))
-				if industry_kind != "":
-					state["industry"] = _content_display(
-						"base.content.industry.%s" % industry_kind, industry_kind)
+		if workplace_id >= 0 and workplace_name != "" and not workplace_placement.is_empty():
+			var industry_kind := str(industry_kinds.get(workplace_id, ""))
+			if industry_kind != "":
+				state["industry"] = _content_display(
+					"base.content.industry.%s" % industry_kind, industry_kind)
 			state["workplace"] = workplace_name
-			state["workplace_id"] = workplace_id
 			var job_slot := int(citizen.get("job_slot", -1))
 			if job_slot >= 0:
 				state["job_slot"] = job_slot
+			var workplace_focus := ToastCenter.sanitize_focus(
+				_placement_toast_focus(workplace_placement))
+			if workplace_focus.is_empty():
+				action_missing["workplace"] = "base.ui.citizen_detail.action.no_center"
+			else:
+				state["workplace_id"] = workplace_id
 		else:
 			missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
+			action_missing["workplace"] = "base.ui.citizen_detail.missing.no_workplace"
 	else:
 		missing["workplace"] = "base.ui.citizen_detail.missing.no_job"
+		action_missing["workplace"] = "base.ui.citizen_detail.missing.no_job"
 	if not employed:
 		missing["activity"] = "base.ui.citizen_detail.missing.no_job"
 	elif route.is_empty():
@@ -11672,7 +11801,7 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 		}
 		state["happiness"] = float(household.get("happiness", 0.0))
 		state["employed"] = employed
-		if employed and workplace_id >= 0:
+		if employed and workplace_id >= 0 and not workplace_placement.is_empty():
 			state["commute_m"] = float(household.get("commute_m", 0.0))
 			if household.has("commute_time_s"):
 				state["commute_s"] = float(household.get("commute_time_s", 0.0))
@@ -11682,6 +11811,7 @@ func _citizen_detail_state(citizen: Dictionary) -> Dictionary:
 			missing["commute"] = "base.ui.citizen_detail.missing.no_workplace"
 	state["absent"] = _citizen_absent_for(citizen, home_id)
 	state["missing"] = missing
+	state["action_missing"] = action_missing
 	return state
 
 

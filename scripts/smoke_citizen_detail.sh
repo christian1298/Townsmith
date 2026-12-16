@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Headless selected-citizen detail contract (docs/100 B-27).
+# Headless selected-citizen detail contract (docs/100 B-27, B-61, B-88).
 #
 # Drives the real world scene: builds a road/Cottage/Workshop fixture, completes
 # construction, materializes the movement pool, selects the first resident row in
 # the F2 list, and reads the card's identity, home, workplace, activity, needs,
-# missing-field reasons, EN/DE copy, Reduced-motion instant reveal, and the
-# keyboard/pad close paths. The card is read-only: the smoke compares placement,
-# construction, population, and named-pool checksums.
+# missing-field reasons, EN/DE copy, Reduced-motion instant reveal, the Focus
+# home / Focus workplace camera actions and their disabled/refusal paths, and
+# the keyboard/pad close paths. The card and focus actions are read-only: the
+# smoke compares placement, construction, population, named-pool, and economy
+# checksums.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,6 +52,12 @@ fi
 ASSIGN_LINE="$(grep "CITIZEN_ASSIGN " <<<"$OUTPUT" | tail -1 || true)"
 if [[ ! "$ASSIGN_LINE" =~ ^CITIZEN_ASSIGN\ status=ok\ checks=[0-9]+\ job=1\ commute=1\ unassigned=1\ pad=1\ i18n=1$ ]]; then
 	echo "Citizen-assign contract mismatch: ${ASSIGN_LINE:-no marker}" >&2
+	exit 1
+fi
+
+FOCUS_LINE="$(grep "CITIZEN_FOCUS " <<<"$OUTPUT" | tail -1 || true)"
+if [[ ! "$FOCUS_LINE" =~ ^CITIZEN_FOCUS\ status=ok\ checks=[0-9]+\ home=1\ work=1\ missing=1\ refuse=1\ readonly=1\ pad=1\ i18n=1$ ]]; then
+	echo "Citizen-focus contract mismatch: ${FOCUS_LINE:-no marker}" >&2
 	exit 1
 fi
 
