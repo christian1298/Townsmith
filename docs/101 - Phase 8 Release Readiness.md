@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-16
 tags:
   - townsmith
   - release
@@ -214,7 +214,7 @@ The Phase 8 exit criteria from [[08 - Roadmap]] map to these gates:
 - [x] The mod example works on a clean install — **validated headlessly; store install path still manual**.
 - [ ] A 4-player dedicated server runs 24 hours without intervention — **not started**.
 
-The automated half of this gate was rehearsed end to end on 2026-12-12 at `54a53e0`; every smoke, Rust/server test, save golden, and determinism pair passed, and the recorded human playtest remains the only M0 acceptance item. See [[108 - M0 Gate Evidence]].
+The automated half of this gate was rehearsed end to end on 2026-12-16 at `0b59b13b`; every smoke, Rust/server test, save golden, and determinism pair passed, and the recorded human playtest remains the only M0 acceptance item. See [[108 - M0 Gate Evidence]].
 
 ## 4. Next order
 
@@ -236,4 +236,4 @@ The automated half of this gate was rehearsed end to end on 2026-12-12 at `54a53
 - [[97 - M0 Release Note]] — what M0 ships and its known gaps.
 - [[100 - Manual Test Checklist]] — the human session procedure.
 - [[107 - Privacy and Crash Consent]] — consent modes, local-only evidence, deletion, and the store-submission checklist.
-- [[108 - M0 Gate Evidence]] — the 2026-12-12 automated gate rehearsal and the remaining external playtest.
+- [[108 - M0 Gate Evidence]] — the 2026-12-16 automated gate rehearsal and the remaining external playtest.
