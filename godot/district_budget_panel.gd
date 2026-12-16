@@ -1,0 +1,872 @@
+extends VBoxContainer
+
+## Read-only "District budgets" section for the F1 city dashboard.
+##
+## Consumes one deterministic `district_budget_state(seed)` payload from the
+## bridge: rows grouped by named district policy first and owning settlement
+## as fallback (plus one explicit outside bucket when needed), with counts,
+## painted-cell mix, monthly tax/upkeep split, funding percent/mean, and net
+## contribution. The section only formats the payload; it never runs a second
+## simulation or writes a store/save.
+##
+## Layout is built once in `_init()` (a bounded pool of eight expandable row
+## blocks), and `refresh()` rewrites text, visibility, and accessibility
+## properties only, so the dashboard's existing 0.5 s cadence allocates no
+## nodes. Each row is a focusable button with the shared gold focus ring;
+## Enter/Space/A or a click expands its detail lines immediately (no Tween, so
+## Reduced motion is inherently instant). Expanding announces politely through
+## a zero-alpha live region.
+
+const A11Y_NAME_LIMIT := 92
+const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_POLITE := 1
+const DASH := "—"
+const MAX_VISIBLE_ROWS := 8
+const DETAIL_LINE_COUNT := 11
+
+const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
+const INCOME_COLOR := Color(0.62, 0.86, 0.66)
+const EXPENSE_COLOR := Color(0.94, 0.72, 0.62)
+const REASON_COLOR := Color(0.94, 0.78, 0.58)
+const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
+const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+
+var _i18n
+var _title: Label
+var _scope: Label
+var _reason: Label
+var _rows_box: VBoxContainer
+var _overflow: Label
+var _empty: Label
+var _hint: Label
+var _live: Label
+var _pool: Array = []
+var _active: Array = []
+var _row_data: Array = []
+var _a11y_names: Array = []
+var _a11y_descriptions: Array = []
+var _expanded_key := ""
+var _state: Dictionary = {}
+var _scope_a11y := ""
+
+
+func _init() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+	add_theme_constant_override("separation", 3)
+
+	_title = Label.new()
+	_title.name = "DistrictBudgetTitle"
+	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title.focus_mode = Control.FOCUS_NONE
+	add_child(_title)
+
+	_scope = Label.new()
+	_scope.name = "DistrictBudgetScope"
+	_scope.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_scope.add_theme_font_size_override("font_size", 12)
+	_scope.add_theme_color_override("font_color", DETAIL_COLOR)
+	_scope.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_scope.focus_mode = Control.FOCUS_NONE
+	add_child(_scope)
+
+	_reason = Label.new()
+	_reason.name = "DistrictBudgetReason"
+	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_reason.add_theme_font_size_override("font_size", 11)
+	_reason.add_theme_color_override("font_color", REASON_COLOR)
+	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reason.focus_mode = Control.FOCUS_NONE
+	_reason.visible = false
+	add_child(_reason)
+
+	_rows_box = VBoxContainer.new()
+	_rows_box.name = "DistrictBudgetRows"
+	_rows_box.add_theme_constant_override("separation", 2)
+	_rows_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rows_box.focus_mode = Control.FOCUS_NONE
+	add_child(_rows_box)
+
+	for index in MAX_VISIBLE_ROWS:
+		_pool.append(_make_row_block(index))
+
+	_overflow = Label.new()
+	_overflow.name = "DistrictBudgetOverflow"
+	_overflow.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_overflow.add_theme_font_size_override("font_size", 11)
+	_overflow.add_theme_color_override("font_color", DETAIL_COLOR)
+	_overflow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_overflow.focus_mode = Control.FOCUS_NONE
+	_overflow.visible = false
+	add_child(_overflow)
+
+	_empty = Label.new()
+	_empty.name = "DistrictBudgetEmpty"
+	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty.add_theme_font_size_override("font_size", 12)
+	_empty.add_theme_color_override("font_color", DETAIL_COLOR)
+	_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_empty.focus_mode = Control.FOCUS_NONE
+	_empty.visible = false
+	add_child(_empty)
+
+	_hint = Label.new()
+	_hint.name = "DistrictBudgetHint"
+	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint.add_theme_font_size_override("font_size", 11)
+	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
+	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hint.focus_mode = Control.FOCUS_NONE
+	add_child(_hint)
+
+	_live = Label.new()
+	_live.name = "DistrictBudgetA11y"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_live)
+
+	_refresh_titles()
+	_apply_empty(false, "")
+
+
+func _ready() -> void:
+	_wire_focus_ring()
+
+
+func configure(i18n) -> void:
+	_i18n = i18n
+	_refresh_titles()
+	if not _state.is_empty():
+		_render(_state)
+
+
+## Rewrite the section from one `district_budget_state(seed)` payload. Returns
+## the parsed presentation state for callers and the smoke.
+func refresh(data: Dictionary) -> Dictionary:
+	_refresh_titles()
+	var ok := bool(data.get("ok", false))
+	var open := bool(data.get("open", false))
+	var raw_rows_value = data.get("rows", [])
+	var raw_rows: Array = raw_rows_value if raw_rows_value is Array else []
+	var rows: Array = []
+	for raw in raw_rows:
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = raw
+		if not bool(entry.get("ok", true)):
+			continue
+		rows.append(entry)
+	var available := ok
+	var empty := available and rows.is_empty()
+	if not available:
+		_expanded_key = ""
+	elif not _expanded_key.is_empty():
+		var still_present := false
+		for entry in rows:
+			if _row_key(entry) == _expanded_key:
+				still_present = true
+				break
+		if not still_present:
+			_expanded_key = ""
+	_state = {
+		"ok": ok,
+		"available": available,
+		"open": open,
+		"empty": empty,
+		"month_days": int(data.get("month_days", 30)),
+		"day_of_month": int(data.get("day_of_month", 0)),
+		"days_elapsed": float(data.get("days_elapsed", 0.0)),
+		"reconciles": bool(data.get("reconciles", false)),
+		"error_code": str(data.get("error_code", data.get("error", ""))),
+		"rows": rows,
+		"row_count": rows.size(),
+	}
+	_render(_state)
+	return state()
+
+
+func state() -> Dictionary:
+	var copy: Dictionary = _state.duplicate(true)
+	copy["expanded_key"] = _expanded_key
+	return copy
+
+
+func title_text() -> String:
+	return _title.text
+
+
+func scope_text() -> String:
+	return _scope.text
+
+
+func reason_text() -> String:
+	return _reason.text if _reason.visible else ""
+
+
+func hint_text() -> String:
+	return _hint.text
+
+
+func empty_text() -> String:
+	return _empty.text
+
+
+func empty_visible() -> bool:
+	return _empty.visible
+
+
+func overflow_text() -> String:
+	return _overflow.text if _overflow.visible else ""
+
+
+func live_region() -> Label:
+	return _live
+
+
+func live_region_text() -> String:
+	return _live.text
+
+
+func uses_motion() -> bool:
+	return false
+
+
+func row_count() -> int:
+	return _active.size()
+
+
+func rows() -> Array[Button]:
+	var out: Array[Button] = []
+	for button in _active:
+		out.append(button as Button)
+	return out
+
+
+func row_key(index: int) -> String:
+	if index < 0 or index >= _row_data.size():
+		return ""
+	return _row_key(_row_data[index])
+
+
+func row_text(index: int) -> String:
+	if index < 0 or index >= _active.size():
+		return ""
+	return str((_active[index] as Button).text)
+
+
+func row_a11y_name(index: int) -> String:
+	if index < 0 or index >= _a11y_names.size():
+		return ""
+	return str(_a11y_names[index])
+
+
+func row_a11y_description(index: int) -> String:
+	if index < 0 or index >= _a11y_descriptions.size():
+		return ""
+	return str(_a11y_descriptions[index])
+
+
+func is_expanded(index: int) -> bool:
+	if index < 0 or index >= _row_data.size():
+		return false
+	return _expanded_key == _row_key(_row_data[index])
+
+
+func toggle(index: int) -> bool:
+	if index < 0 or index >= _row_data.size():
+		return false
+	var key := _row_key(_row_data[index])
+	var expanding := _expanded_key != key
+	_expanded_key = key if expanding else ""
+	_refresh_all_rows()
+	var name := _display_name(_row_data[index])
+	var net := _net_text(_row_data[index])
+	if expanding:
+		_live.text = _t(
+			"base.ui.district_budget.a11y.expanded",
+			"{name}: budget details shown, net {net}",
+			{"name": name, "net": net}
+		)
+	else:
+		_live.text = _t(
+			"base.ui.district_budget.a11y.collapsed",
+			"{name}: budget details hidden",
+			{"name": name}
+		)
+	_live.accessibility_name = _clip(_live.text, A11Y_NAME_LIMIT)
+	return expanding
+
+
+func detail_texts(index: int) -> PackedStringArray:
+	var texts: PackedStringArray = []
+	if index < 0 or index >= _active.size():
+		return texts
+	if not is_expanded(index):
+		return texts
+	var block: Dictionary = _pool[index]
+	var details: VBoxContainer = block["details"]
+	for child in details.get_children():
+		var label := child as Label
+		if label != null and label.visible and not label.text.is_empty():
+			texts.append(label.text)
+	return texts
+
+
+func focus_first() -> bool:
+	if _active.is_empty():
+		return false
+	(_active[0] as Button).grab_focus()
+	return has_row_focus()
+
+
+func focus_last() -> bool:
+	if _active.is_empty():
+		return false
+	(_active[_active.size() - 1] as Button).grab_focus()
+	return has_row_focus()
+
+
+func has_row_focus() -> bool:
+	for button in _active:
+		if (button as Button).has_focus():
+			return true
+	return false
+
+
+func focused_index() -> int:
+	for index in _active.size():
+		if (_active[index] as Button).has_focus():
+			return index
+	return -1
+
+
+func move_focus(step: int) -> int:
+	if _active.is_empty():
+		return -1
+	var index := focused_index()
+	if index < 0:
+		index = 0 if step >= 0 else _active.size() - 1
+	else:
+		index = posmod(index + step, _active.size())
+	(_active[index] as Button).grab_focus()
+	return index
+
+
+## Handle the pad actions the section owns. Rows are read-only except for
+## expanding their details; the host closes the dashboard on `ui_cancel`.
+func handle_pad(action: String) -> bool:
+	match action:
+		"ui_up":
+			move_focus(-1)
+			return true
+		"ui_down":
+			move_focus(1)
+			return true
+		"ui_accept":
+			var index := focused_index()
+			if index < 0:
+				return false
+			toggle(index)
+			return true
+	return false
+
+
+func focus_style_present() -> bool:
+	if _active.is_empty():
+		return false
+	return (_active[0] as Button).has_theme_stylebox_override("focus")
+
+
+func focus_neighbors_ok() -> bool:
+	if _active.size() < 2:
+		return false
+	for button in _active:
+		if (button as Button).focus_neighbor_top.is_empty() \
+				or (button as Button).focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func _make_row_block(index: int) -> Dictionary:
+	var block := VBoxContainer.new()
+	block.name = "DistrictBudgetRow%d" % index
+	block.add_theme_constant_override("separation", 1)
+	_rows_box.add_child(block)
+
+	var button := Button.new()
+	button.name = "DistrictBudgetButton%d" % index
+	button.focus_mode = Control.FOCUS_ALL
+	button.flat = true
+	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.custom_minimum_size = Vector2(0.0, 22.0)
+	button.add_theme_font_size_override("font_size", 13)
+	button.add_theme_color_override("font_color", TEXT_COLOR)
+	button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+	button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+	button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+	button.add_theme_stylebox_override("focus", _make_focus_ring())
+	button.pressed.connect(_on_row_pressed.bind(index))
+	block.add_child(button)
+
+	var details := VBoxContainer.new()
+	details.name = "DistrictBudgetDetails%d" % index
+	details.add_theme_constant_override("separation", 1)
+	details.visible = false
+	details.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for _line_index in DETAIL_LINE_COUNT:
+		var line := Label.new()
+		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		line.add_theme_font_size_override("font_size", 11)
+		line.add_theme_color_override("font_color", DETAIL_COLOR)
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		line.focus_mode = Control.FOCUS_NONE
+		line.visible = false
+		details.add_child(line)
+	block.add_child(details)
+	block.visible = false
+	return {"block": block, "button": button, "details": details}
+
+
+func _render(state: Dictionary) -> void:
+	var available := bool(state.get("available", false))
+	var open := bool(state.get("open", false))
+	var rows: Array = state.get("rows", [])
+	_row_data = rows
+	_a11y_names = []
+	_a11y_descriptions = []
+
+	var scope_key := "base.ui.district_budget.scope"
+	var scope_fallback := "One 30-day month · districts first, settlement fallback"
+	var scope_a11y_key := "base.ui.district_budget.a11y.scope"
+	var scope_a11y_fallback := "District budgets, one 30-day month, districts first with settlement fallback"
+	if not available:
+		scope_key = "base.ui.district_budget.scope_unavailable"
+		scope_fallback = "District budgets unavailable"
+		scope_a11y_key = "base.ui.district_budget.a11y.scope_unavailable"
+		scope_a11y_fallback = "District budgets unavailable"
+	elif not open:
+		scope_key = "base.ui.district_budget.scope_closed"
+		scope_fallback = "Treasury closed · counts and mix only"
+		scope_a11y_key = "base.ui.district_budget.a11y.scope_closed"
+		scope_a11y_fallback = "District budgets, treasury closed, counts and mix only"
+	_scope.text = _t(scope_key, scope_fallback)
+	_scope_a11y = _t(scope_a11y_key, scope_a11y_fallback)
+	_scope.accessibility_name = _clip(_scope_a11y, A11Y_NAME_LIMIT)
+	_scope.accessibility_description = _clip(_scope_a11y, A11Y_DESCRIPTION_LIMIT)
+
+	if not available:
+		var code := str(state.get("error_code", ""))
+		if code.is_empty():
+			_reason.text = _t(
+				"base.ui.district_budget.scope_unavailable",
+				"District budgets unavailable"
+			)
+		else:
+			_reason.text = _t(
+				"base.ui.district_budget.unavailable_code",
+				"Unavailable: {code}",
+				{"code": code}
+			)
+		_reason.visible = true
+	elif not open:
+		_reason.text = _t(
+			"base.ui.district_budget.reason_treasury_closed",
+			"Amounts unavailable: treasury is closed"
+		)
+		_reason.visible = true
+	else:
+		_reason.text = ""
+		_reason.visible = false
+	_reason.accessibility_name = _clip(_reason.text, A11Y_NAME_LIMIT)
+	_reason.accessibility_description = _clip(_reason.text, A11Y_DESCRIPTION_LIMIT)
+
+	var visible_count := mini(rows.size(), MAX_VISIBLE_ROWS)
+	_active = []
+	for index in MAX_VISIBLE_ROWS:
+		var block: Dictionary = _pool[index]
+		var node: VBoxContainer = block["block"]
+		if index < visible_count:
+			_active.append(block["button"])
+			node.visible = true
+		else:
+			node.visible = false
+			_a11y_names.append("")
+			_a11y_descriptions.append("")
+	_wire_focus_ring()
+	_refresh_all_rows()
+
+	var empty := available and rows.is_empty()
+	_empty.visible = empty
+	if empty:
+		_empty.text = _t(
+			"base.ui.district_budget.empty",
+			"No named districts or settlements yet"
+		)
+		var empty_a11y := _t(
+			"base.ui.district_budget.a11y.empty",
+			"No named districts or settlements yet"
+		)
+		_empty.accessibility_name = _clip(empty_a11y, A11Y_NAME_LIMIT)
+		_empty.accessibility_description = _clip(empty_a11y, A11Y_DESCRIPTION_LIMIT)
+	else:
+		_empty.text = ""
+		_empty.accessibility_name = ""
+		_empty.accessibility_description = ""
+
+	var omitted := maxi(rows.size() - visible_count, 0)
+	_overflow.visible = available and omitted > 0
+	if _overflow.visible:
+		_overflow.text = _t(
+			"base.ui.district_budget.overflow",
+			"{count} more rows not shown",
+			{"count": _fmt_int(omitted)}
+		)
+		_overflow.accessibility_name = _clip(_overflow.text, A11Y_NAME_LIMIT)
+		_overflow.accessibility_description = _clip(_overflow.text, A11Y_DESCRIPTION_LIMIT)
+	else:
+		_overflow.text = ""
+		_overflow.accessibility_name = ""
+		_overflow.accessibility_description = ""
+
+	_hint.visible = available and visible_count > 0
+	_refresh_hint()
+
+
+func _refresh_all_rows() -> void:
+	for index in MAX_VISIBLE_ROWS:
+		_refresh_row(index)
+
+
+func _refresh_row(index: int) -> void:
+	var block: Dictionary = _pool[index]
+	var button: Button = block["button"]
+	var details: VBoxContainer = block["details"]
+	if index >= _active.size():
+		button.text = ""
+		button.visible = false
+		details.visible = false
+		if index < _a11y_names.size():
+			_a11y_names[index] = ""
+			_a11y_descriptions[index] = ""
+		return
+	button.visible = true
+	var row: Dictionary = _row_data[index]
+	var open := bool(_state.get("open", false))
+	var name := _display_name(row)
+	var kind := _kind_name(row)
+	var expanded := is_expanded(index)
+	var marker := "▾" if expanded else "▸"
+	var buildings := _fmt_int(_int_or_zero(row.get("completed_buildings", 0)))
+	var cells := _fmt_int(_cell_total(row))
+	var net := _net_text(row)
+	button.text = _t(
+		"base.ui.district_budget.row",
+		"{marker} {name} ({kind}) · {buildings} buildings · {cells} cells · {net}",
+		{
+			"marker": marker,
+			"name": name,
+			"kind": kind,
+			"buildings": buildings,
+			"cells": cells,
+			"net": net,
+		}
+	)
+	var net_value = _number_or_null(row.get("net_contribution", null))
+	if not open or net_value == null:
+		button.add_theme_color_override("font_color", DETAIL_COLOR)
+	elif float(net_value) >= 0.0:
+		button.add_theme_color_override("font_color", INCOME_COLOR)
+	else:
+		button.add_theme_color_override("font_color", EXPENSE_COLOR)
+
+	var amount_text := _signed_or_dash(row, "resident_tax", false)
+	var business_text := _signed_or_dash(row, "business_tax", false)
+	var settlement_text := _signed_or_dash(row, "settlement_tax", false)
+	var wages_text := _signed_or_dash(row, "wages", true)
+	var building_text := _signed_or_dash(row, "building_upkeep", true)
+	var utility_text := _signed_or_dash(row, "utility_upkeep", true)
+	var civic_text := _signed_or_dash(row, "service_funding", true)
+	var funding = _number_or_null(row.get("service_funding_percent", null))
+	var funding_text := DASH if funding == null else _fmt_int(int(roundf(float(funding)))) + "%"
+	var net_detail := _signed_or_dash(row, "net_contribution", false)
+	var cells_value: Dictionary = row.get("cells", {}) if row.get("cells", {}) is Dictionary else {}
+	var lines: Array = [
+		_t(
+			"base.ui.district_budget.detail.mix",
+			"Mix: R {res} · C {com} · I {ind} · Park {park}",
+			{
+				"res": _fmt_int(_int_or_zero(cells_value.get("residential", 0))),
+				"com": _fmt_int(_int_or_zero(cells_value.get("commercial", 0))),
+				"ind": _fmt_int(_int_or_zero(cells_value.get("industrial", 0))),
+				"park": _fmt_int(_int_or_zero(cells_value.get("park", 0))),
+			}
+		),
+		_t(
+			"base.ui.district_budget.detail.people",
+			"{placements} placements · {residents} residents · {employed} employed",
+			{
+				"placements": _fmt_int(_int_or_zero(row.get("placement_count", 0))),
+				"residents": _fmt_int(_int_or_zero(row.get("population", 0))),
+				"employed": _fmt_int(_int_or_zero(row.get("employed", 0))),
+			}
+		),
+		_t("base.ui.district_budget.detail.resident_tax", "Resident tax: {amount}", {"amount": amount_text}),
+		_t("base.ui.district_budget.detail.business_tax", "Business tax: {amount}", {"amount": business_text}),
+		_t("base.ui.district_budget.detail.settlement_tax", "Settlement surcharge: {amount}", {"amount": settlement_text}),
+		_t("base.ui.district_budget.detail.wages", "Wages: {amount}", {"amount": wages_text}),
+		_t("base.ui.district_budget.detail.building_upkeep", "Building upkeep: {amount}", {"amount": building_text}),
+		_t("base.ui.district_budget.detail.utility_upkeep", "Utility upkeep: {amount}", {"amount": utility_text}),
+		_t("base.ui.district_budget.detail.civic_upkeep", "Civic upkeep: {amount} · funding {funding}", {
+			"amount": civic_text,
+			"funding": funding_text,
+		}),
+		_t("base.ui.district_budget.detail.construction", "Construction: {amount} · no monthly window", {"amount": DASH}),
+		_t("base.ui.district_budget.detail.net", "Net contribution: {amount}", {"amount": net_detail}),
+	]
+	details.visible = expanded
+	var labels := details.get_children()
+	for line_index in labels.size():
+		var label := labels[line_index] as Label
+		if expanded and line_index < lines.size():
+			label.text = str(lines[line_index])
+			label.visible = true
+			label.accessibility_name = _clip(label.text, A11Y_NAME_LIMIT)
+			label.accessibility_description = _clip(label.text, A11Y_DESCRIPTION_LIMIT)
+		else:
+			label.text = ""
+			label.visible = false
+			label.accessibility_name = ""
+			label.accessibility_description = ""
+
+	var a11y_name := _t(
+		"base.ui.district_budget.a11y.row",
+		"{name}, {kind}, {buildings} buildings, {cells} cells, net {net}",
+		{
+			"name": name,
+			"kind": kind,
+			"buildings": buildings,
+			"cells": cells,
+			"net": net,
+		}
+	)
+	var hint := ""
+	if expanded:
+		hint = _t(
+			"base.ui.district_budget.hint_collapse",
+			"Enter/A: hide budget details"
+		)
+	else:
+		hint = _t(
+			"base.ui.district_budget.a11y.hint",
+			"Enter to show budget details."
+		)
+	var description := _scope_a11y + " " + hint
+	_a11y_names[index] = _clip(a11y_name, A11Y_NAME_LIMIT)
+	_a11y_descriptions[index] = _clip(description, A11Y_DESCRIPTION_LIMIT)
+	button.accessibility_name = _a11y_names[index]
+	button.accessibility_description = _a11y_descriptions[index]
+
+
+func _refresh_titles() -> void:
+	_title.text = _t("base.ui.district_budget.title", "District budgets")
+	_title.accessibility_name = _clip(
+		_t("base.ui.district_budget.a11y.title", "District budgets"),
+		A11Y_NAME_LIMIT
+	)
+
+
+func _refresh_hint() -> void:
+	var any_expanded := false
+	for index in _active.size():
+		if is_expanded(index):
+			any_expanded = true
+			break
+	if any_expanded:
+		_hint.text = _t(
+			"base.ui.district_budget.hint_collapse",
+			"Enter/A: hide budget details"
+		)
+	else:
+		_hint.text = _t(
+			"base.ui.district_budget.hint_expand",
+			"Enter/A: show budget details"
+		)
+	_hint.accessibility_name = _clip(_hint.text, A11Y_NAME_LIMIT)
+	_hint.accessibility_description = _clip(_hint.text, A11Y_DESCRIPTION_LIMIT)
+
+
+func _apply_empty(available: bool, code: String) -> void:
+	_scope.text = _t("base.ui.district_budget.scope", "One 30-day month · districts first, settlement fallback")
+	if not available:
+		_scope.text = _t("base.ui.district_budget.scope_unavailable", "District budgets unavailable")
+	_scope_a11y = _scope.text
+	_empty.visible = false
+	_hint.text = _t("base.ui.district_budget.hint_expand", "Enter/A: show budget details")
+	_state = {
+		"ok": false,
+		"available": false,
+		"open": false,
+		"empty": false,
+		"error_code": code,
+		"rows": [],
+		"row_count": 0,
+	}
+
+
+func _on_row_pressed(index: int) -> void:
+	if index < 0 or index >= _active.size():
+		return
+	(_active[index] as Button).grab_focus()
+	toggle(index)
+
+
+func _wire_focus_ring() -> void:
+	if _active.is_empty():
+		return
+	for index in _active.size():
+		var previous: Button = _active[(index - 1 + _active.size()) % _active.size()]
+		var next: Button = _active[(index + 1) % _active.size()]
+		(_active[index] as Button).focus_neighbor_top = previous.get_path()
+		(_active[index] as Button).focus_neighbor_bottom = next.get_path()
+
+
+func _make_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = FOCUS_FILL
+	ring.border_color = FOCUS_BORDER
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
+
+
+func _row_key(row: Dictionary) -> String:
+	return "%s:%d" % [str(row.get("kind", "")), int(row.get("id", 0))]
+
+
+func _display_name(row: Dictionary) -> String:
+	if str(row.get("kind", "")) == "outside":
+		return _t("base.ui.district_budget.outside", "Outside districts")
+	var raw := str(row.get("name", "")).strip_edges()
+	if raw.is_empty():
+		return "#%d" % int(row.get("id", 0))
+	return raw
+
+
+func _kind_name(row: Dictionary) -> String:
+	var kind := str(row.get("kind", ""))
+	return _t(
+		"base.ui.district_budget.kind.%s" % kind,
+		kind.capitalize()
+	)
+
+
+func _net_text(row: Dictionary) -> String:
+	if not bool(_state.get("open", false)):
+		return DASH
+	return _signed_or_dash(row, "net_contribution", false)
+
+
+func _signed_or_dash(row: Dictionary, key: String, negative: bool) -> String:
+	if not bool(_state.get("open", false)):
+		return DASH
+	var value = _number_or_null(row.get(key, null))
+	if value == null:
+		return DASH
+	var amount := float(value)
+	if negative:
+		amount = -absf(amount)
+	else:
+		amount = absf(amount)
+	return _fmt_amount(amount)
+
+
+func _cell_total(row: Dictionary) -> int:
+	var cells_value = row.get("cells", {})
+	if not (cells_value is Dictionary):
+		return 0
+	var total = (cells_value as Dictionary).get("total", null)
+	if total is int or total is float:
+		return maxi(_int_or_zero(total), 0)
+	var cells: Dictionary = cells_value
+	return maxi(
+		_int_or_zero(cells.get("residential", 0))
+			+ _int_or_zero(cells.get("commercial", 0))
+			+ _int_or_zero(cells.get("industrial", 0))
+			+ _int_or_zero(cells.get("park", 0)),
+		0
+	)
+
+
+func _fmt_amount(value: float) -> String:
+	if not is_finite(value):
+		return DASH
+	if absf(value - roundf(value)) <= 0.0005:
+		var whole := int(roundf(value))
+		if whole > 0:
+			return "+" + _fmt_int(whole)
+		return _fmt_int(whole)
+	var text := _fmt_float(value, 1)
+	if value > 0.0 and not text.begins_with("-"):
+		return "+" + text
+	return text
+
+
+func _int_or_zero(value) -> int:
+	if value is int:
+		return value
+	if value is float and is_finite(value):
+		return int(value)
+	if value is String and value.is_valid_int():
+		return int(value)
+	return 0
+
+
+func _number_or_null(value) -> Variant:
+	if value == null:
+		return null
+	if value is int:
+		return float(value)
+	if value is float and is_finite(value):
+		return value
+	if value is String and value.is_valid_float():
+		return float(value)
+	return null
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null:
+		return _i18n.format_int(value)
+	return str(value)
+
+
+func _fmt_float(value: float, decimals: int = 0) -> String:
+	if _i18n != null:
+		return _i18n.format_float(value, decimals)
+	return ("%." + str(decimals) + "f") % value
+
+
+func _t(key: String, fallback: String, params := {}) -> String:
+	if _i18n != null:
+		return _i18n.t(key, params)
+	if params.is_empty():
+		return fallback
+	var text := fallback
+	for name in params:
+		text = text.replace("{%s}" % name, str(params[name]))
+	return text
+
+
+func _clip(text: String, limit: int) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > limit:
+		clipped = clipped.substr(0, limit)
+	return clipped

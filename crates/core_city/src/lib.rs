@@ -44,6 +44,7 @@ pub mod content_registry;
 pub mod content_validate;
 pub mod crime;
 pub mod district;
+pub mod district_budget;
 pub mod economy;
 pub mod events;
 pub mod fire;
@@ -154,6 +155,11 @@ pub use crime::{
 pub use district::{
     heatmap_grid, summarize_district, summarize_heatmap, DistrictCell, DistrictHeatmap,
     DistrictSummary, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MIN_HEATMAP_CELL_M,
+};
+pub use district_budget::{
+    district_budget, DistrictBudgetAmounts, DistrictBudgetGroup, DistrictBudgetInput,
+    DistrictBudgetKind, DistrictBudgetRates, DistrictBudgetReport, DistrictBudgetRow,
+    SettlementTaxAllocation, OUTSIDE_DISTRICTS_NAME,
 };
 pub use economy::{
     Economy, EconomyError, EconomyTick, InfrastructureCosts, Loan, PolicyServiceWeight,
