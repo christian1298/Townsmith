@@ -67,6 +67,7 @@ const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
 const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
+const ConditionVisuals = preload("res://condition_visuals.gd")
 const DayNight = preload("res://day_night.gd")
 const Weather = preload("res://weather.gd")
 const WeatherForecast = preload("res://weather_forecast.gd")
@@ -285,6 +286,10 @@ const NIGHT_LIGHTS_REFRESH_SECONDS := 1.0
 ## read per second keeps a panning/zooming camera in sync without a per-frame
 ## store scan; construction ticks still refresh phases at their own cadence.
 const CONSTRUCTION_VISUALS_REFRESH_SECONDS := 1.0
+## Condition wear overlay camera-cull/budget refresh cadence. Reads live
+## condition from `world_placements`; one read per second keeps aging,
+## repair, load, and camera pans in sync without a per-frame store scan.
+const CONDITION_VISUALS_REFRESH_SECONDS := 1.0
 const FIRE_TOAST_SECONDS := 6.0
 # Colorblind-safe, perceptually ordered ramp for the F7 overlay. The six stops
 # run dark purple -> blue -> teal -> green -> yellow, and sRGB luminance
@@ -1118,9 +1123,11 @@ var mesh_cache: Dictionary = {}
 var placed_nodes: Dictionary = {}
 var construction_nodes: Dictionary = {}
 var construction_visual_root
+var condition_visual_root
 var event_markers_root
 var construction_tick_accum := 0.0
 var construction_visuals_refresh_accum := 0.0
+var condition_visuals_refresh_accum := 0.0
 var hud_refresh_accum := 0.0
 var _campaign_founded_shown := false
 # True only for a fresh New City session (or `--campaign-smoke`). Resume,
@@ -1463,6 +1470,7 @@ func _process(delta: float) -> void:
 		# pause below still freezes it.
 		_update_weather(false)
 		_tick_construction_visuals(delta)
+		_tick_condition_visuals(delta)
 		return
 	_sim_ticks += 1
 	_tick_content_watch(delta)
@@ -1528,6 +1536,7 @@ func _process(delta: float) -> void:
 		_refresh_events_state()
 	_tick_event_markers(delta)
 	_tick_construction_visuals(delta)
+	_tick_condition_visuals(delta)
 	if land_value_panel != null and land_value_panel.is_open():
 		land_value_refresh_accum += delta
 		if land_value_refresh_accum >= LAND_VALUE_REFRESH_SECONDS:
@@ -2986,6 +2995,16 @@ func _setup_world() -> void:
 	construction_visual_root = ConstructionVisuals.new()
 	construction_visual_root.name = "ConstructionVisuals"
 	add_child(construction_visual_root)
+
+	# Read-only condition wear overlay for completed buildings. It is a sibling
+	# of `Placed`, never edits placement meshes/materials, and adds no draw call
+	# for pristine buildings. Photo mode keeps world presentation visible.
+	condition_visual_root = ConditionVisuals.new()
+	condition_visual_root.name = "ConditionVisuals"
+	add_child(condition_visual_root)
+	condition_visual_root.bind(core)
+	condition_visual_root.bind_camera(camera if camera != null else mayor_camera)
+	_refresh_condition_overlay()
 
 	# Procedural banner/beacon markers for upcoming and active city events.
 	# Dedicated parent so a save/load rebuild never touches placement meshes.
@@ -4903,6 +4922,7 @@ func _confirm_building_move() -> bool:
 	var placement = result.get("placement", {})
 	var placed_name := str(placement.get("name", "")) if placement is Dictionary else ""
 	_refresh_night_lights()
+	_refresh_condition_overlay()
 	_set_modal(i18n.t("base.ui.move.done", {"name": placed_name}), false)
 	_refresh_building_move()
 	return true
@@ -4912,6 +4932,7 @@ func _undo_building_move() -> bool:
 	if building_move == null or not building_move.undo():
 		return false
 	_refresh_night_lights()
+	_refresh_condition_overlay()
 	_set_modal(i18n.t("base.ui.move.undone"), false)
 	_refresh_building_move()
 	return true
@@ -11410,6 +11431,7 @@ func _on_building_repair_requested(placement_id: int) -> void:
 		var code := str(result.get("code", result.get("error_code", "unknown")))
 		_show_campaign_toast(i18n.t("base.ui.repair.failed", {"code": code}),
 			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_refresh_condition_overlay()
 	_update_building_detail()
 	_update_hud()
 
@@ -11434,6 +11456,7 @@ func _on_repair_all_requested() -> void:
 		var code := str(result.get("code", result.get("error_code", "unknown")))
 		_show_campaign_toast(i18n.t("base.ui.maintenance.failed", {"code": code}),
 			CAMPAIGN_TOAST_SECONDS, "warning", "construction")
+	_refresh_condition_overlay()
 	_update_dashboard()
 	_update_hud()
 	_update_building_detail()
@@ -11459,6 +11482,7 @@ func _on_building_upgrade_requested(placement_id: int, target_tier: int) -> void
 			"cost": i18n.format_float(float(result.get("charged", 0.0)), 2),
 		}), CAMPAIGN_TOAST_SECONDS, "info", "construction")
 		_refresh_placement_node(placement_id)
+		_refresh_condition_overlay()
 	else:
 		var code := str(result.get("error_code", result.get("code", "unknown")))
 		_show_campaign_toast(i18n.t("base.ui.upgrade.failed", {"code": code}),
@@ -15157,6 +15181,7 @@ func _bulldoze_confirm_or_remove() -> bool:
 			_clear_selection()
 		_refresh_construction_visuals()
 		_refresh_night_lights()
+		_refresh_condition_overlay()
 		_refresh_industry_visuals()
 		_refresh_utility_visuals()
 		_refresh_service_visuals()
@@ -15458,6 +15483,7 @@ func _bulldoze_drag_apply() -> bool:
 		_rebuild_roads()
 	_refresh_construction_visuals()
 	_refresh_night_lights()
+	_refresh_condition_overlay()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
 	_refresh_service_visuals()
@@ -15497,6 +15523,7 @@ func _undo_bulldoze_drag() -> bool:
 	_rebuild_roads()
 	_refresh_construction_visuals()
 	_refresh_night_lights()
+	_refresh_condition_overlay()
 	_refresh_industry_visuals()
 	_refresh_utility_visuals()
 	_refresh_service_visuals()
@@ -16807,6 +16834,7 @@ func _place_at_target() -> bool:
 	_note_first_hour_placement(placement)
 	_refresh_construction_overlay()
 	_refresh_night_lights()
+	_refresh_condition_overlay()
 	if campaign_active:
 		_hide_campaign_marker()
 	# A stamp keeps the same blueprint armed after a successful copy. The bridge
@@ -17108,6 +17136,7 @@ func _refresh_construction_visuals() -> void:
 			label.text = _construction_label(site)
 	if completed_any:
 		_refresh_night_lights()
+		_refresh_condition_overlay()
 
 func _research_next() -> void:
 	var state: Dictionary = core.research_state(SEED)
@@ -17515,11 +17544,30 @@ func _tick_construction_visuals(delta: float) -> void:
 		_refresh_construction_overlay()
 
 
+## Throttled camera-move/aging refresh for the condition wear overlay. Repair,
+## load, upgrade, move, and bulldoze call `_refresh_condition_overlay()`
+## directly so a state change never waits for the next 1 s tick.
+func _tick_condition_visuals(delta: float) -> void:
+	if condition_visual_root == null or core == null:
+		return
+	condition_visuals_refresh_accum += delta
+	if condition_visuals_refresh_accum >= CONDITION_VISUALS_REFRESH_SECONDS:
+		_refresh_condition_overlay()
+
+
 func _refresh_night_lights() -> Dictionary:
 	if night_lights == null or core == null:
 		return {}
 	night_lights_refresh_accum = 0.0
 	return night_lights.refresh()
+
+func _refresh_condition_overlay() -> Dictionary:
+	condition_visuals_refresh_accum = 0.0
+	if condition_visual_root == null or core == null:
+		return {}
+	condition_visual_root.bind(core)
+	condition_visual_root.bind_camera(camera if camera != null else mayor_camera)
+	return condition_visual_root.refresh()
 
 func _clear_placed_nodes() -> void:
 	for node in placed_nodes.values():
@@ -17529,6 +17577,8 @@ func _clear_placed_nodes() -> void:
 	construction_nodes.clear()
 	if construction_visual_root != null:
 		construction_visual_root.clear()
+	if condition_visual_root != null:
+		condition_visual_root.clear()
 
 func _clear_placements() -> void:
 	if _editing_blocked():
@@ -18531,6 +18581,7 @@ func _load_world(from_menu := false) -> bool:
 	# Recompute the phase overlay from the restored sites; nothing is stored.
 	_refresh_construction_overlay()
 	_refresh_night_lights()
+	_refresh_condition_overlay()
 	if placed_nodes.size() != int(state.get("count", -1)):
 		_set_modal(
 			i18n.t("base.ui.modal.loaded_mismatch", {
