@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-26
 tags: [release, m0, vertical-slice]
 ---
 
@@ -55,6 +55,7 @@ Start at **New City**. **Resume City** appears only when a valid save exists.
 | Esc | Leave a mode, close a panel, or open the pause menu |
 | R | Rotate the placement 90° |
 | B | Cycle the starter blueprint |
+| Ctrl+B / HUD **Catalog** | Open the build catalog palette |
 | I | Add an industry site to the selected completed job building |
 | U | Add a utility site to the selected completed job building |
 | K | Add a service site to the selected completed job building |
@@ -448,6 +449,10 @@ Content manifests can declare exact requirements (`requires: ["ns:pack@1.2.0"]`)
 #### Photo mode
 
 `P` (or pad **L3**) enters a photo mode that hides every HUD, overlay, and outline, freezes the simulation exactly like a pause, keeps the camera live, and refuses edits. `F12` writes `user://screenshots/<city>-<day>-<tick>.png` with a naming toast, excluding the hint and toast from the capture. Exit restores the exact prior visibility (including a hidden HUD), the perf-HUD preference, and the remembered 1×/2×/4× rate; entry and exit announce once through the zero-alpha live region. Contract: `PHOTO_MODE status=ok checks=15 hide=1 freeze=1 camera=1 edit=1 shot=1 restore=1 pad=1`; [[102 - Settings and Accessibility]].
+
+#### Mayor build catalog
+
+`Ctrl+B` (or the focusable HUD **Catalog** button above Bulldoze) opens a modal palette of all 20 starter blueprints from `starter_library(SEED)`, grouped Residential/Industry/Civic with localized name, category, age, age-lock availability, and HUD-formatted cost. The active starter is marked `Selected ·` and focused; Up/Down or the D-pad moves the gold ring, Enter/A selects an available row through the existing starter path (ghost/preview and HUD update; plain `B` still cycles the starter kit), and locked rows refuse locally with a localized reason. Esc/B closes without pausing and restores focus; photo mode hides it and blocks `Ctrl+B`; empty/failed catalogs show localized reasons; EN/DE labels differ and a11y names stay within 120 characters under pseudo expansion; Reduced motion reveals instantly. Selection is session state only and leaves store checksums and saves unchanged. Contract: `BUILD_CATALOG status=ok checks=<n> open=1 rows=20 select=1 locked=1 cost=1 close=1 pad=1 readonly=1 i18n=1`; `scripts/smoke_build_catalog.sh`; docs/100 B-77, docs/101, docs/102.
 
 #### Process fixes
 
