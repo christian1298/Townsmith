@@ -36,6 +36,18 @@ pub const FULL_CONDITION: f32 = 1.0;
 /// Lowest reachable condition. A structure never inverts or goes negative.
 pub const MIN_CONDITION: f32 = 0.0;
 
+/// Lowest condition efficiency multiplier, reached at zero condition.
+///
+/// A completely worn structure still operates at a quarter of its output,
+/// so repairs matter without a neglected building becoming a dead asset.
+pub const MIN_CONDITION_FACTOR: f32 = 0.25;
+
+/// Condition below which a completed building raises the one-shot warning.
+///
+/// Must match the shell's condition warning predicate; the bridge reports
+/// the derived flag so the client never recomputes the threshold.
+pub const CONDITION_WARNING_THRESHOLD: f32 = 0.5;
+
 /// Clamp a condition into `0.0..=1.0`.
 ///
 /// A non-finite value reads as [`FULL_CONDITION`]: a corrupt or hand-edited
@@ -89,6 +101,93 @@ pub fn repair_cost(material_cost: f64, condition: f32) -> f64 {
     };
     let missing = f64::from(FULL_CONDITION - clamp_condition(condition));
     material * REPAIR_COST_FRACTION * missing
+}
+
+/// Effective output multiplier for a structural condition.
+///
+/// The band is linear across `0.25..=1.0`: `0.25 + 0.75 * clamp(condition)`.
+/// A pristine structure (or a non-finite corrupt value, through
+/// [`clamp_condition`]) returns exactly `1.0`, so full-condition worlds keep
+/// their existing arithmetic, save bytes, and checksums. Lower condition
+/// lowers the multiplier monotonically and never leaves the band.
+#[must_use]
+pub fn condition_factor(condition: f32) -> f32 {
+    let clamped = clamp_condition(condition);
+    if clamped >= FULL_CONDITION {
+        return 1.0;
+    }
+    MIN_CONDITION_FACTOR + (1.0 - MIN_CONDITION_FACTOR) * clamped
+}
+
+/// Weighted average [`condition_factor`] over `(condition, weight)` items.
+///
+/// Zero weights are ignored and an empty or all-zero input returns exactly
+/// `1.0` (neutral). An all-pristine input also returns exactly `1.0`; mixed
+/// inputs stay inside `MIN_CONDITION_FACTOR..=1.0`.
+#[must_use]
+pub fn weighted_condition_factor<I>(items: I) -> f32
+where
+    I: IntoIterator<Item = (f32, u64)>,
+{
+    let mut weighted = 0.0_f64;
+    let mut total = 0.0_f64;
+    let mut all_full = true;
+    for (condition, weight) in items {
+        if weight == 0 {
+            continue;
+        }
+        if clamp_condition(condition) < FULL_CONDITION {
+            all_full = false;
+        }
+        let w = weight as f64;
+        weighted += f64::from(condition_factor(condition)) * w;
+        total += w;
+    }
+    if total <= 0.0 || all_full {
+        return 1.0;
+    }
+    (weighted / total).clamp(f64::from(MIN_CONDITION_FACTOR), 1.0) as f32
+}
+
+/// Monthly tax income restored by repairing one completed building to full.
+///
+/// `monthly income gain = (resident_capacity * resident_tax_per_day +
+/// job_slots * business_tax_per_job_per_day) * (1 - condition_factor) * 30`.
+/// It is a deterministic projection from the current treasury rates: non-finite
+/// or negative rates contribute zero, and a pristine condition returns `0.0`
+/// exactly. Repairs do not change rates, so this is the recovered share of the
+/// building's own tax contribution.
+#[must_use]
+pub fn monthly_income_gain(
+    resident_capacity: u32,
+    job_slots: u32,
+    resident_tax_per_day: f64,
+    business_tax_per_job_per_day: f64,
+    condition: f32,
+) -> f64 {
+    let rate = |value: f64| {
+        if value.is_finite() {
+            value.max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let factor = f64::from(condition_factor(condition));
+    let missing = (1.0 - factor).max(0.0);
+    if missing == 0.0 {
+        return 0.0;
+    }
+    let base = f64::from(resident_capacity) * rate(resident_tax_per_day)
+        + f64::from(job_slots) * rate(business_tax_per_job_per_day);
+    base * missing * f64::from(crate::budget::MONTH_DAYS)
+}
+
+/// Whether a condition is below the one-shot completion warning threshold.
+///
+/// A non-finite condition reads as pristine and never warns.
+#[must_use]
+pub fn condition_warning_due(condition: f32) -> bool {
+    clamp_condition(condition) < CONDITION_WARNING_THRESHOLD
 }
 
 /// Serde default for a pristine condition.
@@ -562,6 +661,59 @@ mod tests {
         );
         assert!(placements[0].condition_at_s.is_none());
         assert_eq!(placements[1].condition_at_s, Some(now));
+    }
+
+    #[test]
+    fn condition_factor_is_linear_and_pristine_exact() {
+        assert_eq!(condition_factor(1.0), 1.0);
+        assert_eq!(condition_factor(2.0), 1.0);
+        assert_eq!(condition_factor(f32::NAN), 1.0);
+        assert_eq!(condition_factor(0.0), MIN_CONDITION_FACTOR);
+        assert_eq!(condition_factor(-1.0), MIN_CONDITION_FACTOR);
+        assert!((condition_factor(0.5) - 0.625).abs() < 1e-6);
+        let mut previous = 0.0;
+        for step in 0..=100 {
+            let value = condition_factor(step as f32 / 100.0);
+            assert!(value >= previous, "factor must be monotonic");
+            assert!((MIN_CONDITION_FACTOR..=1.0).contains(&value));
+            previous = value;
+        }
+    }
+
+    #[test]
+    fn weighted_condition_factor_is_exact_for_neutral_and_pristine() {
+        assert_eq!(weighted_condition_factor(std::iter::empty()), 1.0);
+        assert_eq!(weighted_condition_factor([(1.0, 0), (0.0, 0)]), 1.0);
+        assert_eq!(
+            weighted_condition_factor([(1.0, 5), (1.0, 7), (2.0, 1)]),
+            1.0
+        );
+        let mixed = weighted_condition_factor([(1.0, 1), (0.0, 1)]);
+        assert!((mixed - (1.0 + MIN_CONDITION_FACTOR) / 2.0).abs() < 1e-6);
+        let worn = weighted_condition_factor([(0.0, 10)]);
+        assert_eq!(worn, MIN_CONDITION_FACTOR);
+    }
+
+    #[test]
+    fn monthly_income_gain_scales_with_missing_condition() {
+        assert_eq!(monthly_income_gain(0, 10, 8.0, 4.0, 1.0), 0.0);
+        // 10 jobs * 4/day * (1 - 0.625) * 30 = 450.
+        let gain = monthly_income_gain(0, 10, 8.0, 4.0, 0.5);
+        assert!((gain - 450.0).abs() < 1e-6);
+        // 5 residents * 8/day * 0.375 * 30 = 450.
+        let homes = monthly_income_gain(5, 0, 8.0, 4.0, 0.5);
+        assert!((homes - 450.0).abs() < 1e-6);
+        assert_eq!(monthly_income_gain(5, 0, f64::NAN, 4.0, 0.5), 0.0);
+        assert_eq!(monthly_income_gain(5, 0, -8.0, -4.0, 0.5), 0.0);
+    }
+
+    #[test]
+    fn condition_warning_due_is_below_half_and_fail_open() {
+        assert!(!condition_warning_due(1.0));
+        assert!(!condition_warning_due(0.5));
+        assert!(condition_warning_due(0.49));
+        assert!(!condition_warning_due(f32::NAN));
+        assert!(condition_warning_due(-1.0));
     }
 
     #[test]

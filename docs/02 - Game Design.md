@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-26
+updated: 2026-12-27
 tags:
   - townsmith
   - design
@@ -367,7 +367,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 
 - Police stations cover completed homes and workplaces within their radius. A settlement's **crime rate** rises with density and an unemployment proxy and falls as police coverage grows; **safety** follows the rate more slowly and recovers while coverage holds.
 - Crime is neutral without police: no crime state is written, the F1 **Safety** row reads `—`, and tax income is unchanged. With police, the per-settlement multiplier scales the settlement surcharge and feeds the demand panel.
-- The HUD raises one warning when the crime rate is high or coverage is low. Per-placement land value and monthly rent are modeled from coverage, parks, crime safety, industry and road proximity, and building condition; `Ctrl+V` opens a read-only panel with one row per settlement (average value and low/fair/high band, rent total, top drivers) and a deduped drop-band toast. Land-value effects are not yet applied to the economy.
+- The HUD raises one warning when the crime rate is high or coverage is low. Per-placement land value and monthly rent are modeled from coverage, parks, crime safety, industry and road proximity, and building condition; `Ctrl+V` opens a read-only panel with one row per settlement (average value and low/fair/high band, rent total, top drivers) and a deduped drop-band toast. Land value itself remains informational, while building condition separately drives the economic efficiency band described under Fire, damage, and decay.
 
 ### Transit lines
 
@@ -509,7 +509,7 @@ class_score =
 
 - **Fire risk** from materials, kitchens, heating, and exits. Fire spread and firefighting are later; v1 can use a risk stat and insurance cost.
 - **Damage** from disasters is later. v1 has condition/maintenance, not destruction.
-- **Decay:** buildings lose condition slowly; maintenance budget affects it. Neglect raises upkeep and lowers class. The F1 **Maintenance** section lists damaged completed buildings, skip reasons, and total repair cost; **Repair all** repairs every eligible building after a Cancel-default confirmation that names the exact count and cost and charges the total once.
+- **Decay:** completed buildings lose 2% condition per simulated year; maintenance budget affects it, and neglect raises upkeep and lowers class. Condition now has a real economic effect: efficiency follows the linear band `0.25 + 0.75 × condition` (exactly `1.0` at full condition), scaling completed-building tax income and industry production to as low as 25%; full-condition worlds stay byte-identical. A completed building below 50% condition raises one deduped warning toast naming it and the Repair action. The details card shows condition, efficiency, and the monthly income repair recovers; the F1 **Maintenance** section lists damaged completed buildings, skip reasons, total repair cost, and total monthly income gain. **Repair all** repairs every eligible building after a Cancel-default confirmation that names the exact count and cost and charges the total once.
 
 ## 8. Multiplayer roles
 

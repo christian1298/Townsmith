@@ -122,6 +122,7 @@ var _upgrade_confirm_label: Label
 var _upgrade_confirm_button: Button
 var _upgrade_cancel_button: Button
 var _repair_button: Button
+var _repair_benefit: Label
 var _close_button: Button
 var _hint: Label
 
@@ -261,6 +262,14 @@ func _build_ui() -> void:
 	_repair_button.visible = false
 	_repair_button.pressed.connect(_on_repair_pressed)
 	column.add_child(_repair_button)
+
+	_repair_benefit = Label.new()
+	_repair_benefit.name = "RepairBenefit"
+	_repair_benefit.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_repair_benefit.add_theme_font_size_override("font_size", 11)
+	_repair_benefit.add_theme_color_override("font_color", Color(0.72, 0.86, 0.68))
+	_repair_benefit.visible = false
+	column.add_child(_repair_benefit)
 
 	_build_upgrade_section(column)
 
@@ -495,6 +504,8 @@ func _apply_repair_button() -> void:
 		return
 	var has_repair := _state.has("can_repair")
 	_repair_button.visible = has_repair
+	if _repair_benefit != null:
+		_repair_benefit.visible = false
 	if not has_repair:
 		return
 	var cost := float(_state.get("repair_cost", 0.0))
@@ -509,6 +520,16 @@ func _apply_repair_button() -> void:
 		"base.ui.building_detail.repair.a11y",
 		"Restores this building's condition to full.",
 		{})
+	if _repair_benefit != null and _state.has("monthly_income_gain"):
+		var gain := float(_state.get("monthly_income_gain", 0.0))
+		if gain > 0.0:
+			_repair_benefit.text = _t(
+				"base.ui.building_detail.repair.benefit",
+				"Recovers {income}/month at full efficiency",
+				{"income": _format_cost(gain)})
+			_repair_benefit.accessibility_name = _repair_benefit.text
+			_repair_benefit.accessibility_description = _bounded(_repair_benefit.text)
+			_repair_benefit.visible = true
 
 
 func _on_repair_pressed() -> void:
@@ -527,6 +548,12 @@ func repair_button_enabled() -> bool:
 
 func repair_button_text() -> String:
 	return _repair_button.text if _repair_button != null else ""
+
+
+func repair_benefit_text() -> String:
+	if _repair_benefit == null or not _repair_benefit.visible:
+		return ""
+	return _repair_benefit.text
 
 
 # --- material upgrade section ---------------------------------------------
@@ -768,7 +795,17 @@ func _row_text(field: String) -> String:
 		var condition := float(_state.get("condition", -1.0))
 		if condition < 0.0:
 			return NOT_AVAILABLE
-		return "%d%%" % roundi(clampf(condition, 0.0, 1.0) * 100.0)
+		var condition_percent := roundi(clampf(condition, 0.0, 1.0) * 100.0)
+		if _state.has("efficiency"):
+			var efficiency := clampf(float(_state.get("efficiency", 1.0)), 0.0, 1.0)
+			return _t(
+				"base.ui.building_detail.condition_line",
+				"Condition {condition}% · efficiency {efficiency}%",
+				{
+					"condition": _int(condition_percent),
+					"efficiency": _int(roundi(efficiency * 100.0)),
+				})
+		return "%d%%" % condition_percent
 	if field == "name":
 		var value := str(_state.get("name", "")).strip_edges()
 		return value if value != "" else NOT_AVAILABLE

@@ -56,16 +56,17 @@ use core_city::zone_growth::{
 
 use core_city::{
     advise, apply_terraform, bulldoze_refund, clamp_condition, compose_tax_multiplier,
-    diff_selection, evaluate_tutorial, first_construction_payment, heatmap_grid,
-    normalize_rotation, plan_repair_all, plan_terraform, policy_placement_denial,
-    projected_monthly_income, repair_all_with_treasury, resolve_settlement_tax, road_cost,
-    road_tier_change_delta, road_tier_cost, service_funding_percent_to_multiplier,
-    settle_first_installment, starter, structure_age_error, summarize, summarize_district,
-    summarize_heatmap, AchievementId, AchievementState, AchievementStats, ActiveFire, AdvisorInput,
-    AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition, CityEvent,
-    CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge, CongestionReport,
-    ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack, ContentRegistry,
-    CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
+    condition_factor, condition_warning_due, diff_selection, evaluate_tutorial,
+    first_construction_payment, heatmap_grid, monthly_income_gain, normalize_rotation,
+    plan_repair_all, plan_terraform, policy_placement_denial, projected_monthly_income,
+    repair_all_with_treasury, resolve_settlement_tax, road_cost, road_tier_change_delta,
+    road_tier_cost, service_funding_percent_to_multiplier, settle_first_installment, starter,
+    structure_age_error, summarize, summarize_district, summarize_heatmap,
+    weighted_condition_factor, AchievementId, AchievementState, AchievementStats, ActiveFire,
+    AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition,
+    CityEvent, CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge,
+    CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack,
+    ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
     DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
     EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
     FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
@@ -1297,6 +1298,7 @@ struct RepairAllQuote {
     bankrupt: bool,
     code: &'static str,
     can_repair: bool,
+    monthly_income_gain: f64,
 }
 
 /// One serialized save waiting for the background durable write.
@@ -2860,29 +2862,42 @@ impl TownsmithCore {
                     .as_ref()
                     .filter(|economy| economy.seed == store.seed)
                     .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
-                let mut live_condition: Vec<f32> = Vec::with_capacity(store.placements.len());
+                let mut live_condition: Vec<(f32, bool)> =
+                    Vec::with_capacity(store.placements.len());
                 {
                     let construction = self
                         .construction
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
                     for placement in &store.placements {
-                        let completed_at_s = construction
-                            .site(placement.id)
-                            .and_then(|site| site.completed_at_s);
-                        live_condition.push(placement.condition_at(completed_at_s, now_s));
+                        let site = construction.site(placement.id);
+                        let completed_at_s = site.and_then(|site| site.completed_at_s);
+                        let complete = site.is_none_or(|site| site.is_complete());
+                        live_condition
+                            .push((placement.condition_at(completed_at_s, now_s), complete));
                     }
                 }
                 let mut placements: Array<VarDictionary> = Array::new();
-                for (placement, condition) in store.placements.iter().zip(live_condition) {
+                for (placement, (condition, complete)) in
+                    store.placements.iter().zip(live_condition)
+                {
                     let mut item = placement_to_dictionary_with_resolved(
                         placement,
                         resolved.path_for(placement),
                     );
+                    let efficiency = condition_factor(condition);
                     item.set("condition", f64::from(condition));
+                    item.set("condition_factor", f64::from(efficiency));
+                    item.set("efficiency", f64::from(efficiency));
+                    if complete {
+                        item.set("condition_warning", condition_warning_due(condition));
+                    } else {
+                        item.set("condition_warning", false);
+                    }
                     if let Some(structure) = item.get("structure") {
                         if let Ok(mut structure) = structure.try_to::<VarDictionary>() {
                             structure.set("condition", f64::from(condition));
+                            structure.set("condition_factor", f64::from(efficiency));
                             item.set("structure", &structure.to_variant());
                         }
                     }
@@ -6197,15 +6212,18 @@ impl TownsmithCore {
             .economy
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let (now_s, balance, treasury_open, bankrupt) = match economy.as_ref() {
-            Some(economy) if economy.seed == seed => (
-                economy.days_elapsed * DAY_SECONDS,
-                economy.balance,
-                true,
-                economy.bankrupt,
-            ),
-            _ => (0.0, 0.0, false, false),
-        };
+        let (now_s, balance, treasury_open, bankrupt, resident_tax, business_tax) =
+            match economy.as_ref() {
+                Some(economy) if economy.seed == seed => (
+                    economy.days_elapsed * DAY_SECONDS,
+                    economy.balance,
+                    true,
+                    economy.bankrupt,
+                    economy.tax_per_resident_per_day,
+                    economy.business_tax_per_job_per_day,
+                ),
+                _ => (0.0, 0.0, false, false, 0.0, 0.0),
+            };
         let plan = plan_repair_all(
             &store.placements,
             |id| match construction.site(id) {
@@ -6214,6 +6232,25 @@ impl TownsmithCore {
             },
             now_s,
         );
+        let monthly_income_gain: f64 = plan
+            .items
+            .iter()
+            .filter_map(|item| {
+                store
+                    .placements
+                    .iter()
+                    .find(|placement| placement.id == item.id)
+                    .map(|placement| {
+                        monthly_income_gain(
+                            placement.resident_capacity,
+                            placement.job_slots,
+                            resident_tax,
+                            business_tax,
+                            item.condition_before,
+                        )
+                    })
+            })
+            .sum();
         let affordable = treasury_open && !bankrupt && balance >= plan.total_cost;
         let code = if plan.items.is_empty() {
             if plan.skipped_not_complete > 0 && plan.skipped_at_full_condition == 0 {
@@ -6235,6 +6272,7 @@ impl TownsmithCore {
             bankrupt,
             code,
             can_repair: code.is_empty(),
+            monthly_income_gain,
         })
     }
 
@@ -6512,7 +6550,7 @@ impl TownsmithCore {
                 None => (true, None),
             }
         };
-        let (now_s, balance, treasury_open, bankrupt) = {
+        let (now_s, balance, treasury_open, bankrupt, resident_tax, business_tax) = {
             let economy = self
                 .economy
                 .lock()
@@ -6523,14 +6561,28 @@ impl TownsmithCore {
                     economy.balance,
                     true,
                     economy.bankrupt,
+                    economy.tax_per_resident_per_day,
+                    economy.business_tax_per_job_per_day,
                 ),
-                _ => (0.0, 0.0, false, false),
+                _ => (0.0, 0.0, false, false, 0.0, 0.0),
             }
         };
         let condition_before = placement.condition_at(completed_at_s, now_s);
+        let efficiency = condition_factor(condition_before);
         let at_full = condition_before >= FULL_CONDITION;
         let cost = if complete {
             placement.repair_cost(completed_at_s, now_s)
+        } else {
+            0.0
+        };
+        let monthly_gain = if complete {
+            monthly_income_gain(
+                placement.resident_capacity,
+                placement.job_slots,
+                resident_tax,
+                business_tax,
+                condition_before,
+            )
         } else {
             0.0
         };
@@ -6555,6 +6607,11 @@ impl TownsmithCore {
         result.set("name", &GString::from(placement.name.as_str()));
         result.set("complete", complete);
         result.set("condition", f64::from(condition_before));
+        result.set("condition_factor", f64::from(efficiency));
+        result.set("efficiency", f64::from(efficiency));
+        result.set("condition_factor_after", 1.0);
+        result.set("efficiency_after", 1.0);
+        result.set("monthly_income_gain", monthly_gain);
         result.set("cost", cost);
         result.set("can_repair", can_repair);
         result.set("affordable", affordable);
@@ -6934,6 +6991,29 @@ impl TownsmithCore {
     /// completed construction sites contribute population or jobs.
     #[func]
     fn city_summary(&self) -> VarDictionary {
+        // Snapshot the additive condition efficiency first (world ->
+        // construction -> economy) and release those locks before the main
+        // read. A full-condition or empty world returns exactly 1.0.
+        let condition_efficiency = {
+            let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+            match world.as_ref() {
+                Some(store) => {
+                    let construction = self
+                        .construction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let now_s = self
+                        .economy
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .as_ref()
+                        .filter(|economy| economy.seed == store.seed)
+                        .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                    condition_tax_factor_for(store, &construction, now_s)
+                }
+                None => 1.0,
+            }
+        };
         // Hold the stores in the established world -> construction ->
         // settlement -> population -> services order so the HUD cannot read a
         // torn placement/site snapshot. `summarize` only needs references, so
@@ -7116,6 +7196,8 @@ impl TownsmithCore {
         result.set("school_covered", summary.school_covered);
         result.set("land_value_total", land_value_total);
         result.set("rent_total", rent_total);
+        result.set("condition_efficiency", f64::from(condition_efficiency));
+        result.set("condition_factor", f64::from(condition_efficiency));
         result.set(
             "transit_riders",
             i64::try_from(transit_riders).unwrap_or(i64::MAX),
@@ -9542,6 +9624,28 @@ impl TownsmithCore {
             })
     }
 
+    /// Live condition tax factor for a seed's completed resident/workplace
+    /// buildings. Returns exactly `1.0` when no world or eligible buildings
+    /// exist, keeping full-condition and empty worlds neutral.
+    fn world_condition_tax_factor(&self, seed: u64) -> f32 {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(placements) = world.as_ref().filter(|store| store.seed == seed) else {
+            return 1.0;
+        };
+        let construction = self
+            .construction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now_s = self
+            .economy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|economy| economy.seed == seed)
+            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+        condition_tax_factor_for(placements, &construction, now_s)
+    }
+
     fn service_infrastructure_for_seed(&self, seed: u64) -> (u64, f64) {
         let guard = self
             .services
@@ -9587,6 +9691,8 @@ impl TownsmithCore {
         // Derived tourism is read before the economy lock, so a treasury
         // report never nests the tourism, road, or zone locks inside it.
         let tourism = self.tourism_state();
+        let condition_efficiency =
+            seed.map_or(1.0_f32, |seed| self.world_condition_tax_factor(seed));
         let guard = self
             .economy
             .lock()
@@ -9626,12 +9732,24 @@ impl TownsmithCore {
                 );
                 result.set(
                     "daily_net",
-                    economy.daily_net_with_infrastructure_costs(
+                    economy.daily_net_with_infrastructure_costs_condition(
                         population,
                         employed,
                         buildings,
                         infrastructure,
+                        f64::from(condition_efficiency),
                     ),
+                );
+                let condition_monthly_income_loss = if condition_efficiency < 1.0 {
+                    economy.monthly_tax_income(population, employed)
+                        * (1.0 - f64::from(condition_efficiency))
+                } else {
+                    0.0
+                };
+                result.set("condition_efficiency", f64::from(condition_efficiency));
+                result.set(
+                    "condition_monthly_income_loss",
+                    condition_monthly_income_loss,
                 );
                 result.set("infrastructure_per_day", infrastructure.total_per_day());
                 result.set("utility_sites", utility_sites as i64);
@@ -9666,6 +9784,8 @@ impl TownsmithCore {
                 result.set("can_borrow", false);
                 result.set("daily_net", 0.0);
                 result.set("crime_tax_penalty", crime_penalty);
+                result.set("condition_efficiency", f64::from(condition_efficiency));
+                result.set("condition_monthly_income_loss", 0.0);
                 result.set("checksum", &GString::from("0000000000000000"));
             }
         }
@@ -10087,12 +10207,26 @@ impl TownsmithCore {
             service_sites,
             service_upkeep,
             settlement_basis,
+            condition_efficiency,
         ) = {
             let placements = self.world.lock().unwrap_or_else(|error| error.into_inner());
             let construction = self
                 .construction
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let condition_efficiency = match placements.as_ref() {
+                Some(placements) => {
+                    let now_s = self
+                        .economy
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .as_ref()
+                        .filter(|economy| economy.seed == seed)
+                        .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                    condition_tax_factor_for(placements, &construction, now_s)
+                }
+                None => 1.0,
+            };
             let policies = self
                 .policies
                 .lock()
@@ -10164,6 +10298,7 @@ impl TownsmithCore {
                 service_sites,
                 service_upkeep,
                 settlement_basis,
+                condition_efficiency,
             )
         };
         // Read the utility site count and upkeep total before taking the
@@ -10189,9 +10324,15 @@ impl TownsmithCore {
         let economy = guard.get_or_insert_with(|| Economy::new(seed));
         let surcharge = settlement_basis.home_delta * economy.tax_per_resident_per_day
             + settlement_basis.work_delta * economy.business_tax_per_job_per_day;
+        let condition_monthly_income_loss = if condition_efficiency < 1.0 {
+            economy.monthly_tax_income(population, employed)
+                * (1.0 - f64::from(condition_efficiency))
+        } else {
+            0.0
+        };
         let (tick, settlement_tax_collected) =
             tick_with_settlement_tax(economy, surcharge, |economy| {
-                economy.tick_with_policy_weights(
+                economy.tick_with_policy_weights_condition(
                     seconds,
                     population,
                     employed,
@@ -10199,6 +10340,7 @@ impl TownsmithCore {
                     infrastructure,
                     policy_weights,
                     policy_service_weight,
+                    f64::from(condition_efficiency),
                 )
             });
         let utility_payment_due = self.settle_utility_payments(seed, economy);
@@ -10228,6 +10370,11 @@ impl TownsmithCore {
         result.set(
             "policy_service_funding_weight",
             policy_service_weight.value(),
+        );
+        result.set("condition_efficiency", f64::from(condition_efficiency));
+        result.set(
+            "condition_monthly_income_loss",
+            condition_monthly_income_loss,
         );
         result.set("balance", tick.balance);
         result.set("utility_payment_due", utility_payment_due);
@@ -10447,16 +10594,43 @@ impl TownsmithCore {
                 },
             )
         };
-        let centers: BTreeMap<u64, [f32; 3]> = {
+        let (centers, conditions): (BTreeMap<u64, [f32; 3]>, BTreeMap<u64, f32>) = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
-            world.as_ref().map_or_else(BTreeMap::new, |store| {
-                store
-                    .placements
-                    .iter()
-                    .filter(|placement| site_ids.contains(&placement.id))
-                    .map(|placement| (placement.id, placement.center))
-                    .collect()
-            })
+            match world.as_ref() {
+                Some(store) => {
+                    let centers: BTreeMap<u64, [f32; 3]> = store
+                        .placements
+                        .iter()
+                        .filter(|placement| site_ids.contains(&placement.id))
+                        .map(|placement| (placement.id, placement.center))
+                        .collect();
+                    let construction = self
+                        .construction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let now_s = self
+                        .economy
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .as_ref()
+                        .filter(|economy| Some(economy.seed) == industry_seed)
+                        .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                    let conditions = site_ids
+                        .iter()
+                        .filter_map(|id| {
+                            let placement = store
+                                .placements
+                                .iter()
+                                .find(|placement| placement.id == *id)?;
+                            let condition =
+                                completed_condition_at(placement, &construction, now_s)?;
+                            Some((*id, condition))
+                        })
+                        .collect();
+                    (centers, conditions)
+                }
+                None => (BTreeMap::new(), BTreeMap::new()),
+            }
         };
         let staffing: BTreeMap<u64, u32> = {
             let population = self
@@ -10500,6 +10674,11 @@ impl TownsmithCore {
                     item.set("center_x", f64::from(center[0]));
                     item.set("center_y", f64::from(center[1]));
                     item.set("center_z", f64::from(center[2]));
+                    let condition = conditions.get(&id).copied().unwrap_or(FULL_CONDITION);
+                    let efficiency = condition_factor(condition);
+                    item.set("condition", f64::from(condition));
+                    item.set("condition_factor", f64::from(efficiency));
+                    item.set("efficiency", f64::from(efficiency));
                     sites.push(&item);
                 }
                 result.set("sites", &sites.to_variant());
@@ -10537,17 +10716,40 @@ impl TownsmithCore {
         {
             return placement_simple_error("invalid_delta", "industry delta is outside 0..=3600");
         }
-        {
+        let conditions: BTreeMap<u64, f32> = {
             let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(store) = world.as_ref() {
-                if store.seed != seed {
-                    return placement_simple_error(
-                        "seed_mismatch",
-                        "the placement store belongs to a different seed",
-                    );
+            match world.as_ref() {
+                Some(store) => {
+                    if store.seed != seed {
+                        return placement_simple_error(
+                            "seed_mismatch",
+                            "the placement store belongs to a different seed",
+                        );
+                    }
+                    let construction = self
+                        .construction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let now_s = self
+                        .economy
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .as_ref()
+                        .filter(|economy| economy.seed == seed)
+                        .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
+                    store
+                        .placements
+                        .iter()
+                        .filter_map(|placement| {
+                            let condition =
+                                completed_condition_at(placement, &construction, now_s)?;
+                            Some((placement.id, condition))
+                        })
+                        .collect()
                 }
+                None => BTreeMap::new(),
             }
-        }
+        };
         let power_supply = self
             .utilities
             .lock()
@@ -10592,7 +10794,13 @@ impl TownsmithCore {
                 "the industry store belongs to a different seed",
             );
         }
-        let tick = industry.tick_with_power(seconds, &staffing, population, power_supply);
+        let tick = industry.tick_with_power_and_conditions(
+            seconds,
+            &staffing,
+            population,
+            power_supply,
+            &conditions,
+        );
         let mut result = VarDictionary::new();
         result.set("ok", true);
         result.set("open", true);
@@ -19173,6 +19381,7 @@ fn repair_all_payload(quote: &RepairAllQuote) -> VarDictionary {
     );
     result.set("can_repair", quote.can_repair);
     result.set("code", &GString::from(quote.code));
+    result.set("monthly_income_gain", quote.monthly_income_gain);
     let mut skips = VarDictionary::new();
     skips.set(SKIP_NOT_COMPLETE, quote.plan.skipped_not_complete as i64);
     skips.set(
@@ -20833,6 +21042,39 @@ fn completed_slots(
         })
         .map(|placement| (placement.id, placement.resident_capacity))
         .collect()
+}
+
+/// Live condition of one completed placement, or `None` while its site is
+/// still under construction. An absent site (legacy record) reads complete.
+fn completed_condition_at(
+    placement: &Placement,
+    construction: &ConstructionStore,
+    now_s: f64,
+) -> Option<f32> {
+    let site = construction.site(placement.id);
+    if site.is_some_and(|site| !site.is_complete()) {
+        return None;
+    }
+    let completed_at_s = site.and_then(|site| site.completed_at_s);
+    Some(placement.condition_at(completed_at_s, now_s))
+}
+
+/// Capacity-plus-slot weighted condition factor across completed buildings
+/// that carry residents or jobs. Neutral (`1.0`) when none exist or all are
+/// pristine.
+fn condition_tax_factor_for(
+    placements: &PlacementStore,
+    construction: &ConstructionStore,
+    now_s: f64,
+) -> f32 {
+    weighted_condition_factor(placements.placements.iter().filter_map(|placement| {
+        let weight = u64::from(placement.resident_capacity) + u64::from(placement.job_slots);
+        if weight == 0 {
+            return None;
+        }
+        let condition = completed_condition_at(placement, construction, now_s)?;
+        Some((condition, weight))
+    }))
 }
 
 fn completed_homes(placements: &PlacementStore, construction: &ConstructionStore) -> Vec<Home> {

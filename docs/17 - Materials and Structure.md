@@ -2,7 +2,7 @@
 title: Materials and Structure
 project: Townsmith
 status: proposed
-updated: 2026-12-26
+updated: 2026-12-27
 tags:
   - townsmith
   - building
@@ -226,7 +226,13 @@ Material choice affects more than height:
 - **Class/prestige:** glass facades and fine materials raise class; cheap materials lower it.
 - **Environmental impact:** embodied carbon, quarrying, logging, mining (later).
 
-### 9.1 Live-pack placement pricing
+### 9.1 Condition wear and output efficiency
+
+Building condition wears linearly at 2% per simulated year from completion (a 50-year structure reaches zero). Condition is no longer cosmetic: the deterministic efficiency factor is `0.25 + 0.75 × clamp(condition)` on the linear band `0.25..=1.0`, so a pristine structure (`condition = 1.0`) is exactly `1.0` and leaves existing arithmetic, save bytes, and goldens unchanged, while lower condition monotonically reduces completed-building tax income and industry production to the quarter floor. Wages, upkeep, and other expenses do not change with condition.
+
+Repair restores condition and its anchor at `material_cost × 25% × (1 - condition)`. The building detail card shows condition, efficiency, and the monthly tax income the repair recovers; the F1 **Maintenance** batch preview reports total repair cost and total monthly gain. A completed building below 50% condition raises one warning toast per drop episode naming the building and Repair action through the existing notification sink/history; loading a save that is already damaged seeds that warning silently. EN/DE copy and the deterministic contract `CONDITION_EFFECT status=ok checks=<n> decayed=1 factor=1 revenue=1 repair=1 restore=1 pristine=1 toast=1 i18n=1` live in `scripts/smoke_condition_effects.sh`; the policy is recorded as **D-051 (Proposed)** in [[10 - Decisions]].
+
+### 9.2 Live-pack placement pricing
 
 A blueprint package carries an authored `stats.material_cost`. Base-only worlds charge that number exactly: the field is validated as finite and non-negative, and nothing else recomputes it, so base-only saves stay byte-identical.
 

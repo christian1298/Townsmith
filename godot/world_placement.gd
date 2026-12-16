@@ -235,6 +235,9 @@ const CRIME_REFRESH_SECONDS := 1.0
 const CRIME_WARNING_RATE := 0.15
 ## Police coverage below this share raises the warning while crime is covered.
 const CRIME_WARNING_COVERAGE := 0.5
+## Condition warnings: one read-only placement refresh per second. The bridge
+## reports `condition_warning` for completed buildings below 50% condition.
+const CONDITION_REFRESH_SECONDS := 1.0
 # A construction tick runs at 4 Hz and ends with a full HUD rebuild (blueprint,
 # selected placement/owner, advisor, city, economy, industry, utilities,
 # services, construction, traffic, progression, and research bridge queries).
@@ -1013,6 +1016,11 @@ var tourism_refresh_accum := 0.0
 var health_refresh_accum := 0.0
 var health_state_cache: Dictionary = {}
 var _health_warned := false
+## Condition warning state: seeded on the first refresh/load so an old damaged
+## save does not replay warnings; one toast per newly lowered building.
+var condition_refresh_accum := 0.0
+var _condition_warning_announced: Dictionary = {}
+var _condition_warning_seeded := false
 var crime_refresh_accum := 0.0
 var crime_last_state: Dictionary = {}
 var _crime_warned := false
@@ -1499,6 +1507,10 @@ func _process(delta: float) -> void:
 	if crime_refresh_accum >= CRIME_REFRESH_SECONDS:
 		crime_refresh_accum = 0.0
 		_refresh_crime_state()
+	condition_refresh_accum += delta
+	if condition_refresh_accum >= CONDITION_REFRESH_SECONDS:
+		condition_refresh_accum = 0.0
+		_refresh_condition_warnings()
 	events_refresh_accum += delta
 	if events_refresh_accum >= EVENTS_REFRESH_SECONDS:
 		events_refresh_accum = 0.0
@@ -4011,6 +4023,12 @@ func land_value_snapshot() -> Dictionary:
 		"refresh_accum": land_value_refresh_accum,
 		"bands": _land_value_band_last.duplicate(true),
 	}
+
+
+func _reset_condition_warnings() -> void:
+	condition_refresh_accum = 0.0
+	_condition_warning_announced.clear()
+	_condition_warning_seeded = false
 
 
 func _reset_land_value_state() -> void:
@@ -11345,6 +11363,8 @@ func _building_detail_state() -> Dictionary:
 	var repair: Dictionary = core.repair_preview(SEED, placement_id)
 	if bool(repair.get("ok", false)):
 		state["condition"] = float(repair.get("condition", -1.0))
+		state["efficiency"] = float(repair.get("efficiency", 1.0))
+		state["monthly_income_gain"] = float(repair.get("monthly_income_gain", 0.0))
 		state["can_repair"] = bool(repair.get("can_repair", false))
 		state["repair_cost"] = float(repair.get("cost", 0.0))
 		state["repair_code"] = str(repair.get("code", ""))
@@ -12476,6 +12496,65 @@ func _crime_warning_wanted(state: Dictionary) -> bool:
 		return true
 	return bool(state.get("covered", false)) \
 		and float(state.get("police_coverage", 1.0)) < CRIME_WARNING_COVERAGE
+
+
+## Warn once per completed building when it drops below the 50% condition
+## threshold, naming the building and the repair action. The bridge derives
+## `condition_warning` from the same threshold; the first successful refresh or
+## load seeds every already-low building silently, repeated refreshes stay
+## silent, and a repaired building that remains healthy is removed from the
+## announced set so a later drop can warn again. One newly low building is
+## toasted per refresh, through the existing toast sink and history.
+func _refresh_condition_warnings() -> Dictionary:
+	if core == null:
+		return {}
+	var state: Dictionary = core.world_placements()
+	if not bool(state.get("ok", false)) or not bool(state.get("open", false)):
+		return {}
+	var raw_placements = state.get("placements", [])
+	if not (raw_placements is Array):
+		return {}
+	var low: Dictionary = {}
+	var first_new: Dictionary = {}
+	for raw in raw_placements:
+		if not (raw is Dictionary):
+			continue
+		var placement: Dictionary = raw
+		var id := int(placement.get("id", -1))
+		if id < 0 or not bool(placement.get("condition_warning", false)):
+			continue
+		low[id] = placement
+		if first_new.is_empty() and not _condition_warning_announced.has(id):
+			first_new = placement
+	for id in _condition_warning_announced.keys():
+		if not low.has(id):
+			_condition_warning_announced.erase(id)
+	if not _condition_warning_seeded:
+		_condition_warning_seeded = true
+		for id in low.keys():
+			_condition_warning_announced[id] = true
+		return {}
+	if first_new.is_empty():
+		return {}
+	var warned_id := int(first_new.get("id", -1))
+	_condition_warning_announced[warned_id] = true
+	var efficiency := clampf(float(first_new.get("efficiency", 1.0)), 0.0, 1.0)
+	var name_text := _starter_display(
+		str(first_new.get("blueprint_id", "")),
+		str(first_new.get("name", "")))
+	if name_text.strip_edges() == "":
+		name_text = i18n.t("base.ui.condition.unnamed")
+	_show_campaign_toast(
+		i18n.t("base.ui.condition.warning", {
+			"name": name_text,
+			"efficiency": i18n.format_int(roundi(efficiency * 100.0)),
+		}),
+		CAMPAIGN_TOAST_SECONDS,
+		"warning",
+		"construction",
+		_placement_toast_focus(first_new)
+	)
+	return {"announced": warned_id}
 
 
 func _update_dashboard() -> void:
@@ -18200,6 +18279,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
+	_reset_condition_warnings()
 	_reset_land_value_state()
 	if tourism_markers != null:
 		tourism_markers.clear()
