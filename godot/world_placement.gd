@@ -45,6 +45,7 @@ const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
+const LandValuePanel = preload("res://land_value_panel.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -840,6 +841,16 @@ var achievements_toast_count := 0
 var _achievements_seen := {}
 var _achievements_seeded := false
 var _achievements_panel_signature := ""
+## Ctrl+V read-only land value and rent panel. The world ticks the bridge at
+## 1 Hz while the panel is open and joins placements to settlements once per
+## open; the panel itself writes nothing.
+var land_value_panel
+var land_value_state_cache: Dictionary = {}
+var land_value_refresh_accum := 0.0
+var _land_value_group_map: Dictionary = {}
+var _land_value_settlements: Array = []
+var _land_value_band_last: Dictionary = {}
+var _land_value_band_announced: Dictionary = {}
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -909,6 +920,8 @@ var dashboard_refresh_accum := 0.0
 ## Events calendar projection refresh cadence (read-only; ticks advance the
 ## store's own day on the simulated clock).
 const EVENTS_REFRESH_SECONDS := 1.0
+## Land value panel refresh cadence while the modal is open (a bridge tick).
+const LAND_VALUE_REFRESH_SECONDS := 1.0
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
@@ -1393,6 +1406,13 @@ func _process(delta: float) -> void:
 		events_refresh_accum = 0.0
 		_refresh_events_state()
 	_tick_event_markers(delta)
+	if land_value_panel != null and land_value_panel.is_open():
+		land_value_refresh_accum += delta
+		if land_value_refresh_accum >= LAND_VALUE_REFRESH_SECONDS:
+			land_value_refresh_accum = 0.0
+			_refresh_land_value_state(true)
+	else:
+		land_value_refresh_accum = 0.0
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -1689,6 +1709,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			and not settlement_screen_visible and not settlement_rename_visible \
 			and not (photo_mode != null and photo_mode.is_active()):
 		_toggle_achievements()
+	# The land value panel is modal: Ctrl+V toggles it, Esc/B closes it, and
+	# every other key is routed to the panel and swallowed.
+	if land_value_panel != null and land_value_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_V:
+				_close_land_value_panel()
+			else:
+				land_value_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
 		return
 	# Photo mode owns its keys and swallows every build/edit path. Camera
 	# movement is polled by the camera node, so falling through here (without
@@ -1907,6 +1940,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				if _undo_bulldoze_drag():
 					return
+			# Ctrl+V opens the land value and rent modal. It is free in the
+			# Mayor match (plain V adds construction materials; the chord is
+			# caught before the single-key switch).
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_V:
+				_toggle_land_value_panel()
+				return
 			if _handle_terraform_key(event):
 				return
 			# Rebindable build/rotate/delete keys. Defaults match the shipped
@@ -3003,6 +3043,7 @@ func _setup_ui() -> void:
 	perf_hud.configure(self)
 	_setup_events_panel(layer)
 	_setup_achievements(layer)
+	_setup_land_value_panel(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3428,6 +3469,257 @@ func events_snapshot() -> Dictionary:
 	}
 
 
+## Land value and rent panel (Ctrl+V). Presentation-only: the world ticks the
+## bridge once per second while the panel is open, joins placements to
+## settlements once per open, and owns the optional drop-band toast.
+func _setup_land_value_panel(layer: CanvasLayer) -> void:
+	land_value_panel = LandValuePanel.new()
+	land_value_panel.name = "LandValuePanel"
+	layer.add_child(land_value_panel)
+	land_value_panel.configure(i18n)
+	land_value_panel.closed.connect(_on_land_value_panel_closed)
+
+
+func _on_land_value_panel_closed() -> void:
+	_set_cameras_frozen(false)
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_land_value_panel() -> bool:
+	if land_value_panel == null:
+		return false
+	if land_value_panel.is_open():
+		return _close_land_value_panel()
+	return _open_land_value_panel()
+
+
+func _open_land_value_panel() -> bool:
+	if land_value_panel == null:
+		return false
+	if land_value_panel.is_open():
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	if events_panel != null and events_panel.is_open():
+		_close_events_panel()
+	_rebuild_land_value_groups()
+	_refresh_land_value_state(true)
+	if not land_value_panel.open(_land_value_panel_model()):
+		return false
+	_set_cameras_frozen(true)
+	_land_value_apply_bands(_land_value_panel_model())
+	return true
+
+
+func _close_land_value_panel() -> bool:
+	if land_value_panel == null or not land_value_panel.is_open():
+		return false
+	return land_value_panel.close()
+
+
+## Placement -> settlement join, rebuilt on open (or when the 1 Hz tick sees a
+## new placement id). Only ids and groups are kept; the full placement payload
+## is not cached. A placement inside nested settlements belongs to the
+## smallest covering radius.
+func _rebuild_land_value_groups() -> void:
+	_land_value_group_map.clear()
+	_land_value_settlements.clear()
+	if core == null:
+		return
+	var settlement_state: Dictionary = core.settlements()
+	var settlements = settlement_state.get("settlements", [])
+	if settlements is Array:
+		for item in settlements:
+			if not (item is Dictionary):
+				continue
+			var settlement_center = (item as Dictionary).get("center", PackedInt32Array())
+			if not (settlement_center is PackedInt32Array) \
+					or (settlement_center as PackedInt32Array).size() < 2:
+				continue
+			_land_value_settlements.append({
+				"id": int((item as Dictionary).get("id", -1)),
+				"name": str((item as Dictionary).get("name", "")),
+				"center": settlement_center,
+				"radius": float((item as Dictionary).get("radius_m", 0)),
+			})
+	var world_state: Dictionary = core.world_placements()
+	var placements = world_state.get("placements", [])
+	if not (placements is Array):
+		return
+	for item in placements:
+		if not (item is Dictionary):
+			continue
+		var center = (item as Dictionary).get("center", PackedFloat32Array())
+		if not (center is PackedFloat32Array) \
+				or (center as PackedFloat32Array).size() < 3:
+			continue
+		var best_id := -1
+		var best_radius := INF
+		for settlement in _land_value_settlements:
+			var sc = settlement.get("center", PackedInt32Array())
+			var dx: float = float(center[0]) - float(sc[0])
+			var dz: float = float(center[2]) - float(sc[1])
+			var radius := float(settlement.get("radius", 0.0))
+			if radius > 0.0 and dx * dx + dz * dz <= radius * radius \
+					and radius < best_radius:
+				best_radius = radius
+				best_id = int(settlement.get("id", -1))
+		_land_value_group_map[int((item as Dictionary).get("id", -1))] = best_id
+
+
+func _land_value_groups_stale() -> bool:
+	var rows = land_value_state_cache.get("placements", [])
+	if not (rows is Array):
+		return false
+	for row in rows:
+		if row is Dictionary \
+				and not _land_value_group_map.has(
+					int((row as Dictionary).get("placement_id", -1))
+				):
+			return true
+	return false
+
+
+## One bounded land-value tick (only while the panel is open), followed by the
+## panel refresh and the deduped drop-band toast.
+func _refresh_land_value_state(tick := false) -> Dictionary:
+	if core == null:
+		return {}
+	if tick:
+		var result: Dictionary = core.land_value_tick(SEED)
+		if bool(result.get("ok", false)):
+			land_value_state_cache = result
+	elif land_value_state_cache.is_empty():
+		var state: Dictionary = core.land_value_state()
+		if not state.is_empty():
+			land_value_state_cache = state
+	if land_value_panel != null and land_value_panel.is_open():
+		if _land_value_groups_stale():
+			_rebuild_land_value_groups()
+		var model := _land_value_panel_model()
+		land_value_panel.refresh(model)
+		_land_value_apply_bands(model)
+	return land_value_state_cache
+
+
+func _land_value_panel_model() -> Dictionary:
+	return LandValuePanel.build_model(
+		land_value_state_cache,
+		_land_value_group_map,
+		_land_value_settlements
+	)
+
+
+func _land_value_band_text(band: String) -> String:
+	match band:
+		"low":
+			return i18n.t("base.ui.land_value.band.low")
+		"high":
+			return i18n.t("base.ui.land_value.band.high")
+		_:
+			return i18n.t("base.ui.land_value.band.fair")
+
+
+## Toast once when a group drops to a lower band; repeated reads in the same
+## band stay silent, and same-band drops after a rise can warn again.
+func _land_value_apply_bands(model: Dictionary) -> void:
+	var rows = model.get("rows", [])
+	if not (rows is Array):
+		return
+	var seen := {}
+	var toasted := false
+	for raw in rows:
+		if not (raw is Dictionary):
+			continue
+		var row: Dictionary = raw
+		var key := str(row.get("key", ""))
+		var band := str(row.get("band", "fair"))
+		if key == "":
+			continue
+		seen[key] = true
+		var previous := str(_land_value_band_last.get(key, ""))
+		_land_value_band_last[key] = band
+		if previous == "" or previous == band:
+			continue
+		for token in _land_value_band_announced.keys():
+			if str(token).begins_with(key + ":"):
+				_land_value_band_announced.erase(token)
+		var new_rank := int(LandValuePanel.BAND_RANK.get(band, 1))
+		var old_rank := int(LandValuePanel.BAND_RANK.get(previous, 1))
+		if new_rank >= old_rank:
+			continue
+		var token_new := "%s:%s" % [key, band]
+		if _land_value_band_announced.has(token_new):
+			continue
+		_land_value_band_announced[token_new] = true
+		# One drop toast per refresh: several settlements can fall on the same
+		# tick, and the newest replaces the banner text anyway.
+		if toasted:
+			continue
+		toasted = true
+		var name_text := str(row.get("name", ""))
+		if name_text.is_empty():
+			var name_key := str(row.get("name_key", "base.ui.land_value.city"))
+			if name_key == "base.ui.land_value.settlement_fallback":
+				name_text = i18n.t(name_key, {
+					"id": i18n.format_int(int(row.get("settlement_id", 0))),
+				})
+			else:
+				name_text = i18n.t(name_key)
+		_show_campaign_toast(
+			i18n.t("base.ui.land_value.toast_drop", {
+				"name": name_text,
+				"band": _land_value_band_text(band),
+			}),
+			CAMPAIGN_TOAST_SECONDS,
+			"warning",
+			"economy"
+		)
+	for key in _land_value_band_last.keys():
+		if seen.has(key):
+			continue
+		_land_value_band_last.erase(key)
+		for token in _land_value_band_announced.keys():
+			if str(token).begins_with(str(key) + ":"):
+				_land_value_band_announced.erase(token)
+
+
+func land_value_hud_line() -> String:
+	var model := _land_value_panel_model()
+	if not bool(model.get("open", false)) or int(model.get("count", 0)) == 0:
+		return i18n.t("base.ui.land_value.hud_empty")
+	return i18n.t("base.ui.land_value.hud", {
+		"average": i18n.format_float(float(model.get("average", 0.0)), 2),
+		"band": _land_value_band_text(str(model.get("band", "fair"))),
+		"rent": i18n.format_int(roundi(float(model.get("rent_total", 0.0)))),
+	})
+
+
+func land_value_snapshot() -> Dictionary:
+	return {
+		"state": land_value_state_cache.duplicate(true),
+		"model": _land_value_panel_model(),
+		"panel_open": land_value_panel != null and land_value_panel.is_open(),
+		"hud": land_value_hud_line(),
+		"refresh_accum": land_value_refresh_accum,
+		"bands": _land_value_band_last.duplicate(true),
+	}
+
+
+func _reset_land_value_state() -> void:
+	land_value_state_cache = {}
+	land_value_refresh_accum = 0.0
+	_land_value_group_map.clear()
+	_land_value_settlements.clear()
+	_land_value_band_last.clear()
+	_land_value_band_announced.clear()
+
+
 ## Which overlay the table summarizes. Service coverage wins while visible,
 ## then the traffic/heatmap layer, then painted zones, otherwise the city
 ## summary (housing/jobs/utilities plus optional waste/health/fire).
@@ -3694,6 +3986,7 @@ func _photo_hud_items() -> Array:
 		move_chip,
 		terraform_chip,
 		events_panel,
+		land_value_panel,
 		pedestrian_chip,
 		achievements_panel,
 		bus_chip,
@@ -4654,6 +4947,15 @@ func _input(event: InputEvent) -> void:
 			var events_action := _gamepad_action_for_event(event)
 			if not events_action.is_empty():
 				events_panel.handle_pad(events_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
+	if land_value_panel != null and land_value_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var land_action := _gamepad_action_for_event(event)
+			if not land_action.is_empty():
+				land_value_panel.handle_pad(land_action)
 			get_viewport().set_input_as_handled()
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
@@ -10479,6 +10781,8 @@ func _enter_photo_mode() -> bool:
 		achievements_panel.close()
 	if bus_mode:
 		_exit_bus_mode()
+	if land_value_panel != null and land_value_panel.is_open():
+		_close_land_value_panel()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
 	# so exiting restores how fast the city was actually running.
 	if time_rate != 1 and is_equal_approx(photo_mode.speed(), 1.0):
@@ -16181,6 +16485,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_events_state()
 	_refresh_events_state(true)
 	_reset_achievement_announcements()
+	_reset_land_value_state()
 	road_last_run_ids.clear()
 	road_last_run_cost = 0.0
 	_cancel_road_drag_state()
