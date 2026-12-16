@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-16
 tags: [release, m0, vertical-slice]
 ---
 
@@ -412,6 +412,10 @@ A non-modal five-step card walks a new city from the first road through hut plac
 #### Main-menu Settings
 
 The main menu opens the same Settings panel the pause menu points at, before any city is loaded: display, audio, language, accessibility, and movement/rebind. Changes preview live, Save writes the active profile, Cancel restores, Esc returns focus to the button, and the world-only **Autosave** row is shown disabled with an explanation. Contract: `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1`.
+
+#### Camera pointer settings
+
+`[gameplay] camera_edge_scroll` and `camera_zoom_to_cursor` (both default Off) expose optional pointer camera behaviours: edge scroll pans from an 8 px screen-edge band with an interior dead zone, speed cap, and modal/text/drag blocking; zoom to cursor keeps the ground point under the pointer fixed inside the 10–420 m clamp. Both rows appear in the main-menu Settings overlay and the pause menu, are EN/DE localized and keyboard/pad reachable, and leave simulation, saves, and checksums untouched; Off/Off is the shipped camera. Contract: `CAMERA_SETTINGS status=ok checks=99 edge=1 zoom=1 deadzone=1 persist=1 menu=1 i18n=1`, `SETTINGS_ROWS status=ok checks=99 rows=1 live=1 persist=1 cancel=1 reset=1 pad=1 i18n=1 pause=1`; [[102 - Settings and Accessibility]].
 
 #### Road drag-build
 

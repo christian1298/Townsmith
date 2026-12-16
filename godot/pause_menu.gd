@@ -15,9 +15,9 @@ extends CanvasLayer
 ## in-panel confirmation and, on confirm, hands off to the world's campaign
 ## bootstrap (docs/94 §38) rather than rebuilding state here; "Main Menu"
 ## unpauses before changing scenes; "Quit" closes the game. Focus wraps
-## through the nine buttons and then the audio settings (master volume and
-## mute), and Up/Down, Left/Right on the volume row, Enter/A, Esc/B work on
-## keyboard and gamepad.
+## through the nine buttons and then the settings rows (master volume, autosave,
+## mute, edge scroll, and zoom to cursor), and Up/Down, Left/Right on value rows,
+## Enter/A, Esc/B work on keyboard and gamepad.
 ##
 ## **Report a problem** (docs/107) opens the local bundle confirmation: the
 ## screenshot toggle, the per-bundle save/logs consent for `ask`, and an exact
@@ -52,16 +52,19 @@ extends CanvasLayer
 ## `PROCESS_MODE_ALWAYS`. The history itself lives in `toast_center.gd`; this
 ## menu only reads it.
 ##
-## Audio settings reuse `MenuSettings`: the same `user://settings.cfg`, defaults,
-## sanitizing, and save error reporting as the front-end shell. Changes apply to
-## the "Master" bus immediately and are persisted at most once per discrete
-## change or slider drag end, never per frame. The status line stays reserved for
-## failures so a working menu does not announce itself on every key press.
+## Audio, autosave, and pointer-camera settings reuse `MenuSettings`: the same
+## `user://settings.cfg`, defaults, sanitizing, and save error reporting as the
+## front-end shell. Changes apply immediately (Master bus, running-world cadence,
+## and the live `MenuSettings` camera flags the world reads each frame) and are
+## persisted at most once per discrete change or slider drag end, never per
+## frame. The status line stays reserved for failures so a working menu does not
+## announce itself on every key press.
 ##
 ## Screen-reader semantics: the title, hint, status line, every button, the
-## volume slider, and the mute toggle get a localized `accessibility_name` and a
-## bounded `accessibility_description`. The slider and mute descriptions include
-## the current value/state. The status line is a polite live region.
+## volume slider, autosave, mute, edge scroll, and zoom-to-cursor rows get a
+## localized `accessibility_name` and a bounded `accessibility_description`. The
+## option descriptions include the current state where it is a toggle. The
+## status line is a polite live region.
 
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
@@ -90,8 +93,9 @@ const A11Y_LIVE_OFF := 0
 const A11Y_LIVE_POLITE := 1
 
 const BUTTON_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit"]
-## Focus ring order: the action buttons, then volume, autosave, and mute.
-const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute"]
+## Focus ring order: the action buttons, then volume, autosave, mute, edge
+## scroll, and zoom to cursor.
+const FOCUS_IDS := ["resume", "save", "save_as", "notifications", "report", "controls", "reload_packs", "restart", "save_slot", "new_city", "main_menu", "quit", "volume", "autosave", "mute", "edge_scroll", "zoom_cursor"]
 ## Restart confirmation ring. Cancel is first so the safe choice owns the
 ## default focus; wrapping is deterministic in both directions.
 const CONFIRM_IDS := ["confirm_cancel", "confirm_restart"]
@@ -280,6 +284,10 @@ var _volume_slider: HSlider
 var _autosave_label: Label
 var _autosave_option: OptionButton
 var _mute_toggle: CheckButton
+var _edge_scroll_label: Label
+var _edge_scroll_option: OptionButton
+var _zoom_cursor_label: Label
+var _zoom_cursor_option: OptionButton
 var _reload_panel: VBoxContainer
 var _reload_reason_labels: Array[Label] = []
 
@@ -291,6 +299,10 @@ var _muted := MenuSettings.DEFAULT_MUTED
 ## Live cadence mirrored from `MenuSettings`. Changing it applies to the running
 ## world through the shared signal and persists with the other pause settings.
 var _autosave_seconds := MenuSettings.DEFAULT_AUTOSAVE_SECONDS
+## Live pointer-camera flags mirrored from `MenuSettings`; the world reads the
+## shared statics each frame, so a toggle applies when the player resumes.
+var _camera_edge_scroll := MenuSettings.DEFAULT_CAMERA_EDGE_SCROLL
+var _camera_zoom_to_cursor := MenuSettings.DEFAULT_CAMERA_ZOOM_TO_CURSOR
 var _settings_dirty := false
 var _settings_saves := 0
 var _settings_save_failures := 0
@@ -493,6 +505,8 @@ func _build_ui() -> void:
 	_focusables.append(_volume_slider)
 	_focusables.append(_autosave_option)
 	_focusables.append(_mute_toggle)
+	_focusables.append(_edge_scroll_option)
+	_focusables.append(_zoom_cursor_option)
 	for index in _focusables.size():
 		var previous := _focusables[(index - 1 + _focusables.size()) % _focusables.size()]
 		var next := _focusables[(index + 1) % _focusables.size()]
@@ -617,6 +631,64 @@ func _build_settings_row(column: VBoxContainer) -> void:
 	_mute_toggle.toggled.connect(_on_mute_toggled)
 	_mute_toggle.focus_entered.connect(_on_focus_entered.bind(BUTTON_IDS.size() + 2))
 	_settings_panel.add_child(_mute_toggle)
+
+	var edge_row := HBoxContainer.new()
+	edge_row.name = "EdgeScrollRow"
+	edge_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(edge_row)
+
+	_edge_scroll_label = Label.new()
+	_edge_scroll_label.name = "EdgeScrollLabel"
+	_edge_scroll_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_edge_scroll_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_edge_scroll_label.add_theme_font_size_override("font_size", 14)
+	edge_row.add_child(_edge_scroll_label)
+
+	_edge_scroll_option = OptionButton.new()
+	_edge_scroll_option.name = "EdgeScroll"
+	_edge_scroll_option.focus_mode = Control.FOCUS_ALL
+	_edge_scroll_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_edge_scroll_option.add_theme_font_size_override("font_size", 14)
+	for enabled in [true, false]:
+		_edge_scroll_option.add_item(_t(
+			"base.ui.menu.settings.camera_edge_scroll.on"
+			if enabled else "base.ui.menu.settings.camera_edge_scroll.off",
+			"On" if enabled else "Off"
+		))
+	_edge_scroll_option.item_selected.connect(_on_edge_scroll_selected)
+	_edge_scroll_option.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 3)
+	)
+	edge_row.add_child(_edge_scroll_option)
+
+	var zoom_cursor_row := HBoxContainer.new()
+	zoom_cursor_row.name = "ZoomCursorRow"
+	zoom_cursor_row.add_theme_constant_override("separation", 8)
+	_settings_panel.add_child(zoom_cursor_row)
+
+	_zoom_cursor_label = Label.new()
+	_zoom_cursor_label.name = "ZoomCursorLabel"
+	_zoom_cursor_label.custom_minimum_size = Vector2(74.0, 0.0)
+	_zoom_cursor_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_zoom_cursor_label.add_theme_font_size_override("font_size", 14)
+	zoom_cursor_row.add_child(_zoom_cursor_label)
+
+	_zoom_cursor_option = OptionButton.new()
+	_zoom_cursor_option.name = "ZoomCursor"
+	_zoom_cursor_option.focus_mode = Control.FOCUS_ALL
+	_zoom_cursor_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_zoom_cursor_option.add_theme_font_size_override("font_size", 14)
+	for enabled in [true, false]:
+		_zoom_cursor_option.add_item(_t(
+			"base.ui.menu.settings.camera_zoom_to_cursor.on"
+			if enabled else "base.ui.menu.settings.camera_zoom_to_cursor.off",
+			"On" if enabled else "Off"
+		))
+	_zoom_cursor_option.item_selected.connect(_on_zoom_cursor_selected)
+	_zoom_cursor_option.focus_entered.connect(
+		_on_focus_entered.bind(BUTTON_IDS.size() + 4)
+	)
+	zoom_cursor_row.add_child(_zoom_cursor_option)
 
 
 ## Second modal layer for "Restart City". It sits above the main panel, blocks
@@ -1466,7 +1538,24 @@ func _apply_labels() -> void:
 		_t("base.ui.pause.a11y.autosave_label", "Autosave cadence label")
 	)
 	_mute_toggle.text = _t("base.ui.pause.mute", "Mute")
+	_edge_scroll_label.text = _t(
+		"base.ui.menu.settings.camera_edge_scroll", "Edge scroll"
+	)
+	_edge_scroll_label.accessibility_name = _edge_scroll_label.text
+	_edge_scroll_label.accessibility_description = _bounded(_t(
+		"base.ui.menu.a11y.camera_edge_scroll_hint",
+		"Pans the camera when the pointer touches a screen edge; Off disables edge scrolling"
+	))
+	_zoom_cursor_label.text = _t(
+		"base.ui.menu.settings.camera_zoom_to_cursor", "Zoom to cursor"
+	)
+	_zoom_cursor_label.accessibility_name = _zoom_cursor_label.text
+	_zoom_cursor_label.accessibility_description = _bounded(_t(
+		"base.ui.menu.a11y.camera_zoom_to_cursor_hint",
+		"Zooming keeps the ground point under the pointer fixed; Off zooms toward the screen centre"
+	))
 	_update_autosave_option_text()
+	_update_camera_option_text()
 	_update_settings_labels()
 
 	var settings_name := _t("base.ui.pause.settings_button", "Settings")
@@ -1474,11 +1563,11 @@ func _apply_labels() -> void:
 	_settings_button.accessibility_name = settings_name
 	_settings_button.accessibility_description = _bounded(_t(
 		"base.ui.pause.a11y.settings_disabled",
-		"Full settings are available from the Main Menu. Audio controls are available in this pause menu."
+		"Full settings are available from the Main Menu. Audio, autosave, and camera rows are in this pause menu."
 	))
 	_settings_note.text = _t(
 		"base.ui.pause.settings_notice",
-		"Full settings: Main Menu. Audio is adjustable below."
+		"Full settings: Main Menu. Audio, autosave, and camera rows are below."
 	)
 	_settings_note.accessibility_name = _t(
 		"base.ui.pause.a11y.settings_notice",
@@ -1518,6 +1607,25 @@ func _update_settings_labels() -> void:
 		"Mute all game audio ({state})",
 		{"state": state}
 	))
+	_edge_scroll_option.accessibility_name = _edge_scroll_label.text
+	_edge_scroll_option.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.edge_scroll",
+		"Edge scroll: {state}",
+		{"state": _on_off_state_text(_camera_edge_scroll)}
+	))
+	_zoom_cursor_option.accessibility_name = _zoom_cursor_label.text
+	_zoom_cursor_option.accessibility_description = _bounded(_t(
+		"base.ui.pause.a11y.zoom_cursor",
+		"Zoom to cursor: {state}",
+		{"state": _on_off_state_text(_camera_zoom_to_cursor)}
+	))
+
+
+func _on_off_state_text(enabled: bool) -> String:
+	return _t(
+		"base.ui.pause.a11y.on" if enabled else "base.ui.pause.a11y.off",
+		"on" if enabled else "off"
+	)
 
 
 ## Localized label for the currently selected cadence.
@@ -1541,6 +1649,29 @@ func _update_autosave_option_text() -> void:
 			str(MenuSettings.AUTOSAVE_CHOICES[index])
 		))
 	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
+	_updating_settings_ui = false
+
+
+## Rebuild the two camera option labels after a locale change, then restore the
+## selections without firing `item_selected`.
+func _update_camera_option_text() -> void:
+	if _edge_scroll_option == null or _zoom_cursor_option == null:
+		return
+	_updating_settings_ui = true
+	_edge_scroll_option.set_item_text(
+		0, _t("base.ui.menu.settings.camera_edge_scroll.on", "On")
+	)
+	_edge_scroll_option.set_item_text(
+		1, _t("base.ui.menu.settings.camera_edge_scroll.off", "Off")
+	)
+	_edge_scroll_option.select(0 if _camera_edge_scroll else 1)
+	_zoom_cursor_option.set_item_text(
+		0, _t("base.ui.menu.settings.camera_zoom_to_cursor.on", "On")
+	)
+	_zoom_cursor_option.set_item_text(
+		1, _t("base.ui.menu.settings.camera_zoom_to_cursor.off", "Off")
+	)
+	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
 	_updating_settings_ui = false
 
 
@@ -2264,6 +2395,14 @@ func _load_settings() -> void:
 	# The running world owns the live cadence; the file is the persistence
 	# target, not the source, so an unsaved preview is never overwritten here.
 	_autosave_seconds = MenuSettings.sanitize_autosave(MenuSettings.autosave_seconds)
+	_camera_edge_scroll = MenuSettings.apply_camera_edge_scroll(
+		loaded.get("camera_edge_scroll", MenuSettings.DEFAULT_CAMERA_EDGE_SCROLL)
+	)
+	_camera_zoom_to_cursor = MenuSettings.apply_camera_zoom_to_cursor(
+		loaded.get(
+			"camera_zoom_to_cursor", MenuSettings.DEFAULT_CAMERA_ZOOM_TO_CURSOR
+		)
+	)
 	_settings_dirty = false
 	_sync_settings_ui()
 	_apply_audio()
@@ -2275,6 +2414,8 @@ func _sync_settings_ui() -> void:
 	_volume_slider.value = float(_volume)
 	_autosave_option.select(MenuSettings.autosave_index(_autosave_seconds))
 	_mute_toggle.button_pressed = _muted
+	_edge_scroll_option.select(0 if _camera_edge_scroll else 1)
+	_zoom_cursor_option.select(0 if _camera_zoom_to_cursor else 1)
 	_updating_settings_ui = false
 	_update_settings_labels()
 
@@ -2299,7 +2440,8 @@ func _persist_settings() -> void:
 	_settings_dirty = false
 	var error := MenuSettings.save_to(
 		_settings_path, _volume, _muted, null, null, null, null, null, null, null,
-		_autosave_seconds
+		_autosave_seconds, null, null, null, null, null, null, null, null,
+		_camera_edge_scroll, _camera_zoom_to_cursor
 	)
 	if error == OK:
 		_settings_saves += 1
@@ -2367,6 +2509,48 @@ func _adjust_volume(step: int) -> void:
 		return
 	_volume_slider.value = float(target)
 	_persist_settings()
+
+
+## Apply the chosen edge-scroll toggle to the live camera flags and persist.
+func _on_edge_scroll_selected(index: int) -> void:
+	if _updating_settings_ui:
+		return
+	if index < 0 or index > 1:
+		return
+	_camera_edge_scroll = MenuSettings.apply_camera_edge_scroll(index == 0)
+	_settings_dirty = true
+	_update_settings_labels()
+	_persist_settings()
+
+
+## Apply the chosen zoom-to-cursor toggle to the live camera flags and persist.
+func _on_zoom_cursor_selected(index: int) -> void:
+	if _updating_settings_ui:
+		return
+	if index < 0 or index > 1:
+		return
+	_camera_zoom_to_cursor = MenuSettings.apply_camera_zoom_to_cursor(index == 0)
+	_settings_dirty = true
+	_update_settings_labels()
+	_persist_settings()
+
+
+func _cycle_edge_scroll(step: int) -> void:
+	var current := 0 if _camera_edge_scroll else 1
+	var next := wrapi(current + step, 0, 2)
+	if next == current:
+		return
+	_edge_scroll_option.select(next)
+	_on_edge_scroll_selected(next)
+
+
+func _cycle_zoom_cursor(step: int) -> void:
+	var current := 0 if _camera_zoom_to_cursor else 1
+	var next := wrapi(current + step, 0, 2)
+	if next == current:
+		return
+	_zoom_cursor_option.select(next)
+	_on_zoom_cursor_selected(next)
 
 
 # --- open/close ------------------------------------------------------------
@@ -2534,6 +2718,10 @@ func _activate() -> void:
 			_mute_toggle.button_pressed = not _mute_toggle.button_pressed
 		"autosave":
 			_cycle_autosave(1)
+		"edge_scroll":
+			_cycle_edge_scroll(1)
+		"zoom_cursor":
+			_cycle_zoom_cursor(1)
 		"volume":
 			pass
 		_:
@@ -3612,12 +3800,24 @@ func handle_key(code: int, shift: bool = false) -> bool:
 			if focused_id() == "autosave":
 				_cycle_autosave(-1)
 				return true
+			if focused_id() == "edge_scroll":
+				_cycle_edge_scroll(-1)
+				return true
+			if focused_id() == "zoom_cursor":
+				_cycle_zoom_cursor(-1)
+				return true
 		KEY_RIGHT:
 			if focused_id() == "volume":
 				_adjust_volume(VOLUME_KEY_STEP)
 				return true
 			if focused_id() == "autosave":
 				_cycle_autosave(1)
+				return true
+			if focused_id() == "edge_scroll":
+				_cycle_edge_scroll(1)
+				return true
+			if focused_id() == "zoom_cursor":
+				_cycle_zoom_cursor(1)
 				return true
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			_activate()
@@ -3712,12 +3912,24 @@ func handle_joy_button(button: int) -> bool:
 			if focused_id() == "autosave":
 				_cycle_autosave(-1)
 				return true
+			if focused_id() == "edge_scroll":
+				_cycle_edge_scroll(-1)
+				return true
+			if focused_id() == "zoom_cursor":
+				_cycle_zoom_cursor(-1)
+				return true
 		JOY_BUTTON_DPAD_RIGHT:
 			if focused_id() == "volume":
 				_adjust_volume(VOLUME_KEY_STEP)
 				return true
 			if focused_id() == "autosave":
 				_cycle_autosave(1)
+				return true
+			if focused_id() == "edge_scroll":
+				_cycle_edge_scroll(1)
+				return true
+			if focused_id() == "zoom_cursor":
+				_cycle_zoom_cursor(1)
 				return true
 		JOY_BUTTON_A:
 			_activate()
@@ -3809,6 +4021,12 @@ func _input(event: InputEvent) -> void:
 		elif focused_id() == "autosave":
 			_cycle_autosave(-1)
 			get_viewport().set_input_as_handled()
+		elif focused_id() == "edge_scroll":
+			_cycle_edge_scroll(-1)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "zoom_cursor":
+			_cycle_zoom_cursor(-1)
+			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_right"):
 		if _notifications_open:
 			_move_notifications_focus(1)
@@ -3821,6 +4039,12 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif focused_id() == "autosave":
 			_cycle_autosave(1)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "edge_scroll":
+			_cycle_edge_scroll(1)
+			get_viewport().set_input_as_handled()
+		elif focused_id() == "zoom_cursor":
+			_cycle_zoom_cursor(1)
 			get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("ui_accept"):
 		if _report_open:
@@ -4046,6 +4270,14 @@ func muted() -> bool:
 	return _muted
 
 
+func camera_edge_scroll() -> bool:
+	return _camera_edge_scroll
+
+
+func camera_zoom_to_cursor() -> bool:
+	return _camera_zoom_to_cursor
+
+
 func settings_path() -> String:
 	return _settings_path
 
@@ -4248,12 +4480,18 @@ func accessibility_snapshot() -> Dictionary:
 			"volume": _a11y_entry(_volume_slider),
 			"autosave": _a11y_entry(_autosave_option),
 			"mute": _a11y_entry(_mute_toggle),
+			"edge_scroll": _a11y_entry(_edge_scroll_option),
+			"zoom_cursor": _a11y_entry(_zoom_cursor_option),
 			"label": _a11y_entry(_settings_label),
 			"volume_label": _a11y_entry(_volume_label),
 			"autosave_label": _a11y_entry(_autosave_label),
+			"edge_scroll_label": _a11y_entry(_edge_scroll_label),
+			"zoom_cursor_label": _a11y_entry(_zoom_cursor_label),
 			"value": _volume,
 			"autosave_seconds": _autosave_seconds,
 			"muted": _muted,
+			"camera_edge_scroll": _camera_edge_scroll,
+			"camera_zoom_to_cursor": _camera_zoom_to_cursor,
 			"focus_order": focus_order(),
 		},
 		"settings_row": {

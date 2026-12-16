@@ -24,6 +24,7 @@ const MODAL_GROUP := "camera_input_modal"
 ## The ground point may move by float noise after two ray/plane solves.
 const TOLERANCE_M := 0.05
 const SMOKE_PATH := "user://camera_settings_smoke.cfg"
+const PAUSE_SMOKE_PATH := "user://camera_settings_pause_smoke.cfg"
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -252,6 +253,11 @@ func _run() -> void:
 	)
 	_check(menu._settings_zoom_cursor.selected == 1, "menu_zoom_selected_off")
 	_check(
+		menu._settings_edge_scroll.focus_mode == Control.FOCUS_ALL
+			and menu._settings_zoom_cursor.focus_mode == Control.FOCUS_ALL,
+		"menu_rows_focusable"
+	)
+	_check(
 		menu._settings_invert.focus_neighbor_bottom
 			== menu._settings_edge_scroll.get_path()
 			and menu._settings_edge_scroll.focus_neighbor_top
@@ -296,12 +302,48 @@ func _run() -> void:
 		"menu_cancel_restore"
 	)
 	menu._open_settings()
+	menu._on_camera_edge_scroll_selected(0)
+	menu._on_camera_zoom_cursor_selected(0)
+	_check(
+		MenuSettings.camera_edge_scroll and MenuSettings.camera_zoom_to_cursor,
+		"menu_preview_on"
+	)
 	menu._on_settings_reset()
 	_check(
 		not menu._camera_edge_scroll and not menu._camera_zoom_to_cursor,
 		"menu_reset"
 	)
+	_check(
+		not MenuSettings.camera_edge_scroll
+			and not MenuSettings.camera_zoom_to_cursor
+			and menu._settings_edge_scroll.selected == 1
+			and menu._settings_zoom_cursor.selected == 1,
+		"menu_reset_apply"
+	)
 	menu._on_settings_cancel()
+
+	# Save through the real overlay writes both values to the active file.
+	if FileAccess.file_exists(SMOKE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SMOKE_PATH))
+	menu._settings_path = SMOKE_PATH
+	menu._open_settings()
+	menu._on_camera_edge_scroll_selected(0)
+	menu._on_camera_zoom_cursor_selected(0)
+	menu._on_settings_save()
+	var saved_rows := MenuSettings.load_from(SMOKE_PATH)
+	_check(
+		saved_rows["camera_edge_scroll"] == true
+			and saved_rows["camera_zoom_to_cursor"] == true,
+		"menu_save_persist"
+	)
+	_check(
+		MenuSettings.camera_edge_scroll and MenuSettings.camera_zoom_to_cursor,
+		"menu_save_live"
+	)
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
+	if FileAccess.file_exists(SMOKE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SMOKE_PATH))
 
 	# --- EN/DE labels ------------------------------------------------------
 	menu._apply_locale("de")
@@ -320,6 +362,165 @@ func _run() -> void:
 	_check(menu._settings_edge_scroll.get_item_text(1) == "Off", "i18n_en_off")
 	_check(str(menu._settings_edge_scroll_label.text) == "Edge scroll", "i18n_en_edge")
 
+	# --- pause menu rows: live state, pad focus/toggle, immediate persist ---
+	var pause_menu = load("res://pause_menu.tscn").instantiate()
+	add_child(pause_menu)
+	await get_tree().process_frame
+	pause_menu.set_settings_path(PAUSE_SMOKE_PATH)
+	if FileAccess.file_exists(PAUSE_SMOKE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(PAUSE_SMOKE_PATH))
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
+	_check(
+		MenuSettings.save_to(
+			PAUSE_SMOKE_PATH, MenuSettings.DEFAULT_VOLUME,
+			MenuSettings.DEFAULT_MUTED, null, null, null, null, null, null,
+			null, null, null, null, null, null, null, null, null, null,
+			true, true
+		) == OK,
+		"pause_seed_save"
+	)
+	_check(pause_menu.open(), "pause_open")
+	_check(pause_menu.camera_edge_scroll(), "pause_load_edge")
+	_check(pause_menu.camera_zoom_to_cursor(), "pause_load_zoom")
+	_check(
+		pause_menu._edge_scroll_option != null
+			and pause_menu._edge_scroll_option.item_count == 2
+			and pause_menu._edge_scroll_option.selected == 0
+			and pause_menu._edge_scroll_option.get_item_text(0) == "On"
+			and pause_menu._edge_scroll_option.get_item_text(1) == "Off",
+		"pause_edge_row"
+	)
+	_check(
+		pause_menu._zoom_cursor_option != null
+			and pause_menu._zoom_cursor_option.item_count == 2
+			and pause_menu._zoom_cursor_option.selected == 0
+			and pause_menu._zoom_cursor_option.get_item_text(0) == "On"
+			and pause_menu._zoom_cursor_option.get_item_text(1) == "Off",
+		"pause_zoom_row"
+	)
+	var pause_cycle: Dictionary = pause_menu.focus_cycle()
+	_check(
+		pause_cycle["order"].slice(-2, pause_cycle["order"].size())
+			== ["edge_scroll", "zoom_cursor"]
+			and bool(pause_cycle.get("top", false))
+			and bool(pause_cycle.get("bottom", false))
+			and bool(pause_cycle.get("left", false))
+			and bool(pause_cycle.get("right", false)),
+		"pause_focus_cycle"
+	)
+	_check(
+		pause_menu._edge_scroll_option.focus_mode == Control.FOCUS_ALL
+			and pause_menu._zoom_cursor_option.focus_mode == Control.FOCUS_ALL,
+		"pause_focus_modes"
+	)
+	var pause_a11y: Dictionary = (
+		pause_menu.accessibility_snapshot().get("settings", {})
+		as Dictionary
+	)
+	var pause_edge_a11y: Dictionary = (
+		pause_a11y.get("edge_scroll", {}) as Dictionary
+	)
+	var pause_zoom_a11y: Dictionary = (
+		pause_a11y.get("zoom_cursor", {}) as Dictionary
+	)
+	_check(
+		str(pause_edge_a11y.get("name", "")) == "Edge scroll"
+			and str(pause_zoom_a11y.get("name", "")) == "Zoom to cursor"
+			and not str(pause_edge_a11y.get("description", "")).is_empty()
+			and not str(pause_zoom_a11y.get("description", "")).is_empty()
+			and str(pause_edge_a11y.get("description", "")).length() <= 120
+			and str(pause_zoom_a11y.get("description", "")).length() <= 120,
+		"pause_a11y"
+	)
+	var pause_guard := 0
+	while pause_menu.focused_id() != "edge_scroll" and pause_guard < 24:
+		pause_menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
+		pause_guard += 1
+	_check(pause_menu.focused_id() == "edge_scroll", "pause_pad_edge_focus")
+	pause_menu.handle_joy_button(JOY_BUTTON_DPAD_RIGHT)
+	_check(
+		not pause_menu.camera_edge_scroll()
+			and not MenuSettings.camera_edge_scroll
+			and pause_menu._edge_scroll_option.selected == 1,
+		"pause_edge_pad_live"
+	)
+	_check(
+		MenuSettings.load_from(PAUSE_SMOKE_PATH)["camera_edge_scroll"] == false,
+		"pause_edge_persist"
+	)
+	_check(
+		MenuSettings.load_from(PAUSE_SMOKE_PATH)["camera_zoom_to_cursor"] == true,
+		"pause_edge_preserves_zoom"
+	)
+	pause_menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
+	_check(pause_menu.focused_id() == "zoom_cursor", "pause_pad_zoom_focus")
+	pause_menu.handle_joy_button(JOY_BUTTON_DPAD_RIGHT)
+	_check(
+		not pause_menu.camera_zoom_to_cursor()
+			and not MenuSettings.camera_zoom_to_cursor
+			and pause_menu._zoom_cursor_option.selected == 1,
+		"pause_zoom_pad_live"
+	)
+	_check(
+		MenuSettings.load_from(PAUSE_SMOKE_PATH)["camera_zoom_to_cursor"] == false,
+		"pause_zoom_persist"
+	)
+	pause_menu.handle_joy_button(JOY_BUTTON_DPAD_UP)
+	pause_menu.handle_key(KEY_ENTER)
+	_check(
+		pause_menu.camera_edge_scroll() and MenuSettings.camera_edge_scroll,
+		"pause_edge_key_on"
+	)
+	_check(
+		MenuSettings.load_from(PAUSE_SMOKE_PATH)["camera_edge_scroll"] == true,
+		"pause_edge_key_persist"
+	)
+	pause_menu.handle_joy_button(JOY_BUTTON_DPAD_DOWN)
+	pause_menu.handle_key(KEY_RIGHT)
+	_check(
+		pause_menu.camera_zoom_to_cursor() and MenuSettings.camera_zoom_to_cursor,
+		"pause_zoom_key_on"
+	)
+	_check(
+		MenuSettings.load_from(PAUSE_SMOKE_PATH)["camera_zoom_to_cursor"] == true,
+		"pause_zoom_key_persist"
+	)
+	pause_menu._i18n.set_locale("de")
+	pause_menu._apply_labels()
+	_check(
+		str(pause_menu._edge_scroll_label.text) == "Rand-Scrollen"
+			and pause_menu._edge_scroll_option.get_item_text(1) == "Aus"
+			and str(pause_menu._zoom_cursor_label.text) == "Zoom auf Cursor",
+		"pause_i18n_de"
+	)
+	var de_pause_a11y: Dictionary = (
+		pause_menu.accessibility_snapshot().get("settings", {})
+		as Dictionary
+	)
+	_check(
+		str((de_pause_a11y.get("edge_scroll", {}) as Dictionary).get("name", ""))
+			== "Rand-Scrollen"
+			and str((de_pause_a11y.get("zoom_cursor", {}) as Dictionary).get("name", ""))
+				== "Zoom auf Cursor"
+			and str((de_pause_a11y.get("edge_scroll", {}) as Dictionary).get("description", "")).length() <= 120,
+		"pause_i18n_de_a11y"
+	)
+	pause_menu._i18n.set_locale("en")
+	pause_menu._apply_labels()
+	_check(
+		str(pause_menu._edge_scroll_label.text) == "Edge scroll"
+			and str(pause_menu._zoom_cursor_label.text) == "Zoom to cursor",
+		"pause_i18n_en"
+	)
+	_check(pause_menu.resume() and not pause_menu.is_open(), "pause_resume")
+	pause_menu.queue_free()
+	await get_tree().process_frame
+	if FileAccess.file_exists(PAUSE_SMOKE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(PAUSE_SMOKE_PATH))
+	MenuSettings.apply_camera_edge_scroll(false)
+	MenuSettings.apply_camera_zoom_to_cursor(false)
+
 	await _finish(camera, menu)
 
 
@@ -327,8 +528,9 @@ func _run() -> void:
 ## null on the early-return path (no ground hit), which already recorded a
 ## failure, so the run still exits non-zero.
 func _finish(camera, menu) -> void:
-	if FileAccess.file_exists(SMOKE_PATH):
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(SMOKE_PATH))
+	for path in [SMOKE_PATH, PAUSE_SMOKE_PATH]:
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	MenuSettings.apply_camera_edge_scroll(false)
 	MenuSettings.apply_camera_zoom_to_cursor(false)
 	if camera != null:
@@ -339,6 +541,10 @@ func _finish(camera, menu) -> void:
 	if _failures.is_empty():
 		print(
 			"CAMERA_SETTINGS status=ok checks=%d edge=1 zoom=1 deadzone=1 persist=1 menu=1 i18n=1"
+			% _checks
+		)
+		print(
+			"SETTINGS_ROWS status=ok checks=%d rows=1 live=1 persist=1 cancel=1 reset=1 pad=1 i18n=1 pause=1"
 			% _checks
 		)
 		print("CAMERA_SETTINGS_SMOKE status=ok")
