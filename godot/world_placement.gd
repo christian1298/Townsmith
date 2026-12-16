@@ -1657,6 +1657,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				photo_mode.adjust_tilt(-1)
 			elif event.physical_keycode == KEY_PERIOD:
 				photo_mode.adjust_tilt(1)
+			elif event.physical_keycode == KEY_Z:
+				photo_mode.adjust_time(-1)
+			elif event.physical_keycode == KEY_X:
+				photo_mode.adjust_time(1)
 			elif event.physical_keycode == KEY_L:
 				# Local photo gallery (docs/102 §4); browse only, no world write.
 				_open_photo_gallery()
@@ -2962,6 +2966,7 @@ func _setup_photo_mode() -> void:
 		day_night_environment
 	)
 	photo_mode.set_lens_camera(mayor_camera)
+	photo_mode.set_time_controller(day_night)
 	# Gallery: local thumbnails only, on its own layer above photo mode. It is
 	# created here so the world owns its lifetime and closes it on exit.
 	photo_gallery = PhotoGallery.new()
@@ -4642,6 +4647,10 @@ func _input(event: InputEvent) -> void:
 						photo_mode.adjust_tilt(1)
 					JOY_BUTTON_DPAD_DOWN:
 						photo_mode.adjust_tilt(-1)
+					JOY_BUTTON_LEFT_SHOULDER:
+						photo_mode.adjust_time(-1)
+					JOY_BUTTON_RIGHT_SHOULDER:
+						photo_mode.adjust_time(1)
 		return
 	# Read-only minimap zoom: pad LT/RT while the panel is open. Both trigger
 	# axes are unused elsewhere, and this runs after the modal gates above.
@@ -9807,6 +9816,11 @@ func _exit_photo_mode() -> bool:
 		return false
 	if not photo_mode.exit():
 		return false
+	# Photo time scrub is presentation-only: replay the normal simulated clock
+	# and [gameplay] day_night setting so a pinned noon or live cycle is back
+	# exactly as before entry.
+	if day_night != null:
+		day_night.apply(_game_seconds, MenuSettings.ensure_day_night_loaded(), true)
 	if photo_gallery != null:
 		photo_gallery.close()
 	if data_table != null and data_table.is_open():
@@ -9867,7 +9881,7 @@ func _handle_photo_gallery_key(event: InputEventKey) -> bool:
 			photo_gallery.back()
 		KEY_L:
 			photo_gallery.close()
-		KEY_F12, KEY_G:
+		KEY_F12, KEY_G, KEY_Z, KEY_X:
 			pass
 		_:
 			return false
@@ -9896,6 +9910,8 @@ func _handle_photo_gallery_pad(event: InputEventJoypadButton) -> bool:
 			photo_gallery.request_delete()
 		JOY_BUTTON_Y:
 			photo_gallery.close()
+		JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_RIGHT_SHOULDER:
+			pass
 		_:
 			return false
 	return true
@@ -14961,6 +14977,12 @@ func _finish_save_failure(result: Dictionary) -> void:
 
 
 func _exit_tree() -> void:
+	# Scene cleanup clears photo mode and its presentation-only time override
+	# before the nodes and day/night environment go away.
+	if photo_mode != null and photo_mode.is_active():
+		photo_mode.exit()
+	if day_night != null:
+		day_night.restore_override()
 	if MenuSettings.autosave_bus.changed.is_connected(_on_autosave_setting_changed):
 		MenuSettings.autosave_bus.changed.disconnect(_on_autosave_setting_changed)
 	if _async_save_token != 0:
@@ -15454,6 +15476,10 @@ func _touch_slot_info() -> void:
 
 
 func _load_world(from_menu := false) -> bool:
+	# A scene/save load must never leave a photo time override or hidden HUD
+	# state behind; clear the view-only mode first.
+	if photo_mode != null and photo_mode.is_active():
+		_exit_photo_mode()
 	var source := _load_source_path()
 	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
@@ -16252,6 +16278,16 @@ func _run_photo_smoke() -> void:
 	var gallery_corrupt_ok := false
 	var gallery_pad_ok := false
 	var gallery_i18n_ok := true
+	# Time-of-day scrub contract (own marker, older lines stay byte-stable).
+	var time_checks := 0
+	var time_status := "ok"
+	var time_day_ok := false
+	var time_night_ok := false
+	var time_readonly_ok := false
+	var time_restore_ok := false
+	var time_capture_ok := false
+	var time_i18n_ok := false
+	var time_pad_ok := false
 
 	_clear_photo_screenshots()
 	# Make the perf HUD observable and leave one HUD surface deliberately hidden
@@ -16741,6 +16777,335 @@ func _run_photo_smoke() -> void:
 			or absf(photo_mode.tilt() - base_pitch) > 0.001:
 		lens_status = "restore"
 
+	# --- photo time-of-day scrub: wrap, gradient, readonly, restore --------
+	# Capture the live normal day/night + store state before entering. Time
+	# scrubbing must stage only the presentation clock on the day/night
+	# controller: sim clock, saves, core checksums and the [gameplay] setting
+	# stay untouched, and exit puts the exact normal state (or pinned noon)
+	# back.
+	var time_sim_before = _photo_sim_checksum()
+	var time_seconds_before = _game_seconds
+	var time_accum_before = construction_tick_accum
+	var time_day_setting: bool = MenuSettings.ensure_day_night_loaded()
+	var time_hud_before: Dictionary = perf_hud_values()
+	var time_normal_day: Dictionary = day_night.snapshot()
+	var time_normal_env: Dictionary = photo_mode.environment_snapshot()
+	var time_normal_day_text = var_to_str(time_normal_day)
+	var time_normal_env_text = var_to_str(time_normal_env)
+	# Keyboard P enters and starts on the current normal day/night fraction.
+	_unhandled_input(key)
+	time_checks += 1
+	var time_base_expected := float(time_normal_day["day_fraction"])
+	if not photo_mode.is_active() \
+			or not is_equal_approx(photo_mode.time_fraction(), time_base_expected) \
+			or not photo_mode.time_caption_visible() \
+			or photo_mode.time_dirty() \
+			or photo_mode.time_caption_text() != i18n.t(
+				"base.ui.photo.time.caption",
+				{"time": photo_mode.time_text()}
+			):
+		time_status = "entry"
+	# Z steps back one hour and wraps midnight; X steps forward and wraps too.
+	photo_mode.set_time_fraction(0.0)
+	var z_key := InputEventKey.new()
+	z_key.physical_keycode = KEY_Z
+	z_key.pressed = true
+	_unhandled_input(z_key)
+	var wrap_back_ok = is_equal_approx(photo_mode.time_fraction(), 23.0 / 24.0) \
+		and photo_mode.time_text() == "23:00"
+	var x_key := InputEventKey.new()
+	x_key.physical_keycode = KEY_X
+	x_key.pressed = true
+	_unhandled_input(x_key)
+	var wrap_forward_ok = is_equal_approx(photo_mode.time_fraction(), 0.0) \
+		and photo_mode.time_text() == "00:00"
+	var wrap_safe_ok = is_equal_approx(
+		PhotoMode.wrap_fraction(INF), PhotoMode.TIME_NOON
+	) and is_equal_approx(PhotoMode.wrap_fraction(-0.25), 0.75)
+	time_checks += 1
+	if not (wrap_back_ok and wrap_forward_ok and wrap_safe_ok):
+		time_status = "wrap"
+	# Noon: bright/warm sun, bright blue zenith and horizon; the procedural
+	# sky material follows the controller's gradient fields.
+	photo_mode.set_time_fraction(PhotoMode.TIME_NOON)
+	var day_snap: Dictionary = day_night.snapshot()
+	var day_zenith: Color = day_snap["sky_zenith_color"]
+	var day_horizon: Color = day_snap["sky_horizon_color"]
+	var day_light_energy := float(day_snap["light_energy"])
+	var day_ambient_energy := float(day_snap["ambient_energy"])
+	var day_light_rot: Vector3 = day_night.light.rotation_degrees
+	var sky_mat = day_night.environment.sky.sky_material if (
+		day_night.environment.sky != null
+	) else null
+	var sky_on_material_ok = day_night.environment.background_mode \
+		== Environment.BG_SKY and day_night.environment.sky != null \
+		and sky_mat is ProceduralSkyMaterial \
+		and (sky_mat as ProceduralSkyMaterial).sky_top_color.is_equal_approx(
+			day_night.sky_zenith_color
+		) and (sky_mat as ProceduralSkyMaterial).sky_horizon_color.is_equal_approx(
+			day_night.sky_horizon_color
+		)
+	var dawn_snap: Dictionary = DayNight.sample(15.0, true)
+	var dusk_snap: Dictionary = DayNight.sample(45.0, true)
+	var dawn_horizon: Color = dawn_snap["sky_horizon_color"]
+	var dusk_horizon: Color = dusk_snap["sky_horizon_color"]
+	var dawn_zenith: Color = dawn_snap["sky_zenith_color"]
+	var midnight_snap: Dictionary = DayNight.sample(0.0, true)
+	var midnight_ground: Color = midnight_snap["sky_ground_color"]
+	# Dusk through the actual scrub path: warm horizon, 18:00 readout.
+	photo_mode.set_time_fraction(0.75)
+	var dusk_scrub_horizon: Color = day_night.sky_horizon_color
+	var dusk_scrub_ok = photo_mode.time_text() == "18:00" \
+		and is_equal_approx(day_night.day_fraction, 0.75) \
+		and dusk_scrub_horizon.r > dusk_scrub_horizon.b \
+		and (dusk_scrub_horizon as Color).is_equal_approx(
+			(sky_mat as ProceduralSkyMaterial).sky_horizon_color
+		)
+	time_checks += 1
+	if not (sky_on_material_ok and day_light_energy > 0.0 \
+			and day_ambient_energy > 0.0 \
+			and day_zenith.b > day_zenith.r \
+			and dawn_horizon.r > dawn_horizon.b \
+			and dusk_horizon.r > dusk_horizon.b \
+			and not (dawn_horizon as Color).is_equal_approx(dusk_horizon) \
+			and day_zenith.get_luminance() > dawn_zenith.get_luminance() \
+			and dawn_zenith.get_luminance() > midnight_ground.get_luminance() \
+			and dusk_scrub_ok \
+			and photo_mode.time_caption_text() == i18n.t(
+				"base.ui.photo.time.caption", {"time": "18:00"}
+			)):
+		time_status = "gradient"
+	# Midnight: darker blue night sky/horizon, cool moon, lower energy, but the
+	# readable ambient floor and a moved sun/moon angle remain.
+	photo_mode.set_time_fraction(0.0)
+	var night_snap: Dictionary = day_night.snapshot()
+	var night_zenith: Color = night_snap["sky_zenith_color"]
+	var night_horizon: Color = night_snap["sky_horizon_color"]
+	var night_light_color: Color = night_snap["light_color"]
+	var night_light_energy := float(night_snap["light_energy"])
+	var night_ambient_energy := float(night_snap["ambient_energy"])
+	var night_light_rot: Vector3 = day_night.light.rotation_degrees
+	time_day_ok = sky_on_material_ok and dusk_scrub_ok \
+		and day_light_energy > night_light_energy \
+		and day_ambient_energy > night_ambient_energy \
+		and day_zenith.get_luminance() > night_zenith.get_luminance() \
+		and day_horizon.get_luminance() > night_horizon.get_luminance() \
+		and day_zenith.b > day_zenith.r
+	time_night_ok = is_equal_approx(float(night_snap["day_fraction"]), 0.0) \
+		and night_light_energy > 0.0 \
+		and night_light_energy < day_light_energy \
+		and night_ambient_energy >= DayNight.NIGHT_AMBIENT_FLOOR \
+		and night_ambient_energy < day_ambient_energy \
+		and night_light_color.b > night_light_color.r \
+		and night_zenith.get_luminance() < day_zenith.get_luminance() \
+		and night_horizon.get_luminance() < day_horizon.get_luminance() \
+		and not night_light_rot.is_equal_approx(day_light_rot) \
+		and night_light_rot.is_equal_approx(Vector3(
+			float(night_snap["light_pitch_deg"]),
+			float(night_snap["light_yaw_deg"]),
+			0.0
+		))
+	time_checks += 1
+	if not (time_day_ok and time_night_ok):
+		time_status = "day_night"
+	# Frozen-mode process frame: the D-021 clock, store checksums, HUD
+	# day/tick, and [gameplay] day_night all stay untouched while scrubbed.
+	var seconds_mid = _game_seconds
+	var accum_mid = construction_tick_accum
+	var sim_mid = _photo_sim_checksum()
+	var hud_mid: Dictionary = perf_hud_values()
+	_process(0.5)
+	var hud_after: Dictionary = perf_hud_values()
+	time_readonly_ok = photo_mode.is_active() \
+		and _game_seconds == time_seconds_before \
+		and _game_seconds == seconds_mid \
+		and construction_tick_accum == time_accum_before \
+		and construction_tick_accum == accum_mid \
+		and _photo_sim_checksum() == time_sim_before \
+		and _photo_sim_checksum() == sim_mid \
+		and int(hud_after.get("day", -999)) == int(time_hud_before.get("day", -998)) \
+		and int(hud_after.get("tick", -999)) == int(time_hud_before.get("tick", -998)) \
+		and int(hud_after.get("day", -999)) == int(hud_mid.get("day", -998)) \
+		and int(hud_after.get("tick", -999)) == int(hud_mid.get("tick", -998)) \
+		and MenuSettings.ensure_day_night_loaded() == time_day_setting
+	time_checks += 1
+	if not time_readonly_ok:
+		time_status = "readonly"
+	# Capture hides the readout like the filter/lens captions; its a11y labels
+	# stay bounded, non-interactive, and polite. The readout is static, so
+	# Reduced motion has nothing to shorten.
+	var time_label: Label = photo_mode.time_caption_node()
+	var time_before_capture = photo_mode.time_caption_text()
+	photo_mode.begin_capture()
+	var capture_hides_time = not photo_mode.time_caption_visible() \
+		and photo_mode.time_caption_text().is_empty()
+	photo_mode.end_capture()
+	var capture_restores_time = photo_mode.time_caption_visible() \
+		and photo_mode.time_caption_text() == time_before_capture
+	var motion_before := MenuSettings.ensure_reduced_motion_loaded()
+	MenuSettings.apply_reduced_motion(true)
+	var reduced_still_ok = photo_mode.time_caption_visible() \
+		and photo_mode.time_fade_seconds() == 0.0
+	MenuSettings.apply_reduced_motion(motion_before)
+	var time_a11y_ok = time_label != null \
+		and time_label.accessibility_name.length() <= 120 \
+		and time_label.accessibility_description.length() <= 120 \
+		and time_label.accessibility_description == time_before_capture \
+		and time_label.mouse_filter == Control.MOUSE_FILTER_IGNORE \
+		and time_label.focus_mode == Control.FOCUS_NONE \
+		and int(time_label.accessibility_live) == PhotoMode.A11Y_LIVE_POLITE
+	time_capture_ok = capture_hides_time and capture_restores_time \
+		and reduced_still_ok and time_a11y_ok
+	time_checks += 1
+	if not time_capture_ok:
+		time_status = "capture"
+	# EN/DE readout and a11y keys differ, stay formattable, and respect the
+	# 120-character pseudo-locale expansion bound.
+	var german_time = WorldI18n.new("de")
+	var time_en: String = i18n.t(
+		"base.ui.photo.time.caption", {"time": "12:00"}
+	)
+	var time_de: String = german_time.t(
+		"base.ui.photo.time.caption", {"time": "12:00"}
+	)
+	time_i18n_ok = not time_en.is_empty() and not time_de.is_empty() \
+		and not time_en.contains("!") and not time_de.contains("!") \
+		and time_en != time_de and time_en.contains("12:00") \
+		and time_de.contains("12:00")
+	for time_key in [
+		"base.ui.photo.time.caption",
+		"base.ui.photo.time.a11y",
+		"base.ui.photo.time.a11y_desc",
+	]:
+		var key_en: String = i18n.t(time_key, {"time": "12:00"})
+		var key_de: String = german_time.t(time_key, {"time": "12:00"})
+		if key_en.is_empty() or key_de.is_empty() \
+				or key_en.contains("!") or key_de.contains("!") \
+				or key_en == key_de:
+			time_i18n_ok = false
+		var template_en: String = i18n.raw(time_key, "en")
+		var template_de: String = german_time.raw(time_key, "de")
+		for template in [template_en, template_de]:
+			var pseudo_len := maxi(
+				template.length() + 2,
+				int(ceil(float(template.length()) * 1.3))
+			)
+			if pseudo_len > 120:
+				time_i18n_ok = false
+	time_checks += 1
+	if not time_i18n_ok:
+		time_status = "i18n"
+	# P exits: hidden caption, clean reset, exact day/night + sky + environment
+	# restore, and still-frozen checksums.
+	_unhandled_input(key)
+	time_restore_ok = not photo_mode.is_active() \
+		and not photo_mode.time_caption_visible() \
+		and photo_mode.time_caption_text().is_empty() \
+		and is_equal_approx(photo_mode.time_fraction(), PhotoMode.TIME_NOON) \
+		and not photo_mode.time_dirty() \
+		and var_to_str(day_night.snapshot()) == time_normal_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == time_normal_env_text \
+		and _photo_sim_checksum() == time_sim_before \
+		and _game_seconds == time_seconds_before \
+		and MenuSettings.ensure_day_night_loaded() == time_day_setting
+	time_checks += 1
+	if not time_restore_ok:
+		time_status = "restore"
+	# Deliberate off-setting behavior: day/night cycle Off pins noon normally,
+	# yet photo mode can still scrub for photos, and exit restores pinned noon
+	# and the Off setting.
+	MenuSettings.apply_day_night(false)
+	day_night.apply(_game_seconds, false, true)
+	var off_day_snap: Dictionary = day_night.snapshot()
+	var off_day_text = var_to_str(off_day_snap)
+	var off_env_text = var_to_str(photo_mode.environment_snapshot())
+	_unhandled_input(key)
+	var off_enter_ok = photo_mode.is_active() \
+		and is_equal_approx(photo_mode.time_fraction(), PhotoMode.TIME_NOON) \
+		and is_equal_approx(day_night.day_fraction, PhotoMode.TIME_NOON) \
+		and not day_night.enabled \
+		and MenuSettings.ensure_day_night_loaded() == false \
+		and photo_mode.time_caption_visible()
+	photo_mode.set_time_fraction(0.0)
+	var off_scrub_ok = is_equal_approx(day_night.day_fraction, 0.0) \
+		and day_night.sky_zenith_color.get_luminance() \
+			< (off_day_snap["sky_zenith_color"] as Color).get_luminance() \
+		and not day_night.enabled
+	_process(0.5)
+	var off_readonly_ok := _game_seconds == time_seconds_before \
+		and construction_tick_accum == time_accum_before \
+		and _photo_sim_checksum() == time_sim_before
+	_unhandled_input(key)
+	var off_exit_ok = not photo_mode.is_active() \
+		and not photo_mode.time_caption_visible() \
+		and var_to_str(day_night.snapshot()) == off_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == off_env_text \
+		and not day_night.enabled \
+		and MenuSettings.ensure_day_night_loaded() == false \
+		and _photo_sim_checksum() == time_sim_before \
+		and _game_seconds == time_seconds_before
+	MenuSettings.apply_day_night(time_day_setting)
+	day_night.apply(_game_seconds, time_day_setting, true)
+	var off_restore_ok = var_to_str(day_night.snapshot()) == time_normal_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == time_normal_env_text
+	time_checks += 1
+	if not (off_enter_ok and off_scrub_ok and off_readonly_ok \
+			and off_exit_ok and off_restore_ok):
+		time_status = "off_setting"
+		time_restore_ok = false
+	# Direct exit (the path scene cleanup uses) also clears the time override.
+	_toggle_photo_mode()
+	photo_mode.set_time_fraction(0.25)
+	var cleanup_restored = photo_mode.exit() \
+		and not photo_mode.is_active() \
+		and not photo_mode.time_caption_visible() \
+		and is_equal_approx(photo_mode.time_fraction(), PhotoMode.TIME_NOON) \
+		and var_to_str(day_night.snapshot()) == time_normal_day_text \
+		and var_to_str(photo_mode.environment_snapshot()) == time_normal_env_text \
+		and _photo_sim_checksum() == time_sim_before \
+		and _game_seconds == time_seconds_before
+	time_checks += 1
+	if not cleanup_restored:
+		time_status = "cleanup"
+		time_restore_ok = false
+	# Pad LB/RB scrub one hour each way and stay consumed while the gallery is
+	# open (modal gallery never scrubs the world behind it).
+	_toggle_photo_mode()
+	var pad_base: float = photo_mode.time_fraction()
+	var time_pad_right := InputEventJoypadButton.new()
+	time_pad_right.button_index = JOY_BUTTON_RIGHT_SHOULDER
+	time_pad_right.pressed = true
+	_input(time_pad_right)
+	var pad_step_right = is_equal_approx(
+		photo_mode.time_fraction(), fposmod(pad_base + PhotoMode.TIME_STEP, 1.0)
+	) and is_equal_approx(day_night.day_fraction, photo_mode.time_fraction()) \
+		and photo_mode.time_caption_text().contains(photo_mode.time_text())
+	var time_pad_left := InputEventJoypadButton.new()
+	time_pad_left.button_index = JOY_BUTTON_LEFT_SHOULDER
+	time_pad_left.pressed = true
+	_input(time_pad_left)
+	var pad_step_left = is_equal_approx(photo_mode.time_fraction(), pad_base) \
+		and is_equal_approx(day_night.day_fraction, pad_base)
+	var gallery_opened = _open_photo_gallery()
+	var pad_before_gallery = photo_mode.time_fraction()
+	_input(time_pad_right)
+	_input(z_key)
+	var pad_gallery_blocked = gallery_opened \
+		and is_equal_approx(photo_mode.time_fraction(), pad_before_gallery)
+	var escape_key := InputEventKey.new()
+	escape_key.physical_keycode = KEY_ESCAPE
+	escape_key.pressed = true
+	if gallery_opened:
+		_input(escape_key)
+	_toggle_photo_mode()
+	time_pad_ok = pad_step_right and pad_step_left and pad_gallery_blocked \
+		and not photo_mode.is_active()
+	time_checks += 1
+	if not time_pad_ok:
+		time_status = "pad"
+	if time_status != "ok":
+		if status == "ok":
+			status = "time_" + time_status
 	# --- render checksum is unchanged while the mode is off ----------------
 	mayor_camera.distance = camera_distance
 	mayor_camera.refresh()
@@ -16776,6 +17141,14 @@ func _run_photo_smoke() -> void:
 	if lens_status != "ok" and status == "ok":
 		status = "lens_" + lens_status
 	print(
+		"PHOTO_TIME status=%s checks=%d day=%d night=%d readonly=%d restore=%d capture=%d i18n=%d pad=%d"
+		% [
+			time_status, time_checks, int(time_day_ok), int(time_night_ok),
+			int(time_readonly_ok), int(time_restore_ok), int(time_capture_ok),
+			int(time_i18n_ok), int(time_pad_ok),
+		]
+	)
+	print(
 		"PHOTO_GALLERY status=%s checks=%d capture=%d list=%d nav=%d delete=%d cancel=%d corrupt=%d pad=%d i18n=%d"
 		% [
 			gallery_status, gallery_checks, int(gallery_capture_ok),
@@ -16794,6 +17167,10 @@ func _run_photo_smoke() -> void:
 		return
 	if gallery_status != "ok":
 		push_error("Photo gallery smoke failed: " + gallery_status)
+		get_tree().quit(1)
+		return
+	if time_status != "ok":
+		push_error("Photo time scrub smoke failed: " + time_status)
 		get_tree().quit(1)
 		return
 	get_tree().quit(0)
