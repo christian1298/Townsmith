@@ -72,44 +72,45 @@ use core_city::zone_growth::{
 };
 
 use core_city::{
-    advise, apply_terraform, bulldoze_refund, clamp_condition, classify_road_access, compose_tax_multiplier,
-    condition_factor, condition_warning_due, diff_selection, evaluate_tutorial,
-    first_construction_payment, heatmap_grid, monthly_income_gain, normalize_rotation,
-    plan_repair_all, plan_terraform, policy_placement_denial, projected_monthly_income,
-    repair_all_with_treasury, resolve_settlement_tax, road_cost, road_tier_change_delta,
-    road_tier_cost, service_funding_percent_to_multiplier, service_staffing_report, settle_first_installment, starter,
-    structure_age_error, summarize, summarize_district, summarize_heatmap,
-    weighted_condition_factor, AchievementId, AchievementState, AchievementStats, ActiveFire,
-    AdvisorInput, AdvisorReport, Age, AgeState, CitizenDeath, CitizenMotion, CitizenPosition,
-    CityEvent, CityLayout, CityRuntime, CitySummary, CityTier, CommuteFlow, CongestionEdge,
-    CongestionReport, ConstructionSite, ConstructionStore, ConstructionTimeScale, ContentPack,
-    ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap, DistrictPolicy, DistrictPolicyError,
-    DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
-    EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
-    FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
-    IndustryStore, InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput,
-    LandValueStore, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
-    MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
-    PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
-    PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
-    PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights, RentKind, RepairAllApplied,
-    RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport, RoadError, RoadGraph,
-    RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier, RoadTierChange, RouteCache,
-    ServiceConsumer, ServiceKind, ServiceReport, ServiceSite, ServiceStaffingReport, ServiceStore, ServiceTier,
-    Settlement, SettlementError, SettlementRequest, SettlementRole, SettlementStore,
-    SettlementTaxSite, TaxLocation, TechTree, TerraformMode, TerraformPlan, TerraformRequest,
-    TerraformUndo, TourismAttraction, TourismAttractionKind, TourismInput, TourismState,
-    TourismStore, Trade, TradePool, TransitError, TransitLine, TransitLineRequest, TransitReport,
-    TransitStore, TutorialInput, UtilityConsumer, UtilityKind, UtilityReport, UtilityStore,
-    VoxelEdit, VoxelEditError, WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace,
-    Zone, ZoneKind, ZoneMix, ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS,
-    DEFAULT_DISTRICT_ZONE_TAX_RATE, DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS,
-    DEFAULT_ROUTE_CACHE_CAPACITY, FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M,
-    MAX_DISTRICT_SERVICE_FUNDING_PERCENT, MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY,
-    MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M, MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE,
-    MAX_TOTAL_DEBT, MAX_WORLD_COORD_M, MIN_DISTRICT_SERVICE_FUNDING_PERCENT,
-    MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M, RESEARCH_PER_RESIDENT_PER_DAY,
-    SKIP_AT_FULL_CONDITION, SKIP_NOT_COMPLETE, STARTING_BALANCE, TAX_COMPOSITION_CAP,
+    advise, apply_terraform, bulldoze_refund, clamp_condition, classify_road_access,
+    compose_tax_multiplier, condition_factor, condition_warning_due, diff_selection,
+    evaluate_tutorial, first_construction_payment, heatmap_grid, monthly_income_gain,
+    normalize_rotation, plan_repair_all, plan_terraform, policy_placement_denial,
+    projected_monthly_income, repair_all_with_treasury, resolve_settlement_tax, road_cost,
+    road_tier_change_delta, road_tier_cost, service_funding_percent_to_multiplier,
+    service_staffing_report, settle_first_installment, starter, structure_age_error, summarize,
+    summarize_district, summarize_heatmap, weighted_condition_factor, AchievementId,
+    AchievementState, AchievementStats, ActiveFire, AdvisorInput, AdvisorReport, Age, AgeState,
+    CitizenDeath, CitizenMotion, CitizenPosition, CityEvent, CityLayout, CityRuntime, CitySummary,
+    CityTier, CommuteFlow, CongestionEdge, CongestionReport, ConstructionSite, ConstructionStore,
+    ConstructionTimeScale, ContentPack, ContentRegistry, CrimeState, CrimeStore, DistrictHeatmap,
+    DistrictPolicy, DistrictPolicyError, DistrictPolicyRequest, DistrictPolicyStore,
+    DistrictSummary, Economy, EconomyTick, EditBatchError, EventError, EventKind, EventRequest,
+    EventStatus, EventStore, FireBuilding, FireState, FireStation, FireStore, HealthConsumer,
+    HealthStore, Home, Household, IndustryKind, IndustryStore, InfrastructureCosts, LandValueEntry,
+    LandValueError, LandValueInput, LandValueStore, LifecycleTick, Lot, LotError, LotRequest,
+    LotStore, MaterializationBudget, MaterializationSelection, MaterializedCitizen, MotionLeg,
+    NamedCitizens, NamedSave, PackError, PathKind, PathRequest, PathSegment, PedestrianFlow,
+    PedestrianReport, PedestrianStore, PlacedBlueprintEdit, Placement, PlacementError,
+    PlacementRequest, PlacementStore, PolicyPlacementDenial, PolicyServiceWeight, PolicyTaxWeights,
+    RentKind, RepairAllApplied, RepairAllError, RepairAllPlan, ResearchStore, RoadAccessReport,
+    RoadError, RoadGraph, RoadRequest, RoadRunPreview, RoadSegment, RoadStore, RoadTier,
+    RoadTierChange, RouteCache, ServiceConsumer, ServiceKind, ServiceReport, ServiceSite,
+    ServiceStaffingReport, ServiceStore, ServiceTier, Settlement, SettlementError,
+    SettlementRequest, SettlementRole, SettlementStore, SettlementTaxSite, TaxLocation, TechTree,
+    TerraformMode, TerraformPlan, TerraformRequest, TerraformUndo, TourismAttraction,
+    TourismAttractionKind, TourismInput, TourismState, TourismStore, Trade, TradePool,
+    TransitError, TransitLine, TransitLineRequest, TransitReport, TransitStore, TutorialInput,
+    UtilityConsumer, UtilityKind, UtilityReport, UtilityStore, VoxelEdit, VoxelEditError,
+    WasteConsumer, WasteReport, WasteSiteKind, WasteStore, Workplace, Zone, ZoneKind, ZoneMix,
+    ZoneStore, ZoneTaxRates, ZoneTaxSplit, DAY_SECONDS, DEFAULT_DISTRICT_ZONE_TAX_RATE,
+    DEFAULT_LOAN_RATE_PER_DAY, DEFAULT_LOAN_TERM_DAYS, DEFAULT_ROUTE_CACHE_CAPACITY,
+    FIRE_RESPONSE_TICKS, FULL_CONDITION, LOT_ROAD_GAP_M, MAX_DISTRICT_SERVICE_FUNDING_PERCENT,
+    MAX_DISTRICT_ZONE_TAX_RATE, MAX_EVENTS, MAX_EVENT_DAY, MAX_HEATMAP_CELLS, MAX_HEATMAP_CELL_M,
+    MAX_LOANS, MAX_TAX_COMPOSITION_SETTLEMENT_RATE, MAX_TOTAL_DEBT, MAX_WORLD_COORD_M,
+    MIN_DISTRICT_SERVICE_FUNDING_PERCENT, MIN_DISTRICT_ZONE_TAX_RATE, MIN_HEATMAP_CELL_M,
+    RESEARCH_PER_RESIDENT_PER_DAY, SKIP_AT_FULL_CONDITION, SKIP_NOT_COMPLETE, STARTING_BALANCE,
+    TAX_COMPOSITION_CAP,
 };
 use core_city::{mark_claimed, newly_eligible, MilestoneState, MILESTONES};
 use core_rooms::{
@@ -10647,7 +10648,6 @@ impl TownsmithCore {
         result.set("factors", &factors.to_variant());
         result
     }
-
 
     /// Read-only district/settlement budget breakdown for the city dashboard.
     ///
@@ -22848,7 +22848,6 @@ fn happiness_top_driver_payload(factor: &CoreHappinessFactor) -> VarDictionary {
     item.set("id", &GString::from(factor.id));
     item
 }
-
 
 fn service_staffing_payload(
     seed: u64,
