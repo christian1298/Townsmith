@@ -192,11 +192,11 @@ Use the fresh-tester runbook in [[playtest/README|M0 playtest handoff]] for prof
   ./scripts/check_playtest_report.sh docs/playtest --markdown /tmp/q101_summary.md
   ```
 
-  Expect `PLAYTEST_SUMMARY reports=N completed=N issues=N status=ok|partial`. The summarizer is measurement-free; it does not run the route or answer Q-101.
+  Expect `PLAYTEST_SUMMARY reports=N completed=N issues=N status=ok|partial`. The summarizer accepts both default Q-101 (`route.id="q101"`) and `--profile m0` (`route.id="m0"`) capture exports, including mixed directories; a complete M0 capture reports `PLAYTEST_SUMMARY reports=1 completed=1 issues=N status=ok`. The summarizer is measurement-free; it does not run the route or answer Q-101.
 
 - Then move Q-101 in [[09 - Open Questions]] to **Answered** with the date, mean score, and top issue, and update the M0 status rows.
 
-`scripts/smoke_playtest_m0.sh` validates the **form** (`PLAYTEST_CAPTURE profile=m0 stages=8 checks=11 status=ok`, two runs diffed without `captured_at`); it does not play the game. Passing that smoke is not the human session and is **not** accepted as M0.6 evidence.
+`scripts/smoke_playtest_m0.sh` validates the **form** (`PLAYTEST_CAPTURE profile=m0 stages=8 checks=18 status=ok`, two runs diffed without `captured_at`); it does not play the game. Passing that smoke is not the human session and is **not** accepted as M0.6 evidence. Because the smoke report leaves the tester name empty, feeding it to the summarizer yields `status=partial` with `tester_name_missing`, not a complete report.
 
 Therefore this rehearsal reports **PASS WITH CAVEATS**, not an unconditional PASS: the automated gate is green, but M0 acceptance is not complete until that recording exists.
 

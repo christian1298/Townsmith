@@ -157,22 +157,25 @@ A tester name plus at least one completed stage produces `status=ok`; an empty n
 
 ```bash
 ./scripts/check_playtest_report.sh --self-test
-# expected: PLAYTEST_SUMMARY_SELFTEST cases=15 status=ok
+# expected: PLAYTEST_SUMMARY_SELFTEST cases=27 status=ok
 
 ./scripts/check_playtest_report.sh docs/playtest/q101_m0_<date>.json \
   --markdown /tmp/q101_summary.md
 ```
 
-With no arguments, `./scripts/check_playtest_report.sh` reads every `*.json` in `docs/playtest/`; with an empty directory it prints usage and exits 2. For a report the summarizer accepts, the machine-readable result is:
+With no arguments, `./scripts/check_playtest_report.sh` reads every `*.json` in `docs/playtest/`; with an empty directory it prints usage and exits 2. The summarizer accepts both default Q-101 captures (`route.id="q101"`, 30-minute route, 8 Q-101 stages) and `--profile m0` captures (`route.id="m0"`, 40-minute M0 route, 8 M0 stages). A Q-101 export keeps the original Q-101 text/Markdown headings and JSON shape; a mixed directory or M0 report labels the route set and lists M0 stages in M0 order. For an accepted report the machine-readable result is:
 
 ```text
 PLAYTEST_SUMMARY reports=1 completed=1 issues=N status=ok
 ```
 
-(`status=partial` when any report has a validation warning or incomplete stages; one or more malformed files exit 2 with `PLAYTEST_SUMMARY_ERROR ...` and no marker.)
+For example, a complete M0 capture with two recorded issues prints:
 
-> [!warning] Current summarizer gap for `--profile m0`
-> As of 2026-12-16 (commit `a2b4efcb`), `scripts/summarize_playtest.py` accepts only `route.id == "q101"`. A genuine `--profile m0` capture carries `route.id="m0"` and is currently rejected with `PLAYTEST_SUMMARY_ERROR docs/playtest/...: unsupported route.id 'm0'; expected 'q101'` (exit 2, no `PLAYTEST_SUMMARY` marker). Keep the M0 JSON in `docs/playtest/` and report this tooling gap; do **not** rewrite `route.id` to `q101` to force validation. The expected marker after the summarizer is extended to M0 is the same `PLAYTEST_SUMMARY reports=1 completed=1 issues=N status=ok` (or `partial` for incomplete stages).
+```text
+PLAYTEST_SUMMARY reports=1 completed=1 issues=2 status=ok
+```
+
+(`status=partial` when any report has a validation warning or incomplete stages; one or more malformed files, including an unsupported `route.id`, exit 2 with `PLAYTEST_SUMMARY_ERROR ...` and no marker. Do not rewrite `route.id` to force validation.)
 
 ## 7. Stuck moments, consent, and observer behavior
 
@@ -185,7 +188,7 @@ PLAYTEST_SUMMARY reports=1 completed=1 issues=N status=ok
 ## 8. After the session
 
 - [ ] Restore the default saves moved aside in §3 and keep recordings local.
-- [ ] Record the **top three issues** (ranked by severity/frequency) and tester quotes in the [[66 - Playtest Kit]] §8 run record or linked note; attach the capture JSON and the summary/validation output (including any tool-gap note from §6).
+- [ ] Record the **top three issues** (ranked by severity/frequency) and tester quotes in the [[66 - Playtest Kit]] §8 run record or linked note; attach the capture JSON and the summary/validation output from §6.
 - [ ] Review whether the findings justify a **balance tuning** change in `godot/campaign_balance.gd` ([[94 - Vertical Slice M0]] §20); tune from recorded evidence, not guesses.
 - [ ] Only after a real, complete session: move **Q-101** in [[09 - Open Questions]] to **Answered** with the date, mean rating, and top issue; update M0.6/status rows in [[94 - Vertical Slice M0]], [[97 - M0 Release Note]], and [[00 - Start Here]]. If a finding changes a decision, add/update an ADR; if it changes tutorial order/wording, update [[65 - Tutorial]] in the same PR.
 - [ ] Keep [[108 - M0 Gate Evidence]] dated rehearsal history intact; add new dated human-session evidence rather than rewriting the rehearsal tables. Never mark M0.6 accepted on a form smoke alone.

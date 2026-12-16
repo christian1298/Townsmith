@@ -384,16 +384,17 @@ The form does not start the game. Keep `./scripts/playtest_session.sh` (or `run_
 
 ### Export schema
 
-`schema` is `1`; `suite` is `q101_playtest_capture`.
+`schema` is `1`; `suite` is `q101_playtest_capture` for both the default Q-101 and `--profile m0` capture routes.
 
 | Field | Meaning |
 |---|---|
 | `schema`, `suite`, `generated_by` | Format version and producer (`1`, `q101_playtest_capture`, `playtest_capture`). |
+| `profile`, `route_id` | Capture profile/route (`q101` default or `m0`). |
 | `status` | `ok` when the tester name is present and at least one stage is complete; otherwise `partial`. |
 | `captured_at` | UTC ISO 8601 wall-clock timestamp. This is the **only** wall-clock field in the payload. |
 | `smoke` | `true` only for the headless smoke. |
 | `engine_version` | Godot version string of the running engine. |
-| `route` | `id` (`q101`), title, source doc, `total_minutes` (30), `stages_total` (8). |
+| `route` | `id` (`q101` default, `m0` with `--profile m0`), title, source doc, `total_minutes` (30 Q-101, 40 M0), `stages_total` (8). |
 | `tester` | `name`, `experience`, `build`, `seed`, `hardware`, `display`, `fps_notes` as entered. |
 | `timer` | `started`, `running`, `elapsed_s`, `route_minutes`. |
 | `stages_completed`, `stages_total` | Completion counts. |
@@ -414,7 +415,7 @@ An export never blocks on missing content. An empty tester name adds `tester_nam
 
 ### Summarizing exports
 
-`./scripts/check_playtest_report.sh` validates and aggregates capture exports with `scripts/summarize_playtest.py` (stdlib Python; no Godot, no display). With no arguments it reads every `*.json` in `docs/playtest/`; otherwise it forwards report paths, `--markdown`, `--json`, and `--self-test` to the Python tool:
+`./scripts/check_playtest_report.sh` validates and aggregates capture exports with `scripts/summarize_playtest.py` (stdlib Python; no Godot, no display). Both default Q-101 captures (`route.id="q101"`) and `--profile m0` captures (`route.id="m0"`, 40-minute route) are accepted; Q-101-only output keeps the original Q-101 headings and JSON shape, while M0 or mixed runs label the route set and keep M0 stages in M0 order. With no arguments it reads every `*.json` in `docs/playtest/`; otherwise it forwards report paths, `--markdown`, `--json`, and `--self-test` to the Python tool:
 
 ```bash
 # Default: every *.json in docs/playtest/
@@ -452,7 +453,7 @@ Aggregation semantics:
 - Elapsed total/mean/min/max are over reports, not route segments. Per-report detail keeps the source path, warnings, notes, and issue rows.
 - The JSON output carries the same numbers in a fixed report order (argument order, or sorted filenames for a directory) with sorted keys, so repeated runs over unchanged files are byte-identical.
 
-Malformed input is a hard failure: an unreadable file, invalid JSON, a missing schema field, an unsupported `schema`/`format_version`, disagreeing counters, or an aggregate passed as input prints one line and exits 2, with no marker:
+Malformed input is a hard failure: an unreadable file, invalid JSON, a missing schema field, an unsupported `schema`/`format_version`, an unsupported `route.id`, disagreeing counters, or an aggregate passed as input prints one line and exits 2, with no marker:
 
 ```text
 PLAYTEST_SUMMARY_ERROR /path/to/q101_capture.json: invalid JSON at line 1 column 2: …
@@ -460,7 +461,7 @@ PLAYTEST_SUMMARY_ERROR /path/to/q101_capture.json: invalid JSON at line 1 column
 
 Fix or remove the offending file. A valid partial report is not an error: it still aggregates, with `status=partial`. With no reports at all, the wrapper prints its usage and exits 2.
 
-`--self-test` runs the built-in complete/partial/malformed/version/multi-report fixtures and prints `PLAYTEST_SUMMARY_SELFTEST cases=<n> status=ok`.
+`--self-test` runs the built-in complete/partial/malformed/version/multi-report/Q-101/M0/mixed-route fixtures and prints `PLAYTEST_SUMMARY_SELFTEST cases=27 status=ok`.
 
 > [!warning] A summary is not a playtest
 > The summarizer only counts what an observer already recorded. It does not run the route, score R1–R5, or answer Q-101; a human must still run the session in §2 and write the record in §8. Q-101 stays open in [[09 - Open Questions]] until that record exists.
@@ -537,4 +538,4 @@ It then runs the scene a second time and compares the two payloads with `capture
 
 
 > [!note] M0 profile (2026-12-05)
-> `playtest_capture.tscn -- --profile m0` uses the eight-stage M0 First Settlement route from [[94 - Vertical Slice M0]] (40 minutes) and writes `profile`/`route_id` into the report. The default Q-101 route, schema, and marker are unchanged; `scripts/smoke_playtest_m0.sh` covers the M0 form.
+> `playtest_capture.tscn -- --profile m0` uses the eight-stage M0 First Settlement route from [[94 - Vertical Slice M0]] (40 minutes) and writes `profile`/`route_id` into the report. The default Q-101 route, schema, and marker are unchanged; `scripts/smoke_playtest_m0.sh` covers the M0 form, and `scripts/summarize_playtest.py` accepts both `q101` and `m0` reports in one aggregate.
