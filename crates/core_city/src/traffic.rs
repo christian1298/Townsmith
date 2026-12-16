@@ -1573,6 +1573,43 @@ impl RoadGraph {
         }
     }
 
+    /// Structural connected components, each a sorted node list.
+    ///
+    /// One-way arcs still connect their endpoints for this structural view,
+    /// matching [`TrafficStats::components`]; route reachability remains
+    /// directional. Components are ordered by their smallest node (which is
+    /// also their first stored node), so the result is deterministic for a
+    /// given graph content. This is derived read-only data for diagnostics
+    /// such as the road-access overlay.
+    #[must_use]
+    pub fn components(&self) -> Vec<Vec<RoadNode>> {
+        let mut seen: BTreeSet<RoadNode> = BTreeSet::new();
+        let mut components = Vec::new();
+        for &start in &self.nodes {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut component = Vec::new();
+            let mut stack = vec![start];
+            while let Some(node) = stack.pop() {
+                component.push(node);
+                for neighbors in [self.adjacency.get(&node), self.reverse_adjacency.get(&node)]
+                    .into_iter()
+                    .flatten()
+                {
+                    for &(next, _) in neighbors {
+                        if seen.insert(next) {
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+            component.sort_unstable();
+            components.push(component);
+        }
+        components
+    }
+
     /// Whether the graph has no usable road.
     #[must_use]
     pub fn is_empty(&self) -> bool {

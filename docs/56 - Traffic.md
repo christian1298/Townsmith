@@ -2,7 +2,7 @@
 title: Traffic
 project: Townsmith
 status: active
-updated: 2026-12-12
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-3
@@ -26,6 +26,7 @@ In:
 - Road-distance commute in household job assignment, with straight-line fallback for disconnected points.
 - Fixed-speed travel time derived from road distance, shown per household and city-wide.
 - Bridge `traffic_state(seed)` for graph statistics and a checksum.
+- Read-only road-access diagnostics (`core_city::road_access`, bridge `road_access_state(seed)`, F7 **Road access** metric) for disconnected buildings and isolated road segments.
 - HUD traffic line and visible cars moving along road segments.
 - World-scene smoke coverage, marker `traffic=ok`.
 - A 32 × 32 road-grid microbenchmark comparing pair queries with flow fields.
@@ -129,6 +130,20 @@ The graph is derived state and is not saved. `population_tick` rebuilds it from 
 
 `traffic_congestion(seed, center_x, center_z, radius_m, max_flows)` exposes the diagnostic congestion model to the UI. It calls `CityRuntime::commute_flows` (one flow per household with an assigned workplace and workers), charges the graph with `RoadGraph::congestion`, and returns the report counters plus one `road_edges[]` record (`from`, `to`, `length_m`, `load`, `capacity`, `factor`) per loaded edge whose midpoint lies inside the radius. `max_flows` clamps to `MAX_CONGESTION_FLOWS`; because v0 routes one Dijkstra per flow, the F7 overlay requests a bounded deterministic sample (256 flows). The bridge call changes no save field, checksum, routing, job assignment, or stored travel time.
 
+`road_access_state(seed)` exposes the read-only road-access diagnostic. Core `classify_road_access` borrows the placement store, optional road store, and cached road graph and returns:
+
+```text
+ok, seed, open, has_roads, components, main_nodes,
+road_count, main_roads, isolated_roads,
+buildings, connected, no_road, isolated, truncated, first_issue,
+road_segments:[{id, start, end, width_m, length_m, center, runs_along_x, main}],
+building_rows:[{id, x, z, class, road_id}], checksum
+```
+
+**Classification contract.** A building is classified from `Placement::frontage_bounds` with `RoadStore::frontage_roads(bounds, LOT_ROAD_GAP_M)` — the same 2 m corridor widening (plus half the road width, rounded up for odd widths) used by lot validation, zone-growth readiness, and tourism frontage. The graph is split structurally into undirected components (`RoadGraph::components`); one-way arcs still connect their endpoints, matching `TrafficStats::components`. The main component is the component with the most nodes, with ties resolved by the component with the lexicographically smallest node (components are ordered by their smallest node). A building is **Connected** when any frontage road is on the main component (even if another frontage road is detached), **Isolated road** when frontage exists only on detached components, and **No road** when no road corridor is within the standard gap. Placement validation itself does not require road frontage; this diagnostic adds no stricter placement rule and never rejects or edits a placement.
+
+All placements are classified (construction state does not hide a building's geometry) and every segment is counted; rows are sorted by ascending id and capped at 2,048 road rows / 4,096 building rows with `truncated=true` when exceeded (counts always cover the full store). A missing road store returns `ok=true`, `open=false`, `has_roads=false`, no road rows, and every building as `no_road`. The call is derived state only: it does not create a road/world store or change any save field, placement/road/construction/economy/population/traffic checksum, routing, or job assignment. `first_issue` is the lowest-id non-connected building (`{id, x, z, class, road_id}`), or an empty dictionary when all buildings are connected/absent. Checksum is deterministic FNV-1a over the classification. The F7 **Road access** metric reads this payload whole-city (not radius-limited like the other heatmap metrics), draws building markers through the pooled `DistrictHeatmapPool` and roads through a second pooled `RoadAccessRoadPool` under `DistrictHeatmap` (each capped at `HEATMAP_MAX_CELLS = 1,024`), shows counts/legend/first-issue text with a polite <=120-character live a11y legend, hides in photo mode, and is static under Reduced motion. Smoke marker: `ROAD_ACCESS status=ok checks=125 connected=1 no_road=1 isolated=1 cycle=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_road_access.sh`).
+
 The world scene:
 
 - creates one car per road segment after every road rebuild;
@@ -227,6 +242,8 @@ The world scene draws routed citizens through two pooled `MultiMeshInstance3D` n
 ## 7. Tests
 
 - `core_city::traffic`: 57 tests — graph construction, flow fields, route polylines, walking legs, invalid/disconnected pairs, deterministic turn tie-break, 9 nearest-node index-vs-linear equivalence cases, 10 incremental append/extend cases, 6 graph-version/flow-cache invalidation cases, and 10 congestion cases.
+- `core_city::road_access`: 6 tests — empty/no-store honesty, connected/no-road/isolated classification, main vs detached frontage preference, gap-boundary parity with `RoadStore::has_frontage`, bounded/truncated rows, deterministic id order/checksum, and structural one-way connectivity.
+- Godot: `ROAD_ACCESS ...` (`scripts/smoke_road_access.sh`) and `TRAFFIC_OVERLAY ... checks=72 ...` (`scripts/smoke_traffic_overlay.sh`).
 - `core_city::route_cache`: 5 tests — hit/reuse, LRU eviction, disconnected/invalid pairs not cached, checksums, capacity bounds.
 - `core_city::population`: road commute and disconnected fallback.
 - `townsmith-bench`: 9 city-loop tests (small city and a multi-row commute) and 4 traffic-grid tests.
@@ -242,6 +259,7 @@ The world scene draws routed citizens through two pooled `MultiMeshInstance3D` n
 - Visual cars are decorative and not tied to actual commute flows.
 - The runner's road grid is a benchmark fixture, not a terrain-validated player layout.
 - Congestion v0 uses one fixed 1,000-trip daily edge capacity, ignores edge length/width/lanes/signals, caps the factor at 4×, and is rendered only as the diagnostic F7 **Congestion** heatmap. No transit, sidewalks, parking, accidents, or congestion-aware routing.
+- Road-access diagnostics classify the whole city and cap returned rows (2,048 roads / 4,096 buildings) rather than radius-filtering; detached-road detection is structural (one-way arcs count as connected) and no per-building road id is persisted.
 
 ## 9. Next
 
