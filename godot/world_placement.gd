@@ -50,6 +50,7 @@ const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
 const BuildCatalog = preload("res://build_catalog.gd")
+const ResearchPanel = preload("res://research_panel.gd")
 const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
@@ -97,6 +98,7 @@ const GAMEPAD_ACTIONS := [
 	"detail",
 	"bus_markers",
 	"stalled_sites",
+	"research",
 ]
 const GAMEPAD_DEADZONE := 0.5
 const GAMEPAD_GHOST_STEP_M := 2.0
@@ -925,6 +927,13 @@ var _refresh_counts: Dictionary = {}
 ## starter selection path. Session state only: no save or store checksum write.
 var build_catalog
 var catalog_button: Button
+## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3).
+## Presentation lives in `research_panel.gd`; the world reads `research_state`
+## and calls `research_unlock(seed, id)` only after an explicit confirmation.
+var research_panel
+var research_button: Button
+var _research_focus_return: Control = null
+var research_refresh_accum := 0.0
 
 ## Pad-only build loop. `_build_pad` is a visible, focusable HUD strip that
 ## guarantees a focus owner while the 3D world has no modal; the library picker
@@ -978,6 +987,7 @@ const CONTROLS_HELP_KEYS := [
 	"F7 / Shift+F7",
 	"F3 / Ctrl+F3",
 	"Ctrl+E",
+	"Ctrl+R",
 	"Ctrl+T",
 	"P",
 	"Space / 1 / 2 / 4",
@@ -999,6 +1009,7 @@ var dashboard_refresh_accum := 0.0
 const EVENTS_REFRESH_SECONDS := 1.0
 ## Land value panel refresh cadence while the modal is open (a bridge tick).
 const LAND_VALUE_REFRESH_SECONDS := 1.0
+const RESEARCH_REFRESH_SECONDS := 1.0
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
 ## is closed, so a full landfill or low hygiene reaches the HUD and the polite
 ## announcement without a full dashboard rebuild.
@@ -1512,6 +1523,13 @@ func _process(delta: float) -> void:
 			_refresh_land_value_state(true)
 	else:
 		land_value_refresh_accum = 0.0
+	if research_panel != null and research_panel.is_open():
+		research_refresh_accum += delta
+		if research_refresh_accum >= RESEARCH_REFRESH_SECONDS:
+			research_refresh_accum = 0.0
+			_refresh_research_panel()
+	else:
+		research_refresh_accum = 0.0
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -1771,6 +1789,23 @@ func _unhandled_input(event: InputEvent) -> void:
 	# consistent with that contract.
 	if controls_help != null and controls_help.is_open():
 		return
+	# The research tree is modal: Ctrl+R toggles it, Esc/B closes the
+	# confirmation first and then the panel, and every other key is routed to
+	# the panel and swallowed.
+	if research_panel != null and research_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_R:
+				_toggle_research_panel()
+			else:
+				research_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		elif event is InputEventMouseButton and event.pressed:
+			research_panel.handle_wheel(event.button_index)
+		return
 	# The build catalog is modal in Mayor view: Ctrl+B toggles it, Esc/B closes
 	# it, and every other key is routed to the panel and swallowed.
 	if build_catalog != null and build_catalog.is_open():
@@ -1926,6 +1961,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				_cancel_settlement_rename()
 			elif event.physical_keycode == KEY_ENTER or event.physical_keycode == KEY_KP_ENTER:
 				_commit_settlement_rename()
+			return
+		# Ctrl+R opens the interactive research tree modal. Ctrl+R is free in
+		# both world modes (plain R rotates the blueprint or room overlay) and
+		# photo mode is handled above.
+		if event.ctrl_pressed and not event.shift_pressed and not event.alt_pressed \
+				and event.physical_keycode == KEY_R \
+				and not _library_picker_open:
+			_toggle_research_panel()
 			return
 		# Ctrl+B opens the Mayor build catalog palette. Plain B stays the starter
 		# cycle and Shift+B stays the blueprint stamp, so the chord is free.
@@ -3261,6 +3304,7 @@ func _setup_ui() -> void:
 	_setup_achievements(layer)
 	_setup_land_value_panel(layer)
 	_setup_build_catalog(layer)
+	_setup_research_ui(layer)
 	_setup_district_policy_panel(layer)
 	_setup_photo_mode()
 	_setup_data_table()
@@ -4239,6 +4283,133 @@ func _on_build_catalog_select_requested(id: String) -> void:
 		build_catalog.report_failure("starter_failed")
 
 
+## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3,
+## docs/61, docs/101). The panel is presentation only; the world owns the
+## read-only `research_state` read and the confirmed `research_unlock` call.
+func _setup_research_ui(layer: CanvasLayer) -> void:
+	research_button = Button.new()
+	research_button.name = "ResearchButton"
+	research_button.text = i18n.t("base.ui.world.research_button")
+	research_button.focus_mode = Control.FOCUS_ALL
+	research_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	research_button.anchor_left = 0.5
+	research_button.anchor_right = 0.5
+	research_button.anchor_top = 1.0
+	research_button.anchor_bottom = 1.0
+	research_button.offset_left = 428.0
+	research_button.offset_right = 572.0
+	research_button.offset_top = -146.0
+	research_button.offset_bottom = -106.0
+	research_button.add_theme_font_size_override("font_size", 14)
+	research_button.add_theme_color_override("font_color", Color(0.82, 0.92, 1.0))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.10, 0.14, 0.86)
+	ring.border_color = Color(0.72, 0.86, 1.0, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	research_button.add_theme_stylebox_override("focus", ring)
+	research_button.accessibility_name = i18n.t("base.ui.world.research_button_a11y")
+	research_button.accessibility_description = i18n.t("base.ui.world.research_button_desc")
+	research_button.pressed.connect(_toggle_research_panel)
+	layer.add_child(research_button)
+
+	research_panel = ResearchPanel.new()
+	research_panel.name = "ResearchPanel"
+	layer.add_child(research_panel)
+	research_panel.configure(i18n)
+	research_panel.unlock_requested.connect(_on_research_unlock_requested)
+	research_panel.closed.connect(_on_research_panel_closed)
+
+
+func _on_research_panel_closed() -> void:
+	_set_cameras_frozen(false)
+	if photo_mode != null and photo_mode.is_active():
+		return
+	var target := _research_focus_return
+	_research_focus_return = null
+	if target != null and is_instance_valid(target) and target.is_inside_tree() \
+			and target.is_visible_in_tree() \
+			and target.focus_mode != Control.FOCUS_NONE:
+		target.grab_focus()
+	else:
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_research_panel() -> bool:
+	if research_panel == null:
+		return false
+	if research_panel.is_open():
+		return _close_research_panel()
+	return _open_research_panel()
+
+
+func _open_research_panel() -> bool:
+	if research_panel == null:
+		return false
+	if research_panel.is_open():
+		return true
+	if _editing_blocked():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	var owner: Control = null
+	if get_viewport() != null:
+		owner = get_viewport().gui_get_focus_owner()
+	if owner != null and is_instance_valid(owner) and owner.is_inside_tree() \
+			and not research_panel.is_ancestor_of(owner):
+		_research_focus_return = owner
+	else:
+		_research_focus_return = null
+	if not research_panel.open(_research_panel_state()):
+		_research_focus_return = null
+		return false
+	_set_cameras_frozen(true)
+	return true
+
+
+func _close_research_panel() -> bool:
+	if research_panel == null or not research_panel.is_open():
+		return false
+	return research_panel.close()
+
+
+func _research_panel_state() -> Dictionary:
+	if core == null:
+		return {"ok": false, "error_code": "no_core"}
+	var state: Dictionary = core.research_state(SEED)
+	if not (state is Dictionary):
+		return {"ok": false, "error_code": "invalid_state"}
+	return state
+
+
+## Read-only refresh while the panel is open (1 Hz). Never calls a mutating
+## bridge method and never writes a store or save.
+func _refresh_research_panel() -> Dictionary:
+	if research_panel == null or not research_panel.is_open():
+		return {}
+	var state := _research_panel_state()
+	if bool(state.get("ok", false)):
+		research_panel.refresh(state)
+	return state
+
+
+func _on_research_unlock_requested(id: String) -> void:
+	if research_panel == null or core == null:
+		return
+	var result: Dictionary = core.research_unlock(SEED, id)
+	var state: Dictionary = core.research_state(SEED)
+	if bool(state.get("ok", false)):
+		research_panel.refresh(state)
+	research_panel.report_unlock(result)
+	_update_hud()
+	if dashboard_visible:
+		_update_dashboard()
+
+
 func _reset_achievement_announcements() -> void:
 	_achievements_seen.clear()
 	_achievements_seeded = false
@@ -4434,6 +4605,8 @@ func _photo_hud_items() -> Array:
 		achievements_panel,
 		build_catalog,
 		catalog_button,
+		research_panel,
+		research_button,
 		district_policy_panel,
 		bus_chip,
 		bus_button,
@@ -5419,6 +5592,19 @@ func gamepad_snapshot() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	# The research tree is modal: pad navigation, A/B, and MISC3 belong to its
+	# focus ring before GUI focus or the build dispatcher.
+	if research_panel != null and research_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var research_action := _gamepad_action_for_event(event)
+			if research_action == "research":
+				_toggle_research_panel()
+			elif not research_action.is_empty():
+				research_panel.handle_pad(research_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The build catalog is modal in Mayor view: pad navigation and B belong to
 	# its focus ring before GUI focus or the build dispatcher.
 	if build_catalog != null and build_catalog.is_open():
@@ -5612,6 +5798,8 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "bus_markers"
 			JOY_BUTTON_MISC2:
 				return "stalled_sites"
+			JOY_BUTTON_MISC3:
+				return "research"
 			JOY_BUTTON_DPAD_UP:
 				return "ui_up"
 			JOY_BUTTON_DPAD_DOWN:
@@ -5648,6 +5836,10 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 func _dispatch_gamepad(action: String) -> bool:
 	if not GAMEPAD_ACTIONS.has(action):
 		return false
+	if research_panel != null and research_panel.is_open():
+		if action == "research":
+			return _toggle_research_panel()
+		return research_panel.handle_pad(action)
 	if build_catalog != null and build_catalog.is_open():
 		return build_catalog.handle_pad(action)
 	if achievements_panel != null and achievements_panel.is_open():
@@ -5803,6 +5995,8 @@ func _dispatch_gamepad(action: String) -> bool:
 			handled = demand_panel.handle_pad(action)
 	else:
 		match action:
+			"research":
+				handled = _toggle_research_panel()
 			"ui_up":
 				handled = _move_ghost(0.0, -1.0)
 				if handled and bus_mode:
@@ -11898,6 +12092,8 @@ func _enter_photo_mode() -> bool:
 		achievements_panel.close()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
+	if research_panel != null and research_panel.is_open():
+		_close_research_panel()
 	if district_policy_panel != null and district_policy_panel.is_open():
 		district_policy_panel.cancel()
 	if bus_mode:
@@ -11937,6 +12133,8 @@ func _exit_photo_mode() -> bool:
 	_update_tourism_markers()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
+	if research_panel != null and research_panel.is_open():
+		_close_research_panel()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
 	# which is the single owner of simulation speed.
 	var restored := int(round(photo_mode.speed()))
@@ -18421,7 +18619,7 @@ func _run_controls_help_smoke() -> void:
 			"I / U / K", "F1", "F5 / F9", "F10", "? / F12",
 			"Shift+M", "Shift+U", "Shift+G", "Shift+T", "F", "Shift+F",
 			"O / Shift+O", "F7 / Shift+F7", "F3 / Ctrl+F3", "Ctrl+E",
-			"Ctrl+B", "Ctrl+T", "P"]:
+			"Ctrl+R", "Ctrl+B", "Ctrl+T", "P"]:
 		if not tokens.has(required):
 			status = "missing:" + required
 			break

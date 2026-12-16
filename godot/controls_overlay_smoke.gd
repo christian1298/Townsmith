@@ -25,7 +25,7 @@ const WorldI18n = preload("res://world_i18n.gd")
 const UiMotion = preload("res://ui_motion.gd")
 
 const GROUPS := ["camera", "build", "time", "ui", "world", "photo"]
-const EXPECTED_ACTIONS := 90
+const EXPECTED_ACTIONS := 91
 
 var _checks := 0
 var _failures: PackedStringArray = []
@@ -87,6 +87,7 @@ func _run() -> void:
 		"photo_mode": "P",
 		"events_panel": "Ctrl+E",
 		"build_catalog": "Ctrl+B",
+		"research_panel": "Ctrl+R",
 		"data_table": "Ctrl+T",
 		"perf_hud": "F3",
 		"perf_hud_page": "Ctrl+F3",

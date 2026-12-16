@@ -2,7 +2,7 @@
 title: Research
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-27
 tags:
   - townsmith
   - phase-4
@@ -13,7 +13,7 @@ tags:
 # 61 — Research
 
 > [!info] What this note is
-> Phase 4.3 adds the city-wide research pool, a data-driven technology tree, and age gates on structural systems. Population generates a small administration rate. The population-derived age gates structural systems; the tree records unlocks and is ready to gate content as the library grows. Civic-building research output and a full tech-tree panel arrive with the content and tutorial slices.
+> Phase 4.3 adds the city-wide research pool, a data-driven technology tree, and age gates on structural systems. Population generates a small administration rate. The population-derived age gates structural systems; the tree records unlocks and is ready to gate content as the library grows. Civic-building research output and the interactive **Research** tree panel (`Ctrl+R`, the HUD **Research** button, or pad `MISC3`) now ship: all 14 nodes are grouped by age with localized name, cost, prerequisites, unlocks, and status, and unlocking uses a Cancel-default confirmation.
 
 ## 1. Scope
 
@@ -26,11 +26,13 @@ In:
 - Age, prerequisite, duplicate, and point-cost checks with stable error codes.
 - Structural systems gain a minimum age; placement and preview reject an out-of-age building with `age_locked`.
 - Bridge APIs, HUD line, dashboard section, `Y` unlock shortcut, save/load, and scene smoke.
+- Interactive **Research** modal (`godot/research_panel.gd`): all 14 nodes grouped by age in stable order with localized name, cost, prerequisites, unlocks, and Completed / Available / Age locked / Prerequisites missing / Not enough points status; keyboard/D-pad navigation, scroll clamps, polite live announcements, bounded EN/DE labels and ≤120-character a11y names/descriptions, Reduced-motion instant open, and photo-mode hiding/blocking.
+- Explicit Cancel-default confirmation naming the node and exact point cost; only confirming calls `research_unlock(seed, id)` through the existing bridge, spends the exact cost, and refreshes. Unavailable rows and stale bridge requests refuse with a named reason and no state mutation; `Y` remains the quick cheapest unlock.
 
 Out:
 
 - Per-building research output beyond schools. Basic/improved/advanced schools now add 8/20/50 points/day ([[62 - Civic Services]]); universities and libraries are still content work.
-- A graph-panel UI with branches and search. The dashboard lists the pool; `Y` unlocks the cheapest available node.
+- A branch-graph layout with connectors, search, or a research queue. The shipped panel is a flat age-grouped list; `Y` stays the quick cheapest-available shortcut.
 - Research speed modifiers, policies, scholars, tech trading, or modded tree loading at runtime.
 - Full content gating for materials, props, and blueprints. Only structural systems are gated in this slice.
 - Age-up transitions or research-driven age thresholds; ages remain population-driven.
@@ -149,7 +151,11 @@ The status panel adds:
 Research: 50 pts · 0/14 techs · +0.1/day
 ```
 
-The dashboard adds a **Research** section with points, rate, and completed count. `Y` unlocks the cheapest currently available node and reports the result in the modal. This is a developer shortcut; 4.4 replaces it with a proper tree panel.
+The dashboard adds a **Research** section with points, rate, and completed count. `Y` still unlocks the cheapest currently available node and reports the result in the modal.
+
+The interactive **Research** modal opens from `Ctrl+R`, the focusable **Research** HUD button above the build catalog strip, or pad `MISC3` (photo mode hides and blocks all three). It lists all 14 nodes grouped Wood (3) / Masonry (3) / Industrial (4) / Modern (1) / Information (3) in stable age-then-cost order with localized name, cost, prerequisites, unlocks, and one status: Completed, Available, Age locked, Prerequisites missing, or Not enough points. Up/Down, Tab, Home/End, Page Up/Page Down, the wheel, and the D-pad navigate or scroll with clamping; Enter/Space/A activates and Esc/B closes the confirmation first and then only the modal, returning focus to the invoking control without pausing the tree. Opening, browsing, the 1 Hz read-only refresh, and refusals change no store or checksum. Available rows open an inline confirmation naming the node and exact point cost with **Cancel** focused by default; Cancel/Esc/B spends nothing, while confirming calls the existing `research_unlock(seed, id)` bridge once, spends exactly the quoted cost, refreshes the rows/subtitle, and announces. Completed, age-locked, prerequisite-missing, not-enough-points, and stale bridge refusals name the reason and never mutate the pool. EN/DE labels differ with bounded a11y fields (≤120 characters after pseudo expansion), every focus/confirmation/refusal/unlock/close announces politely through a zero-alpha 1×1 live region, and Reduced motion reveals the panel instantly.
+
+Headless contract (`scripts/smoke_research_ui.sh`): `RESEARCH_UI status=ok checks=245 open=1 rows=14 nav=1 locked=1 confirm=1 cancel=1 unlock=1 spend=1 pad=1 readonly=1 i18n=1 restrict=1`. It drives the real world scene, panel, and bridge: all 14 rows and five statuses, keyboard/pad navigation and scroll clamps, Cancel-default confirmation and cancel-no-spend, exact 25-point spend and refresh on confirm, named refusals with unchanged checksums, the still-working `Y` shortcut, focused HUD button and chord, EN/DE and pseudo-expanded a11y bounds, Reduced-motion instant open, photo-mode hide/block, and unchanged placement/construction/population/economy/services/utilities checksums with no save file.
 
 The scene smoke:
 
@@ -168,6 +174,7 @@ The scene smoke:
 - `core_city::progression`: 6 tests including age id aliases.
 - `core_structure`: 22 tests + 1 doctest, including minimum-age mapping.
 - `godot_ext`: 142 tests, including research JSON roundtrip/old save, unknown completed nodes, and structure age helpers.
+- Godot headless smoke (`scripts/smoke_research_ui.sh`): `RESEARCH_UI status=ok checks=245 open=1 rows=14 nav=1 locked=1 confirm=1 cancel=1 unlock=1 spend=1 pad=1 readonly=1 i18n=1 restrict=1` — 14-row age grouping, five statuses, keyboard/pad/scroll, Cancel-default confirmation, exact spend, named refusals, `Y` shortcut, EN/DE, pseudo a11y bounds, Reduced motion, photo-mode restriction, and unchanged checksums/save absence.
 - Workspace: **1154 tests** (1149 unit/integration + 5 doctests, all passing). Verified on 2026-11-23 at master `a39a6bd`.
 
 ## 9. Limits
@@ -175,7 +182,7 @@ The scene smoke:
 - Research generation is population plus covered school output; universities and libraries do not add output yet.
 - The default tree is compiled in; runtime modded trees are not loaded.
 - Only structural systems are gated by age; materials, props, and blueprint libraries are not.
-- `Y` always chooses the cheapest available node; there is no branch UI or queue.
+- `Y` still chooses the cheapest available node; the modal panel is a flat age-grouped list with no branch graph, search, or queue.
 - The tree has no repeatable, mutually exclusive, or hidden nodes.
 - Research is global, not per settlement or district.
 - Costs and the 0.05 rate are draft balance, not a tuned campaign curve.
@@ -187,7 +194,7 @@ The scene smoke:
 ## 10. Next
 
 1. 4.4: starter content and age-specific trades; civic school output and service tiers are in [[62 - Civic Services]].
-2. Load a tree from a resource pack and expose branch/search UI.
+2. Load a tree from a resource pack; add branch-graph/search UI beyond the flat age-grouped panel.
 3. Gate materials and blueprint libraries by age, not only structure systems.
 4. Add research policies and speed modifiers.
 5. Feed research progress into the dashboard advisor and the 30-day runner.
