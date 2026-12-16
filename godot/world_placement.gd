@@ -59,6 +59,7 @@ const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
 const BuildCatalog = preload("res://build_catalog.gd")
 const ResearchPanel = preload("res://research_panel.gd")
+const PlacementStats = preload("res://placement_stats.gd")
 const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
@@ -851,6 +852,16 @@ var _first_hour_coverage_seen := false
 ## assembles the state from bridge reads; the card never mutates anything.
 var building_detail
 var building_detail_refresh_accum := 0.0
+## Read-only armed-blueprint facts (docs/100 B-100). Presentation only; the
+## world owns the bridge reads and refreshes it only when the armed blueprint,
+## rotation, preview or city age changes.
+var placement_stats
+var _placement_starter_items: Dictionary = {}
+var _placement_starter_age := ""
+var _placement_starter_loaded := false
+var _placement_stats_key := ""
+var _placement_stats_city_age := ""
+var _placement_stats_updates := 0
 var _starter_categories: Dictionary = {}
 var _starter_categories_loaded := false
 var status_label: Label
@@ -1608,6 +1619,7 @@ func _process(delta: float) -> void:
 	_tick_milestones(delta)
 	_tick_achievements(delta)
 	_refresh_free_play_hint()
+	_sync_placement_stats_visibility()
 	if settlement_screen_visible:
 		return
 	if _autosave_enabled and _autosave_interval > 0.0:
@@ -3241,6 +3253,13 @@ func _setup_ui() -> void:
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status_label.add_theme_color_override("font_color", ContrastAudit.HUD_TEXT_COLOR)
 	box.add_child(status_label)
+	# Compact read-only preview of the armed blueprint, inside the HUD column
+	# so it never covers the HUD or bottom controls and never takes focus.
+	placement_stats = PlacementStats.new()
+	placement_stats.name = "PlacementStats"
+	placement_stats.configure(i18n)
+	placement_stats.visible = false
+	box.add_child(placement_stats)
 	# Compact "next 3 days" forecast, directly under the status lines. It reads
 	# the same deterministic schedule as the rain/snow layer and hides itself
 	# when `[gameplay] weather_visuals` is off.
@@ -3633,6 +3652,7 @@ func _setup_data_table() -> void:
 
 func _on_data_table_closed() -> void:
 	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
 
@@ -3733,6 +3753,7 @@ func _setup_events_panel(layer: CanvasLayer) -> void:
 
 func _on_events_panel_closed() -> void:
 	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
 
@@ -4291,6 +4312,7 @@ func land_value_overlay_snapshot() -> Dictionary:
 
 func _on_land_value_panel_closed() -> void:
 	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
 	if not (photo_mode != null and photo_mode.is_active()):
 		if dashboard_visible and advisor_panel != null and _advisor_return_row >= 0 \
 				and advisor_panel.focus_index(_advisor_return_row):
@@ -4604,12 +4626,16 @@ func _toggle_data_table() -> bool:
 	if data_table == null:
 		return false
 	if data_table.is_open():
-		return data_table.close()
+		if not data_table.close():
+			return false
+		_sync_placement_stats_visibility()
+		return true
 	if photo_gallery != null and photo_gallery.is_open():
 		photo_gallery.close()
 	if not data_table.open(data_table_state(), _active_data_table_overlay()):
 		return false
 	_set_cameras_frozen(true)
+	_sync_placement_stats_visibility()
 	return true
 
 
@@ -4629,6 +4655,7 @@ func _setup_achievements(layer: CanvasLayer) -> void:
 
 func _on_achievements_closed() -> void:
 	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
 
@@ -4674,6 +4701,7 @@ func _setup_build_catalog(layer: CanvasLayer) -> void:
 
 func _on_build_catalog_closed() -> void:
 	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
 
@@ -4705,13 +4733,17 @@ func _open_build_catalog() -> bool:
 	if not build_catalog.open(_build_catalog_state()):
 		return false
 	_set_cameras_frozen(true)
+	_sync_placement_stats_visibility()
 	return true
 
 
 func _close_build_catalog() -> bool:
 	if build_catalog == null or not build_catalog.is_open():
 		return false
-	return build_catalog.close()
+	if not build_catalog.close():
+		return false
+	_sync_placement_stats_visibility()
+	return true
 
 
 func _build_catalog_state() -> Dictionary:
@@ -5072,6 +5104,7 @@ func _on_achievement_claim_all_requested() -> void:
 func _photo_hud_items() -> Array:
 	var items := [
 		hud_panel,
+		placement_stats,
 		_build_pad,
 		bulldoze_button,
 		campaign_panel,
@@ -5414,6 +5447,7 @@ func _refresh_building_move_cell() -> void:
 
 ## Chip and screen-reader sync. Presentation only; safe before the UI exists.
 func _refresh_building_move() -> void:
+	_sync_placement_stats_visibility()
 	if move_chip == null or building_move == null:
 		return
 	var state: Dictionary = building_move.move_state()
@@ -6869,6 +6903,7 @@ func _open_library_picker() -> bool:
 	else:
 		_library_picker_close.grab_focus()
 	_ensure_focus_owner(_library_picker_close if _library_rows.is_empty() else _library_rows[0])
+	_sync_placement_stats_visibility()
 	return true
 
 
@@ -6878,6 +6913,7 @@ func _close_library_picker() -> void:
 	_library_picker_open = false
 	_library_picker_root.visible = false
 	_ensure_focus_owner()
+	_sync_placement_stats_visibility()
 
 
 func _refresh_library_rows() -> void:
@@ -11822,6 +11858,252 @@ func _starter_display(id: String, fallback: String) -> String:
 	return fallback if localized == key else localized
 
 
+## Placement stats visibility (docs/100 B-100). Passive overlay card: visible
+## only while a blueprint is armed for placement in Mayor mode, and hidden in
+## photo mode, modal panels, and non-placement tools. Invalid ghost sites stay
+## visible so the card sits beside the existing HUD reason.
+func _placement_stats_wanted() -> bool:
+	if placement_stats == null or mode != "mayor":
+		return false
+	if blueprint_path.is_empty() or blueprint_info.is_empty() \
+			or not bool(blueprint_info.get("ok", false)):
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if bulldoze_mode or road_mode or zone_mode or lot_mode or bus_mode:
+		return false
+	if building_move != null and building_move.is_armed():
+		return false
+	if terraform_tool != null and terraform_tool.is_armed():
+		return false
+	if pedestrian_tool != null and pedestrian_tool.is_armed():
+		return false
+	if pause_menu != null and pause_menu.is_open():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if build_catalog != null and build_catalog.is_open():
+		return false
+	if data_table != null and data_table.is_open():
+		return false
+	if events_panel != null and events_panel.is_open():
+		return false
+	if achievements_panel != null and achievements_panel.is_open():
+		return false
+	if land_value_panel != null and land_value_panel.is_open():
+		return false
+	if district_policy_panel != null and district_policy_panel.is_open():
+		return false
+	if _library_picker_open:
+		return false
+	if settlement_screen_visible or settlement_rename_visible:
+		return false
+	if building_detail != null and building_detail.is_open():
+		return false
+	return true
+
+
+## Cheap per-frame visibility sync: one boolean comparison; no bridge read,
+## dictionary, string, or allocation while visibility does not change.
+func _sync_placement_stats_visibility() -> void:
+	if placement_stats == null:
+		return
+	var wanted := _placement_stats_wanted()
+	if placement_stats.visible == wanted:
+		return
+	placement_stats.set_shown(wanted)
+	_placement_stats_updates += 1
+	if wanted:
+		_apply_placement_stats()
+
+
+func _refresh_placement_stats(city_age: String) -> void:
+	_placement_stats_city_age = city_age
+	if placement_stats == null:
+		return
+	var wanted := _placement_stats_wanted()
+	if placement_stats.visible != wanted:
+		placement_stats.set_shown(wanted)
+		_placement_stats_updates += 1
+	if not wanted:
+		return
+	_apply_placement_stats()
+
+
+func _apply_placement_stats() -> void:
+	if placement_stats == null or blueprint_info.is_empty():
+		return
+	var id := str(blueprint_info.get("id", ""))
+	var hash := str(blueprint_info.get("hash", ""))
+	var key := "%s|%s|%s|%s|%s|%s|%s|%s" % [
+		blueprint_path,
+		id,
+		hash,
+		rotation_deg,
+		preview_error,
+		"1" if preview_valid else "0",
+		_placement_stats_city_age,
+		i18n.locale(),
+	]
+	if key == _placement_stats_key:
+		return
+	_placement_stats_key = key
+	var item := _placement_starter_item(id, _placement_stats_city_age)
+	placement_stats.refresh(_placement_stats_state(item))
+	_placement_stats_updates += 1
+
+
+## Starter metadata for the armed blueprint, cached by city age. `starter_library`
+## is only asked when the age changes (or on first use), never per frame.
+func _placement_starter_item(id: String, city_age: String) -> Dictionary:
+	if id.is_empty():
+		return {}
+	if not _placement_starter_loaded or city_age != _placement_starter_age:
+		_placement_starter_loaded = true
+		_placement_starter_age = city_age
+		_placement_starter_items.clear()
+		if core != null:
+			var catalog: Dictionary = core.starter_library(SEED)
+			if bool(catalog.get("ok", false)):
+				for item in catalog.get("items", []):
+					if item is Dictionary:
+						_placement_starter_items[str(item.get("id", ""))] = item
+	return _placement_starter_items.get(id, {})
+
+
+## Rotated world-axis footprint from the blueprint's local bounds/footprint and
+## the current rotation. The bridge's plan footprint is preferred when valid.
+func _placement_stats_footprint(item: Dictionary) -> Array:
+	var plan_footprint = preview_validation.get("footprint", null)
+	if bool(preview_validation.get("ok", false)) \
+			and (plan_footprint is Array or plan_footprint is PackedFloat32Array) \
+			and plan_footprint.size() == 2:
+		return [float(plan_footprint[0]), float(plan_footprint[1])]
+	var width := -1.0
+	var depth := -1.0
+	var bounds: PackedFloat32Array = blueprint_info.get("bounds", PackedFloat32Array())
+	if bounds.size() == 3 and is_finite(bounds[0]) and is_finite(bounds[2]) \
+			and bounds[0] > 0.0 and bounds[2] > 0.0:
+		width = bounds[0]
+		depth = bounds[2]
+	else:
+		var local_footprint = item.get("footprint", null)
+		if (local_footprint is Array or local_footprint is PackedFloat32Array) \
+				and local_footprint.size() == 2:
+			width = float(local_footprint[0])
+			depth = float(local_footprint[1])
+	if not is_finite(width) or not is_finite(depth) or width <= 0.0 or depth <= 0.0:
+		return []
+	if posmod(rotation_deg, 180) == 90:
+		return [depth, width]
+	return [width, depth]
+
+
+func _placement_stats_state(item: Dictionary) -> Dictionary:
+	var info: Dictionary = blueprint_info
+	var id := str(info.get("id", ""))
+	var name_text := str(info.get("name", item.get("name", "")))
+	var state: Dictionary = {
+		"blueprint_id": id,
+		"name": name_text,
+		"city_age": _placement_stats_city_age,
+		"preview_valid": preview_valid,
+	}
+	var missing: Dictionary = {}
+	if name_text.strip_edges() == "":
+		missing["name"] = "base.ui.placement_stats.missing.name"
+	if item.is_empty():
+		missing["category"] = "base.ui.placement_stats.missing.category"
+		missing["age"] = "base.ui.placement_stats.missing.age"
+	else:
+		state["category"] = str(item.get("category", ""))
+		var age := str(item.get("age", ""))
+		if age == "":
+			missing["age"] = "base.ui.placement_stats.missing.age"
+		else:
+			state["age"] = age
+			state["age_available"] = bool(item.get("available", true))
+	var footprint := _placement_stats_footprint(item)
+	if footprint.size() == 2:
+		state["footprint"] = footprint
+	else:
+		missing["footprint"] = "base.ui.placement_stats.missing.footprint"
+	var has_cost := false
+	var total := 0.0
+	if info.has("material_cost"):
+		total = float(info.get("material_cost", 0.0))
+		has_cost = is_finite(total) and total >= 0.0
+	elif item.has("material_cost"):
+		total = float(item.get("material_cost", 0.0))
+		has_cost = is_finite(total) and total >= 0.0
+	if has_cost:
+		state["material_cost"] = total
+		# Mirrors `first_construction_payment`: 3% Survey installment rounded
+		# to cents by the bridge before charging.
+		state["first_payment"] = snappedf(total * 0.03, 0.01)
+	else:
+		missing["cost"] = "base.ui.placement_stats.missing.cost"
+	if info.has("solid_voxels"):
+		state["solid_voxels"] = maxi(0, int(info.get("solid_voxels", 0)))
+	else:
+		missing["materials"] = "base.ui.placement_stats.missing.materials"
+	var has_capacity := false
+	if info.has("resident_capacity"):
+		state["resident_capacity"] = maxi(0, int(info.get("resident_capacity", 0)))
+		has_capacity = true
+	elif item.has("resident_capacity"):
+		state["resident_capacity"] = maxi(0, int(item.get("resident_capacity", 0)))
+		has_capacity = true
+	if info.has("job_slots"):
+		state["job_slots"] = maxi(0, int(info.get("job_slots", 0)))
+		has_capacity = true
+	elif item.has("job_slots"):
+		state["job_slots"] = maxi(0, int(item.get("job_slots", 0)))
+		has_capacity = true
+	if not has_capacity:
+		missing["capacity"] = "base.ui.placement_stats.missing.capacity"
+	# Not exposed by current blueprint payloads: never invent a value.
+	missing["effect"] = "base.ui.placement_stats.missing.no_effect"
+	missing["upkeep"] = "base.ui.placement_stats.missing.no_upkeep"
+	var structure = info.get("structure", {})
+	if structure is Dictionary and not (structure as Dictionary).is_empty() \
+			and bool(structure.get("present", false)):
+		state["structure"] = (structure as Dictionary).duplicate(true)
+		if not bool(structure.get("valid", false)):
+			missing["structure"] = "base.ui.placement_stats.missing.structure_invalid"
+	else:
+		missing["structure"] = "base.ui.placement_stats.missing.no_structure"
+	if not item.is_empty() and item.has("age") and not bool(item.get("available", true)):
+		state["requirement"] = {
+			"kind": "age_locked",
+			"age": str(item.get("age", "")),
+			"city_age": _placement_stats_city_age,
+		}
+	elif preview_error == "age_locked":
+		state["requirement"] = {
+			"kind": "structure_locked",
+			"city_age": _placement_stats_city_age,
+		}
+	elif not item.is_empty() and item.has("age"):
+		state["requirement"] = {"kind": "none"}
+	else:
+		missing["requirement"] = "base.ui.placement_stats.missing.no_requirement"
+	state["missing"] = missing
+	return state
+
+
+## Read-only snapshot used by the placement-stats smoke.
+func placement_stats_snapshot() -> Dictionary:
+	return {
+		"present": placement_stats != null,
+		"visible": placement_stats != null and placement_stats.visible,
+		"updates": _placement_stats_updates,
+		"starter_age": _placement_starter_age,
+		"starter_loaded": _placement_starter_loaded,
+		"panel": placement_stats.accessibility_snapshot() if placement_stats != null else {},
+	}
+
+
 func _utility_display(kind: String) -> String:
 	return _content_display("base.content.utility.%s" % kind, kind)
 
@@ -11956,6 +12238,8 @@ func _update_hud() -> void:
 	weather_effect_text = _weather_effect_text(construction)
 	var city: Dictionary = core.city_summary()
 	var progression: Dictionary = core.progression_state(SEED)
+	var city_age := str(progression.get("age", "")) if bool(progression.get("ok", false)) else ""
+	_refresh_placement_stats(city_age)
 	var age_text := "—"
 	if bool(progression.get("ok", false)):
 		var next_age := str(progression.get("next_age", ""))
@@ -12532,7 +12816,9 @@ func _show_building_detail() -> bool:
 		return false
 	if citizen_visible:
 		_close_citizen_panel()
-	return building_detail.show_state(state)
+	var shown: bool = building_detail.show_state(state)
+	_sync_placement_stats_visibility()
+	return shown
 
 
 func _update_building_detail() -> void:
@@ -12788,6 +13074,7 @@ func _close_building_detail() -> bool:
 	if building_detail == null or not building_detail.is_open():
 		return false
 	building_detail.close()
+	_sync_placement_stats_visibility()
 	_ensure_focus_owner(_build_pad)
 	return true
 
@@ -13624,6 +13911,7 @@ func _enter_photo_mode() -> bool:
 	_refresh_zone_heat()
 	_refresh_pedestrian_overlay()
 	_refresh_radius_preview()
+	_sync_placement_stats_visibility()
 	return true
 
 
@@ -13659,6 +13947,7 @@ func _exit_photo_mode() -> bool:
 	_refresh_zone_heat()
 	_refresh_pedestrian_overlay()
 	_refresh_radius_preview()
+	_sync_placement_stats_visibility()
 	return true
 
 
@@ -16137,6 +16426,7 @@ func _on_dashboard_policy_row_pressed() -> void:
 
 
 func _on_district_policy_panel_closed() -> void:
+	_sync_placement_stats_visibility()
 	if photo_mode != null and photo_mode.is_active():
 		return
 	if dashboard_visible and dashboard_policy_button != null:
@@ -19302,6 +19592,7 @@ func _open_pause_menu() -> bool:
 	if radius_preview != null:
 		radius_preview_was_armed = false
 		radius_preview.hide_preview("pause")
+	_sync_placement_stats_visibility()
 	return true
 
 
@@ -20380,6 +20671,7 @@ func _open_controls_help() -> bool:
 	if mode == "architect" and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_set_cameras_frozen(true)
+	_sync_placement_stats_visibility()
 	return true
 
 
@@ -20389,6 +20681,7 @@ func _close_controls_help() -> bool:
 	_set_cameras_frozen(false)
 	if mode == "architect" and DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_sync_placement_stats_visibility()
 	return true
 
 
