@@ -36,6 +36,7 @@ const UtilityLines = preload("res://utility_lines.gd")
 const BusLines = preload("res://bus_lines.gd")
 const BusMarkers = preload("res://bus_markers.gd")
 const BudgetBreakdown = preload("res://budget_breakdown.gd")
+const ZoneGrowthPanel = preload("res://zone_growth_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -810,6 +811,7 @@ var bus_markers_chip: PanelContainer
 var bus_markers_chip_label: Label
 var bus_markers_button: Button
 var budget_panel: VBoxContainer
+var zone_growth_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
 ## Focusable F1 dashboard row that launches the in-game district policy rate
@@ -3071,6 +3073,10 @@ func _setup_ui() -> void:
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
 	dashboard_box.add_child(budget_panel)
+	zone_growth_panel = ZoneGrowthPanel.new()
+	zone_growth_panel.name = "ZoneGrowthPanel"
+	zone_growth_panel.configure(i18n)
+	dashboard_box.add_child(zone_growth_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -12160,6 +12166,8 @@ func _update_dashboard() -> void:
 		zone_mix_panel.refresh(core.zone_mix_state(SEED), selected_settlement_id)
 	if budget_panel != null:
 		budget_panel.refresh(core.budget_breakdown(SEED))
+	if zone_growth_panel != null:
+		zone_growth_panel.refresh(core.zone_growth_readiness(SEED))
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
