@@ -44,6 +44,7 @@ const PhotoGallery = preload("res://photo_gallery.gd")
 const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
+const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
 const EventMarkers = preload("res://event_markers.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
@@ -370,6 +371,19 @@ const POLICY_MIN_TAX := 0.25
 const POLICY_MAX_TAX := 4.0
 const POLICY_MAX_FUNDING := 2.0
 const POLICY_STEP_SNAP := 0.01
+## Per-zone rate and service funding percentage editor bounds (mirrors
+## `core_city::policy`). The same projection reference base as the standalone
+## editor keeps the monthly-income figures comparable between both scenes.
+const POLICY_MIN_ZONE_RATE := 50
+const POLICY_MAX_ZONE_RATE := 150
+const POLICY_MIN_FUNDING_PERCENT := 50
+const POLICY_MAX_FUNDING_PERCENT := 150
+const POLICY_PERCENT_STEP := 5
+const POLICY_PROJECTION_RESIDENTS := 1000
+const POLICY_PROJECTION_JOBS := 500
+const DASHBOARD_POLICY_ROW_PAD_ACTIONS := [
+	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
+]
 
 ## Effective key for a rebindable non-movement action. The mayor hotkey match
 ## and the headless smoke share this lookup, so a Settings rebind applies here
@@ -768,6 +782,12 @@ var _bus_last_commit: Dictionary = {}
 var budget_panel: VBoxContainer
 var dashboard_hint: Label
 var dashboard_policy_hint: Label
+## Focusable F1 dashboard row that launches the in-game district policy rate
+## and service funding editor, plus that modal panel.
+var dashboard_policy_box: VBoxContainer
+var dashboard_policy_button: Button
+var dashboard_policy_detail: Label
+var district_policy_panel
 # Off-screen, zero-alpha Label proxies that expose the settlement dashboard
 # blocks and the modal status line to screen readers. They never render, take
 # pointer input, or join the focus order.
@@ -1680,6 +1700,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.ctrl_pressed
 				)
 		return
+	# District policy rates modal: Esc/B cancels, arrows step, and every other
+	# key is consumed by the panel while it is open.
+	if district_policy_panel != null and district_policy_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			district_policy_panel.handle_key(
+				event.physical_keycode,
+				event.shift_pressed,
+				event.ctrl_pressed
+			)
+		return
 	# Achievements modal: Ctrl+A was verified free (camera presets are Ctrl+1..4
 	# and no build action uses Ctrl+A). Photo mode hides the panel and refuses
 	# to open it.
@@ -2046,6 +2076,9 @@ func _unhandled_input(event: InputEvent) -> void:
 							_policy_create_default()
 					elif event.shift_pressed and not event.ctrl_pressed:
 						_toggle_pedestrian_tool()
+				KEY_D:
+					if event.shift_pressed and dashboard_visible:
+						_open_district_policy_panel()
 				KEY_J:
 					if dashboard_visible:
 						_policy_toggle_construction()
@@ -2882,6 +2915,7 @@ func _setup_ui() -> void:
 	dashboard_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	dashboard_text.custom_minimum_size = Vector2(0.0, 420.0)
 	dashboard_box.add_child(dashboard_text)
+	_setup_dashboard_policy_row(dashboard_box)
 	budget_panel = BudgetBreakdown.new()
 	budget_panel.name = "BudgetBreakdown"
 	budget_panel.configure(i18n)
@@ -3003,6 +3037,7 @@ func _setup_ui() -> void:
 	perf_hud.configure(self)
 	_setup_events_panel(layer)
 	_setup_achievements(layer)
+	_setup_district_policy_panel(layer)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3062,6 +3097,78 @@ func _on_data_table_closed() -> void:
 	_set_cameras_frozen(false)
 	if not (photo_mode != null and photo_mode.is_active()):
 		_ensure_focus_owner(_build_pad)
+
+
+## Focusable F1 dashboard row for the containing district policy's zone rates
+## and service funding. Enter/click or `Shift+D` opens the focused editor.
+func _setup_dashboard_policy_row(dashboard_box: VBoxContainer) -> void:
+	dashboard_policy_box = VBoxContainer.new()
+	dashboard_policy_box.name = "DashboardPolicyRow"
+	dashboard_policy_box.add_theme_constant_override("separation", 0)
+	dashboard_box.add_child(dashboard_policy_box)
+	dashboard_policy_button = Button.new()
+	dashboard_policy_button.name = "DashboardPolicyRates"
+	dashboard_policy_button.focus_mode = Control.FOCUS_ALL
+	dashboard_policy_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	dashboard_policy_button.custom_minimum_size = Vector2(0.0, 26.0)
+	dashboard_policy_button.add_theme_font_size_override("font_size", 13)
+	dashboard_policy_button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_color_override("font_focus_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_color_override("font_hover_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_color_override("font_pressed_color", Color(0.88, 0.91, 0.95))
+	dashboard_policy_button.add_theme_stylebox_override("normal", _dashboard_policy_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0)))
+	dashboard_policy_button.add_theme_stylebox_override("hover", _dashboard_policy_style(Color(0.12, 0.15, 0.19, 0.6), Color(0.35, 0.42, 0.5)))
+	dashboard_policy_button.add_theme_stylebox_override("pressed", _dashboard_policy_style(Color(0.08, 0.1, 0.14, 0.8), Color(0.98, 0.78, 0.25, 0.7)))
+	dashboard_policy_button.add_theme_stylebox_override("focus", _dashboard_policy_focus_ring())
+	dashboard_policy_button.pressed.connect(_on_dashboard_policy_row_pressed)
+	dashboard_policy_box.add_child(dashboard_policy_button)
+	dashboard_policy_detail = Label.new()
+	dashboard_policy_detail.name = "DashboardPolicyRatesDetail"
+	dashboard_policy_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dashboard_policy_detail.add_theme_font_size_override("font_size", 12)
+	dashboard_policy_detail.add_theme_color_override("font_color", Color(0.66, 0.71, 0.78))
+	dashboard_policy_detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dashboard_policy_detail.focus_mode = Control.FOCUS_NONE
+	dashboard_policy_box.add_child(dashboard_policy_detail)
+
+
+func _dashboard_policy_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(5)
+	style.content_margin_left = 8.0
+	style.content_margin_right = 8.0
+	style.content_margin_top = 3.0
+	style.content_margin_bottom = 3.0
+	return style
+
+
+func _dashboard_policy_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.08, 0.1, 0.14, 0.86)
+	ring.border_color = Color(0.98, 0.78, 0.25, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
+
+
+func _focus_dashboard_policy_row() -> bool:
+	if dashboard_policy_button == null or not dashboard_policy_button.is_inside_tree() \
+			or not dashboard_policy_button.is_visible_in_tree():
+		return false
+	dashboard_policy_button.grab_focus()
+	return dashboard_policy_button.has_focus()
+
+
+func _setup_district_policy_panel(layer: CanvasLayer) -> void:
+	district_policy_panel = DistrictPolicyPanel.new()
+	district_policy_panel.name = "DistrictPolicyPanel"
+	layer.add_child(district_policy_panel)
+	district_policy_panel.configure(i18n)
+	district_policy_panel.confirm_requested.connect(_on_district_policy_confirm_requested)
+	district_policy_panel.closed.connect(_on_district_policy_panel_closed)
 
 
 ## City events calendar (Ctrl+E). The panel is presentation and emits
@@ -3696,6 +3803,7 @@ func _photo_hud_items() -> Array:
 		events_panel,
 		pedestrian_chip,
 		achievements_panel,
+		district_policy_panel,
 		bus_chip,
 		bus_button,
 	]
@@ -4658,6 +4766,15 @@ func _input(event: InputEvent) -> void:
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
 			return
+	if district_policy_panel != null and district_policy_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var policy_panel_action := _gamepad_action_for_event(event)
+			if not policy_panel_action.is_empty():
+				district_policy_panel.handle_pad(policy_panel_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The photo gallery is modal inside photo mode: it takes its keys and pads
 	# here, before GUI focus navigation, so arrows drive the thumbnail grid and
 	# never fall through to the camera or the build dispatcher.
@@ -4821,6 +4938,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		return false
 	if achievements_panel != null and achievements_panel.is_open():
 		return achievements_panel.handle_pad(action)
+	if district_policy_panel != null and district_policy_panel.is_open():
+		return district_policy_panel.handle_pad(action)
 	# The pad mirrors the keyboard contract: no build action runs in photo mode.
 	if _editing_blocked():
 		return false
@@ -4876,13 +4995,28 @@ func _dispatch_gamepad(action: String) -> bool:
 		handled = _gamepad_library_dialog(action)
 	elif pause_menu != null and pause_menu.is_open():
 		handled = _gamepad_pause_dialog(action)
+	elif dashboard_visible and dashboard_policy_button != null \
+			and dashboard_policy_button.has_focus() \
+			and DASHBOARD_POLICY_ROW_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_accept":
+			handled = _open_district_policy_panel()
+		elif action == "ui_down" and budget_panel != null:
+			handled = budget_panel.focus_first()
+		elif action == "ui_up" and demand_panel != null:
+			handled = demand_panel.focus_last()
+		else:
+			handled = true
 	elif dashboard_visible and budget_panel != null and budget_panel.has_row_focus() \
 			and BUDGET_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and budget_panel.focused_index() == 0 \
-				and demand_panel != null:
-			handled = demand_panel.focus_last()
+		elif action == "ui_up" and budget_panel.focused_index() == 0:
+			if dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif demand_panel != null:
+				handled = demand_panel.focus_last()
 		else:
 			handled = budget_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
@@ -4890,9 +5024,11 @@ func _dispatch_gamepad(action: String) -> bool:
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_down" \
-				and demand_panel.focused_index() == demand_panel.rows().size() - 1 \
-				and budget_panel != null:
-			handled = budget_panel.focus_first()
+				and demand_panel.focused_index() == demand_panel.rows().size() - 1:
+			if dashboard_policy_button != null:
+				handled = _focus_dashboard_policy_row()
+			elif budget_panel != null:
+				handled = budget_panel.focus_first()
 		else:
 			handled = demand_panel.handle_pad(action)
 	else:
@@ -10477,6 +10613,8 @@ func _enter_photo_mode() -> bool:
 		_close_events_panel()
 	if achievements_panel != null and achievements_panel.is_open():
 		achievements_panel.close()
+	if district_policy_panel != null and district_policy_panel.is_open():
+		district_policy_panel.cancel()
 	if bus_mode:
 		_exit_bus_mode()
 	# Carry the HUD rate into photo mode unless the caller already chose one,
@@ -10840,6 +10978,8 @@ func _close_settlement_screen() -> void:
 func _toggle_dashboard() -> bool:
 	if settlement_screen_visible:
 		_close_settlement_screen()
+	if district_policy_panel != null and district_policy_panel.is_open():
+		district_policy_panel.cancel()
 	dashboard_visible = not dashboard_visible
 	settlement_release_armed_id = -1
 	settlement_remove_armed_id = -1
@@ -11071,6 +11211,7 @@ func _update_dashboard() -> void:
 		SEED, district_center.x, district_center.y, DISTRICT_RADIUS_M
 	)
 	var policy_state: Dictionary = core.district_policies_state(SEED)
+	_refresh_dashboard_policy_row(policy_state)
 	_update_dashboard_settlement_a11y(settlement_state, district, policy_state)
 	_refresh_demand_hints()
 	_refresh_waste_state()
@@ -12602,6 +12743,286 @@ func _policy_refresh_dashboard() -> void:
 	dashboard_refresh_accum = 0.0
 	if dashboard_visible:
 		_update_dashboard()
+
+
+# --- In-game district policy rates panel (docs/57 §5.3) --------------------
+
+func _on_dashboard_policy_row_pressed() -> void:
+	_open_district_policy_panel()
+
+
+func _on_district_policy_panel_closed() -> void:
+	if photo_mode != null and photo_mode.is_active():
+		return
+	if dashboard_visible and dashboard_policy_button != null:
+		dashboard_policy_button.grab_focus()
+	else:
+		_ensure_focus_owner(_build_pad)
+
+
+## Open the focused editor for the smallest-id policy containing the same
+## district centre as the Policies section. Read-only projections are passed
+## as a bound callable; every write stays behind the Confirm signal.
+func _open_district_policy_panel() -> bool:
+	if district_policy_panel == null or not dashboard_visible:
+		return false
+	if district_policy_panel.is_open():
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	var target := _policy_edit_target(SEED)
+	var model := {
+		"ok": bool(target.get("ok", false)),
+		"error_code": str(target.get("error_code", "")),
+	}
+	if bool(target.get("ok", false)):
+		var policy: Dictionary = target.get("policy", {})
+		var id := int(policy.get("id", 0))
+		var reference := _policy_service_upkeep_reference()
+		var reference_ok := bool(reference.get("ok", false))
+		var base_per_day := float(reference.get("base_per_day", -1.0)) if reference_ok else -1.0
+		var month_days := float(reference.get("month_days", 30.0)) if reference_ok else 30.0
+		model["policy_id"] = id
+		model["policy_name"] = str(policy.get("name", ""))
+		model["committed"] = _policy_editable_values(policy)
+		model["projection_residents"] = POLICY_PROJECTION_RESIDENTS
+		model["projection_jobs"] = POLICY_PROJECTION_JOBS
+		model["preview"] = Callable(self, "_district_policy_preview").bind(
+			id, base_per_day, month_days
+		)
+	return district_policy_panel.open_panel(model)
+
+
+func _district_policy_preview(
+	pending: Dictionary, id: int, service_base_per_day: float, month_days: float
+) -> Dictionary:
+	if core == null or id <= 0:
+		return {}
+	var zone: Dictionary = core.district_policy_zone_projection(
+		SEED,
+		id,
+		int(pending.get("residential", 100)),
+		int(pending.get("commercial", 100)),
+		int(pending.get("industrial", 100)),
+		POLICY_PROJECTION_RESIDENTS,
+		POLICY_PROJECTION_JOBS
+	)
+	var funding: Dictionary = {"ok": false, "error_code": "unavailable"}
+	if is_finite(service_base_per_day) and service_base_per_day >= 0.0:
+		funding = core.district_policy_service_funding_projection(
+			SEED,
+			id,
+			int(pending.get("funding", 100)),
+			service_base_per_day
+		)
+	return {
+		"zone": zone,
+		"funding": funding,
+		"month_days": month_days,
+		"service_base_per_day": service_base_per_day,
+	}
+
+
+## Neutral civic-service upkeep per day from the dashboard's existing budget
+## breakdown payload. Closed/unavailable treasury data returns ok=false so the
+## panel shows the unavailable line instead of a fabricated base.
+func _policy_service_upkeep_reference() -> Dictionary:
+	if core == null:
+		return {"ok": false}
+	var budget: Dictionary = core.budget_breakdown(SEED)
+	if not bool(budget.get("ok", false)) or not bool(budget.get("open", false)):
+		return {"ok": false}
+	var month_days := 30.0
+	var period = budget.get("period", null)
+	if period is Dictionary:
+		var raw_days = (period as Dictionary).get("month_days", null)
+		if _policy_is_number(raw_days) and is_finite(float(raw_days)) and float(raw_days) > 0.0:
+			month_days = float(raw_days)
+	for line in budget.get("lines", []):
+		if not (line is Dictionary):
+			continue
+		var entry: Dictionary = line
+		if str(entry.get("category", "")) != "service_funding":
+			continue
+		if not bool(entry.get("available", false)):
+			continue
+		var amount = entry.get("amount", null)
+		if _policy_is_number(amount):
+			return {
+				"ok": true,
+				"base_per_day": maxf(0.0, float(amount) / month_days),
+				"month_days": month_days,
+			}
+	return {"ok": false}
+
+
+## Stored whole-percentage view used by the dashboard row and the panel.
+## Zone rates default to neutral 100% and are clamped by the bridge payload;
+## service funding reads the bridge's stored percentage and preserves a
+## legacy out-of-band multiplier so the panel can show and normalise it.
+func _policy_zone_rates(policy: Dictionary) -> Dictionary:
+	var rates := {"residential": 100, "commercial": 100, "industrial": 100}
+	var raw = policy.get("zone_rates", null)
+	if raw is Dictionary:
+		for zone in ["residential", "commercial", "industrial"]:
+			var value = (raw as Dictionary).get(zone, 100)
+			if _policy_is_number(value):
+				rates[zone] = clampi(
+					int(round(float(value))),
+					POLICY_MIN_ZONE_RATE,
+					POLICY_MAX_ZONE_RATE
+				)
+	return rates
+
+
+func _policy_editable_values(policy: Dictionary) -> Dictionary:
+	var rates := _policy_zone_rates(policy)
+	var funding := 100
+	var percent = policy.get("service_funding_percent", null)
+	if _policy_is_number(percent):
+		funding = int(round(float(percent)))
+	else:
+		var multiplier = policy.get("service_funding", null)
+		if _policy_is_number(multiplier):
+			funding = int(round(float(multiplier) * 100.0))
+	return {
+		"residential": int(rates.get("residential", 100)),
+		"commercial": int(rates.get("commercial", 100)),
+		"industrial": int(rates.get("industrial", 100)),
+		"funding": funding,
+	}
+
+
+func _refresh_dashboard_policy_row(policy_state: Dictionary) -> void:
+	if dashboard_policy_button == null:
+		return
+	var title: String = i18n.t("base.ui.district_policy.row_title")
+	var key_hint: String = i18n.t("base.ui.district_policy.row_key_hint")
+	dashboard_policy_button.text = "%s · %s" % [title, key_hint]
+	var summary := ""
+	if not bool(policy_state.get("ok", false)):
+		summary = i18n.t("base.ui.dashboard.body.policies_unavailable")
+	else:
+		var policy := _containing_policy(_policy_array(policy_state), _district_center_xz())
+		if policy.is_empty():
+			summary = i18n.t("base.ui.district_policy.row_unavailable")
+		else:
+			var values := _policy_editable_values(policy)
+			summary = i18n.t("base.ui.district_policy.row_summary", {
+				"residential": i18n.format_int(int(values.get("residential", 100))),
+				"commercial": i18n.format_int(int(values.get("commercial", 100))),
+				"industrial": i18n.format_int(int(values.get("industrial", 100))),
+				"funding": i18n.format_int(int(values.get("funding", 100))),
+			})
+	if dashboard_policy_detail != null:
+		dashboard_policy_detail.text = summary
+		dashboard_policy_detail.accessibility_name = title.left(92)
+		dashboard_policy_detail.accessibility_description = summary.left(92)
+	dashboard_policy_button.accessibility_name = title.left(92)
+	dashboard_policy_button.accessibility_description = ("%s · %s" % [summary, key_hint]).left(92)
+
+
+## Apply only the pending rates/funding through the dedicated bridge setters.
+## An unchanged request writes nothing and returns unchanged=true.
+func _confirm_district_policy_changes(pending: Dictionary) -> Dictionary:
+	var target := _policy_edit_target(SEED)
+	if not bool(target.get("ok", false)):
+		return {"ok": false, "error_code": str(target.get("error_code", "no_policy"))}
+	var policy: Dictionary = target.get("policy", {})
+	var id := int(policy.get("id", 0))
+	if id <= 0:
+		return {"ok": false, "error_code": "invalid_record"}
+	var current := _policy_editable_values(policy)
+	var requested := {
+		"residential": clampi(
+			int(pending.get("residential", 100)),
+			POLICY_MIN_ZONE_RATE,
+			POLICY_MAX_ZONE_RATE
+		),
+		"commercial": clampi(
+			int(pending.get("commercial", 100)),
+			POLICY_MIN_ZONE_RATE,
+			POLICY_MAX_ZONE_RATE
+		),
+		"industrial": clampi(
+			int(pending.get("industrial", 100)),
+			POLICY_MIN_ZONE_RATE,
+			POLICY_MAX_ZONE_RATE
+		),
+		"funding": clampi(
+			int(pending.get("funding", 100)),
+			POLICY_MIN_FUNDING_PERCENT,
+			POLICY_MAX_FUNDING_PERCENT
+		),
+	}
+	var rates_changed := int(requested["residential"]) != int(current["residential"]) \
+		or int(requested["commercial"]) != int(current["commercial"]) \
+		or int(requested["industrial"]) != int(current["industrial"])
+	var funding_changed := int(requested["funding"]) != int(current["funding"])
+	if not rates_changed and not funding_changed:
+		return {"ok": true, "unchanged": true, "policy": policy}
+	var latest: Dictionary = policy
+	if rates_changed:
+		var rates_result: Dictionary = core.district_policy_set_zone_tax_rates(
+			SEED,
+			id,
+			int(requested["residential"]),
+			int(requested["commercial"]),
+			int(requested["industrial"])
+		)
+		if not bool(rates_result.get("ok", false)):
+			return {"ok": false, "error_code": _policy_error_code(rates_result)}
+		latest = rates_result.get("policy", latest)
+	if funding_changed:
+		var funding_result: Dictionary = core.district_policy_set_service_funding(
+			SEED, id, int(requested["funding"])
+		)
+		if not bool(funding_result.get("ok", false)):
+			if rates_changed:
+				# Keep the failed confirm atomic from the dashboard's point of
+				# view: restore the rates the first setter already replaced.
+				core.district_policy_set_zone_tax_rates(
+					SEED,
+					id,
+					int(current["residential"]),
+					int(current["commercial"]),
+					int(current["industrial"])
+				)
+			return {"ok": false, "error_code": _policy_error_code(funding_result)}
+		latest = funding_result.get("policy", latest)
+	return {
+		"ok": true,
+		"policy": latest,
+		"rates_changed": rates_changed,
+		"funding_changed": funding_changed,
+		"values": requested,
+	}
+
+
+func _on_district_policy_confirm_requested(pending: Dictionary) -> void:
+	var result := _confirm_district_policy_changes(pending)
+	if bool(result.get("ok", false)):
+		var unchanged := bool(result.get("unchanged", false))
+		_set_modal(
+			i18n.t(
+				"base.ui.district_policy.no_changes" if unchanged
+				else "base.ui.district_policy.confirmed"
+			),
+			false
+		)
+		dashboard_refresh_accum = 0.0
+		if dashboard_visible:
+			_update_dashboard()
+		if district_policy_panel != null and district_policy_panel.is_open():
+			if unchanged:
+				district_policy_panel.close()
+			else:
+				district_policy_panel.notify_saved()
+		return
+	var code := str(result.get("error_code", "failed"))
+	_set_modal(i18n.t("base.ui.policies.failed", {"code": code}), true)
+	if district_policy_panel != null:
+		district_policy_panel.show_error(i18n.t("base.ui.district_policy.failed", {"code": code}))
 
 ## Smallest-id policy whose inclusive XZ circle contains `point`.
 func _containing_policy(policies: Array, point: Vector2) -> Dictionary:

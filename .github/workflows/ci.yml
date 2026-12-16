@@ -415,6 +415,7 @@ jobs:
             smoke_content_mismatch \
             smoke_policy_editor \
             smoke_tax_sliders \
+            smoke_district_policy_ui \
             smoke_blueprint_browser \
             smoke_world_library \
             smoke_road_drag \
