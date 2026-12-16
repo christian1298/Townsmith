@@ -1216,6 +1216,10 @@ const TABLES := {
 		"base.ui.photo.filter.mono": "Monochrome",
 		"base.ui.photo.filter.a11y": "Photo filter",
 		"base.ui.photo.filter.a11y_desc": "Names the active photo-mode colour filter. Press G to cycle.",
+		# Photo-mode time-of-day scrub (Z/X or pad LB/RB): presentation only.
+		"base.ui.photo.time.caption": "Time · {time} · Z/X or LB/RB scrub",
+		"base.ui.photo.time.a11y": "Photo time of day",
+		"base.ui.photo.time.a11y_desc": "Names the photo-mode time of day. Z and X or LB and RB scrub it.",
 		# Photo gallery (L / pad Y in photo mode): local thumbnails only.
 		"base.ui.photo.count": "Photos · {count}",
 		"base.ui.photo.gallery.title": "Photo gallery",
@@ -3607,6 +3611,10 @@ const TABLES := {
 		"base.ui.photo.filter.mono": "Monochrom",
 		"base.ui.photo.filter.a11y": "Fotofilter",
 		"base.ui.photo.filter.a11y_desc": "Nennt den aktiven Farbfilter im Fotomodus. Mit G weiterschalten.",
+		# Tageszeit im Fotomodus (Z/X oder Pad LB/RB): reine Darstellung.
+		"base.ui.photo.time.caption": "Zeit · {time} · Z/X oder LB/RB stellen",
+		"base.ui.photo.time.a11y": "Foto-Tageszeit",
+		"base.ui.photo.time.a11y_desc": "Nennt die Tageszeit im Fotomodus. Z und X oder LB und RB stellen sie.",
 		# Fotogalerie (L / Pad Y im Fotomodus): nur lokale Vorschaubilder.
 		"base.ui.photo.count": "Fotos · {count}",
 		"base.ui.photo.gallery.title": "Fotogalerie",
