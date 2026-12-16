@@ -2,10 +2,10 @@ extends RefCounted
 
 ## Global keybind catalog and conflict detection (docs/102, docs/100 F-4q).
 ##
-## `input_bindings.gd` owns the four movement keys and the six `[actions]`
-## rows. It cannot see the rest of the shipped shortcuts, so a rebound key can
-## silently land on the editor grid, a camera preset, a UI focus key, or a
-## system shortcut. This file is the single source of truth for **every**
+## `input_bindings.gd` owns the four movement keys and the ten `[actions]`
+## rows (including the four rebindable time controls). It cannot see the rest
+## of the shipped shortcuts, so a rebound key can silently land on the editor
+## grid, a camera preset, a UI focus key, or a system shortcut. This file is the single source of truth for **every**
 ## action that owns a key or pad button in the camera, build, editor, UI, and
 ## system groups, and it answers one question: do two actions resolve to the
 ## same input inside the same context?
@@ -50,9 +50,10 @@ const MARKER := "KEYBIND_CONFLICTS"
 
 ## Every action that owns a key or pad binding. `source` entries resolve their
 ## single key from `InputBindings` (`movement` = the four camera keys,
-## `action` = the six `[actions]` rows); entries with an explicit `slots`
-## array are fixed shipped shortcuts. `rebindable` marks the rows the Settings
-## UI can capture; the rest are still checked so a capture can be refused.
+## `action` = the ten `[actions]` rows, including the time controls); entries
+## with an explicit `slots` array are fixed shipped shortcuts. `rebindable`
+## marks the rows the Settings UI can capture; the rest are still checked so a
+## capture can be refused or surfaced in Keybind conflicts.
 ##
 ## `shift_default` on `snap` mirrors the editor: the default G only toggles
 ## snapping with Shift held, while any other captured key needs no modifier.
@@ -338,18 +339,10 @@ const TABLE := [
 	{"id": "settlement_screen", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F10, "mod": "none"},
 	]},
-	{"id": "time_pause", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
-		{"kind": "key", "code": KEY_SPACE, "mod": "none"},
-	]},
-	{"id": "time_1x", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
-		{"kind": "key", "code": KEY_1, "mod": "none"},
-	]},
-	{"id": "time_2x", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
-		{"kind": "key", "code": KEY_2, "mod": "none"},
-	]},
-	{"id": "time_4x", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
-		{"kind": "key", "code": KEY_4, "mod": "none"},
-	]},
+	{"id": "time_pause", "group": "world", "contexts": ["world"], "rebindable": true, "source": "action"},
+	{"id": "time_1x", "group": "world", "contexts": ["world"], "rebindable": true, "source": "action"},
+	{"id": "time_2x", "group": "world", "contexts": ["world"], "rebindable": true, "source": "action"},
+	{"id": "time_4x", "group": "world", "contexts": ["world"], "rebindable": true, "source": "action"},
 	{"id": "policy_create", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_P, "mod": "none"},
 	]},

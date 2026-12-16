@@ -4,11 +4,10 @@ extends Control
 ## docs/102 §2.2).
 ##
 ## The list is generated from the live binding model, never from a copied
-## key table: camera and build rows read `input_bindings.gd`, the fixed time
-## rows read `InputBindings.TIME_KEYS`, and the UI rows read the engine's
-## `InputMap`. A rebind therefore shows up the next time the panel is opened
-## (and immediately through `refresh()`), with no second source of truth to
-## drift.
+## key table: camera, build, and time rows read `input_bindings.gd`, and the
+## UI rows read the engine's `InputMap`. A rebind therefore shows up the next
+## time the panel is opened (and immediately through `refresh()`), with no
+## second source of truth to drift.
 ##
 ## The pause overlay already owns the paused tree; this panel never touches
 ## the pause state. It is a modal focus surface inside that overlay: it grabs

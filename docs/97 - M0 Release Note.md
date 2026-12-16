@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-27
 tags: [release, m0, vertical-slice]
 ---
 
@@ -340,7 +340,7 @@ When a live content pack is active its `materials.json` owns unit prices: the se
 
 #### Action rebinding
 
-Settings gained per-action capture beyond movement: `build`, `rotate`, `delete`, `snap`, `camera_preset_1`, and `camera_preset_2` can be rebound with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults. The editor reads build/delete/snap and the world reads build/rotate/delete from the same map. Contracts: `MENU_ACTION_REBIND status=ok checks=<n> rows=6 capture=1 conflict=1 reserved=1 cancel=1 reset=1` and `ACTION_REBIND status=ok checks=58 actions=6 captured=1 conflict=1 cancel=1 persist=1 reset=1`.
+Settings gained per-action capture beyond movement: `build`, `rotate`, `delete`, `snap`, `camera_preset_1`, `camera_preset_2`, and the four rebindable D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) can be rebound with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults. The editor reads build/delete/snap and the world reads build/rotate/delete and the live time keys from the same map. Contracts: `MENU_ACTION_REBIND status=ok checks=17 rows=10 capture=1 conflict=1 reserved=1 cancel=1 reset=1`, `ACTION_REBIND status=ok checks=88 actions=10 captured=1 conflict=1 cancel=1 persist=1 reset=1`, and `TIME_REBIND status=ok checks=91 default=1 capture=1 conflict=1 pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 export=1 controls=1 pad=1 i18n=1`.
 
 #### Resource-pack voxel tiles
 
@@ -436,7 +436,7 @@ Every successful save (pause Save, Save As, autosave, quick save) now captures a
 
 #### HUD time controls (D-021)
 
-A bottom-centre HUD cluster shows `Day N · HH:MM` with Pause / 1× / 2× / 4×, a visible paused banner, Space and 1/2/4 keys, and Back/A/D-pad on a pad. Single-player focus loss auto-pauses and never auto-resumes; pause freezes construction and citizen ticks while editing/removal still work. Server mode is read-only without `time.control`, exposes the vote affordance only when the host allows it, and admin presses emit the existing `time_control` commands. Contract: `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1`; [[102 - Settings and Accessibility]].
+A bottom-centre HUD cluster shows `Day N · HH:MM` with Pause / 1× / 2× / 4×, a visible paused banner, default Space and 1/2/4 keys (rebindable per profile), and Back/A/D-pad on a pad. Single-player focus loss auto-pauses and never auto-resumes; pause freezes construction and citizen ticks while editing/removal still work. Server mode is read-only without `time.control`, exposes the vote affordance only when the host allows it, and admin presses emit the existing `time_control` commands; rebound keys route through the cluster with the same rules. Contracts: `TIME_CONTROLS status=ok checks=48 pause=1 rate=1 focus=1 edit=1 frozen=1 server=1 vote=1` and `TIME_REBIND status=ok checks=91 default=1 capture=1 conflict=1 pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 export=1 controls=1 pad=1 i18n=1`; [[102 - Settings and Accessibility]].
 
 #### Bug-report bundle
 

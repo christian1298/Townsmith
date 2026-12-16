@@ -1356,6 +1356,9 @@ func _ready() -> void:
 	if user_args.has("--time-controls-smoke"):
 		_run_time_controls_smoke()
 		return
+	if user_args.has("--time-rebind-smoke"):
+		_run_time_rebind_smoke()
+		return
 	if AppState.new_city_requested \
 		and not user_args.has("--scene-smoke") \
 		and not headless:
@@ -1980,9 +1983,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
 			return
-		# D-021 HUD controls: Space toggles the design freeze and 1/2/4 set the
-		# rate. Camera preset chords and lot-zone keys are handled above or
-		# skipped by the helper.
+		# D-021 HUD controls: the current rebindable time keys toggle the
+		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
+		# keys are handled above or skipped by the helper.
 		if _handle_time_control_key(event):
 			return
 		# F11 focuses the first-hour card. It is deliberately not a modal
@@ -11008,6 +11011,11 @@ func _refresh_time_controls() -> void:
 	var seconds := fmod(maxf(_game_seconds, 0.0), LIFECYCLE_SECONDS_PER_DAY)
 	var total_minutes := floori((seconds / LIFECYCLE_SECONDS_PER_DAY) * 1440.0)
 	var time_text := "%02d:%02d" % [total_minutes / 60, total_minutes % 60]
+	if time_controls.mode() == "server":
+		# Server state arrives through `set_server_state`; the local world only
+		# keeps the clock label fresh and never overwrites authority flags.
+		time_controls.set_clock(day, time_text)
+		return
 	var reason := time_pause_reason if time_paused else ""
 	if time_controls.is_paused() != time_paused \
 			or time_controls.rate() != time_rate \
@@ -11017,10 +11025,16 @@ func _refresh_time_controls() -> void:
 
 
 func _on_time_pause_requested(paused: bool) -> void:
+	if time_controls != null and time_controls.mode() == "server":
+		# The host wires this signal to the authoritative `time_control`
+		# command; a server client never mutates local time optimistically.
+		return
 	_apply_time_pause(paused, "manual")
 
 
 func _on_time_rate_requested(rate: int) -> void:
+	if time_controls != null and time_controls.mode() == "server":
+		return
 	_apply_time_rate(rate)
 
 
@@ -11059,6 +11073,9 @@ func _apply_time_rate(rate: int) -> bool:
 func _on_application_focus_lost() -> void:
 	if not focus_auto_pause_enabled:
 		return
+	if time_controls != null and time_controls.mode() == "server":
+		# Single-player only: multiplayer time stays server-authoritative.
+		return
 	if pause_menu != null and pause_menu.is_open():
 		return
 	if time_paused:
@@ -11082,18 +11099,34 @@ func time_control_snapshot() -> Dictionary:
 	}
 
 
-## Space toggles the design freeze and 1/2/4 set the rate. Guarded against text
-## fields, lot-zone hotkeys, and modifier chords (camera presets own those).
+## The current rebindable time action keys toggle the design freeze and set
+## 1×/2×/4×. Guarded against modals, text fields, lot-zone hotkeys, and
+## modifier chords (camera presets own those). In server mode the keys route
+## through the cluster, so a client without `time.control` stays read-only and
+## an admin press emits the existing request instead of local time changing.
 func _handle_time_control_key(event: InputEventKey) -> bool:
 	if not event.pressed or event.echo:
 		return false
 	if event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		return false
+	if _time_control_key_blocked():
 		return false
 	var owner := get_viewport().gui_get_focus_owner()
 	if owner is LineEdit or owner is TextEdit:
 		return false
 	var action := InputBindings.time_action_for(event.physical_keycode)
 	if action.is_empty():
+		return false
+	if time_controls != null and time_controls.mode() == "server":
+		if action == "time_pause":
+			return time_controls.press_pause()
+		match action:
+			"time_1x":
+				return time_controls.press_rate(1)
+			"time_2x":
+				return time_controls.press_rate(2)
+			"time_4x":
+				return time_controls.press_rate(4)
 		return false
 	if action == "time_pause":
 		_apply_time_pause(not time_paused, "manual")
@@ -11108,6 +11141,29 @@ func _handle_time_control_key(event: InputEventKey) -> bool:
 		"time_4x":
 			_apply_time_rate(4)
 	return true
+
+
+## Modal and capture state that blocks the time control hotkeys. `_unhandled_input`
+## already returns before reaching them in these states; the explicit check keeps
+## direct smoke calls and future routes consistent.
+func _time_control_key_blocked() -> bool:
+	if _save_failed:
+		return true
+	if pause_menu != null and pause_menu.is_open():
+		return true
+	if controls_help != null and controls_help.is_open():
+		return true
+	if settlement_screen_visible or settlement_rename_visible:
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return true
+	for panel in [
+		build_catalog, achievements_panel, data_table, events_panel,
+		district_policy_panel, land_value_panel,
+	]:
+		if panel != null and panel.is_open():
+			return true
+	return false
 
 
 func _toggle_citizen_panel() -> bool:
@@ -18396,6 +18452,488 @@ func _pause_smoke_new_city() -> bool:
 	return true
 
 
+func _smoke_key_label(keycode: int) -> String:
+	var code := int(keycode)
+	if code <= 0:
+		return "—"
+	var label := OS.get_keycode_string(code)
+	return label if not label.is_empty() else "#%d" % code
+
+
+func _time_rebind_event(code: int) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.pressed = true
+	event.physical_keycode = code
+	return event
+
+
+func _run_time_rebind_smoke() -> void:
+	i18n.set_locale("en")
+	var KeybindConflicts = preload("res://keybind_conflicts.gd")
+	var KeybindProfiles = preload("res://keybind_profiles.gd")
+	var checks := 0
+	var failures: Array[String] = []
+	var groups := {
+		"default": true, "capture": true, "conflict": true,
+		"pause": true, "speed1": true, "speed2": true, "speed4": true,
+		"persist": true, "reset": true, "export": true,
+		"controls": true, "pad": true, "i18n": true,
+	}
+	var test_path := "user://time_rebind_smoke.cfg"
+	var profiles_dir := "user://time_rebind_smoke_profiles"
+	if FileAccess.file_exists(test_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
+	_remove_smoke_dir(profiles_dir)
+	var captured := {
+		"time_pause": KEY_5,
+		"time_1x": KEY_6,
+		"time_2x": KEY_7,
+		"time_4x": KEY_8,
+	}
+	InputBindings.load_bindings(test_path)
+	focus_auto_pause_enabled = true
+	get_tree().paused = false
+	time_controls.set_mode("local")
+
+	# 1. Defaults: Space / 1 / 2 / 4 are rebindable actions and conflict-free.
+	var defaults := {
+		"time_pause": KEY_SPACE,
+		"time_1x": KEY_1,
+		"time_2x": KEY_2,
+		"time_4x": KEY_4,
+	}
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		if not InputBindings.ACTION_SET.has(action) \
+				or not InputBindings.REBIND_ACTIONS.has(action) \
+				or not KeybindConflicts.is_rebindable(str(action)):
+			failures.append("default_action_" + str(action))
+			groups["default"] = false
+		checks += 1
+		if InputBindings.key_for_action(str(action)) != int(defaults[action]) \
+				or InputBindings.time_key(str(action)) != int(defaults[action]) \
+				or InputBindings.time_action_for(int(defaults[action])) != str(action):
+			failures.append("default_key_" + str(action))
+			groups["default"] = false
+	checks += 1
+	if KeybindConflicts.conflict_count() != 0 \
+			or KeybindConflicts.startup_line() != "KEYBIND_CONFLICTS status=ok conflicts=0":
+		failures.append("default_conflict")
+		groups["default"] = false
+
+	# 2. Capture every time action to a new key and read it back live.
+	var capture_ok := true
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		if not InputBindings.begin_capture(str(action)):
+			capture_ok = false
+			failures.append("begin_" + str(action))
+			continue
+		if InputBindings.capture_key(str(action), int(captured[action])) \
+				!= InputBindings.CAPTURE_OK or InputBindings.is_capturing():
+			capture_ok = false
+			failures.append("capture_" + str(action))
+		checks += 1
+		if InputBindings.key_for_action(str(action)) != int(captured[action]) \
+				or InputBindings.time_key(str(action)) != int(captured[action]) \
+				or InputBindings.time_action_for(int(captured[action])) != str(action):
+			capture_ok = false
+			failures.append("capture_lookup_" + str(action))
+	if not capture_ok:
+		groups["capture"] = false
+	checks += 1
+	if KeybindConflicts.conflict_count() != 0:
+		failures.append("captured_conflict")
+		groups["capture"] = false
+
+	# 3. Conflicts with another action, movement, a duplicate time key and
+	# reserved keys are refused without changing the target.
+	var pause_before := InputBindings.key_for_action("time_pause")
+	checks += 1
+	if KeybindConflicts.conflict_for_capture("time_pause", KEY_R) != "rotate":
+		failures.append("conflict_name_rotate")
+		groups["conflict"] = false
+	checks += 1
+	if KeybindConflicts.conflict_for_capture("time_pause", KEY_W) != "forward":
+		failures.append("conflict_name_forward")
+		groups["conflict"] = false
+	InputBindings.begin_capture("time_pause")
+	checks += 1
+	if InputBindings.capture_key("time_pause", KEY_R) != InputBindings.CAPTURE_CONFLICT \
+			or InputBindings.key_for_action("time_pause") != pause_before:
+		failures.append("conflict_refuse_action")
+		groups["conflict"] = false
+	InputBindings.cancel_capture()
+	InputBindings.begin_capture("time_pause")
+	checks += 1
+	if InputBindings.capture_key("time_pause", KEY_W) != InputBindings.CAPTURE_CONFLICT \
+			or InputBindings.key_for_action("time_pause") != pause_before:
+		failures.append("conflict_refuse_movement")
+		groups["conflict"] = false
+	InputBindings.cancel_capture()
+	InputBindings.begin_capture("time_pause")
+	checks += 1
+	if InputBindings.capture_key("time_pause", int(captured["time_1x"])) \
+			!= InputBindings.CAPTURE_CONFLICT \
+			or InputBindings.key_for_action("time_pause") != pause_before:
+		failures.append("conflict_refuse_time")
+		groups["conflict"] = false
+	InputBindings.cancel_capture()
+	InputBindings.begin_capture("time_pause")
+	checks += 1
+	if InputBindings.capture_key("time_pause", KEY_ESCAPE) != InputBindings.CAPTURE_RESERVED \
+			or InputBindings.key_for_action("time_pause") != pause_before:
+		failures.append("conflict_reserved")
+		groups["conflict"] = false
+	InputBindings.cancel_capture()
+
+	# 4. Live world handlers: rebound keys pause/resume and set 1x/2x/4x,
+	# while the old default keys no longer trigger and text/modal/lot/campaign
+	# rules hold.
+	_apply_time_rate(1)
+	var cmd_pause := _time_rebind_event(int(captured["time_pause"]))
+	checks += 1
+	if not _handle_time_control_key(cmd_pause) or not time_paused \
+			or time_pause_reason != "manual" or not time_controls.is_paused():
+		failures.append("key_pause")
+		groups["pause"] = false
+	checks += 1
+	if not _handle_time_control_key(cmd_pause) or time_paused:
+		failures.append("key_resume")
+		groups["pause"] = false
+	# Old defaults are inert after rebinding.
+	var old_space := _time_rebind_event(KEY_SPACE)
+	checks += 1
+	if _handle_time_control_key(old_space) or time_paused:
+		failures.append("key_old_space")
+		groups["pause"] = false
+	# Text entry blocks every rebound key.
+	var edit := LineEdit.new()
+	add_child(edit)
+	edit.grab_focus()
+	_apply_time_rate(2)
+	checks += 1
+	if _handle_time_control_key(cmd_pause) or time_paused or time_rate != 2:
+		failures.append("key_text_entry")
+		groups["pause"] = false
+	edit.release_focus()
+	remove_child(edit)
+	edit.free()
+	# Modal controls help blocks through the real unhandled-input path.
+	_apply_time_rate(1)
+	checks += 1
+	if not _open_controls_help():
+		failures.append("modal_open")
+		groups["pause"] = false
+	_smoke_press_key(int(captured["time_pause"]))
+	checks += 1
+	if time_paused or not controls_help.is_open():
+		failures.append("key_modal_leak")
+		groups["pause"] = false
+	_close_controls_help()
+	# Campaign sessions still honor the rebound pause key.
+	var was_campaign := campaign_active
+	campaign_active = true
+	checks += 1
+	if not _handle_time_control_key(cmd_pause) or not time_paused:
+		failures.append("key_campaign")
+		groups["pause"] = false
+	_apply_time_rate(1)
+	campaign_active = was_campaign
+	# Speed keys 1x/2x/4x resume explicitly; lot mode keeps speed keys for zones.
+	_apply_time_pause(true, "manual")
+	var cmd_1 := _time_rebind_event(int(captured["time_1x"]))
+	checks += 1
+	if not _handle_time_control_key(cmd_1) or time_paused or time_rate != 1:
+		failures.append("key_speed1")
+		groups["speed1"] = false
+	_apply_time_pause(true, "manual")
+	var cmd_2 := _time_rebind_event(int(captured["time_2x"]))
+	checks += 1
+	if not _handle_time_control_key(cmd_2) or time_paused or time_rate != 2:
+		failures.append("key_speed2")
+		groups["speed2"] = false
+	var cmd_4 := _time_rebind_event(int(captured["time_4x"]))
+	checks += 1
+	if not _handle_time_control_key(cmd_4) or time_paused or time_rate != 4:
+		failures.append("key_speed4")
+		groups["speed4"] = false
+	var old_two := _time_rebind_event(KEY_2)
+	checks += 1
+	if _handle_time_control_key(old_two) or time_rate != 4:
+		failures.append("key_old_rate")
+		groups["speed4"] = false
+	lot_mode = true
+	checks += 1
+	if _handle_time_control_key(cmd_2) or time_rate != 4:
+		failures.append("key_lot_leak")
+		groups["speed2"] = false
+	lot_mode = false
+	# Focus loss auto-pause semantics are unchanged after rebinding.
+	_apply_time_rate(2)
+	_on_application_focus_lost()
+	checks += 1
+	if not time_paused or time_pause_reason != "focus":
+		failures.append("focus_auto_pause")
+		groups["pause"] = false
+	_notification(NOTIFICATION_APPLICATION_FOCUS_IN)
+	checks += 1
+	if not time_paused or time_rate != 2:
+		failures.append("focus_auto_resume")
+		groups["pause"] = false
+	_apply_time_rate(1)
+
+	# 5. Server mode: read-only keys do nothing; admin keys emit the existing
+	# request signals without mutating local time.
+	var server_pauses: Array = []
+	var server_rates: Array = []
+	var spy_pause := func(value: bool) -> void: server_pauses.append(value)
+	var spy_rate := func(value: int) -> void: server_rates.append(value)
+	time_controls.pause_requested.connect(spy_pause)
+	time_controls.rate_requested.connect(spy_rate)
+	time_controls.set_mode("server")
+	time_controls.set_server_state(false, 1, false, true, true, false, false, "")
+	checks += 1
+	if _handle_time_control_key(cmd_pause) or _handle_time_control_key(cmd_2) \
+			or time_paused or time_rate != 1 \
+			or not server_pauses.is_empty() or not server_rates.is_empty():
+		failures.append("server_readonly")
+		groups["pause"] = false
+	time_controls.set_server_state(false, 1, true, true, false, false, false, "")
+	checks += 1
+	if not _handle_time_control_key(cmd_4) or int(server_rates[-1]) != 4 \
+			or time_paused or time_rate != 1:
+		failures.append("server_admin_rate")
+		groups["pause"] = false
+	checks += 1
+	if not _handle_time_control_key(cmd_pause) or not bool(server_pauses[-1]) \
+			or time_paused:
+		failures.append("server_admin_pause")
+		groups["pause"] = false
+	time_controls.pause_requested.disconnect(spy_pause)
+	time_controls.rate_requested.disconnect(spy_rate)
+	time_controls.set_mode("local")
+	_apply_time_rate(1)
+	_refresh_time_controls()
+
+	# 6. Persistence in `[actions]` and reload through the per-profile config.
+	checks += 1
+	if InputBindings.save_bindings(test_path) != OK:
+		failures.append("persist_save")
+		groups["persist"] = false
+	var saved_config := ConfigFile.new()
+	checks += 1
+	if saved_config.load(test_path) != OK:
+		failures.append("persist_load")
+		groups["persist"] = false
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		if int(saved_config.get_value("actions", str(action), 0)) != int(captured[action]):
+			failures.append("persist_ini_" + str(action))
+			groups["persist"] = false
+	InputBindings.load_bindings(test_path)
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		if InputBindings.key_for_action(str(action)) != int(captured[action]):
+			failures.append("persist_reload_" + str(action))
+			groups["persist"] = false
+
+	# 7. Controls reference surfaces: `?`/F12 help row and pause overlay rows.
+	controls_help.configure(i18n)
+	var live_token := "5 / 6 / 7 / 8"
+	checks += 1
+	if not controls_help.key_tokens().has(live_token) \
+			or controls_help.key_tokens().has("Space / 1 / 2 / 4"):
+		failures.append("controls_help")
+		groups["controls"] = false
+	var overlay = pause_menu.controls_overlay() if pause_menu != null else null
+	checks += 1
+	if overlay == null:
+		failures.append("controls_overlay_missing")
+		groups["controls"] = false
+	else:
+		overlay.configure(i18n)
+		overlay.refresh()
+		for action in InputBindings.TIME_ACTIONS:
+			checks += 1
+			if overlay.displayed_key(str(action)) != _smoke_key_label(int(captured[action])):
+				failures.append("controls_overlay_key_" + str(action))
+				groups["controls"] = false
+
+	# 8. Pad cluster support is preserved: Back focuses the cluster, A/D-pad
+	# leave and navigate, and the pad hint column still names the time rows.
+	checks += 1
+	if not _dispatch_gamepad("time_focus") or not time_controls.has_control_focus():
+		failures.append("pad_focus")
+		groups["pad"] = false
+	checks += 1
+	if not _dispatch_gamepad("ui_cancel") or time_controls.has_control_focus():
+		failures.append("pad_cancel")
+		groups["pad"] = false
+	if overlay != null:
+		overlay.set_pad_connected(true)
+		overlay.refresh()
+		checks += 1
+		if overlay.displayed_pad("time_pause") != "Back, then A" \
+				or overlay.displayed_pad("time_1x") != "A / D-pad" \
+				or overlay.displayed_pad("time_2x") != "A / D-pad" \
+				or overlay.displayed_pad("time_4x") != "A / D-pad":
+			failures.append("pad_hints")
+			groups["pad"] = false
+		overlay.set_pad_connected(false)
+		overlay.refresh()
+
+	# 9. EN/DE labels and bounded a11y copy for the time actions/rows.
+	var en_labels := {}
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		var key := "base.ui.menu.settings.actions." + str(action)
+		if not i18n.has_key(key, "en") or not i18n.has_key(key, "de"):
+			failures.append("i18n_missing_" + str(action))
+			groups["i18n"] = false
+		en_labels[str(action)] = str(i18n.t(key))
+		if str(en_labels[str(action)]).begins_with("!"):
+			failures.append("i18n_raw_" + str(action))
+			groups["i18n"] = false
+	var en_help: String = str(i18n.t("base.ui.controls.row.time"))
+	i18n.set_locale("de")
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		var label_key := "base.ui.menu.settings.actions." + str(action)
+		if i18n.t(label_key) == str(en_labels[str(action)]) \
+				or i18n.t(label_key).begins_with("!"):
+			failures.append("i18n_de_" + str(action))
+			groups["i18n"] = false
+	checks += 1
+	if i18n.t("base.ui.controls.row.time") == en_help \
+			or i18n.t("base.ui.controls.row.time").begins_with("!"):
+		failures.append("i18n_help_de")
+		groups["i18n"] = false
+	controls_help.configure(i18n)
+	var a11y_snapshot: Dictionary = controls_help.accessibility_snapshot()
+	for row in a11y_snapshot.get("rows", []):
+		var entry: Dictionary = row
+		if str(entry.get("description", "")).length() > 160:
+			failures.append("i18n_a11y_bound")
+			groups["i18n"] = false
+			break
+	i18n.set_locale("en")
+	controls_help.configure(i18n)
+	if overlay != null:
+		overlay.configure(i18n)
+		overlay.refresh()
+
+	# 10. Keybind profile export/import carries and restores rebound time keys.
+	var exported: Dictionary = KeybindProfiles.export_profile(
+		"Time controls", null, profiles_dir
+	)
+	checks += 1
+	if str(exported.get("status", "error")) != "ok":
+		failures.append("export_failed")
+		groups["export"] = false
+	var exported_actions: Dictionary = exported.get("actions", {})
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		var events: Array = exported_actions.get(str(action), [])
+		var event: Dictionary = events[0] if not events.is_empty() else {}
+		if events.size() != 1 or int(event.get("code", 0)) != int(captured[action]):
+			failures.append("export_action_" + str(action))
+			groups["export"] = false
+	var export_path := str(exported.get("path", ""))
+	InputBindings.reset_defaults()
+	var imported: Dictionary = KeybindProfiles.import_file(export_path)
+	checks += 1
+	if str(imported.get("status", "error")) != "ok" \
+			or int(imported.get("conflict_count", -1)) != 0:
+		failures.append("import_failed")
+		groups["export"] = false
+	for action in InputBindings.TIME_ACTIONS:
+		checks += 1
+		if InputBindings.key_for_action(str(action)) != int(captured[action]):
+			failures.append("import_action_" + str(action))
+			groups["export"] = false
+
+	# 11. Reset one action and Reset actions restore defaults without touching
+	# movement; the controls help row returns to the default token too.
+	InputBindings.begin_capture("time_pause")
+	InputBindings.capture_key("time_pause", KEY_9)
+	checks += 1
+	if InputBindings.reset_action("time_pause") != KEY_SPACE \
+			or InputBindings.key_for_action("time_pause") != KEY_SPACE:
+		failures.append("reset_action")
+		groups["reset"] = false
+	InputBindings.reset_actions()
+	for action in InputBindings.ACTION_SET:
+		checks += 1
+		if InputBindings.key_for_action(str(action)) != InputBindings.default_action_key(str(action)):
+			failures.append("reset_" + str(action))
+			groups["reset"] = false
+	controls_help.configure(i18n)
+	checks += 1
+	if not controls_help.key_tokens().has("Space / 1 / 2 / 4"):
+		failures.append("reset_help")
+		groups["reset"] = false
+
+	_remove_smoke_dir(profiles_dir)
+	if FileAccess.file_exists(test_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(test_path))
+	InputBindings.reset_defaults()
+	time_controls.set_mode("local")
+	_apply_time_rate(1)
+	_refresh_time_controls()
+	var ok := failures.is_empty() and checks > 0
+	for group in groups.keys():
+		if not bool(groups[group]):
+			ok = false
+	if ok:
+		print((
+			"TIME_REBIND status=ok checks=%d default=1 capture=1 conflict=1 "
+			+ "pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 "
+			+ "export=1 controls=1 pad=1 i18n=1"
+		) % checks)
+		get_tree().quit(0)
+	else:
+		printerr("TIME_REBIND_FAIL %s checks=%d" % [",".join(failures), checks])
+		print((
+			"TIME_REBIND status=error checks=%d default=%d capture=%d conflict=%d "
+			+ "pause=%d speed1=%d speed2=%d speed4=%d persist=%d reset=%d "
+			+ "export=%d controls=%d pad=%d i18n=%d"
+		) % [
+			checks,
+			1 if groups["default"] else 0,
+			1 if groups["capture"] else 0,
+			1 if groups["conflict"] else 0,
+			1 if groups["pause"] else 0,
+			1 if groups["speed1"] else 0,
+			1 if groups["speed2"] else 0,
+			1 if groups["speed4"] else 0,
+			1 if groups["persist"] else 0,
+			1 if groups["reset"] else 0,
+			1 if groups["export"] else 0,
+			1 if groups["controls"] else 0,
+			1 if groups["pad"] else 0,
+			1 if groups["i18n"] else 0,
+		])
+		get_tree().quit(1)
+
+
+func _remove_smoke_dir(dir_path: String) -> void:
+	if not DirAccess.dir_exists_absolute(dir_path):
+		return
+	for file in DirAccess.get_files_at(dir_path):
+		DirAccess.remove_absolute(
+			ProjectSettings.globalize_path(dir_path.path_join(str(file)))
+		)
+	for sub in DirAccess.get_directories_at(dir_path):
+		var subdir := dir_path.path_join(str(sub))
+		for file in DirAccess.get_files_at(subdir):
+			DirAccess.remove_absolute(
+				ProjectSettings.globalize_path(subdir.path_join(str(file)))
+			)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(subdir))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(dir_path))
+
+
 func _run_controls_help_smoke() -> void:
 	var checks := 0
 	var status := "ok"
@@ -18407,9 +18945,18 @@ func _run_controls_help_smoke() -> void:
 		rows = controls_help.row_count()
 	if status == "ok":
 		# Every rendered key column must be one the world binds (no invention).
+		# The time row is generated live from the rebindable action map.
 		checks += 1
+		var live_time_token := " / ".join(PackedStringArray([
+			_smoke_key_label(InputBindings.time_key("time_pause")),
+			_smoke_key_label(InputBindings.time_key("time_1x")),
+			_smoke_key_label(InputBindings.time_key("time_2x")),
+			_smoke_key_label(InputBindings.time_key("time_4x")),
+		]))
 		var unknown: Array = []
 		for token in controls_help.key_tokens():
+			if str(token) == live_time_token:
+				continue
 			if not CONTROLS_HELP_KEYS.has(str(token)):
 				unknown.append(str(token))
 		if not unknown.is_empty():

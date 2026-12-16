@@ -4,10 +4,11 @@
 ## captured from the Settings row. The custom keys are stored alongside the
 ## scheme in the same file so a partial capture can never claim `custom`
 ## without all four distinct keys. Non-movement actions (build, rotate, delete,
-## snap, and the two camera presets) are stored separately under `[actions]`,
-## so an old `input_bindings.cfg` without that section still loads the
-## defaults. The file is stored separately from `settings.cfg` so a reset of
-## audio/display settings does not silently change movement. Like the settings
+## snap, the two camera presets, and the four D-021 time controls) are stored
+## separately under `[actions]`, so an old `input_bindings.cfg` without that
+## section still loads the defaults. The file is stored separately from
+## `settings.cfg` so a reset of audio/display settings does not silently change
+## movement. Like the settings
 ## file, bindings are per profile (`profile.gd`, docs/102): `default` keeps
 ## `user://input_bindings.cfg`, a named profile uses
 ## `user://profiles/<id>/input_bindings.cfg`, and the profiles directory is
@@ -25,21 +26,18 @@ const ACTIONS := ["forward", "back", "left", "right"]
 ## Movement is the original four-action set; `ACTION_SET` is the independent
 ## non-movement set added by the action rebind row. Keeping them apart means a
 ## movement scheme change never resets `[actions]` and vice versa.
-const ACTION_SET := ["build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2"]
-## Fixed D-021 time controls. The world handles these directly (Space/1/2/4),
-## but the pause controls reference resolves them here so it never carries a
-## second key table of its own. They are intentionally absent from
-## `REBIND_ACTIONS`: time control is not rebindable yet.
+## Rebindable D-021 time controls. Defaults stay Space / 1 / 2 / 4; the world
+## reads the live `[actions]` map (never a hard-coded key table), and the pause
+## controls reference resolves the same rows.
 const TIME_ACTIONS := ["time_pause", "time_1x", "time_2x", "time_4x"]
-const TIME_KEYS := {
-	"time_pause": KEY_SPACE,
-	"time_1x": KEY_1,
-	"time_2x": KEY_2,
-	"time_4x": KEY_4,
-}
+const ACTION_SET := [
+	"build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2",
+	"time_pause", "time_1x", "time_2x", "time_4x",
+]
 const REBIND_ACTIONS := [
 	"forward", "back", "left", "right",
 	"build", "rotate", "delete", "snap", "camera_preset_1", "camera_preset_2",
+	"time_pause", "time_1x", "time_2x", "time_4x",
 ]
 const SCHEME_KEYS := {
 	"wasd": {"forward": KEY_W, "back": KEY_S, "left": KEY_A, "right": KEY_D},
@@ -52,6 +50,7 @@ const SCHEME_KEYS := {
 ##   snap   G        (editor snap toggle; Shift+G stays the shipped chord)
 ## The camera presets have no in-game handler yet; F1/F2 are the intended
 ## slots and remain visible in the list so a player can move them now.
+## Time controls default to the shipped Space pause and 1/2/4 rate keys.
 const DEFAULT_ACTION_KEYS := {
 	"build": KEY_ENTER,
 	"rotate": KEY_R,
@@ -59,6 +58,10 @@ const DEFAULT_ACTION_KEYS := {
 	"snap": KEY_G,
 	"camera_preset_1": KEY_F1,
 	"camera_preset_2": KEY_F2,
+	"time_pause": KEY_SPACE,
+	"time_1x": KEY_1,
+	"time_2x": KEY_2,
+	"time_4x": KEY_4,
 }
 
 ## Menu/navigation keys never become bindings: Escape cancels the capture,
@@ -201,16 +204,21 @@ static func default_action_key(action: String) -> int:
 	return int(DEFAULT_ACTION_KEYS.get(action, 0))
 
 
-## Fixed key for a time control, or `0` for an unknown id. See `TIME_ACTIONS`.
+## Live key for a time control, or `0` for an unknown id. See `TIME_ACTIONS`.
+## The time rows are ordinary rebindable `[actions]` entries now.
 static func time_key(action: String) -> int:
-	return int(TIME_KEYS.get(action, 0))
+	if not TIME_ACTIONS.has(action):
+		return 0
+	return key_for_action(action)
 
 
-## Reverse lookup used by the world's key handler, so the fixed time hotkeys
-## and the pause reference resolve from the same table.
+## Reverse lookup used by the world's key handler, so rebound time hotkeys and
+## the pause reference resolve from the same live map.
 static func time_action_for(keycode: int) -> String:
+	if int(keycode) <= 0:
+		return ""
 	for action in TIME_ACTIONS:
-		if int(TIME_KEYS[action]) == keycode:
+		if key_for_action(action) == int(keycode):
 			return str(action)
 	return ""
 
@@ -332,9 +340,14 @@ static func capture_key(action: String, keycode: int) -> int:
 
 
 ## Key the draft map currently holds for `action` (used for conflict checks).
+## Movement falls back to the active scheme before the first capture, so a
+## non-movement capture cannot silently shadow W/A/S/D or the arrow keys.
 static func _draft_key(action: String) -> int:
 	if is_move_action(action):
-		return int(_custom_keys.get(action, 0))
+		if _custom_keys.has(action) and (_scheme == CUSTOM_SCHEME or is_capturing()):
+			return int(_custom_keys.get(action, 0))
+		var keys: Dictionary = SCHEME_KEYS.get(_scheme, SCHEME_KEYS[DEFAULT_SCHEME])
+		return int(keys.get(action, 0))
 	return int(_action_keys.get(action, 0))
 
 
