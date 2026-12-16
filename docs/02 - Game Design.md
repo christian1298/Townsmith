@@ -2,7 +2,7 @@
 title: Game Design
 project: Townsmith
 status: draft
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - design
@@ -199,6 +199,7 @@ The world is not a fixed city tile. It is an **effectively infinite**, procedura
 - While the Zone tool is open, painted cells with road frontage carry a subtle static demand tint derived from the same housing/jobs gap math as the demand hints overlay: green when that zone kind is in demand, amber when balanced, red when over-supplied (park cells, off-road cells, and a city with no data stay untinted). The zone legend names the three colors and current gaps, the tint refreshes at ~1 Hz, hides on exit and in photo mode, and never mutates the zone store.
 - Painted cells are stored per cell in the world save and are the source of truth for a district's home/work mix (D-050). Residential cells weight the resident side of D-030's tax multiplier, commercial and industrial cells the business side, and park cells stay neutral. A world with no painted cells writes no `zones` object and keeps its previous save bytes.
 - Zoned growth consumes demand: citizens need housing, shops need customers, factories need workers and freight.
+- Before growth can spawn buildings, the read-only readiness model evaluates each painted residential/commercial/industrial cell (parks excluded) in deterministic coordinate order. A cell is `ready` only when it has road frontage, a positive housing/jobs demand gap for its kind, water coverage, and power coverage; otherwise it reports the first blocker in priority order (`no_road`, `no_demand`, `no_water`, `no_power`). Service coverage contributes to a bounded score but never blocks. The F1 dashboard shows these counts in the read-only **Zone growth** section; the bridge caps evaluation at 2048 cells and never writes a store or save. Automatic building spawn from these ready cells is the next growth slice.
 - The player can steer growth with taxes, policies, district rules, and blueprint allowlists.
 - If the library has no suitable blueprint, the city can fall back to a small set of **starter blueprints** shipped with the game. Modders and players can replace them.
 - This makes the library a strategic asset: a city built from well-designed blueprints is more efficient and more beautiful.
