@@ -7,8 +7,10 @@ extends Control
 ## population runtime. This node never calls the bridge and never mutates world,
 ## construction, population, treasury, or save state. It renders name/kind,
 ## footprint, the D-023 phase list and progress, crew trade/headcount, material
-## outstanding, next inspection, occupancy, and per-network service
-## connections (water, power, waste, school, clinic, police, fire).
+## outstanding, next inspection, occupancy, per-network service connections
+## (water, power, waste, school, clinic, police, fire), and the read-only
+## Operations summary for completed homes, workplaces, service sites, and
+## utility hosts.
 ##
 ## A field the current state cannot supply renders `—` plus a reason. The reason
 ## is a localization key from `state.missing[field]`; the panel never invents a
@@ -24,6 +26,7 @@ extends Control
 
 const UiMotion = preload("res://ui_motion.gd")
 const WorldI18n = preload("res://world_i18n.gd")
+const ContentI18n = preload("res://content_i18n.gd")
 
 const PANEL_WIDTH := 392.0
 const SIDE_MARGIN := 16.0
@@ -86,6 +89,22 @@ const ROWS := [
 	{"id": "service_fire", "key": "base.ui.building_detail.row.service_fire", "fallback": "Fire"},
 ]
 
+## Operations rows for completed placements (docs/100 B-100, docs/101).
+## The world supplies only the role-relevant ids and raw derived values; the
+## panel owns localization and never invents a missing number.
+const OPERATION_ROWS := [
+	{"id": "home_occupancy", "key": "base.ui.building_detail.ops.row.residents", "fallback": "Residents"},
+	{"id": "home_needs", "key": "base.ui.building_detail.ops.row.needs", "fallback": "Needs"},
+	{"id": "home_commute", "key": "base.ui.building_detail.ops.row.home_commute", "fallback": "Commute"},
+	{"id": "workforce", "key": "base.ui.building_detail.ops.row.workforce", "fallback": "Workforce"},
+	{"id": "workplace_commute", "key": "base.ui.building_detail.ops.row.workplace_commute", "fallback": "Staff commute"},
+	{"id": "production", "key": "base.ui.building_detail.ops.row.production", "fallback": "Production"},
+	{"id": "service_site", "key": "base.ui.building_detail.ops.row.service_site", "fallback": "Service"},
+	{"id": "service_load", "key": "base.ui.building_detail.ops.row.service_load", "fallback": "Service load"},
+	{"id": "utility_site", "key": "base.ui.building_detail.ops.row.utility_site", "fallback": "Utility"},
+	{"id": "utility_load", "key": "base.ui.building_detail.ops.row.utility_load", "fallback": "Utility load"},
+]
+
 const UPGRADE_ROWS := [
 	{"id": "tier", "key": "base.ui.building_detail.upgrade.row.tier", "fallback": "Material tier"},
 	{"id": "next", "key": "base.ui.building_detail.upgrade.row.next", "fallback": "Next tier"},
@@ -108,12 +127,18 @@ var _upgrade_widgets: Dictionary = {}
 var _upgrade_values: Dictionary = {}
 var _upgrade_missing: Dictionary = {}
 var _upgrade_confirm_open := false
+var _ops_widgets: Dictionary = {}
+var _ops_values: Dictionary = {}
+var _ops_missing: Dictionary = {}
+var _ops_visible_ids: PackedStringArray = PackedStringArray()
 
 var _panel: PanelContainer
 var _title: Label
 var _heading: Label
 var _phase_strip: Label
 var _rows_box: VBoxContainer
+var _ops_section: VBoxContainer
+var _ops_title: Label
 var _upgrade_section: VBoxContainer
 var _upgrade_title: Label
 var _upgrade_button: Button
@@ -254,6 +279,8 @@ func _build_ui() -> void:
 		_row_values[field] = NOT_AVAILABLE
 		_row_missing[field] = false
 
+	_build_operations_section()
+
 	_repair_button = Button.new()
 	_repair_button.name = "Repair"
 	_repair_button.focus_mode = Control.FOCUS_ALL
@@ -280,6 +307,69 @@ func _build_ui() -> void:
 
 	accessibility_name = "Building details"
 	_panel.accessibility_name = "Building details"
+
+
+## Read-only Operations summary for completed placements. Built once as a fixed
+## superset of rows; each refresh only flips visibility and text, so the 1 Hz
+## card cadence allocates no new controls.
+func _build_operations_section() -> void:
+	_ops_section = VBoxContainer.new()
+	_ops_section.name = "OperationsSection"
+	_ops_section.visible = false
+	_ops_section.add_theme_constant_override("separation", 6)
+	_rows_box.add_child(_ops_section)
+
+	_ops_title = Label.new()
+	_ops_title.name = "OperationsTitle"
+	_ops_title.add_theme_font_size_override("font_size", 13)
+	_ops_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_ops_section.add_child(_ops_title)
+
+	for row_def in OPERATION_ROWS:
+		var field := str(row_def["id"])
+		var row := VBoxContainer.new()
+		row.name = "OpsRow_%s" % field
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 0)
+		row.focus_mode = Control.FOCUS_NONE
+		row.visible = false
+		_ops_section.add_child(row)
+
+		var line := HBoxContainer.new()
+		line.name = "Line"
+		line.add_theme_constant_override("separation", 8)
+		row.add_child(line)
+
+		var label := Label.new()
+		label.name = "Label"
+		label.custom_minimum_size = Vector2(118.0, 0.0)
+		label.add_theme_font_size_override("font_size", 12)
+		label.add_theme_color_override("font_color", Color(0.62, 0.68, 0.78))
+		line.add_child(label)
+
+		var value := Label.new()
+		value.name = "Value"
+		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		value.add_theme_font_size_override("font_size", 13)
+		line.add_child(value)
+
+		var reason := Label.new()
+		reason.name = "Reason"
+		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		reason.add_theme_font_size_override("font_size", 11)
+		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.visible = false
+		row.add_child(reason)
+
+		_ops_widgets[field] = {
+			"row": row,
+			"label": label,
+			"value": value,
+			"reason": reason,
+		}
+		_ops_values[field] = NOT_AVAILABLE
+		_ops_missing[field] = false
 
 
 ## Material upgrade section (D-024 tiers). It sits outside the read-only
@@ -487,7 +577,81 @@ func _apply_state() -> void:
 		reason_label.accessibility_description = _bounded(reason)
 
 	_apply_repair_button()
+	_apply_operations()
 	_apply_upgrade_section()
+
+
+func _apply_operations() -> void:
+	if _ops_section == null:
+		return
+	var ops: Dictionary = _state.get("operations", {})
+	var raw_visible = ops.get("visible", [])
+	var visible_ids: PackedStringArray = PackedStringArray()
+	if _state.has("operations") and raw_visible is Array:
+		for item in raw_visible:
+			visible_ids.append(str(item))
+	_ops_visible_ids = visible_ids
+	if _ops_section == null:
+		return
+	if visible_ids.is_empty():
+		_ops_section.visible = false
+		for row_def in OPERATION_ROWS:
+			var hidden_field := str(row_def["id"])
+			var hidden_widgets: Dictionary = _ops_widgets[hidden_field]
+			var hidden_row: VBoxContainer = hidden_widgets["row"]
+			var hidden_reason: Label = hidden_widgets["reason"]
+			hidden_row.visible = false
+			hidden_reason.text = ""
+			hidden_reason.visible = false
+			_ops_values[hidden_field] = NOT_AVAILABLE
+			_ops_missing[hidden_field] = false
+		return
+	_ops_section.visible = true
+	_ops_title.text = _t("base.ui.building_detail.ops.title", "Operations")
+	_ops_title.accessibility_name = _t(
+		"base.ui.building_detail.ops.a11y.title", "Building operations")
+	_ops_title.accessibility_description = _bounded(_t(
+		"base.ui.building_detail.ops.a11y.description",
+		"Read-only operations summary for this completed building."))
+	var visible_set := {}
+	for field in visible_ids:
+		visible_set[field] = true
+	for row_def in OPERATION_ROWS:
+		var field := str(row_def["id"])
+		var widgets: Dictionary = _ops_widgets[field]
+		var label: Label = widgets["label"]
+		var value_label: Label = widgets["value"]
+		var reason_label: Label = widgets["reason"]
+		var row: VBoxContainer = widgets["row"]
+		if not visible_set.has(field):
+			row.visible = false
+			reason_label.text = ""
+			reason_label.visible = false
+			_ops_values[field] = NOT_AVAILABLE
+			_ops_missing[field] = false
+			continue
+		row.visible = true
+		var value := _operation_text(field)
+		var reason := _operation_reason(field)
+		var missing := value == NOT_AVAILABLE or value.strip_edges().is_empty()
+		if missing and value.strip_edges().is_empty():
+			value = NOT_AVAILABLE
+		_ops_values[field] = value
+		_ops_missing[field] = missing
+		label.text = _t(str(row_def["key"]), str(row_def["fallback"]))
+		value_label.text = value
+		reason_label.text = reason
+		reason_label.visible = missing and reason != ""
+		row.accessibility_name = _bounded_name("%s: %s" % [label.text, value])
+		row.accessibility_description = _bounded(
+			reason if missing and reason != "" else row.accessibility_name)
+		label.accessibility_name = _bounded_name(label.text)
+		label.accessibility_description = row.accessibility_description
+		value_label.accessibility_name = _bounded_name(value)
+		value_label.accessibility_description = row.accessibility_description
+		reason_label.accessibility_name = _bounded_name(_t(
+			"base.ui.building_detail.a11y.reason", "Reason"))
+		reason_label.accessibility_description = _bounded(reason)
 
 
 func _apply_repair_button() -> void:
@@ -896,6 +1060,193 @@ func _row_text(field: String) -> String:
 	return NOT_AVAILABLE
 
 
+func _content_display(key: String, fallback: String) -> String:
+	if _i18n == null:
+		return fallback
+	var localized := ContentI18n.display(key, str(_i18n.locale()))
+	return fallback if localized == key else localized
+
+
+func _sites_text(sites: Dictionary, domain: String) -> String:
+	var order: Array = ["school", "clinic", "fire", "police"] if domain == "service" \
+		else ["water", "power"]
+	var parts := PackedStringArray()
+	for kind in order:
+		if not sites.has(kind):
+			continue
+		var raw = sites.get(kind, {})
+		if not (raw is Dictionary):
+			continue
+		var site: Dictionary = raw
+		var kind_label := _content_display(
+			"base.content.%s.%s" % [domain, str(kind)], str(kind).capitalize())
+		parts.append(_t(
+			"base.ui.building_detail.ops.site_entry",
+			"{kind} · radius {radius} m · capacity {capacity}",
+			{
+				"kind": kind_label,
+				"radius": _float(float(site.get("radius", 0.0)), 0),
+				"capacity": _float(float(site.get("capacity", 0.0)), 0),
+			}))
+	if parts.is_empty():
+		return NOT_AVAILABLE
+	return " · ".join(parts)
+
+
+func _operation_text(field: String) -> String:
+	var ops: Dictionary = _state.get("operations", {})
+	var rows: Dictionary = ops.get("rows", {})
+	if not rows.has(field):
+		return NOT_AVAILABLE
+	var raw = rows.get(field, {})
+	if not (raw is Dictionary):
+		return NOT_AVAILABLE
+	var data: Dictionary = raw
+	match field:
+		"home_occupancy":
+			return _t(
+				"base.ui.building_detail.ops.home_occupancy",
+				"{residents} / {capacity} · {vacant} vacant",
+				{
+					"residents": _int(maxi(int(data.get("residents", 0)), 0)),
+					"capacity": _int(maxi(int(data.get("capacity", 0)), 0)),
+					"vacant": _int(maxi(int(data.get("vacant", 0)), 0)),
+				})
+		"home_needs":
+			return _t(
+				"base.ui.building_detail.ops.home_needs",
+				"Food {food}% · water {water}% · rest {rest}%",
+				{
+					"food": _int(roundi(clampf(float(data.get("food", 0.0)), 0.0, 1.0) * 100.0)),
+					"water": _int(roundi(clampf(float(data.get("water", 0.0)), 0.0, 1.0) * 100.0)),
+					"rest": _int(roundi(clampf(float(data.get("rest", 0.0)), 0.0, 1.0) * 100.0)),
+				})
+		"home_commute":
+			return _t(
+				"base.ui.building_detail.ops.home_commute",
+				"{workers} workers · {distance} m · {time} s",
+				{
+					"workers": _int(maxi(int(data.get("workers", 0)), 0)),
+					"distance": _float(maxf(float(data.get("distance", 0.0)), 0.0), 0),
+					"time": _float(maxf(float(data.get("time", 0.0)), 0.0), 0),
+				})
+		"workforce":
+			return _t(
+				"base.ui.building_detail.ops.workforce",
+				"{workers} / {slots} assigned · {open} open",
+				{
+					"workers": _int(maxi(int(data.get("workers", 0)), 0)),
+					"slots": _int(maxi(int(data.get("slots", 0)), 0)),
+					"open": _int(maxi(int(data.get("open", 0)), 0)),
+				})
+		"workplace_commute":
+			return _t(
+				"base.ui.building_detail.ops.workplace_commute",
+				"{commuters} commuting · avg {distance} m · {time} s",
+				{
+					"commuters": _int(maxi(int(data.get("commuters", 0)), 0)),
+					"distance": _float(maxf(float(data.get("distance", 0.0)), 0.0), 0),
+					"time": _float(maxf(float(data.get("time", 0.0)), 0.0), 0),
+				})
+		"production":
+			return _operation_production_text(data)
+		"service_site":
+			return _sites_text(data, "service")
+		"service_load":
+			var kind := str(data.get("kind", ""))
+			if kind == "":
+				return NOT_AVAILABLE
+			return _t(
+				"base.ui.building_detail.ops.service_load",
+				"{served} / {demand} served · {supply}% supply · {coverage}% coverage",
+				{
+					"served": _float(maxf(float(data.get("served", 0.0)), 0.0), 1),
+					"demand": _float(maxf(float(data.get("demand", 0.0)), 0.0), 1),
+					"supply": _int(roundi(clampf(float(data.get("supply", 0.0)), 0.0, 1.0) * 100.0)),
+					"coverage": _int(roundi(clampf(float(data.get("coverage", 0.0)), 0.0, 1.0) * 100.0)),
+				})
+		"utility_site":
+			return _sites_text(data, "utility")
+		"utility_load":
+			var parts := PackedStringArray()
+			for kind in ["water", "power"]:
+				if not data.has(kind):
+					continue
+				var raw_load = data.get(kind, {})
+				if not (raw_load is Dictionary):
+					continue
+				var load: Dictionary = raw_load
+				var kind_label := _content_display(
+					"base.content.utility.%s" % str(kind), str(kind).capitalize())
+				parts.append(_t(
+					"base.ui.building_detail.ops.utility_entry",
+					"{kind} {served}/{demand} served · {supply}% supply · {coverage}% coverage",
+					{
+						"kind": kind_label,
+						"served": _float(maxf(float(load.get("served", 0.0)), 0.0), 1),
+						"demand": _float(maxf(float(load.get("demand", 0.0)), 0.0), 1),
+						"supply": _int(roundi(clampf(float(load.get("supply", 0.0)), 0.0, 1.0) * 100.0)),
+						"coverage": _int(roundi(clampf(float(load.get("coverage", 0.0)), 0.0, 1.0) * 100.0)),
+					}))
+			if parts.is_empty():
+				return NOT_AVAILABLE
+			return " · ".join(parts)
+	return NOT_AVAILABLE
+
+
+func _operation_production_text(data: Dictionary) -> String:
+	var kind := str(data.get("kind", ""))
+	if kind == "":
+		return NOT_AVAILABLE
+	var kind_label := _content_display("base.content.industry.%s" % kind, kind.capitalize())
+	var workers := maxi(int(data.get("workers", 0)), 0)
+	var power := clampf(float(data.get("power", 0.0)), 0.0, 1.0)
+	match kind:
+		"lumberjack":
+			return _t(
+				"base.ui.building_detail.ops.production.lumberjack",
+				"{kind} · {output} wood/day · stock {stock} wood",
+				{
+					"kind": kind_label,
+					"output": _float(float(workers) * 8.0 * power, 1),
+					"stock": _float(maxf(float(data.get("stock_wood", 0.0)), 0.0), 0),
+				})
+		"farm":
+			return _t(
+				"base.ui.building_detail.ops.production.farm",
+				"{kind} · {output} food/day · stock {stock} food",
+				{
+					"kind": kind_label,
+					"output": _float(float(workers) * 12.0 * power, 1),
+					"stock": _float(maxf(float(data.get("stock_food", 0.0)), 0.0), 0),
+				})
+		"hunt":
+			return _t(
+				"base.ui.building_detail.ops.production.hunt",
+				"{kind} · {food} food + {hides} hides/day · stock {food_stock}/{hides_stock}",
+				{
+					"kind": kind_label,
+					"food": _float(float(workers) * 6.0 * power, 1),
+					"hides": _float(float(workers) * 2.0 * power, 1),
+					"food_stock": _float(maxf(float(data.get("stock_food", 0.0)), 0.0), 0),
+					"hides_stock": _float(maxf(float(data.get("stock_hides", 0.0)), 0.0), 0),
+				})
+	return NOT_AVAILABLE
+
+
+func _operation_reason(field: String) -> String:
+	var ops: Dictionary = _state.get("operations", {})
+	var missing: Dictionary = ops.get("missing", {})
+	var key := str(missing.get(field, ""))
+	if key != "":
+		return _bounded(_t(key, _fallback_reason(key)))
+	if _operation_text(field) == NOT_AVAILABLE:
+		return _bounded(_t(
+			"base.ui.building_detail.missing.generic",
+			"No value is reported for this field in the current state."))
+	return ""
+
+
 func _reason(field: String) -> String:
 	var missing: Dictionary = _state.get("missing", {})
 	var key := str(missing.get(field, ""))
@@ -1080,6 +1431,34 @@ func row_order() -> PackedStringArray:
 	return fields
 
 
+# --- operations smoke interface -------------------------------------------
+
+func operations_visible() -> bool:
+	return _ops_section != null and _ops_section.visible
+
+
+func operations_title_text() -> String:
+	return _ops_title.text if _ops_title != null else ""
+
+
+func operations_order() -> PackedStringArray:
+	return _ops_visible_ids
+
+
+func operation_value(field: String) -> String:
+	return str(_ops_values.get(field, NOT_AVAILABLE))
+
+
+func operation_reason(field: String) -> String:
+	var widgets: Dictionary = _ops_widgets.get(field, {})
+	var reason: Label = widgets.get("reason", null)
+	return str(reason.text) if reason != null else ""
+
+
+func operation_missing(field: String) -> bool:
+	return bool(_ops_missing.get(field, false))
+
+
 # --- upgrade smoke interface ----------------------------------------------
 
 func upgrade_section_visible() -> bool:
@@ -1198,6 +1577,21 @@ func accessibility_snapshot() -> Dictionary:
 			"name": row.accessibility_name if row != null else "",
 			"description": row.accessibility_description if row != null else "",
 		})
+	var ops_rows: Array = []
+	for row_def in OPERATION_ROWS:
+		var field := str(row_def["id"])
+		if not _ops_visible_ids.has(field):
+			continue
+		var widgets: Dictionary = _ops_widgets.get(field, {})
+		var row: VBoxContainer = widgets.get("row", null)
+		ops_rows.append({
+			"id": field,
+			"value": operation_value(field),
+			"missing": operation_missing(field),
+			"reason": operation_reason(field),
+			"name": row.accessibility_name if row != null else "",
+			"description": row.accessibility_description if row != null else "",
+		})
 	return {
 		"title": {
 			"name": accessibility_name,
@@ -1212,6 +1606,14 @@ func accessibility_snapshot() -> Dictionary:
 			"description": _close_button.accessibility_description if _close_button != null else "",
 		},
 		"rows": rows,
+		"operations": {
+			"visible": operations_visible(),
+			"title": {
+				"name": _ops_title.accessibility_name if _ops_title != null else "",
+				"description": _ops_title.accessibility_description if _ops_title != null else "",
+			},
+			"rows": ops_rows,
+		},
 		"upgrade": {
 			"visible": upgrade_section_visible(),
 			"title": {

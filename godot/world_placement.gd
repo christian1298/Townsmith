@@ -24,6 +24,7 @@ const FirstHourServiceSmoke = preload("res://first_hour_service_smoke.gd")
 const TutorialToolsSmoke = preload("res://tutorial_tools_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
+const BuildingOpsSmoke = preload("res://building_ops_smoke.gd")
 const UpgradeSmoke = preload("res://upgrade_smoke.gd")
 const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const CitizenDetail = preload("res://citizen_detail.gd")
@@ -1373,6 +1374,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--building-detail-smoke"):
 		BuildingDetailSmoke.new().run(self)
+		return
+	if user_args.has("--building-ops-smoke"):
+		BuildingOpsSmoke.new().run(self)
 		return
 	if user_args.has("--upgrade-smoke"):
 		UpgradeSmoke.new().run(self)
@@ -11141,8 +11145,10 @@ func _close_citizen_panel() -> void:
 # The card is built from bridge reads only: `world_placements` for name,
 # footprint and blueprint; `world_bulldoze_preview` for completion, phase,
 # progress, residents and workers; `construction_sites` for crew, material and
-# trade; and the population runtime for resident/job capacity. Nothing here
-# writes a placement, site, household, treasury, or save.
+# trade; the population runtime for resident/job capacity; and, for completed
+# placements, `industry_state`, `services_state`, and `utilities_state` for the
+# read-only Operations summary. Nothing here writes a placement, site,
+# household, treasury, or save.
 
 ## Category code from the starter catalog for a blueprint id, or "" when the
 ## id is not a starter. Cached: the catalog is static for the session.
@@ -11451,13 +11457,20 @@ func _building_detail_state() -> Dictionary:
 
 	var resident_capacity := int(placement.get("resident_capacity", 0))
 	var job_slots := int(placement.get("job_slots", 0))
+	var population_state: Dictionary = {}
+	var population_loaded := false
+	if complete and (resident_capacity > 0 or job_slots > 0):
+		population_state = core.population_state()
+		population_loaded = true
 	if not complete:
 		missing["occupancy"] = "base.ui.building_detail.missing.occupancy_after_completion"
 	elif resident_capacity <= 0 and job_slots <= 0:
 		missing["occupancy"] = "base.ui.building_detail.missing.no_capacity"
 	else:
-		var population: Dictionary = core.population_state()
-		if not bool(population.get("open", false)):
+		if not population_loaded:
+			population_state = core.population_state()
+			population_loaded = true
+		if not bool(population_state.get("open", false)):
 			missing["occupancy"] = "base.ui.building_detail.missing.population_closed"
 		else:
 			state["occupancy"] = {
@@ -11483,8 +11496,219 @@ func _building_detail_state() -> Dictionary:
 			"source_count": int(entry.get("source_count", 0)),
 			"source_name": str(entry.get("source_name", "")),
 		}
+	if complete:
+		var operations := _building_operations_state(
+			placement, preview, category, population_state, population_loaded)
+		if not operations.is_empty():
+			state["operations"] = operations
 	state["missing"] = missing
 	return state
+
+
+## Read-only Operations summary for a completed placement (docs/100 B-100).
+##
+## Every value is derived from existing bridge reads (`population_state`,
+## `industry_state`, `services_state`, `utilities_state`) and the already read
+## placement/preview record. Missing fields carry a localization key, never a
+## fabricated zero. The helper never writes a store, charges a treasury, or
+## changes a checksum.
+func _building_operations_state(
+	placement: Dictionary,
+	preview: Dictionary,
+	category: String,
+	population: Dictionary,
+	population_loaded: bool
+) -> Dictionary:
+	var placement_id := int(placement.get("id", -1))
+	var resident_capacity := int(placement.get("resident_capacity", 0))
+	var job_slots := int(placement.get("job_slots", 0))
+	if placement_id < 0 or (resident_capacity <= 0 and job_slots <= 0):
+		return {}
+	var visible: Array = []
+	var rows: Dictionary = {}
+	var ops_missing: Dictionary = {}
+	var pop_open := population_loaded and bool(population.get("open", false))
+	if not population_loaded and (resident_capacity > 0 or job_slots > 0):
+		population = core.population_state()
+		population_loaded = true
+		pop_open = bool(population.get("open", false))
+
+	# One household pass supplies the home record and the workplace commute
+	# aggregate without a second bridge read or a sorted copy.
+	var home_household: Dictionary = {}
+	var commuters := 0
+	var commute_weight_m := 0.0
+	var commute_weight_s := 0.0
+	if pop_open:
+		for raw in population.get("households", []):
+			if not (raw is Dictionary):
+				continue
+			var household: Dictionary = raw
+			if int(household.get("placement_id", -1)) == placement_id:
+				home_household = household
+			if int(household.get("workplace_id", -1)) == placement_id:
+				var household_workers := maxi(int(household.get("workers", 0)), 0)
+				if household_workers > 0:
+					commuters += household_workers
+					commute_weight_m += float(household.get("commute_m", 0.0)) * household_workers
+					commute_weight_s += float(household.get("commute_time_s", 0.0)) * household_workers
+
+	if resident_capacity > 0:
+		visible.append_array(["home_occupancy", "home_needs", "home_commute"])
+		if not pop_open:
+			ops_missing["home_occupancy"] = "base.ui.building_detail.missing.population_closed"
+			ops_missing["home_needs"] = "base.ui.building_detail.missing.population_closed"
+			ops_missing["home_commute"] = "base.ui.building_detail.missing.population_closed"
+		elif home_household.is_empty():
+			ops_missing["home_occupancy"] = "base.ui.building_detail.ops.missing.no_household"
+			ops_missing["home_needs"] = "base.ui.building_detail.ops.missing.no_household"
+			ops_missing["home_commute"] = "base.ui.building_detail.ops.missing.no_household"
+		else:
+			var capacity := maxi(int(home_household.get("capacity", 0)), 0)
+			var residents := maxi(int(home_household.get("residents", 0)), 0)
+			var workers := maxi(int(home_household.get("workers", 0)), 0)
+			rows["home_occupancy"] = {
+				"residents": residents,
+				"capacity": capacity,
+				"vacant": maxi(capacity - residents, 0),
+			}
+			rows["home_needs"] = {
+				"food": float(home_household.get("food", 0.0)),
+				"water": float(home_household.get("water", 0.0)),
+				"rest": float(home_household.get("rest", 0.0)),
+			}
+			if workers <= 0 or int(home_household.get("workplace_id", -1)) < 0:
+				ops_missing["home_commute"] = "base.ui.building_detail.ops.missing.no_employed"
+			else:
+				rows["home_commute"] = {
+					"workers": workers,
+					"distance": float(home_household.get("commute_m", 0.0)),
+					"time": float(home_household.get("commute_time_s", 0.0)),
+				}
+
+	if job_slots > 0:
+		visible.append_array(["workforce", "workplace_commute", "production"])
+		if not pop_open:
+			ops_missing["workforce"] = "base.ui.building_detail.missing.population_closed"
+			ops_missing["workplace_commute"] = "base.ui.building_detail.missing.population_closed"
+		else:
+			var workers := maxi(int(preview.get("workers", 0)), 0)
+			rows["workforce"] = {
+				"workers": workers,
+				"slots": job_slots,
+				"open": maxi(job_slots - workers, 0),
+			}
+			if workers <= 0 or commuters <= 0:
+				ops_missing["workplace_commute"] = "base.ui.building_detail.ops.missing.no_commuters"
+			else:
+				rows["workplace_commute"] = {
+					"commuters": commuters,
+					"distance": commute_weight_m / float(commuters),
+					"time": commute_weight_s / float(commuters),
+				}
+
+	var utilities: Dictionary = {}
+	var services: Dictionary = {}
+	if job_slots > 0:
+		utilities = core.utilities_state()
+		services = core.services_state()
+	elif category == "civic":
+		services = core.services_state()
+	var utility_open := bool(utilities.get("open", false))
+	var power_supply := clampf(float(utilities.get("power_supply", 0.0)), 0.0, 1.0) \
+		if utility_open else 0.0
+
+	if job_slots > 0:
+		var industry: Dictionary = core.industry_state()
+		var industry_entry: Dictionary = {}
+		if bool(industry.get("open", false)):
+			for raw in industry.get("sites", []):
+				if raw is Dictionary and int(raw.get("placement_id", -1)) == placement_id:
+					industry_entry = raw
+					break
+		var industry_kind := str(industry_entry.get("kind", ""))
+		if industry_kind in ["lumberjack", "farm", "hunt"]:
+			rows["production"] = {
+				"kind": industry_kind,
+				"workers": maxi(int(industry_entry.get("workers", 0)), 0),
+				"power": power_supply,
+				"stock_wood": maxf(float(industry.get("wood", 0.0)), 0.0),
+				"stock_food": maxf(float(industry.get("food", 0.0)), 0.0),
+				"stock_hides": maxf(float(industry.get("hides", 0.0)), 0.0),
+			}
+		else:
+			ops_missing["production"] = "base.ui.building_detail.ops.missing.no_industry_site"
+
+	var service_entry: Dictionary = {}
+	if job_slots > 0 and not services.is_empty():
+		for raw in services.get("sites", []):
+			if raw is Dictionary and int(raw.get("placement_id", -1)) == placement_id:
+				service_entry = raw
+				break
+	if category == "civic" or not service_entry.is_empty():
+		visible.append_array(["service_site", "service_load"])
+		var service_kind := str(service_entry.get("kind", ""))
+		if service_entry.is_empty() or service_kind == "":
+			ops_missing["service_site"] = "base.ui.building_detail.ops.missing.no_service_site"
+			ops_missing["service_load"] = "base.ui.building_detail.ops.missing.no_service_site"
+		else:
+			rows["service_site"] = {
+				service_kind: {
+					"radius": float(service_entry.get("radius_m", 0.0)),
+					"capacity": float(service_entry.get("capacity", 0.0)),
+				}
+			}
+			if bool(services.get("open", false)):
+				rows["service_load"] = {
+					"kind": service_kind,
+					"served": float(services.get("%s_served" % service_kind, 0.0)),
+					"demand": float(services.get("%s_demand" % service_kind, 0.0)),
+					"supply": float(services.get("%s_supply" % service_kind, 0.0)),
+					"coverage": float(services.get("%s_coverage" % service_kind, 0.0)),
+				}
+			else:
+				ops_missing["service_load"] = "base.ui.building_detail.missing.generic"
+
+	if job_slots > 0:
+		visible.append_array(["utility_site", "utility_load"])
+		var utility_sites: Dictionary = {}
+		if utility_open:
+			for raw in utilities.get("sites", []):
+				if not (raw is Dictionary):
+					continue
+				var utility_entry: Dictionary = raw
+				if int(utility_entry.get("placement_id", -1)) != placement_id:
+					continue
+				var utility_kind := str(utility_entry.get("kind", ""))
+				if utility_kind == "water" or utility_kind == "power":
+					utility_sites[utility_kind] = {
+						"radius": float(utility_entry.get("radius_m", 0.0)),
+						"capacity": float(utility_entry.get("capacity", 0.0)),
+					}
+		if utility_sites.is_empty():
+			ops_missing["utility_site"] = "base.ui.building_detail.ops.missing.no_utility_site"
+			ops_missing["utility_load"] = "base.ui.building_detail.ops.missing.no_utility_site"
+		else:
+			rows["utility_site"] = utility_sites
+			var loads: Dictionary = {}
+			for utility_kind in ["water", "power"]:
+				if not utility_sites.has(utility_kind):
+					continue
+				loads[utility_kind] = {
+					"served": float(utilities.get("%s_served" % utility_kind, 0.0)),
+					"demand": float(utilities.get("%s_demand" % utility_kind, 0.0)),
+					"supply": float(utilities.get("%s_supply" % utility_kind, 0.0)),
+					"coverage": float(utilities.get("%s_coverage" % utility_kind, 0.0)),
+				}
+			rows["utility_load"] = loads
+
+	if visible.is_empty():
+		return {}
+	return {
+		"visible": visible,
+		"rows": rows,
+		"missing": ops_missing,
+	}
 
 
 # --- Selected-citizen details (read-only, F2 rows) -------------------------
