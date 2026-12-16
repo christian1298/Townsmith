@@ -8,7 +8,14 @@ extends Node3D
 ## placement, appears at foundation, changes between phases, is a no-op while
 ## paused, disappears on completion, and never changes the world checksum.
 ##
-## Prints one stable `CONSTRUCTION_VISUALS status=...` line plus
+## It then drives the presentation-only distance cull and deterministic site
+## budget with synthetic bridge readers: boundary/near/far sites, camera-move
+## updates, nearest-first selection with placement-id tie-break, and a 5,120
+## site set proving only the budget is materialized while input state and
+## checksums stay unchanged.
+##
+## Prints one stable `CONSTRUCTION_VISUALS status=...` line, one
+## `CONSTRUCTION_VISUALS_BUDGET status=...` line, and
 ## `CONSTRUCTION_VISUALS_SMOKE status=...`. No display or input is required.
 
 const SEED := 2026
@@ -19,24 +26,57 @@ const SECOND_Z := 125.0
 const TICK_SECONDS := 0.5
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 
+class SyntheticCore:
+	var site_records: Array = []
+	var placement_records: Array = []
+	var site_reads := 0
+	var placement_reads := 0
+
+	func world_placements() -> Dictionary:
+		placement_reads += 1
+		return {
+			"ok": true,
+			"open": true,
+			"count": placement_records.size(),
+			"placements": placement_records,
+		}
+
+	func construction_sites() -> Dictionary:
+		site_reads += 1
+		return {
+			"ok": true,
+			"count": site_records.size(),
+			"sites": site_records,
+		}
+
 var core
 var visuals
+var synthetic_camera: Node3D
 var checks := 0
+var budget_checks := 0
 var failures: Array[String] = []
 var foundation_meshes := 0
 var structure_meshes := 0
 var placement_checksum := ""
+var construction_checksum := ""
 
 func _ready() -> void:
 	core = TownsmithCore.new()
 	visuals = ConstructionVisuals.new()
 	add_child(visuals)
 	visuals.bind(core)
+	synthetic_camera = Node3D.new()
+	synthetic_camera.name = "SmokeCamera"
+	add_child(synthetic_camera)
+	synthetic_camera.position = Vector3(FIXTURE_X, 41.0, FIXTURE_Z)
+	visuals.bind_camera(synthetic_camera)
 	var path := _ensure_blueprint()
 	if path == "":
 		_finish("blueprint")
 		return
 	_run(path)
+	if failures.is_empty():
+		_run_budget_checks()
 	_finish("")
 
 func _finish(reason: String) -> void:
@@ -45,11 +85,16 @@ func _finish(reason: String) -> void:
 			"CONSTRUCTION_VISUALS status=ok checks=%d sites=%d foundation_meshes=%d structure_meshes=%d placement_checksum=%s"
 			% [checks, 2, foundation_meshes, structure_meshes, placement_checksum]
 		)
+		print(
+			"CONSTRUCTION_VISUALS_BUDGET status=ok checks=%d distance=1 budget=1 nearest=1 tie=1 truncated=1 readonly=1"
+			% budget_checks
+		)
 		print("CONSTRUCTION_VISUALS_SMOKE status=ok")
 		get_tree().quit(0)
 		return
 	var detail := reason if reason != "" else ",".join(failures)
 	print("CONSTRUCTION_VISUALS status=failed checks=%d reason=%s" % [checks, detail])
+	print("CONSTRUCTION_VISUALS_BUDGET status=failed checks=%d reason=%s" % [budget_checks, detail])
 	print("CONSTRUCTION_VISUALS_SMOKE status=failed")
 	get_tree().quit(1)
 
@@ -58,6 +103,10 @@ func _check(name: String, condition: bool) -> bool:
 	if not condition:
 		failures.append(name)
 	return condition
+
+func _bcheck(name: String, condition: bool) -> bool:
+	budget_checks += 1
+	return _check("budget:" + name, condition)
 
 func _ensure_blueprint() -> String:
 	var root := OS.get_user_data_dir().path_join("construction_visuals_smoke")
@@ -112,7 +161,7 @@ func _run(path: String) -> void:
 	_check("structure_has_more_parts", structure_meshes > foundation_meshes)
 
 	# Paused simulation: repeated refreshes must be a visual and state no-op.
-	var construction_checksum := str(core.construction_checksum())
+	construction_checksum = str(core.construction_checksum())
 	var paused_signature: String = str(visuals.signature())
 	visuals.refresh()
 	visuals.refresh()
@@ -157,3 +206,216 @@ func _all_complete() -> bool:
 		if not bool(site.get("complete", false)):
 			return false
 	return true
+
+# --- distance cull and deterministic site budget ---------------------------
+
+func _run_budget_checks() -> void:
+	# The real bridge checksums still hold across a budgeted refresh path.
+	visuals.clear()
+	visuals.configure(
+		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
+		ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
+	visuals.bind(core)
+	synthetic_camera.position = Vector3(FIXTURE_X, 41.0, FIXTURE_Z)
+	var placement_before := str(core.world_placement_checksum())
+	var construction_before := str(core.construction_checksum())
+	visuals.refresh()
+	_bcheck("readonly_placement_checksum", str(core.world_placement_checksum()) == placement_before)
+	_bcheck("readonly_placement_matches_run", placement_before == placement_checksum)
+	_bcheck("readonly_construction_checksum", str(core.construction_checksum()) == construction_before)
+	_run_distance_checks()
+	_run_nearest_and_tie_checks()
+	_run_large_budget_checks()
+
+func _run_distance_checks() -> void:
+	visuals.clear()
+	visuals.configure(
+		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
+		ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
+	var fake := SyntheticCore.new()
+	fake.site_records = [
+		_site_record(1, "foundation"),
+		_site_record(2, "structure"),
+		_site_record(3, "foundation"),
+		_site_record(4, "foundation"),
+		_site_record(5, "survey"),
+		_site_record(6, "complete"),
+	]
+	fake.placement_records = [
+		_placement_record(1, 10.0, 0.0),
+		_placement_record(2, 240.0, 0.0),
+		_placement_record(3, 241.0, 0.0),
+		_placement_record(4, -100.0, 0.0),
+		_placement_record(5, 1.0, 0.0),
+		_placement_record(6, 1.0, 0.0),
+	]
+	visuals.bind(fake)
+	synthetic_camera.position = Vector3.ZERO
+	var result: Dictionary = visuals.refresh()
+	_bcheck("distance_ok", bool(result.get("ok", false)))
+	_bcheck("distance_total", int(result.get("total", -1)) == 4)
+	_bcheck("distance_in_range", int(result.get("in_range", -1)) == 3)
+	_bcheck("distance_selected", int(result.get("selected", -1)) == 3)
+	_bcheck("distance_culled", int(result.get("culled", -1)) == 1)
+	_bcheck("distance_truncated", int(result.get("truncated", -1)) == 0)
+	_bcheck("distance_boundary_drawn", visuals.node_for(2) != null)
+	_bcheck("distance_far_culled", visuals.node_for(3) == null)
+	_bcheck("distance_live_count", visuals.visual_count() == 3)
+	var state: Dictionary = visuals.status()
+	_bcheck(
+		"distance_state_counts",
+		int(state.get("total", -1)) == 4
+		and int(state.get("selected", -1)) == 3
+		and int(state.get("culled", -1)) == 1
+		and int(state.get("truncated", -1)) == 0
+		and int(state.get("budget", -1)) == ConstructionVisuals.DEFAULT_SITE_BUDGET
+		and is_equal_approx(float(state.get("radius_m", 0.0)), ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M)
+	)
+	# Moving the bound camera past the far sites updates the cull immediately.
+	synthetic_camera.position = Vector3(300.0, 0.0, 0.0)
+	result = visuals.refresh()
+	_bcheck("distance_camera_move_selected", visuals.visual_count() == 2 and int(result.get("selected", -1)) == 2)
+	_bcheck("distance_camera_move_culled", int(result.get("culled", -1)) == 2 and int(result.get("in_range", -1)) == 2)
+	_bcheck(
+		"distance_camera_move_nodes",
+		visuals.node_for(2) != null and visuals.node_for(3) != null and visuals.node_for(1) == null and visuals.node_for(4) == null
+	)
+	_bcheck("distance_readonly_inputs", fake.site_records.size() == 6 and fake.placement_records.size() == 6)
+	visuals.clear()
+
+func _run_nearest_and_tie_checks() -> void:
+	# Nearest wins over a lower id when the budget is smaller than the in-range set.
+	visuals.clear()
+	visuals.configure(ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M, 1)
+	var nearest := SyntheticCore.new()
+	nearest.site_records = [_site_record(10), _site_record(20)]
+	nearest.placement_records = [_placement_record(10, 10.0, 0.0), _placement_record(20, 5.0, 0.0)]
+	visuals.bind(nearest)
+	synthetic_camera.position = Vector3.ZERO
+	var result: Dictionary = visuals.refresh()
+	_bcheck("nearest_selected", visuals.node_for(20) != null and visuals.node_for(10) == null)
+	_bcheck("nearest_counts", int(result.get("selected", -1)) == 1 and int(result.get("truncated", -1)) == 1)
+	_bcheck("nearest_materialized", visuals.get_child_count() == 1 and visuals.visual_count() == 1)
+
+	# Equal squared distance breaks the tie by placement id ascending.
+	visuals.clear()
+	visuals.configure(ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M, 1)
+	var tie := SyntheticCore.new()
+	# Records deliberately out of id order: tie means id 9 must win over id 10.
+	tie.site_records = [_site_record(10), _site_record(11), _site_record(9)]
+	tie.placement_records = [
+		_placement_record(10, 5.0, 0.0),
+		_placement_record(11, 50.0, 0.0),
+		_placement_record(9, 0.0, 5.0),
+	]
+	visuals.bind(tie)
+	result = visuals.refresh()
+	_bcheck("tie_selected_low_id", visuals.node_for(9) != null and visuals.node_for(10) == null and visuals.node_for(11) == null)
+	_bcheck("tie_truncated", int(result.get("truncated", -1)) == 2 and int(result.get("culled", -1)) == 0)
+	_bcheck("tie_materialized", visuals.get_child_count() == 1 and visuals.visual_count() == 1)
+	var tie_signature := str(visuals.signature())
+	result = visuals.refresh()
+	_bcheck(
+		"tie_deterministic_repeat",
+		str(visuals.signature()) == tie_signature
+		and visuals.visual_count() == 1
+		and visuals.selected_ids().size() == 1
+		and int(visuals.selected_ids()[0]) == 9
+	)
+	visuals.set_site_budget(2)
+	result = visuals.refresh()
+	var ids: Array = visuals.selected_ids()
+	_bcheck(
+		"tie_budget_two",
+		ids.size() == 2 and int(ids[0]) == 9 and int(ids[1]) == 10
+		and int(result.get("selected", -1)) == 2 and int(result.get("truncated", -1)) == 1
+	)
+	visuals.clear()
+
+func _run_large_budget_checks() -> void:
+	visuals.clear()
+	visuals.configure(
+		ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M,
+		ConstructionVisuals.DEFAULT_SITE_BUDGET
+	)
+	var large_count := 5120
+	var fake := SyntheticCore.new()
+	for index in range(1, large_count + 1):
+		fake.site_records.append(_site_record(index, "foundation"))
+		fake.placement_records.append(_placement_record(index, float(index) * 0.04, 0.0))
+	visuals.bind(fake)
+	synthetic_camera.position = Vector3.ZERO
+	var result: Dictionary = visuals.refresh()
+	var budget: int = ConstructionVisuals.DEFAULT_SITE_BUDGET
+	_bcheck("large_ok", bool(result.get("ok", false)))
+	_bcheck("large_total", int(result.get("total", -1)) == large_count)
+	_bcheck("large_in_range", int(result.get("in_range", -1)) == large_count)
+	_bcheck("large_selected", int(result.get("selected", -1)) == budget and visuals.visual_count() == budget)
+	_bcheck("large_truncated", int(result.get("truncated", -1)) == large_count - budget)
+	_bcheck("large_culled_zero", int(result.get("culled", -1)) == 0)
+	_bcheck("large_nodes_budget_only", visuals.get_child_count() == budget)
+	_bcheck("large_nearest_first", visuals.node_for(1) != null and visuals.node_for(budget) != null)
+	_bcheck(
+		"large_far_not_materialized",
+		visuals.node_for(budget + 1) == null and visuals.node_for(large_count) == null
+	)
+	var state: Dictionary = visuals.state()
+	_bcheck(
+		"large_state_counts",
+		int(state.get("total", -1)) == large_count
+		and int(state.get("in_range", -1)) == large_count
+		and int(state.get("selected", -1)) == budget
+		and int(state.get("truncated", -1)) == large_count - budget
+		and int(state.get("culled", -1)) == 0
+		and int(state.get("budget", -1)) == budget
+		and is_equal_approx(float(state.get("radius_m", 0.0)), ConstructionVisuals.DEFAULT_VISIBLE_DISTANCE_M)
+	)
+	_bcheck("large_selected_ids", visuals.selected_ids().size() == budget)
+	var large_signature := str(visuals.signature())
+	var large_meshes: int = int(visuals.mesh_count())
+	result = visuals.refresh()
+	_bcheck(
+		"large_repeat_noop",
+		str(visuals.signature()) == large_signature
+		and visuals.visual_count() == budget
+		and visuals.mesh_count() == large_meshes
+		and visuals.get_child_count() == budget
+	)
+	# Camera pan within the large set re-selects the nearest window.
+	synthetic_camera.position = Vector3(float(large_count) * 0.04, 0.0, 0.0)
+	result = visuals.refresh()
+	_bcheck(
+		"large_camera_move",
+		visuals.visual_count() == budget
+		and visuals.node_for(large_count) != null
+		and visuals.node_for(1) == null
+		and int(result.get("selected", -1)) == budget
+		and int(result.get("truncated", -1)) == large_count - budget
+	)
+	_bcheck(
+		"large_readonly_inputs",
+		fake.site_records.size() == large_count
+		and fake.placement_records.size() == large_count
+		and float(fake.site_records[0].get("progress", -1.0)) == 0.25
+		and fake.site_reads > 0 and fake.placement_reads > 0
+	)
+	visuals.clear()
+
+func _site_record(id: int, phase: String = "foundation") -> Dictionary:
+	return {
+		"id": id,
+		"phase": phase,
+		"progress": 0.25,
+		"materials_required": 100.0,
+		"materials_delivered": 40.0,
+	}
+
+func _placement_record(id: int, x: float, z: float = 0.0) -> Dictionary:
+	return {
+		"id": id,
+		"center": PackedFloat32Array([x, 0.0, z]),
+		"bounds": PackedFloat32Array([6.0, 6.0, 6.0]),
+		"rotation_deg": 0,
+	}

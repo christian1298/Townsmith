@@ -268,6 +268,11 @@ const FIRE_REFRESH_SECONDS := 1.0
 ## Night window overlay occupancy/placement re-read cadence. Presentation only:
 ## the per-frame fade still runs `night_lights.update` every frame.
 const NIGHT_LIGHTS_REFRESH_SECONDS := 1.0
+## Construction phase overlay camera-cull refresh cadence. The overlay bounds
+## its draw to a 240 m camera radius and 256 nearest sites (docs/101), so one
+## read per second keeps a panning/zooming camera in sync without a per-frame
+## store scan; construction ticks still refresh phases at their own cadence.
+const CONSTRUCTION_VISUALS_REFRESH_SECONDS := 1.0
 const FIRE_TOAST_SECONDS := 6.0
 # Colorblind-safe, perceptually ordered ramp for the F7 overlay. The six stops
 # run dark purple -> blue -> teal -> green -> yellow, and sRGB luminance
@@ -1078,6 +1083,7 @@ var construction_nodes: Dictionary = {}
 var construction_visual_root
 var event_markers_root
 var construction_tick_accum := 0.0
+var construction_visuals_refresh_accum := 0.0
 var hud_refresh_accum := 0.0
 var _campaign_founded_shown := false
 # True only for a fresh New City session (or `--campaign-smoke`). Resume,
@@ -1410,6 +1416,7 @@ func _process(delta: float) -> void:
 		# animating in photo mode so a still can show falling rain. The D-021
 		# pause below still freezes it.
 		_update_weather(false)
+		_tick_construction_visuals(delta)
 		return
 	_sim_ticks += 1
 	_tick_content_watch(delta)
@@ -1470,6 +1477,7 @@ func _process(delta: float) -> void:
 		events_refresh_accum = 0.0
 		_refresh_events_state()
 	_tick_event_markers(delta)
+	_tick_construction_visuals(delta)
 	if land_value_panel != null and land_value_panel.is_open():
 		land_value_refresh_accum += delta
 		if land_value_refresh_accum >= LAND_VALUE_REFRESH_SECONDS:
@@ -16608,10 +16616,24 @@ func _toggle_crew() -> void:
 	_update_hud()
 
 func _refresh_construction_overlay() -> Dictionary:
+	construction_visuals_refresh_accum = 0.0
 	if construction_visual_root == null or core == null:
 		return {}
 	construction_visual_root.bind(core)
+	construction_visual_root.bind_camera(camera if camera != null else mayor_camera)
 	return construction_visual_root.refresh()
+
+
+## Throttled camera-move/zoom refresh for the distance-culled construction
+## overlay. Construction ticks still refresh phases through
+## `_refresh_construction_visuals()`; this only keeps the visible site set in
+## step with a panning or zooming camera without a per-frame store read.
+func _tick_construction_visuals(delta: float) -> void:
+	if construction_visual_root == null or core == null:
+		return
+	construction_visuals_refresh_accum += delta
+	if construction_visuals_refresh_accum >= CONSTRUCTION_VISUALS_REFRESH_SECONDS:
+		_refresh_construction_overlay()
 
 
 func _refresh_night_lights() -> Dictionary:
