@@ -20,8 +20,13 @@ extends Node3D
 ##   i18n   - EN and DE text, including the building fallback name
 ##   motion - Reduced motion never gates the announcement (it is text only)
 ##   politeness - informational completions are polite, not assertive
+##   group  - a burst spanning named districts (and mixed named/outside)
+##            groups deterministically by district, keeps a single-district
+##            burst on `batch_place`, caps named groups with a tail, stays
+##            EN/DE, and leaves every store checksum untouched
 ##
-## Run with `--headless`; prints one stable line plus the smoke marker.
+## Run with `--headless`; prints the stable contract line, the group contract
+## line, and the smoke marker.
 
 const WorldScene = preload("res://world_placement.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
@@ -47,6 +52,7 @@ const SPOT_RINGS := 12
 
 var _world
 var _checks := 0
+var _group_start := 0
 var _duplicates := 0
 var _failures: PackedStringArray = []
 var _blueprint_path := ""
@@ -240,6 +246,10 @@ func _run() -> void:
 		"district.outside"
 	)
 
+	# --- burst grouping across named districts (real bridge state) ----------
+	_group_start = _checks
+	_run_district_group_contract()
+
 	_world.i18n.set_locale("en")
 	_report("")
 
@@ -248,10 +258,15 @@ func _run() -> void:
 ## because the checks above fail the run otherwise; `dup` is the number of
 ## duplicate announcements actually observed.
 func _report(reason: String) -> void:
+	var group_checks := maxi(0, _checks - _group_start)
 	if reason == "" and _failures.is_empty() and _duplicates == 0:
 		print(
 			"CONSTRUCTION_A11Y status=ok checks=%d single=1 batch=1 pref=1 dup=0 i18n=1"
 			% _checks
+		)
+		print(
+			"CONSTRUCTION_A11Y_GROUP status=ok checks=%d split=1 mixed=1 order=1 bounded=1 i18n=1"
+			% group_checks
 		)
 		print("CONSTRUCTION_A11Y_SMOKE status=ok")
 		get_tree().quit(0)
@@ -260,6 +275,10 @@ func _report(reason: String) -> void:
 	print(
 		"CONSTRUCTION_A11Y status=failed checks=%d dup=%d reason=%s"
 		% [_checks, _duplicates, detail]
+	)
+	print(
+		"CONSTRUCTION_A11Y_GROUP status=failed checks=%d reason=%s"
+		% [group_checks, detail]
 	)
 	print("CONSTRUCTION_A11Y_SMOKE status=failed")
 	get_tree().quit(1)
@@ -327,6 +346,224 @@ func _place_one(x: float, z: float) -> int:
 	if not (placement is Dictionary):
 		return -1
 	return int((placement as Dictionary).get("id", -1))
+
+
+## Real-bridge district grouping contract. Creates named district policies
+## through `district_policy_create`, completes real placements through the
+## authoritative construction tick, and flushes the existing coalescing path.
+func _run_district_group_contract() -> void:
+	var region: Label = _world.campaign_toast_a11y
+	_world.i18n.set_locale("en")
+	_world.reset_notification_history()
+	region.text = ""
+	var policy_ids: Array = []
+
+	# Seven sites: Beta and Alpha each have two (placed Beta first to prove
+	# ordering is count/name, not insertion order), Gamma has one hidden by
+	# the cap, and two sit outside every district.
+	var beta_ids: Array = [
+		_place_one(361.0, 205.0), _place_one(385.0, 205.0),
+	]
+	var alpha_ids: Array = [
+		_place_one(249.0, 205.0), _place_one(273.0, 205.0),
+	]
+	var gamma_id := _place_one(249.0, 285.0)
+	var outside_ids: Array = [
+		_place_one(361.0, 285.0), _place_one(385.0, 285.0),
+	]
+	var all_ids: Array = []
+	for group_ids in [beta_ids, alpha_ids, [gamma_id], outside_ids]:
+		for raw_id in group_ids:
+			_check(int(raw_id) >= 0, "group.place")
+			all_ids.append(int(raw_id))
+
+	var beta_id := _create_named_policy(
+		"Beta", _pair_center(beta_ids), _pair_radius(beta_ids)
+	)
+	var alpha_id := _create_named_policy(
+		"Alpha", _pair_center(alpha_ids), _pair_radius(alpha_ids)
+	)
+	var gamma_id_policy := _create_named_policy(
+		"Gamma", _center_of(_placement_by_id(gamma_id)), 16.0
+	)
+	for policy_id in [beta_id, alpha_id, gamma_id_policy]:
+		if policy_id > 0:
+			policy_ids.append(policy_id)
+
+	var live_policies: Array = _world._district_policies()
+	for group_name in ["Beta", "Alpha"]:
+		var ids: Array = beta_ids if group_name == "Beta" else alpha_ids
+		for raw_id in ids:
+			_check(
+				_world._district_name_for(
+					_placement_by_id(int(raw_id)), live_policies
+				) == group_name,
+				"group.inside_%s" % group_name
+			)
+	_check(
+		_world._district_name_for(
+			_placement_by_id(gamma_id), live_policies
+		) == "Gamma",
+		"group.inside_gamma"
+	)
+	for raw_id in outside_ids:
+		_check(
+			_world._district_name_for(
+				_placement_by_id(int(raw_id)), live_policies
+			).is_empty(),
+			"group.outside"
+		)
+
+	_world._advance_construction(BATCH_ADVANCE_SECONDS, true)
+	_check(_all_complete(all_ids), "group.complete")
+	var before_flush := _store_snapshot()
+	var accepted_before: int = _world.toast_a11y.accepted_count()
+	var history_before: int = _world.toast_center.entries().size()
+	var burst: Dictionary = _world.flush_construction_announcements(true)
+	var expected := "7 buildings completed: 2 in Alpha, 2 in Beta, 2 outside any district, and 1 more."
+	_check(int(burst.get("count", 0)) == 7, "group.count")
+	_check(str(burst.get("text", "")) == expected, "group.split_mixed_order")
+	_check(
+		str(burst.get("text", "")) == expected
+		and str(burst.get("text", "")).contains("2 in Alpha")
+		and str(burst.get("text", "")).contains("2 in Beta")
+		and str(burst.get("text", "")).contains("2 outside any district")
+		and str(burst.get("text", "")).contains("and 1 more"),
+		"group.tokens"
+	)
+	_check(_world.toast_a11y.accepted_count() == accepted_before + 1, "group.once")
+	_check(
+		_world.toast_center.entries().size() == history_before + 1,
+		"group.history_once"
+	)
+	var focus_value = burst.get("focus", {})
+	_check(
+		focus_value is Dictionary and (focus_value as Dictionary).is_empty(),
+		"group.no_anchor"
+	)
+	_check(_store_snapshot() == before_flush, "group.readonly")
+	_world._tick_toast_a11y(0.0)
+	_check(region.text == expected, "group.live_region")
+	_check(_world.flush_construction_announcements(true).is_empty(), "group.no_second")
+
+	# EN/DE grouped text through the same completion path helper.
+	var group_records: Dictionary = _world._placement_records(all_ids)
+	_world.i18n.set_locale("de")
+	_check(
+		_world._construction_completion_text(all_ids, group_records)
+		== "7 Gebäude fertiggestellt: 2 in Alpha, 2 in Beta, 2 außerhalb aller Bezirke, und 1 mehr.",
+		"group.i18n_de"
+	)
+	_world.i18n.set_locale("en")
+
+	# Bounded output: many named groups collapse to two named + outside + tail.
+	var many_named: Array = []
+	for index in 12:
+		many_named.append({"name": "Ward %02d" % (index + 1), "count": 12 - index})
+	var bounded: String = _world._construction_grouped_text(100, many_named, 5)
+	_check(
+		bounded == "100 buildings completed: 12 in Ward 01, 11 in Ward 02, 5 outside any district, and 72 more.",
+		"group.bounded"
+	)
+	_check(not bounded.contains("Ward 03"), "group.bounded_cap")
+	_check(bounded.length() <= 120, "group.bounded_length")
+	_world.i18n.set_locale("de")
+	var bounded_de: String = _world._construction_grouped_text(100, many_named, 5)
+	_check(
+		bounded_de == "100 Gebäude fertiggestellt: 12 in Ward 01, 11 in Ward 02, 5 außerhalb aller Bezirke, und 72 mehr.",
+		"group.i18n_de_bounded"
+	)
+	_check(not bounded_de.contains("!base.ui."), "group.i18n_de_raw")
+	_world.i18n.set_locale("en")
+
+	# One named district keeps the existing batch_place line unchanged.
+	_world.reset_notification_history()
+	region.text = ""
+	var funded: Dictionary = _world.core.economy_borrow(SEED, 250000.0)
+	_check(bool(funded.get("ok", false)), "group.delta_funds")
+	_check(_world.core.construction_add_materials(1000000), "group.delta_materials")
+	var delta_a := _place_one(169.0, 285.0)
+	var delta_b := _place_one(193.0, 285.0)
+	_check(delta_a >= 0 and delta_b >= 0, "group.delta_place")
+	var delta_id := _create_named_policy(
+		"Delta", _pair_center([delta_a, delta_b]), _pair_radius([delta_a, delta_b])
+	)
+	if delta_id > 0:
+		policy_ids.append(delta_id)
+	var delta_live: Array = _world._district_policies()
+	_check(
+		_world._district_name_for(_placement_by_id(delta_a), delta_live)
+		== "Delta"
+		and _world._district_name_for(_placement_by_id(delta_b), delta_live)
+		== "Delta",
+		"group.delta_inside"
+	)
+	_check(_advance_until_complete([delta_a, delta_b]), "group.delta_complete")
+	before_flush = _store_snapshot()
+	var delta_line: Dictionary = _world.flush_construction_announcements(true)
+	_check(
+		str(delta_line.get("text", "")) == "2 buildings completed in Delta.",
+		"group.single_district_unchanged"
+	)
+	_check(_store_snapshot() == before_flush, "group.delta_readonly")
+
+	# Remove the smoke's policies so the registry is clean for later runs.
+	for policy_id in policy_ids:
+		var removed: Dictionary = _world.core.district_policy_remove(SEED, int(policy_id))
+		_check(bool(removed.get("ok", false)), "group.cleanup")
+
+
+func _create_named_policy(name: String, center: Vector2, radius: float) -> int:
+	var result: Dictionary = _world.core.district_policy_create(
+		SEED, name, center.x, center.y, radius, 1.0, 1.0, true, PackedStringArray()
+	)
+	_check(bool(result.get("ok", false)), "group.policy_%s" % name)
+	var policy = result.get("policy", {})
+	if not (policy is Dictionary):
+		return -1
+	return int((policy as Dictionary).get("id", -1))
+
+
+func _placement_by_id(id: int) -> Dictionary:
+	var state = _world.core.world_placements()
+	if typeof(state) != TYPE_DICTIONARY:
+		return {}
+	for placement in (state as Dictionary).get("placements", []):
+		if placement is Dictionary and int(placement.get("id", -1)) == id:
+			return placement
+	return {}
+
+
+func _center_of(placement: Dictionary) -> Vector2:
+	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+	if center.size() != 3:
+		return Vector2.ZERO
+	return Vector2(center[0], center[2])
+
+
+func _pair_center(ids: Array) -> Vector2:
+	var a := _center_of(_placement_by_id(int(ids[0])))
+	var b := _center_of(_placement_by_id(int(ids[1])))
+	return (a + b) * 0.5
+
+
+func _pair_radius(ids: Array) -> float:
+	var a := _center_of(_placement_by_id(int(ids[0])))
+	var b := _center_of(_placement_by_id(int(ids[1])))
+	return maxf(16.0, a.distance_to(b) * 0.5 + 0.5)
+
+
+func _store_snapshot() -> Dictionary:
+	var state = _world.core.district_policies_state(SEED)
+	var policies_checksum := ""
+	if typeof(state) == TYPE_DICTIONARY:
+		policies_checksum = str((state as Dictionary).get("checksum", ""))
+	return {
+		"placement": str(_world.core.world_placement_checksum()),
+		"construction": str(_world.core.construction_checksum()),
+		"population": str(_world.core.population_checksum()),
+		"policies": policies_checksum,
+	}
 
 
 func _sites_by_id() -> Dictionary:
