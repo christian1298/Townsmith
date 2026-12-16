@@ -430,6 +430,7 @@ jobs:
             smoke_construction_visuals \
             smoke_condition_visuals \
             smoke_minimap \
+            smoke_minimap_layers \
             smoke_construction_a11y \
             smoke_milestones \
             smoke_utility_lines \
