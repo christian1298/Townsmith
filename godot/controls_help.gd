@@ -81,6 +81,7 @@ const GROUPS := [
 			["F7 / Shift+F7", "base.ui.controls.row.heatmap"],
 			["F3 / Ctrl+F3", "base.ui.controls.row.perf_hud"],
 			["Ctrl+E", "base.ui.controls.row.events"],
+			["Ctrl+R", "base.ui.controls.row.research"],
 			["Ctrl+T", "base.ui.controls.row.data_table"],
 			["P", "base.ui.controls.row.photo"],
 			["Space / 1 / 2 / 4", "base.ui.controls.row.time"],
