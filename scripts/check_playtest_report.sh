@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Summarize Q-101 playtest capture reports (docs/66 - Playtest Kit.md §9).
+# Summarize Q-101 and M0 playtest capture reports
+# (docs/66 - Playtest Kit.md §9; docs/playtest/README.md).
 #
 # With no arguments, reads every *.json in docs/playtest/ and prints the
 # aggregate plus the machine-readable marker:
@@ -10,10 +11,12 @@
 # is:
 #
 #   ./scripts/check_playtest_report.sh path/to/q101_capture.json
-#   ./scripts/check_playtest_report.sh docs/playtest --markdown /tmp/q101.md
+#   ./scripts/check_playtest_report.sh path/to/m0_capture.json
+#   ./scripts/check_playtest_report.sh docs/playtest --markdown /tmp/summary.md
 #   ./scripts/check_playtest_report.sh --self-test
 #
-# Captures exported by godot/playtest_capture.tscn default to user:// (Linux:
+# Captures exported by godot/playtest_capture.tscn (default Q-101 or
+# `--profile m0`) default to user:// (Linux:
 # ~/.local/share/godot/app_userdata/"Townsmith Phase 0"/q101_playtest_*.json),
 # or wherever --output pointed. Copy the files to keep into docs/playtest/:
 #
@@ -59,8 +62,9 @@ Usage:
   ./scripts/check_playtest_report.sh [REPORT...] [--markdown PATH] [--json PATH]
 
 With no REPORT, every *.json in the report directory is summarized (default:
-docs/playtest). Export a capture from godot/playtest_capture.tscn (F7) and copy
-it into that directory, or pass the exported file or directory explicitly.
+docs/playtest). Export a capture from godot/playtest_capture.tscn (F7; add
+`--profile m0` for the M0 First Settlement route) and copy it into that
+directory, or pass the exported file or directory explicitly.
 
   user:// path (Linux):
     ~/.local/share/godot/app_userdata/Townsmith Phase 0/q101_playtest_*.json
@@ -74,8 +78,9 @@ it into that directory, or pass the exported file or directory explicitly.
 Expected marker:
   PLAYTEST_SUMMARY reports=N completed=N issues=N status=ok|partial
 
-A summary is not a playtest: a human must run the Q-101 session and record it
-in docs/66 §8 before this wrapper has anything to aggregate.
+A summary is not a playtest: a human must run the Q-101 or M0 session and
+record it in docs/66 §8 or docs/playtest/README.md before this wrapper has
+anything to aggregate.
 EOF
 	exit 2
 fi

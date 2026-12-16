@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Summarize one or more Q-101 playtest capture JSON reports (stdlib only).
+"""Summarize Q-101 and M0 playtest capture JSON reports (stdlib only).
 
 Reads reports written by ``godot/playtest_capture.gd`` (see
-``docs/66 - Playtest Kit.md`` §9), validates the export schema, and prints an
-aggregate plus the machine-readable marker
+``docs/66 - Playtest Kit.md`` §9 and ``docs/playtest/README.md``), validates
+the export schema and supported capture route (``q101`` or ``m0``), and prints
+an aggregate plus the machine-readable marker
 
     PLAYTEST_SUMMARY reports=N completed=N issues=N status=ok|partial
 
@@ -49,13 +50,60 @@ ROUTE_ID = "q101"
 TOP_ISSUES = 5
 SUMMARY_SCHEMA = 1
 
-# Route order and labels from godot/playtest_capture.gd. Reports may carry a
-# different stage list (a future schema bump), but known ids keep a canonical
-# order in the aggregate.
+# Supported capture routes from godot/playtest_capture.gd. Both profiles emit
+# suite ``q101_playtest_capture`` and schema 1; each route has its own default
+# total time and canonical stage order/labels. Reports may still carry any
+# stage ids (a future profile/schema bump), but known ids keep a canonical order
+# in the aggregate and unknown ids append deterministically.
+ROUTES = {
+    "q101": {
+        "label": "Q-101",
+        "title": "Q-101 30-minute vertical-slice route",
+        "source": "docs/66 - Playtest Kit.md",
+        "total_minutes": 30,
+        "stages": (
+            ("orient", "Orient", 0, 3),
+            ("starter_build", "Starter build", 3, 8),
+            ("house", "House", 8, 13),
+            ("industry", "Industry", 13, 19),
+            ("utility", "Utility", 19, 22),
+            ("service", "Service", 22, 25),
+            ("save_load", "Save/load", 25, 29),
+            ("ratings", "Ratings", 29, 30),
+        ),
+    },
+    "m0": {
+        "label": "M0",
+        "title": "M0 First Settlement 40-minute route",
+        "source": "docs/94 - Vertical Slice M0.md",
+        "total_minutes": 40,
+        "stages": (
+            ("orient", "Orient", 0, 3),
+            ("lumber_camp", "Lumber camp", 3, 8),
+            ("farm", "Farm", 8, 14),
+            ("road", "Road", 14, 18),
+            ("house", "House", 18, 24),
+            ("move_in", "Move in", 24, 30),
+            ("free_play", "Free play", 30, 35),
+            ("ratings", "Ratings", 35, 40),
+        ),
+    },
+}
+ROUTE_ORDER = tuple(ROUTES)
+SUPPORTED_ROUTE_IDS = ROUTE_ORDER
+
+# Merge of the known route orders: q101 order and m0 order are both preserved
+# as subsequences, so a single-route report keeps that route's canonical order
+# and a mixed aggregate has one deterministic order.
 STAGE_ORDER = (
     "orient",
     "starter_build",
+    "lumber_camp",
+    "farm",
+    "road",
     "house",
+    "move_in",
+    "free_play",
     "industry",
     "utility",
     "service",
@@ -63,14 +111,9 @@ STAGE_ORDER = (
     "ratings",
 )
 STAGE_LABELS = {
-    "orient": "Orient",
-    "starter_build": "Starter build",
-    "house": "House",
-    "industry": "Industry",
-    "utility": "Utility",
-    "service": "Service",
-    "save_load": "Save/load",
-    "ratings": "Ratings",
+    stage_id: stage_label
+    for route in ROUTES.values()
+    for stage_id, stage_label, _start_min, _end_min in route["stages"]
 }
 SEVERITY_ORDER = ("high", "medium", "low")
 SEVERITY_RANK = {name: index for index, name in enumerate(SEVERITY_ORDER)}
@@ -213,10 +256,18 @@ def validate_report(raw: Any, label: str) -> dict[str, Any]:
 
     route = _mapping(data["route"], "route", label)
     route_id = _string(route.get("id"), "route.id", label, nonempty=True)
-    if route_id != ROUTE_ID:
-        raise ReportError(label, f"unsupported route.id {route_id!r}; expected {ROUTE_ID!r}")
+    if route_id not in ROUTES:
+        allowed = ", ".join(repr(item) for item in SUPPORTED_ROUTE_IDS)
+        raise ReportError(
+            label,
+            f"unsupported route.id {route_id!r}; expected one of: {allowed}",
+        )
+    route_spec = ROUTES[route_id]
     route_total_minutes = _integer(
-        route.get("total_minutes", 30), "route.total_minutes", label, minimum=0
+        route.get("total_minutes", route_spec["total_minutes"]),
+        "route.total_minutes",
+        label,
+        minimum=0,
     )
 
     tester = _mapping(data["tester"], "tester", label)
@@ -570,6 +621,8 @@ def summarize(reports: Sequence[dict[str, Any]]) -> dict[str, Any]:
         return sorted(values)
 
     partial_reports = [report for report in reports if not report["complete"]]
+    route_counts = Counter(report["route"] for report in reports)
+    route_ids = [route_id for route_id in ROUTE_ORDER if route_counts[route_id]]
     summary = {
         "summary_schema": SUMMARY_SCHEMA,
         "tool": "summarize_playtest",
@@ -618,10 +671,49 @@ def summarize(reports: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "top_issues": top_issues,
         "reports": list(reports),
     }
+    # Keep Q-101-only aggregates byte-identical to the original schema. Other
+    # route sets carry an explicit route summary so mixed/M0 output is clear.
+    if route_ids != [ROUTE_ID]:
+        summary["routes"] = [
+            {
+                "id": route_id,
+                "label": ROUTES[route_id]["label"],
+                "reports": route_counts[route_id],
+            }
+            for route_id in route_ids
+        ]
     return summary
 
 
 # --- rendering ------------------------------------------------------------
+
+
+def _route_label(route_id: str) -> str:
+    spec = ROUTES.get(route_id)
+    return str(spec["label"]) if spec else route_id
+
+
+def _report_route_ids(reports: Sequence[dict[str, Any]]) -> list[str]:
+    counts = Counter(report["route"] for report in reports)
+    return [route_id for route_id in ROUTE_ORDER if counts[route_id]]
+
+
+def _summary_title(reports: Sequence[dict[str, Any]]) -> str:
+    route_ids = _report_route_ids(reports)
+    if route_ids == [ROUTE_ID]:
+        return "Q-101 playtest summary"
+    labels = " + ".join(_route_label(route_id) for route_id in route_ids)
+    if len(route_ids) == 1:
+        return f"{labels} playtest summary"
+    return f"Playtest summary ({labels})"
+
+
+def _routes_line(reports: Sequence[dict[str, Any]]) -> str:
+    counts = Counter(report["route"] for report in reports)
+    return "Routes: " + ", ".join(
+        f"{_route_label(route_id)} x{counts[route_id]}"
+        for route_id in _report_route_ids(reports)
+    )
 
 
 def format_seconds(seconds: float) -> str:
@@ -649,13 +741,15 @@ def render_text(summary: dict[str, Any]) -> str:
     totals = summary["totals"]
     reports = summary["reports"]
     lines: list[str] = [
-        "Q-101 playtest summary",
+        _summary_title(reports),
         (
             f"Reports: {totals['reports']}  complete: {totals['completed']}  "
             f"partial: {totals['partial']}  issues: {totals['issues']}"
         ),
         "",
     ]
+    if _report_route_ids(reports) != [ROUTE_ID]:
+        lines.insert(1, _routes_line(reports))
 
     headers = (
         "Tester",
@@ -798,21 +892,29 @@ def _md_cell(value: str) -> str:
 
 def render_markdown(summary: dict[str, Any]) -> str:
     totals = summary["totals"]
+    reports = summary["reports"]
+    route_ids = _report_route_ids(reports)
     lines: list[str] = [
-        "# Q-101 playtest summary",
+        f"# {_summary_title(reports)}",
         "",
         (
             f"`{summary['marker']}`  "
             f"({totals['reports']} report(s), generated by "
             "`scripts/summarize_playtest.py`)."
         ),
-        "",
-        "## Reports",
-        "",
-        "| Tester | Build | Seed | Hardware | Stages | Elapsed | Issues | Status |",
-        "|---|---|---|---|---:|---:|---:|---|",
     ]
-    for report in summary["reports"]:
+    if route_ids != [ROUTE_ID]:
+        lines.extend(["", f"{_routes_line(reports)}."])
+    lines.extend(
+        [
+            "",
+            "## Reports",
+            "",
+            "| Tester | Build | Seed | Hardware | Stages | Elapsed | Issues | Status |",
+            "|---|---|---|---|---:|---:|---:|---|",
+        ]
+    )
+    for report in reports:
         tester = report["tester"]
         lines.append(
             "| "
@@ -878,14 +980,21 @@ def render_markdown(summary: dict[str, Any]) -> str:
         lines.append("None recorded.")
 
     lines.extend(["", "## Per-report detail", ""])
-    for report in summary["reports"]:
+    for report in reports:
         tester = report["tester"]
-        lines.extend(
+        detail_lines = [
+            f"### {tester['name'] or 'not recorded'}",
+            "",
+            f"- Source: `{report['source']}`",
+            f"- Captured: {report['captured_at']}",
+        ]
+        if route_ids != [ROUTE_ID]:
+            detail_lines.append(
+                f"- Route: {_route_label(report['route'])} "
+                f"({report['route']}, {report['route_total_minutes']} min)"
+            )
+        detail_lines.extend(
             [
-                f"### {tester['name'] or 'not recorded'}",
-                "",
-                f"- Source: `{report['source']}`",
-                f"- Captured: {report['captured_at']}",
                 f"- Build / seed: {tester['build'] or '-'} / {tester['seed'] or '-'}",
                 f"- Hardware / display: {tester['hardware'] or '-'} / "
                 f"{tester['display'] or '-'}",
@@ -896,6 +1005,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
                 f"- Notes: {report['notes'] or '-'}",
             ]
         )
+        lines.extend(detail_lines)
         if report["issues"]:
             lines.append("- Issues:")
             for issue in report["issues"]:
@@ -940,20 +1050,9 @@ def _write_output(path_text: str, text: str) -> None:
 
 # --- self-test ------------------------------------------------------------
 
-STAGE_SPECS = (
-    ("orient", "Orient", 0, 3),
-    ("starter_build", "Starter build", 3, 8),
-    ("house", "House", 8, 13),
-    ("industry", "Industry", 13, 19),
-    ("utility", "Utility", 19, 22),
-    ("service", "Service", 22, 25),
-    ("save_load", "Save/load", 25, 29),
-    ("ratings", "Ratings", 29, 30),
-)
-
-
 def _fixture(
     *,
+    route_id: str = ROUTE_ID,
     name: str = "Smoke Tester",
     build: str = "smoke-build-822c509",
     seed: str = "2026",
@@ -968,6 +1067,8 @@ def _fixture(
     captured_at: str = "2026-01-31T09:05:00Z",
     notes: str = "Deterministic fixture; no human findings.",
 ) -> dict[str, Any]:
+    route_spec = ROUTES[route_id]
+    route_stages = route_spec["stages"]
     if warnings is None:
         warnings = []
         if not name.strip():
@@ -975,27 +1076,45 @@ def _fixture(
         if stages_complete == 0:
             warnings.append("no_completed_stage")
     if issues is None:
-        issues = [
-            {
-                "row": 1,
-                "area": "starter_build",
-                "severity": "high",
-                "description": "Placement ghost showed green over an occupied cell.",
-                "reproducible": True,
-            },
-            {
-                "row": 2,
-                "area": "save_load",
-                "severity": "medium",
-                "description": "Load modal did not say what was restored.",
-                "reproducible": False,
-            },
-        ]
+        if route_id == "m0":
+            issues = [
+                {
+                    "row": 1,
+                    "area": "lumber_camp",
+                    "severity": "high",
+                    "description": "Lumber camp ghost stayed green on a blocked cell.",
+                    "reproducible": True,
+                },
+                {
+                    "row": 2,
+                    "area": "farm",
+                    "severity": "medium",
+                    "description": "Farm tooltip did not name the assigned trade.",
+                    "reproducible": False,
+                },
+            ]
+        else:
+            issues = [
+                {
+                    "row": 1,
+                    "area": "starter_build",
+                    "severity": "high",
+                    "description": "Placement ghost showed green over an occupied cell.",
+                    "reproducible": True,
+                },
+                {
+                    "row": 2,
+                    "area": "save_load",
+                    "severity": "medium",
+                    "description": "Load modal did not say what was restored.",
+                    "reproducible": False,
+                },
+            ]
     validation_complete = not warnings
     if status is None:
         status = "ok" if validation_complete else "partial"
     stages = []
-    for index, (stage_id, label, start_min, end_min) in enumerate(STAGE_SPECS):
+    for index, (stage_id, label, start_min, end_min) in enumerate(route_stages):
         complete = index < stages_complete
         stages.append(
             {
@@ -1008,19 +1127,39 @@ def _fixture(
                 "completed_at_s": round((index + 1) * 15.0, 3) if complete else None,
             }
         )
+    friction = [
+        {
+            "stage": stage_id,
+            "value": "ok",
+            "at_s": None,
+            "note": "",
+        }
+        for stage_id, _label, _start_min, _end_min in route_stages
+    ]
+    help_use = {
+        "hints_shown": 0,
+        "hints_shown_first_at_s": None,
+        "help_opened": 0,
+        "help_opened_first_at_s": None,
+        "slot_switches": 0,
+        "slot_switches_first_at_s": None,
+    }
     payload: dict[str, Any] = {
+        "schema": 1,
         "suite": SUITE,
+        "profile": route_id,
+        "route_id": route_id,
         "generated_by": "playtest_capture",
         "status": status,
         "captured_at": captured_at,
         "smoke": False,
         "engine_version": "4.7.stable",
         "route": {
-            "id": ROUTE_ID,
-            "title": "Q-101 30-minute vertical-slice route",
-            "source": "docs/66 - Playtest Kit.md",
-            "total_minutes": 30,
-            "stages_total": len(STAGE_SPECS),
+            "id": route_id,
+            "title": route_spec["title"],
+            "source": route_spec["source"],
+            "total_minutes": route_spec["total_minutes"],
+            "stages_total": len(route_stages),
         },
         "tester": {
             "name": name,
@@ -1035,11 +1174,18 @@ def _fixture(
             "started": True,
             "running": False,
             "elapsed_s": elapsed_s,
-            "route_minutes": 30,
+            "route_minutes": route_spec["total_minutes"],
         },
         "stages_completed": stages_complete,
-        "stages_total": len(STAGE_SPECS),
+        "stages_total": len(route_stages),
         "stages": stages,
+        "friction": friction,
+        "friction_marks": [],
+        "help_use": help_use,
+        "time_to_first_placement_s": (
+            30.0 if route_id == "m0" and stages_complete >= 2 else None
+        ),
+        "completion_s": elapsed_s,
         "issues": issues,
         "notes": notes,
         "validation": {
@@ -1052,7 +1198,9 @@ def _fixture(
         },
         "limits": "Observer tool only.",
     }
-    if schema is not None:
+    if schema is None:
+        del payload["schema"]
+    else:
         payload["schema"] = schema
     if format_version is not None:
         payload["format_version"] = format_version
@@ -1400,6 +1548,412 @@ def run_self_test() -> int:
             f"stderr={err.strip()!r}",
         )
 
+        # 16. Valid complete M0 report: route.id m0, 40 minutes, eight M0
+        # stages, issues/severity, and explicit outputs.
+        m0_complete = write(
+            "m0_complete.json",
+            _fixture(route_id="m0", elapsed_s=2400.0),
+        )
+        m0_md = directory / "out" / "m0_complete.md"
+        m0_json = directory / "out" / "m0_complete.json"
+        code, out, err = _run_cli(
+            [str(m0_complete), "--markdown", str(m0_md), "--json", str(m0_json)]
+        )
+        cases += 1
+        check("m0_complete_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        check(
+            "m0_complete_marker",
+            _last_marker(out)
+            == "PLAYTEST_SUMMARY reports=1 completed=1 issues=2 status=ok",
+            f"got {_last_marker(out)!r}",
+        )
+        check(
+            "m0_complete_text",
+            out.startswith("M0 playtest summary\n") and "Routes: M0 x1" in out,
+            f"text=\n{out}",
+        )
+        if m0_json.is_file():
+            aggregate = json.loads(m0_json.read_text(encoding="utf-8"))
+            check(
+                "m0_complete_json_route",
+                aggregate.get("routes") == [{"id": "m0", "label": "M0", "reports": 1}]
+                and aggregate["reports"][0]["route"] == "m0"
+                and aggregate["reports"][0]["route_total_minutes"] == 40,
+                f"{aggregate.get('routes')} route={aggregate['reports'][0].get('route')}",
+            )
+            check(
+                "m0_complete_json_stages",
+                [stage["id"] for stage in aggregate["stages"]]
+                == [
+                    "orient",
+                    "lumber_camp",
+                    "farm",
+                    "road",
+                    "house",
+                    "move_in",
+                    "free_play",
+                    "ratings",
+                ]
+                and all(stage["completed"] == 1 for stage in aggregate["stages"])
+                and aggregate["issues_by_severity"]
+                == [
+                    {"severity": "high", "count": 1},
+                    {"severity": "medium", "count": 1},
+                ],
+                str(aggregate.get("stages")),
+            )
+        if m0_md.is_file():
+            markdown = m0_md.read_text(encoding="utf-8")
+            check(
+                "m0_complete_markdown",
+                markdown.startswith("# M0 playtest summary\n")
+                and "Routes: M0 x1." in markdown
+                and "- Route: M0 (m0, 40 min)" in markdown
+                and "Lumber camp" in markdown
+                and "Move in" in markdown
+                and "Free play" in markdown
+                and "Starter build" not in markdown
+                and "Industry" not in markdown,
+                "missing M0 route/stage labels in markdown",
+            )
+
+        # 17. M0 stage labels keep the M0 canonical order in Markdown.
+        m0_labels = [
+            "Orient",
+            "Lumber camp",
+            "Farm",
+            "Road",
+            "House",
+            "Move in",
+            "Free play",
+            "Ratings",
+        ]
+        if m0_md.is_file():
+            markdown = m0_md.read_text(encoding="utf-8")
+            expected_rows = [f"| {label} | 1/1 |" for label in m0_labels]
+            positions = [markdown.find(row) for row in expected_rows]
+            check(
+                "m0_stage_order",
+                all(position >= 0 for position in positions)
+                and positions == sorted(positions),
+                f"positions={positions}",
+            )
+        else:
+            check("m0_stage_order", False, "m0 markdown missing")
+
+        # 18. Route-specific default total_minutes applies when omitted (40 vs 30).
+        cases += 1
+        m0_default = _fixture(route_id="m0")
+        del m0_default["route"]["total_minutes"]
+        m0_default_path = write("m0_default_minutes.json", m0_default)
+        m0_default_json = directory / "out" / "m0_default_minutes.json"
+        code, out, err = _run_cli([str(m0_default_path), "--json", str(m0_default_json)])
+        check("m0_default_minutes_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        if m0_default_json.is_file():
+            aggregate = json.loads(m0_default_json.read_text(encoding="utf-8"))
+            check(
+                "m0_default_minutes",
+                aggregate["reports"][0]["route_total_minutes"] == 40,
+                str(aggregate["reports"][0].get("route_total_minutes")),
+            )
+        q101_default = _fixture()
+        del q101_default["route"]["total_minutes"]
+        q101_default_path = write("q101_default_minutes.json", q101_default)
+        q101_default_json = directory / "out" / "q101_default_minutes.json"
+        code, out, err = _run_cli([str(q101_default_path), "--json", str(q101_default_json)])
+        check("q101_default_minutes_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        if q101_default_json.is_file():
+            aggregate = json.loads(q101_default_json.read_text(encoding="utf-8"))
+            check(
+                "q101_default_minutes",
+                aggregate["reports"][0]["route_total_minutes"] == 30
+                and "routes" not in aggregate,
+                f"route_minutes={aggregate['reports'][0].get('route_total_minutes')}",
+            )
+
+        # 19. Partial M0 reports: incomplete stages or validation warnings.
+        m0_partial = write(
+            "m0_partial_stages.json",
+            _fixture(
+                route_id="m0",
+                name="M0 Halfway",
+                stages_complete=5,
+                elapsed_s=1500.0,
+            ),
+        )
+        code, out, err = _run_cli([str(m0_partial)])
+        cases += 1
+        check("m0_partial_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        check(
+            "m0_partial_marker",
+            _last_marker(out)
+            == "PLAYTEST_SUMMARY reports=1 completed=0 issues=2 status=partial",
+            f"got {_last_marker(out)!r}",
+        )
+        m0_warn = write(
+            "m0_partial_warning.json",
+            _fixture(route_id="m0", name="", stages_complete=0, elapsed_s=4.5),
+        )
+        code, out, err = _run_cli([str(m0_warn)])
+        cases += 1
+        check("m0_warning_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        check(
+            "m0_warning_marker",
+            _last_marker(out)
+            == "PLAYTEST_SUMMARY reports=1 completed=0 issues=2 status=partial",
+            f"got {_last_marker(out)!r}",
+        )
+        check(
+            "m0_warning_rendered",
+            "tester_name_missing" in out and "no_completed_stage" in out,
+            "M0 validation warnings missing",
+        )
+
+        # 20. Mixed Q-101 + M0 aggregation carries route summaries and both
+        # routes' canonical stages in one deterministic order.
+        mixed_md = directory / "out" / "mixed.md"
+        mixed_json = directory / "out" / "mixed.json"
+        code, out, err = _run_cli(
+            [
+                str(complete),
+                str(m0_complete),
+                "--markdown",
+                str(mixed_md),
+                "--json",
+                str(mixed_json),
+            ]
+        )
+        cases += 1
+        check("mixed_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        check(
+            "mixed_marker",
+            _last_marker(out)
+            == "PLAYTEST_SUMMARY reports=2 completed=2 issues=4 status=ok",
+            f"got {_last_marker(out)!r}",
+        )
+        check(
+            "mixed_text_routes",
+            out.startswith("Playtest summary (Q-101 + M0)\n")
+            and "Routes: Q-101 x1, M0 x1" in out,
+            f"text=\n{out}",
+        )
+        mixed_stage_order = [
+            "orient",
+            "starter_build",
+            "lumber_camp",
+            "farm",
+            "road",
+            "house",
+            "move_in",
+            "free_play",
+            "industry",
+            "utility",
+            "service",
+            "save_load",
+            "ratings",
+        ]
+        if mixed_json.is_file():
+            aggregate = json.loads(mixed_json.read_text(encoding="utf-8"))
+            check(
+                "mixed_json_routes",
+                aggregate.get("routes")
+                == [
+                    {"id": "q101", "label": "Q-101", "reports": 1},
+                    {"id": "m0", "label": "M0", "reports": 1},
+                ]
+                and [report["route"] for report in aggregate["reports"]]
+                == ["q101", "m0"],
+                str(aggregate.get("routes")),
+            )
+            check(
+                "mixed_json_stages",
+                [stage["id"] for stage in aggregate["stages"]] == mixed_stage_order
+                and all(stage["reports"] == 2 for stage in aggregate["stages"]),
+                str([stage["id"] for stage in aggregate["stages"]]),
+            )
+        if mixed_md.is_file():
+            markdown = mixed_md.read_text(encoding="utf-8")
+            positions = [
+                markdown.find(f"| {_stage_label(stage_id, [])} |")
+                for stage_id in mixed_stage_order
+            ]
+            check(
+                "mixed_markdown",
+                markdown.startswith("# Playtest summary (Q-101 + M0)\n")
+                and "Routes: Q-101 x1, M0 x1." in markdown
+                and "- Route: Q-101 (q101, 30 min)" in markdown
+                and "- Route: M0 (m0, 40 min)" in markdown
+                and all(position >= 0 for position in positions)
+                and positions == sorted(positions),
+                f"positions={positions}",
+            )
+
+        # 21. Unknown route id is still rejected with a clear message.
+        unknown_route = _fixture(route_id="m0")
+        unknown_route["profile"] = "future"
+        unknown_route["route_id"] = "future"
+        unknown_route["route"]["id"] = "future"
+        unknown_route_path = write("unknown_route.json", unknown_route)
+        code, out, err = _run_cli([str(unknown_route_path)])
+        cases += 1
+        check("unknown_route_exit", code == 2, f"got exit {code}")
+        check(
+            "unknown_route_message",
+            "unsupported route.id 'future'" in err
+            and "'q101'" in err
+            and "'m0'" in err,
+            f"stderr={err.strip()!r}",
+        )
+        check(
+            "unknown_route_no_marker",
+            _last_marker(out) == "",
+            "marker printed on error",
+        )
+
+        # 22. M0 stage total mismatch is a hard error.
+        mismatch = _fixture(route_id="m0")
+        mismatch["route"]["stages_total"] = 7
+        mismatch_path = write("m0_total_mismatch.json", mismatch)
+        code, out, err = _run_cli([str(mismatch_path)])
+        cases += 1
+        check("m0_total_mismatch_exit", code == 2, f"got exit {code}")
+        check(
+            "m0_total_mismatch_message",
+            "route.stages_total=7" in err and "stages_total=8" in err,
+            f"stderr={err.strip()!r}",
+        )
+        check(
+            "m0_total_mismatch_no_marker",
+            _last_marker(out) == "",
+            "marker printed on error",
+        )
+
+        # 23. M0 final stage handling: free_play complete with ratings open is
+        # still partial; completing the last stage is required for ok.
+        milestone = _fixture(
+            route_id="m0",
+            name="M0 Milestone",
+            stages_complete=7,
+            elapsed_s=2100.0,
+        )
+        milestone_path = write("m0_final_stage_open.json", milestone)
+        code, out, err = _run_cli([str(milestone_path)])
+        cases += 1
+        check("m0_final_open_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        stage_lines: dict[str, str] = {}
+        for line in out.splitlines():
+            stripped = line.strip()
+            for label in ("Free play", "Ratings"):
+                if stripped.startswith(label + " "):
+                    stage_lines[label] = stripped.rsplit(None, 1)[-1]
+        check(
+            "m0_final_open_marker",
+            _last_marker(out)
+            == "PLAYTEST_SUMMARY reports=1 completed=0 issues=2 status=partial"
+            and stage_lines.get("Free play") == "1/1"
+            and stage_lines.get("Ratings") == "0/1",
+            f"got {_last_marker(out)!r} stages={stage_lines}",
+        )
+
+        # 24. Malformed M0 fields are hard errors.
+        bad_minutes = _fixture(route_id="m0")
+        bad_minutes["route"]["total_minutes"] = "40"
+        bad_minutes_path = write("m0_bad_minutes.json", bad_minutes)
+        code, out, err = _run_cli([str(bad_minutes_path)])
+        cases += 1
+        check("m0_bad_minutes_exit", code == 2, f"got exit {code}")
+        check(
+            "m0_bad_minutes_message",
+            "route.total_minutes" in err and "must be an integer" in err,
+            f"stderr={err.strip()!r}",
+        )
+        bad_stage = _fixture(route_id="m0", stages_complete=6)
+        bad_stage["stages"][6]["complete"] = True
+        bad_stage["stages"][6]["completed_at_s"] = None
+        bad_stage["stages_completed"] = 7
+        bad_stage_path = write("m0_bad_stage.json", bad_stage)
+        code, out, err = _run_cli([str(bad_stage_path)])
+        cases += 1
+        check("m0_bad_stage_exit", code == 2, f"got exit {code}")
+        check(
+            "m0_bad_stage_message",
+            "free_play" in err and "completed_at_s is null" in err,
+            f"stderr={err.strip()!r}",
+        )
+
+        # 25. Feeding the summarizer its own aggregate back in is rejected.
+        code, out, err = _run_cli([str(json_path)])
+        cases += 1
+        check("self_input_exit", code == 2, f"got exit {code}")
+        check(
+            "self_input_message",
+            "aggregate, not a capture report" in err,
+            f"stderr={err.strip()!r}",
+        )
+        check(
+            "self_input_no_marker",
+            _last_marker(out) == "",
+            "marker printed on error",
+        )
+
+        # 26. Unknown stage ids remain valid input and append deterministically
+        # after the known route stages.
+        future = _fixture(route_id="m0")
+        future["stages"].extend(
+            [
+                {
+                    "index": 9,
+                    "id": "z_stage",
+                    "label": "Z stage",
+                    "target_start_min": 40,
+                    "target_end_min": 41,
+                    "complete": False,
+                    "completed_at_s": None,
+                },
+                {
+                    "index": 10,
+                    "id": "a_stage",
+                    "label": "A stage",
+                    "target_start_min": 41,
+                    "target_end_min": 42,
+                    "complete": False,
+                    "completed_at_s": None,
+                },
+            ]
+        )
+        future["stages_total"] = 10
+        future["route"]["stages_total"] = 10
+        future_path = write("m0_future_stage.json", future)
+        future_json = directory / "out" / "m0_future_stage.json"
+        code, out, err = _run_cli([str(future_path), "--json", str(future_json)])
+        cases += 1
+        check("future_stage_exit", code == 0, f"exit {code}, stderr={err.strip()}")
+        check(
+            "future_stage_marker",
+            _last_marker(out)
+            == "PLAYTEST_SUMMARY reports=1 completed=0 issues=2 status=partial",
+            f"got {_last_marker(out)!r}",
+        )
+        if future_json.is_file():
+            aggregate = json.loads(future_json.read_text(encoding="utf-8"))
+            check(
+                "future_stage_order",
+                [stage["id"] for stage in aggregate["stages"]]
+                == [
+                    "orient",
+                    "lumber_camp",
+                    "farm",
+                    "road",
+                    "house",
+                    "move_in",
+                    "free_play",
+                    "ratings",
+                    "a_stage",
+                    "z_stage",
+                ],
+                str([stage["id"] for stage in aggregate["stages"]]),
+            )
+
     if failures:
         for failure in failures:
             print(f"{MARKER_PREFIX}_SELFTEST_FAIL {failure}")
@@ -1419,7 +1973,7 @@ def run_self_test() -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Validate and summarize Q-101 playtest capture JSON reports from "
+            "Validate and summarize Q-101/M0 playtest capture JSON reports from "
             "godot/playtest_capture.gd. Stdlib only; does not modify reports."
         ),
         epilog=(
@@ -1448,7 +2002,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="run built-in complete/partial/malformed/version/multi-report fixtures",
+        help=(
+            "run built-in complete/partial/malformed/version/multi-report/"
+            "route fixtures"
+        ),
     )
     return parser
 
