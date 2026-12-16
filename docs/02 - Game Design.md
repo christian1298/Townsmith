@@ -372,6 +372,7 @@ The living-world layer is intentionally **light**: regrowth, depletion, pests, a
 
 - The Mayor bus tool (`Shift+L`) draws a polyline of stops along road cells: click/A adds a stop, dragging paints consecutive road cells, `Enter`/A commits a line with a fixed 5,000 build cost, and `Esc`/B cancels. Backspace removes the last pending stop; aiming at a committed stop or line and pressing the tool key or Backspace starts a removal confirmation that refunds 50% (2,500).
 - A committed line carries 40 passengers, a 600 s headway, and a 2.0 fare. The overlay draws deterministic per-line colored ribbons and named stop discs (`Line N · Stop K`); the HUD chip reads live lines, stops, riders/day, and coverage from `transit_state()`.
+- `Ctrl+M` (or the focusable **Bus markers** HUD button, or pad MISC1) toggles a read-only stop-post and rider overlay: one post per snapped stop cell coloured by line and one rider capsule per line moving deterministically by `game_seconds` modulo the line headway. Reduced motion pins the rider phase; the toggle never mutates the transit, placement, or economy stores, photo mode hides and restores the layer/chip/button, save/load clears it, and the localized legend names line/stop/rider counts. See [[100 - Manual Test Checklist]] B-76.
 - Ridership is aggregate: a deterministic share of commute trips whose home and workplace lie within 250 m of a line's stops, capped by daily line capacity. The store writes no `transit` save key while empty.
 
 ### Traffic

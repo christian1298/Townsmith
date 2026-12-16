@@ -302,6 +302,9 @@ const TABLE := [
 	{"id": "minimap", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_M, "mod": "none"},
 	]},
+	{"id": "bus_markers", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_M, "mod": "ctrl"},
+	]},
 	{"id": "photo_mode", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_P, "mod": "none"},
 	]},
