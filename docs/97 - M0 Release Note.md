@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-16
+updated: 2026-12-26
 tags: [release, m0, vertical-slice]
 ---
 
@@ -458,3 +458,7 @@ Content manifests can declare exact requirements (`requires: ["ns:pack@1.2.0"]`)
 - **Conflict-marker merge.** A Wave 78 merge carried `<<<<<<<` markers into `docs/86`, `docs/101`, and `docs/104`. #910 removed them and added a `Conflict markers` CI job that scans tracked files with `grep -rIn -E '^(<<<<<<< |>>>>>>> )'` and fails with `CONFLICT_MARKERS status=error` (success prints `CONFLICT_MARKERS status=ok`). The local pre-push guard is `git grep -c '^<<<<<<< ' -- .` returning nothing. No blame is implied: the job now makes the failure impossible to merge unnoticed.
 - **Integration train.** #905 (`chore/wave78-train`) landed the sixteen mutually-blocking Wave 78 PRs through one integration branch and one merge to master. Table-heavy docs and save/protocol edits were resolved once, the full gate ran once on the integrated tree instead of sixteen times on stale bases, and master stayed releasable between slices.
 - **Windows temp-path test fix.** The server's corrupt-save stats test built its temp directory name from the test thread name, which contains `::` on Windows and is not a valid path component. The test now uses `townsmith_stats_<pid>` only, so it runs cross-platform without a Windows-only skip.
+
+### Wave 87 environment settings rows (2026-12-26)
+
+The shared Settings panel now exposes all three existing environment gameplay toggles as keyboard/gamepad focus stops with EN/DE labels and bounded screen-reader descriptions: **Day/night cycle**, **Weather visuals**, and **Weather affects simulation**. Each row reflects the live value, previews immediately (day/night pins noon, weather visuals hide/show rain and snow, weather affects simulation applies on the next simulated tick and stays neutral Off), restores on Cancel, resets with Reset defaults, and persists on Save beside the existing camera/toast choices under `[gameplay]` in the active profile's `settings.cfg`; the pause menu's audio save preserves them. Defaults stay On/On/On and leave save bytes, world checksums, and existing smoke markers unchanged. Contract: `ENV_SETTINGS_ROWS status=ok checks=33 daynight=1 weather=1 sim=1 live=1 persist=1 cancel=1 reset=1 pad=1 i18n=1` (`scripts/smoke_env_settings.sh`); docs/100 B-81, docs/101, docs/102.
