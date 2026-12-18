@@ -16,8 +16,10 @@ extends RefCounted
 ## - placeholders are named (`{name}`, `{id}`, ...) and substituted verbatim.
 ##
 ## Numbers are formatted here, not with `%d` / `%.0f` in UI code, so the group
-## and decimal separators follow the locale (`1,234.5` in EN, `1.234,5` in DE).
-## See `format_int` and `format_float`.
+## and decimal separators follow the locale (`1,234.5` in EN, `1.234,5` in DE)
+## and a language pack's validated `number_format` (`group`, `decimal`,
+## `group_size`; docs/16 §11f) when one is active. See `format_int`,
+## `format_float`, and `number_format`.
 ##
 ## See `docs/67 - Named Citizens.md` and `docs/69 - Localization Audit.md`.
 
@@ -6543,6 +6545,19 @@ func pack_font_spec(locale: String = "") -> Dictionary:
 	return PackFonts.spec_for(_packs, code)
 
 
+## Resolved number format of the active locale: `{group, decimal, group_size}`.
+## A valid `number_format` in the active pack wins; otherwise EN/DE defaults.
+func number_format() -> Dictionary:
+	return number_format_for(_locale)
+
+
+## Resolved number format of `locale`, using the currently discovered packs.
+## Invalid declarations are already ignored by `LanguagePacks.load_all`, so
+## this always returns a safe format (EN defaults unless the language is `de`).
+static func number_format_for(locale: String) -> Dictionary:
+	return LanguagePacks.number_format(locale, _packs)
+
+
 ## Replace every lookup with a smoke-generated table until cleared. This is a
 ## deterministic long-text harness hook, not a player-facing locale.
 func set_override_table(table: Dictionary) -> void:
@@ -6568,8 +6583,9 @@ func t(key: String, params = {}) -> String:
 
 
 ## Locale-aware whole number for HUD/dashboard values.
-## `1234` -> `1,234` (EN) / `1.234` (DE). Floats round to the nearest whole
-## number; NaN/INF render as `—`; anything unreadable renders as `0`.
+## `1234` -> `1,234` (EN) / `1.234` (DE), or the active pack's validated
+## `number_format`. Floats round to the nearest whole number; NaN/INF render as
+## `—`; anything unreadable renders as `0`.
 func format_int(value = 0) -> String:
 	if value is int:
 		return _group_digits(str(value))
@@ -6583,8 +6599,9 @@ func format_int(value = 0) -> String:
 
 
 ## Locale-aware fixed-point number. `format_float(1234.5, 1)` ->
-## `1,234.5` (EN) / `1.234,5` (DE). `decimals` is clamped to 0..6; NaN/INF
-## render as `—`; anything unreadable renders as zero with the same decimals.
+## `1,234.5` (EN) / `1.234,5` (DE), or the active pack's validated
+## `number_format`. `decimals` is clamped to 0..6; NaN/INF render as `—`;
+## anything unreadable renders as zero with the same decimals.
 func format_float(value = 0.0, decimals: int = 0) -> String:
 	var places := clampi(decimals, 0, MAX_DECIMALS)
 	if value is int:
@@ -6673,31 +6690,35 @@ func _format_decimal(value: float, decimals: int) -> String:
 	if text.begins_with("-") and _is_zero_text(text.substr(1)):
 		text = text.substr(1)
 	var parts := text.split(".")
-	var whole := _group_digits(parts[0])
+	var format := number_format()
+	var whole := _group_digits(parts[0], format)
 	if decimals <= 0:
 		return whole
 	var fraction: String = parts[1] if parts.size() > 1 else ""
 	if fraction.length() < decimals:
 		fraction += "0".repeat(decimals - fraction.length())
-	return whole + _decimal_separator() + fraction
+	return whole + str(format.get("decimal", ".")) + fraction
 
 
-func _group_digits(text: String) -> String:
+func _group_digits(text: String, format: Dictionary = {}) -> String:
+	if format.is_empty():
+		format = number_format()
 	if text.begins_with("-"):
-		return "-" + _group_digits(text.substr(1))
+		return "-" + _group_digits(text.substr(1), format)
 	if text.begins_with("+"):
-		return _group_digits(text.substr(1))
+		return _group_digits(text.substr(1), format)
 	var digits := text if not text.is_empty() else "0"
-	var grouped := digits
-	if digits.length() > 3:
-		var parts := PackedStringArray()
-		var first := digits.length() % 3
-		if first > 0:
-			parts.append(digits.substr(0, first))
-		for index in range(first, digits.length(), 3):
-			parts.append(digits.substr(index, 3))
-		grouped = _group_separator().join(parts)
-	return grouped
+	var separator := str(format.get("group", ","))
+	var size := clampi(int(format.get("group_size", 3)), 1, 4)
+	if separator.is_empty() or digits.length() <= size:
+		return digits
+	var parts := PackedStringArray()
+	var first := digits.length() % size
+	if first > 0:
+		parts.append(digits.substr(0, first))
+	for index in range(first, digits.length(), size):
+		parts.append(digits.substr(index, size))
+	return separator.join(parts)
 
 
 func _is_zero_text(text: String) -> bool:
@@ -6706,14 +6727,6 @@ func _is_zero_text(text: String) -> bool:
 		if character != "0" and character != ".":
 			return false
 	return true
-
-
-func _decimal_separator() -> String:
-	return "," if _locale == "de" else "."
-
-
-func _group_separator() -> String:
-	return "." if _locale == "de" else ","
 
 
 func _apply_params(text: String, params) -> String:
