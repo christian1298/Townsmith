@@ -25,6 +25,7 @@ const TutorialToolsSmoke = preload("res://tutorial_tools_smoke.gd")
 const BuildingDetail = preload("res://building_detail.gd")
 const BuildingDetailSmoke = preload("res://building_detail_smoke.gd")
 const BuildingOpsSmoke = preload("res://building_ops_smoke.gd")
+const BuildingContextSmoke = preload("res://building_context_smoke.gd")
 const UpgradeSmoke = preload("res://upgrade_smoke.gd")
 const MilestonesSmoke = preload("res://milestones_smoke.gd")
 const CitizenDetail = preload("res://citizen_detail.gd")
@@ -1550,6 +1551,9 @@ func _ready() -> void:
 		return
 	if user_args.has("--building-ops-smoke"):
 		BuildingOpsSmoke.new().run(self)
+		return
+	if user_args.has("--building-context-smoke"):
+		BuildingContextSmoke.new().run(self)
 		return
 	if user_args.has("--upgrade-smoke"):
 		UpgradeSmoke.new().run(self)
@@ -6505,6 +6509,16 @@ func _dispatch_gamepad(action: String) -> bool:
 		if building_detail.cancel_upgrade_confirm():
 			return true
 		return _close_building_detail()
+	# Focusable read-only context rows own D-pad navigation (and A on a row)
+	# while the card holds focus, so the ghost never moves or places underneath.
+	if building_detail != null and building_detail.is_open() and building_detail.focus_inside():
+		if action in ["ui_up", "ui_down"]:
+			if building_detail.handle_pad(action):
+				return true
+		elif action == "ui_accept" and building_detail.context_has_row_focus():
+			return building_detail.handle_pad(action)
+		elif action in ["ui_left", "ui_right"] and building_detail.context_has_row_focus():
+			return true
 	if pedestrian_tool != null and pedestrian_tool.is_armed():
 		if action == "ui_cancel":
 			return _cancel_pedestrian()
@@ -13575,8 +13589,142 @@ func _building_detail_state() -> Dictionary:
 			placement, preview, category, population_state, population_loaded)
 		if not operations.is_empty():
 			state["operations"] = operations
+	state["context"] = _building_context_state(placement, category)
 	state["missing"] = missing
 	return state
+
+
+## Read-only city-economy context rows for the selected building card
+## (docs/100 B-125). Every value is read from existing bridge state:
+## `settlements()` + `settlement_at`, `district_policies_state()` with the same
+## smallest-id inclusive containment the dashboard uses, and the cached
+## `land_value_state()` row (never a tick, never a new formula). Missing stores
+## or values carry localization keys, never fabricated numbers. Nothing here
+## writes a store, charges a treasury, or changes a checksum.
+func _building_context_state(placement: Dictionary, category: String) -> Dictionary:
+	var rows: Dictionary = {}
+	var missing: Dictionary = {}
+	var center: PackedFloat32Array = placement.get("center", PackedFloat32Array())
+	var center_ok := center.size() == 3 and is_finite(float(center[0])) \
+		and is_finite(float(center[1])) and is_finite(float(center[2]))
+	var point := Vector2(float(center[0]), float(center[2])) if center_ok else Vector2(NAN, NAN)
+
+	# Owning settlement: nearest containing settlement, lower id on a tie.
+	var settlements_state: Dictionary = core.settlements()
+	if not bool(settlements_state.get("ok", false)):
+		missing["settlement"] = "base.ui.building_detail.context.missing.settlement_unavailable"
+	elif not bool(settlements_state.get("open", false)):
+		missing["settlement"] = "base.ui.building_detail.context.missing.settlement_not_tracked"
+	elif not center_ok:
+		missing["settlement"] = "base.ui.building_detail.context.missing.no_center"
+	else:
+		var owner: Dictionary = core.settlement_at(roundi(point.x), roundi(point.y))
+		if not bool(owner.get("ok", false)):
+			missing["settlement"] = "base.ui.building_detail.context.missing.settlement_unavailable"
+		elif not bool(owner.get("found", false)):
+			missing["settlement"] = "base.ui.building_detail.context.missing.no_settlement"
+		else:
+			var raw_settlement = owner.get("settlement", null)
+			if raw_settlement is Dictionary \
+					and int((raw_settlement as Dictionary).get("id", -1)) >= 0:
+				var settlement_entry: Dictionary = raw_settlement
+				rows["settlement"] = {
+					"id": int(settlement_entry.get("id", -1)),
+					"name": str(settlement_entry.get("name", "")),
+				}
+			else:
+				missing["settlement"] = "base.ui.building_detail.context.missing.settlement_unavailable"
+
+	# Containing district policy: same smallest-id inclusive circle as the F1
+	# Policies section. Outside every circle is an explicit honest value.
+	var policy_state: Dictionary = core.district_policies_state(SEED)
+	var policy: Dictionary = {}
+	if not bool(policy_state.get("ok", false)):
+		missing["district"] = "base.ui.building_detail.context.missing.policies_unavailable"
+		missing["policy"] = "base.ui.building_detail.context.missing.policies_unavailable"
+	elif not center_ok:
+		missing["district"] = "base.ui.building_detail.context.missing.no_center"
+		missing["policy"] = "base.ui.building_detail.context.missing.no_center"
+	else:
+		var policies_value = policy_state.get("policies", [])
+		var policies: Array = policies_value if policies_value is Array else []
+		policy = _containing_policy(policies, point)
+		if policy.is_empty():
+			rows["district"] = {"outside": true}
+			missing["policy"] = "base.ui.building_detail.context.missing.outside_district"
+		else:
+			rows["district"] = {
+				"id": int(policy.get("id", -1)),
+				"name": str(policy.get("name", "")),
+			}
+			var policy_entry: Dictionary = {
+				"id": int(policy.get("id", -1)),
+				"name": str(policy.get("name", "")),
+			}
+			var zone_kind := ""
+			match category:
+				"residential":
+					zone_kind = "residential"
+				"industry":
+					zone_kind = "industrial"
+				"commercial":
+					zone_kind = "commercial"
+			var editable: Dictionary = _policy_editable_values(policy)
+			if zone_kind != "":
+				policy_entry["zone_kind"] = zone_kind
+				policy_entry["zone_rate"] = int(editable.get(zone_kind, 100))
+			if _policy_is_number(policy.get("service_funding_percent", null)) \
+					or _policy_is_number(policy.get("service_funding", null)):
+				policy_entry["funding_percent"] = int(editable.get("funding", 100))
+			var tax = policy.get("tax_multiplier", null)
+			if _policy_is_number(tax) and is_finite(float(tax)):
+				policy_entry["tax_multiplier"] = float(tax)
+			var construction = policy.get("construction_allowed", null)
+			if construction is bool:
+				policy_entry["construction_allowed"] = bool(construction)
+			if policy_entry.has("zone_rate") or policy_entry.has("funding_percent") \
+					or policy_entry.has("tax_multiplier") \
+					or policy_entry.has("construction_allowed"):
+				rows["policy"] = policy_entry
+			else:
+				missing["policy"] = "base.ui.building_detail.context.missing.policy_fields"
+
+	# Land value context: reuse the cached per-placement bridge row, never
+	# tick or recompute with new formulas. Band uses the existing overlay helper.
+	var placement_id := int(placement.get("id", -1))
+	var land_state: Dictionary = core.land_value_state()
+	if not bool(land_state.get("ok", false)):
+		missing["land_value"] = "base.ui.building_detail.context.missing.land_unavailable"
+	elif not bool(land_state.get("open", false)):
+		missing["land_value"] = "base.ui.building_detail.context.missing.land_closed"
+	else:
+		var land_row: Dictionary = {}
+		var raw_rows = land_state.get("placements", [])
+		if raw_rows is Array:
+			for raw in raw_rows:
+				if raw is Dictionary \
+						and int((raw as Dictionary).get("placement_id", -1)) == placement_id:
+					land_row = raw
+					break
+		if land_row.is_empty() \
+				or not _policy_is_number(land_row.get("value", null)) \
+				or not is_finite(float(land_row.get("value", 0.0))):
+			missing["land_value"] = "base.ui.building_detail.context.missing.land_no_record"
+		else:
+			var land_value := float(land_row.get("value", 0.0))
+			var land_entry: Dictionary = {
+				"value": land_value,
+				"band": LandValueOverlay.band_for_value(land_value),
+			}
+			var rent = land_row.get("monthly_rent", null)
+			if _policy_is_number(rent) and is_finite(float(rent)):
+				land_entry["monthly_rent"] = float(rent)
+			var area = land_row.get("area_m2", null)
+			if _policy_is_number(area) and is_finite(float(area)):
+				land_entry["area_m2"] = float(area)
+			rows["land_value"] = land_entry
+
+	return {"rows": rows, "missing": missing}
 
 
 ## Read-only Operations summary for a completed placement (docs/100 B-100).
