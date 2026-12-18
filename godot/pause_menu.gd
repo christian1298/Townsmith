@@ -43,14 +43,20 @@ extends CanvasLayer
 ## so the fresh city runs the same first-hour guide and intro as Main Menu ->
 ## New City. Nothing is saved, and a cancel leaves every file untouched.
 ##
-## **Notifications** is a read-only modal inside the same overlay (docs/102).
-## It lists the bounded in-memory toast history the world records, newest
-## first, with severity, message, and age. The list is a `ScrollContainer`
-## with a closed focus ring over the entry rows, Clear all, and Close; Esc/B
-## returns focus to the Notifications row. Opening it never changes the tree
-## pause state, and the panel is usable because the whole overlay runs with
-## `PROCESS_MODE_ALWAYS`. The history itself lives in `toast_center.gd`; this
-## menu only reads it.
+## **Notifications** is a modal history panel inside the same overlay
+## (docs/102, docs/100 B-126). It lists the bounded in-memory toast history the
+## world records, newest first, with severity, message, and age. The list is a
+## `ScrollContainer` with a closed focus ring over the entry rows, Clear all,
+## and Close; Esc/B returns focus to the Notifications row. Rows that carry a
+## validated world anchor are actions: Enter/Space/A or a click closes the
+## panel and overlay through the normal resume flow, restores gameplay focus,
+## and flies the camera to the recorded anchor. Rows without an anchor stay
+## visible and focusable but are visually muted, announce a localized reason,
+## and never move the camera. A stale row or refused anchor keeps the overlay
+## open and pauses consistently with a localized reason. Opening it never
+## changes the tree pause state, and the panel is usable because the whole
+## overlay runs with `PROCESS_MODE_ALWAYS`. The history itself lives in
+## `toast_center.gd`; this menu only reads it.
 ##
 ## Audio, autosave, and pointer-camera settings reuse `MenuSettings`: the same
 ## `user://settings.cfg`, defaults, sanitizing, and save error reporting as the
@@ -74,6 +80,7 @@ const UiMotion = preload("res://ui_motion.gd")
 const SaveSlots = preload("res://save_slots.gd")
 const BugBundle = preload("res://bug_bundle.gd")
 const ControlsOverlay = preload("res://controls_overlay.gd")
+const ToastCenter = preload("res://toast_center.gd")
 
 ## Subtle open/close spans (docs/102). `UiMotion.duration()` clamps these and
 ## returns 0.0 under Reduced motion, so the whole overlay lands in one frame.
@@ -87,6 +94,9 @@ const WORLD_SCENE := "res://world_placement.tscn"
 const BUTTON_WIDTH := 320.0
 const BUTTON_HEIGHT := 44.0
 const A11Y_DESCRIPTION_MAX := 160
+## Notification history a11y copy stays within 120 characters even when the
+## pseudo-locale expands every string (docs/100 B-126, docs/102).
+const NOTIFICATION_A11Y_MAX := 120
 ## `Control.accessibility_live` values (Godot 4.7 exposes the property but not
 ## named enum constants).
 const A11Y_LIVE_OFF := 0
@@ -176,6 +186,10 @@ var _notifications_scroll: ScrollContainer
 var _notifications_list: VBoxContainer
 var _notifications_empty: Label
 var _notifications_rows: Array[Button] = []
+## What each rendered row was built from: text, stamp, and normalized anchor.
+## Activation rechecks this snapshot before acting, so a replaced or cleared
+## history refuses a stale row instead of flying to the wrong target.
+var _notifications_row_entries: Array[Dictionary] = []
 var _notifications_clear: Button
 var _notifications_close: Button
 var _notifications_focusables: Array[Control] = []
@@ -1361,14 +1375,17 @@ func _refresh_notifications() -> void:
 		_notifications_list.remove_child(child)
 		child.queue_free()
 	_notifications_rows.clear()
+	_notifications_row_entries.clear()
 	_notifications_empty = null
 	var history: Array = []
 	if _toast_center != null:
 		history = _toast_center.entries()
 	var now := _notification_now()
 	for index in history.size():
-		var formatted: Dictionary = _toast_center.format_entry(history[index], now)
-		var actionable := bool(formatted.get("actionable", false))
+		var entry: Dictionary = history[index]
+		var formatted: Dictionary = _toast_center.format_entry(entry, now)
+		var focus: Dictionary = _toast_center.focus_target(entry)
+		var actionable := not focus.is_empty()
 		var row := Button.new()
 		row.name = "Notification%d" % index
 		row.custom_minimum_size = Vector2(460.0, 38.0)
@@ -1376,37 +1393,53 @@ func _refresh_notifications() -> void:
 		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.focus_mode = Control.FOCUS_ALL
 		row.add_theme_font_size_override("font_size", 15)
-		row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 		row.text = str(formatted.get("text", ""))
 		if actionable:
-			# A row with a world anchor advertises its action; a read-only row
-			# looks exactly as it did before.
+			# A row with a world anchor advertises its action.
+			row.add_theme_color_override("font_color", ContrastAudit.CONTROL_TEXT_COLOR)
 			row.text = _t(
 				"base.ui.notifications.row_action",
 				"{row} · Look",
 				{"row": row.text}
 			)
-		row.accessibility_name = _bounded(str(formatted.get("a11y", "")))
-		row.accessibility_description = _bounded(
-			_t(
-				"base.ui.notifications.a11y.row_action",
-				"Activate to look at this notification's location"
+			row.accessibility_description = _notification_bounded(
+				_t(
+					"base.ui.notifications.a11y.row_action",
+					"Activate to look at this notification's location"
+				)
 			)
-			if actionable
-			else str(formatted.get("a11y", ""))
-		)
+		else:
+			# A row without an anchor stays visible and readable but is
+			# honestly non-actionable: muted styling, no Look suffix, and a
+			# localized reason in its description and when activated.
+			row.add_theme_color_override("font_color", ContrastAudit.MUTED_COLOR)
+			row.accessibility_description = _notification_bounded(
+				_t(
+					"base.ui.notifications.no_location",
+					"No camera location is recorded for this notification."
+				)
+			)
+		row.set_meta("actionable", actionable)
+		row.accessibility_name = _notification_bounded(str(formatted.get("a11y", "")))
 		row.focus_entered.connect(_on_notification_focus_entered.bind(row))
 		row.pressed.connect(activate_notification.bind(index))
 		_notifications_list.add_child(row)
 		_notifications_rows.append(row)
+		_notifications_row_entries.append({
+			"text": str(entry.get("text", "")),
+			"at_seconds": float(entry.get("at_seconds", 0.0)),
+			"focus": focus.duplicate(true),
+		})
 	if history.is_empty():
 		_notifications_empty = Label.new()
 		_notifications_empty.name = "Empty"
 		_notifications_empty.text = _t(
 			"base.ui.notifications.empty", "No notifications yet."
 		)
-		_notifications_empty.accessibility_name = _notifications_empty.text
-		_notifications_empty.accessibility_description = _bounded(
+		_notifications_empty.accessibility_name = _notification_bounded(
+			_notifications_empty.text
+		)
+		_notifications_empty.accessibility_description = _notification_bounded(
 			_notifications_empty.text
 		)
 		_notifications_empty.add_theme_font_size_override("font_size", 15)
@@ -1880,37 +1913,43 @@ func _apply_notifications_labels() -> void:
 		return
 	var title := _t("base.ui.notifications.title", "Notifications")
 	_notifications_title.text = title
-	_notifications_title.accessibility_name = title
-	_notifications_title.accessibility_description = _bounded(title)
-	_notifications_root.accessibility_name = title
-	_notifications_root.accessibility_description = _bounded(
+	_notifications_title.accessibility_name = _notification_bounded(title)
+	_notifications_title.accessibility_description = _notification_bounded(title)
+	_notifications_root.accessibility_name = _notification_bounded(title)
+	_notifications_root.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.panel", "Notification history list")
 	)
-	_notifications_panel.accessibility_name = title
-	_notifications_panel.accessibility_description = _bounded(
+	_notifications_panel.accessibility_name = _notification_bounded(title)
+	_notifications_panel.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.panel", "Notification history list")
 	)
 	_notifications_hint.text = _t(
-		"base.ui.notifications.hint", "Up/Down: browse · Esc: close"
+		"base.ui.notifications.hint", "Up/Down: browse · Enter: look · Esc: close"
 	)
-	_notifications_hint.accessibility_name = _t(
+	_notifications_hint.accessibility_name = _notification_bounded(_t(
 		"base.ui.notifications.a11y.hint", "Notification history controls"
+	))
+	_notifications_hint.accessibility_description = _notification_bounded(
+		_notifications_hint.text
 	)
-	_notifications_hint.accessibility_description = _bounded(_notifications_hint.text)
-	_notifications_status.accessibility_name = _t(
+	_notifications_status.accessibility_name = _notification_bounded(_t(
 		"base.ui.notifications.a11y.status", "Notification history status"
-	)
-	_notifications_status.accessibility_description = _bounded(
+	))
+	_notifications_status.accessibility_description = _notification_bounded(
 		_notifications_status.text
 	)
 	_notifications_clear.text = _t("base.ui.notifications.clear", "Clear all")
-	_notifications_clear.accessibility_name = _notifications_clear.text
-	_notifications_clear.accessibility_description = _bounded(
+	_notifications_clear.accessibility_name = _notification_bounded(
+		_notifications_clear.text
+	)
+	_notifications_clear.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.clear", "Clears every notification")
 	)
 	_notifications_close.text = _t("base.ui.notifications.close", "Close")
-	_notifications_close.accessibility_name = _notifications_close.text
-	_notifications_close.accessibility_description = _bounded(
+	_notifications_close.accessibility_name = _notification_bounded(
+		_notifications_close.text
+	)
+	_notifications_close.accessibility_description = _notification_bounded(
 		_t("base.ui.notifications.a11y.close", "Closes the notification history")
 	)
 
@@ -2382,6 +2421,13 @@ func _bounded(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_DESCRIPTION_MAX:
 		return trimmed.substr(0, A11Y_DESCRIPTION_MAX).strip_edges()
+	return trimmed
+
+
+func _notification_bounded(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > NOTIFICATION_A11Y_MAX:
+		return trimmed.substr(0, NOTIFICATION_A11Y_MAX).strip_edges()
 	return trimmed
 
 
@@ -3471,7 +3517,7 @@ func _clear_notifications() -> void:
 	_notifications_status.text = _t(
 		"base.ui.notifications.cleared", "Notifications cleared."
 	)
-	_notifications_status.accessibility_description = _bounded(
+	_notifications_status.accessibility_description = _notification_bounded(
 		_notifications_status.text
 	)
 	_refresh_notifications()
@@ -3499,8 +3545,10 @@ func _on_notification_focus_entered(control: Control) -> void:
 	_notifications_focus = maxi(0, _notifications_focusables.find(control))
 
 
-## Enter/A on a row activates its world anchor, when it has one; Clear all and
-## Close do what their labels say. A read-only row is a strict no-op.
+## Enter/Space/A on a row activates its world anchor, when it has one; Clear
+## all and Close do what their labels say. A row without an anchor, or a stale
+## row whose history changed under the panel, stays open with a localized
+## reason instead of guessing a target.
 func _activate_notifications() -> void:
 	if not _notifications_open or _notifications_focusables.is_empty():
 		return
@@ -3517,25 +3565,103 @@ func _activate_notifications() -> void:
 			activate_notification(index)
 
 
-## Activate one history row. Only a row carrying a world anchor acts: the
-## panel closes, the overlay resumes the game, and the injected world hook
-## eases the camera to the recorded point. Returns false without side effects
-## for a row with no anchor.
+## Activate one history row. Only a row carrying a validated world anchor
+## acts: the panel closes through the normal modal flow, the overlay resumes
+## through `resume()`, and the injected world hook eases the camera to the
+## recorded point. Returns false without closing for a row with no anchor, a
+## stale snapshot, or a callback that refuses the target; the panel stays open
+## and the tree stays consistently paused with a localized reason.
 func activate_notification(index: int) -> bool:
 	if not _notifications_open or _toast_center == null:
 		return false
 	var history: Array = _toast_center.entries()
-	if index < 0 or index >= history.size():
+	if index < 0 or index >= history.size() \
+			or index >= _notifications_rows.size() \
+			or index >= _notifications_row_entries.size():
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
 		return false
 	var entry: Dictionary = history[index]
+	var snapshot: Dictionary = _notifications_row_entries[index]
+	if not _notification_snapshot_matches(snapshot, entry):
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
 	if not _toast_center.has_focus(entry):
+		_show_notification_refusal(
+			"base.ui.notifications.no_location",
+			"No camera location is recorded for this notification."
+		)
 		return false
 	var focus: Dictionary = _toast_center.focus_target(entry)
+	if focus.is_empty():
+		_show_notification_refusal(
+			"base.ui.notifications.no_location",
+			"No camera location is recorded for this notification."
+		)
+		return false
+	if not _notification_focus_callback.is_valid():
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
 	close_notifications()
-	resume()
-	if _notification_focus_callback.is_valid():
-		_notification_focus_callback.call(focus)
-	return true
+	if not resume():
+		# Defensive recovery: if the overlay was not open, never leave a
+		# hidden paused tree behind. Re-open through the normal pause flow so
+		# the panel and pause state stay consistent.
+		if not _open:
+			open()
+		if not _notifications_open:
+			open_notifications()
+		_show_notification_refusal(
+			"base.ui.notifications.stale", "This location is no longer available."
+		)
+		return false
+	var result = _notification_focus_callback.call(focus)
+	var accepted := true
+	var kind := typeof(result)
+	if kind == TYPE_BOOL:
+		accepted = bool(result)
+	elif kind == TYPE_DICTIONARY:
+		accepted = bool((result as Dictionary).get("ok", false))
+	if accepted:
+		return true
+	# The world refused the anchor (a stale or missing target). Reopen through
+	# the normal pause flow so the panel stays modal and the tree is paused
+	# consistently, then explain the refusal in the live status line.
+	if not _open:
+		open()
+	if not _notifications_open:
+		open_notifications()
+	_show_notification_refusal(
+		"base.ui.notifications.stale", "This location is no longer available."
+	)
+	return false
+
+
+## A row snapshot only matches the same message, simulated stamp, and
+## normalized anchor: a cleared, shifted, or replaced history is stale.
+func _notification_snapshot_matches(snapshot: Dictionary, entry: Dictionary) -> bool:
+	if str(snapshot.get("text", "")) != str(entry.get("text", "")):
+		return false
+	var expected_at := float(snapshot.get("at_seconds", -1.0))
+	var actual_at := float(entry.get("at_seconds", -2.0))
+	if not is_equal_approx(expected_at, actual_at):
+		return false
+	return ToastCenter.same_focus(
+		snapshot.get("focus", {}), entry.get("focus", {})
+	)
+
+
+func _show_notification_refusal(key: String, fallback: String) -> void:
+	if _notifications_status == null:
+		return
+	var text := _t(key, fallback)
+	_notifications_status.text = text
+	_notifications_status.accessibility_description = _notification_bounded(text)
 
 
 func _notification_focus_id() -> String:
@@ -4399,7 +4525,8 @@ func notification_row_a11y(index: int) -> String:
 
 
 ## Whether a row carries a world anchor and can fly the camera. Read-only rows
-## answer false and hide no action.
+## answer false and show the localized disabled reason instead of a Look
+## action.
 func notification_row_actionable(index: int) -> bool:
 	if _toast_center == null:
 		return false
@@ -4407,6 +4534,23 @@ func notification_row_actionable(index: int) -> bool:
 	if index < 0 or index >= history.size():
 		return false
 	return _toast_center.has_focus(history[index])
+
+
+## Localized reason a row is non-actionable, or an empty string when it is an
+## anchored action. Rows without an anchor stay visible/listable with this
+## reason; no coordinate is ever invented.
+func notification_row_reason(index: int) -> String:
+	if _toast_center == null:
+		return ""
+	var history: Array = _toast_center.entries()
+	if index < 0 or index >= history.size():
+		return ""
+	if _toast_center.has_focus(history[index]):
+		return ""
+	return _t(
+		"base.ui.notifications.no_location",
+		"No camera location is recorded for this notification."
+	)
 
 
 ## Stable focus ids for the panel: `notification_<row>`,
@@ -4439,11 +4583,14 @@ func notification_empty_visible() -> bool:
 ## smoke can pin labels without reading private controls.
 func notifications_snapshot() -> Dictionary:
 	var rows: Array = []
-	for row in _notifications_rows:
+	for index in _notifications_rows.size():
+		var row := _notifications_rows[index]
 		rows.append({
 			"name": row.accessibility_name,
 			"description": row.accessibility_description,
 			"focus_mode": row.focus_mode == Control.FOCUS_ALL,
+			"actionable": notification_row_actionable(index),
+			"reason": notification_row_reason(index),
 		})
 	return {
 		"open": _notifications_open,
