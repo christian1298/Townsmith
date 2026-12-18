@@ -6491,23 +6491,34 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 		var button := event as InputEventJoypadButton
 		if not button.pressed:
 			return ""
+		# Rebindable gamepad actions resolve from the live `[pad_actions]` map
+		# first, so a Settings capture applies on the next button press with no
+		# restart and old defaults are no longer claimed by the action.
+		var pad_action := InputBindings.pad_action_for_button(button.button_index, "world")
+		if not pad_action.is_empty():
+			match pad_action:
+				"build":
+					return "ui_accept"
+				"rotate":
+					return "rotate"
+				"delete":
+					return "bulldoze"
+				"library":
+					return "library"
+				"detail":
+					return "detail"
+				"guide":
+					return "guide"
+				"time_focus":
+					return "time_focus"
+				"save":
+					return "save"
+		# Reserved navigation and fixed world pads: B cancels/pauses, the
+		# D-pad moves the ghost/UI, and MISC1-4 keep their shipped shortcuts
+		# (captures refuse these to avoid stealing them).
 		match button.button_index:
-			JOY_BUTTON_A:
-				return "ui_accept"
 			JOY_BUTTON_B:
 				return "ui_cancel"
-			JOY_BUTTON_X:
-				return "rotate"
-			JOY_BUTTON_Y:
-				return "library"
-			JOY_BUTTON_START:
-				return "save"
-			JOY_BUTTON_BACK:
-				return "time_focus"
-			JOY_BUTTON_RIGHT_STICK:
-				return "guide"
-			JOY_BUTTON_RIGHT_SHOULDER:
-				return "detail"
 			JOY_BUTTON_MISC1:
 				return "bus_markers"
 			JOY_BUTTON_MISC2:
@@ -6524,7 +6535,18 @@ func _gamepad_action_for_event(event: InputEvent) -> String:
 				return "ui_left"
 			JOY_BUTTON_DPAD_RIGHT:
 				return "ui_right"
+		# Fixed/optional project-override actions only. Rebindable actions and
+		# UI accept/cancel were resolved above (or are reserved); letting the
+		# InputMap's default A=ui_accept fallback fire here would re-trigger a
+		# rebound Build action from its old default button.
+		var pad_owned := {
+			"ui_accept": true, "ui_cancel": true, "rotate": true,
+			"library": true, "save": true, "time_focus": true,
+			"guide": true, "detail": true, "bulldoze": true,
+		}
 		for action in GAMEPAD_ACTIONS:
+			if pad_owned.has(str(action)):
+				continue
 			# Project overrides may omit the optional build actions; probing a
 			# missing action logs an engine error, so skip it instead of
 			# treating absence as a match.

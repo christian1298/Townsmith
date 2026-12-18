@@ -410,6 +410,7 @@ GODOT=/path/to/godot ./scripts/smoke_volume.sh
 GODOT=/path/to/godot ./scripts/smoke_editor.sh
 GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
+GODOT=/path/to/godot ./scripts/smoke_gamepad_rebind.sh   # GAMEPAD_REBIND status=ok checks=N ... + GAMEPAD_REBIND_SMOKE OK
 GODOT=/path/to/godot ./scripts/smoke_acceptance.sh
 GODOT=/path/to/godot ./scripts/smoke_world_placement.sh
 GODOT=/path/to/godot ./scripts/smoke_world_scene.sh

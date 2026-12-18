@@ -147,7 +147,8 @@ zone_auto_grow=false
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, the campaign intro, and every `UiMotion` UI transition (pause open/close, restart dialog, campaign panel reveal, first-hour guide reveal) to their final state. Off keeps the shipped animation; UI transitions are capped at 150 ms. |
 
 | Rebind actions | Button | Opens a list of Build, Rotate, Delete, Snap, Camera preset 1, Camera preset 2, Pause / resume, Speed 1×, Speed 2×, and Speed 4× with their current keys. Each row captures one key; duplicates and reserved keys (Esc, Tab, Enter, F1-F12, gamepad buttons) are rejected, Esc cancels, and **Reset actions** restores the defaults. A key owned by another rebindable catalog action or a movement scheme key in a shared context is refused with that action named (see §5). Stored under `[actions]` in the active profile's `input_bindings.cfg`, so an older file without that section loads the defaults. The editor reads Build/Delete/Snap; the world reads Build/Rotate/Delete and the four time controls from the same map; the camera preset slots persist but have no camera handler yet. The four time actions default to Space / 1 / 2 / 4 and preserve the pad cluster Back/A/D-pad path and hints. |
-| Keybind profiles | Export / Import | Writes the current keyboard and gamepad bindings as a versioned JSON in the active profile folder and imports one back, including the four rebindable time actions under `[actions]`/their catalog ids. Import validates the format, version, action names, event kinds, action event shape, and a SHA-256 seal before touching anything, applies atomically with rollback, and reports post-import conflicts without blocking. Invalid files change nothing and name the reason. |
+| Rebind gamepad buttons | Button | Opens nine non-movement pad rows: Build / place (`A`), Rotate (`X`), Delete / bulldoze (`MISC5`), Snap (`RB`, editor only), Blueprint library (`Y`), Focus details (`RB`, world only), First-hour guide (`R3`), Focus time controls (`Back`), and Pause / save (`Start`). Defaults preserve every shipped world/editor mapping: `Delete` uses the previously unbound `MISC5` because every standard face/D-pad/shoulder/stick button already owns a shipped action, while editor-only `Snap` and world-only `Detail` share `RB` across disjoint contexts. Each row captures the next pressed gamepad button (stick motion never binds); Esc/B cancels, a deterministic delta timeout (8 simulated seconds, never wall-clock) cancels, duplicates inside a shared context and reserved/navigation buttons (`B`, D-pad, `L3`, `Guide`) are refused with the owning action named, and **Reset gamepad buttons** restores defaults. Stored under `[pad_actions]` in the active profile's `input_bindings.cfg`, so an older file without that section loads defaults. World and editor dispatch read the live map on the next input with no restart and old defaults become inert; keybind conflicts gains the Gamepad group, keybind profiles carry the `pad_*` rows, and both controls references show the live buttons. Keyboard handling is unchanged. |
+| Keybind profiles | Export / Import | Writes the current keyboard and gamepad bindings as a versioned JSON in the active profile folder and imports one back, including the four rebindable time actions under `[actions]`/their catalog ids and the nine `pad_*` button rows. Import validates the format, version, action names, event kinds, action event shape, and a SHA-256 seal before touching anything, applies atomically with rollback, and reports post-import conflicts without blocking. Older exports missing `pad_*` rows still import with the shipped pad defaults. Invalid files change nothing and name the reason. |
 | Reduced motion | On / Off | Snaps camera easing, the settlement-follow weight, and the campaign intro to their final pose. Off keeps the shipped animation. |
 | Color mode | Off / High contrast / Protanopia / Deuteranopia / Tritanopia | Remaps UI accent/error/success/warning/selection colors and the editor accent colors; stored as `[accessibility] color_mode` in `settings.cfg`. |
 | Autosave | Off / 30 seconds / 5 minutes / 15 minutes | World autosave cadence; stored as `[gameplay] autosave_seconds`. Default 30 seconds preserves the pre-setting behaviour. A change applies to the running world immediately through the shared `MenuSettings.autosave_bus` (the timer restarts from zero), `Off` disables future ticks without cancelling an in-flight write, and only **Save** persists the value. The main menu shows the same row **disabled** with an inline explanation until a city is open; the pause menu exposes it enabled. |
@@ -199,7 +200,7 @@ i18n=1`; `scripts/smoke_age_transition.sh`).
 
 ### 2.1 Main-menu settings surface
 
-The front-end **Settings** row opens the same panel the pause menu points at, with no world, profile scene, or slot picker loaded. It carries display, audio, language, accessibility, environment (day/night cycle, weather visuals, weather affects simulation), crash consent, movement scheme, per-action rebind rows, and a **Controls reference** button that reopens the world's read-only key list (`?`/F12) without a city. Every change previews live (volume/mute on the Master bus, window mode, VSync, FPS cap, UI scale, colour mode, language strings in the menu behind the overlay); **Save** writes the active profile and **Cancel** restores the pre-open snapshot and re-applies the restored language strings. Esc/B cancels and returns focus to the Settings button that opened the panel.
+The front-end **Settings** row opens the same panel the pause menu points at, with no world, profile scene, or slot picker loaded. It carries display, audio, language, accessibility, environment (day/night cycle, weather visuals, weather affects simulation), crash consent, movement scheme, per-action keyboard rebind rows, per-action gamepad button rebind rows, and a **Controls reference** button that reopens the world's read-only key list (`?`/F12) without a city. Every change previews live (volume/mute on the Master bus, window mode, VSync, FPS cap, UI scale, colour mode, language strings in the menu behind the overlay); **Save** writes the active profile and **Cancel** restores the pre-open snapshot and re-applies the restored language strings. Esc/B cancels and returns focus to the Settings button that opened the panel.
 
 Rows that cannot show their effect without a city are kept visible and disabled instead of hidden, so the menu matches the in-game panel:
 
@@ -226,9 +227,14 @@ action (`forward`/`back`/`left`/`right`, `build`, `rotate`, `delete`, `snap`,
 `camera_preset_1`, `camera_preset_2`, `time_pause`, `time_1x`, `time_2x`,
 `time_4x`) therefore appears with its current key, and a rebind shows up on the
 next open. With a gamepad
-connected, a **Gamepad** column adds the pad hint (`Left stick`, `A`, `X`, the
-time rows, or `—` when the action has no pad binding); the column is absent
-otherwise.
+connected, a **Gamepad** column resolves the live `[pad_actions]` map for
+Build/Rotate/Delete/Snap plus the time-focus hint (`Back, then A` by default)
+and movement `Left stick` / time rate hints, so a Settings rebind changes the
+displayed button on the next open (or immediately through `refresh()`); the
+column is absent otherwise. The separate `?`/F12 controls help adds the same
+live **Gamepad** column for Build, Rotate, Bulldoze/Delete, guide, save, and
+the time cluster, reading `InputBindings.pad_action_button` on every open and
+locale refresh.
 
 The list scrolls with Up/Down, Page Up/Page Down, Home/End, the mouse wheel,
 the D-pad, or the left stick and clamps at both ends. It never changes the tree
@@ -242,7 +248,7 @@ description.
 Headless contract: `scripts/smoke_controls_overlay.sh` prints
 `CONTROLS_OVERLAY status=ok checks=191 actions=92 rebind=1 groups=6 pad=1
 scroll=1 focus=1`. It drives the real pause menu, asserts every rebindable row,
-simulated Build→`B` and Time Pause→`5` rebinds, the six groups, fixed world/photo keys such as
+simulated Build→`B` and Time Pause→`5` rebinds, live pad bindings (Rotate→Paddle 1, Delete `MISC5`), the six groups, fixed world/photo keys such as
 `Shift+M`, `Shift+B`, `Shift+U`, `Shift+G`, `Shift+T`, `Shift+V`, `Ctrl+B`, `Ctrl+E`,
 `Ctrl+R`, `Ctrl+T`, `Ctrl+F3`, and `P`, pad labels only while the pad column is forced on, scroll
 clamps at both ends, Esc/B focus restoration, an unchanged pause state,
@@ -273,6 +279,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
 | Controls help | `CONTROLS_HELP checks=19 rows=44` | Full keyboard reference (movement, build tools, simulation rows including `Ctrl+B` build catalog, `Ctrl+E` events, `Ctrl+R` research tree, `Ctrl+T` table, `Home` dashboard sections index, overlays, live rebindable time keys, settlements, camera presets, bus line tool, `Ctrl+M` bus stop markers, and `Ctrl+H` stalled chip, and `Shift+V` land-value overlay) and focus trap |
 | Dashboard sections index | `DASHBOARD_INDEX status=ok checks=<n> open=1 jump=1 wrap=1 missing=1 pad=1 readonly=1 i18n=1` | F1 **Sections** index below the title lists visible sections in real top-to-bottom order; `Home` focuses it (pad Up from Demand also reaches it; Tab/Shift+Tab reach its rows); Up/Down wrap; Enter/A/Space jumps to the first focusable control of an enabled section; hidden panels are omitted and empty/not-focusable sections stay disabled with localized reasons and refuse; Esc/B/pad B close consistently; photo hides/restores and blocks; Reduced motion is instant; EN/DE labels differ with bounded pseudo a11y names/descriptions; jumps/refusals announce politely; stores, save bytes, and checksums stay unchanged (`scripts/smoke_dashboard_index.sh`; docs/100 B-122, docs/57 §5.15) |
+| Controls help | `CONTROLS_HELP status=ok checks=19 rows=43` | Full keyboard reference (movement, build tools, simulation rows including `Ctrl+B` build catalog, `Ctrl+E` events, `Ctrl+R` research tree and `Ctrl+T` table, overlays, live rebindable time keys, settlements, camera presets, bus line tool, `Ctrl+M` bus stop markers, and `Ctrl+H` stalled chip, and `Shift+V` land-value overlay), a live Gamepad column that follows `[pad_actions]` and `[actions]`, and a focus trap |
 | Time control rebinding | `TIME_REBIND status=ok checks=91 default=1 capture=1 conflict=1 pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 export=1 controls=1 pad=1 i18n=1` | Four rebindable `time_pause`/`time_1x`/`time_2x`/`time_4x` actions (defaults Space/1/2/4) with conflict-free defaults, per-action capture, conflict/movement/reserved refusal naming the action, live world keys pausing/resuming/setting 1×/2×/4× under text-entry, modal/photo, lot-mode, campaign, and server read-only/admin routing, per-profile `[actions]` persistence, Reset, keybind profile Export/Import round-trip, controls overlay/help rows, preserved pad hints/focus, focus-loss auto-pause semantics, and EN/DE bounded copy (`scripts/smoke_time_rebind.sh`) |
 | Selected-building details | `BUILDING_DETAIL status=ok checks=32 phases=1 crew=1 materials=1 occupancy=1 missing=1 pad=1 focus=1`; `BUILDING_SERVICES status=ok checks=40 water=1 power=1 waste=1 school=1 clinic=1 police=1 fire=1 missing=1 readonly=1 pad=1 i18n=1` | Read-only building card with bounded ≤120-character row names, localized EN/DE service rows and reasons, Reduced-motion instant reopen, and pad/Esc/B close returning focus to the building selection; seven per-network connection rows report Connected/Not covered/`—` with source name/count or reason without mutating checksums |
 | Build catalog palette | `BUILD_CATALOG status=ok checks=<n> open=1 rows=20 select=1 locked=1 cost=1 close=1 pad=1 readonly=1 i18n=1`; `BUILD_CATALOG_FILTER status=ok checks=<n> all=1 category=1 search=1 de=1 empty=1 clear=1 select=1 readonly=1 pad=1 i18n=1` | `Ctrl+B` (or the focusable HUD **Catalog** button) opens a modal list of all 20 starter blueprints grouped by category, with localized name, category, age, availability/lock, and locale-formatted cost; the active row is marked `Selected ·` and focused. A filter bar adds category chips with counts (All plus actual categories), a trimmed case-insensitive search over localized EN/DE names, blueprint id, category, and age, a filtered `Showing X of Y` count, a localized no-match empty state with **Clear filters**, and resets to All/empty on each open; filtered-result changes announce politely through the bounded live region, and search-focused text keys never trigger world hotkeys. Tab/Left-Right and the D-pad cycle filter controls, rows, and Close while Up/Down/Home/End/Enter/A row behavior is unchanged; the active row remains marked across a filter refresh. Up/Down or the D-pad moves the gold ring, Home/End jump, Enter/A selects an available row through the existing starter path, locked rows refuse locally, and Esc/B closes without pausing and returns focus to the build strip. Photo mode hides it and refuses `Ctrl+B`; empty/failed states show localized reasons; EN/DE labels differ, a11y names/descriptions stay ≤120 characters under pseudo expansion, Reduced motion reveals instantly, and no store checksum or save changes |
@@ -328,28 +335,49 @@ The camera snaps in one step with no Tween, so Reduced motion adds no branch; la
 
 ### Gamepad build loop
 
-`InputBindings.ensure_gamepad_bindings()` adds the standard **A**/**B** face buttons to the built-in `ui_accept`/`ui_cancel` actions once per process (idempotent, no custom action). The world placement scene exposes:
+`InputBindings.ensure_gamepad_bindings()` adds the standard **A**/**B** face buttons to the built-in `ui_accept`/`ui_cancel` actions once per process (idempotent, no custom action). The world placement scene exposes these defaults; the non-movement rows are
+rebindable from **Settings → Rebind gamepad buttons** (`[pad_actions]`) and
+read live on the next press:
 
-| Pad control | Action |
-|---|---|
-| D-pad / left stick | Move the placement ghost (2 m steps) and orbit the mayor camera with it |
-| A | Place the selected blueprint |
-| B | Open the pause overlay / resume from pause |
-| X | Rotate the ghost 90° |
-| Y | Open the blueprint library picker (content-addressed packages) |
-| Back | Toggle bulldoze mode; A arms/removes, B/Esc cancels |
-| Start | Open the pause overlay, where D-pad + A reaches **Save Now** |
-| Back | Focus the first-hour guide (same as `F11`); D-pad + A reaches Collapse, Show me, **Reset steps**, and **Skip guide**, B releases focus |
-| MISC2 | Cycle stalled construction sites (same as `Ctrl+H` or the focusable **Inspect stalled** chip button); focus the button with Tab and A activates it, B returns to the build strip |
-| MISC4 | Toggle the read-only land-value/rent overlay (same as `Shift+V` or the focusable **Land values** HUD button); B closes the overlay first |
+| Pad control (default) | Action | Rebindable row |
+|---|---|---|
+| D-pad / left stick | Move the placement ghost (2 m steps) and orbit the mayor camera with it | reserved movement/navigation |
+| A | Place the selected blueprint / accept the focused control | `pad_build` → `build` |
+| B | Cancel / open the pause overlay / resume from pause | reserved navigation (`ui_cancel`) |
+| X | Rotate the ghost 90° | `pad_rotate` → `rotate` |
+| Y | Open the blueprint library picker (content-addressed packages) | `pad_library` → `library` |
+| Back | Focus the bottom time cluster; A/D-pad + A reaches Pause / 1× / 2× / 4× | `pad_time_focus` → `time_focus` |
+| Start | Open the pause overlay, where D-pad + A reaches **Save Now** | `pad_save` → `save` |
+| RB | Focus the open detail card (standalone tap cycles the heatmap metric while the heatmap is open) | `pad_detail` → `detail` |
+| R3 (right stick click) | Focus the first-hour guide (same as `F11`); D-pad + A reaches Collapse, Show me, **Reset steps**, and **Skip guide**, B releases focus | `pad_guide` → `guide` |
+| MISC1 | Toggle bus-stop markers (same as `Ctrl+M`) | fixed |
+| MISC2 | Cycle stalled construction sites (same as `Ctrl+H` or the focusable **Inspect stalled** chip button) | fixed |
+| MISC3 | Open the research tree (same as `Ctrl+R`) | fixed |
+| MISC4 | Toggle the read-only land-value/rent overlay (same as `Shift+V`) | fixed |
+| MISC5 | Toggle bulldoze mode (Delete / bulldoze) | `pad_delete` → `delete` |
+| LB | Tap toggles the heatmap; held with D-pad stores a camera view | fixed |
+| L3 (left stick click) | Toggle photo mode | fixed |
+| D-pad + LB/RB | Store/recall camera view 1–4 | fixed chord |
 
 Every transition keeps a visible, focused Control: the menu button, the library row, the focusable build strip, or the pause row. The keyboard shortcuts (`R`, `B`, `F5`, `Esc`, mouse placement) are unchanged. `X` now toggles bulldoze mode and the developer terrain raise moved to `Ctrl+X`; Shift+X keeps the dashboard settlement-release chord.
+
+The editor uses the same live map: `pad_build` (default `A`) activates its
+focus ring / accepts, `pad_snap` (default `RB`, editor-only) toggles snapping,
+and `pad_delete` (default `MISC5`) removes the voxel under the crosshair. The
+Blueprints library and New dialogs keep A/B/D-pad navigation. `GAMEPAD_REBIND
+status=ok checks=<n> default=1 capture=1 persist=1 conflict=1 cancel=1 reset=1
+live=1 overlay=1 isolate=1 readonly=1 i18n=1` (`scripts/smoke_gamepad_rebind.sh`)
+covers defaults, Settings capture (button only, not stick), Esc/B and delta
+timeout cancel, conflict/invalid/reserved rejection, `[pad_actions]`
+persistence and legacy defaults, Reset, live world/editor dispatch, the
+controls overlay/help Pad columns, profile isolation, unchanged save bytes and
+world checksums, and bounded EN/DE copy.
 
 ### Bulldoze controls
 
 | Input | Action |
 |---|---|
-| `X` / HUD **Bulldoze** / pad **Back** | Toggle bulldoze mode; the ghost hides and the target gets a red outline |
+| `X` / HUD **Bulldoze** / pad `delete` (default `MISC5`) | Toggle bulldoze mode; the ghost hides and the target gets a red outline |
 | Mouse right-click | Select a building as the target |
 | Mouse left-click / `Enter` / pad **A** | Arm the confirmation when the quote requires one; a second press removes |
 | `Esc` / pad **B** | Cancel the armed confirmation first; with nothing armed, leave bulldoze mode |
@@ -536,9 +564,9 @@ Entry and exit each announce **once** through a 1×1 zero-alpha polite live regi
 
 `godot/keybind_conflicts.gd` is the single source of truth for every action
 that owns a key or pad button. The catalog groups actions as **camera**,
-**build**, **editor**, **UI**, **system**, **world**, and **photo**, and it
-covers the rebindable rows plus the fixed shortcuts a captured key could
-otherwise shadow:
+**build**, **editor**, **UI**, **system**, **world**, **photo**, and
+**gamepad**, and it covers the rebindable rows plus the fixed shortcuts a
+captured key or button could otherwise shadow:
 
 | Group | Actions |
 |---|---|
@@ -548,6 +576,8 @@ otherwise shadow:
 | UI | Accept (`Enter`, pad A), Cancel (`Esc`, pad B), Focus up/down/left/right (arrows, D-pad) |
 | System | Controls help (`F12`, `Shift+/`), Save (`F5`), Load (`F9`) |
 | World | Tools and overlays from `world_placement.gd`: Move (`Shift+M`), Stamp (`Shift+B`), Utility lines (`Shift+U`), Upgrade (`Shift+G`), Terraform (`Shift+T`), land value overlay (`Shift+V`), bus stop markers (`Ctrl+M`), stalled-site cycle (`Ctrl+H`), road/lot/zone/bulldoze/terrain (`G`, `H`, `O`, `Shift+O`, `X`, `Ctrl+X`, `Z`, `Ctrl+Z`), trades (`C`, `I`, `U`, `K`, `B`, `T`, `L`, `Y`, `N`, `Shift+N`, `V`), demand/coverage (`F`, `Shift+F`), heatmap (`F7` / `Shift+F7`), overlays (`F4`, `F6`, `F8`, `Shift+F3`, `M`), panels (`F1`, `F2`, `F3`, `Ctrl+F3`, `F10`, `F11`), dashboard sections index (`Home` while the dashboard is open), photo mode entry (`P`), events/table/catalog/research (`Ctrl+E`, `Ctrl+T`, `Ctrl+B`, `Ctrl+R`), time (`time_pause`/`time_1x`/`time_2x`/`time_4x`, rebindable with defaults `Space`, `1`, `2`, `4`), zones (`1`–`4`, `0`), and dashboard policy/settlement chords (`P`/`Shift+P`, `J`, `[`, `]`, `,`, `.`, `PageUp`/`PageDown`, `Shift+R`, `Shift+T`, `Shift+M`, `Shift+C`, `Shift+Y`, `Shift+X`, `Shift+I`, `Shift+Delete`) |
+| World | Tools and overlays from `world_placement.gd`: Move (`Shift+M`), Stamp (`Shift+B`), Utility lines (`Shift+U`), Upgrade (`Shift+G`), Terraform (`Shift+T`), land value overlay (`Shift+V`), bus stop markers (`Ctrl+M`/pad MISC1), stalled-site cycle (`Ctrl+H`/pad MISC2), road/lot/zone/bulldoze/terrain (`G`, `H`, `O`, `Shift+O`, `X`, `Ctrl+X`, `Z`, `Ctrl+Z`), trades (`C`, `I`, `U`, `K`, `B`, `T`, `L`, `Y`, `N`, `Shift+N`, `V`), demand/coverage (`F`, `Shift+F`), heatmap (`F7` / `Shift+F7`, pad LB/RB), overlays (`F4`, `F6`, `F8`, `Shift+F3`, `M`), panels (`F1`, `F2`, `F3`, `Ctrl+F3`, `F10`, `F11`), photo mode entry (`P`, pad L3), events/table/catalog/research (`Ctrl+E`, `Ctrl+T`, `Ctrl+B`, `Ctrl+R`/pad MISC3), time (`time_pause`/`time_1x`/`time_2x`/`time_4x`, rebindable with defaults `Space`, `1`, `2`, `4`), zones (`1`–`4`, `0`), and dashboard policy/settlement chords (`P`/`Shift+P`, `J`, `[`, `]`, `,`, `.`, `PageUp`/`PageDown`, `Shift+R`, `Shift+T`, `Shift+M`, `Shift+C`, `Shift+Y`, `Shift+X`, `Shift+I`, `Shift+Delete`) |
+| Gamepad | Rebindable `[pad_actions]` rows: `pad_build` (A, world/editor), `pad_rotate` (X, world), `pad_delete` (MISC5, world/editor), `pad_snap` (RB, editor), `pad_library` (Y, world), `pad_detail` (RB, world), `pad_guide` (R3, world), `pad_time_focus` (Back, world), `pad_save` (Start, world); fixed pad slots on World/Photo/UI actions (LB/RB, D-pad, L3, MISC1–4) are catalogued so captures refuse them |
 | Photo | While photo mode is active: filter (`G`), lens FOV (`[`/`]`), tilt (`,`/`.`), gallery (`L`), screenshot (`F12`), exit (`P`/`Esc`, pad **L3**) |
 
 Photo mode is a fixed world shortcut: `P` (outside the dashboard) toggles it, `Esc` or pad **L3** leaves it, and inside it `F12` captures a screenshot, `G` cycles filters, `[`/`]` and `,`/`.` (pad D-pad) set the lens, and `Z`/`X` (pad **LB**/**RB**) scrub the photo-only time of day. None of these are rebindable, and the catalog does not own them, so a captured movement/build key cannot shadow them.
@@ -578,9 +608,13 @@ store vs `RB` recall), the F1/F2 preset placeholders (`camera_preset_1` /
 (`photo_mode` / `policy_create` on `P`, `building_move` /
 `settlement_member_role` on `Shift+M`, `terraform` / `settlement_tax` on
 `Shift+T`), and time/zone shares (`time_1x` / `zone_residential` on `1`,
-`time_2x` / `zone_commercial` on `2`, `time_4x` / `zone_park` on `4`). `snap`
-models the editor chord too: its default `G` requires `Shift`, while any other
-captured key is plain, so the editor grid's plain `G` does not collide.
+`time_2x` / `zone_commercial` on `2`, `time_4x` / `zone_park` on `4`), and the
+gamepad `pad_detail` / `heatmap_metric` share on `RB` in the world (while the
+heatmap is open RB cycles its metric; the detail focus owns the same button
+otherwise). `snap` models the editor chord too: its default `G` requires `Shift`,
+while any other captured key is plain, so the editor grid's plain `G` does not
+collide. Editor-only `pad_snap` and world-only `pad_detail` never conflict
+because their contexts are disjoint.
 
 Behavior:
 
@@ -588,7 +622,10 @@ Behavior:
   shared context does not change the binding. The Settings status line reads
   “That key is already used for another action (Rotate).” and capture stays
   active so the player can try another key. Reserved keys (Esc, Tab, Enter,
-  F1–F12) keep their existing “reserved” message.
+  F1–F12) keep their existing “reserved” message. The gamepad capture follows
+  the same rules with buttons: B/Esc cancels, stick motion never binds, and a
+  button owned by another action in an overlapping context or reserved for B,
+  D-pad, L3, or Guide is refused with the owning action named.
 - **Saved conflicts surface.** On open (and after any capture or reset) the
   panel recomputes the catalog. A **Keybind conflicts (N)** row appears when a
   saved file contains a collision; opening it lists “Forward conflicts with
@@ -601,10 +638,11 @@ Behavior:
 
 Headless contract: `scripts/smoke_keybind_conflicts.sh` runs with the isolated
 `--profile keybind_conflicts_smoke` profile and prints
-`KEYBIND_CONFLICTS status=ok checks=638 detect=1 refuse=1 list=1 reset=1
+`KEYBIND_CONFLICTS status=ok checks=666 detect=1 refuse=1 list=1 reset=1
 context=1 pad=1 boot=1`. It asserts catalog completeness including every fixed
-world/photo action (ID, context, group, slot, EN/DE labels that differ), the
-four rebindable time actions and their named conflict checks, a saved duplicate
+world/photo/gamepad action (ID, context, group, slot, EN/DE labels that
+differ), the four rebindable time actions, the nine rebindable `pad_*` rows
+and their default conflict-free mapping, a saved duplicate
 (Build on `Up` under the arrow scheme), the row and its single reset, a refused
 UI assignment that names Rotate, menu/world/editor/photo context separation, pad
 duplicate detection, the allowed pairs, that `base.ui.help.tools` names the new
@@ -612,7 +650,7 @@ chords in EN/DE, and the boot line.
 
 ## 6. What is not shipped yet
 
-- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, two camera preset slots, and the four D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Menu/modal keys, debug F-keys, and world/tool/overlay/dashboard/photo/save hotkeys are catalogued as fixed rows so captures can surface and refuse/name collisions; time/zone default key shares remain explicit allowed pairs.
+- Movement supports WASD/arrow schemes plus custom per-action capture. Build, Rotate, Delete, Snap, two camera preset slots, and the four D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) are rebindable from **Rebind actions**; the presets persist but have no camera handler yet. Non-movement gamepad buttons (`pad_build`, `pad_rotate`, `pad_delete`, `pad_snap`, `pad_library`, `pad_detail`, `pad_guide`, `pad_time_focus`, `pad_save`) are rebindable from **Rebind gamepad buttons** under `[pad_actions]` in the same file; the world and editor read them live. Menu/modal keys, debug F-keys, reserved B/D-pad/L3, and world/tool/overlay/dashboard/photo/save hotkeys are catalogue rows so captures can surface and refuse/name collisions; time/zone and pad_detail/heatmap_metric default shares remain explicit allowed pairs.
 - The server-mode time cluster is a complete host contract (read-only non-admin, vote affordance, admin `time_control` signals), but the shipped multiplayer debug client is a short-lived deterministic exchange and does not mount the cluster yet. A long-lived multiplayer gameplay client still needs to attach `time_controls.gd` and feed it `snapshot.paused`, the online roster, and `time_vote_status`.
 - Color mode offers Off, High contrast, Protanopia, Deuteranopia, and Tritanopia. `off` keeps every shipped color exactly, so existing contracts do not move; the other modes remap the five semantic roles, the editor accent/ghost/selection colors, and the procedural voxel texture-array tiles that render the 3D volume. Live preview, Cancel restore, and Reset-to-Off follow the other settings (`MENU_COLOR_MODE status=ok checks=19 mode=1 cancel=1`).
 - Autosave is Off/30 s/5 min/15 min (`MENU_AUTOSAVE status=ok checks=16`); `Off` disables the periodic write for the current and next world load, a cadence change hot-swaps the running timer without an immediate save (`AUTOSAVE_HOTSWAP status=ok checks=10`), and manual saves always work.
@@ -667,6 +705,7 @@ GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
 GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
+GODOT=/path/to/godot ./scripts/smoke_gamepad_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
 GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh

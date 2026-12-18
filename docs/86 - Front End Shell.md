@@ -41,6 +41,7 @@ The menu forwards `--smoke`, `--volume-smoke`, and `--world-placement-smoke` to 
 - The Settings overlay edits master volume (0–100), mute, and window mode (windowed/fullscreen/borderless), previews live, saves to `user://settings.cfg`, and restores the snapshot on Cancel. Window mode is a no-op under the headless driver. Missing/corrupt/future-version files fall back to 100/unmuted/windowed.
 
 All strings are keyed through `world_i18n.gd` in English and German. The menu includes the Profile picker keys; the current suite reports `LOCALE_CHECK editor=335 world=3073 content=34 missing_de=0 status=ok` (floor 3073).
+All strings are keyed through `world_i18n.gd` in English and German. The menu adds 18 world keys; the suite currently reports **3071** world keys after the input-rebinding and accessibility additions (`LOCALE_CHECK editor=335 world=3071 content=34 missing_de=0 status=ok`).
 
 ## 3. Smoke
 
@@ -56,7 +57,7 @@ MAIN_MENU_SETTINGS status=ok volume=37 muted=true checks=9
 MENU_DISPLAY status=ok checks=13 fullscreen=1 cancel=1
 ### Accessibility
 
-The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=2cf1465e` or the settings marker. Locale keys are 988.
+The menu and Settings overlay expose `accessibility_name`/bounded descriptions for the title, subtitle, every button, the hint/footer, and each settings control. Hint changes are a polite live region; settings save failures are assertive. `accessibility_snapshot()` mirrors the model, and the smoke prints `MAIN_MENU_A11Y status=ok checks=14` without changing `MAIN_MENU checksum=2cf1465e` or the settings marker. World locale keys are 3071.
 
 MAIN_MENU_SMOKE runs=2 status=ok ...
 MAIN_MENU_FORWARD --smoke chunks=9 status=ok
@@ -166,8 +167,10 @@ scale=1.5` (`scripts/smoke_layout_150.sh`).
 Settings offers a **Movement keys** choice of WASD or arrow keys. It lives in
 `user://input_bindings.cfg` (separate from `settings.cfg`), applies to the
 editor and world cameras, previews live, restores on Cancel, and resets to WASD
-with **Reset defaults**. This is v1: arbitrary per-action rebinding is not
-implemented. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
+with **Reset defaults**. Per-action keyboard rebinding (`Rebind actions`,
+including the four time controls) and gamepad button rebinding (`Rebind
+gamepad buttons`) ship in the same file; see [[102 - Settings and
+Accessibility]]. `MENU_KEYBINDS status=ok checks=11 scheme=1 cancel=1`
 (`scripts/smoke_keybinds.sh`).
 
 ## Color modes (2026-12-10)
@@ -213,7 +216,24 @@ sequence. A completed capture selects the **Custom** scheme and persists all
 four keys in `user://input_bindings.cfg`; Settings Cancel restores the
 pre-capture snapshot and Reset defaults returns to WASD.
 `MENU_KEYCAPTURE status=ok checks=17 captured=1 conflict=1 cancel=1`
-(`scripts/smoke_keybinds.sh`). Only the four movement actions are rebindable.
+(`scripts/smoke_keybinds.sh`). Movement capture sequences only the four
+movement actions; the separate **Rebind actions** and **Rebind gamepad
+buttons** rows cover non-movement keyboard keys and pad buttons.
+
+## Gamepad button rebind (2026-12-28)
+
+Settings adds **Rebind gamepad buttons** beside **Rebind actions**. Nine pad
+rows capture one pressed gamepad button (stick motion never binds; Esc/B or
+the deterministic 8 s delta timeout cancels), refuse duplicates in a shared
+context and reserved B/D-pad/L3/Guide, and persist under `[pad_actions]` in
+the profile's `input_bindings.cfg` with defaults matching the shipped
+world/editor controls (`A/X/MISC5/RB/Y/RB/R3/Back/Start`; editor Snap and
+world Detail share RB across disjoint contexts). Reset restores defaults,
+old files without the section load defaults, and profiles stay isolated. The
+world and editor read the live map on the next press, controls overlay/help
+Pad columns follow it, and no save or checksum changes. `GAMEPAD_REBIND
+status=ok checks=<n> default=1 capture=1 persist=1 conflict=1 cancel=1 reset=1
+live=1 overlay=1 isolate=1 readonly=1 i18n=1` (`scripts/smoke_gamepad_rebind.sh`).
 
 ## First-run objective card (2026-12-12)
 

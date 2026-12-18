@@ -142,7 +142,7 @@ func _run() -> void:
 	_check(overlay.displayed_pad("forward") == "Left stick", "pad.stick")
 	_check(overlay.displayed_pad("build") == "A", "pad.build")
 	_check(overlay.displayed_pad("ui_accept") == "A", "pad.accept")
-	_check(overlay.displayed_pad("delete") == "—", "pad.none")
+	_check(overlay.displayed_pad("delete") == "MISC5", "pad.delete")
 	_check(overlay.displayed_pad("time_pause") == "Back, then A", "pad.time_pause")
 	_check(overlay.displayed_pad("time_1x") == "A / D-pad", "pad.time_1x")
 	overlay.set_pad_connected(false)
