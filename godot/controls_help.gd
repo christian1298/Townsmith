@@ -69,6 +69,7 @@ const GROUPS := [
 			["X", "base.ui.controls.row.bulldoze"],
 			["Shift+B", "base.ui.controls.row.stamp"],
 			["Ctrl+B", "base.ui.controls.row.build_catalog"],
+			["Ctrl+F", "base.ui.controls.row.locate_building"],
 			["Shift+M", "base.ui.controls.row.move_building"],
 			["Shift+U", "base.ui.controls.row.utility_lines"],
 			["Shift+G", "base.ui.controls.row.upgrade"],

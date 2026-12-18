@@ -64,6 +64,7 @@ const DataTablePanel = preload("res://data_table_panel.gd")
 const EventsPanel = preload("res://events_panel.gd")
 const AchievementsPanel = preload("res://achievements_panel.gd")
 const BuildCatalog = preload("res://build_catalog.gd")
+const LocatePanel = preload("res://locate_panel.gd")
 const ResearchPanel = preload("res://research_panel.gd")
 const PlacementStats = preload("res://placement_stats.gd")
 const DistrictPolicyPanel = preload("res://district_policy_panel.gd")
@@ -1098,6 +1099,14 @@ var _refresh_counts: Dictionary = {}
 ## starter selection path. Session state only: no save or store checksum write.
 var build_catalog
 var catalog_button: Button
+## Read-only Locate building search modal (Ctrl+F / Locate HUD button).
+## Presentation lives in `locate_panel.gd`; the world supplies raw placement rows
+## from `world_placements()` plus district/settlement names and owns the shared
+## camera fly-to. No store, selection, pause, or save write.
+var locate_panel
+var locate_button: Button
+var locate_refresh_accum := 0.0
+var _last_locate_jump: Dictionary = {}
 ## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3).
 ## Presentation lives in `research_panel.gd`; the world reads `research_state`
 ## and calls `research_unlock(seed, id)` only after an explicit confirmation.
@@ -1140,6 +1149,7 @@ const CONTROLS_HELP_KEYS := [
 	"X",
 	"Shift+B",
 	"Ctrl+B",
+	"Ctrl+F",
 	"Shift+M",
 	"Shift+U",
 	"Shift+G",
@@ -1183,6 +1193,7 @@ const EVENTS_REFRESH_SECONDS := 1.0
 ## Land value panel refresh cadence while the modal is open (a bridge tick).
 const LAND_VALUE_REFRESH_SECONDS := 1.0
 const RESEARCH_REFRESH_SECONDS := 1.0
+const LOCATE_REFRESH_SECONDS := 1.0
 ## Read-only world land-value/rent overlay refresh cadence (no bridge tick).
 const LAND_VALUE_OVERLAY_REFRESH_SECONDS := 0.5
 ## Waste state and its HUD warning refresh at 1 Hz even while the F1 dashboard
@@ -1767,6 +1778,13 @@ func _process(delta: float) -> void:
 			_refresh_research_panel()
 	else:
 		research_refresh_accum = 0.0
+	if locate_panel != null and locate_panel.is_open():
+		locate_refresh_accum += delta
+		if locate_refresh_accum >= LOCATE_REFRESH_SECONDS:
+			locate_refresh_accum = 0.0
+			locate_panel.refresh(_locate_building_state())
+	else:
+		locate_refresh_accum = 0.0
 	if land_value_overlay_visible:
 		land_value_overlay_refresh_accum += delta
 		if land_value_overlay_refresh_accum >= LAND_VALUE_OVERLAY_REFRESH_SECONDS:
@@ -2066,6 +2084,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					event.ctrl_pressed
 				)
 		return
+	# The locate building search is modal in Mayor view: Ctrl+F toggles it,
+	# Esc/B closes it, and every other key is routed to the panel and swallowed.
+	if locate_panel != null and locate_panel.is_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			if event.ctrl_pressed and not event.shift_pressed \
+					and event.physical_keycode == KEY_F:
+				_toggle_locate_panel()
+			else:
+				locate_panel.handle_key(
+					event.physical_keycode,
+					event.shift_pressed,
+					event.ctrl_pressed
+				)
+		return
 	# The achievements panel is modal. Ctrl+A toggles it, Esc/B closes it, and
 	# every other key is consumed by the panel.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -2249,6 +2281,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				and event.physical_keycode == KEY_B \
 				and mode == "mayor" and not _library_picker_open:
 			_toggle_build_catalog()
+			return
+		# Ctrl+F opens the read-only building search in Mayor view. Ctrl+F is
+		# free in both world modes (plain F is demand hints, Shift+F coverage)
+		# and photo mode owns keys above, so the chord never collides.
+		if event.ctrl_pressed and not event.shift_pressed \
+				and not event.alt_pressed \
+				and event.physical_keycode == KEY_F \
+				and mode == "mayor" and not _library_picker_open:
+			_toggle_locate_panel()
 			return
 		# Ctrl+H cycles the actionable stalled chip: focuses the next currently
 		# stalled site through the same anchor path as its toast. Free in the
@@ -3770,6 +3811,7 @@ func _setup_ui() -> void:
 	_setup_achievements(layer)
 	_setup_land_value_panel(layer)
 	_setup_build_catalog(layer)
+	_setup_locate_building(layer)
 	_setup_research_ui(layer)
 	_setup_district_policy_panel(layer)
 	_setup_radius_preview()
@@ -5010,6 +5052,322 @@ func _on_build_catalog_select_requested(id: String) -> void:
 		build_catalog.report_failure("starter_failed")
 
 
+## Read-only Locate building search modal (Ctrl+F / Locate HUD button,
+## docs/100 B-137). Presentation lives in `locate_panel.gd`; this world owns the
+## `world_placements()` read, district/settlement attribution, and the shared
+## camera fly-to. Never selects a building, writes a store/save, or changes
+## pause/time state.
+func _setup_locate_building(layer: CanvasLayer) -> void:
+	locate_button = Button.new()
+	locate_button.name = "LocateButton"
+	locate_button.text = i18n.t("base.ui.world.locate_button")
+	locate_button.focus_mode = Control.FOCUS_ALL
+	locate_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	locate_button.anchor_left = 0.5
+	locate_button.anchor_right = 0.5
+	locate_button.anchor_top = 1.0
+	locate_button.anchor_bottom = 1.0
+	locate_button.offset_left = 428.0
+	locate_button.offset_right = 572.0
+	locate_button.offset_top = -238.0
+	locate_button.offset_bottom = -198.0
+	locate_button.add_theme_font_size_override("font_size", 14)
+	locate_button.add_theme_color_override("font_color", Color(0.78, 0.95, 0.86))
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = Color(0.06, 0.12, 0.10, 0.86)
+	ring.border_color = Color(0.55, 0.90, 0.76, 0.9)
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(8)
+	locate_button.add_theme_stylebox_override("focus", ring)
+	locate_button.accessibility_name = i18n.t("base.ui.world.locate_button_a11y")
+	locate_button.accessibility_description = i18n.t("base.ui.world.locate_button_desc")
+	locate_button.pressed.connect(_toggle_locate_panel)
+	layer.add_child(locate_button)
+
+	locate_panel = LocatePanel.new()
+	locate_panel.name = "LocatePanel"
+	layer.add_child(locate_panel)
+	locate_panel.configure(i18n)
+	locate_panel.jump_requested.connect(_on_locate_jump_requested)
+	locate_panel.closed.connect(_on_locate_closed)
+
+
+func _on_locate_closed() -> void:
+	_set_cameras_frozen(false)
+	_sync_placement_stats_visibility()
+	if not (photo_mode != null and photo_mode.is_active()):
+		_ensure_focus_owner(_build_pad)
+
+
+func _toggle_locate_panel() -> bool:
+	if locate_panel == null:
+		return false
+	if locate_panel.is_open():
+		return _close_locate_panel()
+	return _open_locate_panel()
+
+
+func _open_locate_panel() -> bool:
+	if locate_panel == null:
+		return false
+	if locate_panel.is_open():
+		return true
+	if mode != "mayor":
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if controls_help != null and controls_help.is_open():
+		return false
+	if _library_picker_open:
+		return false
+	if data_table != null and data_table.is_open():
+		data_table.close()
+	if photo_gallery != null and photo_gallery.is_open():
+		photo_gallery.close()
+	locate_refresh_accum = 0.0
+	if not locate_panel.open(_locate_building_state()):
+		return false
+	_set_cameras_frozen(true)
+	_sync_placement_stats_visibility()
+	return true
+
+
+func _close_locate_panel() -> bool:
+	if locate_panel == null or not locate_panel.is_open():
+		return false
+	if not locate_panel.close():
+		return false
+	_sync_placement_stats_visibility()
+	return true
+
+
+## Read-only state for the Locate modal built from the existing
+## `world_placements()` read plus the same first-match district rule and
+## smallest-containing-radius settlement rule used elsewhere in the HUD.
+func locate_building_state() -> Dictionary:
+	return _locate_building_state()
+
+
+func _locate_building_state() -> Dictionary:
+	if core == null:
+		return {
+			"ok": false,
+			"open": false,
+			"error_code": "no_core",
+			"placements": [],
+		}
+	var state = core.world_placements()
+	if not (state is Dictionary):
+		return {
+			"ok": false,
+			"open": false,
+			"error_code": "invalid_payload",
+			"placements": [],
+		}
+	var ok := bool((state as Dictionary).get("ok", false))
+	var open := bool((state as Dictionary).get("open", false))
+	var error_code := str((state as Dictionary).get(
+		"error_code", (state as Dictionary).get("error", "unknown")
+	))
+	if not ok or not open:
+		return {
+			"ok": ok,
+			"open": open,
+			"error_code": error_code,
+			"placements": [],
+		}
+	var settlements := _locate_settlements()
+	var policies := _district_policies()
+	var rows: Array = []
+	var raw_items = (state as Dictionary).get("placements", [])
+	if raw_items is Array:
+		for raw in raw_items:
+			if not (raw is Dictionary):
+				continue
+			var item: Dictionary = raw
+			var id := int(item.get("id", -1))
+			if id < 0:
+				continue
+			var blueprint_id := str(item.get("blueprint_id", ""))
+			var category := _starter_category(blueprint_id)
+			var settlement_match := _locate_settlement_match(item, settlements)
+			rows.append({
+				"id": id,
+				"name": str(item.get("name", "")),
+				"blueprint_id": blueprint_id,
+				"kind": category if not category.is_empty() else "other",
+				"district": _district_name_for(item, policies),
+				"settlement": str(settlement_match.get("name", "")),
+				"settlement_id": int(settlement_match.get("id", -1)),
+				"rotation_deg": float(item.get("rotation_deg", 0.0)),
+				"center": item.get("center", []),
+			})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
+	return {
+		"ok": true,
+		"open": true,
+		"error_code": "",
+		"placements": rows,
+		"count": rows.size(),
+	}
+
+
+func _locate_settlements() -> Array:
+	var result: Array = []
+	if core == null:
+		return result
+	var state = core.settlements()
+	if not (state is Dictionary):
+		return result
+	var raw_items = (state as Dictionary).get("settlements", [])
+	if not (raw_items is Array):
+		return result
+	for raw in raw_items:
+		if not (raw is Dictionary):
+			continue
+		var item: Dictionary = raw
+		var id := int(item.get("id", -1))
+		if id < 0:
+			continue
+		var center = item.get("center", null)
+		if not (center is Array or center is PackedInt32Array 				or center is PackedFloat32Array):
+			continue
+		if center.size() < 2:
+			continue
+		var x := float(center[0])
+		var z := float(center[1])
+		if not is_finite(x) or not is_finite(z):
+			continue
+		var radius := float(item.get("radius_m", 0.0))
+		if not is_finite(radius) or radius <= 0.0:
+			continue
+		result.append({
+			"id": id,
+			"name": str(item.get("name", "")).strip_edges(),
+			"x": x,
+			"z": z,
+			"radius": radius,
+		})
+	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
+	return result
+
+
+func _locate_settlement_match(placement: Dictionary, settlements: Array) -> Dictionary:
+	var center = placement.get("center", null)
+	if not (center is Array or center is PackedFloat32Array 			or center is PackedInt32Array):
+		return {"id": -1, "name": ""}
+	if center.size() < 3:
+		return {"id": -1, "name": ""}
+	var x := float(center[0])
+	var z := float(center[2])
+	if not is_finite(x) or not is_finite(z):
+		return {"id": -1, "name": ""}
+	var best_id := -1
+	var best_radius := INF
+	var best_name := ""
+	for raw in settlements:
+		if not (raw is Dictionary):
+			continue
+		var settlement: Dictionary = raw
+		var dx := x - float(settlement.get("x", 0.0))
+		var dz := z - float(settlement.get("z", 0.0))
+		var radius := float(settlement.get("radius", 0.0))
+		if dx * dx + dz * dz > radius * radius + 0.000001:
+			continue
+		var sid := int(settlement.get("id", -1))
+		if radius < best_radius - 0.000001 				or (absf(radius - best_radius) <= 0.000001 					and (best_id < 0 or sid < best_id)):
+			best_id = sid
+			best_radius = radius
+			best_name = str(settlement.get("name", ""))
+	return {"id": best_id, "name": best_name}
+
+
+func _locate_placement_by_id(id: int) -> Dictionary:
+	if core == null or id < 0:
+		return {}
+	var state = core.world_placements()
+	if not (state is Dictionary):
+		return {}
+	var raw_items = (state as Dictionary).get("placements", [])
+	if not (raw_items is Array):
+		return {}
+	for raw in raw_items:
+		if raw is Dictionary and int((raw as Dictionary).get("id", -1)) == id:
+			return raw
+	return {}
+
+
+func _locate_name_for(placement: Dictionary) -> String:
+	var blueprint_id := str(placement.get("blueprint_id", ""))
+	var raw_name := str(placement.get("name", "")).strip_edges()
+	var localized := _starter_display(blueprint_id, raw_name).strip_edges()
+	if not localized.is_empty():
+		return localized
+	if not blueprint_id.is_empty():
+		return blueprint_id
+	return "#%d" % int(placement.get("id", -1))
+
+
+func _on_locate_jump_requested(id: int) -> void:
+	_last_locate_jump = {
+		"ok": false,
+		"placement_id": id,
+		"reason": "unavailable",
+	}
+	if locate_panel == null or core == null:
+		if locate_panel != null:
+			locate_panel.report_failure("unavailable")
+		return
+	if _editing_blocked():
+		_last_locate_jump["reason"] = "photo_mode"
+		locate_panel.report_failure("photo_mode")
+		return
+	var placement := _locate_placement_by_id(id)
+	if placement.is_empty():
+		_last_locate_jump["reason"] = "missing"
+		locate_panel.refresh(_locate_building_state())
+		locate_panel.report_failure("missing")
+		return
+	var focus := _placement_toast_focus(placement)
+	if focus.is_empty():
+		_last_locate_jump["reason"] = "no_center"
+		locate_panel.report_failure("no_center")
+		return
+	var display_name := _locate_name_for(placement)
+	var was_open: bool = locate_panel.is_open()
+	if was_open:
+		_close_locate_panel()
+	if mode != "mayor":
+		_return_to_mayor()
+	var record := _fly_camera_to_focus(focus)
+	if record.is_empty():
+		_last_locate_jump["reason"] = "camera_unavailable"
+		locate_panel.report_failure("camera_unavailable")
+		return
+	_last_locate_jump = {
+		"ok": true,
+		"placement_id": id,
+		"name": display_name,
+		"x": float(record.get("x", 0.0)),
+		"y": float(record.get("y", 0.0)),
+		"z": float(record.get("z", 0.0)),
+		"radius": float(record.get("radius", 0.0)),
+		"instant": bool(record.get("instant", false)),
+		"closed": was_open,
+		"focus": focus.duplicate(true),
+		"reason": "",
+	}
+	locate_panel.report_jump(display_name)
+
+
+func last_locate_jump() -> Dictionary:
+	return _last_locate_jump.duplicate(true)
+
+
 ## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3,
 ## docs/61, docs/101). The panel is presentation only; the world owns the
 ## read-only `research_state` read and the confirmed `research_unlock` call.
@@ -5335,6 +5693,8 @@ func _photo_hud_items() -> Array:
 		achievements_panel,
 		build_catalog,
 		catalog_button,
+		locate_panel,
+		locate_button,
 		research_panel,
 		research_button,
 		district_policy_panel,
@@ -6360,6 +6720,17 @@ func _input(event: InputEvent) -> void:
 			return
 		if event is InputEventKey or event is InputEventMouseButton:
 			return
+	# The locate building search is modal in Mayor view: pad navigation, A, and
+	# B belong to its focus ring before GUI focus or the build dispatcher.
+	if locate_panel != null and locate_panel.is_open():
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			var locate_action := _gamepad_action_for_event(event)
+			if not locate_action.is_empty():
+				locate_panel.handle_pad(locate_action)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventKey or event is InputEventMouseButton:
+			return
 	# The achievements panel is modal: pad navigation and B belong to its focus
 	# ring before GUI focus or the build dispatcher.
 	if achievements_panel != null and achievements_panel.is_open():
@@ -6610,6 +6981,8 @@ func _dispatch_gamepad(action: String) -> bool:
 		return research_panel.handle_pad(action)
 	if build_catalog != null and build_catalog.is_open():
 		return build_catalog.handle_pad(action)
+	if locate_panel != null and locate_panel.is_open():
+		return locate_panel.handle_pad(action)
 	if achievements_panel != null and achievements_panel.is_open():
 		return achievements_panel.handle_pad(action)
 	if district_policy_panel != null and district_policy_panel.is_open():
@@ -12400,6 +12773,8 @@ func _radius_preview_armed() -> bool:
 		return false
 	if build_catalog != null and build_catalog.is_open():
 		return false
+	if locate_panel != null and locate_panel.is_open():
+		return false
 	if achievements_panel != null and achievements_panel.is_open():
 		return false
 	if events_panel != null and events_panel.is_open():
@@ -12499,6 +12874,8 @@ func _placement_stats_wanted() -> bool:
 	if controls_help != null and controls_help.is_open():
 		return false
 	if build_catalog != null and build_catalog.is_open():
+		return false
+	if locate_panel != null and locate_panel.is_open():
 		return false
 	if data_table != null and data_table.is_open():
 		return false
@@ -13369,8 +13746,8 @@ func _time_control_key_blocked() -> bool:
 	if photo_mode != null and photo_mode.is_active():
 		return true
 	for panel in [
-		build_catalog, achievements_panel, data_table, events_panel,
-		district_policy_panel, land_value_panel,
+		build_catalog, locate_panel, achievements_panel, data_table,
+		events_panel, district_policy_panel, land_value_panel,
 	]:
 		if panel != null and panel.is_open():
 			return true
@@ -14757,6 +15134,8 @@ func _enter_photo_mode() -> bool:
 		achievements_panel.close()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
+	if locate_panel != null and locate_panel.is_open():
+		locate_panel.close()
 	if research_panel != null and research_panel.is_open():
 		_close_research_panel()
 	if district_policy_panel != null and district_policy_panel.is_open():
@@ -14808,6 +15187,8 @@ func _exit_photo_mode() -> bool:
 	_refresh_land_value_overlay_buttons()
 	if build_catalog != null and build_catalog.is_open():
 		build_catalog.close()
+	if locate_panel != null and locate_panel.is_open():
+		locate_panel.close()
 	if research_panel != null and research_panel.is_open():
 		_close_research_panel()
 	# Restore the rate the player had in photo mode through the D-021 cluster,
