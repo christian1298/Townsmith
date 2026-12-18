@@ -456,6 +456,12 @@ const FOLLOW_ARRIVE_EPS_M := 0.05
 # scene smoke) keep the clock paused so save/load checksums and benchmark
 # baselines stay fixed; a script may drive `_tick_named_lifecycle(days)`.
 const LIFECYCLE_SECONDS_PER_DAY := 60.0
+## Opt-in automatic zone growth (docs/100 B-123). One ready cell is attempted
+## per full simulated game day while the simulation runs. A single advance
+## step consumes at most two cadence slots; any excess backlog is dropped so a
+## long frame stall or batched advance cannot cause a runaway burst.
+const ZONE_AUTO_GROW_CADENCE_SECONDS := LIFECYCLE_SECONDS_PER_DAY
+const ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK := 2
 # `named_lifecycle_tick` accepts at most 36,500 days (100 years) per call.
 const LIFECYCLE_MAX_DAYS_PER_TICK := 36500
 const TAX_POLICIES := [
@@ -954,6 +960,17 @@ var last_repair_all_result: Dictionary = {}
 ## state only; it proves one confirmation reaches the placement bridge once.
 var _zone_grow_calls := 0
 var last_zone_growth_result: Dictionary = {}
+## Automatic zone growth cadence state (docs/100 B-123). Process state only:
+## no save field, no checksum. `_zone_auto_grow_accum` counts simulated seconds
+## toward the next game-day attempt and resets on load, new city, pause,
+## photo mode, and toggle changes so missed days never backfill.
+var _zone_auto_grow_accum := 0.0
+var _zone_auto_grow_attempts := 0
+var _zone_auto_grow_grown := 0
+var _zone_auto_grow_refused := 0
+var _zone_auto_grow_last_code := ""
+var _zone_auto_grow_last_result: Dictionary = {}
+var _zone_auto_grow_loading := false
 ## Early loan repayment handler call counter for the debt panel smoke.
 var _loan_repay_calls := 0
 var last_loan_repay_result: Dictionary = {}
@@ -1418,6 +1435,7 @@ func _ready() -> void:
 		MenuSettings.ensure_toast_verbosity_loaded()
 	)
 	MenuSettings.ensure_notification_prefs_loaded()
+	MenuSettings.ensure_zone_auto_grow_loaded()
 	_load_tutorial_skip()
 	core = TownsmithCore.new()
 	_refresh_construction_clock_state()
@@ -1630,6 +1648,7 @@ func _process(delta: float) -> void:
 	# delta. Presentation-only feedback (the hint, the screenshot toast) still
 	# ticks, and the camera keeps its own `_process`, so the view stays free.
 	if photo_mode != null and photo_mode.is_active():
+		_reset_zone_auto_grow_cadence()
 		photo_mode.tick(delta)
 		_tick_campaign_toast(delta)
 		_tick_toast_a11y(delta)
@@ -1662,6 +1681,7 @@ func _process(delta: float) -> void:
 	_refresh_free_play_hint()
 	_sync_placement_stats_visibility()
 	if settlement_screen_visible:
+		_reset_zone_auto_grow_cadence()
 		return
 	if _autosave_enabled and _autosave_interval > 0.0:
 		_autosave_accum += delta
@@ -1856,8 +1876,10 @@ func _process(delta: float) -> void:
 		construction_tick_accum += sim_delta
 	else:
 		# A paused clock drops any partial tick instead of banking it for a
-		# burst when the player resumes.
+		# burst when the player resumes. The auto-grow debounce resets too so
+		# resuming never triggers an early attempt.
 		construction_tick_accum = 0.0
+		_reset_zone_auto_grow_cadence()
 	# A long frame stall must not silently vanish into `fmod`. Clamp the backlog
 	# to exactly what one frame can consume, then step it; the remainder of a
 	# pathological stall is dropped by this explicit clamp, not by truncation.
@@ -2372,7 +2394,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if dashboard_visible and zone_growth_panel != null \
 					and zone_growth_panel.has_control_focus() \
 					and (event.physical_keycode == KEY_ENTER \
-						or event.physical_keycode == KEY_KP_ENTER) \
+						or event.physical_keycode == KEY_KP_ENTER \
+						or event.physical_keycode == KEY_SPACE) \
 					and not event.shift_pressed:
 				if zone_growth_panel.handle_accept():
 					return
@@ -3532,6 +3555,8 @@ func _setup_ui() -> void:
 	zone_growth_panel.name = "ZoneGrowthPanel"
 	zone_growth_panel.configure(i18n)
 	zone_growth_panel.grow_requested.connect(_on_zone_growth_requested)
+	zone_growth_panel.auto_grow_toggled.connect(_on_zone_auto_grow_toggled)
+	zone_growth_panel.set_auto_grow(MenuSettings.ensure_zone_auto_grow_loaded())
 	dashboard_box.add_child(zone_growth_panel)
 	maintenance_panel = MaintenancePanel.new()
 	maintenance_panel.name = "MaintenancePanel"
@@ -6716,16 +6741,21 @@ func _dispatch_gamepad(action: String) -> bool:
 			and ZONE_GROWTH_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel" and not zone_growth_panel.confirm_open():
 			handled = _toggle_dashboard()
-		elif action == "ui_up" and not zone_growth_panel.confirm_open():
-			if happiness_panel != null and happiness_panel.focus_last():
+		elif zone_growth_panel.confirm_open():
+			handled = zone_growth_panel.handle_pad(action)
+		elif action == "ui_up":
+			if zone_growth_panel.focused_control_id() == "auto_grow" \
+					and zone_growth_panel.focus_grow():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
 				handled = true
 			else:
 				handled = budget_panel != null and budget_panel.focus_last()
-		elif action in ["ui_left", "ui_right"] \
-				and not zone_growth_panel.confirm_open():
-			handled = true
-		elif action == "ui_down" and not zone_growth_panel.confirm_open():
-			if maintenance_panel != null and maintenance_panel.focus_first():
+		elif action == "ui_down":
+			if zone_growth_panel.focused_control_id() == "grow" \
+					and zone_growth_panel.focus_auto_grow():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
 				handled = true
 			elif advisor_panel != null and advisor_panel.count() > 0 \
 					and advisor_panel.focus_first():
@@ -12737,6 +12767,8 @@ func _update_hud() -> void:
 			"clock": _construction_clock_text(),
 		}),
 	]
+	if MenuSettings.ensure_zone_auto_grow_loaded():
+		status_lines.append(i18n.t("base.ui.hud.zone_auto_grow"))
 	if not lifecycle_last_result.is_empty():
 		status_lines.append(i18n.t("base.ui.hud.lifecycle", {
 			"day": i18n.format_int(lifecycle_days_total),
@@ -12961,6 +12993,7 @@ func _apply_time_pause(paused: bool, reason: String = "manual") -> bool:
 	time_pause_reason = reason if paused else ""
 	if paused:
 		construction_tick_accum = 0.0
+	_reset_zone_auto_grow_cadence()
 	_refresh_time_controls()
 	return true
 
@@ -12973,6 +13006,7 @@ func _apply_time_rate(rate: int) -> bool:
 	time_paused = false
 	time_pause_reason = ""
 	construction_tick_accum = 0.0
+	_reset_zone_auto_grow_cadence()
 	_refresh_time_controls()
 	return true
 
@@ -13272,6 +13306,121 @@ func _on_zone_growth_requested(candidate: Dictionary) -> void:
 	_update_dashboard()
 	_update_hud()
 	_refresh_first_hour_guide()
+
+
+## True only when automatic growth may act: the setting is on, the world is
+## initialized and not loading, the simulation is running (not paused, photo
+## mode, pause overlay, or settlement screen), and the player is in the world.
+func _zone_auto_grow_running() -> bool:
+	if core == null or _zone_auto_grow_loading:
+		return false
+	if not MenuSettings.ensure_zone_auto_grow_loaded():
+		return false
+	if get_tree() != null and get_tree().paused:
+		return false
+	if pause_menu != null and pause_menu.is_open():
+		return false
+	if time_paused:
+		return false
+	if photo_mode != null and photo_mode.is_active():
+		return false
+	if settlement_screen_visible:
+		return false
+	return true
+
+
+## Drop partial cadence progress so pause/photo/load/new-city/resume never
+## banks simulated seconds or backfills missed days.
+func _reset_zone_auto_grow_cadence() -> void:
+	_zone_auto_grow_accum = 0.0
+
+
+## Advance the simulated-time auto-grow debounce. Called once per authoritative
+## construction tick. At most ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK game-day
+## slots are consumed per call; excess backlog is discarded, not banked.
+func _tick_zone_auto_grow(delta_seconds: float) -> void:
+	if delta_seconds <= 0.0 or not is_finite(delta_seconds):
+		return
+	if not _zone_auto_grow_running():
+		_zone_auto_grow_accum = 0.0
+		return
+	_zone_auto_grow_accum += delta_seconds
+	var attempts := 0
+	while _zone_auto_grow_accum >= ZONE_AUTO_GROW_CADENCE_SECONDS \
+			and attempts < ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK:
+		_zone_auto_grow_accum -= ZONE_AUTO_GROW_CADENCE_SECONDS
+		attempts += 1
+		_zone_auto_grow_attempts += 1
+		_attempt_zone_auto_grow()
+	if _zone_auto_grow_accum >= ZONE_AUTO_GROW_CADENCE_SECONDS:
+		_zone_auto_grow_accum = fmod(
+			_zone_auto_grow_accum, ZONE_AUTO_GROW_CADENCE_SECONDS)
+
+
+## Attempt the next ready painted cell through the exact normal player path
+## (`_on_zone_growth_requested`). Refusals stay enabled and change nothing until
+## the next cadence; no store, ledger, toast, or save behavior is bypassed.
+func _attempt_zone_auto_grow() -> Dictionary:
+	_zone_auto_grow_last_result = {}
+	if not _zone_auto_grow_running():
+		return {"ok": false, "code": "not_running", "attempted": false}
+	var plan: Dictionary = core.zone_growth_plan(SEED)
+	var status := str(plan.get(
+		"status", plan.get("reason", plan.get("error_code", "unknown"))))
+	var raw_candidate = plan.get("candidate", null)
+	if not bool(plan.get("ok", false)) \
+			or not bool(plan.get("can_grow", false)) \
+			or not (raw_candidate is Dictionary) \
+			or (raw_candidate as Dictionary).is_empty():
+		_zone_auto_grow_refused += 1
+		_zone_auto_grow_last_code = status
+		_zone_auto_grow_last_result = {
+			"ok": false, "code": status, "attempted": false,
+		}
+		return _zone_auto_grow_last_result.duplicate(true)
+	var candidate: Dictionary = (raw_candidate as Dictionary).duplicate(true)
+	_on_zone_growth_requested(candidate)
+	var result: Dictionary = last_zone_growth_result.duplicate(true)
+	if bool(result.get("ok", false)):
+		_zone_auto_grow_grown += 1
+		_zone_auto_grow_last_code = "ok"
+	else:
+		_zone_auto_grow_refused += 1
+		_zone_auto_grow_last_code = str(
+			result.get("code", result.get("error_code", "unknown")))
+	_zone_auto_grow_last_result = result
+	return result.duplicate(true)
+
+
+## Toggle from the F1 Zone growth panel. Persists only [gameplay]
+## zone_auto_grow in the active profile, applies live, resets the cadence, and
+## refreshes the panel/HUD. Photo mode blocks the hidden panel's action.
+func _on_zone_auto_grow_toggled(enabled: bool) -> void:
+	if _editing_blocked():
+		return
+	MenuSettings.save_zone_auto_grow(enabled)
+	_reset_zone_auto_grow_cadence()
+	if zone_growth_panel != null:
+		zone_growth_panel.set_auto_grow(
+			MenuSettings.ensure_zone_auto_grow_loaded(), true)
+	_update_dashboard()
+	_update_hud()
+
+
+## Read-only cadence snapshot for the HUD and the headless contract.
+func zone_auto_grow_snapshot() -> Dictionary:
+	return {
+		"enabled": MenuSettings.ensure_zone_auto_grow_loaded(),
+		"running": _zone_auto_grow_running(),
+		"accum": _zone_auto_grow_accum,
+		"cadence_seconds": ZONE_AUTO_GROW_CADENCE_SECONDS,
+		"max_attempts_per_tick": ZONE_AUTO_GROW_MAX_ATTEMPTS_PER_TICK,
+		"attempts": _zone_auto_grow_attempts,
+		"grown": _zone_auto_grow_grown,
+		"refused": _zone_auto_grow_refused,
+		"last_code": _zone_auto_grow_last_code,
+		"last_result": _zone_auto_grow_last_result.duplicate(true),
+	}
 
 
 func _same_zone_growth_candidate(left: Dictionary, right: Dictionary) -> bool:
@@ -14333,6 +14482,7 @@ func _toggle_photo_mode() -> bool:
 func _enter_photo_mode() -> bool:
 	if photo_mode == null or photo_mode.is_active():
 		return false
+	_reset_zone_auto_grow_cadence()
 	# Keep the camera free: a running opening fly-in would fight the player.
 	if campaign_intro_active:
 		_cancel_campaign_intro()
@@ -14377,6 +14527,7 @@ func _exit_photo_mode() -> bool:
 		return false
 	if not photo_mode.exit():
 		return false
+	_reset_zone_auto_grow_cadence()
 	# Photo time scrub is presentation-only: replay the normal simulated clock
 	# and [gameplay] day_night setting so a pinned noon or live cycle is back
 	# exactly as before entry.
@@ -15141,6 +15292,7 @@ func _update_dashboard() -> void:
 	if happiness_panel != null:
 		happiness_panel.refresh(core.happiness_breakdown(SEED))
 	if zone_growth_panel != null:
+		zone_growth_panel.set_auto_grow(MenuSettings.ensure_zone_auto_grow_loaded())
 		var growth_readiness: Dictionary = core.zone_growth_readiness(SEED)
 		var growth_plan: Dictionary = core.zone_growth_plan(SEED)
 		zone_growth_panel.refresh(growth_readiness, growth_plan)
@@ -19968,6 +20120,7 @@ func _advance_construction(seconds: float, defer_hud := false) -> Dictionary:
 	_advance_events_clock(seconds)
 	_refresh_construction_visuals()
 	_track_stalled_sites(report)
+	_tick_zone_auto_grow(seconds)
 	if bulldoze_mode and not bulldoze_target.is_empty() \
 			and not bool(bulldoze_target.get("complete", true)):
 		_refresh_bulldoze_target(true)
@@ -20338,6 +20491,7 @@ func _open_pause_menu() -> bool:
 		return false
 	if not pause_menu.open():
 		return false
+	_reset_zone_auto_grow_cadence()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if radius_preview != null:
 		radius_preview_was_armed = false
@@ -20571,6 +20725,7 @@ func _content_pack_dir_setting() -> String:
 ## unpaused the tree; this marks a fresh campaign and reloads the world scene.
 ## Saved slots stay untouched until the next save, so a restart is recoverable.
 func _pause_restart_city() -> bool:
+	_reset_zone_auto_grow_cadence()
 	AppState.new_city_requested = true
 	AppState.resume_requested = false
 	var error := get_tree().change_scene_to_file("res://world_placement.tscn")
@@ -20588,6 +20743,7 @@ func _pause_restart_city() -> bool:
 ## reloads the world so the fresh city boots through `_ready`'s new-city path:
 ## campaign mode, the welcome modal, the first-hour guide, and the intro.
 func _pause_new_city() -> bool:
+	_reset_zone_auto_grow_cadence()
 	Profile.clear_onboarding()
 	FirstHourGuide.clear_stored(AppState.selected_slot)
 	AppState.resume_requested = false
@@ -21233,12 +21389,17 @@ func _touch_slot_info() -> void:
 
 func _load_world(from_menu := false) -> bool:
 	# A scene/save load must never leave a photo time override or hidden HUD
-	# state behind; clear the view-only mode first.
+	# state behind; clear the view-only mode first. A load with auto-grow on
+	# never backfills missed days: the cadence starts from zero and the loading
+	# guard blocks attempts while the stores rebuild.
+	_reset_zone_auto_grow_cadence()
+	_zone_auto_grow_loading = true
 	if photo_mode != null and photo_mode.is_active():
 		_exit_photo_mode()
 	var source := _load_source_path()
 	var result: Dictionary = core.world_load(source, SEED)
 	if not bool(result.get("ok", false)):
+		_zone_auto_grow_loading = false
 		var error_code := str(result.get("error_code", result.get("error", "")))
 		var message: String = (
 			i18n.t("base.ui.campaign.save_corrupt")
@@ -21326,6 +21487,7 @@ func _load_world(from_menu := false) -> bool:
 	_reset_age_transition_state()
 	_seed_age_transition_baseline()
 	if placed_nodes.size() != int(state.get("count", -1)):
+		_zone_auto_grow_loading = false
 		_set_modal(
 			i18n.t("base.ui.modal.loaded_mismatch", {
 				"placements": core.world_placement_count(),
@@ -21335,6 +21497,8 @@ func _load_world(from_menu := false) -> bool:
 		)
 		_update_hud()
 		return false
+	_zone_auto_grow_loading = false
+	_reset_zone_auto_grow_cadence()
 	_set_modal(i18n.t("base.ui.modal.loaded", {
 		"placements": core.world_placement_count(),
 		"path": source,

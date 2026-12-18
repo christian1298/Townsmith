@@ -118,7 +118,7 @@ func _run() -> void:
 	for _index in 20:
 		panel.refresh(fixture_payload)
 	panel_ok = _check(panel.get_child_count() == child_count, "panel.no_new_nodes") and panel_ok
-	panel_ok = _check(panel.focusable_control_count() == 0, "panel.non_focusable") and panel_ok
+	panel_ok = _check(panel.focusable_control_count() == 1 and panel.auto_grow_focusable(), "panel.non_focusable") and panel_ok
 	panel_ok = _check(not panel.is_empty_state(), "panel.populated") and panel_ok
 	var summary_en: String = panel.summary_text()
 	var reasons_en: String = panel.reasons_text()
@@ -216,7 +216,7 @@ func _run() -> void:
 	if panel_node == null:
 		_report()
 		return
-	layout_ok = _check(panel_node.focusable_control_count() == 0, "world.panel_non_focusable") and layout_ok
+	layout_ok = _check(panel_node.focusable_control_count() == 1 and panel_node.auto_grow_focusable(), "world.panel_non_focusable") and layout_ok
 	layout_ok = _check(_world._toggle_dashboard(), "world.dashboard_open") and layout_ok
 	layout_ok = _check(_world.dashboard_panel.visible, "world.dashboard_visible") and layout_ok
 	layout_ok = _check(panel_node.is_visible_in_tree(), "world.panel_visible") and layout_ok
