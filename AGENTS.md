@@ -330,6 +330,10 @@ cargo run --release -p townsmith-server -- --vote-smoke   # 7-connection D-021 v
 # D-032 authoritative blueprint placement (temp library, policy, charge, save/load)
 cargo run --release -p townsmith-server -- --placement-smoke
 # Prints SERVER_PLACEMENT placed=1 duplicate=1 policy=1 funds=1 overlap=1 save=1 reload=1 checksum=<hex> status=ok
+# Additive authoritative building move (free relocation, policy/lock/role gates, save/load)
+cargo run --release -p townsmith-server -- --move-smoke
+# Prints SERVER_MOVE status=ok placed=1 moved=1 overlap=1 policy=1 funds=1 unauthorized=1 save=1 reload=1 checksum=<hex>
+./scripts/smoke_server_move.sh   # runs --move-smoke twice and requires identical markers
 # Write/insert the 3D client fixture package into an absolute content-addressed library
 cargo run --release -p townsmith-server -- --placement-fixture /abs/client-library
 # Prints SERVER_PLACEMENT_FIXTURE hash=blake3:<64 hex> status=ok
