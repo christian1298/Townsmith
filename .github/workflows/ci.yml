@@ -331,6 +331,7 @@ jobs:
             smoke_bulldoze \
             smoke_toast_prefs \
             smoke_toast_focus \
+            smoke_notification_actions \
             smoke_save_thumb \
             smoke_save_search \
             smoke_photo_mode \

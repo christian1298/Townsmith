@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - settings
@@ -245,6 +245,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Pause controls reference | `CONTROLS_OVERLAY status=ok checks=191 actions=92 rebind=1 groups=6 pad=1 scroll=1 focus=1` | Every rebindable row (including the four time actions) is generated from the live binding model, fixed world/photo rows resolve from the conflict catalog, simulated Build and Time rebinds change the displayed keys, Camera/Build/Time/UI/World/Photo grouping, pad labels only with a pad and time hints preserved, scroll clamps at both ends, Esc/B returns focus to the Controls row, pause state unchanged, closed panel consumes no input, Reduced-motion instant open, EN/DE a11y bounds |
 | Notification history | `TOAST_CENTER status=ok checks=67 history=1 dedupe=1 clear=1 focus=1 pad=1 instant=1 reset=1` | Real toast calls recorded with severity and simulated stamp, same-second dedupe with count, 50-entry cap, Clear all, scrollable focus-trapped list, Esc/B returns to the invoking row, instant Reduced-motion open, load/New City reset |
 | Notification camera focus | `TOAST_FOCUS status=ok checks=63 target=1 noTarget=1 camera=1 pad=1 restore=1 persist=1 instant=1` | Anchored row eases the camera onto its recorded cell, read-only row is a no-op, D-pad/A activation, gameplay focus restored, serialized/restored payload focuses the same cell with bounded size, Reduced-motion snap |
+| Notification actions | `NOTIFICATION_ACTIONS status=ok checks=<n> anchor=1 activate=1 disabled=1 stale=1 pad=1 reduced=1 readonly=1 i18n=1` + `NOTIFICATION_ACTIONS_SMOKE OK` | Anchored rows act from Enter/Space/A/click and close panel+overlay through `resume()`, restore gameplay focus, and ease to the recorded anchor (snap under Reduced motion); rows without a usable anchor stay visible/muted/non-actionable with a localized reason; stale/replaced/out-of-range/missing-or-refused-callback rows stay open and paused without moving the camera; Clear all, Close, Esc/B, D-pad, EN/DE and ≤120-char pseudo a11y hold; no world store checksum, charge, edit, or save write changes |
 | Toast announcements | `TOAST_A11Y status=ok checks=97 polite=1 assertive=1 queue=1 dedupe=1 hidden=1 toggle=1 bench=1` | Severity mapping (polite info, assertive error), ordered queue without drops or interruption, 2 s dedupe while history still counts, hidden non-interactive live region, Off/Polite/Assertive persistence, no re-announce on Notifications open, unchanged render checksum |
 | Toast verbosity | `A11Y_VERBOSITY status=ok checks=41 minimal=1 normal=1 verbose=1 persist=1 off=1 pad=1 i18n=1` | Minimal drops warnings and routine lines while keeping errors and focus-critical toasts; Normal keeps the shipped chatter and drops routine; Verbose admits routine confirmations; `filtered_count` proves each drop; Off wins over Verbose and counts nothing; `[accessibility] toast_verbosity` save/load round-trip and Normal default; three-choice reachable Settings row with a live preview; EN/DE labels and the pseudo-locale length budget |
 | Overlay data table | `DATA_TABLE status=ok checks=<n> empty=1 rows=1 nav=1 copy=1 pad=1 i18n=1 bench=1` | `Ctrl+T` opens a read-only modal table for the active overlay (service coverage sites with radius/served counts and summary, city housing/jobs/utilities plus waste/health/fire when open, traffic graph edges, painted zones). Arrows/D-pad move rows and columns; each cell name/announcement carries its row label, column header, and value through a zero-alpha polite live region; Tab reaches Copy (TSV) and Close; headless Copy records without a clipboard write; Esc/B closes only the modal, leaves the overlay intact, and no store or render checksum changes; EN/DE labels/headers and a 150% scale fit hold |
@@ -328,9 +329,9 @@ works while the tree is paused and never changes the pause state itself.
 | Time | Entries store the simulated day and `HH:MM` they fired at. Recent ages read `just now` / `2 min ago`; older ones show `day 4 · 09:12`. Time comes from `world._game_seconds` (60 simulated seconds per day), never the wall clock |
 | Clear all | Empties the model, shows the empty state, and disables itself until a new toast arrives |
 | Persistence | None. The history is not in the save file; it survives open/close and resets on city load and New City |
-| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Esc/B closes back to the Notifications row |
-| Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators, bounded at 160 characters); the panel, hint, status line, and both actions are labelled. The status line is a polite live region |
-| World focus | An optional anchor (position or cell + radius) travels with the stored row. An anchored row renders `· Look` and its description says it moves the camera. Enter/A or a click closes the panel, calls `resume()`, restores the build strip's focus, and eases the Mayor camera to the anchor through `MayorCamera.ease_to_view` (the camera-preset path). A row without an anchor has no action and activating it is a strict no-op. The anchor is normalized to `x, y, z, radius, cell_x, cell_z`; malformed or non-finite input is dropped instead of guessed |
+| Keyboard/pad | Up/Down, Tab/Shift+Tab, the D-pad, and the analog stick move a closed ring over rows → Clear all (when enabled) → Close. Enter, Space, or pad A activates the focused row; a row with a world anchor closes the panel and overlay through the normal resume flow, while Clear all and Close do what their labels say. Esc/B closes the panel back to the Notifications row while leaving the pause overlay open and paused |
+| Screen reader | Each row's `accessibility_name` reads `Severity, message, time` (comma separators); notification a11y copy is bounded at 120 characters even under pseudo expansion. The status line is a polite live region and names the localized reason for disabled, stale, cleared, or refused rows. The panel, hint, status line, and both actions are labelled |
+| World focus | An optional anchor (position or cell + radius) travels with the stored row. An anchored row renders `· Look` and its description says it moves the camera. Enter/Space/A or a click validates the row snapshot and anchor, closes the panel, calls `resume()`, restores the build strip's focus, and eases the Mayor camera to the anchor through `MayorCamera.ease_to_view` (the camera-preset path). A row without a usable anchor stays visible and focusable but muted and non-actionable: it has no Look action, its description and activation status give the localized `No camera location is recorded for this notification.` reason, and activating it keeps the panel open, the tree paused, and the camera still. A stale/replaced/out-of-range row or a missing/refused callback keeps the panel open and paused with the localized stale reason and never guesses a target. The anchor is normalized to `x, y, z, radius, cell_x, cell_z`; malformed or non-finite input is dropped instead of guessed |
 | Payload | `to_payload()` / `restore()` round-trip the bounded history (50 entries, 240-character messages, fixed six-field anchors). The world still never writes the history into the save file; the serializer exists so a restored or captured history focuses the same cell |
 | Reduced motion | Opening the panel goes through `UiMotion`; with the setting On it appears with no Tween and focus is on the newest entry immediately. A notification fly-to uses `UiMotion.camera_duration`, so it applies the final pose in the callback frame with no Tween |
 
@@ -372,9 +373,21 @@ drives a real anchored toast through the panel: the camera eases onto the
 recorded cell, a row without an anchor does nothing, the D-pad plus A activate
 the row, focus returns to the build strip, a serialized/restored history
 focuses the same cell, and Reduced motion snaps with no Tween. Anchored
-emitters are the guided construction-complete/add-trade toast and the
+emitters are the guided construction-complete/add-trade toast, single
+construction completions, stalled sites, fire/condition warnings, and the
 camera-view-saved toast; every site-less call site stays non-actionable rather
 than guessing a coordinate.
+
+`NOTIFICATION_ACTIONS status=ok checks=<n> anchor=1 activate=1 disabled=1
+stale=1 pad=1 reduced=1 readonly=1 i18n=1` + `NOTIFICATION_ACTIONS_SMOKE OK`
+(`scripts/smoke_notification_actions.sh`) pins the expanded contract: anchored
+rows activate with Enter/Space/A/click through the normal resume flow, rows
+without usable anchors stay visible but muted/non-actionable with a localized
+reason, stale/replaced/refused rows stay open and paused with a stale reason
+and no camera move, D-pad navigation and Clear all/Close/Esc/B are unchanged,
+Reduced motion snaps, EN/DE/pseudo copy stays bounded at 120 characters, and
+every world store checksum stays fixed through open, refusal, activation, and
+clear.
 
 ### 4.1 Widget contrast audit
 
@@ -586,6 +599,7 @@ GODOT=/path/to/godot ./scripts/smoke_menu_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_prefs.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
+GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_action_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_keybind_conflicts.sh
@@ -608,6 +622,7 @@ GODOT=/path/to/godot ./scripts/smoke_time_controls.sh
 GODOT=/path/to/godot ./scripts/smoke_time_rebind.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_center.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_focus.sh
+GODOT=/path/to/godot ./scripts/smoke_notification_actions.sh
 GODOT=/path/to/godot ./scripts/smoke_toast_a11y.sh
 GODOT=/path/to/godot ./scripts/smoke_gamepad_playthrough.sh
 GODOT=/path/to/godot ./scripts/smoke_ui_perf.sh
