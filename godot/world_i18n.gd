@@ -6364,6 +6364,11 @@ const TABLES := {
 const LanguagePacks = preload("res://language_packs.gd")
 const PackFonts = preload("res://pack_fonts.gd")
 
+## Emitted after `set_locale()` updates the active locale/table. Listeners
+## (the world HUD and pause overlay) re-apply layout direction so open panels
+## mirror/unmirror immediately without persisting any view state.
+signal locale_changed(locale: String)
+
 ## Built-in display names, deliberately outside `TABLES` so the gated
 ## editor/world key counts do not move when a pack is loaded.
 const LANGUAGE_NAMES := {"en": "English", "de": "Deutsch"}
@@ -6401,9 +6406,11 @@ func set_locale(locale: String) -> String:
 	if _pack_codes.has(value):
 		_locale = value
 		PackFonts.apply_for(_packs, _locale)
+		locale_changed.emit(_locale)
 		return _locale
 	_locale = _resolve_locale(locale)
 	PackFonts.apply_for(_packs, _locale)
+	locale_changed.emit(_locale)
 	return _locale
 
 

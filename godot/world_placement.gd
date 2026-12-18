@@ -76,6 +76,7 @@ const SaveAsSmoke = preload("res://save_as_smoke.gd")
 const ControlsHelpScene = preload("res://controls_help.tscn")
 const CameraPresets = preload("res://camera_presets.gd")
 const UiMotion = preload("res://ui_motion.gd")
+const UiDirection = preload("res://ui_direction.gd")
 const Profile = preload("res://profile.gd")
 const ConstructionVisuals = preload("res://construction_visuals.gd")
 const ConditionVisuals = preload("res://condition_visuals.gd")
@@ -970,6 +971,10 @@ var settlement_rename_title: Label
 var settlement_rename_input: LineEdit
 var settlement_rename_hint: Label
 var ui_layer: CanvasLayer
+## Full-rect Control root under `ui_layer`; every world HUD/dashboard/modal
+## Control is parented here so one `layout_direction` mirror flips anchored
+## panels, chips, toasts, and rows without per-widget restructuring.
+var hud_root: Control
 ## In-game Esc overlay (docs/94). It owns the paused state and the four
 ## actions; the world supplies the save hook and remains the persistence owner.
 var pause_menu
@@ -1391,6 +1396,8 @@ func _ready() -> void:
 		and not user_args.has("--campaign-intro-smoke") \
 		and not headless
 	i18n = WorldI18n.new()
+	if not i18n.locale_changed.is_connected(_on_locale_changed):
+		i18n.locale_changed.connect(_on_locale_changed)
 	toast_center.configure(i18n)
 	toast_a11y.configure(
 		MenuSettings.ensure_toast_announcements_loaded(),
@@ -1443,6 +1450,9 @@ func _ready() -> void:
 	_setup_bus_lines()
 	photo_mode.set_world_items(_photo_world_items())
 	_refresh_bus_overlay(true)
+	# Overlays built after `_setup_ui` (zone/service/tourism/pedestrian) join
+	# the same direction refresh; calling it once here covers their configure.
+	_apply_ui_direction()
 	_autosave_interval = MenuSettings.autosave_interval()
 	_autosave_allowed = not user_args.has("--scene-smoke") \
 		and not user_args.has("--resume-smoke") \
@@ -3249,6 +3259,12 @@ func _setup_ui() -> void:
 	var layer := CanvasLayer.new()
 	ui_layer = layer
 	add_child(layer)
+	hud_root = Control.new()
+	hud_root.name = "HudRoot"
+	hud_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_root.focus_mode = Control.FOCUS_NONE
+	layer.add_child(hud_root)
 	var panel := PanelContainer.new()
 	hud_panel = panel
 	panel.position = Vector2(16.0, 16.0)
@@ -3257,7 +3273,7 @@ func _setup_ui() -> void:
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = ContrastAudit.HUD_PANEL_BG
 	panel.add_theme_stylebox_override("panel", panel_style)
-	layer.add_child(panel)
+	hud_root.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -3298,7 +3314,7 @@ func _setup_ui() -> void:
 	_save_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_save_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_save_status_label.visible = false
-	layer.add_child(_save_status_label)
+	hud_root.add_child(_save_status_label)
 	modal_label = Label.new()
 	modal_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	modal_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -3343,7 +3359,7 @@ func _setup_ui() -> void:
 	bulldoze_button.accessibility_name = i18n.t("base.ui.world.bulldoze_a11y")
 	bulldoze_button.accessibility_description = i18n.t("base.ui.world.bulldoze_desc")
 	bulldoze_button.pressed.connect(_toggle_bulldoze_mode)
-	layer.add_child(bulldoze_button)
+	hud_root.add_child(bulldoze_button)
 
 	campaign_panel = CampaignPanel.new()
 	campaign_panel.name = "CampaignPanel"
@@ -3353,7 +3369,7 @@ func _setup_ui() -> void:
 	campaign_panel.offset_right = 180.0
 	campaign_panel.offset_top = 16.0
 	campaign_panel.configure(i18n)
-	layer.add_child(campaign_panel)
+	hud_root.add_child(campaign_panel)
 
 	# Transient objective feedback sits directly under the panel. It never
 	# receives input or focus: it is a passive status line, not a control.
@@ -3372,7 +3388,7 @@ func _setup_ui() -> void:
 	campaign_toast.add_theme_color_override("font_color", Color(0.98, 0.88, 0.55))
 	campaign_toast.add_theme_constant_override("outline_size", 4)
 	campaign_toast.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.1, 0.9))
-	layer.add_child(campaign_toast)
+	hud_root.add_child(campaign_toast)
 
 	# Dedicated screen-reader live region for the same toasts (docs/102). It is
 	# a zero-alpha, 1x1 proxy outside the focus order and pointer input, so it
@@ -3384,7 +3400,7 @@ func _setup_ui() -> void:
 	campaign_toast_a11y.accessibility_description = i18n.t(
 		"base.ui.notifications.a11y.live_hint", "Transient game notifications"
 	)
-	layer.add_child(campaign_toast_a11y)
+	hud_root.add_child(campaign_toast_a11y)
 	# The first-hour guide is a compact top-right card, not a modal: its root
 	# passes pointer input through and it never pauses the tree. The world owns
 	# the live state; the card only renders and detects step edges.
@@ -3395,19 +3411,19 @@ func _setup_ui() -> void:
 	first_hour_guide.guide_completed.connect(_on_first_hour_completed)
 	first_hour_guide.show_me_requested.connect(_on_first_hour_show_me)
 	first_hour_guide.reset_requested.connect(_on_first_hour_reset)
-	layer.add_child(first_hour_guide)
+	hud_root.add_child(first_hour_guide)
 	first_hour_guide.set_slot(AppState.selected_slot)
 	building_detail = BuildingDetail.new()
 	building_detail.name = "BuildingDetail"
 	building_detail.configure(i18n)
 	building_detail.repair_requested.connect(_on_building_repair_requested)
 	building_detail.upgrade_requested.connect(_on_building_upgrade_requested)
-	layer.add_child(building_detail)
+	hud_root.add_child(building_detail)
 	citizen_detail = CitizenDetail.new()
 	citizen_detail.name = "CitizenDetail"
 	citizen_detail.configure(i18n)
 	citizen_detail.focus_requested.connect(_on_citizen_focus_requested)
-	layer.add_child(citizen_detail)
+	hud_root.add_child(citizen_detail)
 
 	dashboard_panel = PanelContainer.new()
 	dashboard_panel.name = "Dashboard"
@@ -3420,7 +3436,7 @@ func _setup_ui() -> void:
 	dashboard_panel.offset_top = 16.0
 	dashboard_panel.offset_bottom = -16.0
 	dashboard_panel.visible = false
-	layer.add_child(dashboard_panel)
+	hud_root.add_child(dashboard_panel)
 	var dashboard_box := VBoxContainer.new()
 	dashboard_box.add_theme_constant_override("separation", 6)
 	dashboard_panel.add_child(dashboard_box)
@@ -3522,7 +3538,7 @@ func _setup_ui() -> void:
 	settlement_rename_panel.offset_top = -80.0
 	settlement_rename_panel.offset_bottom = 80.0
 	settlement_rename_panel.visible = false
-	layer.add_child(settlement_rename_panel)
+	hud_root.add_child(settlement_rename_panel)
 	var rename_box := VBoxContainer.new()
 	rename_box.add_theme_constant_override("separation", 6)
 	settlement_rename_panel.add_child(rename_box)
@@ -3553,7 +3569,7 @@ func _setup_ui() -> void:
 	citizen_panel.offset_top = -320.0
 	citizen_panel.offset_bottom = -16.0
 	citizen_panel.visible = false
-	layer.add_child(citizen_panel)
+	hud_root.add_child(citizen_panel)
 	citizen_text = RichTextLabel.new()
 	citizen_text.name = "CitizenText"
 	citizen_text.bbcode_enabled = true
@@ -3563,15 +3579,15 @@ func _setup_ui() -> void:
 	citizen_text.custom_minimum_size = Vector2(380.0, 280.0)
 	citizen_panel.add_child(citizen_text)
 
-	_setup_build_pad(layer)
-	_setup_stamp_ui(layer)
-	_setup_stalled_ui(layer)
-	_setup_bus_ui(layer)
-	_setup_bus_markers(layer)
-	_setup_building_move(layer)
-	_setup_terraform(layer)
-	_setup_pedestrian(layer)
-	_setup_library_picker(layer)
+	_setup_build_pad(hud_root)
+	_setup_stamp_ui(hud_root)
+	_setup_stalled_ui(hud_root)
+	_setup_bus_ui(hud_root)
+	_setup_bus_markers(hud_root)
+	_setup_building_move(hud_root)
+	_setup_terraform(hud_root)
+	_setup_pedestrian(hud_root)
+	_setup_library_picker(hud_root)
 
 	pause_menu = PauseMenuScene.instantiate()
 	pause_menu.name = "PauseMenu"
@@ -3606,19 +3622,19 @@ func _setup_ui() -> void:
 	perf_hud.name = "PerfHud"
 	add_child(perf_hud)
 	perf_hud.configure(self)
-	_setup_events_panel(layer)
-	_setup_achievements(layer)
-	_setup_land_value_panel(layer)
-	_setup_build_catalog(layer)
-	_setup_research_ui(layer)
-	_setup_district_policy_panel(layer)
+	_setup_events_panel(hud_root)
+	_setup_achievements(hud_root)
+	_setup_land_value_panel(hud_root)
+	_setup_build_catalog(hud_root)
+	_setup_research_ui(hud_root)
+	_setup_district_policy_panel(hud_root)
 	_setup_radius_preview()
 	# Polite live-region proxy for the F7 heatmap legend; created before photo
 	# mode captures `_photo_hud_items()` so photo mode hides and restores it.
 	heatmap_a11y = _make_a11y_proxy("HeatmapA11y")
 	heatmap_a11y.accessibility_live = A11Y_LIVE_POLITE
 	heatmap_a11y.visible = false
-	layer.add_child(heatmap_a11y)
+	hud_root.add_child(heatmap_a11y)
 	_setup_photo_mode()
 	_setup_data_table()
 
@@ -3638,11 +3654,63 @@ func _setup_ui() -> void:
 	time_controls.offset_right = 300.0
 	time_controls.offset_top = -122.0
 	time_controls.offset_bottom = -58.0
-	layer.add_child(time_controls)
+	hud_root.add_child(time_controls)
 	time_controls.configure(i18n)
 	time_controls.pause_requested.connect(_on_time_pause_requested)
 	time_controls.rate_requested.connect(_on_time_rate_requested)
 	time_controls.vote_requested.connect(_on_time_vote_requested)
+	_apply_ui_direction()
+
+
+## Active layout direction ("ltr"/"rtl") for HUD/dashboard mirroring.
+func ui_direction() -> String:
+	if i18n == null:
+		return UiDirection.LTR
+	return UiDirection.normalize(i18n.direction())
+
+
+func _on_locale_changed(_locale: String) -> void:
+	_apply_ui_direction()
+
+
+## Mirror/unmirror the world HUD, dashboard, world modals, pause overlay, and
+## standalone 3D overlay legends from the active `WorldI18n.direction()`.
+## `hud_root` carries the inherited direction and automatic anchor mirroring
+## for every anchored child; explicit roots keep their own property readable
+## for open-panel refresh and tests. Legacy overlay CanvasLayers call their
+## `apply_direction()` helpers, which use `UiDirection.apply_standalone()`
+## for idempotent LTR-restoring anchors. Nothing here writes a save or store.
+func _apply_ui_direction() -> void:
+	if hud_root == null or not is_instance_valid(hud_root):
+		return
+	var direction := ui_direction()
+	UiDirection.apply_root(hud_root, direction)
+	var roots := [
+		hud_panel, placement_stats, weather_forecast, campaign_panel,
+		campaign_toast, bulldoze_button, _save_status_label, modal_label,
+		bulldoze_label, dashboard_panel, dashboard_text, settlement_rename_panel,
+		citizen_panel, _build_pad, stamp_chip, stamp_button, stalled_chip,
+		stalled_action_button, move_chip, terraform_chip, pedestrian_chip,
+		bus_chip, bus_button, bus_markers_chip, bus_markers_button, time_controls,
+		minimap, first_hour_guide, building_detail, citizen_detail,
+		_library_picker_root, events_panel, achievements_panel, land_value_panel,
+		land_value_overlay_button, land_value_overlay_mode_button,
+		build_catalog, catalog_button, research_panel, research_button,
+		district_policy_panel, heatmap_a11y,
+	]
+	for root in roots:
+		if root is Control and is_instance_valid(root):
+			UiDirection.apply_root(root, direction)
+	for panel in [pause_menu, controls_help, perf_hud, data_table, photo_gallery]:
+		if panel != null and is_instance_valid(panel) and panel.has_method("apply_direction"):
+			panel.apply_direction(direction)
+	for overlay in [
+		land_value_overlay, pedestrian_overlay, zone_overlay,
+		service_coverage_overlay, tourism_markers, radius_preview,
+	]:
+		if overlay != null and is_instance_valid(overlay) \
+				and overlay.has_method("apply_direction"):
+			overlay.apply_direction(direction)
 
 
 ## Photo mode owns its own CanvasLayer and a11y live region (docs/102 §4). The
@@ -3745,10 +3813,10 @@ func _focus_dashboard_policy_row() -> bool:
 	return dashboard_policy_button.has_focus()
 
 
-func _setup_district_policy_panel(layer: CanvasLayer) -> void:
+func _setup_district_policy_panel(layer: Control) -> void:
 	district_policy_panel = DistrictPolicyPanel.new()
 	district_policy_panel.name = "DistrictPolicyPanel"
-	layer.add_child(district_policy_panel)
+	hud_root.add_child(district_policy_panel)
 	district_policy_panel.configure(i18n)
 	district_policy_panel.confirm_requested.connect(_on_district_policy_confirm_requested)
 	district_policy_panel.closed.connect(_on_district_policy_panel_closed)
@@ -3756,10 +3824,10 @@ func _setup_district_policy_panel(layer: CanvasLayer) -> void:
 
 ## City events calendar (Ctrl+E). The panel is presentation and emits
 ## schedule/cancel requests; the world owns every bridge call and save/load.
-func _setup_events_panel(layer: CanvasLayer) -> void:
+func _setup_events_panel(layer: Control) -> void:
 	events_panel = EventsPanel.new()
 	events_panel.name = "EventsPanel"
-	layer.add_child(events_panel)
+	hud_root.add_child(events_panel)
 	events_panel.configure(i18n)
 	events_panel.closed.connect(_on_events_panel_closed)
 	events_panel.schedule_requested.connect(_on_events_schedule_requested)
@@ -3772,7 +3840,7 @@ func _setup_events_panel(layer: CanvasLayer) -> void:
 	events_countdown_a11y.accessibility_description = _a11y_clip(
 		events_countdown_line()
 	)
-	layer.add_child(events_countdown_a11y)
+	hud_root.add_child(events_countdown_a11y)
 	_refresh_events_state(true)
 
 
@@ -4133,16 +4201,16 @@ func events_snapshot() -> Dictionary:
 ## Land value and rent panel (Ctrl+V). Presentation-only: the world ticks the
 ## bridge once per second while the panel is open, joins placements to
 ## settlements once per open, and owns the optional drop-band toast.
-func _setup_land_value_panel(layer: CanvasLayer) -> void:
+func _setup_land_value_panel(layer: Control) -> void:
 	land_value_panel = LandValuePanel.new()
 	land_value_panel.name = "LandValuePanel"
-	layer.add_child(land_value_panel)
+	hud_root.add_child(land_value_panel)
 	land_value_panel.configure(i18n)
 	land_value_panel.closed.connect(_on_land_value_panel_closed)
 	_setup_land_value_overlay(layer)
 
 
-func _setup_land_value_overlay(layer: CanvasLayer) -> void:
+func _setup_land_value_overlay(layer: Control) -> void:
 	land_value_overlay = LandValueOverlay.new()
 	land_value_overlay.name = "LandValueOverlay"
 	land_value_overlay.configure(i18n)
@@ -4177,7 +4245,7 @@ func _setup_land_value_overlay(layer: CanvasLayer) -> void:
 		i18n.t("base.ui.land_value_overlay.button_desc")
 	)
 	land_value_overlay_button.pressed.connect(_toggle_land_value_overlay)
-	layer.add_child(land_value_overlay_button)
+	hud_root.add_child(land_value_overlay_button)
 
 	land_value_overlay_mode_button = Button.new()
 	land_value_overlay_mode_button.name = "LandValueOverlayModeButton"
@@ -4207,7 +4275,7 @@ func _setup_land_value_overlay(layer: CanvasLayer) -> void:
 	)
 	land_value_overlay_mode_button.pressed.connect(_cycle_land_value_overlay_mode)
 	land_value_overlay_mode_button.visible = false
-	layer.add_child(land_value_overlay_mode_button)
+	hud_root.add_child(land_value_overlay_mode_button)
 	_refresh_land_value_overlay_buttons()
 
 
@@ -4667,10 +4735,10 @@ func _toggle_data_table() -> bool:
 ## Achievements panel (Ctrl+A, docs/100 B-58). Presentation lives in
 ## `achievements_panel.gd`; this node owns the bridge reads, claims, 1 Hz
 ## polling, and the new-earned toast with per-id dedupe.
-func _setup_achievements(layer: CanvasLayer) -> void:
+func _setup_achievements(layer: Control) -> void:
 	achievements_panel = AchievementsPanel.new()
 	achievements_panel.name = "Achievements"
-	layer.add_child(achievements_panel)
+	hud_root.add_child(achievements_panel)
 	achievements_panel.configure(i18n)
 	achievements_panel.closed.connect(_on_achievements_closed)
 	achievements_panel.claim_requested.connect(_on_achievement_claim_requested)
@@ -4689,7 +4757,7 @@ func _on_achievements_closed() -> void:
 ## presentation only; the world owns the `starter_library` / `starter_blueprint`
 ## reads and reuses `_select_starter`, so selection stays session state and no
 ## world, construction, population, economy, or save checksum is written.
-func _setup_build_catalog(layer: CanvasLayer) -> void:
+func _setup_build_catalog(layer: Control) -> void:
 	catalog_button = Button.new()
 	catalog_button.name = "CatalogButton"
 	catalog_button.text = i18n.t("base.ui.world.catalog_button")
@@ -4714,11 +4782,11 @@ func _setup_build_catalog(layer: CanvasLayer) -> void:
 	catalog_button.accessibility_name = i18n.t("base.ui.world.catalog_button_a11y")
 	catalog_button.accessibility_description = i18n.t("base.ui.world.catalog_button_desc")
 	catalog_button.pressed.connect(_toggle_build_catalog)
-	layer.add_child(catalog_button)
+	hud_root.add_child(catalog_button)
 
 	build_catalog = BuildCatalog.new()
 	build_catalog.name = "BuildCatalog"
-	layer.add_child(build_catalog)
+	hud_root.add_child(build_catalog)
 	build_catalog.configure(i18n)
 	build_catalog.select_requested.connect(_on_build_catalog_select_requested)
 	build_catalog.closed.connect(_on_build_catalog_closed)
@@ -4833,7 +4901,7 @@ func _on_build_catalog_select_requested(id: String) -> void:
 ## Interactive research tree modal (Ctrl+R / Research HUD button / pad MISC3,
 ## docs/61, docs/101). The panel is presentation only; the world owns the
 ## read-only `research_state` read and the confirmed `research_unlock` call.
-func _setup_research_ui(layer: CanvasLayer) -> void:
+func _setup_research_ui(layer: Control) -> void:
 	research_button = Button.new()
 	research_button.name = "ResearchButton"
 	research_button.text = i18n.t("base.ui.world.research_button")
@@ -4858,11 +4926,11 @@ func _setup_research_ui(layer: CanvasLayer) -> void:
 	research_button.accessibility_name = i18n.t("base.ui.world.research_button_a11y")
 	research_button.accessibility_description = i18n.t("base.ui.world.research_button_desc")
 	research_button.pressed.connect(_toggle_research_panel)
-	layer.add_child(research_button)
+	hud_root.add_child(research_button)
 
 	research_panel = ResearchPanel.new()
 	research_panel.name = "ResearchPanel"
-	layer.add_child(research_panel)
+	hud_root.add_child(research_panel)
 	research_panel.configure(i18n)
 	research_panel.unlock_requested.connect(_on_research_unlock_requested)
 	research_panel.closed.connect(_on_research_panel_closed)
@@ -5198,7 +5266,7 @@ func _photo_world_items() -> Array:
 ## Visible, focusable HUD strip for the pad build loop. It is a Button so the
 ## native focus ring reads on every platform, but pointer input passes through:
 ## mouse users keep the existing click-to-place path untouched.
-func _setup_build_pad(layer: CanvasLayer) -> void:
+func _setup_build_pad(layer: Control) -> void:
 	_build_pad = Button.new()
 	_build_pad.name = "BuildPad"
 	_build_pad.text = i18n.t("base.ui.world.build_pad")
@@ -5223,7 +5291,7 @@ func _setup_build_pad(layer: CanvasLayer) -> void:
 	_build_pad.accessibility_name = i18n.t("base.ui.world.build_pad_a11y")
 	_build_pad.accessibility_description = i18n.t("base.ui.world.build_pad_desc")
 	_build_pad.pressed.connect(_on_build_pad_pressed)
-	layer.add_child(_build_pad)
+	hud_root.add_child(_build_pad)
 
 
 func _on_build_pad_pressed() -> void:
@@ -5236,7 +5304,7 @@ func _on_build_pad_pressed() -> void:
 ## transparent) and names the armed blueprint, the Esc hint, and this session's
 ## count. The button mirrors the Bulldoze button on the opposite side of the
 ## build strip so a pad player can arm stamp without the keyboard.
-func _setup_stamp_ui(layer: CanvasLayer) -> void:
+func _setup_stamp_ui(layer: Control) -> void:
 	stamp_chip = PanelContainer.new()
 	stamp_chip.name = "StampChip"
 	stamp_chip.anchor_top = 1.0
@@ -5253,7 +5321,7 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	stamp_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(stamp_chip)
+	hud_root.add_child(stamp_chip)
 	stamp_chip_label = Label.new()
 	stamp_chip_label.name = "StampChipLabel"
 	stamp_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -5286,7 +5354,7 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 	stamp_button.accessibility_name = i18n.t("base.ui.stamp.a11y")
 	stamp_button.accessibility_description = i18n.t("base.ui.stamp.desc")
 	stamp_button.pressed.connect(_toggle_stamp_mode)
-	layer.add_child(stamp_button)
+	hud_root.add_child(stamp_button)
 
 
 ## Stalled-site chip: bottom-left, just above the stamp chip. The panel and
@@ -5296,7 +5364,7 @@ func _setup_stamp_ui(layer: CanvasLayer) -> void:
 ## focuses the camera through the existing notification anchor path. A polite
 ## zero-alpha live region announces each cycle. Hidden while none are stalled,
 ## and hidden/disabled while photo mode is active.
-func _setup_stalled_ui(layer: CanvasLayer) -> void:
+func _setup_stalled_ui(layer: Control) -> void:
 	stalled_chip = PanelContainer.new()
 	stalled_chip.name = "StalledChip"
 	stalled_chip.anchor_top = 1.0
@@ -5314,7 +5382,7 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	stalled_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(stalled_chip)
+	hud_root.add_child(stalled_chip)
 	var chip_row := HBoxContainer.new()
 	chip_row.name = "StalledChipRow"
 	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -5359,13 +5427,13 @@ func _setup_stalled_ui(layer: CanvasLayer) -> void:
 	stalled_chip_a11y.accessibility_description = i18n.t(
 		"base.ui.stalled.action.desc"
 	)
-	layer.add_child(stalled_chip_a11y)
+	hud_root.add_child(stalled_chip_a11y)
 
 
 ## Completed-building move tool (docs/100). `Shift+M` arms it because plain `M`
 ## is the minimap toggle; the chip reuses the passive stamp-chip shape and the
 ## tool owns its own ghost, so the build preview is never disturbed.
-func _setup_building_move(layer: CanvasLayer) -> void:
+func _setup_building_move(layer: Control) -> void:
 	building_move = BuildingMove.new()
 	building_move.name = "BuildingMove"
 	add_child(building_move)
@@ -5387,7 +5455,7 @@ func _setup_building_move(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	move_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(move_chip)
+	hud_root.add_child(move_chip)
 	move_chip_label = Label.new()
 	move_chip_label.name = "MoveChipLabel"
 	move_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -5500,7 +5568,7 @@ func _refresh_building_move() -> void:
 
 ## Costed terrain brush tool (docs/101). `Shift+T` arms it when the dashboard
 ## does not own settlement-tax cycling; the chip mirrors the move chip shape.
-func _setup_terraform(layer: CanvasLayer) -> void:
+func _setup_terraform(layer: Control) -> void:
 	terraform_tool = TerraformTool.new()
 	terraform_tool.name = "TerraformTool"
 	add_child(terraform_tool)
@@ -5522,7 +5590,7 @@ func _setup_terraform(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	terraform_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(terraform_chip)
+	hud_root.add_child(terraform_chip)
 	terraform_chip_label = Label.new()
 	terraform_chip_label.name = "TerraformChipLabel"
 	terraform_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -5697,7 +5765,7 @@ func _handle_terraform_key(event: InputEventKey) -> bool:
 ## Pedestrian path tool (`Shift+P` when the dashboard is closed; the chord is
 ## free in the Mayor KEY match — plain `P` stays photo mode and dashboard
 ## `Shift+P` stays policy removal).
-func _setup_pedestrian(layer: CanvasLayer) -> void:
+func _setup_pedestrian(layer: Control) -> void:
 	pedestrian_tool = PedestrianTool.new()
 	pedestrian_tool.name = "PedestrianTool"
 	add_child(pedestrian_tool)
@@ -5719,7 +5787,7 @@ func _setup_pedestrian(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	pedestrian_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(pedestrian_chip)
+	hud_root.add_child(pedestrian_chip)
 	pedestrian_chip_label = Label.new()
 	pedestrian_chip_label.name = "PedestrianChipLabel"
 	pedestrian_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -6020,13 +6088,13 @@ func _refresh_pedestrian() -> void:
 
 ## Modal blueprint picker. Rows are the editor's content-addressed library
 ## packages, so a pad player can choose a blueprint without leaving the world.
-func _setup_library_picker(layer: CanvasLayer) -> void:
+func _setup_library_picker(layer: Control) -> void:
 	_library_picker_root = Control.new()
 	_library_picker_root.name = "BlueprintLibraryPicker"
 	_library_picker_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_library_picker_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_library_picker_root.visible = false
-	layer.add_child(_library_picker_root)
+	hud_root.add_child(_library_picker_root)
 
 	var dim := ColorRect.new()
 	dim.name = "Dim"
@@ -8173,7 +8241,7 @@ func _setup_minimap() -> void:
 	minimap.offset_right = 216.0
 	minimap.offset_top = -216.0
 	minimap.offset_bottom = -16.0
-	ui_layer.add_child(minimap)
+	hud_root.add_child(minimap)
 	minimap.configure(
 		i18n,
 		Callable(core, "roads"),
@@ -8295,7 +8363,7 @@ func _refresh_demand_hints() -> Dictionary:
 ## Passive riders/coverage chip and its focusable HUD button. The chip reads
 ## `transit_state()`; the button mirrors the stamp/bulldoze buttons for
 ## pointer and accessibility users.
-func _setup_bus_ui(layer: CanvasLayer) -> void:
+func _setup_bus_ui(layer: Control) -> void:
 	bus_chip = PanelContainer.new()
 	bus_chip.name = "BusChip"
 	bus_chip.anchor_top = 1.0
@@ -8312,7 +8380,7 @@ func _setup_bus_ui(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	bus_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(bus_chip)
+	hud_root.add_child(bus_chip)
 	bus_chip_label = Label.new()
 	bus_chip_label.name = "BusChipLabel"
 	bus_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -8345,7 +8413,7 @@ func _setup_bus_ui(layer: CanvasLayer) -> void:
 	bus_button.accessibility_name = i18n.t("base.ui.bus.a11y")
 	bus_button.accessibility_description = i18n.t("base.ui.bus.desc")
 	bus_button.pressed.connect(_toggle_bus_mode)
-	layer.add_child(bus_button)
+	hud_root.add_child(bus_button)
 
 
 ## Bus overlay node. Built once in `_ready` after the road store exists.
@@ -8874,7 +8942,7 @@ func _refresh_bus_chip() -> void:
 ## HUD/world hide lists; the node owns no instance until enabled. The
 ## focusable button sits between the bus line tool button and the build strip,
 ## and the pad MISC1 action mirrors the keyboard chord.
-func _setup_bus_markers(layer: CanvasLayer) -> void:
+func _setup_bus_markers(layer: Control) -> void:
 	bus_markers = BusMarkers.new()
 	bus_markers.name = "BusMarkers"
 	bus_markers.configure(i18n)
@@ -8897,7 +8965,7 @@ func _setup_bus_markers(layer: CanvasLayer) -> void:
 	chip_style.set_border_width_all(2)
 	chip_style.set_corner_radius_all(8)
 	bus_markers_chip.add_theme_stylebox_override("panel", chip_style)
-	layer.add_child(bus_markers_chip)
+	hud_root.add_child(bus_markers_chip)
 	bus_markers_chip_label = Label.new()
 	bus_markers_chip_label.name = "BusMarkersChipLabel"
 	bus_markers_chip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -8930,7 +8998,7 @@ func _setup_bus_markers(layer: CanvasLayer) -> void:
 	bus_markers_button.accessibility_name = i18n.t("base.ui.bus_markers.button_a11y")
 	bus_markers_button.accessibility_description = i18n.t("base.ui.bus_markers.desc")
 	bus_markers_button.pressed.connect(_toggle_bus_markers)
-	layer.add_child(bus_markers_button)
+	hud_root.add_child(bus_markers_button)
 
 
 ## Ctrl+M / pad MISC1 view toggle only: no bridge write, no simulation step,

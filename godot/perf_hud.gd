@@ -30,6 +30,7 @@ extends CanvasLayer
 ##   render checksums are unchanged. `--perf-hud` is the explicit opt-in for a
 ##   captured run.
 
+const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const Profile = preload("res://profile.gd")
 
@@ -162,6 +163,7 @@ func _ready() -> void:
 	_reset_detail()
 	_build_ui()
 	_apply_static_text()
+	_apply_direction()
 	visible = false
 	_root.visible = false
 	set_process(false)
@@ -176,7 +178,24 @@ func configure(source: Object = null, force_on := false, config_path_override :=
 	_config_path_override = config_path_override
 	_forced = force_on or OS.get_cmdline_user_args().has("--perf-hud")
 	_apply_static_text()
+	_apply_direction()
 	_set_shown(_forced or load_shown(_config_path_override), false)
+
+
+## Mirror/unmirror the full-rect overlay root so the top-left panel moves to
+## the top-right in RTL locales (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
+
+
+func _apply_direction() -> void:
+	var direction := "ltr"
+	if _source != null and _source.has_method("ui_direction"):
+		direction = str(_source.ui_direction())
+	elif _i18n != null and _i18n.has_method("direction"):
+		direction = str(_i18n.direction())
+	apply_direction(direction)
 
 
 # --- ui --------------------------------------------------------------------

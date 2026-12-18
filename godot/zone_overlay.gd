@@ -14,6 +14,7 @@ extends Node3D
 ## red over-supplied); no city data draws nothing. Static, read-only, no motion.
 
 const DemandHints = preload("res://demand_hints.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const ZONE_CELL_M := 4.0
 const ZONE_ORDER: Array[String] = [
@@ -205,6 +206,14 @@ func _build_legend() -> void:
 func configure(translator) -> void:
 	_i18n = translator
 	_refresh_legend()
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+## Mirror/unmirror the bottom-left legend panel (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _legend_panel != null and is_instance_valid(_legend_panel):
+		UiDirection.apply_standalone(_legend_panel, direction)
 
 func _localized(key: String, fallback: String, values: Dictionary = {}) -> String:
 	if _i18n == null:

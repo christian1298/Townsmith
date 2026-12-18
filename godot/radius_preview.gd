@@ -19,6 +19,7 @@ extends Node3D
 ## no branch) and photo mode hides the node and its hint layer.
 
 const ContentI18n = preload("res://content_i18n.gd")
+const UiDirection = preload("res://ui_direction.gd")
 
 const MAX_COVERED_MARKERS := 512
 const RING_LIFT_M := 0.09
@@ -133,6 +134,14 @@ func configure(translator) -> void:
 		_hint_panel.accessibility_name = _bounded(
 			_t("base.ui.world.radius_preview.a11y", "Coverage radius preview")
 		)
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
+
+
+## Mirror/unmirror the bottom-right hint panel (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _hint_panel != null and is_instance_valid(_hint_panel):
+		UiDirection.apply_standalone(_hint_panel, direction)
 
 
 func _t(key: String, fallback: String, values: Dictionary = {}) -> String:

@@ -66,6 +66,7 @@ extends CanvasLayer
 ## option descriptions include the current state where it is a toggle. The
 ## status line is a polite live region.
 
+const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const MenuSettings = preload("res://menu_settings.gd")
 const InputBindings = preload("res://input_bindings.gd")
@@ -332,7 +333,24 @@ func _ready() -> void:
 		_report_root = BugBundle.default_root()
 	_build_ui()
 	_apply_labels()
+	_apply_direction()
 	_root.visible = false
+
+
+## Mirror/unmirror the pause root and every nested modal (notifications,
+## controls, save-as, report) for the active locale (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
+		if _notifications_root != null and is_instance_valid(_notifications_root):
+			UiDirection.apply_root(_notifications_root, direction)
+		if _report_root_panel != null and is_instance_valid(_report_root_panel):
+			UiDirection.apply_root(_report_root_panel, direction)
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
 
 
 ## Wire the world-owned save hook and the scene/callback targets. Called by the
@@ -381,6 +399,7 @@ func configure(
 	_main_menu_scene = p_main_menu_scene if not p_main_menu_scene.is_empty() else MAIN_MENU_SCENE
 	if _root != null:
 		_apply_labels()
+		_apply_direction()
 
 
 ## Point persistence at another `ConfigFile`. The smoke uses an isolated path;
