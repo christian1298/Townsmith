@@ -364,6 +364,7 @@ jobs:
             smoke_reduced_motion \
             smoke_privacy_consent \
             smoke_profile_settings \
+            smoke_profile_picker \
             smoke_reduced_motion_ui \
             smoke_mod_selection \
             smoke_menu_settings \

@@ -3,14 +3,18 @@ extends RefCounted
 ## Per-profile settings storage (docs/102).
 ##
 ## The active profile id comes from the `--profile <id>` user argument first,
-## then the `TOWNSMITH_PROFILE` environment variable, then `default`:
+## then the `TOWNSMITH_PROFILE` environment variable, then the persisted
+## main-menu preference (`user://profile.cfg`), then `default`:
 ##
 ##     godot --path godot -- --profile work
 ##     TOWNSMITH_PROFILE=work godot --path godot
 ##
-## Ids sanitize to `[a-z0-9_-]{1,32}` and are lowercased; anything else falls
-## back to `default`. `Work_1` becomes `work_1`, while `../evil`, an empty
-## string, or a 33-character id becomes `default`.
+## The main-menu profile picker writes only `user://profile.cfg`; explicit CLI
+## or environment overrides still win and the picker shows them as locked.
+## Selecting or creating a profile never copies or rewrites settings, saves,
+## or blueprints. Ids sanitize to `[a-z0-9_-]{1,32}` and are lowercased;
+## anything else falls back to `default`. `Work_1` becomes `work_1`, while
+## `../evil`, an empty string, or a 33-character id becomes `default`.
 ##
 ## `default` keeps the legacy paths byte-for-byte:
 ##
@@ -38,6 +42,11 @@ const LEGACY_SETTINGS_PATH := "user://settings.cfg"
 const LEGACY_INPUT_BINDINGS_PATH := "user://input_bindings.cfg"
 const LEGACY_EDITOR_PREFS_PATH := "user://editor_prefs.cfg"
 const LEGACY_ONBOARDING_PATH := "user://onboarding.cfg"
+## User-level preference written by the main-menu profile picker. It is global
+## (not under the per-profile root) and is ignored while `--profile` or a
+## non-empty `TOWNSMITH_PROFILE` explicitly fixes the profile.
+const PREFERENCE_PATH := "user://profile.cfg"
+const PREFERENCE_VERSION := 1
 
 
 ## Lowercase and validate a raw id. Non-strings, empty ids, ids longer than
@@ -83,18 +92,157 @@ static func parse_profile_id(args, env_value = "") -> String:
 	return sanitize(candidate)
 
 
+## Whether an explicit launch override is present. A flag is an override even
+## when its value is missing or invalid; an empty environment variable means
+## "not set" so a starter script can clear it without overriding the menu.
+static func has_override(args, env_value = "") -> bool:
+	if args != null:
+		for raw in args:
+			var arg := str(raw)
+			if arg == "--profile" or arg.begins_with("--profile="):
+				return true
+	return typeof(env_value) == TYPE_STRING and not str(env_value).is_empty()
+
+
+## Which launch mechanism fixes the profile: `--profile`, `TOWNSMITH_PROFILE`,
+## or `""` when the menu preference may be used.
+static func override_source(args, env_value = "") -> String:
+	if args != null:
+		for raw in args:
+			var arg := str(raw)
+			if arg == "--profile" or arg.begins_with("--profile="):
+				return "--profile"
+	if typeof(env_value) == TYPE_STRING and not str(env_value).is_empty():
+		return "TOWNSMITH_PROFILE"
+	return ""
+
+
+## Pure resolver used by `resolve()` and the headless smoke. Explicit launch
+## inputs win; otherwise the persisted preference is sanitized.
+static func resolve_with(args, env_value, persisted) -> String:
+	if has_override(args, env_value):
+		return parse_profile_id(args, env_value)
+	return sanitize(persisted)
+
+
 ## The live id for this process. User args are the args after `--`, which is
 ## how every Townsmith smoke and launcher forwards them.
 static func resolve() -> String:
-	return parse_profile_id(
+	return resolve_with(
 		OS.get_cmdline_user_args(),
-		OS.get_environment("TOWNSMITH_PROFILE")
+		OS.get_environment("TOWNSMITH_PROFILE"),
+		load_preference()
 	)
 
 
 ## Sanitized active id (`default` when unset).
 static func active_profile() -> String:
 	return resolve()
+
+
+## Lowercase/validate a raw id for profile creation. Unlike `sanitize`, an
+## empty, over-long, or invalid name returns `""` so a picker can report an
+## error instead of silently selecting `default`. Outer whitespace is trimmed
+## before the shared `[a-z0-9_-]{1,32}` rule is applied.
+static func normalize_new(raw) -> String:
+	if typeof(raw) != TYPE_STRING and typeof(raw) != TYPE_STRING_NAME:
+		return ""
+	var value := str(raw).strip_edges().to_lower()
+	if value.is_empty() or value.length() > MAX_LENGTH:
+		return ""
+	for index in value.length():
+		var code := value.unicode_at(index)
+		var allowed := (
+			(code >= 97 and code <= 122)
+			or (code >= 48 and code <= 57)
+			or code == 95
+			or code == 45
+		)
+		if not allowed:
+			return ""
+	return value
+
+
+## Existing local profiles: `default` first, then valid lowercase directories
+## under `user://profiles/<id>` sorted ascending. `include` adds the currently
+## active id even before its directory exists (a profile folder is created
+## lazily on the first save). No directory or file is created by discovery.
+static func list_profiles(include := "") -> PackedStringArray:
+	var names: Array[String] = [DEFAULT_PROFILE]
+	var seen := {DEFAULT_PROFILE: true}
+	var root_abs := ProjectSettings.globalize_path(PROFILE_ROOT)
+	if DirAccess.dir_exists_absolute(root_abs):
+		var dir := DirAccess.open(root_abs)
+		if dir != null:
+			dir.list_dir_begin()
+			var entry := dir.get_next()
+			while not entry.is_empty():
+				if (
+					not entry.begins_with(".")
+					and dir.current_is_dir()
+					and entry != DEFAULT_PROFILE
+					and normalize_new(entry) == entry
+					and not seen.has(entry)
+				):
+					seen[entry] = true
+					names.append(entry)
+				entry = dir.get_next()
+			dir.list_dir_end()
+	var active_id := normalize_new(include)
+	if not active_id.is_empty() and not seen.has(active_id):
+		seen[active_id] = true
+		names.append(active_id)
+	var tail: Array = names.slice(1)
+	tail.sort()
+	var ordered := PackedStringArray([DEFAULT_PROFILE])
+	for name in tail:
+		ordered.append(str(name))
+	return ordered
+
+
+## Read the persisted menu preference. A missing, unreadable, malformed,
+## wrong-version, or invalid file falls back to `default` and never aborts.
+static func load_preference(path := PREFERENCE_PATH) -> String:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return DEFAULT_PROFILE
+	var config := ConfigFile.new()
+	if config.load(path) != OK:
+		return DEFAULT_PROFILE
+	var version := int(config.get_value("profile", "version", PREFERENCE_VERSION))
+	if version != PREFERENCE_VERSION:
+		return DEFAULT_PROFILE
+	return sanitize(config.get_value("profile", "active", DEFAULT_PROFILE))
+
+
+## Persist the selected profile id atomically through `<path>.tmp`. Only the
+## user-level preference changes; no per-profile settings, save, or blueprint
+## file is copied or rewritten. Returns the ConfigFile/DirAccess error.
+static func save_preference(raw, path := PREFERENCE_PATH) -> Error:
+	if path.is_empty():
+		return ERR_INVALID_PARAMETER
+	var absolute := ProjectSettings.globalize_path(path)
+	var base_dir := absolute.get_base_dir()
+	if not base_dir.is_empty() and not DirAccess.dir_exists_absolute(base_dir):
+		var dir_error := DirAccess.make_dir_recursive_absolute(base_dir)
+		if dir_error != OK:
+			return dir_error
+	var temp := absolute + ".tmp"
+	var config := ConfigFile.new()
+	config.set_value("profile", "version", PREFERENCE_VERSION)
+	config.set_value("profile", "active", sanitize(raw))
+	var error := config.save(temp)
+	if error != OK:
+		if FileAccess.file_exists(temp):
+			DirAccess.remove_absolute(temp)
+		return error
+	var renamed := DirAccess.rename_absolute(temp, absolute)
+	if renamed != OK:
+		if FileAccess.file_exists(absolute):
+			DirAccess.remove_absolute(absolute)
+		renamed = DirAccess.rename_absolute(temp, absolute)
+	if renamed != OK and FileAccess.file_exists(temp):
+		DirAccess.remove_absolute(temp)
+	return renamed
 
 
 ## The persistence paths for `id`. The id is sanitized first, so an invalid id

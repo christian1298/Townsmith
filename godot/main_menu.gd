@@ -554,6 +554,30 @@ var _recover_restored := false
 var _cli_args := PackedStringArray()
 var _recover_dialog: ConfirmationDialog
 
+## Main-menu profile picker (docs/102). The button is a standalone control so
+## the base ITEMS list and its pinned menu checksum stay unchanged; it joins
+## the vertical focus/navigation chain before Settings. The overlay writes only
+## the user-level Profile preference, never per-profile settings/saves.
+var _profile_button: Button
+var _profile_overlay: Control
+var _profile_title: Label
+var _profile_body: Label
+var _profile_active_label: Label
+var _profile_locked_label: Label
+var _profile_list_label: Label
+var _profile_cycle: Button
+var _profile_name_label: Label
+var _profile_name: LineEdit
+var _profile_create: Button
+var _profile_close: Button
+var _profile_status: Label
+var _profile_active_id := Profile.DEFAULT_PROFILE
+var _profile_locked := false
+var _profile_locked_source := ""
+var _profile_names := PackedStringArray([Profile.DEFAULT_PROFILE])
+var _profile_status_key := ""
+var _profile_status_args: Dictionary = {}
+
 
 func _ready() -> void:
 	InputBindings.ensure_gamepad_bindings()
@@ -578,6 +602,8 @@ func _ready() -> void:
 	_save_file_path = _compute_save_path(args)
 	_cli_args = args
 	_items = _menu_items()
+	_refresh_profile_state()
+	_settings_path = MenuSettings.active_settings_path()
 	if args.has("--menu-slots-smoke"):
 		_settings_path = "user://settings_slots_smoke.cfg"
 		if FileAccess.file_exists(_settings_path):
@@ -1450,6 +1476,8 @@ func _build_ui() -> void:
 	_slot_summary_label.visible = false
 	_buttons_box.add_child(_slot_summary_label)
 
+	_build_profile_button()
+
 	var hint_gap := Control.new()
 	hint_gap.custom_minimum_size = Vector2(0, 12)
 	column.add_child(hint_gap)
@@ -1473,6 +1501,7 @@ func _build_ui() -> void:
 	column.add_child(_footer_label)
 
 	_build_settings_overlay()
+	_build_profile_overlay()
 	_build_slots_overlay()
 
 	_focus_ring = Panel.new()
@@ -1542,12 +1571,41 @@ func _build_menu_buttons() -> void:
 	# The Continue summary sits directly under Continue, not under the column.
 	if _slot_summary_label != null and _slot_summary_label.get_parent() == _buttons_box:
 		_buttons_box.move_child(_slot_summary_label, mini(1, _buttons_box.get_child_count() - 1))
-	# Vertical focus wraps over enabled buttons only; the engine's ui_up/ui_down
-	# navigation uses these, so a disabled Continue is never a focus stop.
-	var focusable: Array[Button] = []
+	# The profile picker row is a standalone main-menu control placed just
+	# before Settings. It is not in ITEMS so the base button list/checksum
+	# stay pinned; it does join the keyboard/D-pad focus chain.
+	if _profile_button != null and _buttons_box != null:
+		_buttons_box.move_child(_profile_button, 0)
+		var settings_index := _index_of("settings")
+		if settings_index >= 0 and settings_index < _buttons.size():
+			var settings_child: Control = _buttons[settings_index]
+			_buttons_box.move_child(
+				_profile_button, maxi(0, settings_child.get_index() - 1)
+			)
+		# Keep the Continue summary directly under Continue after the profile
+		# row is placed above Settings.
+		if _slot_summary_label != null:
+			_buttons_box.move_child(
+				_slot_summary_label,
+				mini(1, _buttons_box.get_child_count() - 1)
+			)
+	# Vertical focus wraps over enabled buttons plus the profile row; the
+	# engine's ui_up/ui_down navigation uses these, so a disabled Continue is
+	# never a focus stop.
+	var focusable: Array[Control] = []
 	for button in _buttons:
 		if not button.disabled and button.focus_mode == Control.FOCUS_ALL:
 			focusable.append(button)
+	if _profile_button != null and not _profile_button.disabled:
+		var insert_at := focusable.size()
+		var settings_button_index := _index_of("settings")
+		if settings_button_index >= 0 and settings_button_index < _buttons.size():
+			var settings_path := _buttons[settings_button_index].get_path()
+			for index in focusable.size():
+				if focusable[index].get_path() == settings_path:
+					insert_at = index
+					break
+		focusable.insert(insert_at, _profile_button)
 	if focusable.is_empty():
 		return
 	for index in focusable.size():
@@ -1555,6 +1613,393 @@ func _build_menu_buttons() -> void:
 		var next := focusable[(index + 1) % focusable.size()]
 		focusable[index].focus_neighbor_top = previous.get_path()
 		focusable[index].focus_neighbor_bottom = next.get_path()
+
+
+func _build_profile_button() -> void:
+	_profile_button = Button.new()
+	_profile_button.name = "ProfileButton"
+	_profile_button.custom_minimum_size = Vector2(BUTTON_WIDTH, 38)
+	_profile_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_profile_button.focus_mode = Control.FOCUS_ALL
+	_profile_button.add_theme_font_size_override("font_size", 16)
+	_profile_button.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_button.add_theme_color_override("font_hover_color", TITLE_COLOR)
+	_profile_button.add_theme_color_override("font_focus_color", TITLE_COLOR)
+	_profile_button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	_profile_button.add_theme_stylebox_override(
+		"normal", _button_style(ContrastAudit.BUTTON_NORMAL_BG)
+	)
+	_profile_button.add_theme_stylebox_override(
+		"hover", _button_style(ContrastAudit.BUTTON_HOVER_BG)
+	)
+	_profile_button.add_theme_stylebox_override(
+		"pressed", _button_style(ContrastAudit.BUTTON_PRESSED_BG)
+	)
+	_profile_button.focus_entered.connect(_on_profile_focus)
+	_profile_button.pressed.connect(_on_profile_pressed)
+	_buttons_box.add_child(_profile_button)
+
+
+func _build_profile_overlay() -> void:
+	_profile_overlay = Control.new()
+	_profile_overlay.name = "ProfileOverlay"
+	_profile_overlay.visible = false
+	_profile_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_profile_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_profile_overlay)
+
+	var dim := ColorRect.new()
+	dim.name = "Dim"
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_profile_overlay.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.name = "ProfilePanel"
+	panel.add_theme_stylebox_override("panel", _panel_style())
+	center.add_child(panel)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 28)
+	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_right", 28)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	panel.add_child(margin)
+
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 10)
+	margin.add_child(column)
+
+	_profile_title = Label.new()
+	_profile_title.name = "ProfileTitle"
+	_profile_title.add_theme_font_size_override("font_size", 26)
+	_profile_title.add_theme_color_override("font_color", TITLE_COLOR)
+	column.add_child(_profile_title)
+
+	_profile_body = Label.new()
+	_profile_body.name = "ProfileBody"
+	_profile_body.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_body.add_theme_font_size_override("font_size", 14)
+	_profile_body.add_theme_color_override("font_color", MUTED_COLOR)
+	_profile_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_body)
+
+	_profile_active_label = Label.new()
+	_profile_active_label.name = "ProfileActive"
+	_profile_active_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_active_label.add_theme_font_size_override("font_size", 16)
+	_profile_active_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_profile_active_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_active_label)
+
+	_profile_locked_label = Label.new()
+	_profile_locked_label.name = "ProfileLocked"
+	_profile_locked_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_locked_label.add_theme_font_size_override("font_size", 14)
+	_profile_locked_label.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_profile_locked_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_profile_locked_label.visible = false
+	column.add_child(_profile_locked_label)
+
+	_profile_list_label = Label.new()
+	_profile_list_label.name = "ProfileAvailable"
+	_profile_list_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_list_label.add_theme_font_size_override("font_size", 13)
+	_profile_list_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_profile_list_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_list_label)
+
+	_profile_cycle = _settings_button("ProfileCycle")
+	_profile_cycle.custom_minimum_size = Vector2(220, 40)
+	_profile_cycle.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_profile_cycle.pressed.connect(_cycle_profile)
+	column.add_child(_profile_cycle)
+
+	_profile_name_label = Label.new()
+	_profile_name_label.name = "ProfileNameLabel"
+	_profile_name_label.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	_profile_name_label.add_theme_font_size_override("font_size", 16)
+	_profile_name_label.add_theme_color_override("font_color", TEXT_COLOR)
+	column.add_child(_profile_name_label)
+
+	var name_row := HBoxContainer.new()
+	name_row.name = "ProfileNameRow"
+	name_row.custom_minimum_size = Vector2(SETTINGS_WIDTH, 0)
+	name_row.add_theme_constant_override("separation", 8)
+	column.add_child(name_row)
+
+	_profile_name = LineEdit.new()
+	_profile_name.name = "ProfileName"
+	_profile_name.custom_minimum_size = Vector2(0, 38)
+	_profile_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_profile_name.focus_mode = Control.FOCUS_ALL
+	_profile_name.max_length = Profile.MAX_LENGTH
+	_profile_name.add_theme_font_size_override("font_size", 15)
+	_profile_name.text_submitted.connect(_on_profile_name_submitted)
+	_profile_name.focus_entered.connect(_on_overlay_focus.bind(_profile_name))
+	name_row.add_child(_profile_name)
+
+	_profile_create = _settings_button("ProfileCreate")
+	_profile_create.custom_minimum_size = Vector2(170, 40)
+	_profile_create.pressed.connect(_on_profile_create)
+	name_row.add_child(_profile_create)
+
+	_profile_status = Label.new()
+	_profile_status.name = "ProfileStatus"
+	_profile_status.custom_minimum_size = Vector2(SETTINGS_WIDTH, 18)
+	_profile_status.add_theme_font_size_override("font_size", 12)
+	_profile_status.add_theme_color_override(
+		"font_color", ContrastAudit.menu_accent(_color_mode)
+	)
+	_profile_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(_profile_status)
+
+	var buttons_row := HBoxContainer.new()
+	buttons_row.name = "ProfileButtons"
+	buttons_row.alignment = BoxContainer.ALIGNMENT_END
+	column.add_child(buttons_row)
+	_profile_close = _settings_button("ProfileClose")
+	_profile_close.pressed.connect(_close_profile_picker)
+	buttons_row.add_child(_profile_close)
+
+
+func _refresh_profile_state() -> void:
+	var args := OS.get_cmdline_user_args()
+	var env := OS.get_environment("TOWNSMITH_PROFILE")
+	_profile_active_id = Profile.active_profile()
+	_profile_locked_source = Profile.override_source(args, env)
+	_profile_locked = not _profile_locked_source.is_empty()
+	_profile_names = Profile.list_profiles(_profile_active_id)
+
+
+func _profile_hint_text() -> String:
+	if _profile_locked:
+		return _i18n.t("base.ui.menu.profile.locked", {
+			"source": _profile_locked_source,
+			"name": _profile_active_id,
+		})
+	return _i18n.t("base.ui.menu.hint.profile")
+
+
+func _on_profile_focus() -> void:
+	if _profile_button == null:
+		return
+	_ring_target = _profile_button
+	if _hint_label != null and _i18n != null:
+		_hint_label.text = _profile_hint_text()
+		_refresh_accessibility()
+	_update_focus_ring()
+
+
+func _on_profile_pressed() -> void:
+	if _smoke_mode:
+		return
+	_open_profile_picker()
+
+
+func _open_profile_picker() -> void:
+	if _profile_overlay == null:
+		return
+	_refresh_profile_state()
+	_set_profile_status("")
+	_profile_overlay.visible = true
+	_set_menu_focusable(false)
+	_refresh_profile_overlay()
+	_focus_profile_default()
+	UiMotion.fade_in(_profile_overlay, SETTINGS_OPEN_SECONDS)
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _close_profile_picker() -> void:
+	if _profile_overlay == null:
+		return
+	_profile_overlay.visible = false
+	UiMotion.cancel(null, _profile_overlay, 1.0)
+	_set_menu_focusable(true)
+	if _profile_button != null:
+		_profile_button.grab_focus()
+		_ring_target = _profile_button
+		if _hint_label != null and _i18n != null:
+			_hint_label.text = _profile_hint_text()
+		_refresh_accessibility()
+		_update_focus_ring()
+		call_deferred("_update_focus_ring")
+
+
+func _focus_profile_default() -> void:
+	if _profile_overlay == null:
+		return
+	var target: Control = _profile_close if _profile_locked else _profile_cycle
+	if target == null:
+		return
+	_ring_target = target
+	target.grab_focus()
+	_update_focus_ring()
+	call_deferred("_update_focus_ring")
+
+
+func _set_profile_status(key: String, args: Dictionary = {}) -> void:
+	_profile_status_key = key
+	_profile_status_args = args.duplicate()
+	_render_profile_status()
+
+
+func _render_profile_status() -> void:
+	if _profile_status == null:
+		return
+	if _profile_status_key.is_empty():
+		_profile_status.text = ""
+	else:
+		_profile_status.text = _i18n.t(_profile_status_key, _profile_status_args)
+
+
+func _refresh_profile_locale() -> void:
+	if _profile_button == null or _i18n == null:
+		return
+	_profile_button.text = _i18n.t(
+		"base.ui.menu.profile", {"name": _profile_active_id}
+	)
+	if _profile_title != null:
+		_profile_title.text = _i18n.t("base.ui.menu.profile.title")
+		_profile_body.text = _i18n.t("base.ui.menu.profile.body")
+		_profile_name_label.text = _i18n.t("base.ui.menu.profile.name_label")
+		_profile_name.placeholder_text = _i18n.t(
+			"base.ui.menu.profile.name_hint"
+		)
+		_profile_cycle.text = _i18n.t("base.ui.menu.profile.cycle")
+		_profile_create.text = _i18n.t("base.ui.menu.profile.create")
+		_profile_close.text = _i18n.t("base.ui.menu.profile.close")
+		_refresh_profile_overlay()
+		_render_profile_status()
+
+
+func _refresh_profile_overlay() -> void:
+	if _profile_overlay == null:
+		return
+	_profile_active_label.text = _i18n.t(
+		"base.ui.menu.profile.active", {"name": _profile_active_id}
+	)
+	_profile_locked_label.visible = _profile_locked
+	_profile_locked_label.text = (
+		_i18n.t("base.ui.menu.profile.locked", {
+			"source": _profile_locked_source,
+			"name": _profile_active_id,
+		})
+		if _profile_locked
+		else ""
+	)
+	_profile_list_label.text = _i18n.t(
+		"base.ui.menu.profile.list", {"names": ", ".join(_profile_names)}
+	)
+	var editable := not _profile_locked
+	_profile_cycle.disabled = not editable
+	_profile_cycle.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	_profile_name.editable = editable
+	_profile_name.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	_profile_create.disabled = not editable
+	_profile_create.focus_mode = Control.FOCUS_ALL if editable else Control.FOCUS_NONE
+	if editable:
+		_profile_cycle.focus_neighbor_top = _profile_close.get_path()
+		_profile_cycle.focus_neighbor_bottom = _profile_name.get_path()
+		_profile_name.focus_neighbor_top = _profile_cycle.get_path()
+		_profile_name.focus_neighbor_bottom = _profile_create.get_path()
+		_profile_create.focus_neighbor_top = _profile_name.get_path()
+		_profile_create.focus_neighbor_bottom = _profile_close.get_path()
+		_profile_close.focus_neighbor_top = _profile_create.get_path()
+		_profile_close.focus_neighbor_bottom = _profile_cycle.get_path()
+	else:
+		_profile_close.focus_neighbor_top = _profile_close.get_path()
+		_profile_close.focus_neighbor_bottom = _profile_close.get_path()
+	_profile_close.focus_neighbor_left = _profile_close.get_path()
+	_profile_close.focus_neighbor_right = _profile_close.get_path()
+
+
+func _cycle_profile() -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	_refresh_profile_state()
+	if _profile_names.is_empty():
+		return false
+	var index := _profile_names.find(_profile_active_id)
+	var next_id := _profile_names[(index + 1 + _profile_names.size()) % _profile_names.size()]
+	return _apply_profile_selection(next_id, "base.ui.menu.profile.selected")
+
+
+func _on_profile_name_submitted(_text: String) -> void:
+	_on_profile_create()
+
+
+func _on_profile_create() -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	var raw := _profile_name.text if _profile_name != null else ""
+	var profile_id := Profile.normalize_new(raw)
+	if profile_id.is_empty():
+		_set_profile_status("base.ui.menu.profile.error.invalid")
+		_refresh_accessibility()
+		if _profile_name != null and _profile_name.focus_mode == Control.FOCUS_ALL:
+			_profile_name.grab_focus()
+		return false
+	var existed := Profile.list_profiles(_profile_active_id).has(profile_id)
+	var status_key := (
+		"base.ui.menu.profile.selected"
+		if existed
+		else "base.ui.menu.profile.created"
+	)
+	var selected := _apply_profile_selection(profile_id, status_key)
+	if selected and _profile_name != null:
+		_profile_name.text = ""
+	return selected
+
+
+func _apply_profile_selection(profile_id: String, status_key: String) -> bool:
+	if _profile_locked:
+		_set_profile_status(
+			"base.ui.menu.profile.error.locked",
+			{"source": _profile_locked_source}
+		)
+		_refresh_accessibility()
+		return false
+	var target := Profile.sanitize(profile_id)
+	var error := Profile.save_preference(target)
+	if error != OK:
+		_set_profile_status("base.ui.menu.profile.error.save")
+		_refresh_accessibility()
+		return false
+	_profile_active_id = target
+	_profile_locked_source = ""
+	_profile_locked = false
+	_profile_names = Profile.list_profiles(_profile_active_id)
+	_settings_path = MenuSettings.active_settings_path()
+	_load_settings()
+	_apply_locale(_language)
+	_apply_menu_colors()
+	if _profile_overlay != null and _profile_overlay.visible:
+		_set_menu_focusable(false)
+		_refresh_profile_overlay()
+	_focus_profile_default()
+	_set_profile_status(status_key, {"name": target})
+	_refresh_accessibility()
+	_update_focus_ring()
+	return true
 
 
 func _build_settings_overlay() -> void:
@@ -2757,6 +3202,7 @@ func _apply_locale(locale: String) -> String:
 		if _has_corrupt_slot()
 		else _i18n.t("base.ui.menu.footer")
 	)
+	_refresh_profile_locale()
 	_refresh_slots_locale()
 	_refresh_slot_summary()
 	_refresh_hint()
@@ -2775,6 +3221,7 @@ func _apply_direction() -> void:
 	var direction: String = _i18n.direction()
 	UiDirection.apply_root(self, direction)
 	UiDirection.apply_root(_settings_overlay, direction)
+	UiDirection.apply_root(_profile_overlay, direction)
 	UiDirection.apply_root(_slots_overlay, direction)
 	UiDirection.apply_root(_recover_overlay, direction)
 
@@ -2824,6 +3271,68 @@ func _refresh_accessibility() -> void:
 			_buttons[index].text,
 			_item_hint(item)
 		)
+	if _profile_button != null:
+		_a11y_set(
+			_profile_button,
+			_i18n.t("base.ui.menu.profile.a11y.button", {"name": _profile_active_id}),
+			_profile_hint_text()
+		)
+	if _profile_title != null:
+		_a11y_set(
+			_profile_title,
+			_i18n.t("base.ui.menu.profile.title"),
+			_i18n.t("base.ui.menu.profile.a11y.body")
+		)
+		_a11y_set(
+			_profile_body,
+			_i18n.t("base.ui.menu.profile.title"),
+			_i18n.t("base.ui.menu.profile.a11y.body")
+		)
+		_a11y_set(
+			_profile_active_label,
+			_i18n.t("base.ui.menu.profile.a11y.active"),
+			_profile_active_label.text
+		)
+		_a11y_set(
+			_profile_locked_label,
+			_i18n.t("base.ui.menu.profile.a11y.locked"),
+			_profile_locked_label.text
+		)
+		_a11y_set(
+			_profile_list_label,
+			_i18n.t("base.ui.menu.profile.a11y.list"),
+			_profile_list_label.text
+		)
+		_a11y_set(
+			_profile_cycle,
+			_profile_cycle.text,
+			_i18n.t("base.ui.menu.profile.a11y.cycle")
+		)
+		_a11y_set(
+			_profile_name,
+			_i18n.t("base.ui.menu.profile.a11y.name"),
+			_i18n.t("base.ui.menu.profile.a11y.name_hint")
+		)
+		_a11y_set(
+			_profile_create,
+			_profile_create.text,
+			_i18n.t("base.ui.menu.profile.a11y.create")
+		)
+		_a11y_set(
+			_profile_close,
+			_profile_close.text,
+			_i18n.t("base.ui.menu.profile.a11y.close")
+		)
+		_a11y_set(
+			_profile_status,
+			_i18n.t("base.ui.menu.profile.a11y.status"),
+			(
+				_profile_status.text
+				if not _profile_status.text.is_empty()
+				else _i18n.t("base.ui.menu.profile.a11y.status_idle")
+			)
+		)
+		_profile_status.accessibility_live = A11Y_LIVE_POLITE
 	_a11y_set(
 		_hint_label,
 		_i18n.t("base.ui.menu.a11y.hint"),
@@ -3080,6 +3589,19 @@ func accessibility_snapshot() -> Dictionary:
 		"buttons": buttons,
 		"hint": _a11y_entry(_hint_label, "status"),
 		"footer": _a11y_entry(_footer_label, "label"),
+		"profile": {
+			"button": _a11y_entry(_profile_button, "button"),
+			"title": _a11y_entry(_profile_title, "heading"),
+			"body": _a11y_entry(_profile_body, "group"),
+			"active": _a11y_entry(_profile_active_label, "status"),
+			"locked": _a11y_entry(_profile_locked_label, "label"),
+			"list": _a11y_entry(_profile_list_label, "label"),
+			"cycle": _a11y_entry(_profile_cycle, "button"),
+			"name": _a11y_entry(_profile_name, "text"),
+			"create": _a11y_entry(_profile_create, "button"),
+			"close": _a11y_entry(_profile_close, "button"),
+			"status": _a11y_entry(_profile_status, "status"),
+		},
 		"settings": {
 			"title": _a11y_entry(_settings_title, "heading"),
 			"body": _a11y_entry(_settings_body, "group"),
@@ -3126,6 +3648,7 @@ func accessibility_snapshot() -> Dictionary:
 		"live": {
 			"hint": _a11y_live_name(_hint_label),
 			"settings_status": _a11y_live_name(_settings_status),
+			"profile_status": _a11y_live_name(_profile_status),
 		},
 		"menu_order": _ids.duplicate(),
 	}
@@ -4864,6 +5387,10 @@ func _set_menu_focusable(enabled: bool) -> void:
 			if enabled and not button.disabled
 			else Control.FOCUS_NONE
 		)
+	if _profile_button != null:
+		_profile_button.focus_mode = (
+			Control.FOCUS_ALL if enabled and not _profile_button.disabled else Control.FOCUS_NONE
+		)
 
 
 func _update_volume_value() -> void:
@@ -4980,7 +5507,7 @@ func _apply_menu_colors() -> void:
 	var accent := ContrastAudit.menu_accent(_color_mode)
 	for label in [
 		_settings_volume_value, _settings_sensitivity_value,
-		_settings_capture, _settings_status,
+		_settings_capture, _settings_status, _profile_status,
 	]:
 		if label != null:
 			label.add_theme_color_override("font_color", accent)
@@ -5781,6 +6308,9 @@ func _on_settings_cancel() -> void:
 ## item. The menu is the root of the scene stack, so there is no scene to go
 ## back to.
 func _back() -> void:
+	if _profile_overlay != null and _profile_overlay.visible:
+		_close_profile_picker()
+		return
 	if _slots_overlay != null and _slots_overlay.visible:
 		# Esc/B backs out one layer at a time: an active search clears first,
 		# the picker closes only on the second press.
@@ -5842,7 +6372,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 	if event.is_action_pressed("ui_cancel") and (
-		(_settings_overlay != null and _settings_overlay.visible)
+		(_profile_overlay != null and _profile_overlay.visible)
+		or (_settings_overlay != null and _settings_overlay.visible)
 		or (_slots_overlay != null and _slots_overlay.visible)
 	):
 		# An open rename field owns Esc/B: cancel the edit, never the picker.
@@ -8423,6 +8954,35 @@ func _menu_keys() -> PackedStringArray:
 		"base.ui.menu.a11y.cancel_hint",
 		"base.ui.menu.a11y.status",
 		"base.ui.menu.a11y.status_idle",
+		"base.ui.menu.profile",
+		"base.ui.menu.hint.profile",
+		"base.ui.menu.profile.title",
+		"base.ui.menu.profile.body",
+		"base.ui.menu.profile.active",
+		"base.ui.menu.profile.locked",
+		"base.ui.menu.profile.list",
+		"base.ui.menu.profile.cycle",
+		"base.ui.menu.profile.name_label",
+		"base.ui.menu.profile.name_hint",
+		"base.ui.menu.profile.create",
+		"base.ui.menu.profile.close",
+		"base.ui.menu.profile.selected",
+		"base.ui.menu.profile.created",
+		"base.ui.menu.profile.error.invalid",
+		"base.ui.menu.profile.error.save",
+		"base.ui.menu.profile.error.locked",
+		"base.ui.menu.profile.a11y.button",
+		"base.ui.menu.profile.a11y.body",
+		"base.ui.menu.profile.a11y.active",
+		"base.ui.menu.profile.a11y.locked",
+		"base.ui.menu.profile.a11y.list",
+		"base.ui.menu.profile.a11y.cycle",
+		"base.ui.menu.profile.a11y.name",
+		"base.ui.menu.profile.a11y.name_hint",
+		"base.ui.menu.profile.a11y.create",
+		"base.ui.menu.profile.a11y.close",
+		"base.ui.menu.profile.a11y.status",
+		"base.ui.menu.profile.a11y.status_idle",
 	])
 	for cap in MenuSettings.FPS_CAPS:
 		keys.append("base.ui.menu.settings.fps_cap." + str(cap))
