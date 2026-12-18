@@ -5142,7 +5142,7 @@ func _on_build_catalog_select_requested(id: String) -> void:
 ## `world_placements()` read, district/settlement attribution, and the shared
 ## camera fly-to. Never selects a building, writes a store/save, or changes
 ## pause/time state.
-func _setup_locate_building(layer: CanvasLayer) -> void:
+func _setup_locate_building(layer: Control) -> void:
 	locate_button = Button.new()
 	locate_button.name = "LocateButton"
 	locate_button.text = i18n.t("base.ui.world.locate_button")
