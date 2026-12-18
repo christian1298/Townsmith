@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Run one deterministic shard of the standalone UI contract smoke list.
+#
+# Usage: scripts/run_standalone_ui_smokes.sh SHARD SHARDS
+# Prints the smoke list with --names for drift checks.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+SMOKES=(
+  smoke_chat_panel
+  smoke_settlement_editor
+  smoke_time_vote_ui
+  smoke_district_panel
+  smoke_content_mismatch
+  smoke_policy_editor
+  smoke_policy_presets_save
+  smoke_tax_sliders
+  smoke_district_policy_ui
+  smoke_blueprint_browser
+  smoke_world_library
+  smoke_road_drag
+  smoke_time_controls
+  smoke_time_rebind
+  smoke_first_hour
+  smoke_first_hour_service
+  smoke_building_detail
+  smoke_building_ops
+  smoke_building_context
+  smoke_construction_visuals
+  smoke_condition_visuals
+  smoke_minimap
+  smoke_minimap_layers
+  smoke_minimap_districts
+  smoke_construction_a11y
+  smoke_completion_groups
+  smoke_sound_cues
+  smoke_milestones
+  smoke_utility_lines
+  smoke_citizen_detail
+  smoke_repair_tool
+  smoke_repair_all
+  smoke_condition_effects
+  smoke_stalled_sites
+  smoke_stalled_chip_group
+  smoke_building_move
+  smoke_one_way_roads
+  smoke_weather_sim
+  smoke_waste
+  smoke_fire_service
+  smoke_health
+  smoke_police
+  smoke_data_table
+  smoke_night_lights
+  smoke_tourism
+  smoke_upgrade
+  smoke_terraform
+  smoke_events_panel
+  smoke_events_summary
+  smoke_pedestrian_ui
+  smoke_road_tier
+  smoke_upgrade_visuals
+  smoke_achievements
+  smoke_event_markers
+  smoke_bus_markers
+  smoke_build_catalog
+  smoke_locate_building
+  smoke_research_ui
+  smoke_zone_growth
+  smoke_zone_grow
+  smoke_zone_auto_grow
+  smoke_advisor_actions
+  smoke_land_value_overlay
+  smoke_rtl_world_hud
+  smoke_radius_preview
+  smoke_road_access
+  smoke_debt_panel
+  smoke_season_panel
+  smoke_dashboard_index
+  smoke_happiness_breakdown
+  smoke_placement_stats
+  smoke_service_staffing
+  smoke_age_transition
+  smoke_age_roadmap
+  smoke_construction_queue
+  smoke_one_way_recalc
+)
+if [[ "${1:-}" == "--names" ]]; then
+  printf '%s\n' "${SMOKES[@]}"
+  exit 0
+fi
+SHARD="${1:-0}"
+SHARDS="${2:-1}"
+if [[ ! "$SHARD" =~ ^[0-9]+$ || ! "$SHARDS" =~ ^[0-9]+$ || "$SHARDS" -lt 1 || "$SHARD" -ge "$SHARDS" ]]; then
+  echo "Usage: $0 SHARD SHARDS (0 <= SHARD < SHARDS)" >&2
+  exit 2
+fi
+for index in "${!SMOKES[@]}"; do
+  if (( index % SHARDS != SHARD )); then continue; fi
+  smoke="${SMOKES[$index]}"
+  echo "== $smoke (shard $SHARD/$SHARDS) =="
+  if [[ "$smoke" == "smoke_settlement_editor" ]]; then
+    timeout --kill-after=15s 600s bash "./scripts/$smoke.sh" --smoke
+  else
+    timeout --kill-after=15s 600s bash "./scripts/$smoke.sh"
+  fi
+done
