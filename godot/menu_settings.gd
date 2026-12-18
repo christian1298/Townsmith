@@ -33,6 +33,7 @@ extends RefCounted
 ##     day_night = true
 ##     weather_visuals = true
 ##     weather_affects_sim = true
+##     zone_auto_grow = false
 ##
 ##     [privacy]
 ##     crash_reports = "ask"
@@ -110,6 +111,15 @@ extends RefCounted
 ## zoom. Both are read by `mayor_camera.gd` at `_ready`; Off/Off is the shipped
 ## keyboard-pan and centre-zoom behaviour, and neither touches simulation,
 ## saves, or checksums.
+##
+## `zone_auto_grow` is a bool (default false) in `[gameplay]`, persisted per
+## profile like every other setting. When true the world attempts one ready
+## painted zone cell per full simulated game day while the simulation runs,
+## through the ordinary `world_place_blueprint` path. It adds no save field or
+## checksum: Off is the shipped manual-only behaviour byte for byte. The
+## world reads the live static every tick through `ensure_zone_auto_grow_loaded`
+## and `save_zone_auto_grow` writes only this key so the F1 toggle can persist
+## immediately without disturbing other settings previews.
 ##
 ## `toast_announcements` is one of `TOAST_ANNOUNCEMENT_MODES` (`off`,
 ## `polite`, `assertive`) and defaults to `polite`, so old files gain
@@ -302,6 +312,11 @@ static var camera_edge_scroll := DEFAULT_CAMERA_EDGE_SCROLL
 static var _camera_edge_scroll_loaded := false
 static var camera_zoom_to_cursor := DEFAULT_CAMERA_ZOOM_TO_CURSOR
 static var _camera_zoom_to_cursor_loaded := false
+## Opt-in automatic zone growth (docs/100 B-123). Off by default; persisted
+## per profile under [gameplay] zone_auto_grow. No save field or checksum.
+const DEFAULT_ZONE_AUTO_GROW := false
+static var zone_auto_grow := DEFAULT_ZONE_AUTO_GROW
+static var _zone_auto_grow_loaded := false
 
 ## Tiny static notification registry. GDScript 4 has no static signals, so the
 ## live world connects to this shared object's `changed` signal instead of the
@@ -901,6 +916,61 @@ static func ensure_camera_zoom_to_cursor_loaded(path: String = ACTIVE_PATH) -> b
 	return load_camera_zoom_to_cursor(path)
 
 
+## Opt-in automatic zone growth: only a real bool is accepted. Null, strings,
+## and wrong types fall back to Off, so a hand-edited file cannot enable
+## automatic spending. The world calls ensure_* each tick; the F1 toggle uses
+## save_zone_auto_grow to persist just this key.
+static func sanitize_zone_auto_grow(raw) -> bool:
+	if typeof(raw) == TYPE_BOOL:
+		return raw
+	return DEFAULT_ZONE_AUTO_GROW
+
+
+## Set the live auto-grow flag and mark it loaded. Preview only: no file write.
+static func apply_zone_auto_grow(raw) -> bool:
+	zone_auto_grow = sanitize_zone_auto_grow(raw)
+	_zone_auto_grow_loaded = true
+	return zone_auto_grow
+
+
+## Read `[gameplay] zone_auto_grow` from `path` into the live value.
+static func load_zone_auto_grow(path: String = ACTIVE_PATH) -> bool:
+	var state := load_from(path)
+	return apply_zone_auto_grow(
+		state.get("zone_auto_grow", DEFAULT_ZONE_AUTO_GROW)
+	)
+
+
+## Load the flag once per process; the world reads the live value every tick.
+static func ensure_zone_auto_grow_loaded(path: String = ACTIVE_PATH) -> bool:
+	if _zone_auto_grow_loaded:
+		return zone_auto_grow
+	return load_zone_auto_grow(path)
+
+
+## Persist only `[gameplay] zone_auto_grow`, preserving every other key in
+## `path` (including unsaved Settings previews elsewhere in the file). A
+## missing or unreadable file starts from an empty ConfigFile; the value is
+## sanitized so a bad value can never reach the file. Applies live on success.
+static func save_zone_auto_grow(raw, path: String = ACTIVE_PATH) -> Error:
+	path = _resolve_path(path)
+	if path.is_empty():
+		return ERR_INVALID_PARAMETER
+	var dir := path.get_base_dir()
+	if not dir.is_empty() and not DirAccess.dir_exists_absolute(dir):
+		var dir_error := DirAccess.make_dir_recursive_absolute(dir)
+		if dir_error != OK:
+			return dir_error
+	var config := ConfigFile.new()
+	config.load(path)
+	var value := sanitize_zone_auto_grow(raw)
+	config.set_value("gameplay", "zone_auto_grow", value)
+	var error := config.save(path)
+	if error == OK:
+		apply_zone_auto_grow(value)
+	return error
+
+
 ## The live interval as `float` seconds; `0.0` means Off.
 static func autosave_interval() -> float:
 	return float(sanitize_autosave(ensure_autosave_loaded()))
@@ -1082,6 +1152,7 @@ static func defaults() -> Dictionary:
 		"weather_affects_sim": DEFAULT_WEATHER_AFFECTS_SIM,
 		"camera_edge_scroll": DEFAULT_CAMERA_EDGE_SCROLL,
 		"camera_zoom_to_cursor": DEFAULT_CAMERA_ZOOM_TO_CURSOR,
+		"zone_auto_grow": DEFAULT_ZONE_AUTO_GROW,
 		"crash_reports": DEFAULT_CRASH_REPORTS,
 		"loaded": false,
 	}
@@ -1183,6 +1254,9 @@ static func load_from(path: String = ACTIVE_PATH) -> Dictionary:
 			"gameplay", "camera_zoom_to_cursor", DEFAULT_CAMERA_ZOOM_TO_CURSOR
 		)
 	)
+	result["zone_auto_grow"] = sanitize_zone_auto_grow(
+		config.get_value("gameplay", "zone_auto_grow", DEFAULT_ZONE_AUTO_GROW)
+	)
 	result["crash_reports"] = sanitize_crash_reports(
 		config.get_value("privacy", "crash_reports", DEFAULT_CRASH_REPORTS)
 	)
@@ -1220,7 +1294,8 @@ static func save_to(
 	camera_edge_scroll_value = null,
 	camera_zoom_to_cursor_value = null,
 	toast_verbosity_value = null,
-	weather_affects_sim_value = null
+	weather_affects_sim_value = null,
+	zone_auto_grow_value = null
 ) -> Error:
 	path = _resolve_path(path)
 	if path.is_empty():
@@ -1270,6 +1345,11 @@ static func save_to(
 		existing["camera_zoom_to_cursor"]
 		if camera_zoom_to_cursor_value == null
 		else camera_zoom_to_cursor_value
+	)
+	var zone_auto_grow_enabled = (
+		existing["zone_auto_grow"]
+		if zone_auto_grow_value == null
+		else zone_auto_grow_value
 	)
 	var crash_reports_value = (
 		existing["crash_reports"] if crash_reports == null else crash_reports
@@ -1349,6 +1429,11 @@ static func save_to(
 		sanitize_camera_zoom_to_cursor(zoom_to_cursor_enabled)
 	)
 	config.set_value(
+		"gameplay",
+		"zone_auto_grow",
+		sanitize_zone_auto_grow(zone_auto_grow_enabled)
+	)
+	config.set_value(
 		"privacy", "crash_reports", sanitize_crash_reports(crash_reports_value)
 	)
 	var error := config.save(path)
@@ -1361,6 +1446,7 @@ static func save_to(
 		apply_day_night(day_night_enabled)
 		apply_weather_visuals(weather_visuals_enabled)
 		apply_weather_affects_sim(weather_affects_sim_enabled)
+		apply_zone_auto_grow(zone_auto_grow_enabled)
 	return error
 
 

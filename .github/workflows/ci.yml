@@ -463,6 +463,7 @@ jobs:
             smoke_research_ui \
             smoke_zone_growth \
             smoke_zone_grow \
+            smoke_zone_auto_grow \
             smoke_advisor_actions \
             smoke_land_value_overlay \
             smoke_radius_preview \
