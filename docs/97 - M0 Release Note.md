@@ -2,7 +2,7 @@
 title: M0 Release Note
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags: [release, m0, vertical-slice]
 ---
 
@@ -262,7 +262,7 @@ The save picker gained a focusable **Sort** row: **Name** (slot order, the previ
 
 `InputBindings.ensure_gamepad_bindings()` adds A/B to the built-in `ui_accept`/`ui_cancel` actions once per process, so a pad can leave the main menu. `world_placement.tscn` gained a focusable build strip and a pad-only blueprint library picker: D-pad or the left stick moves the ghost, X rotates, A places, Y opens the library, Start opens pause/save, and B resumes. A new headless contract drives the real menu and world nodes with synthetic joypad button and motion events: `GAMEPAD_PLAYTHROUGH status=ok steps=7 menu=1 library=1 place=1 rotate=1 build=1 save=1 focus=1` (`scripts/smoke_gamepad_playthrough.sh`). Keyboard, mouse, and the existing pad contracts are unchanged.
 
-**Deferred.** A recorded physical-controller pass, non-movement rebinding for build actions, and pad shortcuts beyond the existing contracts for the dashboard, settlement, and chat panels.
+**Deferred.** A recorded physical-controller pass and pad shortcuts beyond the existing contracts for the dashboard, settlement, and chat panels.
 
 ### Wave 76 single M0 smoke list (2026-12-12)
 
@@ -341,6 +341,10 @@ When a live content pack is active its `materials.json` owns unit prices: the se
 #### Action rebinding
 
 Settings gained per-action capture beyond movement: `build`, `rotate`, `delete`, `snap`, `camera_preset_1`, `camera_preset_2`, and the four rebindable D-021 time controls (`time_pause`, `time_1x`, `time_2x`, `time_4x`; defaults Space/1/2/4) can be rebound with conflict/reserved rejection, Escape cancel, Save persistence, and Reset defaults. The editor reads build/delete/snap and the world reads build/rotate/delete and the live time keys from the same map. Contracts: `MENU_ACTION_REBIND status=ok checks=17 rows=10 capture=1 conflict=1 reserved=1 cancel=1 reset=1`, `ACTION_REBIND status=ok checks=88 actions=10 captured=1 conflict=1 cancel=1 persist=1 reset=1`, and `TIME_REBIND status=ok checks=91 default=1 capture=1 conflict=1 pause=1 speed1=1 speed2=1 speed4=1 persist=1 reset=1 export=1 controls=1 pad=1 i18n=1`.
+
+#### Gamepad button rebinding
+
+**Settings → Rebind gamepad buttons** adds nine non-movement pad rows under `[pad_actions]` in the same per-profile `input_bindings.cfg`: `build` (A), `rotate` (X), `delete` (MISC5), `snap` (RB, editor), `library` (Y), `detail` (RB, world), `guide` (R3), `time_focus` (Back), and `save` (Start). Defaults preserve every shipped world/editor mapping and are conflict-free; editor-only Snap and world-only Detail share RB only across disjoint contexts. Capture accepts the next pressed button (not stick motion), Esc/B and a deterministic delta timeout cancel, duplicates in a shared context plus reserved/navigation B/D-pad/L3/Guide are refused with the owner named, and Reset restores defaults. World and editor read the live map on the next input, the controls overlay Pad column and controls help Gamepad column reflect custom buttons, `keybind_conflicts.gd` includes the Gamepad group, keybind profiles carry the `pad_*` rows, and no save bytes or world checksums change. Contract: `GAMEPAD_REBIND status=ok checks=<n> default=1 capture=1 persist=1 conflict=1 cancel=1 reset=1 live=1 overlay=1 isolate=1 readonly=1 i18n=1` (`scripts/smoke_gamepad_rebind.sh`).
 
 #### Resource-pack voxel tiles
 
