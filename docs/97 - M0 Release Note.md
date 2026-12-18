@@ -296,7 +296,7 @@ The slot picker gained a focusable **Repair previews** action and a pure `repair
 
 `godot/profile.gd` resolves a profile id from `--profile <id>` (user args, after `--`), then `TOWNSMITH_PROFILE`, then `default`; it lowercases and sanitizes to `[a-z0-9_-]{1,32}` and falls back to `default` for anything malformed. `MenuSettings`, `InputBindings`, and the editor prefs now read and write the resolved paths. `default` keeps `user://settings.cfg`, `user://input_bindings.cfg`, and `user://editor_prefs.cfg` byte-for-byte; a named profile uses `user://profiles/<id>/` and creates the directory only on its first save. An existing install is never copied or moved, and a named profile starts from built-in defaults. Contract: `PROFILE_SETTINGS status=ok checks=43 default=1 legacy=1 isolate=1 sanitize=1 persist=1` (`scripts/smoke_profile_settings.sh`, including a two-process restart).
 
-- **Deferred.** An in-game profile picker (this slice is launch-flag only); saves, slots, and crash reports remain global.
+- **Shipped (2026-12-28).** The main-menu **Profile** picker cycles local settings profiles and creates sanitized names, persisting only `user://profile.cfg`; `--profile` / `TOWNSMITH_PROFILE` still win and lock it. Saves, slots, and crash reports remain global (docs/86, docs/102, `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1`).
 
 ### Wave 78 quit-to-main-menu confirmation (2026-12-12)
 

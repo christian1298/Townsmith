@@ -30,6 +30,12 @@ if ! "$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null 2>&1; then
 	"$GODOT_BIN" --headless --path "$ROOT/godot" --import >/dev/null
 fi
 
+# Keep the resolver runs away from a developer's persisted menu preference
+# (`user://profile.cfg`) and real profile files.
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+export XDG_DATA_HOME="$TMP_ROOT"
+
 run_contract() {
 	local label="$1"
 	local pattern="$2"
