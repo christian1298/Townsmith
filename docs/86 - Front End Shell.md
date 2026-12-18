@@ -2,7 +2,7 @@
 title: Front End Shell
 project: Townsmith
 status: active
-updated: 2026-12-17
+updated: 2026-12-28
 tags:
   - townsmith
   - ui
@@ -229,3 +229,8 @@ instant. Keyboard/gamepad: Tab/Left/Right reach Minimise and Dismiss,
 Enter/Space or `ui_accept` activates the focused button, Esc and `ui_cancel`
 dismiss. `OBJECTIVE_CARD status=ok checks=39 rows=3 dismiss=1 reopen=1
 persist=1 complete=1 reset=1 first=1` (`scripts/smoke_objective_card.sh`).
+
+
+## Sound cues (2026-12-28)
+
+The menu and pause overlay expose **Sound cues** (On/Off, default On) beside the audio rows. The choice is stored per profile as `[audio] sound_cues` in `settings.cfg`; old files without the key load On, Cancel restores the opening value, and Reset defaults restores On. Preview and Save gate playback immediately through the shared `MenuSettings.apply_sound_cues`/`SoundCues` path; Master volume 0 or Mute always produces zero streams. `godot/sound_cues.gd` synthesizes eight deterministic mono 16-bit PCM cues at runtime (22,050 Hz, under 0.4 s) with no external audio assets and owns one AudioStreamPlayer; a world owns one shared node, reused by its pause overlay. UI focus/confirm/cancel cues still play from the pause overlay while paused; world cues are suppressed while paused, time-frozen, or in photo mode. Keyboard/pad reach the row, EN/DE copy stays bounded, and Reduced motion adds no new motion path. Headless contract: `SOUND_CUES status=ok checks=<n> synth=1 ui=1 place=1 error=1 completion=1 mute=1 off=1 persist=1 pause=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_sound_cues.sh`); docs/100 B-138, docs/102 §3.

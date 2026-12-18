@@ -433,6 +433,7 @@ jobs:
             smoke_minimap \
             smoke_minimap_layers \
             smoke_construction_a11y \
+            smoke_sound_cues \
             smoke_milestones \
             smoke_utility_lines \
             smoke_citizen_detail \
