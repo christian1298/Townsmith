@@ -15,6 +15,16 @@ extends RefCounted
 ## Game seconds a site must stay stalled before it is worth a notification.
 const DEFAULT_THRESHOLD_SECONDS := 20.0
 
+## At or below this many stalled sites the chip keeps the original naming copy
+## (`Stalled sites: N`). Above it the chip switches to the compact grouped
+## summary (`N stalled`) with locale digit grouping and an overflow summary.
+const GROUP_THRESHOLD := 99
+
+## Counts above this cap render as `<cap>+` in the grouped summary so a
+## pathological stalled roster can never grow the chip/button copy without
+## bound. The exact total still drives the index/total cursor.
+const GROUP_OVERFLOW_CAP := 9999
+
 ## Raw bridge `stall_reason` -> the short code the toast and docs name. The
 ## bridge reports `payment` for a treasury failure, `crew` for a missing trade
 ## or crew slot, and `materials` for a short stockpile.
@@ -83,6 +93,25 @@ func observe(now: float, sites: Array) -> Array:
 static func reason_code(raw: String) -> String:
 	var code := str(REASON_CODES.get(raw, ""))
 	return code if code != "" else "other"
+
+
+## True when the stalled count should use the compact grouped display.
+static func is_grouped(count: int) -> bool:
+	return count > GROUP_THRESHOLD
+
+
+## True when the grouped count display should show its bounded overflow
+## summary instead of the exact count.
+static func is_overflow(count: int) -> bool:
+	return count > GROUP_OVERFLOW_CAP
+
+
+## Clamp a cycling cursor into a stalled id list after the count changes.
+## Returns -1 when there is nothing to cycle.
+static func clamp_cursor(cursor: int, total: int) -> int:
+	if total <= 0:
+		return -1
+	return clampi(cursor, 0, total - 1)
 
 
 ## Number of sites currently stalled, whether or not they were announced yet.

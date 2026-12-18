@@ -1403,6 +1403,7 @@ var _last_stalled_notice: Dictionary = {}
 var _last_stalled_action: Dictionary = {}
 var _stalled_focus_id := -1
 var _stalled_focus_name := ""
+var _stalled_cursor := -1
 const STALLED_A11Y_LIMIT := 120
 
 var rotation_deg := 0
@@ -20360,26 +20361,46 @@ func _announce_stalled_site(notice: Dictionary) -> bool:
 
 
 ## Passive count chip plus its focusable action button: visible only while at
-## least one site is stalled and photo mode is off. The count label keeps its
-## passive text until the player inspects a site; then it appends the focused
-## index/total and building name. All writes are presentation only.
+## least one site is stalled and photo mode is off. Below the grouped threshold
+## the count label keeps its original text and the building name when focused.
+## Above it the chip/button use a compact locale-grouped count summary with a
+## bounded `<cap>+` overflow summary. If the stalled count changes while
+## cycling, the cursor clamps deterministically to the nearest remaining site.
+## All writes are presentation only.
 func _refresh_stalled_chip() -> void:
 	if stalled_chip == null:
 		return
 	var count := stalled_sites.count()
 	var photo_active: bool = photo_mode != null and photo_mode.is_active()
 	var ids: Array = stalled_sites.ordered_ids() if count > 0 else []
+	if count <= 0:
+		_stalled_focus_id = -1
+		_stalled_focus_name = ""
+		_stalled_cursor = -1
+	elif _stalled_focus_id >= 0:
+		var found := ids.find(_stalled_focus_id)
+		if found >= 0:
+			_stalled_cursor = found
+		else:
+			var clamped := StalledSites.clamp_cursor(_stalled_cursor, count)
+			_stalled_cursor = clamped
+			_stalled_focus_id = int(ids[clamped])
+			_stalled_focus_name = _stalled_site_name(_stalled_focus_id)
 	var focus_index := -1
 	if count > 0 and _stalled_focus_id >= 0:
 		focus_index = ids.find(_stalled_focus_id)
-		if focus_index < 0:
-			_stalled_focus_id = -1
-			_stalled_focus_name = ""
+	var grouped := StalledSites.is_grouped(count)
+	var count_text: String = _stalled_grouped_count_text(count)
 	var visible_now := count > 0 and not photo_active
 	stalled_chip.visible = visible_now
 	if stalled_action_button != null:
 		stalled_action_button.visible = visible_now
-		stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
+		if grouped:
+			stalled_action_button.text = i18n.t(
+				"base.ui.stalled.action.button_grouped", {"count": count_text}
+			)
+		else:
+			stalled_action_button.text = i18n.t("base.ui.stalled.action.button")
 		stalled_action_button.accessibility_name = _stalled_a11y_clip(
 			i18n.t("base.ui.stalled.action.button_a11y")
 		)
@@ -20398,20 +20419,50 @@ func _refresh_stalled_chip() -> void:
 		return
 	var chip_text := ""
 	if focus_index >= 0 and not _stalled_focus_name.is_empty():
-		chip_text = i18n.t("base.ui.stalled.chip_focus", {
-			"count": i18n.format_int(count),
-			"index": i18n.format_int(focus_index + 1),
-			"total": i18n.format_int(ids.size()),
-			"name": _stalled_focus_name,
-		})
+		if grouped:
+			chip_text = i18n.t("base.ui.stalled.chip_grouped_focus", {
+				"count": count_text,
+				"index": i18n.format_int(focus_index + 1),
+				"total": i18n.format_int(ids.size()),
+				"name": _stalled_focus_name,
+			})
+		else:
+			chip_text = i18n.t("base.ui.stalled.chip_focus", {
+				"count": i18n.format_int(count),
+				"index": i18n.format_int(focus_index + 1),
+				"total": i18n.format_int(ids.size()),
+				"name": _stalled_focus_name,
+			})
+	elif grouped:
+		chip_text = i18n.t("base.ui.stalled.chip_grouped", {"count": count_text})
 	else:
 		chip_text = i18n.t("base.ui.stalled.chip", {
 			"count": i18n.format_int(count),
 		})
-	stalled_chip_label.text = chip_text
-	var chip_a11y := _stalled_a11y_clip(chip_text)
-	stalled_chip_label.accessibility_name = chip_a11y
-	stalled_chip_label.accessibility_description = chip_a11y
+	var clipped_chip := _stalled_a11y_clip(chip_text)
+	stalled_chip_label.text = clipped_chip
+	stalled_chip_label.accessibility_name = clipped_chip
+	stalled_chip_label.accessibility_description = clipped_chip
+
+
+## Localized count text for the grouped chip/button: locale digit grouping,
+## capped with a deterministic `+` overflow summary above GROUP_OVERFLOW_CAP.
+func _stalled_grouped_count_text(count: int) -> String:
+	if StalledSites.is_overflow(count):
+		return i18n.format_int(StalledSites.GROUP_OVERFLOW_CAP) + "+"
+	return i18n.format_int(count)
+
+
+## Name for one stalled site id, reading only that placement record.
+func _stalled_site_name(id: int) -> String:
+	return _stalled_name_from_placement(_placement_record(_placement_records([id]), id))
+
+
+func _stalled_name_from_placement(placement: Dictionary) -> String:
+	var site_name := str(placement.get("name", "")).strip_edges()
+	if site_name.is_empty():
+		site_name = i18n.t("base.ui.construction.announce.building")
+	return site_name
 
 
 ## Clip dynamic stalled copy to the bounded screen-reader budget (120 chars).
@@ -20449,6 +20500,7 @@ func _activate_stalled_site() -> bool:
 	if total <= 0:
 		_stalled_focus_id = -1
 		_stalled_focus_name = ""
+		_stalled_cursor = -1
 		var none_text: String = i18n.t("base.ui.stalled.action.none")
 		_last_stalled_action = {
 			"ok": false,
@@ -20457,20 +20509,24 @@ func _activate_stalled_site() -> bool:
 			"index": 0,
 			"total": 0,
 			"wrapped": false,
+			"grouped": false,
 			"text": none_text,
 			"focus": {},
 		}
 		_announce_stalled_chip_action(none_text)
 		_refresh_stalled_chip()
 		return false
-	var current := ids.find(_stalled_focus_id)
+	var had_focus := _stalled_focus_id >= 0
+	var current := ids.find(_stalled_focus_id) if had_focus else -1
+	if current < 0 and had_focus:
+		# The focused site disappeared since the last refresh: clamp the old
+		# cursor into the new list, then cycle forward from that position.
+		current = StalledSites.clamp_cursor(_stalled_cursor, total)
 	var next_index := 0 if current < 0 else (current + 1) % total
 	var wrapped := current >= 0 and next_index == 0
 	var id := int(ids[next_index])
 	var placement := _placement_record(_placement_records([id]), id)
-	var site_name := str(placement.get("name", "")).strip_edges()
-	if site_name.is_empty():
-		site_name = i18n.t("base.ui.construction.announce.building")
+	var site_name := _stalled_name_from_placement(placement)
 	var code := stalled_sites.reason_for(id)
 	if code.is_empty():
 		code = "other"
@@ -20484,15 +20540,29 @@ func _activate_stalled_site() -> bool:
 		focused = focus_notification(focus)
 	_stalled_focus_id = id
 	_stalled_focus_name = site_name
+	_stalled_cursor = next_index
 	var index_number := next_index + 1
+	var index_text: String = i18n.format_int(index_number)
+	var total_text: String = i18n.format_int(total)
+	var grouped := StalledSites.is_grouped(total)
+	var count_text: String = _stalled_grouped_count_text(total)
 	var toast_line: String = i18n.t(
 		"base.ui.stalled.toast.%s" % code, {"name": site_name}
 	)
-	var hint: String = i18n.t("base.ui.stalled.action.hint", {
-		"index": i18n.format_int(index_number),
-		"total": i18n.format_int(total),
-		"text": toast_line,
-	})
+	var hint: String = ""
+	if grouped:
+		hint = i18n.t("base.ui.stalled.action.hint_grouped", {
+			"count": count_text,
+			"index": index_text,
+			"total": total_text,
+			"text": toast_line,
+		})
+	else:
+		hint = i18n.t("base.ui.stalled.action.hint", {
+			"index": index_text,
+			"total": total_text,
+			"text": toast_line,
+		})
 	_last_stalled_action = {
 		"ok": focused,
 		"none": false,
@@ -20500,6 +20570,7 @@ func _activate_stalled_site() -> bool:
 		"index": index_number,
 		"total": total,
 		"wrapped": wrapped,
+		"grouped": grouped,
 		"name": site_name,
 		"code": code,
 		"text": hint,
@@ -20535,6 +20606,7 @@ func _reset_stalled_sites() -> void:
 	_last_stalled_action = {}
 	_stalled_focus_id = -1
 	_stalled_focus_name = ""
+	_stalled_cursor = -1
 	_refresh_stalled_chip()
 
 
