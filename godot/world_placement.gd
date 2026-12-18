@@ -47,6 +47,7 @@ const AdvisorPanel = preload("res://advisor_panel.gd")
 const LoansPanel = preload("res://loans_panel.gd")
 const SeasonPanel = preload("res://season_panel.gd")
 const ServiceStaffingPanel = preload("res://service_staffing_panel.gd")
+const ConstructionQueuePanel = preload("res://construction_queue_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -201,6 +202,8 @@ const DISTRICT_BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui
 const PRODUCTION_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Service staffing rows own while focused.
 const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Construction queue rows own while focused.
+const CONSTRUCTION_QUEUE_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -935,6 +938,11 @@ var _advisor_return_row := -1
 var loans_panel: VBoxContainer
 var season_panel: VBoxContainer
 var service_staffing_panel: VBoxContainer
+## Read-only F1 Construction queue (docs/57 §5.14, docs/100 B-136). Fed by the
+## existing construction_sites() + world_placements() reads; activating a row
+## only moves the camera through the shared fly-to path.
+var construction_queue_panel: VBoxContainer
+var _last_construction_queue_jump: Dictionary = {}
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -2197,6 +2205,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
 			return
+		# The F1 Construction queue rows own keyboard Up/Down and
+		# Enter/A/Space while one has focus, ahead of the time-pause key and
+		# build keys so a camera jump changes neither pause nor placement.
+		if dashboard_visible and mode == "mayor" and construction_queue_panel != null \
+				and construction_queue_panel.has_row_focus():
+			if event.physical_keycode == KEY_UP:
+				construction_queue_panel.handle_pad("ui_up")
+				return
+			if event.physical_keycode == KEY_DOWN:
+				construction_queue_panel.handle_pad("ui_down")
+				return
+			if (event.physical_keycode == KEY_ENTER
+					or event.physical_keycode == KEY_KP_ENTER
+					or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				construction_queue_panel.handle_accept()
+				return
 		# D-021 HUD controls: the current rebindable time keys toggle the
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
@@ -3490,6 +3515,11 @@ func _setup_ui() -> void:
 	service_staffing_panel.name = "ServiceStaffingPanel"
 	service_staffing_panel.configure(i18n)
 	dashboard_box.add_child(service_staffing_panel)
+	construction_queue_panel = ConstructionQueuePanel.new()
+	construction_queue_panel.name = "ConstructionQueuePanel"
+	construction_queue_panel.configure(i18n)
+	construction_queue_panel.jump_requested.connect(_on_construction_queue_jump_requested)
+	dashboard_box.add_child(construction_queue_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -6782,8 +6812,41 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and service_staffing_panel.focused_index() \
+					== service_staffing_panel.rows().size() - 1:
+			if construction_queue_panel != null \
+					and construction_queue_panel.focus_first():
+				handled = true
+			else:
+				handled = service_staffing_panel.handle_pad(action)
 		else:
 			handled = service_staffing_panel.handle_pad(action)
+	elif dashboard_visible and construction_queue_panel != null \
+			and construction_queue_panel.has_row_focus() \
+			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and construction_queue_panel.focused_index() == 0:
+			if service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		else:
+			handled = construction_queue_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -14421,6 +14484,8 @@ func _toggle_dashboard() -> bool:
 			production_panel.reveal()
 		if service_staffing_panel != null:
 			service_staffing_panel.reveal()
+		if construction_queue_panel != null:
+			construction_queue_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -14808,6 +14873,8 @@ func _update_dashboard() -> void:
 				)
 		season_panel.refresh(weather_state, weather_forecast_rows)
 	_refresh_service_staffing_state()
+	if construction_queue_panel != null:
+		construction_queue_panel.refresh(core.construction_sites(), core.world_placements())
 	var population := int(city.get("population", 0))
 	var happiness := "—"
 	var needs := "—"
@@ -15132,6 +15199,53 @@ func _advisor_focus_placement(id: int) -> bool:
 		"instant": bool(record.get("instant", false)),
 	}
 	return true
+
+
+## Focus one construction queue row's placement through the shared camera
+## fly-to path. Selection and pause mode are untouched; photo mode, missing
+## placements, and stale ids refuse without moving the camera. The panel's
+## polite live region names the result.
+func _on_construction_queue_jump_requested(placement_id: int) -> bool:
+	_last_construction_queue_jump = {"ok": false, "placement_id": placement_id}
+	if placement_id < 0 or core == null or _editing_blocked() or mode != "mayor":
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	var placement := _advisor_placement_for_focus(placement_id)
+	if placement.is_empty():
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	var focus := _placement_toast_focus(placement)
+	if focus.is_empty():
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	var selected_before := selected_id
+	var paused_before := time_paused
+	var record := _fly_camera_to_focus(focus)
+	if record.is_empty():
+		if construction_queue_panel != null:
+			construction_queue_panel.announce_jump(placement_id, false)
+		return false
+	_last_construction_queue_jump = {
+		"ok": true,
+		"placement_id": placement_id,
+		"focus": focus.duplicate(true),
+		"camera": record.duplicate(true),
+		"instant": bool(record.get("instant", false)),
+		"selected_before": selected_before,
+		"selected_after": selected_id,
+		"paused_before": paused_before,
+		"paused_after": time_paused,
+	}
+	if construction_queue_panel != null:
+		construction_queue_panel.announce_jump(placement_id, true)
+	return true
+
+
+func last_construction_queue_jump() -> Dictionary:
+	return _last_construction_queue_jump.duplicate(true)
 
 
 func _advisor_open_overlay(overlay: String) -> bool:
