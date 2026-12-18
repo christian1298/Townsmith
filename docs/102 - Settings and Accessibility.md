@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - settings
@@ -38,11 +38,14 @@ user://profiles/<id>/input_bindings.cfg
 user://profiles/<id>/editor_prefs.cfg
 user://profiles/<id>/onboarding.cfg
 user://profiles/<id>/first_hour.cfg
+user://profiles/<id>/policy_presets.cfg
 ```
 
 The first-hour guide dismissal follows the same rule: `default` writes
 `user://first_hour.cfg`, while a named profile writes
 `user://profiles/<id>/first_hour.cfg`.
+
+Saved policy presets from the standalone policy editor follow the same profile layout: `default` writes `user://policy_presets.cfg`, while a named profile writes `user://profiles/<id>/policy_presets.cfg`. The folder is created lazily by the first preset save, never by a load, and a missing/corrupt/future-version file falls back to an empty saved-preset list. Each file is a versioned `[presets]` config holding at most 16 entries with sanitized 1–32-character names and values clamped to the bridge bounds; it is independent of world saves and the bridge registry, and only the editor's existing Create/Save changes/Confirm rates actions can write a policy. Deleting a saved preset asks for confirmation with **Cancel** focused by default and removes only that profile entry. Headless contract: `POLICY_PRESETS_SAVE status=ok checks=138 save=1 apply=1 delete=1 cancel=1 cap=1 invalid=1 persist=1 pad=1 pending=1 readonly=1 i18n=1` and `POLICY_PRESETS_SAVE_SMOKE OK` (`scripts/smoke_policy_presets_save.sh`, isolated temp `XDG_DATA_HOME`, `--profile policy_presets_save_smoke`).
 
 Pick the profile with the `--profile <id>` user argument (the args after `--`)
 or the `TOWNSMITH_PROFILE` environment variable; the flag wins. Ids are
