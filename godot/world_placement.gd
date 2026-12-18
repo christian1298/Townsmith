@@ -503,11 +503,14 @@ var toast_a11y = ToastA11y.new()
 ## construction tick reports each completed site exactly once, so this model
 ## only remembers what it already announced; a load seeds every site that is
 ## already complete, so a reload or a HUD refresh cannot replay a line. A burst
-## inside the window becomes one "N buildings completed" line instead of one
-## line per site; when it spans named districts, up to two top district groups
-## and the outside count are itemized with a bounded "and N more" tail.
+## inside the window becomes one grouped line instead of one line per site;
+## when it spans named districts, up to three top district groups, the outside
+## count, and a bounded "and N others" tail are itemized in one line.
 const CONSTRUCTION_ANNOUNCE_COALESCE_SECONDS := 0.75
-const CONSTRUCTION_GROUP_NAMED_LIMIT := 2
+const CONSTRUCTION_GROUP_NAMED_LIMIT := 3
+## Keep the rendered line (toast, history row, live region) bounded at the
+## screen-reader budget even with long user-named districts.
+const CONSTRUCTION_ANNOUNCE_TEXT_LIMIT := 120
 var _construction_announced: Dictionary = {}
 var _construction_pending: Array = []
 var _construction_pending_since := -1.0
@@ -10062,16 +10065,20 @@ func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 	if count > 1:
 		var shared := _construction_shared_district(batch, records, policies)
 		if not shared.is_empty():
-			return i18n.t("base.ui.construction.announce.batch_place", {
-				"count": i18n.format_int(count),
-				"district": shared,
-			})
+			return _construction_bounded_text(
+				i18n.t("base.ui.construction.announce.batch_place", {
+					"count": i18n.format_int(count),
+					"district": shared,
+				})
+			)
 		var groups := _construction_district_groups(batch, records, policies)
 		var named: Array = groups.get("named", [])
 		if named.is_empty():
-			return i18n.t("base.ui.construction.announce.batch", {
-				"count": i18n.format_int(count),
-			})
+			return _construction_bounded_text(
+				i18n.t("base.ui.construction.announce.batch", {
+					"count": i18n.format_int(count),
+				})
+			)
 		return _construction_grouped_text(count, named, int(groups.get("outside", 0)))
 	var placement := _placement_record(records, int(batch[0]))
 	var name := str(placement.get("name", "")).strip_edges()
@@ -10079,11 +10086,15 @@ func _construction_completion_text(batch: Array, records: Dictionary) -> String:
 		name = i18n.t("base.ui.construction.announce.building")
 	var district := _district_name_for(placement, policies)
 	if district.is_empty():
-		return i18n.t("base.ui.construction.announce.one", {"name": name})
-	return i18n.t("base.ui.construction.announce.one_place", {
-		"name": name,
-		"district": district,
-	})
+		return _construction_bounded_text(
+			i18n.t("base.ui.construction.announce.one", {"name": name})
+		)
+	return _construction_bounded_text(
+		i18n.t("base.ui.construction.announce.one_place", {
+			"name": name,
+			"district": district,
+		})
+	)
 
 
 ## Deterministic district counts for one coalesced batch: named groups sorted by
@@ -10113,37 +10124,81 @@ func _construction_district_groups(
 	return {"named": named, "outside": outside}
 
 
-## Compact localized group line. At most `CONSTRUCTION_GROUP_NAMED_LIMIT`
-## named districts are itemized, the outside count is always named when
-## non-zero, and any remaining sites collapse into one "and N more" tail.
-## Bounded by groups, never by batch or district count.
+## Localized district-group line: `2 buildings completed in Market District,
+## 1 elsewhere.` Named groups are ordered count descending then name ascending;
+## at most `CONSTRUCTION_GROUP_NAMED_LIMIT` are itemized, the outside count is
+## always named when non-zero, and omitted sites collapse into one `and N
+## others` tail. Singular/plural templates cover one-building groups and a
+## one-site tail, and the final line is clipped to the 120-character budget.
 func _construction_grouped_text(count: int, named: Array, outside: int) -> String:
+	if named.is_empty():
+		return _construction_bounded_text(
+			i18n.t("base.ui.construction.announce.batch", {
+				"count": i18n.format_int(count),
+			})
+		)
+	var sorted: Array = named.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_count := int(a.get("count", 0))
+		var b_count := int(b.get("count", 0))
+		if a_count != b_count:
+			return a_count > b_count
+		var a_name := str(a.get("name", ""))
+		var b_name := str(b.get("name", ""))
+		if a_name != b_name:
+			return a_name < b_name
+		return int(a.get("id", 0)) < int(b.get("id", 0))
+	)
 	var fragments: PackedStringArray = []
 	var listed := 0
-	var limit := mini(named.size(), CONSTRUCTION_GROUP_NAMED_LIMIT)
-	for index in limit:
-		var group: Dictionary = named[index]
+	var shown_named := mini(sorted.size(), CONSTRUCTION_GROUP_NAMED_LIMIT)
+	for index in shown_named:
+		var group: Dictionary = sorted[index]
 		var group_count := int(group.get("count", 0))
-		fragments.append(i18n.t("base.ui.construction.announce.group", {
-			"count": i18n.format_int(group_count),
-			"district": str(group.get("name", "")),
-		}))
+		if index == 0:
+			fragments.append(i18n.t(
+				"base.ui.construction.announce.group_first_one"
+				if group_count == 1
+				else "base.ui.construction.announce.group_first_many",
+				{
+					"count": i18n.format_int(group_count),
+					"district": str(group.get("name", "")),
+				}
+			))
+		else:
+			fragments.append(i18n.t("base.ui.construction.announce.group_named", {
+				"count": i18n.format_int(group_count),
+				"district": str(group.get("name", "")),
+			}))
 		listed += group_count
 	if outside > 0:
-		fragments.append(i18n.t("base.ui.construction.announce.group_outside", {
+		fragments.append(i18n.t("base.ui.construction.announce.group_elsewhere", {
 			"count": i18n.format_int(outside),
 		}))
 		listed += outside
-	var remaining := count - listed
+	var remaining := maxi(0, count - listed)
 	if remaining > 0:
-		fragments.append(i18n.t("base.ui.construction.announce.more", {
-			"count": i18n.format_int(remaining),
-		}))
+		fragments.append(i18n.t(
+			"base.ui.construction.announce.group_others_one"
+			if remaining == 1
+			else "base.ui.construction.announce.group_others_many",
+			{"count": i18n.format_int(remaining)}
+		))
 	var separator: String = i18n.t("base.ui.construction.announce.group_separator")
-	return i18n.t("base.ui.construction.announce.batch_groups", {
-		"count": i18n.format_int(count),
-		"groups": separator.join(fragments),
-	})
+	return _construction_bounded_text(
+		i18n.t("base.ui.construction.announce.group_end", {
+			"groups": separator.join(fragments),
+		})
+	)
+
+
+## Trimmed completion line clipped to the 120-character toast/live-region
+## budget. Normal lines are already short; this only guards long district names.
+func _construction_bounded_text(text: String) -> String:
+	var clipped := text.strip_edges()
+	if clipped.length() > CONSTRUCTION_ANNOUNCE_TEXT_LIMIT:
+		clipped = clipped.substr(0, CONSTRUCTION_ANNOUNCE_TEXT_LIMIT).strip_edges()
+	return clipped
 
 
 ## Only a single completion carries a world anchor. A batch spans several
