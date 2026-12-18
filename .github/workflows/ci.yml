@@ -439,6 +439,7 @@ jobs:
             smoke_condition_visuals \
             smoke_minimap \
             smoke_minimap_layers \
+            smoke_minimap_districts \
             smoke_construction_a11y \
             smoke_milestones \
             smoke_utility_lines \
