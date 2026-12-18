@@ -371,6 +371,7 @@ jobs:
             smoke_menu_settings \
             smoke_keybind_conflicts \
             smoke_pack_fonts \
+            smoke_pack_numbers \
             smoke_mod_requires \
             smoke_bug_bundle \
             smoke_env_settings; do
