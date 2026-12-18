@@ -35,7 +35,11 @@ const BOTTOM_MARGIN := 128.0
 const OPEN_SECONDS := 0.12
 const A11Y_DESCRIPTION_MAX := 200
 const A11Y_NAME_MAX := 120
+const A11Y_LIVE_MAX := 120
+const A11Y_LIVE_POLITE := 1
 const NOT_AVAILABLE := "—"
+const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
+const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
 
 ## D-023 execution order. The last entry is the finished state, not a build
 ## phase; `phase_index` 7 and `phase` "complete" select it.
@@ -112,6 +116,17 @@ const UPGRADE_ROWS := [
 	{"id": "limits", "key": "base.ui.building_detail.upgrade.row.limits", "fallback": "Structure limits"},
 ]
 
+## Read-only city-economy context rows (docs/100 B-125). The world supplies
+## bridge-derived records for the owning settlement, containing district
+## policy, effective policy summary, and the building's cached land value/rent;
+## the panel only formats them and never invents a value for an absent row.
+const CONTEXT_ROWS := [
+	{"id": "settlement", "key": "base.ui.building_detail.context.row.settlement", "fallback": "Settlement"},
+	{"id": "district", "key": "base.ui.building_detail.context.row.district", "fallback": "District"},
+	{"id": "policy", "key": "base.ui.building_detail.context.row.policy", "fallback": "Policy"},
+	{"id": "land_value", "key": "base.ui.building_detail.context.row.land_value", "fallback": "Land value"},
+]
+
 signal closed
 signal repair_requested(id: int)
 signal upgrade_requested(id: int, target_tier: int)
@@ -131,6 +146,10 @@ var _ops_widgets: Dictionary = {}
 var _ops_values: Dictionary = {}
 var _ops_missing: Dictionary = {}
 var _ops_visible_ids: PackedStringArray = PackedStringArray()
+var _context_widgets: Dictionary = {}
+var _context_values: Dictionary = {}
+var _context_missing: Dictionary = {}
+var _context_visible := false
 
 var _panel: PanelContainer
 var _title: Label
@@ -139,6 +158,8 @@ var _phase_strip: Label
 var _rows_box: VBoxContainer
 var _ops_section: VBoxContainer
 var _ops_title: Label
+var _context_section: VBoxContainer
+var _context_title: Label
 var _upgrade_section: VBoxContainer
 var _upgrade_title: Label
 var _upgrade_button: Button
@@ -150,6 +171,7 @@ var _repair_button: Button
 var _repair_benefit: Label
 var _close_button: Button
 var _hint: Label
+var _live: Label
 
 
 func _ready() -> void:
@@ -281,6 +303,7 @@ func _build_ui() -> void:
 		_row_missing[field] = false
 
 	_build_operations_section()
+	_build_context_section()
 
 	_repair_button = Button.new()
 	_repair_button.name = "Repair"
@@ -313,6 +336,15 @@ func _build_ui() -> void:
 	_hint.add_theme_font_size_override("font_size", 11)
 	_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.8))
 	column.add_child(_hint)
+
+	_live = Label.new()
+	_live.name = "BuildingDetailLive"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	column.add_child(_live)
 
 	accessibility_name = "Building details"
 	_panel.accessibility_name = "Building details"
@@ -379,6 +411,78 @@ func _build_operations_section() -> void:
 		}
 		_ops_values[field] = NOT_AVAILABLE
 		_ops_missing[field] = false
+
+
+## Read-only city-economy context rows. Built once as a fixed four-row section;
+## each refresh only rewrites text, visibility, and a11y properties, so the
+## open-card cadence allocates no controls. Rows are focusable read-only
+## buttons sharing the gold focus ring and wired into the Close button ring.
+func _build_context_section() -> void:
+	_context_section = VBoxContainer.new()
+	_context_section.name = "ContextSection"
+	_context_section.visible = false
+	_context_section.add_theme_constant_override("separation", 6)
+	_rows_box.add_child(_context_section)
+
+	_context_title = Label.new()
+	_context_title.name = "ContextTitle"
+	_context_title.add_theme_font_size_override("font_size", 13)
+	_context_title.add_theme_color_override("font_color", Color(0.98, 0.78, 0.25))
+	_context_section.add_child(_context_title)
+
+	for row_def in CONTEXT_ROWS:
+		var field := str(row_def["id"])
+		var row := VBoxContainer.new()
+		row.name = "ContextRow_%s" % field
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 0)
+		row.focus_mode = Control.FOCUS_NONE
+		row.visible = false
+		_context_section.add_child(row)
+
+		var button := Button.new()
+		button.name = "ContextButton_%s" % field
+		button.focus_mode = Control.FOCUS_ALL
+		button.flat = true
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.mouse_filter = Control.MOUSE_FILTER_STOP
+		button.custom_minimum_size = Vector2(0.0, 24.0)
+		button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		button.add_theme_font_size_override("font_size", 13)
+		button.add_theme_color_override("font_color", Color(0.88, 0.91, 0.95))
+		button.add_theme_color_override("font_focus_color", Color(0.88, 0.91, 0.95))
+		button.add_theme_color_override("font_hover_color", Color(0.88, 0.91, 0.95))
+		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+		button.add_theme_stylebox_override("focus", _make_context_focus_ring())
+		button.pressed.connect(_on_context_row_pressed.bind(field))
+		row.add_child(button)
+
+		var reason := Label.new()
+		reason.name = "Reason"
+		reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		reason.add_theme_font_size_override("font_size", 11)
+		reason.add_theme_color_override("font_color", Color(0.72, 0.72, 0.66))
+		reason.visible = false
+		row.add_child(reason)
+
+		_context_widgets[field] = {
+			"row": row,
+			"button": button,
+			"reason": reason,
+		}
+		_context_values[field] = NOT_AVAILABLE
+		_context_missing[field] = false
+
+
+func _make_context_focus_ring() -> StyleBoxFlat:
+	var ring := StyleBoxFlat.new()
+	ring.bg_color = FOCUS_FILL
+	ring.border_color = FOCUS_BORDER
+	ring.set_border_width_all(2)
+	ring.set_corner_radius_all(5)
+	return ring
 
 
 ## Material upgrade section (D-024 tiers). It sits outside the read-only
@@ -505,6 +609,22 @@ func _apply_labels() -> void:
 	_panel.accessibility_description = accessibility_description
 	_title.accessibility_name = accessibility_name
 	_title.accessibility_description = accessibility_description
+	if _context_title != null:
+		_context_title.text = _t("base.ui.building_detail.context.title", "City context")
+		_context_title.accessibility_name = _bounded_name(_t(
+			"base.ui.building_detail.context.a11y.title", "City context"))
+		_context_title.accessibility_description = _bounded(_t(
+			"base.ui.building_detail.context.a11y.description",
+			"Read-only city economy context for this building."))
+	if _live != null:
+		_live.accessibility_live = A11Y_LIVE_POLITE
+		if _live.accessibility_name.is_empty():
+			_live.accessibility_name = _bounded_live(_t(
+				"base.ui.building_detail.context.a11y.live_name",
+				"City context announcements"))
+		_live.accessibility_description = _bounded_live(_t(
+			"base.ui.building_detail.context.a11y.live_desc",
+			"Read-only settlement, district policy, and land-value context."))
 
 
 # --- state -----------------------------------------------------------------
@@ -587,6 +707,7 @@ func _apply_state() -> void:
 
 	_apply_repair_button()
 	_apply_operations()
+	_apply_context()
 	_apply_upgrade_section()
 
 
@@ -661,6 +782,211 @@ func _apply_operations() -> void:
 		reason_label.accessibility_name = _bounded_name(_t(
 			"base.ui.building_detail.a11y.reason", "Reason"))
 		reason_label.accessibility_description = _bounded(reason)
+
+
+func _apply_context() -> void:
+	if _context_section == null:
+		return
+	var context = _state.get("context", {})
+	var rows: Dictionary = {}
+	var missing_map: Dictionary = {}
+	if context is Dictionary and not (context as Dictionary).is_empty():
+		var raw_rows = (context as Dictionary).get("rows", {})
+		if raw_rows is Dictionary:
+			rows = raw_rows
+		var raw_missing = (context as Dictionary).get("missing", {})
+		if raw_missing is Dictionary:
+			missing_map = raw_missing
+	_context_visible = not rows.is_empty() or not missing_map.is_empty()
+	_context_section.visible = _context_visible
+	if not _context_visible:
+		for row_def in CONTEXT_ROWS:
+			var field := str(row_def["id"])
+			var widgets: Dictionary = _context_widgets[field]
+			var row: VBoxContainer = widgets["row"]
+			var button: Button = widgets["button"]
+			var reason_label: Label = widgets["reason"]
+			row.visible = false
+			button.text = ""
+			button.accessibility_name = ""
+			button.accessibility_description = ""
+			reason_label.text = ""
+			reason_label.visible = false
+			_context_values[field] = NOT_AVAILABLE
+			_context_missing[field] = false
+		return
+	for row_def in CONTEXT_ROWS:
+		var field := str(row_def["id"])
+		var widgets: Dictionary = _context_widgets[field]
+		var row: VBoxContainer = widgets["row"]
+		var button: Button = widgets["button"]
+		var reason_label: Label = widgets["reason"]
+		row.visible = true
+		var label_text := _t(str(row_def["key"]), str(row_def["fallback"]))
+		var value := _context_text(field, rows)
+		var reason := _context_reason(field, missing_map, rows)
+		var missing := value == NOT_AVAILABLE or value.strip_edges().is_empty()
+		if missing and value.strip_edges().is_empty():
+			value = NOT_AVAILABLE
+		_context_values[field] = value
+		_context_missing[field] = missing
+		button.text = "%s: %s" % [label_text, value]
+		reason_label.text = reason
+		reason_label.visible = missing and reason != ""
+		button.accessibility_name = _bounded_name(button.text)
+		button.accessibility_description = _bounded(
+			reason if missing and reason != "" else button.text)
+		reason_label.accessibility_name = _bounded_name(_t(
+			"base.ui.building_detail.a11y.reason", "Reason"))
+		reason_label.accessibility_description = _bounded(reason)
+	_wire_context_focus_ring()
+
+
+func _context_text(field: String, rows: Dictionary) -> String:
+	var raw = rows.get(field, null)
+	if not (raw is Dictionary):
+		return NOT_AVAILABLE
+	var entry: Dictionary = raw
+	match field:
+		"settlement", "district":
+			if bool(entry.get("outside", false)):
+				return _t("base.ui.building_detail.context.outside", "Outside")
+			var id := int(entry.get("id", -1))
+			if id < 0:
+				return NOT_AVAILABLE
+			var name := str(entry.get("name", "")).strip_edges()
+			if name == "":
+				return _t("base.ui.building_detail.context.id_line", "#{id}", {
+					"id": _int(id),
+				})
+			return _t("base.ui.building_detail.context.named_line", "{name} (#{id})", {
+				"name": name,
+				"id": _int(id),
+			})
+		"policy":
+			var parts := PackedStringArray()
+			var zone_kind := str(entry.get("zone_kind", ""))
+			if zone_kind != "" and entry.has("zone_rate"):
+				var zone_label := _t(
+					"base.ui.building_detail.context.zone.%s" % zone_kind,
+					zone_kind.capitalize())
+				parts.append(_t(
+					"base.ui.building_detail.context.zone_rate",
+					"{kind} {rate}%",
+					{
+						"kind": zone_label,
+						"rate": _int(int(entry.get("zone_rate", 100))),
+					}))
+			if entry.has("funding_percent"):
+				parts.append(_t(
+					"base.ui.building_detail.context.funding",
+					"funding {percent}%",
+					{"percent": _int(int(entry.get("funding_percent", 100)))}))
+			if entry.has("tax_multiplier"):
+				parts.append(_t(
+					"base.ui.building_detail.context.tax",
+					"tax ×{multiplier}",
+					{"multiplier": _float(float(entry.get("tax_multiplier", 1.0)), 2)}))
+			if entry.has("construction_allowed"):
+				var allowed := bool(entry.get("construction_allowed", true))
+				parts.append(_t(
+					"base.ui.building_detail.context.construction_allowed" if allowed
+						else "base.ui.building_detail.context.construction_blocked",
+					"construction allowed" if allowed else "construction blocked"))
+			if parts.is_empty():
+				return NOT_AVAILABLE
+			return " · ".join(parts)
+		"land_value":
+			if not entry.has("value"):
+				return NOT_AVAILABLE
+			var band := str(entry.get("band", "fair"))
+			var band_label := _t(
+				"base.ui.building_detail.context.band.%s" % band,
+				{"low": "Low", "fair": "Fair", "high": "High"}.get(band, "Fair"))
+			var value := _float(float(entry.get("value", 0.0)), 2)
+			if entry.has("monthly_rent"):
+				return _t(
+					"base.ui.building_detail.context.land_line",
+					"{band} · value {value} · rent {rent}/month",
+					{
+						"band": band_label,
+						"value": value,
+						"rent": _int(roundi(float(entry.get("monthly_rent", 0.0)))),
+					})
+			return _t(
+				"base.ui.building_detail.context.land_line_no_rent",
+				"{band} · value {value}",
+				{"band": band_label, "value": value})
+	return NOT_AVAILABLE
+
+
+func _context_reason(field: String, missing_map: Dictionary, rows: Dictionary) -> String:
+	var key := str(missing_map.get(field, ""))
+	if key != "":
+		return _bounded(_t(key, _fallback_reason(key)))
+	if not rows.has(field) or _context_text(field, rows) == NOT_AVAILABLE:
+		return _bounded(_t(
+			"base.ui.building_detail.missing.generic",
+			"No value is reported for this field in the current state."))
+	return ""
+
+
+func _context_button_order() -> Array:
+	var controls: Array = []
+	for row_def in CONTEXT_ROWS:
+		var widgets: Dictionary = _context_widgets.get(str(row_def["id"]), {})
+		var button = widgets.get("button", null)
+		if button != null:
+			controls.append(button)
+	if _close_button != null:
+		controls.append(_close_button)
+	return controls
+
+
+func _wire_context_focus_ring() -> void:
+	var ring := _context_button_order()
+	if ring.size() < 2:
+		return
+	for index in ring.size():
+		var previous: Control = ring[(index - 1 + ring.size()) % ring.size()]
+		var next: Control = ring[(index + 1) % ring.size()]
+		(ring[index] as Control).focus_neighbor_top = previous.get_path()
+		(ring[index] as Control).focus_neighbor_bottom = next.get_path()
+
+
+func _on_context_row_pressed(field: String) -> void:
+	if not _open:
+		return
+	var widgets: Dictionary = _context_widgets.get(field, {})
+	var button = widgets.get("button", null)
+	if button == null:
+		return
+	_announce_live(str((button as Button).accessibility_name))
+
+
+func _announce_context_on_reveal() -> void:
+	if _live == null or not _context_visible:
+		return
+	var parts := PackedStringArray()
+	for row_def in CONTEXT_ROWS:
+		var field := str(row_def["id"])
+		var label_text := _t(str(row_def["key"]), str(row_def["fallback"]))
+		parts.append("%s: %s" % [label_text, str(_context_values.get(field, NOT_AVAILABLE))])
+	var summary := " · ".join(parts)
+	_announce_live(_t(
+		"base.ui.building_detail.context.a11y.live",
+		"City context: {summary}",
+		{"summary": summary}))
+
+
+func _announce_live(text: String) -> void:
+	if _live == null:
+		return
+	var bounded := _bounded_live(text)
+	_live.text = bounded
+	_live.accessibility_name = bounded
+	_live.accessibility_description = bounded
+	_live.accessibility_live = A11Y_LIVE_POLITE
 
 
 func _apply_repair_button() -> void:
@@ -1356,6 +1682,7 @@ func open() -> bool:
 		_panel.modulate.a = 1.0
 	else:
 		UiMotion.fade_in(_panel, OPEN_SECONDS)
+	_announce_context_on_reveal()
 	return true
 
 
@@ -1365,6 +1692,8 @@ func close() -> bool:
 		return false
 	_open = false
 	visible = false
+	if _live != null:
+		_live.text = ""
 	_reset_upgrade_confirm()
 	release_focus()
 	closed.emit()
@@ -1386,7 +1715,39 @@ func focus_panel() -> bool:
 
 
 func focus_inside() -> bool:
-	return _close_button != null and _close_button.has_focus()
+	if _close_button != null and _close_button.has_focus():
+		return true
+	return context_has_row_focus()
+
+
+## Pad up/down walks the read-only context rows and Close in one cyclic ring.
+## Accept on a context row announces it politely; other controls fall through
+## to the GUI/world so the card's action buttons keep their own behavior.
+func handle_pad(action: String) -> bool:
+	if not _open or not visible or not _context_visible:
+		return false
+	var ring := _context_button_order()
+	if ring.size() < 2:
+		return false
+	var index := -1
+	for i in ring.size():
+		if (ring[i] as Control).has_focus():
+			index = i
+			break
+	match action:
+		"ui_up":
+			var up_index := ring.size() - 1 if index < 0 else posmod(index - 1, ring.size())
+			(ring[up_index] as Control).grab_focus()
+			return true
+		"ui_down":
+			var down_index := 0 if index < 0 else posmod(index + 1, ring.size())
+			(ring[down_index] as Control).grab_focus()
+			return true
+		"ui_accept":
+			if index >= 0 and index < CONTEXT_ROWS.size():
+				_on_context_row_pressed(str(CONTEXT_ROWS[index]["id"]))
+				return true
+	return false
 
 
 func focus_owner_path() -> String:
@@ -1496,6 +1857,108 @@ func operation_missing(field: String) -> bool:
 	return bool(_ops_missing.get(field, false))
 
 
+# --- context smoke interface ---------------------------------------------
+
+func context_visible() -> bool:
+	return _context_visible and _context_section != null and _context_section.visible
+
+
+func context_title_text() -> String:
+	return _context_title.text if _context_title != null else ""
+
+
+func context_order() -> PackedStringArray:
+	var fields := PackedStringArray()
+	for row_def in CONTEXT_ROWS:
+		fields.append(str(row_def["id"]))
+	return fields
+
+
+func context_value(field: String) -> String:
+	return str(_context_values.get(field, NOT_AVAILABLE))
+
+
+func context_reason(field: String) -> String:
+	var widgets: Dictionary = _context_widgets.get(field, {})
+	var reason: Label = widgets.get("reason", null)
+	return str(reason.text) if reason != null else ""
+
+
+func context_missing(field: String) -> bool:
+	return bool(_context_missing.get(field, false))
+
+
+func context_has_row_focus() -> bool:
+	for row_def in CONTEXT_ROWS:
+		var widgets: Dictionary = _context_widgets.get(str(row_def["id"]), {})
+		var button = widgets.get("button", null)
+		if button != null and (button as Button).has_focus():
+			return true
+	return false
+
+
+func context_focused_row() -> String:
+	for row_def in CONTEXT_ROWS:
+		var field := str(row_def["id"])
+		var widgets: Dictionary = _context_widgets.get(field, {})
+		var button = widgets.get("button", null)
+		if button != null and (button as Button).has_focus():
+			return field
+	return ""
+
+
+func focus_context_first() -> bool:
+	if not _open or not visible or not _context_visible:
+		return false
+	var widgets: Dictionary = _context_widgets.get(str(CONTEXT_ROWS[0]["id"]), {})
+	var button = widgets.get("button", null)
+	if button == null:
+		return false
+	(button as Button).grab_focus()
+	return (button as Button).has_focus()
+
+
+func focus_context_row(field: String) -> bool:
+	if not _open or not visible or not _context_visible:
+		return false
+	var widgets: Dictionary = _context_widgets.get(field, {})
+	var button = widgets.get("button", null)
+	if button == null:
+		return false
+	(button as Button).grab_focus()
+	return (button as Button).has_focus()
+
+
+func context_focus_style_present() -> bool:
+	if _context_widgets.is_empty():
+		return false
+	var widgets: Dictionary = _context_widgets.get(str(CONTEXT_ROWS[0]["id"]), {})
+	var button = widgets.get("button", null)
+	return button != null and (button as Button).has_theme_stylebox_override("focus")
+
+
+func context_focus_neighbors_ok() -> bool:
+	for row_def in CONTEXT_ROWS:
+		var widgets: Dictionary = _context_widgets.get(str(row_def["id"]), {})
+		var button = widgets.get("button", null)
+		if button == null or (button as Button).focus_neighbor_top.is_empty() \
+				or (button as Button).focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func live_region() -> Label:
+	return _live
+
+
+func live_text() -> String:
+	return _live.text if _live != null else ""
+
+
+func live_level() -> int:
+	return int(_live.accessibility_live) if _live != null else 0
+
+
 # --- upgrade smoke interface ----------------------------------------------
 
 func upgrade_section_visible() -> bool:
@@ -1587,6 +2050,25 @@ func cancel_upgrade() -> bool:
 	return not _upgrade_confirm_open
 
 
+func context_snapshot_rows() -> Array:
+	var rows: Array = []
+	for row_def in CONTEXT_ROWS:
+		var field := str(row_def["id"])
+		var widgets: Dictionary = _context_widgets.get(field, {})
+		var button = widgets.get("button", null)
+		var label_text := _t(str(row_def["key"]), str(row_def["fallback"]))
+		rows.append({
+			"id": field,
+			"label": label_text,
+			"value": context_value(field),
+			"missing": context_missing(field),
+			"reason": context_reason(field),
+			"name": (button as Button).accessibility_name if button != null else "",
+			"description": (button as Button).accessibility_description if button != null else "",
+		})
+	return rows
+
+
 func accessibility_snapshot() -> Dictionary:
 	var rows: Array = []
 	for row_def in ROWS:
@@ -1651,6 +2133,20 @@ func accessibility_snapshot() -> Dictionary:
 			},
 			"rows": ops_rows,
 		},
+		"context": {
+			"visible": context_visible(),
+			"title": {
+				"name": _context_title.accessibility_name if _context_title != null else "",
+				"description": _context_title.accessibility_description if _context_title != null else "",
+			},
+			"rows": context_snapshot_rows(),
+			"live": {
+				"name": _live.accessibility_name if _live != null else "",
+				"description": _live.accessibility_description if _live != null else "",
+				"text": _live.text if _live != null else "",
+				"level": int(_live.accessibility_live) if _live != null else 0,
+			},
+		},
 		"upgrade": {
 			"visible": upgrade_section_visible(),
 			"title": {
@@ -1700,6 +2196,13 @@ func _bounded_name(text: String) -> String:
 	var trimmed := text.strip_edges()
 	if trimmed.length() > A11Y_NAME_MAX:
 		return trimmed.substr(0, A11Y_NAME_MAX).strip_edges()
+	return trimmed
+
+
+func _bounded_live(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() > A11Y_LIVE_MAX:
+		return trimmed.substr(0, A11Y_LIVE_MAX).strip_edges()
 	return trimmed
 
 
