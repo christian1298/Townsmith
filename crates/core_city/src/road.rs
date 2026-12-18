@@ -362,6 +362,11 @@ pub enum RoadError {
         /// Segment id that was not changed.
         id: u64,
     },
+    /// The segment is not one-way and has no travel direction to reverse.
+    NotOneWay {
+        /// Requested segment id.
+        id: u64,
+    },
 }
 
 impl RoadError {
@@ -387,6 +392,7 @@ impl RoadError {
             Self::IdExhausted => "id_exhausted",
             Self::UnknownId { .. } => "unknown_id",
             Self::DirectionConflict { .. } => "direction_conflict",
+            Self::NotOneWay { .. } => "not_one_way",
         }
     }
 }
@@ -433,6 +439,9 @@ impl fmt::Display for RoadError {
                 formatter,
                 "road {id} would contradict an overlapping one-way run"
             ),
+            Self::NotOneWay { id } => {
+                write!(formatter, "road {id} is two-way and has no direction")
+            }
         }
     }
 }
@@ -667,20 +676,45 @@ impl RoadStore {
             .iter()
             .position(|road| road.id == id)
             .ok_or(RoadError::UnknownId { id })?;
-        if one_way && self.one_way_conflict(index) {
+        if one_way && self.one_way_conflict(index, &self.roads[index]) {
             return Err(RoadError::DirectionConflict { id });
         }
         self.roads[index].one_way = one_way;
         Ok(self.roads[index].clone())
     }
 
-    /// Whether `index` overlaps a collinear one-way segment running the other
-    /// way.
-    fn one_way_conflict(&self, index: usize) -> bool {
-        let road = &self.roads[index];
-        let along_x = road.runs_along_x();
-        let (line, min, max) = segment_span(road);
-        let direction = segment_direction(road);
+    /// Reverse one committed one-way segment's travel direction in place.
+    ///
+    /// Swaps `start` and `end` while keeping the id, width, surface tier,
+    /// geometry, and recorded build charge unchanged, so cached routes keyed
+    /// by the id stay addressable while the stored checksum and directed road
+    /// graph both change. Fails with [`RoadError::NotOneWay`] when the segment
+    /// is two-way, and with [`RoadError::DirectionConflict`] when the reversed
+    /// run would contradict an overlapping one-way segment.
+    pub fn reverse_one_way(&mut self, id: u64) -> Result<RoadSegment, RoadError> {
+        let index = self
+            .roads
+            .iter()
+            .position(|road| road.id == id)
+            .ok_or(RoadError::UnknownId { id })?;
+        if !self.roads[index].one_way {
+            return Err(RoadError::NotOneWay { id });
+        }
+        let mut reversed = self.roads[index].clone();
+        std::mem::swap(&mut reversed.start, &mut reversed.end);
+        if self.one_way_conflict(index, &reversed) {
+            return Err(RoadError::DirectionConflict { id });
+        }
+        self.roads[index] = reversed;
+        Ok(self.roads[index].clone())
+    }
+
+    /// Whether `candidate` for entry `index` overlaps a collinear one-way
+    /// segment running the other way.
+    fn one_way_conflict(&self, index: usize, candidate: &RoadSegment) -> bool {
+        let along_x = candidate.runs_along_x();
+        let (line, min, max) = segment_span(candidate);
+        let direction = segment_direction(candidate);
         self.roads.iter().enumerate().any(|(other_index, other)| {
             if other_index == index || !other.one_way || other.runs_along_x() != along_x {
                 return false;
@@ -1297,6 +1331,72 @@ mod tests {
             "direction_conflict"
         );
         assert!(store.set_one_way(3, false).is_ok());
+    }
+
+    #[test]
+    fn reverse_one_way_swaps_endpoints_and_keeps_checksum_stable() {
+        let mut store = RoadStore::new(2026);
+        let mut req = request(true);
+        req.one_way = true;
+        let road = store.add(&req, flat).expect("road");
+        let directed_checksum = store.checksum();
+        assert_eq!(store.set_one_way(road.id, true).expect("no-op"), road);
+        assert_eq!(store.checksum(), directed_checksum);
+
+        let reversed = store.reverse_one_way(road.id).expect("reverse");
+        assert!(reversed.one_way);
+        assert_eq!(reversed.id, road.id);
+        assert_eq!(reversed.start, road.end);
+        assert_eq!(reversed.end, road.start);
+        assert_eq!(reversed.width_m, road.width_m);
+        assert_eq!(reversed.tier, road.tier);
+        assert_ne!(store.checksum(), directed_checksum);
+
+        let restored = store.reverse_one_way(road.id).expect("reverse back");
+        assert_eq!(restored, road);
+        assert_eq!(store.checksum(), directed_checksum);
+
+        let two_way = store.set_one_way(road.id, false).expect("clear");
+        let cleared_checksum = store.checksum();
+        assert!(!two_way.one_way);
+        assert_eq!(
+            store.reverse_one_way(road.id).expect_err("two-way").code(),
+            "not_one_way"
+        );
+        assert_eq!(store.checksum(), cleared_checksum);
+        assert_eq!(
+            store.reverse_one_way(99).expect_err("unknown").code(),
+            "unknown_id"
+        );
+    }
+
+    #[test]
+    fn reverse_one_way_rejects_an_overlapping_opposite_run() {
+        let mut store = RoadStore::new(1);
+        let mut first = store.add(&request(true), flat).expect("road");
+        first.id = 2;
+        first.start = [105, 100];
+        first.end = [115, 100];
+        first.one_way = true;
+        let mut second = first.clone();
+        second.id = 3;
+        // Overlapping runs in the same stored direction would be rejected by
+        // add(), so pin the conflict guard directly. Reversing either one
+        // would claim the opposite direction over the shared cells.
+        store.roads = vec![first, second];
+        store.next_id = 4;
+        let before = store.checksum();
+        assert_eq!(
+            store.reverse_one_way(2).expect_err("conflict").code(),
+            "direction_conflict"
+        );
+        assert_eq!(
+            store.reverse_one_way(3).expect_err("conflict").code(),
+            "direction_conflict"
+        );
+        assert_eq!(store.checksum(), before);
+        assert!(store.set_one_way(2, false).is_ok());
+        assert_ne!(store.checksum(), before);
     }
 
     #[test]
