@@ -336,6 +336,9 @@ const TABLE := [
 	{"id": "dashboard", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F1, "mod": "none"},
 	]},
+	{"id": "dashboard_index", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
+		{"kind": "key", "code": KEY_HOME, "mod": "none"},
+	]},
 	{"id": "citizen_panel", "group": "world", "contexts": ["world"], "rebindable": false, "slots": [
 		{"kind": "key", "code": KEY_F2, "mod": "none"},
 	]},
