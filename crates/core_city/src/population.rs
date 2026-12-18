@@ -2054,6 +2054,109 @@ mod tests {
     }
 
     #[test]
+    fn reversed_one_way_rebuilds_cached_commute_distance() {
+        fn road(
+            id: u64,
+            start: [i32; 2],
+            end: [i32; 2],
+            one_way: bool,
+        ) -> crate::road::RoadSegment {
+            crate::road::RoadSegment {
+                id,
+                start,
+                end,
+                width_m: 8,
+                one_way,
+                tier: crate::road::RoadTier::Dirt,
+            }
+        }
+        let homes = [Home {
+            id: 1,
+            capacity: 1,
+            center: [0.0, 0.0],
+        }];
+        let workplaces = [Workplace {
+            id: 10,
+            slots: 1,
+            center: [20.0, 20.0],
+        }];
+        let forward = RoadGraph::build(&[
+            road(1, [0, 0], [20, 0], true),
+            road(2, [20, 0], [20, 20], true),
+        ])
+        .expect("forward graph");
+        let reversed = RoadGraph::build(&[
+            road(1, [20, 0], [0, 0], true),
+            road(2, [20, 20], [20, 0], true),
+        ])
+        .expect("reverse graph");
+        assert_ne!(forward.checksum(), reversed.checksum());
+
+        let mut cached = CityRuntime::new(2026);
+        cached.set_move_in_per_second(2.0);
+        let mut uncached = CityRuntime::new(2026);
+        uncached.set_move_in_per_second(2.0);
+        let mut cache = FlowFieldCache::new(2);
+
+        cached.tick_with_supplies_and_roads_cached(
+            1.0,
+            &homes,
+            &workplaces,
+            1.0,
+            1.0,
+            1.0,
+            Some(&forward),
+            &mut cache,
+        );
+        uncached.tick_with_supplies_and_roads(
+            1.0,
+            &homes,
+            &workplaces,
+            1.0,
+            1.0,
+            1.0,
+            Some(&forward),
+        );
+        assert!((cached.households[&1].commute_m - 40.0).abs() < 0.001);
+        assert_eq!(cached.checksum(), uncached.checksum());
+        assert_eq!(cache.misses(), 1);
+        assert_eq!(cache.hits(), 0);
+        let forward_checksum = cached.checksum();
+
+        // Home can no longer reach the workplace against the reversed one-way
+        // route; the cached tick must rebuild instead of keeping the 40 m
+        // forward field, and fall back to straight-line distance.
+        cached.tick_with_supplies_and_roads_cached(
+            1.0,
+            &homes,
+            &workplaces,
+            1.0,
+            1.0,
+            1.0,
+            Some(&reversed),
+            &mut cache,
+        );
+        uncached.tick_with_supplies_and_roads(
+            1.0,
+            &homes,
+            &workplaces,
+            1.0,
+            1.0,
+            1.0,
+            Some(&reversed),
+        );
+        let straight = RoadGraph::straight_line_m([0.0, 0.0], [20.0, 20.0]);
+        assert!((cached.households[&1].commute_m - straight).abs() < 0.001);
+        assert!((uncached.households[&1].commute_m - straight).abs() < 0.001);
+        assert_eq!(cached.checksum(), uncached.checksum());
+        assert_ne!(cached.checksum(), forward_checksum);
+        assert_eq!(cache.misses(), 2);
+        assert_eq!(cache.rebuilds(), 1);
+        assert_eq!(cache.hits(), 0);
+        assert!(!cached.staffing.is_empty());
+    }
+
+    #[test]
     fn a_workplace_shortage_assigns_the_closest_household() {
         let mut runtime = CityRuntime::new(2026);
         runtime.set_move_in_per_second(2.0);
