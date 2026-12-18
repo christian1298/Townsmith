@@ -32,6 +32,7 @@ extends Control
 ## drops the instance (and therefore the registry); it does not save or load.
 
 const WorldI18n = preload("res://world_i18n.gd")
+const Profile = preload("res://profile.gd")
 
 const SUITE := "policy_editor"
 const DEFAULT_SEED := 2026
@@ -90,6 +91,15 @@ const PRESETS := {
 }
 ## Display, a11y, and pad-focus order for the Preset row.
 const PRESET_KEYS := ["residential", "commercial", "industrial", "balanced"]
+## User-saved named presets live in the active profile's config file, never in
+## the bridge registry or a world save. Values are clamped to the same bounds
+## the built-in templates use, and the count/name are bounded so a corrupt file
+## cannot grow the list or leak a long accessibility string.
+const SAVED_PRESET_LIMIT := 16
+const SAVED_PRESET_NAME_MAX := 32
+const SAVED_PRESET_SECTION := "presets"
+const SAVED_PRESET_VERSION := 1
+const MAX_SAVED_A11Y_DESCRIPTION := 120
 ## Reference tax base for the read-only monthly projection. The policy editor
 ## is standalone, so it deliberately projects a fixed sample rather than an
 ## empty local city; the arithmetic is the treasury's own tax formula.
@@ -168,6 +178,11 @@ const GAMEPAD_FOCUS_RING := [
 	"rate_confirm",
 	"rate_cancel",
 	"remove",
+	"saved_name",
+	"saved_save",
+	"saved_list",
+	"saved_apply",
+	"saved_delete",
 	"preset_residential",
 	"preset_commercial",
 	"preset_industrial",
@@ -242,11 +257,36 @@ var _preset_hint_label: Label
 var _preset_status_label: Label
 var _preset_cancel_button: Button
 
+## Saved named presets for the active profile.
+var _saved_presets: Array = []
+var _presets_path := ""
+var _saved_delete_name := ""
+var _saved_preset_active_name := ""
+var _saved_status_key := ""
+var _saved_status_params := {}
+var _saved_status_error := false
+var _saved_preset_title_label: Label
+var _saved_preset_hint_label: Label
+var _saved_preset_name_label: Label
+var _saved_preset_name_edit: LineEdit
+var _saved_preset_save_button: Button
+var _saved_preset_list: ItemList
+var _saved_preset_empty_label: Label
+var _saved_preset_apply_button: Button
+var _saved_preset_delete_button: Button
+var _saved_delete_confirm_row: HBoxContainer
+var _saved_delete_prompt_label: Label
+var _saved_delete_confirm_button: Button
+var _saved_delete_cancel_button: Button
+var _saved_preset_status_label: Label
+
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	smoke_mode = args.has("--smoke")
 	_i18n = WorldI18n.new()
+	_presets_path = Profile.policy_presets_path()
+	_saved_presets = _read_saved_presets(_presets_path)
 	_build_ui()
 	_reset_session(false)
 	if smoke_mode:
@@ -513,6 +553,7 @@ func _select_policy(id: int) -> void:
 		_set_rate_state(_default_zone_rates(), _default_zone_rates())
 		_preset_key = ""
 		_preset_restore = {}
+		_saved_preset_active_name = ""
 		_refresh_preset_status()
 		_refresh_accessibility()
 		return
@@ -544,6 +585,7 @@ func _load_form(policy: Dictionary) -> void:
 	_set_rate_state(rates, rates)
 	_preset_key = ""
 	_preset_restore = {}
+	_saved_preset_active_name = ""
 	_refresh_preset_status()
 
 
@@ -804,6 +846,7 @@ func _form_snapshot() -> Dictionary:
 		"allowlist": _allowlist_edit.text,
 		"rates": _rate_pending.duplicate(),
 		"preset_key": _preset_key,
+		"saved_preset_active": _saved_preset_active_name,
 	}
 
 
@@ -825,6 +868,7 @@ func _restore_form_snapshot(snapshot: Dictionary) -> void:
 	_preset_loading = false
 	_set_rate_state(_rate_original, snapshot.get("rates", _default_zone_rates()))
 	_preset_key = str(snapshot.get("preset_key", ""))
+	_saved_preset_active_name = str(snapshot.get("saved_preset_active", ""))
 	_refresh_preset_status()
 
 
@@ -837,6 +881,7 @@ func _apply_preset(key: String) -> Dictionary:
 	_preset_restore = _form_snapshot()
 	var applied := _apply_preset_values(preset)
 	_preset_key = key
+	_saved_preset_active_name = ""
 	_refresh_preset_status()
 	_set_message(
 		_i18n.t("base.ui.policy_presets.applied", {"preset": _preset_label(key)}),
@@ -862,9 +907,25 @@ func _apply_preset_values(values: Dictionary) -> Dictionary:
 	_tax.set_value_no_signal(tax)
 	_funding.set_value_no_signal(funding)
 	_construction.set_pressed_no_signal(construction)
+	var applied := {"tax": tax, "funding": funding, "construction": construction}
+	if values.has("center_x"):
+		var center_x := clampf(float(values.get("center_x", 0.0)), -MAX_WORLD_COORD_M, MAX_WORLD_COORD_M)
+		_center_x.set_value_no_signal(center_x)
+		applied["center_x"] = center_x
+	if values.has("center_z"):
+		var center_z := clampf(float(values.get("center_z", 0.0)), -MAX_WORLD_COORD_M, MAX_WORLD_COORD_M)
+		_center_z.set_value_no_signal(center_z)
+		applied["center_z"] = center_z
+	if values.has("radius_m"):
+		var radius_m := clampf(float(values.get("radius_m", DEFAULT_RADIUS_M)), MIN_RADIUS_M, MAX_RADIUS_M)
+		_radius.set_value_no_signal(radius_m)
+		applied["radius_m"] = radius_m
+	if values.has("allowlist"):
+		var allowlist := str(values.get("allowlist", "")).strip_edges()
+		_allowlist_edit.text = allowlist
+		applied["allowlist"] = allowlist
 	_set_rate_state(_rate_original, rates)
 	_preset_loading = false
-	var applied := {"tax": tax, "funding": funding, "construction": construction}
 	applied.merge(rates)
 	return applied
 
@@ -892,6 +953,7 @@ func _mark_custom() -> void:
 	if _preset_loading:
 		return
 	_preset_key = ""
+	_saved_preset_active_name = ""
 	_refresh_preset_status()
 
 
@@ -901,6 +963,58 @@ func _on_form_field_changed(_value = null) -> void:
 
 func _on_preset_pressed(key: String) -> void:
 	_apply_preset(key)
+
+
+func _on_saved_preset_save_pressed() -> void:
+	if not _saved_delete_name.is_empty():
+		_report_saved_error("delete_pending")
+		return
+	save_current_form_as_preset(_saved_preset_name_edit.text)
+
+
+func _on_saved_preset_apply_pressed() -> void:
+	if not _saved_delete_name.is_empty():
+		_report_saved_error("delete_pending")
+		return
+	var index := _selected_saved_index()
+	if index < 0:
+		_report_saved_error("no_selection")
+		return
+	apply_saved_preset_by_name(str((_saved_presets[index] as Dictionary).get("name", "")))
+
+
+func _on_saved_preset_delete_pressed() -> void:
+	if not _saved_delete_name.is_empty():
+		_report_saved_error("delete_pending")
+		return
+	var index := _selected_saved_index()
+	if index < 0:
+		_report_saved_error("no_selection")
+		return
+	request_delete_saved_preset(str((_saved_presets[index] as Dictionary).get("name", "")))
+
+
+func _on_saved_preset_selected(index: int) -> void:
+	if _saved_preset_list == null or index < 0:
+		return
+	_refresh_saved_controls()
+	_refresh_accessibility()
+
+
+func _on_saved_preset_item_activated(index: int) -> void:
+	if index < 0 or index >= _saved_presets.size():
+		return
+	if not _saved_delete_name.is_empty():
+		return
+	apply_saved_preset_by_name(str((_saved_presets[index] as Dictionary).get("name", "")))
+
+
+func _on_saved_delete_confirm_pressed() -> void:
+	confirm_delete_saved_preset()
+
+
+func _on_saved_delete_cancel_pressed() -> void:
+	cancel_delete_saved_preset()
 
 
 ## Preset whose values exactly match the form, or an empty string.
@@ -933,7 +1047,11 @@ func _refresh_preset_status() -> void:
 	var applied := not _preset_key.is_empty()
 	var key := _preset_key if applied else _preset_for_values()
 	var text := ""
-	if key.is_empty():
+	if not _saved_preset_active_name.is_empty() and not applied:
+		text = _i18n.t("base.ui.policy_presets.saved_active", {
+			"preset": _saved_preset_active_name,
+		})
+	elif key.is_empty():
 		text = _i18n.t("base.ui.policy_presets.custom")
 	elif applied:
 		text = _i18n.t("base.ui.policy_presets.active", {"preset": _preset_label(key)})
@@ -961,6 +1079,529 @@ func _refresh_preset_labels() -> void:
 	if _preset_cancel_button != null:
 		_preset_cancel_button.text = _i18n.t("base.ui.policy_presets.cancel")
 	_refresh_preset_status()
+	_refresh_saved_preset_labels()
+
+
+# --- Saved named presets ---------------------------------------------------
+
+func saved_presets_path() -> String:
+	return _presets_path
+
+
+func saved_preset_count() -> int:
+	return _saved_presets.size()
+
+
+func saved_preset_names() -> PackedStringArray:
+	var names := PackedStringArray()
+	for entry in _saved_presets:
+		names.append(str((entry as Dictionary).get("name", "")))
+	return names
+
+
+func saved_preset_values(preset_name: String) -> Dictionary:
+	for entry in _saved_presets:
+		if str((entry as Dictionary).get("name", "")) == preset_name:
+			return _normalize_saved_values((entry as Dictionary).get("values", {}))
+	return {}
+
+
+func saved_delete_pending_name() -> String:
+	return _saved_delete_name
+
+
+func saved_preset_status_text() -> String:
+	return _saved_preset_status_label.text if _saved_preset_status_label != null else ""
+
+
+func _sanitize_saved_preset_name(raw: String) -> String:
+	var out := ""
+	var pending_space := false
+	for index in raw.length():
+		var code := raw.unicode_at(index)
+		if code == 32 or code == 9 or code == 10 or code == 13:
+			if not out.is_empty():
+				pending_space = true
+			continue
+		if pending_space:
+			out += " "
+			pending_space = false
+		out += raw.substr(index, 1)
+	return out
+
+
+func _check_saved_preset_name(raw: String, existing: Array) -> Dictionary:
+	var preset_name := _sanitize_saved_preset_name(raw)
+	if preset_name.is_empty():
+		return {"ok": false, "error_code": "empty_name", "name": ""}
+	for index in preset_name.length():
+		var code := preset_name.unicode_at(index)
+		if code < 32 or code == 127:
+			return {"ok": false, "error_code": "invalid_name", "name": preset_name}
+	if preset_name.length() > SAVED_PRESET_NAME_MAX:
+		return {"ok": false, "error_code": "invalid_name", "name": preset_name}
+	var folded := preset_name.to_lower()
+	for entry in existing:
+		if str((entry as Dictionary).get("name", "")).to_lower() == folded:
+			return {"ok": false, "error_code": "duplicate_name", "name": preset_name}
+	return {"ok": true, "error_code": "", "name": preset_name}
+
+
+func _clamped_saved_number(raw, fallback: float, min_value: float, max_value: float) -> float:
+	if typeof(raw) != TYPE_INT and typeof(raw) != TYPE_FLOAT:
+		return fallback
+	var value := float(raw)
+	if not is_finite(value):
+		return fallback
+	return clampf(value, min_value, max_value)
+
+
+## Clamp and validate one saved preset's values to the same bridge bounds as
+## the built-in templates and form. Unknown fields fall back to safe defaults.
+func _normalize_saved_values(raw: Dictionary) -> Dictionary:
+	var rates := _default_zone_rates()
+	var raw_rates = raw.get("rates", {})
+	if raw_rates is Dictionary:
+		for zone in ZONE_RATE_KEYS:
+			rates[zone] = int(round(_clamped_saved_number(
+				raw_rates.get(zone, 100), 100.0, float(MIN_ZONE_RATE), float(MAX_ZONE_RATE)
+			)))
+	var raw_allowlist = raw.get("allowlist", "")
+	return {
+		"tax": _clamped_saved_number(raw.get("tax", DEFAULT_TAX), DEFAULT_TAX, MIN_TAX, MAX_TAX),
+		"funding": _clamped_saved_number(
+			raw.get("funding", DEFAULT_FUNDING), DEFAULT_FUNDING, MIN_FUNDING, MAX_FUNDING
+		),
+		"construction": bool(raw.get("construction", true)),
+		"center_x": _clamped_saved_number(
+			raw.get("center_x", 0.0), 0.0, -MAX_WORLD_COORD_M, MAX_WORLD_COORD_M
+		),
+		"center_z": _clamped_saved_number(
+			raw.get("center_z", 0.0), 0.0, -MAX_WORLD_COORD_M, MAX_WORLD_COORD_M
+		),
+		"radius_m": _clamped_saved_number(
+			raw.get("radius_m", DEFAULT_RADIUS_M), DEFAULT_RADIUS_M, MIN_RADIUS_M, MAX_RADIUS_M
+		),
+		"allowlist": str(raw_allowlist).strip_edges() if typeof(raw_allowlist) == TYPE_STRING else "",
+		"rates": rates,
+	}
+
+
+func _form_saved_values() -> Dictionary:
+	return _normalize_saved_values({
+		"tax": _tax.value,
+		"funding": _funding.value,
+		"construction": _construction.button_pressed,
+		"center_x": _center_x.value,
+		"center_z": _center_z.value,
+		"radius_m": _radius.value,
+		"allowlist": _allowlist_edit.text,
+		"rates": _rate_pending.duplicate(),
+	})
+
+
+func _read_saved_presets(path: String) -> Array:
+	if not FileAccess.file_exists(path):
+		return []
+	var config := ConfigFile.new()
+	if config.load(path) != OK:
+		return []
+	var raw_version = config.get_value(SAVED_PRESET_SECTION, "version", 0)
+	if typeof(raw_version) != TYPE_INT and typeof(raw_version) != TYPE_FLOAT:
+		return []
+	if int(raw_version) != SAVED_PRESET_VERSION:
+		return []
+	var raw_count = config.get_value(SAVED_PRESET_SECTION, "count", 0)
+	if typeof(raw_count) != TYPE_INT and typeof(raw_count) != TYPE_FLOAT:
+		return []
+	var count := clampi(int(raw_count), 0, SAVED_PRESET_LIMIT)
+	var loaded: Array = []
+	for index in count:
+		var raw_name = config.get_value(SAVED_PRESET_SECTION, "name_%d" % index, "")
+		if typeof(raw_name) != TYPE_STRING:
+			continue
+		var checked := _check_saved_preset_name(str(raw_name), loaded)
+		if not bool(checked.get("ok", false)):
+			continue
+		loaded.append({
+			"name": str(checked["name"]),
+			"values": _normalize_saved_values({
+				"tax": config.get_value(SAVED_PRESET_SECTION, "tax_%d" % index, DEFAULT_TAX),
+				"funding": config.get_value(
+					SAVED_PRESET_SECTION, "funding_%d" % index, DEFAULT_FUNDING
+				),
+				"construction": config.get_value(
+					SAVED_PRESET_SECTION, "construction_%d" % index, true
+				),
+				"center_x": config.get_value(SAVED_PRESET_SECTION, "center_x_%d" % index, 0.0),
+				"center_z": config.get_value(SAVED_PRESET_SECTION, "center_z_%d" % index, 0.0),
+				"radius_m": config.get_value(
+					SAVED_PRESET_SECTION, "radius_m_%d" % index, DEFAULT_RADIUS_M
+				),
+				"allowlist": config.get_value(SAVED_PRESET_SECTION, "allowlist_%d" % index, ""),
+				"rates": {
+					"residential": config.get_value(
+						SAVED_PRESET_SECTION, "residential_%d" % index, 100
+					),
+					"commercial": config.get_value(
+						SAVED_PRESET_SECTION, "commercial_%d" % index, 100
+					),
+					"industrial": config.get_value(
+						SAVED_PRESET_SECTION, "industrial_%d" % index, 100
+					),
+				},
+			}),
+		})
+	return loaded
+
+
+func _persist_saved_presets(next: Array) -> bool:
+	var dir := _presets_path.get_base_dir()
+	if not dir.is_empty():
+		var dir_error := DirAccess.make_dir_recursive_absolute(dir)
+		if dir_error != OK and dir_error != ERR_ALREADY_EXISTS:
+			return false
+	var config := ConfigFile.new()
+	config.set_value(SAVED_PRESET_SECTION, "version", SAVED_PRESET_VERSION)
+	config.set_value(SAVED_PRESET_SECTION, "count", next.size())
+	for index in next.size():
+		var entry: Dictionary = next[index]
+		var values := _normalize_saved_values(entry.get("values", {}))
+		var rates: Dictionary = values.get("rates", {})
+		config.set_value(SAVED_PRESET_SECTION, "name_%d" % index, str(entry.get("name", "")))
+		config.set_value(SAVED_PRESET_SECTION, "tax_%d" % index, float(values.get("tax", DEFAULT_TAX)))
+		config.set_value(
+			SAVED_PRESET_SECTION, "funding_%d" % index, float(values.get("funding", DEFAULT_FUNDING))
+		)
+		config.set_value(
+			SAVED_PRESET_SECTION, "construction_%d" % index, bool(values.get("construction", true))
+		)
+		config.set_value(
+			SAVED_PRESET_SECTION, "center_x_%d" % index, float(values.get("center_x", 0.0))
+		)
+		config.set_value(
+			SAVED_PRESET_SECTION, "center_z_%d" % index, float(values.get("center_z", 0.0))
+		)
+		config.set_value(
+			SAVED_PRESET_SECTION, "radius_m_%d" % index, float(values.get("radius_m", DEFAULT_RADIUS_M))
+		)
+		config.set_value(
+			SAVED_PRESET_SECTION, "allowlist_%d" % index, str(values.get("allowlist", ""))
+		)
+		for zone in ZONE_RATE_KEYS:
+			config.set_value(
+				SAVED_PRESET_SECTION, "%s_%d" % [zone, index], int(rates.get(zone, 100))
+			)
+	return config.save(_presets_path) == OK
+
+
+func _saved_error_key(code: String) -> String:
+	match code:
+		"empty_name":
+			return "saved_err_empty_name"
+		"duplicate_name":
+			return "saved_err_duplicate_name"
+		"preset_limit":
+			return "saved_err_preset_limit"
+		"unknown_preset":
+			return "saved_err_unknown_preset"
+		"no_selection":
+			return "saved_err_no_selection"
+		"save_failed":
+			return "saved_err_save_failed"
+		_:
+			return "saved_err_invalid_name"
+
+
+func _report_saved_error(code: String) -> Dictionary:
+	_set_saved_status(_saved_error_key(code), {}, true)
+	return {"ok": false, "error_code": code}
+
+
+## Save the current pending form values under a validated name. Writes only
+## the active profile's preset config; the bridge registry and checksum stay
+## untouched until the normal Create/Save/Confirm path.
+func save_current_form_as_preset(raw_name: String) -> Dictionary:
+	if not _saved_delete_name.is_empty():
+		return _report_saved_error("delete_pending")
+	var checked := _check_saved_preset_name(raw_name, _saved_presets)
+	if not bool(checked.get("ok", false)):
+		return _report_saved_error(str(checked.get("error_code", "invalid_name")))
+	if _saved_presets.size() >= SAVED_PRESET_LIMIT:
+		return _report_saved_error("preset_limit")
+	var preset_name := str(checked["name"])
+	var next := _saved_presets.duplicate(true)
+	next.append({"name": preset_name, "values": _form_saved_values()})
+	if not _persist_saved_presets(next):
+		return _report_saved_error("save_failed")
+	_saved_presets = next
+	_rebuild_saved_preset_list(preset_name)
+	_set_saved_status("saved_ok", {"preset": preset_name}, false)
+	return {"ok": true, "name": preset_name, "count": _saved_presets.size()}
+
+
+## Apply one saved preset to the pending form only. Built-in status flips to
+## the named saved preset until a manual edit or Cancel, and the bridge is
+## never called here.
+func apply_saved_preset_by_name(preset_name: String) -> Dictionary:
+	if not _saved_delete_name.is_empty():
+		return _report_saved_error("delete_pending")
+	var index := -1
+	for cursor in _saved_presets.size():
+		if str((_saved_presets[cursor] as Dictionary).get("name", "")) == preset_name:
+			index = cursor
+			break
+	if index < 0:
+		return _report_saved_error("unknown_preset")
+	_select_saved_index(index)
+	var entry: Dictionary = _saved_presets[index]
+	_preset_restore = _form_snapshot()
+	_preset_key = ""
+	_saved_preset_active_name = ""
+	var values := _normalize_saved_values(entry.get("values", {}))
+	var applied := _apply_preset_values(values)
+	_saved_preset_active_name = preset_name
+	_refresh_preset_status()
+	_set_saved_status("saved_applied", {"preset": preset_name}, false)
+	return {"ok": true, "name": preset_name, "values": applied}
+
+
+func request_delete_saved_preset(preset_name: String) -> Dictionary:
+	if _saved_presets.is_empty():
+		return _report_saved_error("no_selection")
+	var index := -1
+	for cursor in _saved_presets.size():
+		if str((_saved_presets[cursor] as Dictionary).get("name", "")) == preset_name:
+			index = cursor
+			break
+	if index < 0:
+		return _report_saved_error("unknown_preset")
+	_select_saved_index(index)
+	_saved_delete_name = preset_name
+	_update_saved_delete_prompt()
+	_refresh_saved_controls()
+	_set_saved_status("saved_delete_requested", {"preset": preset_name}, false)
+	if _saved_delete_cancel_button != null and _saved_delete_cancel_button.is_inside_tree():
+		_saved_delete_cancel_button.grab_focus()
+	_gamepad_focus = "saved_delete_cancel"
+	_gamepad_active = false
+	return {"ok": true, "pending": preset_name}
+
+
+func cancel_delete_saved_preset() -> Dictionary:
+	if _saved_delete_name.is_empty():
+		return {"ok": false, "error_code": "no_pending_delete"}
+	var cancelled := _saved_delete_name
+	_saved_delete_name = ""
+	_update_saved_delete_prompt()
+	_refresh_saved_controls()
+	_set_saved_status("saved_delete_cancelled", {}, false)
+	if (
+		_saved_preset_delete_button != null
+		and _saved_preset_delete_button.is_inside_tree()
+		and not _saved_preset_delete_button.disabled
+	):
+		_saved_preset_delete_button.grab_focus()
+	_gamepad_focus = "saved_delete"
+	_gamepad_active = false
+	return {"ok": true, "cancelled": cancelled}
+
+
+func confirm_delete_saved_preset() -> Dictionary:
+	if _saved_delete_name.is_empty():
+		return {"ok": false, "error_code": "no_pending_delete"}
+	var target := _saved_delete_name
+	var index := -1
+	for cursor in _saved_presets.size():
+		if str((_saved_presets[cursor] as Dictionary).get("name", "")) == target:
+			index = cursor
+			break
+	if index < 0:
+		_saved_delete_name = ""
+		_update_saved_delete_prompt()
+		_refresh_saved_controls()
+		return _report_saved_error("unknown_preset")
+	var next := _saved_presets.duplicate(true)
+	next.remove_at(index)
+	if not _persist_saved_presets(next):
+		return _report_saved_error("save_failed")
+	_saved_presets = next
+	_saved_delete_name = ""
+	if _saved_preset_active_name == target:
+		_saved_preset_active_name = ""
+		_refresh_preset_status()
+	var select_name := ""
+	if not next.is_empty():
+		select_name = str((next[mini(index, next.size() - 1)] as Dictionary).get("name", ""))
+	_rebuild_saved_preset_list(select_name)
+	_update_saved_delete_prompt()
+	_refresh_saved_controls()
+	_set_saved_status("saved_deleted", {"preset": target}, false)
+	if _saved_preset_list != null and _saved_preset_list.is_inside_tree():
+		_saved_preset_list.grab_focus()
+	_gamepad_focus = "saved_list"
+	_gamepad_active = false
+	return {"ok": true, "deleted": target, "count": _saved_presets.size()}
+
+
+func _saved_row_text(entry: Dictionary) -> String:
+	var values := _normalize_saved_values(entry.get("values", {}))
+	var rates: Dictionary = values.get("rates", {})
+	var text: String = _i18n.t("base.ui.policy_presets.saved_row", {
+		"preset": str(entry.get("name", "")),
+		"tax": _i18n.format_float(float(values.get("tax", DEFAULT_TAX)), 2),
+		"funding": _i18n.format_int(int(round(float(values.get("funding", DEFAULT_FUNDING))))),
+		"res": _i18n.format_int(int(rates.get("residential", 100))),
+		"com": _i18n.format_int(int(rates.get("commercial", 100))),
+		"ind": _i18n.format_int(int(rates.get("industrial", 100))),
+		"radius": _i18n.format_float(float(values.get("radius_m", DEFAULT_RADIUS_M)), 0),
+	})
+	return _bounded_saved(text)
+
+
+func _selected_saved_index() -> int:
+	if _saved_preset_list == null:
+		return -1
+	var selected := _saved_preset_list.get_selected_items()
+	if selected.is_empty():
+		return -1
+	var index := int(selected[0])
+	if index < 0 or index >= _saved_presets.size():
+		return -1
+	return index
+
+
+func _selected_saved_name() -> String:
+	var index := _selected_saved_index()
+	if index < 0:
+		return ""
+	return str((_saved_presets[index] as Dictionary).get("name", ""))
+
+
+func _select_saved_index(index: int) -> void:
+	if _saved_preset_list == null or index < 0 or index >= _saved_presets.size():
+		return
+	_saved_preset_list.select(index)
+	_saved_preset_list.ensure_current_is_visible()
+	_refresh_saved_controls()
+	if _saved_delete_name.is_empty():
+		_gamepad_focus = "saved_list"
+
+
+func _rebuild_saved_preset_list(select_name := "") -> void:
+	if _saved_preset_list == null:
+		return
+	_saved_preset_list.clear()
+	var wanted := -1
+	for index in _saved_presets.size():
+		var entry: Dictionary = _saved_presets[index]
+		_saved_preset_list.add_item(_saved_row_text(entry))
+		if wanted < 0:
+			if select_name.is_empty():
+				wanted = index
+			elif str(entry.get("name", "")) == select_name:
+				wanted = index
+	if wanted >= 0:
+		_saved_preset_list.select(wanted)
+		_saved_preset_list.ensure_current_is_visible()
+	_refresh_saved_controls()
+	_refresh_accessibility()
+
+
+func _update_saved_delete_prompt() -> void:
+	if _saved_delete_prompt_label == null:
+		return
+	if _saved_delete_name.is_empty():
+		_saved_delete_prompt_label.text = ""
+		return
+	_saved_delete_prompt_label.text = _bounded_saved(_i18n.t(
+		"base.ui.policy_presets.saved_prompt", {"preset": _saved_delete_name}
+	))
+
+
+func _refresh_saved_controls() -> void:
+	var has_selection := _selected_saved_index() >= 0
+	var confirming := not _saved_delete_name.is_empty()
+	if _saved_preset_empty_label != null:
+		_saved_preset_empty_label.visible = _saved_presets.is_empty()
+		_saved_preset_empty_label.text = _i18n.t("base.ui.policy_presets.saved_empty")
+	if _saved_preset_name_edit != null:
+		_saved_preset_name_edit.editable = not confirming
+	if _saved_preset_save_button != null:
+		_saved_preset_save_button.disabled = confirming
+	if _saved_preset_apply_button != null:
+		_saved_preset_apply_button.disabled = confirming or not has_selection
+	if _saved_preset_delete_button != null:
+		_saved_preset_delete_button.disabled = confirming or not has_selection
+	if _saved_delete_confirm_row != null:
+		_saved_delete_confirm_row.visible = confirming
+	if _saved_delete_confirm_button != null:
+		_saved_delete_confirm_button.disabled = not confirming
+	if _saved_delete_cancel_button != null:
+		_saved_delete_cancel_button.disabled = not confirming
+	if _saved_presets.is_empty() and _saved_preset_list != null:
+		if _saved_preset_list.is_inside_tree():
+			_saved_preset_list.release_focus()
+
+
+func _set_saved_status(key: String, params: Dictionary, is_error: bool) -> void:
+	_saved_status_key = key
+	_saved_status_params = params.duplicate()
+	_saved_status_error = is_error
+	_render_saved_status()
+
+
+func _render_saved_status() -> void:
+	if _saved_preset_status_label == null:
+		return
+	if _saved_status_key.is_empty():
+		_saved_preset_status_label.text = ""
+	else:
+		_saved_preset_status_label.text = _bounded_saved(_i18n.t(
+			"base.ui.policy_presets." + _saved_status_key, _saved_status_params
+		))
+	_saved_preset_status_label.add_theme_color_override(
+		"font_color", ERROR_COLOR if _saved_status_error else OK_COLOR
+	)
+	_refresh_accessibility()
+
+
+func _refresh_saved_preset_labels() -> void:
+	if _saved_preset_title_label != null:
+		_saved_preset_title_label.text = _i18n.t("base.ui.policy_presets.saved_title")
+	if _saved_preset_hint_label != null:
+		_saved_preset_hint_label.text = _i18n.t("base.ui.policy_presets.saved_hint")
+	if _saved_preset_name_label != null:
+		_saved_preset_name_label.text = _i18n.t("base.ui.policy_presets.saved_name_label")
+	if _saved_preset_name_edit != null:
+		_saved_preset_name_edit.placeholder_text = _i18n.t(
+			"base.ui.policy_presets.saved_name_placeholder"
+		)
+	if _saved_preset_save_button != null:
+		_saved_preset_save_button.text = _i18n.t("base.ui.policy_presets.saved_save")
+	if _saved_preset_apply_button != null:
+		_saved_preset_apply_button.text = _i18n.t("base.ui.policy_presets.saved_apply")
+	if _saved_preset_delete_button != null:
+		_saved_preset_delete_button.text = _i18n.t("base.ui.policy_presets.saved_delete")
+	if _saved_delete_confirm_button != null:
+		_saved_delete_confirm_button.text = _i18n.t("base.ui.policy_presets.saved_confirm")
+	if _saved_delete_cancel_button != null:
+		_saved_delete_cancel_button.text = _i18n.t("base.ui.policy_presets.saved_cancel")
+	if _saved_preset_empty_label != null:
+		_saved_preset_empty_label.text = _i18n.t("base.ui.policy_presets.saved_empty")
+	var selected_name := _selected_saved_name()
+	_rebuild_saved_preset_list(selected_name)
+	_update_saved_delete_prompt()
+	_render_saved_status()
+	_refresh_saved_controls()
+	_refresh_accessibility()
+
+
+func _bounded_saved(text: String) -> String:
+	var trimmed := text.strip_edges()
+	if trimmed.length() <= MAX_SAVED_A11Y_DESCRIPTION:
+		return trimmed
+	return trimmed.left(MAX_SAVED_A11Y_DESCRIPTION - 1).strip_edges() + "…"
 
 
 # --- UI callbacks ----------------------------------------------------------
@@ -1059,12 +1700,48 @@ func _dispatch_gamepad(action: String) -> bool:
 		_gamepad_active = action != "ui_cancel"
 		_last_action = action
 		return true
+	# A delete confirmation is a two-button choice with Cancel focused first.
+	if not _saved_delete_name.is_empty():
+		var confirmation_handled := false
+		match action:
+			"ui_left", "ui_right":
+				_gamepad_focus = (
+					"saved_delete_confirm"
+					if _gamepad_focus == "saved_delete_cancel"
+					else "saved_delete_cancel"
+				)
+				var target_button: Button = (
+					_saved_delete_confirm_button
+					if _gamepad_focus == "saved_delete_confirm"
+					else _saved_delete_cancel_button
+				)
+				if target_button != null and target_button.is_inside_tree():
+					target_button.grab_focus()
+				confirmation_handled = true
+			"ui_accept":
+				confirmation_handled = _gamepad_accept()
+			"ui_cancel":
+				confirmation_handled = _gamepad_cancel()
+			_:
+				confirmation_handled = false
+		if confirmation_handled:
+			_gamepad_active = action != "ui_cancel"
+			_last_action = action
+		return confirmation_handled
 	var handled := false
 	match action:
 		"ui_up":
-			handled = _gamepad_step(-1)
+			handled = (
+				_gamepad_saved_step(-1)
+				if _gamepad_focus == "saved_list"
+				else _gamepad_step(-1)
+			)
 		"ui_down":
-			handled = _gamepad_step(1)
+			handled = (
+				_gamepad_saved_step(1)
+				if _gamepad_focus == "saved_list"
+				else _gamepad_step(1)
+			)
 		"ui_left":
 			handled = _gamepad_focus_move(-1)
 		"ui_right":
@@ -1105,6 +1782,19 @@ func _gamepad_step(step: int) -> bool:
 	return true
 
 
+## Up/Down while the saved-preset list is focused step its selection.
+func _gamepad_saved_step(step: int) -> bool:
+	if _saved_presets.is_empty():
+		return false
+	var index := _selected_saved_index()
+	if index < 0:
+		index = 0 if step > 0 else _saved_presets.size() - 1
+	else:
+		index = posmod(index + step, _saved_presets.size())
+	_select_saved_index(index)
+	return true
+
+
 ## Left/Right walk the linear focus ring, wrapping at both ends.
 func _gamepad_focus_move(direction: int) -> bool:
 	var index := GAMEPAD_FOCUS_RING.find(_gamepad_focus)
@@ -1120,6 +1810,33 @@ func _gamepad_focus_move(direction: int) -> bool:
 ## buttons call their existing handlers; fields take keyboard focus. Every
 ## branch already exists in the mouse/keyboard UI.
 func _gamepad_accept() -> bool:
+	if _gamepad_focus == "saved_delete_confirm":
+		confirm_delete_saved_preset()
+		return true
+	if _gamepad_focus == "saved_delete_cancel":
+		cancel_delete_saved_preset()
+		return true
+	if _gamepad_focus == "saved_save":
+		_on_saved_preset_save_pressed()
+		return true
+	if _gamepad_focus == "saved_apply":
+		if _selected_saved_index() < 0:
+			return false
+		_on_saved_preset_apply_pressed()
+		return true
+	if _gamepad_focus == "saved_delete":
+		if _selected_saved_index() < 0:
+			return false
+		_on_saved_preset_delete_pressed()
+		return true
+	if _gamepad_focus == "saved_list":
+		var selected_index := _selected_saved_index()
+		if selected_index < 0:
+			return false
+		apply_saved_preset_by_name(
+			str((_saved_presets[selected_index] as Dictionary).get("name", ""))
+		)
+		return true
 	if _gamepad_focus == "rate_confirm":
 		_confirm_rates()
 		return true
@@ -1203,6 +1920,14 @@ func _gamepad_field(focus: String) -> Control:
 			return _rate_confirm_button
 		"rate_cancel":
 			return _rate_cancel_button
+		"saved_name":
+			return _saved_preset_name_edit
+		"saved_list":
+			return _saved_preset_list
+		"saved_apply":
+			return _saved_preset_apply_button
+		"saved_delete":
+			return _saved_preset_delete_button
 		"preset_residential":
 			return _preset_buttons.get("residential", null)
 		"preset_commercial":
@@ -1217,6 +1942,9 @@ func _gamepad_field(focus: String) -> Control:
 ## Cancel releases the gamepad focus; selection, bridge state, and the checksum
 ## stay exactly as they were.
 func _gamepad_cancel() -> bool:
+	if not _saved_delete_name.is_empty():
+		cancel_delete_saved_preset()
+		return true
 	_rate_editing = ""
 	_gamepad_focus = "list"
 	return true
@@ -1225,6 +1953,16 @@ func _gamepad_cancel() -> bool:
 ## Process one live joypad event. Keys keep their native focus/list behavior;
 ## this only consumes pad buttons and the left stick.
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo:
+			if (
+				(key_event.keycode == KEY_ESCAPE or key_event.is_action_pressed("ui_cancel"))
+				and not _saved_delete_name.is_empty()
+			):
+				cancel_delete_saved_preset()
+				get_viewport().set_input_as_handled()
+				return
 	var action := _gamepad_action_for_event(event)
 	if action.is_empty():
 		return
@@ -1500,6 +2238,7 @@ func _build_form_panel() -> Control:
 	bounds.add_theme_font_size_override("font_size", 12)
 	bounds.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(bounds)
+	_add_saved_presets_row(box)
 	_add_preset_row(box)
 
 	var actions := HBoxContainer.new()
@@ -1532,6 +2271,106 @@ func _build_form_panel() -> Control:
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(hint)
 	return scroll
+
+
+## Saved named presets: profile-backed name field, list, Apply/Delete, and a
+## Cancel-default inline delete confirmation. Every action is pending-form or
+## profile-file only; the bridge sees a value only through Create/Save/Confirm.
+func _add_saved_presets_row(box: VBoxContainer) -> void:
+	var section := VBoxContainer.new()
+	section.add_theme_constant_override("separation", 4)
+	box.add_child(section)
+
+	_saved_preset_title_label = Label.new()
+	_saved_preset_title_label.text = _i18n.t("base.ui.policy_presets.saved_title")
+	_saved_preset_title_label.add_theme_font_size_override("font_size", 15)
+	section.add_child(_saved_preset_title_label)
+
+	_saved_preset_hint_label = Label.new()
+	_saved_preset_hint_label.text = _i18n.t("base.ui.policy_presets.saved_hint")
+	_saved_preset_hint_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_saved_preset_hint_label.add_theme_font_size_override("font_size", 12)
+	_saved_preset_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_saved_preset_hint_label)
+
+	var save_row := HBoxContainer.new()
+	save_row.add_theme_constant_override("separation", 8)
+	section.add_child(save_row)
+
+	_saved_preset_name_label = Label.new()
+	_saved_preset_name_label.text = _i18n.t("base.ui.policy_presets.saved_name_label")
+	save_row.add_child(_saved_preset_name_label)
+
+	_saved_preset_name_edit = LineEdit.new()
+	_saved_preset_name_edit.placeholder_text = _i18n.t(
+		"base.ui.policy_presets.saved_name_placeholder"
+	)
+	_saved_preset_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_saved_preset_name_edit.text_submitted.connect(func(_text): _on_saved_preset_save_pressed())
+	save_row.add_child(_saved_preset_name_edit)
+
+	_saved_preset_save_button = Button.new()
+	_saved_preset_save_button.text = _i18n.t("base.ui.policy_presets.saved_save")
+	_saved_preset_save_button.pressed.connect(_on_saved_preset_save_pressed)
+	save_row.add_child(_saved_preset_save_button)
+
+	_saved_preset_list = ItemList.new()
+	_saved_preset_list.custom_minimum_size = Vector2(0.0, 78.0)
+	_saved_preset_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_saved_preset_list.item_selected.connect(_on_saved_preset_selected)
+	_saved_preset_list.item_activated.connect(_on_saved_preset_item_activated)
+	section.add_child(_saved_preset_list)
+
+	_saved_preset_empty_label = Label.new()
+	_saved_preset_empty_label.text = _i18n.t("base.ui.policy_presets.saved_empty")
+	_saved_preset_empty_label.add_theme_color_override("font_color", MUTED_COLOR)
+	_saved_preset_empty_label.add_theme_font_size_override("font_size", 12)
+	_saved_preset_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_saved_preset_empty_label)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	section.add_child(row)
+
+	_saved_preset_apply_button = Button.new()
+	_saved_preset_apply_button.text = _i18n.t("base.ui.policy_presets.saved_apply")
+	_saved_preset_apply_button.pressed.connect(_on_saved_preset_apply_pressed)
+	row.add_child(_saved_preset_apply_button)
+
+	_saved_preset_delete_button = Button.new()
+	_saved_preset_delete_button.text = _i18n.t("base.ui.policy_presets.saved_delete")
+	_saved_preset_delete_button.pressed.connect(_on_saved_preset_delete_pressed)
+	row.add_child(_saved_preset_delete_button)
+
+	_saved_delete_confirm_row = HBoxContainer.new()
+	_saved_delete_confirm_row.add_theme_constant_override("separation", 8)
+	_saved_delete_confirm_row.visible = false
+	section.add_child(_saved_delete_confirm_row)
+
+	_saved_delete_prompt_label = Label.new()
+	_saved_delete_prompt_label.add_theme_color_override("font_color", TEXT_COLOR)
+	_saved_delete_prompt_label.add_theme_font_size_override("font_size", 12)
+	_saved_delete_prompt_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_saved_delete_prompt_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_saved_delete_confirm_row.add_child(_saved_delete_prompt_label)
+
+	_saved_delete_cancel_button = Button.new()
+	_saved_delete_cancel_button.text = _i18n.t("base.ui.policy_presets.saved_cancel")
+	_saved_delete_cancel_button.pressed.connect(_on_saved_delete_cancel_pressed)
+	_saved_delete_confirm_row.add_child(_saved_delete_cancel_button)
+
+	_saved_delete_confirm_button = Button.new()
+	_saved_delete_confirm_button.text = _i18n.t("base.ui.policy_presets.saved_confirm")
+	_saved_delete_confirm_button.pressed.connect(_on_saved_delete_confirm_pressed)
+	_saved_delete_confirm_row.add_child(_saved_delete_confirm_button)
+
+	_saved_preset_status_label = Label.new()
+	_saved_preset_status_label.add_theme_font_size_override("font_size", 12)
+	_saved_preset_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	section.add_child(_saved_preset_status_label)
+
+	_rebuild_saved_preset_list()
+	_render_saved_status()
 
 
 ## Preset row: four pending templates plus Cancel. Every button fills or
@@ -1788,6 +2627,17 @@ func accessibility_snapshot() -> Dictionary:
 		"create": _a11y_entry(_create_button, "button"),
 		"save": _a11y_entry(_save_button, "button"),
 		"remove": _a11y_entry(_remove_button, "button"),
+		"saved_title": _a11y_entry(_saved_preset_title_label, "heading"),
+		"saved_name": _a11y_entry(_saved_preset_name_edit, "text_field"),
+		"saved_save": _a11y_entry(_saved_preset_save_button, "button"),
+		"saved_list": _a11y_entry(_saved_preset_list, "list"),
+		"saved_empty": _a11y_entry(_saved_preset_empty_label, "label"),
+		"saved_apply": _a11y_entry(_saved_preset_apply_button, "button"),
+		"saved_delete": _a11y_entry(_saved_preset_delete_button, "button"),
+		"saved_prompt": _a11y_entry(_saved_delete_prompt_label, "label"),
+		"saved_confirm": _a11y_entry(_saved_delete_confirm_button, "button"),
+		"saved_cancel": _a11y_entry(_saved_delete_cancel_button, "button"),
+		"saved_status": _a11y_entry(_saved_preset_status_label, "status"),
 		"state": _a11y_entry(_state_label, "status"),
 		"message": _a11y_entry(_message_label, "status"),
 	}
@@ -2012,6 +2862,101 @@ func _refresh_accessibility() -> void:
 		_remove_button.accessibility_description = _bounded(
 			"Removes the policy id in the Remove id field."
 		)
+	if _saved_preset_title_label != null:
+		_saved_preset_title_label.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_title")
+		)
+		_saved_preset_title_label.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_title")
+		)
+	if _saved_preset_name_edit != null:
+		_saved_preset_name_edit.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_name_label")
+		)
+		_saved_preset_name_edit.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_name")
+		)
+	if _saved_preset_save_button != null:
+		_saved_preset_save_button.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_save")
+		)
+		_saved_preset_save_button.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_save")
+		)
+	if _saved_preset_list != null:
+		_saved_preset_list.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_list")
+		)
+		var list_description := ""
+		if _saved_presets.is_empty():
+			list_description = _i18n.t("base.ui.policy_presets.saved_empty")
+		else:
+			var selected_name := _selected_saved_name()
+			list_description = _i18n.t("base.ui.policy_presets.saved_list_a11y", {
+				"count": _i18n.format_int(_saved_presets.size()),
+				"selected": (
+					selected_name
+					if not selected_name.is_empty()
+					else _i18n.t("base.ui.policy_presets.saved_none_selected")
+				),
+			})
+		_saved_preset_list.accessibility_description = _bounded_saved(list_description)
+		_saved_preset_list.accessibility_live = A11Y_LIVE_POLITE
+	if _saved_preset_empty_label != null:
+		_saved_preset_empty_label.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_empty")
+		)
+		_saved_preset_empty_label.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_list")
+		)
+	if _saved_preset_apply_button != null:
+		_saved_preset_apply_button.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_apply")
+		)
+		_saved_preset_apply_button.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_apply")
+		)
+	if _saved_preset_delete_button != null:
+		_saved_preset_delete_button.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_delete")
+		)
+		_saved_preset_delete_button.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_delete")
+		)
+	if _saved_delete_prompt_label != null:
+		_saved_delete_prompt_label.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_delete")
+		)
+		_saved_delete_prompt_label.accessibility_description = _bounded_saved(
+			_saved_delete_prompt_label.text
+			if not _saved_delete_prompt_label.text.is_empty()
+			else _i18n.t("base.ui.policy_presets.saved_a11y_delete")
+		)
+		_saved_delete_prompt_label.accessibility_live = A11Y_LIVE_POLITE
+	if _saved_delete_confirm_button != null:
+		_saved_delete_confirm_button.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_confirm")
+		)
+		_saved_delete_confirm_button.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_confirm")
+		)
+	if _saved_delete_cancel_button != null:
+		_saved_delete_cancel_button.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_cancel")
+		)
+		_saved_delete_cancel_button.accessibility_description = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_cancel")
+		)
+	if _saved_preset_status_label != null:
+		_saved_preset_status_label.accessibility_name = _bounded_saved(
+			_i18n.t("base.ui.policy_presets.saved_a11y_status")
+		)
+		_saved_preset_status_label.accessibility_description = _bounded_saved(
+			_saved_preset_status_label.text
+			if not _saved_preset_status_label.text.is_empty()
+			else _i18n.t("base.ui.policy_presets.saved_a11y_status_desc")
+		)
+		_saved_preset_status_label.accessibility_live = A11Y_LIVE_POLITE
 	if _state_label != null:
 		_state_label.accessibility_name = "Registry state"
 		_set_a11y_text(_state_label, "Registry state", _state_label.text)

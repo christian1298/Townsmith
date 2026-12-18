@@ -417,6 +417,7 @@ jobs:
             smoke_district_panel \
             smoke_content_mismatch \
             smoke_policy_editor \
+            smoke_policy_presets_save \
             smoke_tax_sliders \
             smoke_district_policy_ui \
             smoke_blueprint_browser \
