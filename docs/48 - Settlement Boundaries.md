@@ -2,7 +2,7 @@
 title: Settlement Boundaries
 project: Townsmith
 status: active
-updated: 2026-11-27
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-2
@@ -24,6 +24,7 @@ This slice proves the settlement identity half of D-019:
 - find the nearest containing settlement for any world cell;
 - show the owner of a selected building in the Mayor HUD;
 - list every settlement in the dashboard, select one for the existing 256 m district, policy, and heatmap queries, and show a read-only detail block (identity, 256 m district metrics, containing policy) under the selector;
+- overlay stored settlement boundaries (and named district policy circles) on the read-only minimap **Districts** layer with counts, bounded reads, and no store writes (docs/100 B-129);
 - save and reload the settlement layer with the world.
 
 It does **not** add districts, taxes, service coverage, merging, or automatic growth. Those remain later simulation and multiplayer work. D-033 supplies the core ownership/membership model and its first server slice (accepted 2026-11-24): the server persists the registry/store, `place_blueprint` enforces `build`, and the bridge exposes read-only membership fields. Protocol commands and UI wiring remain follow-ups.
