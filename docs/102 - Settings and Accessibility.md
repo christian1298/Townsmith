@@ -2,7 +2,7 @@
 title: Settings and Accessibility
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - settings
@@ -44,14 +44,31 @@ The first-hour guide dismissal follows the same rule: `default` writes
 `user://first_hour.cfg`, while a named profile writes
 `user://profiles/<id>/first_hour.cfg`.
 
-Pick the profile with the `--profile <id>` user argument (the args after `--`)
-or the `TOWNSMITH_PROFILE` environment variable; the flag wins. Ids are
-lowercased and sanitized to `[a-z0-9_-]{1,32}`. `Work_1` becomes `work_1`;
-anything else, including `../evil`, falls back to `default`. An existing
-install keeps its legacy `user://settings.cfg` as `default` — it is never
-copied or moved. A named profile starts from built-in defaults on first use,
-and its directory is created lazily by the first save (a load never creates
-it).
+Pick the profile with the `--profile <id>` user argument (the args after `--`),
+the `TOWNSMITH_PROFILE` environment variable, or the main-menu **Profile**
+picker's persisted preference (`user://profile.cfg`), in that order; the flag
+wins. An empty environment variable counts as unset and does not hide the saved
+preference. Ids are lowercased and sanitized to `[a-z0-9_-]{1,32}`. `Work_1`
+becomes `work_1`; anything else, including `../evil`, falls back to `default`.
+An existing install keeps its legacy `user://settings.cfg` as `default` — it is
+never copied or moved. A named profile starts from built-in defaults on first
+use, and its directory is created lazily by the first save (a load never
+creates it).
+
+The main-menu **Profile** row sits before **Settings** and opens a local
+picker: it shows the active id, cycles `default` plus valid directories under
+`user://profiles/<id>` sorted ascending, and creates a profile whose trimmed,
+lowercased name uses the same `[a-z0-9_-]{1,32}` rule (blank, invalid, or
+over-long names refuse with a localized hint; an existing name selects it;
+creating writes only the preference, never a directory or copy). Selection
+persists atomically through `user://profile.cfg.tmp` → `user://profile.cfg`,
+retargets main-menu Settings to the new profile's paths/values immediately, and
+is picked up by future scene launches and restarts. Settings, saves, and
+blueprints are never copied or rewritten. A missing, unreadable, malformed,
+wrong-version, or invalid preference file falls back to `default`. If
+`--profile` or a non-empty `TOWNSMITH_PROFILE` is present, the picker shows the
+profile as locked, disables cycle/create, and refuses in-menu changes without
+overwriting the persisted preference.
 
 ```bash
 # Default profile (legacy paths; unchanged)
@@ -224,6 +241,7 @@ These are deterministic headless contracts, not a substitute for a platform scre
 | Main menu and Settings | `MAIN_MENU_A11Y`, `MENU_DISPLAY`, `MENU_VSYNC`, `MENU_UI_SCALE` | Focus order, labels, bounded descriptions, display option cycles, cancel restore |
 | Notification categories | `TOAST_PREFS status=ok checks=83 banner=1 history=1 off=1 errors=1 persist=1 apply=1 pad=1` | Five category rows are focus stops in the Settings ring, EN/DE labels and option text, bounded descriptions, live preview, Cancel restore, Save persistence, and the errors-always-history rule |
 | Settings before a city | `MENU_SETTINGS status=ok checks=22 open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1` | Settings button opens the panel with no world, profile-path persistence, Cancel restore, disabled world-only row with an explanation, closed focus ring and Esc return, EN↔DE live switch, reduced-motion instant open |
+| Main-menu profile picker | `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` | Active id shown before Settings; existing profiles discovered under `user://profiles/<id>` plus `default` cycle; sanitized bounded create/validation/persistence; Settings retarget and restart pickup; only `user://profile.cfg` changes (settings/saves/blueprints byte-identical); CLI/env override locks and never overwrites; malformed/future preference fallback; D-pad/A/B focus ring and Reduced-motion instant open; EN/DE/pseudo bounded a11y with polite status (`scripts/smoke_profile_picker.sh`) |
 | Main-menu Continue | `MAIN_MENU status=ok buttons=8 focus=new_city checksum=2cf1465e continue=1 disabled=1 newest=1 corrupt=1` | Continue is always first; with no save it is disabled, focus-skipped, and described as `No saved city yet`; with a save it names the city, population, and human-readable age, selects the newest readable slot by the Age rule (skipping corrupt slots), and uses the picker's load hand-off. All-corrupt activation reports inline instead of crashing, and EN/DE strings stay keyed. |
 | Campaign panel | `CAMPAIGN_PANEL_A11Y checks=5` | Panel name/description and live-region politeness |
 | Controls help | `CONTROLS_HELP checks=19 rows=42` | Full keyboard reference (movement, build tools, simulation rows including `Ctrl+B` build catalog, `Ctrl+E` events, `Ctrl+R` research tree and `Ctrl+T` table, overlays, live rebindable time keys, settlements, camera presets, bus line tool, `Ctrl+M` bus stop markers, and `Ctrl+H` stalled chip, and `Shift+V` land-value overlay) and focus trap |
@@ -554,7 +572,7 @@ chords in EN/DE, and the boot line.
 - Reduced motion now covers the eased camera surfaces (campaign intro dolly and settlement-follow weight) and every UI transition that exists: pause open/close, the Save As dialog, the pause restart dialog, the quit-to-main-menu confirmation, and the campaign-panel replay reveal go through `UiMotion`, which is instant when the setting is On (`REDUCED_MOTION_UI status=ok checks=66 ...`; `QUIT_CONFIRM ... instant=1`). The main menu itself is not animated, and benchmark camera routes are measurement harnesses and stay deterministic. A visual pass on target hardware remains.
 - Still open: authored voxel tiles (the current tiles are procedural and average back to the palette colour). UI scale covers basic text size.
 - No full platform screen-reader pass; only the headless a11y contracts above.
-- Settings files are per profile (`--profile` / `TOWNSMITH_PROFILE`), but there is no in-game profile picker yet; launch with a flag to switch. Saves, slots, and the crash-report wrapper still use their existing global paths.
+- Settings files are per profile (`--profile` / `TOWNSMITH_PROFILE` or the main-menu **Profile** picker's `user://profile.cfg`). The picker switches only local settings profiles; saves, slots, and the crash-report wrapper still use their existing global paths, and explicit CLI/env overrides lock the picker for that launch.
 - The 150% layout contract also runs a pseudo long-text pass, so a translated
   string that grows past the 120-character bound fails the contract instead of
   silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
@@ -602,6 +620,7 @@ GODOT=/path/to/godot ./scripts/smoke_autosave_hotswap.sh
 GODOT=/path/to/godot ./scripts/smoke_camera_settings.sh
 GODOT=/path/to/godot ./scripts/smoke_privacy_consent.sh
 GODOT=/path/to/godot ./scripts/smoke_profile_settings.sh
+GODOT=/path/to/godot ./scripts/smoke_profile_picker.sh
 GODOT=/path/to/godot ./scripts/smoke_main_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_pause_menu.sh
 GODOT=/path/to/godot ./scripts/smoke_time_controls.sh
@@ -617,7 +636,7 @@ GODOT=/path/to/godot ./scripts/smoke_locale.sh
 GODOT=/path/to/godot ./scripts/smoke_layout.sh
 ```
 
-The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
+The settings smokes use isolated `user://` paths, so they never touch the real `settings.cfg`. `smoke_profile_settings.sh` runs the resolver with no argument, `--profile`, a traversal id, the environment variable, and a two-process restart; every run prints `PROFILE_SETTINGS status=ok checks=<n> default=1 legacy=1 isolate=1 sanitize=1 persist=1`. `smoke_profile_picker.sh` runs under an isolated `XDG_DATA_HOME` and proves the menu picker end to end (cycle, create/sanitize, persistence across restart, CLI/env override lock, no cross-profile writes, pad/Reduced-motion, EN/DE/pseudo) and prints `PROFILE_PICKER status=ok checks=22 show=1 cycle=1 create=1 sanitize=1 persist=1 override=1 isolated=1 pad=1 i18n=1` plus `PROFILE_PICKER_SMOKE OK`. A manual pass should still change each value, cancel once, save once, restart the game, and confirm the value stuck.
 
 ## 8. Related
 
