@@ -517,7 +517,9 @@ func _run() -> void:
 		"world.existing_age_text"
 	) and world_ok
 
-	# The section joins the pad chain after Service staffing; Up returns there.
+	# The section joins the pad chain after Service staffing (and before the
+	# later City events/City queue sections); Up returns there and Down crosses
+	# to the next section when this section's last row is focused.
 	world_ok = _check(
 		_world.service_staffing_panel.focus_last(), "world.pad_to_service_last"
 	) and world_ok

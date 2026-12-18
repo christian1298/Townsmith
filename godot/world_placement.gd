@@ -7386,58 +7386,23 @@ func _dispatch_gamepad(action: String) -> bool:
 		elif action == "ui_down" \
 				and service_staffing_panel.focused_index() \
 					== service_staffing_panel.rows().size() - 1:
-			if construction_queue_panel != null and construction_queue_panel.focus_first():
-				handled = true
-			elif age_roadmap_panel != null and age_roadmap_panel.focus_first():
+			if age_roadmap_panel != null and age_roadmap_panel.focus_first():
 				handled = true
 			elif events_summary_panel != null and events_summary_panel.focus_first():
+				handled = true
+			elif construction_queue_panel != null and construction_queue_panel.focus_first():
 				handled = true
 			else:
 				handled = service_staffing_panel.handle_pad(action)
 		else:
 			handled = service_staffing_panel.handle_pad(action)
-	elif dashboard_visible and construction_queue_panel != null \
-			and construction_queue_panel.has_row_focus() \
-			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action):
-		if action == "ui_cancel":
-			handled = _toggle_dashboard()
-		elif action == "ui_up" and construction_queue_panel.focused_index() == 0:
-			if service_staffing_panel != null and service_staffing_panel.focus_last():
-				handled = true
-			elif season_panel != null and season_panel.focus_last():
-				handled = true
-			elif loans_panel != null and loans_panel.focus_last():
-				handled = true
-			elif advisor_panel != null and advisor_panel.count() > 0 \
-					and advisor_panel.focus_last():
-				handled = true
-			elif maintenance_panel != null and maintenance_panel.focus_first():
-				handled = true
-			elif zone_growth_panel != null and zone_growth_panel.focus_first():
-				handled = true
-			elif happiness_panel != null and happiness_panel.focus_last():
-				handled = true
-			elif budget_panel != null:
-				handled = budget_panel.focus_last()
-		elif action == "ui_down" \
-				and construction_queue_panel.focused_index() == construction_queue_panel.rows().size() - 1:
-			if age_roadmap_panel != null and age_roadmap_panel.focus_first():
-				handled = true
-			elif events_summary_panel != null and events_summary_panel.focus_first():
-				handled = true
-			else:
-				handled = construction_queue_panel.handle_pad(action)
-		else:
-			handled = construction_queue_panel.handle_pad(action)
 	elif dashboard_visible and age_roadmap_panel != null \
 			and age_roadmap_panel.has_row_focus() \
 			and AGE_ROADMAP_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
 			handled = _toggle_dashboard()
 		elif action == "ui_up" and age_roadmap_panel.focused_index() == 0:
-			if construction_queue_panel != null and construction_queue_panel.focus_last():
-				handled = true
-			elif service_staffing_panel != null and service_staffing_panel.focus_last():
+			if service_staffing_panel != null and service_staffing_panel.focus_last():
 				handled = true
 			elif season_panel != null and season_panel.focus_last():
 				handled = true
@@ -7470,7 +7435,40 @@ func _dispatch_gamepad(action: String) -> bool:
 		elif action == "ui_up" and events_summary_panel.focused_index() == 0:
 			if age_roadmap_panel != null and age_roadmap_panel.focus_last():
 				handled = true
-			elif construction_queue_panel != null and construction_queue_panel.focus_last():
+			elif service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and events_summary_panel.focused_index() == events_summary_panel.rows().size() - 1:
+			if construction_queue_panel != null and construction_queue_panel.focus_first():
+				handled = true
+			else:
+				handled = events_summary_panel.handle_pad(action)
+		else:
+			handled = events_summary_panel.handle_pad(action)
+	elif dashboard_visible and construction_queue_panel != null \
+			and construction_queue_panel.has_row_focus() \
+			and CONSTRUCTION_QUEUE_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and construction_queue_panel.focused_index() == 0:
+			if events_summary_panel != null and events_summary_panel.focus_last():
+				handled = true
+			elif age_roadmap_panel != null and age_roadmap_panel.focus_last():
 				handled = true
 			elif service_staffing_panel != null and service_staffing_panel.focus_last():
 				handled = true
@@ -7490,7 +7488,7 @@ func _dispatch_gamepad(action: String) -> bool:
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
 		else:
-			handled = events_summary_panel.handle_pad(action)
+			handled = construction_queue_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -16295,6 +16293,25 @@ func _dashboard_index_entries() -> Array:
 			entries, "service_staffing", "base.ui.service_staffing.title",
 			_panel_first_row_focusable(service_staffing_panel)
 		)
+	if age_roadmap_panel != null and age_roadmap_panel.visible:
+		_dashboard_index_entry(
+			entries, "age_roadmap", "base.ui.age_roadmap.title",
+			_panel_first_row_focusable(age_roadmap_panel)
+		)
+	if events_summary_panel != null and events_summary_panel.visible:
+		_dashboard_index_entry(
+			entries, "events_summary", "base.ui.events_summary.title",
+			_panel_first_row_focusable(events_summary_panel)
+		)
+	if construction_queue_panel != null and construction_queue_panel.visible:
+		var queue_ok: bool = construction_queue_panel.visible_count() > 0
+		var queue_reason := ""
+		if not queue_ok:
+			queue_reason = str(construction_queue_panel.reason_text()).strip_edges()
+		_dashboard_index_entry(
+			entries, "construction_queue", "base.ui.construction_queue.title",
+			queue_ok, queue_reason
+		)
 	return entries
 
 
@@ -16370,6 +16387,14 @@ func _jump_to_dashboard_section(section_id: String) -> bool:
 			return season_panel != null and season_panel.focus_first()
 		"service_staffing":
 			return service_staffing_panel != null and service_staffing_panel.focus_first()
+		"age_roadmap":
+			return age_roadmap_panel != null and age_roadmap_panel.focus_first()
+		"events_summary":
+			return events_summary_panel != null and events_summary_panel.focus_first()
+		"construction_queue":
+			return construction_queue_panel != null \
+				and construction_queue_panel.visible_count() > 0 \
+				and construction_queue_panel.focus_first()
 	return false
 
 

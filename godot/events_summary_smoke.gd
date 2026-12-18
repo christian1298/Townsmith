@@ -458,8 +458,15 @@ func _run() -> void:
 	_smoke_key(KEY_E, true)
 	pad_ok = _check(not _world.events_panel.is_open(), "pad.ctrl_e_closes") and pad_ok
 
-	# Cross-section chain: Service staffing last -> City events first -> back.
+	# Cross-section chain: Service staffing -> Age roadmap -> City events -> Construction queue.
 	_world.service_staffing_panel.focus_last()
+	pad_ok = _check(
+		_world._dispatch_gamepad("ui_down")
+			and _world.age_roadmap_panel != null
+			and _world.age_roadmap_panel.has_row_focus(),
+		"pad.chain_to_age"
+	) and pad_ok
+	_world.age_roadmap_panel.focus_last()
 	pad_ok = _check(
 		_world._dispatch_gamepad("ui_down")
 			and panel.has_row_focus()
@@ -468,7 +475,7 @@ func _run() -> void:
 	) and pad_ok
 	pad_ok = _check(
 		_world._dispatch_gamepad("ui_up")
-			and _world.service_staffing_panel.has_row_focus()
+			and _world.age_roadmap_panel.has_row_focus()
 			and not panel.has_row_focus(),
 		"pad.chain_leave"
 	) and pad_ok
@@ -479,6 +486,20 @@ func _run() -> void:
 			and not _world.service_staffing_panel.has_row_focus(),
 		"pad.chain_internal_down"
 	) and pad_ok
+	if panel.rows().size() > 0:
+		panel.focus_last()
+		_world._dispatch_gamepad("ui_down")
+		if _world.construction_queue_panel != null \
+				and _world.construction_queue_panel.visible_count() > 0:
+			pad_ok = _check(
+				_world.construction_queue_panel.has_row_focus(),
+				"pad.chain_to_queue"
+			) and pad_ok
+		else:
+			pad_ok = _check(
+				panel.has_row_focus(),
+				"pad.chain_to_queue"
+			) and pad_ok
 	_world.service_staffing_panel.focus_first()
 
 	# --- 8. EN/DE and pseudo accessibility bounds ---------------------------

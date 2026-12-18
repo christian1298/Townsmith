@@ -489,7 +489,8 @@ jobs:
             smoke_service_staffing \
             smoke_age_transition \
             smoke_age_roadmap \
-            smoke_construction_queue; do
+            smoke_construction_queue \
+            smoke_one_way_recalc; do
             echo "== $smoke =="
             if [ "$smoke" = "smoke_settlement_editor" ]; then
               bash "./scripts/$smoke.sh" --smoke 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"

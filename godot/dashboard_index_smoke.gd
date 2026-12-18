@@ -31,7 +31,8 @@ const A11Y_DESC_LIMIT := 240
 const EXPECTED_ORDER := [
 	"demand", "production", "zone_mix", "district_budget", "policy",
 	"budget", "happiness", "zone_growth", "maintenance", "advisor",
-	"loans", "season", "service_staffing",
+	"loans", "season", "service_staffing", "age_roadmap", "events_summary",
+	"construction_queue",
 ]
 const I18N_KEYS := [
 	"base.ui.dashboard.index.title",
@@ -63,6 +64,9 @@ const PSEUDO_PREFIXES := [
 	"base.ui.debt.",
 	"base.ui.season.title",
 	"base.ui.service_staffing.",
+	"base.ui.age_roadmap.",
+	"base.ui.events_summary.",
+	"base.ui.construction_queue.",
 ]
 
 var _world
@@ -143,7 +147,7 @@ func _run() -> void:
 		) and open_ok
 	for section_id in [
 		"demand", "production", "zone_mix", "policy", "budget", "happiness",
-		"season", "service_staffing",
+		"season", "service_staffing", "age_roadmap",
 	]:
 		open_ok = _check(index.is_enabled(str(section_id)), "enabled_%s" % str(section_id)) and open_ok
 	open_ok = _check(
@@ -151,6 +155,15 @@ func _run() -> void:
 			and not index.reason_for("zone_growth").is_empty()
 			and index.row_text("zone_growth").contains(index.reason_for("zone_growth")),
 		"disabled_zone_growth_reason"
+	) and open_ok
+	# The new tail sections are truthful to their live panels in this fixture
+	# (the placed site gives the construction queue a row; events may be empty).
+	open_ok = _check(
+		index.is_enabled("construction_queue")
+			== (_world.construction_queue_panel.visible_count() > 0)
+			and index.is_enabled("events_summary")
+				== (_world.events_summary_panel.row_count() > 0),
+		"tail_sections_truthful"
 	) and open_ok
 	open_ok = _check(
 		not index.is_enabled("loans")
@@ -232,9 +245,10 @@ func _run() -> void:
 	pad_ok = _check(index.focused_index() == 0, "pad_down_wrap") and pad_ok
 	pad_ok = _check(_world._dispatch_gamepad("ui_up"), "pad_last_dispatch") and pad_ok
 	pad_ok = _check(
-		index.focused_id() == "service_staffing",
+		index.focused_id() == "construction_queue",
 		"pad_last_focus"
 	) and pad_ok
+	index.focus_section("service_staffing")
 	pad_ok = _check(_world._dispatch_gamepad("ui_accept"), "pad_accept_dispatch") and pad_ok
 	jump_ok = _check(
 		_world.service_staffing_panel.has_row_focus()
@@ -254,29 +268,29 @@ func _run() -> void:
 
 	# --- missing/empty fallback --------------------------------------------
 	_world._unhandled_input(_key(KEY_HOME))
-	index.focus_section("zone_growth")
+	index.focus_section("maintenance")
 	var jumps_before_disabled := int(index.state().get("jump_count", 0))
 	var refusals_before_disabled := int(index.state().get("refusal_count", 0))
 	_world._unhandled_input(_key(KEY_ENTER))
 	missing_ok = _check(
-		index.has_row_focus() and index.focused_id() == "zone_growth",
+		index.has_row_focus() and index.focused_id() == "maintenance",
 		"disabled_keeps_index_focus"
 	) and missing_ok
 	missing_ok = _check(
 		int(index.state().get("jump_count", 0)) == jumps_before_disabled
 			and int(index.state().get("refusal_count", 0)) == refusals_before_disabled + 1
 			and not bool(index.state().get("last_jump_ok", true))
-			and str(index.state().get("last_jump_id", "")) == "zone_growth",
+			and str(index.state().get("last_jump_id", "")) == "maintenance",
 		"disabled_refuses"
 	) and missing_ok
-	var growth_focusable: bool = _world.zone_growth_panel.focus_first()
+	var maintenance_focusable: bool = _world.maintenance_panel.focus_first()
 	missing_ok = _check(
-		not growth_focusable
-			and not _world.zone_growth_panel.has_control_focus(),
+		not maintenance_focusable
+			and not _world.maintenance_panel.has_control_focus(),
 		"disabled_no_target_focus"
 	) and missing_ok
 	missing_ok = _check(
-		index.live_text().contains(index.reason_for("zone_growth"))
+		index.live_text().contains(index.reason_for("maintenance"))
 			and index.live_text().length() <= A11Y_NAME_LIMIT
 			and index.live_level() == 1,
 		"disabled_live_reason"
