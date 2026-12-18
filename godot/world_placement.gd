@@ -2812,6 +2812,8 @@ func _resolve_paths() -> void:
 		user_dir = OS.get_user_data_dir().path_join("minimap_smoke")
 	elif args.has("--minimap-layers-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("minimap_layers_smoke")
+	elif args.has("--minimap-districts-smoke"):
+		user_dir = OS.get_user_data_dir().path_join("minimap_districts_smoke")
 	elif args.has("--traffic-overlay-smoke"):
 		user_dir = OS.get_user_data_dir().path_join("world_traffic_overlay_smoke")
 	world_root = user_dir
@@ -8157,9 +8159,9 @@ func _demand_hint_ground(x: float, z: float) -> float:
 ## Read-only minimap panel in the bottom-left corner. Built once so the toggle
 ## never allocates a scene; it owns its own 0.5 s refresh clock, plus its own
 ## session-only zoom/pan view (wheel, middle-drag, arrows while focused, LT/RT,
-## Home) and data layers (Base, Services, Traffic, Zones) cycled locally via its
-## Layer button, focused `L`, or focused pad `X`. None of that reaches the world,
-## the save, or a checksum.
+## Home) and data layers (Base, Services, Traffic, Zones, Districts) cycled
+## locally via its Layer button, focused `L`, or focused pad `X`. None of that
+## reaches the world, the save, or a checksum.
 func _setup_minimap() -> void:
 	if ui_layer == null or core == null:
 		return
@@ -8183,7 +8185,8 @@ func _setup_minimap() -> void:
 		Callable(core, "services_state"),
 		Callable(core, "utilities_state"),
 		Callable(self, "_minimap_traffic_state"),
-		Callable(self, "_minimap_zone_state")
+		Callable(self, "_minimap_zone_state"),
+		Callable(self, "_minimap_districts_state")
 	)
 	minimap.set_open(false)
 
@@ -8204,6 +8207,35 @@ func _minimap_zone_state() -> Dictionary:
 	if core == null:
 		return {}
 	return core.zone_state(SEED)
+
+
+## Read-only district-policy + settlement boundary projection for the minimap's
+## Districts layer. Both are the existing read-only bridge calls; the minimap
+## invokes this only while the Districts layer is active and at its cached
+## 0.5 s static snapshot cadence, so there is no per-frame bridge read and no
+## store, save, or checksum change.
+func _minimap_districts_state() -> Dictionary:
+	if core == null:
+		return {}
+	var policy_state: Dictionary = core.district_policies_state(SEED)
+	var settlement_state: Dictionary = core.settlements()
+	var ok: bool = bool(policy_state.get("ok", false)) \
+		and bool(settlement_state.get("ok", false))
+	var raw_policies = policy_state.get("policies", [])
+	var raw_settlements = settlement_state.get("settlements", [])
+	var policies: Array = raw_policies if raw_policies is Array else []
+	var settlements: Array = raw_settlements if raw_settlements is Array else []
+	return {
+		"ok": ok,
+		"policies": policies,
+		"settlements": settlements,
+		"districts_count": maxi(
+			int(policy_state.get("count", policies.size())), policies.size()
+		),
+		"settlements_count": maxi(
+			int(settlement_state.get("count", settlements.size())), settlements.size()
+		),
+	}
 
 
 ## Mayor camera target and yaw for the minimap marker and cone. Empty while
