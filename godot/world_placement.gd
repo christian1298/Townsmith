@@ -50,6 +50,7 @@ const LoansPanel = preload("res://loans_panel.gd")
 const SeasonPanel = preload("res://season_panel.gd")
 const ServiceStaffingPanel = preload("res://service_staffing_panel.gd")
 const AgeRoadmapPanel = preload("res://age_roadmap_panel.gd")
+const EventsSummaryPanel = preload("res://events_summary_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -210,6 +211,8 @@ const PRODUCTION_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_canc
 const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Age roadmap rows own while focused.
 const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only City events rows own while focused.
+const EVENTS_SUMMARY_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -952,6 +955,9 @@ var loans_panel: VBoxContainer
 var season_panel: VBoxContainer
 var service_staffing_panel: VBoxContainer
 var age_roadmap_panel: VBoxContainer
+## Read-only F1 City events summary (active + upcoming rows from the cached
+## events_state payload). Activation opens the existing events calendar.
+var events_summary_panel: VBoxContainer
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -2278,6 +2284,24 @@ func _unhandled_input(event: InputEvent) -> void:
 			or (event.shift_pressed and event.physical_keycode == KEY_SLASH):
 			_toggle_controls_help()
 			return
+		# The F1 City events summary rows own arrows and Enter/Space while
+		# focused, before the time hotkeys can consume Space. The keyboard path
+		# mirrors the pad branch below and opens the existing events calendar
+		# (or focuses an upcoming row's matching cancel action).
+		if dashboard_visible and events_summary_panel != null \
+				and events_summary_panel.has_row_focus():
+			if event.physical_keycode == KEY_UP:
+				events_summary_panel.handle_pad("ui_up")
+				return
+			if event.physical_keycode == KEY_DOWN:
+				events_summary_panel.handle_pad("ui_down")
+				return
+			if (event.physical_keycode == KEY_ENTER \
+					or event.physical_keycode == KEY_KP_ENTER \
+					or event.physical_keycode == KEY_SPACE) \
+					and not event.shift_pressed:
+				if events_summary_panel.handle_accept():
+					return
 		# D-021 HUD controls: the current rebindable time keys toggle the
 		# design freeze and set 1×/2×/4×. Camera preset chords and lot-zone
 		# keys are handled above or skipped by the helper.
@@ -3587,6 +3611,11 @@ func _setup_ui() -> void:
 	age_roadmap_panel.name = "AgeRoadmapPanel"
 	age_roadmap_panel.configure(i18n)
 	dashboard_box.add_child(age_roadmap_panel)
+	events_summary_panel = EventsSummaryPanel.new()
+	events_summary_panel.name = "EventsSummaryPanel"
+	events_summary_panel.configure(i18n)
+	events_summary_panel.event_requested.connect(_on_events_summary_event_requested)
+	dashboard_box.add_child(events_summary_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -3912,6 +3941,22 @@ func _close_events_panel() -> bool:
 	return events_panel.close()
 
 
+## Read-only City events summary row activation. Opens the existing events
+## calendar and, for an upcoming row whose Cancel action is present, focuses
+## that matching row. Read-only: changes view/focus state only, no bridge call.
+func _on_events_summary_event_requested(
+	event_id: int, _kind: String, status: String
+) -> void:
+	if _editing_blocked() or events_panel == null:
+		return
+	if not _open_events_panel():
+		return
+	if event_id >= 0 and status == "upcoming":
+		var action_id := "cancel:%d" % event_id
+		if events_panel.action_ids().has(action_id):
+			events_panel.focus_action(action_id)
+
+
 func _on_events_schedule_requested(kind: String) -> void:
 	if core == null or events_panel == null:
 		return
@@ -4003,6 +4048,8 @@ func _apply_events_state(state: Dictionary, seed_only := false) -> void:
 	_sync_event_markers()
 	if events_panel != null:
 		events_panel.refresh(_events_panel_state())
+	if events_summary_panel != null:
+		events_summary_panel.refresh(events_state_cache)
 	if seed_only or str(state.get("checksum", "")) != previous_checksum:
 		hud_dirty = true
 
@@ -4071,6 +4118,8 @@ func _reset_events_state() -> void:
 	events_state_cache = {}
 	if event_markers != null:
 		event_markers.clear()
+	if events_summary_panel != null:
+		events_summary_panel.refresh({})
 
 
 func _events_kind_name(kind: String) -> String:
@@ -6910,6 +6959,8 @@ func _dispatch_gamepad(action: String) -> bool:
 					== service_staffing_panel.rows().size() - 1:
 			if age_roadmap_panel != null and age_roadmap_panel.focus_first():
 				handled = true
+			elif events_summary_panel != null and events_summary_panel.focus_first():
+				handled = true
 			else:
 				handled = service_staffing_panel.handle_pad(action)
 		else:
@@ -6937,8 +6988,41 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and age_roadmap_panel.focused_index() == age_roadmap_panel.rows().size() - 1:
+			if events_summary_panel != null and events_summary_panel.focus_first():
+				handled = true
+			else:
+				handled = age_roadmap_panel.handle_pad(action)
 		else:
 			handled = age_roadmap_panel.handle_pad(action)
+	elif dashboard_visible and events_summary_panel != null \
+			and events_summary_panel.has_row_focus() \
+			and EVENTS_SUMMARY_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and events_summary_panel.focused_index() == 0:
+			if age_roadmap_panel != null and age_roadmap_panel.focus_last():
+				handled = true
+			elif service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		else:
+			handled = events_summary_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -14958,6 +15042,8 @@ func _toggle_dashboard() -> bool:
 			dashboard_index.reveal()
 		if age_roadmap_panel != null:
 			age_roadmap_panel.reveal()
+		if events_summary_panel != null:
+			events_summary_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -15347,6 +15433,8 @@ func _update_dashboard() -> void:
 		season_panel.refresh(weather_state, weather_forecast_rows)
 	if age_roadmap_panel != null:
 		age_roadmap_panel.refresh(progression, core.starter_library(SEED))
+	if events_summary_panel != null:
+		events_summary_panel.refresh(events_state_cache)
 	_refresh_service_staffing_state()
 	var population := int(city.get("population", 0))
 	var happiness := "—"

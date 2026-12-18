@@ -461,6 +461,7 @@ jobs:
             smoke_upgrade \
             smoke_terraform \
             smoke_events_panel \
+            smoke_events_summary \
             smoke_pedestrian_ui \
             smoke_road_tier \
             smoke_upgrade_visuals \
