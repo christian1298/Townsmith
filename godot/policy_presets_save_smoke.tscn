@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://policy_presets_save_smoke.gd" id="1"]
+
+[node name="PolicyPresetsSaveSmoke" type="Node"]
+script = ExtResource("1")

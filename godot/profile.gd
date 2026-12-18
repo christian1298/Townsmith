@@ -25,6 +25,7 @@ extends RefCounted
 ##     user://profiles/<id>/input_bindings.cfg
 ##     user://profiles/<id>/editor_prefs.cfg
 ##     user://profiles/<id>/onboarding.cfg
+##     user://profiles/<id>/policy_presets.cfg
 ##
 ## An existing install is never copied or moved: its `user://settings.cfg` is
 ## the `default` profile. A named profile starts from the built-in defaults
@@ -38,6 +39,7 @@ const LEGACY_SETTINGS_PATH := "user://settings.cfg"
 const LEGACY_INPUT_BINDINGS_PATH := "user://input_bindings.cfg"
 const LEGACY_EDITOR_PREFS_PATH := "user://editor_prefs.cfg"
 const LEGACY_ONBOARDING_PATH := "user://onboarding.cfg"
+const LEGACY_POLICY_PRESETS_PATH := "user://policy_presets.cfg"
 
 
 ## Lowercase and validate a raw id. Non-strings, empty ids, ids longer than
@@ -99,7 +101,7 @@ static func active_profile() -> String:
 
 ## The persistence paths for `id`. The id is sanitized first, so an invalid id
 ## returns the `default` paths. Keys: `settings`, `input_bindings`,
-## `editor_prefs`, and `onboarding`.
+## `editor_prefs`, `onboarding`, and `policy_presets`.
 static func profile_paths(id) -> Dictionary:
 	var profile := sanitize(id)
 	if profile == DEFAULT_PROFILE:
@@ -108,6 +110,7 @@ static func profile_paths(id) -> Dictionary:
 			"input_bindings": LEGACY_INPUT_BINDINGS_PATH,
 			"editor_prefs": LEGACY_EDITOR_PREFS_PATH,
 			"onboarding": LEGACY_ONBOARDING_PATH,
+			"policy_presets": LEGACY_POLICY_PRESETS_PATH,
 		}
 	var root := PROFILE_ROOT.path_join(profile)
 	return {
@@ -115,6 +118,7 @@ static func profile_paths(id) -> Dictionary:
 		"input_bindings": root.path_join("input_bindings.cfg"),
 		"editor_prefs": root.path_join("editor_prefs.cfg"),
 		"onboarding": root.path_join("onboarding.cfg"),
+		"policy_presets": root.path_join("policy_presets.cfg"),
 	}
 
 
@@ -137,6 +141,10 @@ static func editor_prefs_path() -> String:
 
 static func onboarding_path() -> String:
 	return str(active_paths()["onboarding"])
+
+
+static func policy_presets_path() -> String:
+	return str(active_paths()["policy_presets"])
 
 
 ## Remove the live profile's onboarding/objective state file. Returns true when

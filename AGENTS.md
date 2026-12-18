@@ -419,6 +419,7 @@ GODOT=/path/to/godot ./scripts/smoke_blueprint.sh
 # Standalone district policy CRUD editor (developer scene; not the dashboard)
 "${GODOT:-godot}" --path godot res://policy_editor.tscn
 GODOT=/path/to/godot ./scripts/smoke_policy_editor.sh
+GODOT=/path/to/godot ./scripts/smoke_policy_presets_save.sh   # profile-local saved named presets
 
 # Standalone read-only district overview (developer scene; not the dashboard)
 "${GODOT:-godot}" --path godot res://district_panel.tscn
