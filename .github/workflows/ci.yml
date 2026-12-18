@@ -443,6 +443,7 @@ jobs:
             smoke_minimap_districts \
             smoke_construction_a11y \
             smoke_completion_groups \
+            smoke_sound_cues \
             smoke_milestones \
             smoke_utility_lines \
             smoke_citizen_detail \
