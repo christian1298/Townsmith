@@ -69,8 +69,10 @@ pub struct AgeState {
 
 - `TownsmithCore.progression_state(seed)` validates the world seed and returns:
   `ok`, `seed`, `population`, `age`, `age_index`, `next_age`, `next_threshold`, `progress`, `final_age`, and `materials`.
+- The same payload also includes `ages`: all five ages in order with `age`, `threshold`, `state` (`reached`, `current`, `next`, or `locked`), and `materials`, derived read-only by `core_city::age_roadmap(population)` with no save field.
 - The HUD adds `Age: wood · next masonry at 250 (0%)`.
 - The dashboard adds an **Age** section before Work.
+- The F1 dashboard also appends a compact read-only **Age roadmap** section (`godot/age_roadmap_panel.gd`) showing the current age, population, progress to the next threshold, remaining residents, all five age rows with thresholds/states/material signatures, and the starter blueprints unlocking at each age grouped from `starter_library(seed)` entries. Missing/closed/invalid data renders `—` with a reason; the section is read-only, hides in photo mode, joins the pad chain after Service staffing, and is covered by `AGE_ROADMAP status=ok checks=<n> rows=5 current=1 next=1 locked=1 empty=1 readonly=1 pad=1 i18n=1` (`scripts/smoke_age_roadmap.sh`).
 - The scene smoke checks `age=ok` after the acceptance house is occupied: wood, next masonry, threshold 250.
 
 ### 4.1 Age transition announcements (B-121)

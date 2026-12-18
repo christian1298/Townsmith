@@ -2,7 +2,7 @@
 title: World Placement Bridge
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-2
@@ -26,7 +26,7 @@ tags:
 | Method | Returns | Purpose |
 |---|---|---|
 | `world_validate_placement(seed, path, x, z, rotation)` | `Dictionary` | Load and validate a `.tsbp` site without mutating, including content dependencies and the district policy gate; `ok`, `center`, `foundation_m`, `footprint`, `rotation_deg`, `bounds`, `blueprint_hash`, `structure` |
-| `progression_state(seed)` | `Dictionary` | Derived population age: `age`, `next_age`, `next_threshold`, `progress`, `materials` |
+| `progression_state(seed)` | `Dictionary` | Derived population age: `age`, `next_age`, `next_threshold`, `progress`, `materials`, plus additive `ages` roadmap rows (`age`, `threshold`, `state`, `materials`) |
 | `world_blueprint_info(path)` | `Dictionary` | Metadata for the ghost/HUD: id, name, hash, bounds, rooms, capacity, jobs, cost |
 | `blueprint_library_summary(root_path)` | `Dictionary` | Read-only `ok`, `count`, `total_bytes`, `checksum` for an absolute local library root; no world-save field |
 | `blueprint_library_entries(root_path)` | `Dictionary` | Read-only catalog for the placement UI: summary fields plus `entry_count`, `skipped`, and `entries[{hash, id, name, bytes, bounds_m, footprint_m}]`, sorted by hash; invalid stored packages are skipped |

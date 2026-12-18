@@ -288,7 +288,7 @@ pub use production::{
     ProductionSiteStatus, ProductionSupplies, ProductionWaste, StockpileRow, StockpileStatus,
     MAX_PRODUCTION_SITES,
 };
-pub use progression::{Age, AgeState};
+pub use progression::{age_roadmap, Age, AgeRoadmap, AgeRoadmapEntry, AgeRoadmapState, AgeState};
 pub use registry::{
     ContentRegistry, MaterialCategory, MaterialDef, PropDef, RegistryError, RoomCategory, RoomDef,
     CONTENT_FORMAT_VERSION,

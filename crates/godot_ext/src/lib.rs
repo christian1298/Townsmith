@@ -14763,6 +14763,21 @@ impl TownsmithCore {
         result.set("progress", f64::from(state.progress));
         result.set("final_age", state.is_final());
         result.set("materials", &materials.to_variant());
+        let roadmap = core_city::age_roadmap(population);
+        let mut ages: Array<VarDictionary> = Array::new();
+        for entry in &roadmap.entries {
+            let mut row = VarDictionary::new();
+            row.set("age", &GString::from(entry.age.name()));
+            row.set("threshold", entry.threshold as i64);
+            row.set("state", &GString::from(entry.state.as_str()));
+            let mut row_materials: Array<GString> = Array::new();
+            for material in entry.materials {
+                row_materials.push(&GString::from(*material));
+            }
+            row.set("materials", &row_materials.to_variant());
+            ages.push(&row);
+        }
+        result.set("ages", &ages.to_variant());
         result
     }
 

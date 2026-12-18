@@ -48,6 +48,7 @@ const AdvisorPanel = preload("res://advisor_panel.gd")
 const LoansPanel = preload("res://loans_panel.gd")
 const SeasonPanel = preload("res://season_panel.gd")
 const ServiceStaffingPanel = preload("res://service_staffing_panel.gd")
+const AgeRoadmapPanel = preload("res://age_roadmap_panel.gd")
 const PerfHudScene = preload("res://perf_hud.tscn")
 const StalledSites = preload("res://stalled_sites.gd")
 const BuildingMove = preload("res://building_move.gd")
@@ -206,6 +207,8 @@ const DISTRICT_BUDGET_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui
 const PRODUCTION_PANEL_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's read-only Service staffing rows own while focused.
 const SERVICE_STAFFING_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
+## Pad actions the dashboard's read-only Age roadmap rows own while focused.
+const AGE_ROADMAP_PAD_ACTIONS := ["ui_up", "ui_down", "ui_accept", "ui_cancel"]
 ## Pad actions the dashboard's Maintenance section owns while focused.
 const MAINTENANCE_PANEL_PAD_ACTIONS := [
 	"ui_up", "ui_down", "ui_left", "ui_right", "ui_accept", "ui_cancel",
@@ -941,6 +944,7 @@ var _advisor_return_row := -1
 var loans_panel: VBoxContainer
 var season_panel: VBoxContainer
 var service_staffing_panel: VBoxContainer
+var age_roadmap_panel: VBoxContainer
 ## Batch Repair all handler call counter for the headless contract. Process
 ## state only; it proves one click reaches the bridge once.
 var _repair_all_calls := 0
@@ -3548,6 +3552,10 @@ func _setup_ui() -> void:
 	service_staffing_panel.name = "ServiceStaffingPanel"
 	service_staffing_panel.configure(i18n)
 	dashboard_box.add_child(service_staffing_panel)
+	age_roadmap_panel = AgeRoadmapPanel.new()
+	age_roadmap_panel.name = "AgeRoadmapPanel"
+	age_roadmap_panel.configure(i18n)
+	dashboard_box.add_child(age_roadmap_panel)
 	dashboard_hint = Label.new()
 	dashboard_hint.text = i18n.t("base.ui.dashboard.close_hint")
 	dashboard_hint.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
@@ -6851,8 +6859,40 @@ func _dispatch_gamepad(action: String) -> bool:
 				handled = true
 			elif budget_panel != null:
 				handled = budget_panel.focus_last()
+		elif action == "ui_down" \
+				and service_staffing_panel.focused_index() \
+					== service_staffing_panel.rows().size() - 1:
+			if age_roadmap_panel != null and age_roadmap_panel.focus_first():
+				handled = true
+			else:
+				handled = service_staffing_panel.handle_pad(action)
 		else:
 			handled = service_staffing_panel.handle_pad(action)
+	elif dashboard_visible and age_roadmap_panel != null \
+			and age_roadmap_panel.has_row_focus() \
+			and AGE_ROADMAP_PAD_ACTIONS.has(action):
+		if action == "ui_cancel":
+			handled = _toggle_dashboard()
+		elif action == "ui_up" and age_roadmap_panel.focused_index() == 0:
+			if service_staffing_panel != null and service_staffing_panel.focus_last():
+				handled = true
+			elif season_panel != null and season_panel.focus_last():
+				handled = true
+			elif loans_panel != null and loans_panel.focus_last():
+				handled = true
+			elif advisor_panel != null and advisor_panel.count() > 0 \
+					and advisor_panel.focus_last():
+				handled = true
+			elif maintenance_panel != null and maintenance_panel.focus_first():
+				handled = true
+			elif zone_growth_panel != null and zone_growth_panel.focus_first():
+				handled = true
+			elif happiness_panel != null and happiness_panel.focus_last():
+				handled = true
+			elif budget_panel != null:
+				handled = budget_panel.focus_last()
+		else:
+			handled = age_roadmap_panel.handle_pad(action)
 	elif dashboard_visible and demand_panel != null and demand_panel.has_row_focus() \
 			and DEMAND_PANEL_PAD_ACTIONS.has(action):
 		if action == "ui_cancel":
@@ -14585,6 +14625,8 @@ func _toggle_dashboard() -> bool:
 			service_staffing_panel.reveal()
 		if dashboard_index != null:
 			dashboard_index.reveal()
+		if age_roadmap_panel != null:
+			age_roadmap_panel.reveal()
 		if demand_panel != null:
 			demand_panel.focus_first()
 	else:
@@ -14971,6 +15013,8 @@ func _update_dashboard() -> void:
 					)
 				)
 		season_panel.refresh(weather_state, weather_forecast_rows)
+	if age_roadmap_panel != null:
+		age_roadmap_panel.refresh(progression, core.starter_library(SEED))
 	_refresh_service_staffing_state()
 	var population := int(city.get("population", 0))
 	var happiness := "—"
