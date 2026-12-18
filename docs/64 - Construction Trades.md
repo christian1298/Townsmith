@@ -2,7 +2,7 @@
 title: Construction Trades
 project: Townsmith
 status: active
-updated: 2026-11-23
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-4
@@ -110,6 +110,8 @@ The world-space construction label adds the phase trade:
 ```text
 Foundation · Mason 42%
 ```
+
+The F1 **Construction queue** section (`godot/construction_queue_panel.gd`) reuses the same per-site `trade`/`trade_name`, `crew_required`/`crew_assigned`, phase, progress, materials, and stall-reason fields from `construction_sites()` plus `world_placements()` names: stalled sites sort first with the existing funds/trade/materials/other reason codes, then in-progress sites by placement id ascending, bounded at 32 rows with `+N more` overflow and phase counts. It is read-only and joins the dashboard pad chain with camera-jump rows; see docs/100 B-136 and `scripts/smoke_construction_queue.sh` (`CONSTRUCTION_QUEUE status=ok checks=<n> rows=1 order=1 stalled=1 cap=1 jump=1 empty=1 photo=1 pad=1 readonly=1 i18n=1`).
 
 ## 5. Persistence
 

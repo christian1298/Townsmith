@@ -1,0 +1,990 @@
+extends VBoxContainer
+
+## Read-only "Construction queue" section for the F1 city dashboard
+## (docs/57 §5.14, docs/100 B-136, docs/101).
+##
+## Consumes the existing bridge `construction_sites()` and `world_placements()`
+## payloads. It excludes completed sites, sorts currently stalled sites first
+## (stall reason from site state) and then in-progress sites by placement id
+## ascending, renders at most MAX_ROWS focusable rows with an aggregated
+## overflow label and phase counts, and never writes a store, save, or
+## checksum. Names use the localized starter display table; missing fields
+## render `—` with a localized reason on the screen-reader description.
+##
+## Layout is built once in `_init()`; `refresh()` only rewrites text,
+## visibility, and accessibility properties, so the dashboard's 0.5 s cadence
+## allocates no nodes. Activating a row emits `jump_requested(placement_id)`
+## once; the world validates the placement and moves the camera through the
+## shared fly-to path without changing selection or pause state.
+
+signal jump_requested(placement_id: int)
+
+const StalledSites = preload("res://stalled_sites.gd")
+const ContentI18n = preload("res://content_i18n.gd")
+
+const MAX_ROWS := 32
+const A11Y_NAME_LIMIT := 120
+const A11Y_DESCRIPTION_LIMIT := 240
+const A11Y_LIVE_POLITE := 1
+const DASH := "—"
+
+const PHASE_ORDER := [
+	"survey", "foundation", "structure", "envelope",
+	"utilities", "finish", "inspection",
+]
+const PHASES := {
+	"survey": {"key": "base.ui.building_detail.phase.survey", "fallback": "Survey"},
+	"foundation": {"key": "base.ui.building_detail.phase.foundation", "fallback": "Foundation"},
+	"structure": {"key": "base.ui.building_detail.phase.structure", "fallback": "Structure"},
+	"envelope": {"key": "base.ui.building_detail.phase.envelope", "fallback": "Envelope"},
+	"utilities": {"key": "base.ui.building_detail.phase.utilities", "fallback": "Utilities"},
+	"finish": {"key": "base.ui.building_detail.phase.finish", "fallback": "Finish"},
+	"inspection": {"key": "base.ui.building_detail.phase.inspection", "fallback": "Inspection"},
+}
+const TRADES := {
+	"laborer": {"key": "base.ui.building_detail.trade.laborer", "fallback": "Laborer"},
+	"carpenter": {"key": "base.ui.building_detail.trade.carpenter", "fallback": "Carpenter"},
+	"mason": {"key": "base.ui.building_detail.trade.mason", "fallback": "Mason"},
+	"steelworker": {"key": "base.ui.building_detail.trade.steelworker", "fallback": "Steelworker"},
+	"electrician": {"key": "base.ui.building_detail.trade.electrician", "fallback": "Electrician"},
+	"engineer": {"key": "base.ui.building_detail.trade.engineer", "fallback": "Engineer"},
+}
+
+const TEXT_COLOR := Color(0.88, 0.91, 0.95)
+const DETAIL_COLOR := Color(0.66, 0.71, 0.78)
+const REASON_COLOR := Color(0.94, 0.78, 0.58)
+const FOCUS_BORDER := Color(0.98, 0.78, 0.25, 0.85)
+const FOCUS_FILL := Color(0.08, 0.1, 0.14, 0.86)
+
+var _i18n
+var _title: Label
+var _summary: Label
+var _phases: Label
+var _reason: Label
+var _overflow: Label
+var _hint: Label
+var _live: Label
+var _rows: Array[Button] = []
+var _rows_data: Array[Dictionary] = []
+var _visible_count := 0
+var _state: Dictionary = {}
+var _has_data := false
+var _last_construction: Dictionary = {}
+var _last_placements: Dictionary = {}
+var _last_reveal_instant := true
+var _announce_count := 0
+var _last_announcement := ""
+
+
+func _init() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	focus_mode = Control.FOCUS_NONE
+	add_theme_constant_override("separation", 3)
+
+	_title = Label.new()
+	_title.name = "ConstructionQueueTitle"
+	_title.add_theme_font_size_override("font_size", 15)
+	_title.add_theme_color_override("font_color", TEXT_COLOR)
+	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_title.focus_mode = Control.FOCUS_NONE
+	add_child(_title)
+
+	_summary = Label.new()
+	_summary.name = "ConstructionQueueSummary"
+	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_summary.add_theme_font_size_override("font_size", 13)
+	_summary.add_theme_color_override("font_color", TEXT_COLOR)
+	_summary.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_summary.focus_mode = Control.FOCUS_NONE
+	add_child(_summary)
+
+	_phases = Label.new()
+	_phases.name = "ConstructionQueuePhases"
+	_phases.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_phases.add_theme_font_size_override("font_size", 12)
+	_phases.add_theme_color_override("font_color", DETAIL_COLOR)
+	_phases.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_phases.focus_mode = Control.FOCUS_NONE
+	add_child(_phases)
+
+	_reason = Label.new()
+	_reason.name = "ConstructionQueueReason"
+	_reason.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_reason.add_theme_font_size_override("font_size", 12)
+	_reason.add_theme_color_override("font_color", REASON_COLOR)
+	_reason.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_reason.focus_mode = Control.FOCUS_NONE
+	_reason.visible = false
+	add_child(_reason)
+
+	for index in MAX_ROWS:
+		var button := Button.new()
+		button.name = "ConstructionQueueRow%d" % (index + 1)
+		button.focus_mode = Control.FOCUS_ALL
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.clip_text = true
+		button.mouse_filter = Control.MOUSE_FILTER_STOP
+		button.custom_minimum_size = Vector2(0.0, 24.0)
+		button.add_theme_font_size_override("font_size", 12)
+		button.add_theme_color_override("font_color", TEXT_COLOR)
+		button.add_theme_color_override("font_focus_color", TEXT_COLOR)
+		button.add_theme_color_override("font_hover_color", TEXT_COLOR)
+		button.add_theme_color_override("font_pressed_color", TEXT_COLOR)
+		button.add_theme_stylebox_override("normal", _row_style(Color(0.0, 0.0, 0.0, 0.0), Color(0.0, 0.0, 0.0, 0.0), 1))
+		button.add_theme_stylebox_override("hover", _row_style(Color(0.12, 0.15, 0.19, 0.65), Color(0.35, 0.42, 0.5, 0.9), 1))
+		button.add_theme_stylebox_override("pressed", _row_style(Color(0.08, 0.1, 0.14, 0.82), FOCUS_BORDER, 1))
+		button.add_theme_stylebox_override("focus", _row_style(FOCUS_FILL, FOCUS_BORDER, 2))
+		button.visible = false
+		button.pressed.connect(_on_row_pressed.bind(index))
+		add_child(button)
+		_rows.append(button)
+
+	_overflow = Label.new()
+	_overflow.name = "ConstructionQueueOverflow"
+	_overflow.add_theme_font_size_override("font_size", 11)
+	_overflow.add_theme_color_override("font_color", DETAIL_COLOR)
+	_overflow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_overflow.focus_mode = Control.FOCUS_NONE
+	_overflow.visible = false
+	add_child(_overflow)
+
+	_hint = Label.new()
+	_hint.name = "ConstructionQueueHint"
+	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint.add_theme_font_size_override("font_size", 11)
+	_hint.add_theme_color_override("font_color", DETAIL_COLOR)
+	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hint.focus_mode = Control.FOCUS_NONE
+	add_child(_hint)
+
+	_live = Label.new()
+	_live.name = "ConstructionQueueA11y"
+	_live.custom_minimum_size = Vector2(1.0, 1.0)
+	_live.modulate = Color(1.0, 1.0, 1.0, 0.0)
+	_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_live.focus_mode = Control.FOCUS_NONE
+	_live.accessibility_live = A11Y_LIVE_POLITE
+	add_child(_live)
+
+	_refresh_titles()
+	_apply_empty()
+
+
+func _ready() -> void:
+	_wire_focus_ring()
+
+
+func configure(p_i18n) -> void:
+	_i18n = p_i18n
+	_refresh_titles()
+	if _has_data:
+		refresh(_last_construction, _last_placements)
+
+
+func reveal() -> void:
+	modulate.a = 1.0
+	_last_reveal_instant = true
+	_announce_reveal()
+	_wire_focus_ring()
+
+
+func last_reveal_instant() -> bool:
+	return _last_reveal_instant
+
+
+## Rewrite the queue from the existing bridge payloads. Returns the normalized
+## snapshot for the world and the smoke; allocates no nodes after `_init()`.
+func refresh(construction_data, placements_data = {}) -> Dictionary:
+	var source: Dictionary = construction_data if construction_data is Dictionary else {}
+	var placement_source: Dictionary = placements_data if placements_data is Dictionary else {}
+	_last_construction = source
+	_last_placements = placement_source
+	_has_data = true
+
+	var ok := construction_data is Dictionary and bool(source.get("ok", false))
+	var error_code := str(source.get("error_code", ""))
+	if error_code.is_empty():
+		error_code = str(source.get("code", ""))
+	var sites_value = source.get("sites", [])
+	if not (sites_value is Array):
+		ok = false
+		sites_value = []
+
+	var placements_by_id := {}
+	var placements_value = placement_source.get("placements", [])
+	if placements_value is Array:
+		for raw_placement in placements_value:
+			if raw_placement is Dictionary:
+				placements_by_id[int((raw_placement as Dictionary).get("id", -1))] = raw_placement
+
+	var entries: Array[Dictionary] = []
+	var phase_counts: Dictionary = {}
+	if ok:
+		var order_index := 0
+		for raw_site in sites_value:
+			if raw_site is Dictionary:
+				var site: Dictionary = raw_site
+				if not bool(site.get("complete", false)):
+					var id := int(site.get("id", -1))
+					var raw_reason := str(site.get("stall_reason", "")).strip_edges()
+					if raw_reason.is_empty() and bool(site.get("payment_stalled", false)):
+						raw_reason = "payment"
+					var stalled := not raw_reason.is_empty()
+					var phase_code := str(site.get("phase", "")).strip_edges()
+					phase_counts[phase_code] = int(phase_counts.get(phase_code, 0)) + 1
+					entries.append({
+						"site": site,
+						"id": id,
+						"stalled": stalled,
+						"raw_reason": raw_reason,
+						"phase": phase_code,
+						"order": order_index,
+					})
+			order_index += 1
+		entries.sort_custom(_site_entry_less)
+
+	var active_count := entries.size()
+	var stalled_count := 0
+	for entry in entries:
+		if bool(entry.get("stalled", false)):
+			stalled_count += 1
+	var overflow := maxi(0, active_count - MAX_ROWS)
+	_visible_count = mini(active_count, MAX_ROWS)
+	_rows_data = []
+	for index in _visible_count:
+		var entry: Dictionary = entries[index]
+		_rows_data.append(_build_row(entry, placements_by_id))
+
+	var empty := ok and active_count == 0
+	_state = {
+		"ok": ok,
+		"available": ok,
+		"empty": empty,
+		"error_code": error_code,
+		"active": active_count,
+		"stalled": stalled_count,
+		"shown": _visible_count,
+		"overflow": overflow,
+		"phase_counts": phase_counts.duplicate(true),
+		"rows": _rows_data.duplicate(true),
+	}
+	_render_state()
+	return state()
+
+
+func state() -> Dictionary:
+	return _state.duplicate(true)
+
+
+func title_text() -> String:
+	return _title.text
+
+
+func summary_text() -> String:
+	return _summary.text
+
+
+func phases_text() -> String:
+	return _phases.text if _phases.visible else ""
+
+
+func reason_text() -> String:
+	return _reason.text if _reason.visible else ""
+
+
+func overflow_text() -> String:
+	return _overflow.text if _overflow.visible else ""
+
+
+func hint_text() -> String:
+	return _hint.text
+
+
+func empty_visible() -> bool:
+	return bool(_state.get("empty", false))
+
+
+func visible_count() -> int:
+	return _visible_count
+
+
+func row_text(index: int) -> String:
+	if index < 0 or index >= _visible_count:
+		return ""
+	return _rows[index].text
+
+
+func row_id(index: int) -> int:
+	if index < 0 or index >= _rows_data.size():
+		return -1
+	return int(_rows_data[index].get("id", -1))
+
+
+func row_info(index: int) -> Dictionary:
+	if index < 0 or index >= _rows_data.size():
+		return {}
+	return _rows_data[index].duplicate(true)
+
+
+func row_a11y_name(index: int) -> String:
+	if index < 0 or index >= _visible_count:
+		return ""
+	return str(_rows[index].accessibility_name)
+
+
+func row_a11y_description(index: int) -> String:
+	if index < 0 or index >= _visible_count:
+		return ""
+	return str(_rows[index].accessibility_description)
+
+
+func rows() -> Array[Button]:
+	var visible: Array[Button] = []
+	for index in _visible_count:
+		visible.append(_rows[index])
+	return visible
+
+
+func focus_first() -> bool:
+	if _visible_count <= 0:
+		return false
+	_rows[0].grab_focus()
+	return _rows[0].has_focus()
+
+
+func focus_last() -> bool:
+	if _visible_count <= 0:
+		return false
+	_rows[_visible_count - 1].grab_focus()
+	return _rows[_visible_count - 1].has_focus()
+
+
+func focus_index(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	_rows[index].grab_focus()
+	return _rows[index].has_focus()
+
+
+func has_row_focus() -> bool:
+	for index in _visible_count:
+		if is_instance_valid(_rows[index]) and _rows[index].has_focus():
+			return true
+	return false
+
+
+func focused_index() -> int:
+	for index in _visible_count:
+		if is_instance_valid(_rows[index]) and _rows[index].has_focus():
+			return index
+	return -1
+
+
+func move_focus(step: int) -> int:
+	if _visible_count <= 0:
+		return -1
+	var index := focused_index()
+	if index < 0:
+		index = 0 if step >= 0 else _visible_count - 1
+	else:
+		index = posmod(index + step, _visible_count)
+	_rows[index].grab_focus()
+	return index
+
+
+func handle_pad(action: String) -> bool:
+	match action:
+		"ui_up":
+			move_focus(-1)
+			return true
+		"ui_down":
+			move_focus(1)
+			return true
+		"ui_accept":
+			return handle_accept()
+	return false
+
+
+func handle_accept() -> bool:
+	if not has_row_focus():
+		return false
+	return _activate_row(focused_index())
+
+
+func activate_focused() -> bool:
+	return handle_accept()
+
+
+func _activate_row(index: int) -> bool:
+	if index < 0 or index >= _visible_count:
+		return false
+	var id := row_id(index)
+	if id < 0:
+		return false
+	jump_requested.emit(id)
+	return true
+
+
+func _on_row_pressed(index: int) -> void:
+	if index < 0 or index >= _visible_count:
+		return
+	_rows[index].grab_focus()
+	_activate_row(index)
+
+
+## Polite reveal announcement. Called by the world when the F1 dashboard opens.
+func _announce_reveal() -> void:
+	if not bool(_state.get("ok", false)):
+		_announce(_t("base.ui.construction_queue.unavailable", "Construction queue unavailable."))
+		return
+	var active := int(_state.get("active", 0))
+	if active <= 0:
+		_announce(_t("base.ui.construction_queue.empty", "No active construction sites"))
+		return
+	var summary := _t(
+		"base.ui.construction_queue.summary",
+		"{active} active · {stalled} stalled",
+		{
+			"active": _fmt_int(active),
+			"stalled": _fmt_int(int(_state.get("stalled", 0))),
+		}
+	)
+	_announce(_t(
+		"base.ui.construction_queue.live.reveal",
+		"Construction queue: {summary}",
+		{"summary": summary}
+	))
+
+
+## Polite jump result announcement. The world calls this after validating and
+## executing the shared camera fly-to.
+func announce_jump(placement_id: int, ok: bool) -> void:
+	if not ok:
+		_announce(_t(
+			"base.ui.construction_queue.live.jump_unavailable",
+			"Construction site unavailable."
+		))
+		return
+	var name_text := _row_name_for_id(placement_id)
+	if name_text.is_empty():
+		name_text = DASH
+	_announce(_t(
+		"base.ui.construction_queue.live.jump",
+		"Focusing {name}",
+		{"name": name_text}
+	))
+
+
+func _announce(text: String) -> void:
+	var clipped := _clip(text, A11Y_NAME_LIMIT)
+	_last_announcement = clipped
+	_announce_count += 1
+	_live.text = clipped
+	_live.accessibility_name = _clip(
+		_t("base.ui.construction_queue.a11y.live", "Construction queue announcements"),
+		A11Y_NAME_LIMIT
+	)
+	_live.accessibility_description = clipped
+	_live.accessibility_live = A11Y_LIVE_POLITE
+
+
+func announce_count() -> int:
+	return _announce_count
+
+
+func last_announcement() -> String:
+	return _last_announcement
+
+
+func live_region() -> Label:
+	return _live
+
+
+func focus_style_present() -> bool:
+	if _rows.is_empty():
+		return false
+	return _rows[0].has_theme_stylebox_override("focus")
+
+
+func focus_neighbors_ok() -> bool:
+	if _visible_count < 2:
+		return _visible_count == 1 \
+			and not _rows[0].focus_neighbor_top.is_empty() \
+			and not _rows[0].focus_neighbor_bottom.is_empty()
+	for index in _visible_count:
+		if _rows[index].focus_neighbor_top.is_empty() \
+				or _rows[index].focus_neighbor_bottom.is_empty():
+			return false
+	return true
+
+
+func a11y_snapshot() -> Dictionary:
+	var row_entries: Dictionary = {}
+	for index in _visible_count:
+		row_entries["row_%d" % index] = {
+			"name": str(_rows[index].accessibility_name),
+			"description": str(_rows[index].accessibility_description),
+		}
+	return {
+		"title": {
+			"name": str(_title.accessibility_name),
+			"description": str(_title.accessibility_description),
+		},
+		"summary": {
+			"name": str(_summary.accessibility_name),
+			"description": str(_summary.accessibility_description),
+		},
+		"rows": row_entries,
+		"live": {
+			"name": str(_live.accessibility_name),
+			"description": str(_live.accessibility_description),
+		},
+		"live_level": int(_live.accessibility_live),
+	}
+
+
+func _render_state() -> void:
+	_refresh_titles()
+	var ok := bool(_state.get("ok", false))
+	if not ok:
+		_apply_unavailable(str(_state.get("error_code", "")))
+	elif bool(_state.get("empty", false)):
+		_apply_empty()
+	else:
+		_apply_populated()
+	_render_rows()
+	_wire_focus_ring()
+
+
+func _refresh_titles() -> void:
+	_title.text = _t("base.ui.construction_queue.title", "Construction queue")
+	_title.accessibility_name = _clip(
+		_t("base.ui.construction_queue.a11y.title", "Construction queue"),
+		A11Y_NAME_LIMIT
+	)
+	_title.accessibility_description = _clip(
+		_t(
+			"base.ui.construction_queue.a11y.desc",
+			"Read-only active construction sites. Up/down moves, Enter or A focuses the camera."
+		),
+		A11Y_DESCRIPTION_LIMIT
+	)
+	_hint.text = _t(
+		"base.ui.construction_queue.hint",
+		"Up/Down move · Enter/A focuses · Esc/B closes"
+	)
+	_hint.accessibility_name = _clip(_hint.text, A11Y_NAME_LIMIT)
+	_hint.accessibility_description = _clip(_hint.text, A11Y_DESCRIPTION_LIMIT)
+	_live.accessibility_name = _clip(
+		_t("base.ui.construction_queue.a11y.live", "Construction queue announcements"),
+		A11Y_NAME_LIMIT
+	)
+	_live.accessibility_live = A11Y_LIVE_POLITE
+
+
+func _apply_empty() -> void:
+	_summary.text = DASH
+	_set_a11y(_summary, DASH, _t("base.ui.construction_queue.empty", "No active construction sites"))
+	_phases.text = ""
+	_set_a11y(_phases, "", "")
+	_phases.visible = false
+	_reason.visible = true
+	_reason.text = _t("base.ui.construction_queue.empty", "No active construction sites")
+	_set_a11y(_reason, _reason.text, _reason.text)
+	_overflow.visible = false
+	_overflow.text = ""
+	_set_a11y(_overflow, "", "")
+
+
+func _apply_unavailable(error_code: String) -> void:
+	_summary.text = DASH
+	var reason: String = _t("base.ui.construction_queue.unavailable", "Construction queue unavailable.")
+	if not error_code.is_empty():
+		reason = _t(
+			"base.ui.construction_queue.unavailable_code",
+			"Construction queue unavailable: {code}",
+			{"code": error_code}
+		)
+	_set_a11y(_summary, DASH, reason)
+	_phases.text = ""
+	_set_a11y(_phases, "", "")
+	_phases.visible = false
+	_reason.visible = true
+	_reason.text = reason
+	_set_a11y(_reason, reason, reason)
+	_overflow.visible = false
+	_overflow.text = ""
+	_set_a11y(_overflow, "", "")
+
+
+func _apply_populated() -> void:
+	_reason.visible = false
+	_reason.text = ""
+	_set_a11y(_reason, "", "")
+	var summary := _t(
+		"base.ui.construction_queue.summary",
+		"{active} active · {stalled} stalled",
+		{
+			"active": _fmt_int(int(_state.get("active", 0))),
+			"stalled": _fmt_int(int(_state.get("stalled", 0))),
+		}
+	)
+	_summary.text = summary
+	_set_a11y(_summary, summary, summary)
+	var phase_counts: Dictionary = _state.get("phase_counts", {})
+	var parts := PackedStringArray()
+	for code in PHASE_ORDER:
+		if phase_counts.has(code):
+			parts.append(_phase_count_text(code, int(phase_counts[code])))
+	for raw_key in phase_counts.keys():
+		var code := str(raw_key)
+		if not PHASE_ORDER.has(code):
+			parts.append(_phase_count_text(code, int(phase_counts[raw_key])))
+	_phases.visible = not parts.is_empty()
+	_phases.text = " · ".join(parts)
+	_set_a11y(_phases, _phases.text, _phases.text)
+	_overflow.text = ""
+	_set_a11y(_overflow, "", "")
+	var overflow := int(_state.get("overflow", 0))
+	if overflow > 0:
+		_overflow.visible = true
+		_overflow.text = _t(
+			"base.ui.construction_queue.overflow",
+			"+{count} more",
+			{"count": _fmt_int(overflow)}
+		)
+		_set_a11y(_overflow, _overflow.text, _overflow.text)
+	else:
+		_overflow.visible = false
+
+
+func _render_rows() -> void:
+	for index in MAX_ROWS:
+		var button: Button = _rows[index]
+		if index >= _visible_count:
+			button.visible = false
+			button.text = ""
+			button.accessibility_name = ""
+			button.accessibility_description = ""
+			button.set_meta("placement_id", -1)
+			continue
+		var row: Dictionary = _rows_data[index]
+		button.visible = true
+		button.text = str(row.get("text", DASH))
+		button.accessibility_name = _clip(str(row.get("a11y_name", DASH)), A11Y_NAME_LIMIT)
+		button.accessibility_description = _clip(
+			str(row.get("a11y_description", "")),
+			A11Y_DESCRIPTION_LIMIT
+		)
+		button.set_meta("placement_id", int(row.get("id", -1)))
+
+
+func _wire_focus_ring() -> void:
+	if _visible_count <= 0:
+		for row in _rows:
+			row.focus_neighbor_top = NodePath()
+			row.focus_neighbor_bottom = NodePath()
+		return
+	for index in _rows.size():
+		if index >= _visible_count:
+			_rows[index].focus_neighbor_top = NodePath()
+			_rows[index].focus_neighbor_bottom = NodePath()
+			continue
+		var previous := _rows[(index - 1 + _visible_count) % _visible_count]
+		var next := _rows[(index + 1) % _visible_count]
+		_rows[index].focus_neighbor_top = previous.get_path()
+		_rows[index].focus_neighbor_bottom = next.get_path()
+
+
+func _site_entry_less(a: Dictionary, b: Dictionary) -> bool:
+	if bool(a.get("stalled", false)) != bool(b.get("stalled", false)):
+		return bool(a.get("stalled", false))
+	var a_id := int(a.get("id", -1))
+	var b_id := int(b.get("id", -1))
+	if a_id != b_id:
+		return a_id < b_id
+	return int(a.get("order", 0)) < int(b.get("order", 0))
+
+
+func _build_row(entry: Dictionary, placements_by_id: Dictionary) -> Dictionary:
+	var site: Dictionary = entry.get("site", {})
+	var id := int(entry.get("id", -1))
+	var placement_value = placements_by_id.get(id, {})
+	var placement: Dictionary = placement_value if placement_value is Dictionary else {}
+	var missing: Array[String] = []
+
+	var name_text := DASH
+	if not placement.is_empty():
+		var blueprint_id := str(placement.get("blueprint_id", "")).strip_edges()
+		var fallback_name := str(placement.get("name", "")).strip_edges()
+		name_text = _starter_display(blueprint_id, fallback_name)
+		if name_text.is_empty():
+			name_text = DASH
+	if name_text == DASH:
+		missing.append(_t(
+			"base.ui.construction_queue.missing.name",
+			"Building name unavailable."
+		))
+
+	var phase_code := str(entry.get("phase", ""))
+	var phase_text := _phase_label(phase_code)
+	if phase_text == DASH:
+		missing.append(_t(
+			"base.ui.construction_queue.missing.phase",
+			"Phase unavailable."
+		))
+
+	var progress_text := _progress_text(site)
+	if progress_text == DASH:
+		missing.append(_t(
+			"base.ui.construction_queue.missing.progress",
+			"Progress unavailable."
+		))
+
+	var trade := str(site.get("trade", "")).strip_edges()
+	var trade_name := str(site.get("trade_name", "")).strip_edges()
+	var assigned = _number_or_null(site.get("crew_assigned", null))
+	var required = _number_or_null(site.get("crew_required", null))
+	var crew_text := DASH
+	if not trade.is_empty() and assigned != null and required != null:
+		crew_text = _t(
+			"base.ui.construction_queue.crew",
+			"{trade} {assigned}/{required}",
+			{
+				"trade": _trade_label(trade, trade_name),
+				"assigned": _fmt_int(roundi(maxf(float(assigned), 0.0))),
+				"required": _fmt_int(roundi(maxf(float(required), 0.0))),
+			}
+		)
+	if crew_text == DASH:
+		missing.append(_t(
+			"base.ui.construction_queue.missing.crew",
+			"Crew or trade unavailable."
+		))
+
+	var materials_text := _materials_text(site)
+	if materials_text == DASH:
+		missing.append(_t(
+			"base.ui.construction_queue.missing.materials",
+			"Material totals unavailable."
+		))
+
+	var raw_reason := str(entry.get("raw_reason", "")).strip_edges()
+	var status_text := _t("base.ui.construction_queue.status.active", "In progress")
+	if bool(entry.get("stalled", false)):
+		status_text = _t(
+			"base.ui.construction_queue.status.stalled",
+			"Stalled: {reason}",
+			{"reason": _stall_reason_text(raw_reason)}
+		)
+
+	var row_text := _t(
+		"base.ui.construction_queue.row",
+		"#{id} {name} · {phase} · {progress} · {crew} · {materials} · {status}",
+		{
+			"id": _fmt_int(maxi(id, 0)),
+			"name": name_text,
+			"phase": phase_text,
+			"progress": progress_text,
+			"crew": crew_text,
+			"materials": materials_text,
+			"status": status_text,
+		}
+	)
+	var a11y_name := _t(
+		"base.ui.construction_queue.a11y.row",
+		"{name}, {phase}, {progress}, {crew}, {materials}, {status}",
+		{
+			"name": name_text,
+			"phase": phase_text,
+			"progress": progress_text,
+			"crew": crew_text,
+			"materials": materials_text,
+			"status": status_text,
+		}
+	)
+	var description := row_text
+	if not missing.is_empty():
+		description += " " + " ".join(missing)
+	return {
+		"id": id,
+		"name": name_text,
+		"phase": phase_text,
+		"progress": progress_text,
+		"crew": crew_text,
+		"materials": materials_text,
+		"status": status_text,
+		"stalled": bool(entry.get("stalled", false)),
+		"raw_reason": raw_reason,
+		"text": row_text,
+		"a11y_name": a11y_name,
+		"a11y_description": description,
+		"missing": missing,
+	}
+
+
+func _progress_text(site: Dictionary) -> String:
+	var overall = _number_or_null(site.get("progress", null))
+	if overall == null:
+		return DASH
+	var percent := _fmt_float(roundi(clampf(float(overall), 0.0, 1.0) * 100.0), 0) + "%"
+	var eta = _number_or_null(site.get("eta_s", null))
+	if eta != null and float(eta) >= 0.0:
+		return _t(
+			"base.ui.construction_queue.progress_eta",
+			"{progress} · ETA {eta} s",
+			{
+				"progress": percent,
+				"eta": _fmt_float(float(eta), 0),
+			}
+		)
+	return percent
+
+
+func _materials_text(site: Dictionary) -> String:
+	var required = _number_or_null(site.get("materials_required", null))
+	var delivered = _number_or_null(site.get("materials_delivered", null))
+	if required == null or delivered == null or float(required) <= 0.0:
+		return DASH
+	var required_i := maxi(roundi(float(required)), 1)
+	var delivered_i := clampi(roundi(float(delivered)), 0, required_i)
+	var outstanding := maxi(required_i - delivered_i, 0)
+	if outstanding > 0:
+		return _t(
+			"base.ui.construction_queue.materials_short",
+			"{delivered}/{required} L · {outstanding} L short",
+			{
+				"delivered": _fmt_int(delivered_i),
+				"required": _fmt_int(required_i),
+				"outstanding": _fmt_int(outstanding),
+			}
+		)
+	return _t(
+		"base.ui.construction_queue.materials",
+		"{delivered}/{required} L",
+		{
+			"delivered": _fmt_int(delivered_i),
+			"required": _fmt_int(required_i),
+		}
+	)
+
+
+func _phase_count_text(code: String, count: int) -> String:
+	return _t(
+		"base.ui.construction_queue.phase_count",
+		"{phase}: {count}",
+		{"phase": _phase_label(code), "count": _fmt_int(count)}
+	)
+
+
+func _phase_label(code: String) -> String:
+	if code.is_empty():
+		return DASH
+	var key := code
+	if not PHASES.has(key):
+		return code.capitalize()
+	var entry: Dictionary = PHASES[key]
+	return _t(str(entry["key"]), str(entry["fallback"]))
+
+
+func _trade_label(trade: String, trade_name: String) -> String:
+	if trade.is_empty():
+		return DASH
+	if TRADES.has(trade):
+		var entry: Dictionary = TRADES[trade]
+		return _t(str(entry["key"]), str(entry["fallback"]))
+	if not trade_name.is_empty():
+		return trade_name
+	return trade.capitalize()
+
+
+func _stall_reason_text(raw: String) -> String:
+	var code: String = StalledSites.reason_code(raw)
+	match code:
+		"funds":
+			return _t("base.ui.construction_queue.reason.funds", "Funds")
+		"trade":
+			return _t("base.ui.construction_queue.reason.trade", "Trade crew")
+		"materials":
+			return _t("base.ui.construction_queue.reason.materials", "Materials")
+	return _t("base.ui.construction_queue.reason.other", "Other")
+
+
+func _starter_display(id: String, fallback: String) -> String:
+	if not id.begins_with("base:"):
+		return fallback
+	var key := "base.content.starter.%s" % id.get_slice(":", 1)
+	var locale := "en"
+	if _i18n != null and _i18n.has_method("locale"):
+		locale = str(_i18n.locale())
+	var localized := ContentI18n.display(key, locale)
+	return fallback if localized == key else localized
+
+
+func _row_name_for_id(placement_id: int) -> String:
+	for row in _rows_data:
+		if int(row.get("id", -1)) == placement_id:
+			return str(row.get("name", ""))
+	return ""
+
+
+func _number_or_null(value):
+	if value == null:
+		return null
+	var value_type := typeof(value)
+	if value_type != TYPE_INT and value_type != TYPE_FLOAT:
+		return null
+	var number := float(value)
+	if not is_finite(number):
+		return null
+	return number
+
+
+func _set_a11y(label: Label, name_text: String, description: String) -> void:
+	label.accessibility_name = _clip(name_text, A11Y_NAME_LIMIT)
+	label.accessibility_description = _clip(description, A11Y_DESCRIPTION_LIMIT)
+
+
+func _row_style(bg: Color, border: Color, width: int) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(width)
+	style.set_corner_radius_all(5)
+	style.content_margin_left = 8.0
+	style.content_margin_right = 8.0
+	style.content_margin_top = 2.0
+	style.content_margin_bottom = 2.0
+	return style
+
+
+func _fmt_int(value: int) -> String:
+	if _i18n != null and _i18n.has_method("format_int"):
+		return str(_i18n.format_int(value))
+	return str(value)
+
+
+func _fmt_float(value: float, decimals: int = 0) -> String:
+	if _i18n != null and _i18n.has_method("format_float"):
+		return str(_i18n.format_float(value, decimals))
+	return ("%." + str(decimals) + "f") % value
+
+
+func _t(key: String, fallback: String, params: Dictionary = {}) -> String:
+	if _i18n != null:
+		var localized := str(_i18n.t(key, params))
+		if not localized.is_empty() and not localized.begins_with("!"):
+			return localized
+	if params.is_empty():
+		return fallback
+	var text := fallback
+	for token in params.keys():
+		text = text.replace("{%s}" % str(token), str(params[token]))
+	return text
+
+
+func _clip(text: String, limit: int) -> String:
+	var trimmed: String = text.strip_edges()
+	if trimmed.length() > limit:
+		trimmed = trimmed.substr(0, limit).strip_edges()
+	return trimmed
