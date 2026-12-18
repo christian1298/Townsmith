@@ -6629,7 +6629,7 @@ func _on_settings_save() -> void:
 		_language, _slot_sort, _crash_reports, _toast_announcements,
 		_notification_prefs, _day_night, _weather_visuals,
 		_camera_edge_scroll, _camera_zoom_to_cursor, _toast_verbosity,
-		_weather_affects_sim, _sound_cues
+		_weather_affects_sim, MenuSettings.zone_auto_grow, _sound_cues
 	)
 	if error == OK:
 		var binding_error := InputBindings.save_bindings()

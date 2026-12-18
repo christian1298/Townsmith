@@ -284,7 +284,7 @@ func _test_menu_ui_and_settings() -> void:
 		MenuSettings.save_to(
 			temp_path, 80, false,
 			null, null, null, null, null, null, null, null, null, null,
-			null, null, null, null, null, null, null, null, null, null, false
+			null, null, null, null, null, null, null, null, null, null, null, false
 		) == OK,
 		"persist.profile_write"
 	)

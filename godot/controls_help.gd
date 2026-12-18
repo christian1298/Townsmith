@@ -22,6 +22,7 @@ extends CanvasLayer
 ## a bounded description (≤160 chars). The panel takes focus on open and
 ## releases it on close, so no other control is left focused.
 
+const UiDirection = preload("res://ui_direction.gd")
 const WorldI18n = preload("res://world_i18n.gd")
 const InputBindings = preload("res://input_bindings.gd")
 
@@ -137,6 +138,7 @@ func _ready() -> void:
 	_i18n = WorldI18n.new() if _i18n == null else _i18n
 	_build_ui()
 	_apply_labels()
+	apply_direction(_i18n.direction() if _i18n != null else "ltr")
 	_root.visible = false
 
 
@@ -145,6 +147,13 @@ func configure(p_i18n = null) -> void:
 		_i18n = p_i18n
 	if _root != null:
 		_apply_labels()
+		apply_direction(_i18n.direction() if _i18n != null else "ltr")
+
+
+## Mirror/unmirror the full-rect modal root (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
 
 
 # --- ui --------------------------------------------------------------------

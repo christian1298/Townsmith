@@ -668,8 +668,17 @@ chords in EN/DE, and the boot line.
   silently clipping (`LAYOUT_150 ... en=ok de=ok pseudo=ok`).
 - Right-to-left is groundwork only: `LanguagePacks.direction()` and the menu
   root/overlay mirroring are covered by `RTL_LAYOUT ... dir=1 mirror=1
-  fallback=1 pseudo=1`, but there are no RTL translations and the world/editor
-  HUDs stay LTR (docs/16 §11c).
+  fallback=1 pseudo=1`. World HUD/dashboard mirroring is covered by
+  `RTL_WORLD_HUD status=ok checks=339 hud=1 dashboard=1 chips=1 toast=1
+  panel=1 switch=1 pad=1 layout=1 readonly=1 i18n=1`
+  (`scripts/smoke_rtl_world_hud.sh`): the HUD panel, dashboard, bottom
+  clusters/chips, minimap, save/time controls, toast, world modals, pause
+  overlay, and overlay legends mirror and restore EN through
+  `WorldI18n.locale_changed` and `UiDirection`, with numeric runs intact,
+  Latin fallback, keyboard/pad/click hit-testing, photo hide/restore, and
+  unchanged store/save checksums. The editor, chat, and settlement surfaces
+  stay LTR; there are no RTL translations, reviewed Arabic/Hebrew glyph
+  coverage, or recorded RTL visual pass yet (docs/16 §11c).
 - Pack fonts are optional and accessibility-relevant: a pack may declare
   `font` or `fonts.body` / `fonts.display` plus up to four `fallbacks`
   (docs/16 §11d). The body font reaches the menu, world HUD, and editor through
@@ -716,6 +725,7 @@ GODOT=/path/to/godot ./scripts/smoke_color_mode.sh
 GODOT=/path/to/godot ./scripts/smoke_contrast_audit.sh
 GODOT=/path/to/godot ./scripts/smoke_layout_150.sh
 GODOT=/path/to/godot ./scripts/smoke_rtl_layout.sh
+GODOT=/path/to/godot ./scripts/smoke_rtl_world_hud.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_fonts.sh
 GODOT=/path/to/godot ./scripts/smoke_pack_numbers.sh
 GODOT=/path/to/godot ./scripts/smoke_reduced_motion.sh

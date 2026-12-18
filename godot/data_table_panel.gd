@@ -37,6 +37,7 @@ extends RefCounted
 
 signal closed
 
+const UiDirection = preload("res://ui_direction.gd")
 const A11Y_LIVE_POLITE := 1
 ## Above photo mode (88) and the photo gallery (89), below pause (90).
 const LAYER := 89
@@ -96,6 +97,7 @@ func setup(host: Node, i18n) -> void:
 	_i18n = i18n
 	_build_ui()
 	_apply_labels()
+	_apply_direction()
 
 
 func configure(i18n) -> void:
@@ -105,8 +107,20 @@ func configure(i18n) -> void:
 	if _root == null:
 		return
 	_apply_labels()
+	_apply_direction()
 	if _open:
 		refresh(_last_state, _overlay)
+
+
+## Mirror/unmirror the full-rect modal root (docs/16 §11c).
+func apply_direction(direction: String) -> void:
+	if _root != null and is_instance_valid(_root):
+		UiDirection.apply_root(_root, direction)
+
+
+func _apply_direction() -> void:
+	if _i18n != null and _i18n.has_method("direction"):
+		apply_direction(str(_i18n.direction()))
 
 
 func dispose() -> void:
