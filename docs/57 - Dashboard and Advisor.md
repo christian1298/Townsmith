@@ -2,7 +2,7 @@
 title: Dashboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-3
@@ -709,6 +709,7 @@ The script requires `settlements=2 selected=1 population=0 policy=1` for `--smok
 - Advisor action rows only focus camera/panels/read-only overlays; they never execute sim/economy/policy mutations, custom routing, or per-citizen actions.
 - The dashboard rebuilds the full snapshot plus advisor while visible, throttled to 2 Hz rather than on every HUD update; no incremental caching yet.
 - EN/DE covers the HUD, dashboard body, role-player modals, advisor, content names, and numbers; developer-only debug and console text stays English.
+- Right-to-left world HUD/dashboard mirroring is a layout-only follow-up (`RTL_WORLD_HUD status=ok checks=339 hud=1 dashboard=1 chips=1 toast=1 panel=1 switch=1 pad=1 layout=1 readonly=1 i18n=1`; `scripts/smoke_rtl_world_hud.sh`): the F1 dashboard flips right → left with RTL rows/scrollbars, the top-left HUD moves top-right, and bottom clusters/chips/toasts/modals/legend panels mirror and restore EN through `WorldI18n.locale_changed` and `UiDirection` without changing text/number APIs, save fields, view state, or checksums. RTL translations, reviewed Arabic/Hebrew glyph coverage, editor/chat/settlement mirroring, and a recorded RTL visual pass remain open.
 - `city.food_shortage`, `city.water_shortage`, `city.power_shortage`, and `city.unhappy` use one code for both critical and warning levels; the severity field distinguishes them.
 - The advisor reports debt as information even when the daily net is positive.
 - Advisor titles and details are localized by code (`base.advisor.<code>.title`/`.detail`); details use named params and fall back to the bridge English text for unknown codes.
@@ -724,7 +725,7 @@ The script requires `settlements=2 selected=1 population=0 policy=1` for `--smok
 7. Optionally integrate the §4.3 read-only settlement overview into the dashboard once policies have simulation effects; the standalone scene remains the developer harness and is not the dashboard.docs/100 B-105.hboard and Advisor
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - phase-3
@@ -1431,6 +1432,7 @@ The script requires `settlements=2 selected=1 population=0 policy=1` for `--smok
 - Advisor action rows only focus camera/panels/read-only overlays; they never execute sim/economy/policy mutations, custom routing, or per-citizen actions.
 - The dashboard rebuilds the full snapshot plus advisor while visible, throttled to 2 Hz rather than on every HUD update; no incremental caching yet.
 - EN/DE covers the HUD, dashboard body, role-player modals, advisor, content names, and numbers; developer-only debug and console text stays English.
+- Right-to-left world HUD/dashboard mirroring is a layout-only follow-up (`RTL_WORLD_HUD status=ok checks=339 hud=1 dashboard=1 chips=1 toast=1 panel=1 switch=1 pad=1 layout=1 readonly=1 i18n=1`; `scripts/smoke_rtl_world_hud.sh`): the F1 dashboard flips right → left with RTL rows/scrollbars, the top-left HUD moves top-right, and bottom clusters/chips/toasts/modals/legend panels mirror and restore EN through `WorldI18n.locale_changed` and `UiDirection` without changing text/number APIs, save fields, view state, or checksums. RTL translations, reviewed Arabic/Hebrew glyph coverage, editor/chat/settlement mirroring, and a recorded RTL visual pass remain open.
 - `city.food_shortage`, `city.water_shortage`, `city.power_shortage`, and `city.unhappy` use one code for both critical and warning levels; the severity field distinguishes them.
 - The advisor reports debt as information even when the daily net is positive.
 - Advisor titles and details are localized by code (`base.advisor.<code>.title`/`.detail`); details use named params and fall back to the bridge English text for unknown codes.

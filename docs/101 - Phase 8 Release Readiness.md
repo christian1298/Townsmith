@@ -2,7 +2,7 @@
 title: Phase 8 Release Readiness
 project: Townsmith
 status: active
-updated: 2026-12-27
+updated: 2026-12-28
 tags:
   - townsmith
   - release
@@ -178,7 +178,7 @@ Do not mark a row ready from a manual impression alone. Link the marker, the doc
 | Content pack validation | **Ready** | `townsmith-content validate` runs the shared `core_city` loader/registry path; `parity_matches_the_runtime_registry` pins packs, per-kind documents, id set, order, and checksum; `CONTENT_PARITY status=ok packs=3 documents=22 ids=22 checksum=e2afced3…` (`scripts/smoke_content_parity.sh`) | Live-pack adoption: placement costs and simulation still do not consume pack definitions (Phase 7 remainder) |
 | Live-pack placement pricing | **Ready** | A live pack's `materials.json` `cost_per_litre` prices placements from counted voxels; base-only worlds keep the authored `stats.material_cost` byte-for-byte. The server recomputes and overrides a forged low authored cost (`LIVE_PACK_PRICING status=ok base=1 pack=1 forged=1 derived=1 checksum=18157d67c4bc8305`, `scripts/smoke_live_pack_pricing.sh`); [[17 - Materials and Structure]] §9.1 | Footprints, production, and simulation prices; bridge live pricing |
 | Language packs / mod strings | **Partial** | `user://languages/*.json` data packs load on the first frame without a directory change, EN fallback per key, removal restores EN (`LANGUAGE_PACK packs=1 fallback=1`; `PACK_DISCOVERY status=ok startup=1 idempotent=1 fallback=1 removed=1`; docs/16). Packs may supply `font` / `fonts.body` / `fonts.display` plus up to four `fallbacks`; validation reports `font_valid: false` and the UI keeps the default (`PACK_FONTS status=ok checks=60 apply=1 fallback=1 invalid=1 rtl=1 default=1`; `scripts/smoke_pack_fonts.sh`) | Pack-supplied number formats; reviewed Arabic/Hebrew glyph coverage |
-| Right-to-left groundwork | **Partial** | `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`); `LanguagePacks.direction()` closed table + pack `direction` override; `PSEUDO_LOCALE_RTL ... dir=rtl`; main-menu root/overlay mirroring. An RTL pack keeps its font, mirrors covered anchors, keeps numeric runs LTR, and resolves Latin fallback (`PACK_FONTS ... rtl=1`) | RTL translations, reviewed Arabic/Hebrew glyph coverage, world HUD/dashboard/editor mirroring, recorded RTL visual pass |
+| Right-to-left groundwork | **Partial** | `RTL_LAYOUT status=ok checks=85 dir=1 mirror=1 fallback=1 pseudo=1` (`scripts/smoke_rtl_layout.sh`); `LanguagePacks.direction()` closed table + pack `direction` override; `PSEUDO_LOCALE_RTL editor=335 world=3044 content=34 long=14 dir=rtl status=ok`; main-menu root/overlay mirroring; `RTL_WORLD_HUD status=ok checks=339 hud=1 dashboard=1 chips=1 toast=1 panel=1 switch=1 pad=1 layout=1 readonly=1 i18n=1` (`scripts/smoke_rtl_world_hud.sh`) covers world HUD/dashboard, bottom clusters/chips/toasts, world modals, pause overlay, overlay legends, 1920×1080 layout, photo hide/restore, pad/focus/click, EN switch-back, and readonly checksums through `WorldI18n.locale_changed` + `UiDirection`. An RTL pack keeps its font, mirrors covered anchors, keeps numeric runs LTR, and resolves Latin fallback (`PACK_FONTS ... rtl=1`) | RTL translations, reviewed Arabic/Hebrew glyph coverage, editor/chat/settlement mirroring, recorded RTL visual pass |
 
 ### Content, mods, and multiplayer
 

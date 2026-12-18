@@ -19,9 +19,9 @@
 #
 # Default success prints one line per table plus a summary:
 #   LOCALE_CHECK file=godot/editor_i18n.gd keys=335 min=335 missing_de=0 missing_en=0 status=ok
-#   LOCALE_CHECK file=godot/world_i18n.gd keys=1196 min=1196 missing_de=0 missing_en=0 status=ok
+#   LOCALE_CHECK file=godot/world_i18n.gd keys=3044 min=3044 missing_de=0 missing_en=0 status=ok
 #   LOCALE_CHECK file=godot/content_i18n.gd keys=34 min=34 missing_de=0 missing_en=0 status=ok
-#   LOCALE_CHECK editor=335 world=1196 content=34 missing_de=0 status=ok
+#   LOCALE_CHECK editor=335 world=3044 content=34 missing_de=0 status=ok
 #
 # Single-file success keeps the original contract:
 #   LOCALE_CHECK keys=111 status=ok
